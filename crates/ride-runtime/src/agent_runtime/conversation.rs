@@ -920,13 +920,12 @@ impl Conversation {
         Ok(marks.get(&at).and_then(|mark| mark.to.clone()))
     }
 
-    /// Keeps what the document took since the last write: noted for the
-    /// window's write to carry. The write is the snapshot whole, and it is
-    /// never waited for here — a caller that must see the document on disk
-    /// writes it whole itself.
+    /// Keeps what the document took: the snapshot rewritten whole, now, for
+    /// the caller to go on with it on disk. A message, a mark, a memory —
+    /// what a crash must not lose — waits for the write; the stream of an
+    /// answer being written does not (see [`Self::note_change`]).
     async fn persist(&self) -> Result<(), RideError> {
-        self.note_change();
-        Ok(())
+        self.write_durable_now().await
     }
 
     /// Writes what a stop would otherwise leave to the window: the document
@@ -936,10 +935,11 @@ impl Conversation {
         self.write_durable_now().await
     }
 
-    /// Notes a change for the snapshot to carry. A window may already be
-    /// open — a stream writing a token at a time — and the write that closes
-    /// it takes every change inside; the first change after one closed opens
-    /// the next. The write is scheduled, never run here.
+    /// Notes a change the window may carry: an increment of the answer being
+    /// written, a token at a time. A crash loses at most the window — the
+    /// tail of a stream, the way the line buffer before it lost the same —
+    /// never a message or a mark, which a caller writes whole through
+    /// [`Self::persist`]. The write is scheduled, never run here.
     fn note_change(&self) {
         if cfg!(test) {
             // A test has no window to wait out: the write runs in place, so
