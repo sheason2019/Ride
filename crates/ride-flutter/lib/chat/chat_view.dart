@@ -848,11 +848,39 @@ class _ChatViewState extends State<ChatView>
       return;
     }
     if (!mounted || fork) return;
-    final text = '${reply['text'] ?? ''}'.trim();
-    if (text.isNotEmpty) {
+    // What the rewind took out comes back as the editor's draft: the last
+    // message a person sent, unchanged and unsent — the inbox holds none of
+    // it, so editing is the only way it goes again.
+    final text = _lastUserText(reply['result']);
+    if (text != null && text.isNotEmpty) {
       _text.text = text;
       _focus.requestFocus();
     }
+  }
+
+  /// The last user message of `result`, the rows a rewind answers with: what
+  /// goes back to the composer for editing. None when the answer holds no
+  /// message a person sent.
+  String? _lastUserText(Object? result) {
+    final rows = result;
+    if (rows is! List) return null;
+    for (final row in rows.reversed) {
+      if (row is! Map) continue;
+      final prompt = row['prompt'];
+      if (prompt is! Map) continue;
+      if (prompt['kind'] != 'provider' || '${prompt['role']}' != 'user') {
+        continue;
+      }
+      final content = prompt['content'];
+      if (content is! List) continue;
+      final words = [
+        for (final block in content)
+          if (block is Map && block['type'] == 'text') '${block['text'] ?? ''}',
+      ];
+      final joined = words.join('\n').trim();
+      if (joined.isNotEmpty) return joined;
+    }
+    return null;
   }
 
   String _plain(Map<String, dynamic> row) => '${row['text'] ?? ''}'.trim();

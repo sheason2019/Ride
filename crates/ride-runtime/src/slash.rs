@@ -310,7 +310,26 @@ pub async fn rewind_to_message(
         Err(err) => return Err(err),
     };
     let head = agent.history().parent_of(record).await?;
-    agent.rewind(head).await
+    let undone = agent.rewind(head).await?;
+    // The messages the rewind took out belong to the editor, not the queue:
+    // the revert gave each its inbox entry back, and a take-in would re-send
+    // it before its writer has changed a word. The entry leaves here — the
+    // text the client already holds is what comes back for editing.
+    for row in &undone {
+        if is_user_prompt(row) {
+            let _ = agent.history().inbox_remove(&row.id.to_string()).await;
+        }
+    }
+    Ok(undone)
+}
+
+/// Whether `row` is a message a person sent: the one a rewind hands back.
+fn is_user_prompt(row: &crate::store::model::prompts::Model) -> bool {
+    matches!(
+        &row.prompt,
+        crate::Prompt::Provider(prompt)
+            if prompt.role == ride_ai::Role::User
+    )
 }
 
 /// Forks `id` at the message `record` and answers the new agent's id. A
