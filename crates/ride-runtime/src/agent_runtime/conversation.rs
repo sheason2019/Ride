@@ -163,6 +163,11 @@ impl Conversation {
         })
         .await
         .map_err(|err| RideError::Io(std::io::Error::other(err.to_string())))??;
+        // The replay leaves a change store fat with every write's
+        // intermediate state — the log's own history, kept beside the
+        // snapshot. Compressing it is a fraction of a millisecond against
+        // the replay's own cost, and every export after it runs lighter.
+        doc.compact_change_store();
         let conversation = Self {
             doc: Arc::new(doc),
             dir,
@@ -1034,6 +1039,12 @@ impl Conversation {
         // the two is then in the snapshot, and the next write adds what it
         // holds again rather than dropping it with the log.
         let next = self.doc.state_vv();
+        // The fold is the one moment a fat change store can be compressed
+        // for free: the export that follows runs a fraction of its cost
+        // over the folded store, and the answer being written waits on
+        // neither. The version stands where it did — compression keeps
+        // every op, and the snapshot names the same one.
+        self.doc.compact_change_store();
         let bytes = self
             .doc
             .export(ExportMode::Snapshot)
