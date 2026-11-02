@@ -527,6 +527,21 @@ const KEEP_WRITES: u32 = 64;
 /// envelope. Base64 is ASCII, so a cut at any byte is a cut at a character.
 const SYNC_PART: usize = 128 * 1024;
 
+/// How long a stream holds a conversation's writes before one frame carries
+/// them: the first wake opens the window, the wakes a burst of writes sends
+/// behind it wait it out, and one export closes it. A busy answer writes a
+/// token at a time and would push a frame — an export, a serialization, a
+/// send — for each; merged, the most it can push is one frame a window,
+/// about sixty-two a second. The sixteen milliseconds are the disk side's
+/// own `KEEP_NOW_WINDOW` (in the history's conversation): a write waits
+/// there to share an fs write with its neighbours, so the frames a client
+/// reads arrive no faster than the durable writes that carry them, and the
+/// two windows close together. The merged frame loses nothing: updates are
+/// exported since the last frame's version and Loro folds them, so what a
+/// client lands on is what frame-by-frame would have left it, later and at
+/// once.
+const PUSH_WINDOW: std::time::Duration = std::time::Duration::from_millis(16);
+
 /// How long the taking of a new agent's conversation whole may wait for the
 /// snapshot a stream opened without a version owes it. A start that hangs
 /// here is a start whose daemon cannot speak 鈥?dead socket, absent daemon 鈥?
@@ -864,7 +879,7 @@ async fn agent_events(
                 Err(_) => return,
             }
         }
-        loop {
+        'stream: loop {
             tokio::select! {
                 // A rewind opens the conversation again, so the stream ends
                 // and the next one reads what the document now holds.
@@ -879,11 +894,42 @@ async fn agent_events(
                     }
                 },
                 Some(()) = writes.recv() => {
+                    // One wake stands for however many writes landed with it,
+                    // and a busy answer sends one a token. The window lets
+                    // the burst gather while the rest of the stream stays
+                    // live — a rewind inside it ends the stream all the
+                    // same — and the export below runs once for the lot.
+                    let window = tokio::time::sleep(PUSH_WINDOW);
+                    tokio::pin!(window);
+                    loop {
+                        tokio::select! {
+                            _ = &mut window => break,
+                            update = updates.recv() => match update {
+                                Ok(AgentRuntimeEvent::HeadMoved { .. }) => break 'stream,
+                                Ok(_) => {}
+                                Err(_) => return,
+                            },
+                            reloaded = reloads.recv() => {
+                                if reloaded.is_ok() {
+                                    put_commands(&live, &workspace.slash.list());
+                                }
+                            },
+                            Some(bytes) = changes.recv() => {
+                                yield AgentEvent::Ephemeral { update: encode(&bytes) };
+                            },
+                        }
+                    }
+                    // The wakes the window held are spent: every write they
+                    // stood for is in the document the export reads. A wake
+                    // that lands later, for a write the export caught anyway,
+                    // stays spent — the version check below lets it through
+                    // as no second frame.
+                    while writes.try_recv().is_ok() {}
                     let Ok(next) = history.version().await else {
                         return;
                     };
                     if next == vv {
-                        continue;
+                        continue 'stream;
                     }
                     let Ok(update) = history.updates_since(&vv).await else {
                         return;
