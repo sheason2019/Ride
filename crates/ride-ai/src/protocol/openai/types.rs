@@ -10,6 +10,7 @@ use crate::types::{
 };
 use schemars::schema::Schema;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 // ----- request --------------------------------------------------------------
 
@@ -211,9 +212,25 @@ impl<'a> ToolCall<'a> {
             kind: "function",
             function: CallFunction {
                 name,
-                arguments: input.to_string(),
+                arguments: wire_arguments(input),
             },
         })
+    }
+}
+
+/// The arguments as the endpoint takes them: JSON text of an object. What a
+/// model's history left a string — its arguments wrapped once more than the
+/// protocol asks, or half-formed — is unwrapped once, and a string that
+/// wraps no object goes out as the empty one: the endpoint reads no other
+/// shape, and a call whose arguments cannot be read is the tool's to
+/// refuse, not the request's to fail.
+fn wire_arguments(input: &Value) -> String {
+    match input {
+        Value::String(text) => match serde_json::from_str::<Value>(text) {
+            Ok(value @ Value::Object(_)) => value.to_string(),
+            _ => "{}".to_string(),
+        },
+        other => other.to_string(),
     }
 }
 
@@ -529,6 +546,45 @@ mod tests {
         assert_eq!(body["messages"][0]["reasoning"], "hmm");
         assert_eq!(body["messages"][0]["content"], "ok");
         assert!(body["messages"][0].get("reasoning_content").is_none());
+    }
+
+    /// A history a model left a string in — its arguments wrapped once more
+    /// than the protocol asks — still goes out as JSON text of an object,
+    /// so a request built from it is one the endpoint accepts.
+    #[test]
+    fn a_tool_calls_string_input_goes_out_as_an_objects_text() {
+        let body = body(&[Prompt::new(
+            Role::Assistant,
+            vec![ContentBlock::ToolCall(crate::types::ToolCall {
+                id: "call_1".into(),
+                name: "persona".into(),
+                input: Value::String(r#"{"name":"摩卡"}"#.into()),
+            })],
+        )]);
+        let arguments = body["messages"][0]["tool_calls"][0]["function"]["arguments"]
+            .as_str()
+            .unwrap();
+        assert_eq!(arguments, r#"{"name":"摩卡"}"#);
+    }
+
+    /// The string a model left holds no JSON at all — its arguments
+    /// half-formed. The request still goes out with an object's text: the
+    /// empty one, which the tool refuses, rather than a string the endpoint
+    /// refuses and the conversation dies on.
+    #[test]
+    fn a_tool_calls_half_formed_string_goes_out_as_the_empty_objects_text() {
+        let body = body(&[Prompt::new(
+            Role::Assistant,
+            vec![ContentBlock::ToolCall(crate::types::ToolCall {
+                id: "call_1".into(),
+                name: "persona".into(),
+                input: Value::String(r#"{"name": 摩卡"#.into()),
+            })],
+        )]);
+        let arguments = body["messages"][0]["tool_calls"][0]["function"]["arguments"]
+            .as_str()
+            .unwrap();
+        assert_eq!(arguments, "{}");
     }
 
     #[test]
