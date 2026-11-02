@@ -520,15 +520,6 @@ fn watching(sender: &ride_runtime::SenderInfo) -> String {
 
 // ---- the serving end ----
 
-/// How much of a conversation's updates a client keeps beside its snapshot
-/// before folding them into a new one.
-const COMPACT_BYTES: u64 = 2 * 1024 * 1024;
-
-/// How many writes one agent's log takes before its size is looked at for a
-/// fold: the look was once an update at a time, and each cost the frame that
-/// carried it a metadata read.
-const KEEP_WRITES: u32 = 64;
-
 /// How much of a conversation sent whole travels in one event: small enough
 /// that a client's progress moves, large enough that the stream is not all
 /// envelope. Base64 is ASCII, so a cut at any byte is a cut at a character.
@@ -1394,72 +1385,70 @@ fn decode(text: &str) -> Result<Vec<u8>, ApiError> {
 /// `update` as the log it joins holds it: base64 and a newline, so no byte
 /// of it can pass for the end of a line and a write cut short is a line that
 /// does not decode.
-fn logged_line(update: &[u8]) -> Vec<u8> {
-    let mut line = base64::engine::general_purpose::STANDARD
-        .encode(update)
-        .into_bytes();
-    line.push(b'\n');
-    line
-}
-
-/// Writes what [`Prompts::keep_update`] hands over, away from the stream
-/// that made it: what a burst of follow frames carried becomes one write a
-/// run, and the log it grows is looked at 鈥?and folded into a snapshot once
-/// past [`COMPACT_BYTES`] 鈥?only each [`KEEP_WRITES`] writes. Lines the
-/// writer still holds when the client dies are lost: the log is a cache of
-/// what the daemon holds, and the next stream rebuilds it.
+/// Writes what [`Prompts::keep_update`] names, away from the stream that
+/// made it: the copy in memory is what moved, and the snapshot on disk
+/// follows at most [`KEEP_WINDOW`] behind — the document whole, rewritten,
+/// never a log replayed. What the window still holds when the client dies is
+/// lost: the snapshot is a cache of what the daemon holds, and the next
+/// stream rebuilds it.
 async fn keep_updates(
     cache: Cache,
     replicas: Arc<std::sync::Mutex<HashMap<String, Replica>>>,
-    mut inbox: tokio::sync::mpsc::UnboundedReceiver<(String, Vec<u8>)>,
+    mut inbox: tokio::sync::mpsc::UnboundedReceiver<String>,
 ) {
-    let mut writes: HashMap<String, u32> = HashMap::new();
-    while let Some(first) = inbox.recv().await {
-        // What is already here joins the batch: frames that arrived while
-        // the last write ran are written with this one, not after it.
-        let mut batch = vec![first];
-        while let Ok(more) = inbox.try_recv() {
-            batch.push(more);
-        }
-        // One write a run: updates of one agent that landed together share
-        // the one open a line each would have taken.
-        let mut runs: Vec<(String, Vec<u8>)> = Vec::new();
-        for (agent, update) in batch {
-            match runs.last_mut() {
-                Some((same, lines)) if same == &agent => {
-                    lines.extend_from_slice(&logged_line(&update));
+    /// How long a moved copy waits for the snapshot that carries it: frames
+    /// that arrive together — a burst of follow-ups — share one rewrite.
+    const KEEP_WINDOW: std::time::Duration = std::time::Duration::from_secs(1);
+
+    // The agents whose copy the disk's snapshot stands behind, and when
+    // their window closes.
+    let mut due: HashMap<String, std::time::Instant> = HashMap::new();
+    loop {
+        // The next window to close, when one is open.
+        let earliest = due.values().copied().min();
+        tokio::select! {
+            batch = inbox.recv() => {
+                let Some(first) = batch else { break };
+                let mut agents = vec![first];
+                while let Ok(more) = inbox.try_recv() {
+                    agents.push(more);
                 }
-                _ => runs.push((agent, logged_line(&update))),
+                let closes = std::time::Instant::now() + KEEP_WINDOW;
+                for agent in agents {
+                    due.entry(agent).or_insert(closes);
+                }
+            }
+            _ = maybe_sleep(earliest), if earliest.is_some() => {
+                let now = std::time::Instant::now();
+                let ready: Vec<String> = due
+                    .iter()
+                    .filter(|(_, at)| **at <= now)
+                    .map(|(agent, _)| agent.clone())
+                    .collect();
+                for agent in ready {
+                    due.remove(&agent);
+                    let snapshot = {
+                        let replicas = replicas
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        replicas.get(&agent).and_then(|replica| replica.snapshot().ok())
+                    };
+                    if let Some(snapshot) = snapshot {
+                        let _ = cache.write(&cache.snapshot(&agent), &snapshot).await;
+                        let _ = tokio::fs::remove_file(cache.updates(&agent)).await;
+                    }
+                }
             }
         }
-        for (agent, lines) in runs {
-            let log = cache.updates(&agent);
-            let _ = cache.append_lines(&log, &lines).await;
-            let counted = writes.entry(agent.clone()).or_insert(0);
-            *counted += 1;
-            if *counted < KEEP_WRITES {
-                continue;
-            }
-            writes.insert(agent.clone(), 0);
-            let grown = tokio::fs::metadata(&log)
-                .await
-                .is_ok_and(|meta| meta.len() > COMPACT_BYTES);
-            if !grown {
-                continue;
-            }
-            let snapshot = {
-                let replicas = replicas
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                replicas
-                    .get(&agent)
-                    .and_then(|replica| replica.snapshot().ok())
-            };
-            if let Some(snapshot) = snapshot {
-                let _ = cache.write(&cache.snapshot(&agent), &snapshot).await;
-                let _ = tokio::fs::remove_file(&log).await;
-            }
-        }
+    }
+}
+
+/// Sleeps until `until`; never settles for None, which the select that calls
+/// this disables anyway.
+async fn maybe_sleep(until: Option<std::time::Instant>) {
+    match until {
+        Some(at) => tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -1550,7 +1539,7 @@ pub struct Prompts {
     /// Where `keep_update` hands an update over: started when the first one
     /// arrives 鈥?an async context, where the writer's task can spawn 鈥?and
     /// shared by every copy of this `Prompts`.
-    disk: Arc<std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<(String, Vec<u8>)>>>,
+    disk: Arc<std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<String>>>,
 }
 
 impl Prompts {
@@ -1702,12 +1691,20 @@ impl Prompts {
         Ok((replica.rows.clone(), replica.view.draft_text()))
     }
 
-    /// The conversation this client kept, with the updates it applied since:
-    /// what a stream opening starts from without asking the daemon.
+    /// The conversation this client kept: what a stream opening starts from
+    /// without asking the daemon.
     async fn open_cached(&self, agent_id: &str) -> Option<Replica> {
         let snapshot = self.cache.read(&self.cache.snapshot(agent_id)).await?;
         let updates = self.cache.updates_since(agent_id).await;
-        Replica::replay(&snapshot, &updates).ok()
+        if updates.is_empty() {
+            return Replica::open(&snapshot).ok();
+        }
+        // A log an earlier keeping left beside the snapshot: replayed once,
+        // here, and folded away — the cache is one file from here on.
+        let replica = Replica::replay(&snapshot, &updates).ok()?;
+        let folded = replica.snapshot().ok()?;
+        self.keep_base(agent_id, &folded).await;
+        Some(replica)
     }
 
     /// Keeps `snapshot` as what this conversation starts from, and drops the
@@ -1720,12 +1717,12 @@ impl Prompts {
         let _ = tokio::fs::remove_file(self.cache.updates(agent_id)).await;
     }
 
-    /// Keeps an update as it is applied, without waiting on the file it
-    /// goes to: the update is handed to the writer behind `disk`, which
-    /// batches what a burst of follow frames carries and writes it in one
-    /// open. A client that dies loses what the writer had not written yet 鈥?
-    /// the copy was a cache, and the next stream rebuilds it from the daemon.
-    fn keep_update(&self, agent_id: &str, update: &[u8]) {
+    /// Notes that the copy moved, without waiting on the file it goes to:
+    /// the writer behind `disk` rewrites the snapshot the copy stands as,
+    /// at most one rewrite a window. A client that dies loses what the
+    /// window held — the copy was a cache, and the next stream rebuilds it
+    /// from the daemon.
+    fn keep_update(&self, agent_id: &str) {
         let writer = self.disk.get_or_init(|| {
             let (writer, inbox) = tokio::sync::mpsc::unbounded_channel();
             tokio::spawn(keep_updates(
@@ -1735,7 +1732,7 @@ impl Prompts {
             ));
             writer
         });
-        let _ = writer.send((agent_id.to_string(), update.to_vec()));
+        let _ = writer.send(agent_id.to_string());
     }
 
     /// Applies the history the stream carried: the rows the conversation now
@@ -1758,7 +1755,7 @@ impl Prompts {
             let (rows, bodies, writing) = replica.apply(&update, true, vv)?;
             (rows, bodies, writing, replica.holds(vv))
         };
-        self.keep_update(agent_id, &update);
+        self.keep_update(agent_id);
         Ok((rows, bodies, writing, caught))
     }
 
