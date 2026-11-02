@@ -602,6 +602,17 @@ impl Conversation {
         Ok(true)
     }
 
+    /// Appends `entry` to the conversation's inbox: the message waits for
+    /// its take-in from here on, and what the append wrote reaches every
+    /// side as the document moved.
+    pub(crate) fn inbox_append(&self, entry: &InboxEntry) -> Result<(), RideError> {
+        let text = serde_json::to_string(entry)
+            .map_err(|err| RideError::Corrupt(format!("inbox entry: {err}")))?;
+        self.doc.get_list(INBOX).push(text).map_err(corrupt)?;
+        self.doc.commit();
+        Ok(())
+    }
+
     /// Takes every entry out of the conversation's inbox: what a rewind
     /// leaves behind — the waiting the revert re-queued, the taken no take-in
     /// will ever remove — so no pass re-sends a message the editor now holds.
@@ -939,7 +950,7 @@ impl Conversation {
     /// the caller to go on with it on disk. A message, a mark, a memory —
     /// what a crash must not lose — waits for the write; the stream of an
     /// answer being written does not (see [`Self::note_change`]).
-    async fn persist(&self) -> Result<(), RideError> {
+    pub(super) async fn persist(&self) -> Result<(), RideError> {
         self.write_durable_now().await
     }
 
