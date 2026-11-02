@@ -1161,6 +1161,8 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get apiKey => 'API Key';
 
+  String get authHeader => 'API Key Header';
+
   @override
   String get apiKeyPlaceholder => 'API key';
 

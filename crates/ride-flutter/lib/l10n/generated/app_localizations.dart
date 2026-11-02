@@ -2180,6 +2180,12 @@ abstract class AppLocalizations {
   /// **'API Key'**
   String get apiKey;
 
+  /// No description provided for @authHeader.
+  ///
+  /// In en, this message translates to:
+  /// **'API Key Header'**
+  String get authHeader;
+
   /// No description provided for @apiKeyPlaceholder.
   ///
   /// In en, this message translates to:
