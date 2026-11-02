@@ -117,18 +117,27 @@ impl Composer {
         }
 
         let outcome = match key.code {
-            KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => {
+            KeyCode::Enter
+                if key.modifiers.intersects(
+                    KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
+                ) =>
+            {
+                // A modified enter is an explicit intent to send: it is never
+                // a pasted burst's trailing newline.
+                self.flush_burst();
+                Outcome::Submit
+            }
+            KeyCode::Char('j') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.insert("\n");
+                Outcome::Continue
+            }
+            KeyCode::Enter => {
                 let now = Instant::now();
                 if !self.paste_burst.append_newline_if_active(now) {
                     self.insert("\n");
                 }
                 Outcome::Continue
             }
-            KeyCode::Char('j') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                self.insert("\n");
-                Outcome::Continue
-            }
-            KeyCode::Enter => self.enter(Instant::now()),
 
             KeyCode::Char(c)
                 if c.eq_ignore_ascii_case(&'v')
@@ -313,26 +322,6 @@ impl Composer {
         self.clamp_cursor();
         self.refresh_slash_state();
         outcome
-    }
-
-    fn enter(&mut self, now: Instant) -> Outcome {
-        let in_slash = commands::is_slash_line(&self.core.input);
-        if !in_slash && self.paste_burst.append_newline_if_active(now) {
-            return Outcome::Continue;
-        }
-        if !in_slash
-            && self
-                .paste_burst
-                .newline_should_insert_instead_of_submit(now)
-        {
-            self.insert("\n");
-            self.paste_burst.extend_window(now);
-            return Outcome::Continue;
-        }
-        if let Some(pasted) = self.paste_burst.flush_before_modified_input() {
-            self.paste(&pasted);
-        }
-        Outcome::Submit
     }
 
     pub fn paste(&mut self, text: &str) {
@@ -1131,11 +1120,13 @@ mod key_tests {
         }
         assert_eq!(app.composer.core.input, "ab");
 
-        let later = std::time::Instant::now() + std::time::Duration::from_millis(200);
         assert_eq!(
-            app.composer.enter(later),
+            handle_editor(
+                &mut app,
+                KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL),
+            ),
             Outcome::Submit,
-            "enter flushes the burst and submits"
+            "a modified enter flushes the burst and submits"
         );
     }
 }

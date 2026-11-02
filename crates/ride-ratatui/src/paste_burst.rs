@@ -146,15 +146,6 @@ impl PasteBurst {
         }
     }
 
-    pub fn newline_should_insert_instead_of_submit(&self, now: Instant) -> bool {
-        let in_burst_window = self.burst_window_until.is_some_and(|until| now <= until);
-        self.is_active() || in_burst_window
-    }
-
-    pub fn extend_window(&mut self, now: Instant) {
-        self.burst_window_until = Some(now + PASTE_ENTER_SUPPRESS_WINDOW);
-    }
-
     pub fn begin_with_retro_grabbed(&mut self, grabbed: String, now: Instant) {
         if !grabbed.is_empty() {
             self.buffer.push_str(&grabbed);
@@ -293,28 +284,12 @@ mod tests {
 
         let t2 = t1 + Duration::from_millis(2);
         assert!(burst.append_newline_if_active(t2));
-        assert!(burst.newline_should_insert_instead_of_submit(t2));
 
         let t3 = burst.next_flush_at().unwrap() + Duration::from_millis(1);
         match burst.flush_if_due(t3) {
             FlushResult::Paste(s) => assert_eq!(s, "ab\n"),
             other => panic!("expected paste, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn enter_after_flush_and_window_submits() {
-        let mut burst = PasteBurst::default();
-        let t0 = Instant::now();
-        let _ = burst.on_plain_char('a', t0);
-        let t1 = t0 + Duration::from_millis(2);
-        let _ = burst.on_plain_char('b', t1);
-        burst.append_char_to_buffer('b', t1);
-
-        let t2 = t1 + PASTE_BURST_ACTIVE_IDLE_TIMEOUT + Duration::from_millis(2);
-        assert!(matches!(burst.flush_if_due(t2), FlushResult::Paste(_)));
-        let later = t0 + Duration::from_millis(200);
-        assert!(!burst.newline_should_insert_instead_of_submit(later));
     }
 
     #[test]
