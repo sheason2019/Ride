@@ -1,0 +1,31 @@
+# Lints for the Flutter client. `flutter_lints` is the base; the rules below
+# are the ones this project holds itself to on top of it — structure (imports,
+# constructors), resource lifetime (subscriptions, sinks) and the small
+# correctness traps the analyzer can see statically.
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  exclude:
+    - build/**
+    - android/**
+    - windows/**
+    - macos/**
+    - lib/src/rust/**
+
+    - rust_builder/cargokit/**
+
+linter:
+  rules:
+    - always_declare_return_types
+    - avoid_print
+    - cancel_subscriptions
+    - close_sinks
+    - directives_ordering
+    - prefer_const_constructors
+    - prefer_const_declarations
+    - prefer_final_fields
+    - prefer_single_quotes
+    - require_trailing_commas
+    - sort_constructors_first
+    - unawaited_futures
+    - use_super_parameters

@@ -1,0 +1,22 @@
+[package]
+name = "ride-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ride"
+path = "src/main.rs"
+
+[dependencies]
+# Argument parsing only. The terminal UI lives in `ride-ratatui`; the
+# daemon/transport lives in `ride-daemon`.
+clap = { version = "4", features = ["derive"] }
+rpassword = "7"
+ride-daemon = { path = "../ride-daemon" }
+ride-ratatui = { path = "../ride-ratatui" }
+
+[dependencies.tokio]
+version = "1"
+features = ["macros", "rt-multi-thread", "signal"]

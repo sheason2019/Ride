@@ -1,0 +1,41 @@
+[package]
+name = "ride-ratatui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+ride-ai = { path = "../ride-ai" }
+pulldown-cmark = { version = "0.13", default-features = false }
+ratatui = "0.30"
+serde_json = "1"
+thiserror = "2"
+unicode-width = "0.2"
+chrono = { workspace = true }
+futures = "0.3"
+# Clipboard + pasted image decoding: the editor accepts image attachments from
+# the system pasteboard on every platform it runs on.
+arboard = "3"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+uuid = { version = "1", features = ["v4"] }
+crossterm = { version = "0.29", features = ["event-stream"] }
+# `rt` is for `#[tokio::test]`; the app itself only needs sync/time/macros.
+tokio = { version = "1", features = ["sync", "time", "macros", "rt"] }
+# The domain object this UI drives. `ride-runtime` never depends back, so the
+# edge is one-way and `ride-flutter` can sit beside this crate talking to
+# `ride-runtime` itself.
+ride-runtime = { path = "../ride-runtime" }
+# The transport host: HTTP/SSE client + machine runtime. The UI consumes its
+# public API only; it does not own the daemon.
+ride-daemon = { path = "../ride-daemon" }
+[target.'cfg(target_os = "macos")'.dependencies]
+# Direct pasteboard access for raw image bytes in the editor.
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-foundation = "0.3"
+
+[dev-dependencies]
+# The paste-burst tests write a real PNG to a scratch dir and type its path.
+tempfile = "3"

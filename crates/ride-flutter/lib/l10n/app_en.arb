@@ -1,0 +1,741 @@
+{
+  "@@locale": "en",
+  "switchDaemon": "Switch daemon",
+  "startingRide": "starting ride...",
+  "daemonStartFailed": "The daemon could not start",
+  "errorDetails": "Error details",
+  "copyErrorDetails": "Copy details",
+  "errorDetailsCopied": "Copied",
+  "errorDetailsHint": "Include these details when reporting the problem.",
+  "failureDaemonRunning": "The daemon is already running.",
+  "failureConfigParse": "config.json could not be parsed.",
+  "failureConfigIo": "config.json could not be read or written.",
+  "failureBind": "The daemon could not bind its port.",
+  "failureTransport": "The daemon could not be reached.",
+  "failureApi": "The daemon refused the request (HTTP {status}).",
+  "@failureApi": {
+    "placeholders": {
+      "status": {
+        "type": "int"
+      }
+    }
+  },
+  "failureStream": "The connection to the daemon broke off.",
+  "failureCredential": "The daemon could not authorize this client.",
+  "failureOther": "The daemon reported a failure.",
+  "failureInvalid": "The request was invalid.",
+  "failureAgentBusy": "The agent is busy.",
+  "failureUnknownAgent": "The agent does not exist.",
+  "failureUnknownStory": "The story does not exist.",
+  "failureUnknownNarrator": "The Narrator save does not exist.",
+  "failureUnknownCharacter": "The character does not exist.",
+  "failureUnknownAsset": "The asset does not exist.",
+  "failureCharacterNameTaken": "That character name is already taken.",
+  "failureAgentNameTaken": "That agent name is already taken.",
+  "failureUnknownModel": "The model is not configured.",
+  "failureNoModel": "The agent has no model.",
+  "failureUnknownRecord": "The record does not exist.",
+  "failureUnknownQuestion": "The question is not waiting for an answer.",
+  "failureUnknownCommand": "The command does not exist.",
+  "failureUsage": "The request could not be completed.",
+  "failureClosed": "The workspace is closed.",
+  "retry": "retry",
+  "messageNotSent": "not sent",
+  "connectToDaemon": "connect to a daemon",
+  "hideSidebar": "Hide the sidebar ({shortcut})",
+  "@hideSidebar": {
+    "placeholders": {
+      "shortcut": {
+        "type": "String"
+      }
+    }
+  },
+  "showSidebar": "Show the sidebar ({shortcut})",
+  "@showSidebar": {
+    "placeholders": {
+      "shortcut": {
+        "type": "String"
+      }
+    }
+  },
+  "closeSidebar": "Close the sidebar",
+  "openSidebar": "Open the sidebar",
+  "newAgent": "New agent",
+  "importBundleAction": "Import…",
+  "stories": "Stories",
+  "agents": "Agents",
+  "settingsTitle": "Settings",
+  "settingsExport": "Export settings",
+  "settingsImport": "Import settings",
+  "settingsSensitiveWarning": "The exported file contains sensitive credentials, including API keys and MCP tokens. Store it securely and do not share it.",
+  "settingsImportConfirm": "Importing replaces this daemon's models, media and MCP servers with the file's. Continue?",
+  "deleteStory": "Delete Story",
+  "deleteStoryTitle": "Delete {name}?",
+  "@deleteStoryTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "deleteStoryBody": "The story, every save it holds, and their casts and conversations are removed. This cannot be undone.",
+  "waitingForAnswer": "Waiting for an answer",
+  "deleteAgent": "Delete agent",
+  "deleteAgentTitle": "Delete {name}?",
+  "@deleteAgentTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "deleteAgentBody": "The agent and its conversation are removed.",
+  "connectDaemonTitle": "Connect to a daemon",
+  "daemonUrlLocalHint": "Leave the URL empty to use this device's daemon.",
+  "daemonUrlInvalid": "That is not a daemon address.",
+  "daemonSecretHint": "secret (only when the daemon asks for one)",
+  "daemonLocal": "This device",
+  "daemonNewConnection": "New connection…",
+  "daemonTokenSaved": "Token saved",
+  "cancel": "cancel",
+  "connect": "connect",
+  "delete": "delete",
+  "close": "close",
+  "slashCommands": "Slash commands",
+  "helpCardHint": "Enter sends, Shift+Enter starts a line. Up on an empty composer takes the newest of the inbox back.",
+  "storyStarted": "Story started",
+  "storyContinued": "Story continued",
+  "scriptUpdated": "The script was updated",
+  "saySomethingToStart": "Say something to start.",
+  "forkFrom": "Fork from",
+  "rewindTo": "Rewind to",
+  "thinking": "Thinking",
+  "elapsedTime": "{value}",
+  "@elapsedTime": {
+    "description": "How long thinking or a tool call has taken, already in a unit chosen by the caller.",
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "toolUnfinished": "unfinished",
+  "toolFailed": "failed",
+  "toolScriptUpdated": "Script updated",
+  "toolScriptUpdating": "Updating the script",
+  "toolStoryPublished": "Story published",
+  "toolStoryPublishing": "Publishing the Story",
+  "toolCastAdded": "Character added",
+  "toolCastAdding": "Adding a character",
+  "toolCastUpdated": "Character updated",
+  "toolCastUpdating": "Updating a character",
+  "toolCastRemoved": "Character removed",
+  "toolCastRemoving": "Removing a character",
+  "toolLogAdded": "Development logged",
+  "toolLogAdding": "Logging the development",
+  "toolLogsRead": "Read the Story log",
+  "toolLogsReading": "Reading the Story log",
+  "toolCastList": "Read the cast",
+  "toolCastListing": "Reading the cast",
+  "toolScriptRead": "Read the script",
+  "toolScriptReading": "Reading the script",
+  "toolInstructionsRead": "Read instructions",
+  "toolInstructionsReading": "Reading instructions",
+  "toolReferenceViewed": "Viewed an image",
+  "toolReferenceViewing": "Viewing an image",
+  "toolMediaRead": "Read the media settings",
+  "toolMediaReading": "Reading the media settings",
+  "toolMediaUpdated": "Updated the media settings",
+  "toolPersonaUpdating": "Updating persona",
+  "toolPersonaUpdated": "Persona updated",
+  "toolPersonaReading": "Reading persona",
+  "toolPersonaRead": "Read persona",
+  "toolMemoryRead": "Read memory",
+  "toolMemoryReading": "Reading memory",
+  "toolMemoryUpdated": "Memory updated",
+  "toolMemoryUpdating": "Updating memory",
+  "toolMediaUpdating": "Updating the media settings",
+  "toolSourcesRead": "Read input sources",
+  "toolSourcesReading": "Reading input sources",
+  "toolSourcesUpdated": "Updated input sources",
+  "toolSourcesUpdating": "Updating input sources",
+  "toolSourcesRemoved": "Removed an input source",
+  "toolSourcesRemoving": "Removing an input source",
+  "toolStoryArchived": "Story archived",
+  "toolStoryArchiving": "Archiving the Story",
+  "toolCommand": "Ran a command",
+  "toolCommandRunning": "Running a command",
+  "toolReadFile": "Read a file",
+  "toolFileReading": "Reading a file",
+  "toolWriteFile": "Wrote a file",
+  "toolFileWriting": "Writing a file",
+  "toolEditFile": "Edited a file",
+  "toolFileEditing": "Editing a file",
+  "toolSearchFiles": "Searched files",
+  "toolFilesSearching": "Searching files",
+  "toolWebSearch": "Searched the web",
+  "toolWebSearching": "Searching the web",
+  "toolReadWeb": "Read a web page",
+  "toolWebReading": "Reading a web page",
+  "toolAgent": "Delegated to an agent",
+  "toolAgentDelegating": "Delegating to an agent",
+  "toolAgentsListed": "Read the agents",
+  "toolAgentsListing": "Reading the agents",
+  "toolReferenceImages": "{count, plural, =1{1 reference image} other{{count} reference images}}",
+  "@toolReferenceImages": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "toolArguments": "Arguments",
+  "toolOutput": "Output",
+  "toolStderr": "Error output",
+  "toolExitCode": "Exit code {code}",
+  "toolTargetInLocation": "{target} in {location}",
+  "@toolTargetInLocation": {
+    "placeholders": {
+      "target": {"type": "String"},
+      "location": {"type": "String"}
+    }
+  },
+  "@toolExitCode": {
+    "placeholders": {
+      "code": {
+        "type": "int"
+      }
+    }
+  },
+  "toolTimedOut": "Timed out",
+  "yesterday": "Yesterday",
+  "reportProgress": "{name} reported new progress",
+  "@reportProgress": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "interrupted": "Interrupted",
+  "messagePlaceholder": "Message…",
+  "attach": "Attach",
+  "attachImage": "Attach an image",
+  "selectModel": "Select model",
+  "switchModel": "Switch model",
+  "modelsLoading": "Loading models…",
+  "loadingConversation": "Loading the conversation",
+  "inSyncWithDaemon": "In sync with the daemon",
+  "catchingUp": "Catching up with the daemon",
+  "daemonOffline": "Daemon offline",
+  "connectingToDaemon": "Connecting to the daemon",
+  "noModelsHint": "Add a provider and model in Settings before sending.",
+  "configureModels": "Configure models",
+  "composerHint": "Enter sends, Shift+Enter for a new line",
+  "interrupt": "Interrupt",
+  "send": "Send",
+  "stop": "Stop",
+  "storyArchived": "Story archived by the agent",
+  "generateStory": "Generate story",
+  "continueStory": "Continue",
+  "filterModels": "filter models",
+  "noModelsConfigured": "No models configured",
+  "noMatchingModel": "No matching model",
+  "thinkingEffort": "Thinking effort",
+  "thinkingEffortDefault": "Default",
+  "thinkingEffortDefaultHint": "Follow the model's own default",
+  "thinkingEffortsHint": "Levels this model accepts; leave all off to follow its default.",
+  "effortLow": "Low",
+  "effortMedium": "Medium",
+  "effortHigh": "High",
+  "effortXHigh": "Extra high",
+  "effortMax": "Max",
+  "effortLowHint": "Light thinking",
+  "effortMediumHint": "Balanced thinking",
+  "effortHighHint": "Deeper thinking",
+  "effortXHighHint": "Extra-deep thinking",
+  "effortMaxHint": "Deepest thinking",
+  "inboxTitle": "Inbox ({count})",
+  "@inboxTitle": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "inboxHint": "↑ in an empty composer takes the newest back",
+  "inboxEarlier": "… {count} earlier",
+  "@inboxEarlier": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "newAgentBlurb": "The first message makes the agent; its name is made for you.",
+  "newAgentPlaceholder": "Type a message to start a new agent…",
+  "noModels": "no models",
+  "oneModelNamed": "1 model: {name}",
+  "@oneModelNamed": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "manyModelsNamed": "{count} models: {names}",
+  "@manyModelsNamed": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "names": {
+        "type": "String"
+      }
+    }
+  },
+  "unknownCommand": "Unknown command. Type /help for the list.",
+  "commandNeedsAgent": "/{name} needs an agent. Send a message to start one first.",
+  "@commandNeedsAgent": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "reloadFailed": "/reload failed: {error}",
+  "@reloadFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "reloadedConfig": "reloaded config.json: {summary}",
+  "@reloadedConfig": {
+    "placeholders": {
+      "summary": {
+        "type": "String"
+      }
+    }
+  },
+  "agentStartFailed": "could not start the agent: {error}",
+  "@agentStartFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "agentUnnamed": "the daemon did not name the agent",
+  "saveUnnamed": "the daemon did not return a save",
+  "makeChoice": "Make a choice",
+  "choiceSkipped": "Skipped",
+  "choiceCancelled": "Cancelled",
+  "questionCount": "{count, plural, =1{1 question} other{{count} questions}}",
+  "@questionCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "sending": "Sending…",
+  "answer": "Answer",
+  "next": "Next",
+  "back": "Back",
+  "otherAnswer": "Other answer…",
+  "saving": "Saving…",
+  "save": "Save",
+  "model": "Model",
+  "referenceImages": "Reference images",
+  "attachment": "Attachment",
+  "preview": "Preview",
+  "storyBlurb": "The script lives here. Each save is a Narrator playing it, with its own cast and logs.",
+  "newSave": "New save",
+  "newSaveBody": "Choose the model this Narrator runs on.",
+  "saveBlurb": "This save's cast and logs. The script stays with the Story.",
+  "continuePlaying": "Continue playing",
+  "savesTab": "Saves",
+  "savesHint": "Right-click or long-press a save to delete it.",
+  "noSavesYet": "No saves yet. Create one to start playing.",
+  "deleteSave": "Delete save",
+  "deleteSaveTitle": "Delete this save?",
+  "deleteSaveBody": "Its cast, logs, and conversation are removed, and this cannot be undone. The Story and its script stay.",
+  "media": "Media",
+  "mediaOn": "Image generation is on",
+  "mediaOff": "Image generation is off",
+  "mediaFlow": "Media flow",
+  "storyDescription": "Script & outline",
+  "notChosen": "not chosen",
+  "storyProfile": "Story profile",
+  "saveDetails": "Save details",
+  "scriptTab": "Script",
+  "castTab": "Cast",
+  "logsTab": "Logs",
+  "scriptFixedNote": "The script is fixed when play begins. Write a new Story to change it.",
+  "noScriptYet": "The script has not been written yet.",
+  "logs": "Story log",
+  "allScopes": "All",
+  "storyLogScope": "Story",
+  "characterLogScope": "Character",
+  "searchLogs": "Search the log…",
+  "allKinds": "All kinds",
+  "logKindChoice": "Choice",
+  "logKindBeat": "Beat",
+  "logKindFact": "Fact",
+  "logKindState": "State",
+  "logKindNote": "Note",
+  "logSourceChoice": "Recorded automatically",
+  "logSourceNarrator": "Written by the Narrator",
+  "logSourceUser": "Written by you",
+  "noLogsYet": "No entries yet.",
+  "loadOlder": "Load older",
+  "cast": "Cast",
+  "castHint": "The Narrator maintains this save's cast as the story unfolds. Put user-specified characters and images in the script and outline.",
+  "noCastYet": "No characters yet.",
+  "edit": "edit",
+  "characterProfile": "Character Profile",
+  "characterDetails": "Character details",
+  "avatar": "Avatar",
+  "characterDetailsNote": "The Narrator maintains this card as the story unfolds.",
+  "persona": "Persona",
+  "noReferenceImages": "No reference images.",
+  "agentSelf": "Persona",
+  "agentSelfNote": "The public profile, persona and long-term memories this agent maintains. Tools write them during conversation; this page only reads them.",
+  "noProfile": "No public profile yet.",
+  "longTermMemory": "Long-term memory",
+  "noMemories": "No long-term memories yet.",
+  "noPersona": "No persona written yet.",
+  "appearance": "Appearance",
+  "appearanceDescription": "Choose how Ride looks on this device.",
+  "colorTheme": "Color theme",
+  "colorThemeDescription": "Follow system appearance or lock to light or dark mode.",
+  "followSystem": "System",
+  "themeLight": "Light",
+  "themeDark": "Dark",
+  "language": "Language",
+  "languageDescription": "Follow the system language or choose one for Ride.",
+  "languageEnglish": "English",
+  "languageChinese": "中文",
+  "mediaSettingsDescription": "Give agents a media generation flow they can use when you ask for images or other media.",
+  "mediaSettingsNote": "Agents and Stories read this when you ask for media. It is the workspace's only media setting.",
+  "mediaFlowHint": "Commands or endpoint, model, output path, and how to import the result…",
+  "mediaFlowRequired": "Media generation needs a flow.",
+  "models": "Models",
+  "modelsDescription": "Configure model providers and the models agents in this workspace can run.",
+  "addProvider": "+ Add provider",
+  "loadingModelConfig": "Loading model configuration…",
+  "noProviders": "No model providers configured.",
+  "mcpServers": "MCP servers",
+  "mcpDescription": "Connect Model Context Protocol servers. Their tools join the tools of top-level agents after the config is saved.",
+  "addMcpServer": "+ Add server",
+  "noMcpServers": "No MCP servers configured.",
+  "mcpServerName": "Server name",
+  "mcpServerNameHint": "e.g. filesystem",
+  "mcpTransport": "Transport",
+  "mcpStdio": "stdio (local process)",
+  "mcpHttp": "HTTP (remote)",
+  "mcpCommand": "Command",
+  "mcpCommandHint": "e.g. npx",
+  "mcpArgs": "Arguments",
+  "mcpArgsHint": "One argument per line",
+  "mcpEnv": "Environment",
+  "mcpEnvHint": "One KEY=VALUE per line",
+  "mcpUrl": "URL",
+  "mcpUrlHint": "https://example.com/mcp",
+  "mcpHeaders": "Headers",
+  "mcpHeadersHint": "One Name: value per line",
+  "mcpEnabled": "Enabled",
+  "mcpDisabled": "disabled",
+  "toolMcp": "MCP tool",
+  "toolMcpRunning": "Calling MCP tool",
+  "untitledMcpServer": "Untitled server",
+  "deleteMcpServer": "Delete server",
+  "mcpServerNameRequired": "Every MCP server must have a name.",
+  "mcpServerNameDuplicate": "Duplicate MCP server name `{name}`.",
+  "@mcpServerNameDuplicate": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "mcpCommandRequired": "MCP server `{name}` needs a command.",
+  "@mcpCommandRequired": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "mcpUrlRequired": "MCP server `{name}` needs a URL.",
+  "@mcpUrlRequired": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "mcpUrlScheme": "MCP server `{name}` needs an http or https URL.",
+  "@mcpUrlScheme": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "mcpBadLine": "MCP server `{name}` has a malformed line: `{line}`.",
+  "@mcpBadLine": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "line": {
+        "type": "String"
+      }
+    }
+  },
+  "mcpKeyDuplicate": "MCP server `{name}` repeats `{key}`.",
+  "@mcpKeyDuplicate": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "key": {
+        "type": "String"
+      }
+    }
+  },
+  "saveFailed": "Save failed: {error}",
+  "@saveFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "loadFailed": "Failed to load config: {error}",
+  "@loadFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "savedConfig": "Saved config.json: {summary}",
+  "@savedConfig": {
+    "placeholders": {
+      "summary": {
+        "type": "String"
+      }
+    }
+  },
+  "providerNameRequired": "Every provider must have a name.",
+  "providerNameDuplicate": "Duplicate provider name `{name}`.",
+  "@providerNameDuplicate": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "providerBaseUrlRequired": "Provider `{name}` must have a Base URL.",
+  "@providerBaseUrlRequired": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "modelNameRequired": "Every model in provider `{provider}` must have a name.",
+  "@modelNameRequired": {
+    "placeholders": {
+      "provider": {
+        "type": "String"
+      }
+    }
+  },
+  "modelNameDuplicate": "Duplicate model name `{name}`.",
+  "@modelNameDuplicate": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "contextWindowField": "context window for `{name}`",
+  "@contextWindowField": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "maxOutputField": "max output tokens for `{name}`",
+  "@maxOutputField": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "invalidPositiveInteger": "Invalid {field}: `{value}` (expected a positive integer).",
+  "@invalidPositiveInteger": {
+    "placeholders": {
+      "field": {
+        "type": "String"
+      },
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "invalidGreaterThanZero": "Invalid {field}: must be greater than 0.",
+  "@invalidGreaterThanZero": {
+    "placeholders": {
+      "field": {
+        "type": "String"
+      }
+    }
+  },
+  "untitledProvider": "Untitled provider",
+  "deleteProvider": "Delete provider",
+  "modelsCount": "MODELS ({count})",
+  "@modelsCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "addModel": "+ Add model",
+  "noModelsInProvider": "No models added to this provider yet.",
+  "untitledModel": "Untitled model",
+  "deleteModel": "Delete model",
+  "providerName": "Provider name",
+  "providerNameHint": "e.g. openai, anthropic",
+  "protocol": "Protocol",
+  "baseUrl": "Base URL",
+  "apiKey": "API Key",
+  "apiKeyPlaceholder": "API key",
+  "hideApiKey": "Hide API key",
+  "showApiKey": "Show API key",
+  "modelName": "Model name",
+  "modelNameHint": "e.g. gpt-5.4, claude-sonnet-4-5",
+  "upstreamId": "Upstream ID (optional)",
+  "upstreamIdHint": "Defaults to model name",
+  "contextWindow": "Context window",
+  "contextWindowHint": "e.g. 200000",
+  "maxOutputTokens": "Max output tokens",
+  "maxOutputHint": "Default 8192",
+  "imageInput": "Image input",
+  "modelCount": "{count, plural, =1{1 model} other{{count} models}}",
+  "@modelCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "ctxCount": "{tokens} ctx",
+  "@ctxCount": {
+    "placeholders": {
+      "tokens": {
+        "type": "String"
+      }
+    }
+  },
+  "outCount": "{tokens} out",
+  "@outCount": {
+    "placeholders": {
+      "tokens": {
+        "type": "String"
+      }
+    }
+  },
+  "vision": "vision",
+  "storyDecisions": "Story decisions",
+  "rewindStory": "Roll back to a decision",
+  "rewindStoryWarning": "Rolling back discards what came after the chosen point, including its logs. This cannot be undone.",
+  "rewindStoryStart": "Before the story began",
+  "rewindStoryStartNote": "Clear the play session and start again from its first scene.",
+  "exportStory": "Export story",
+  "exportAgent": "Export agent",
+  "exportDone": "Export complete",
+  "importDone": "Import complete",
+  "bundleSavedTo": "Saved to {path}",
+  "@bundleSavedTo": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "attachmentSave": "Save attachment",
+  "attachmentSavedTo": "Saved to {path}",
+  "@attachmentSavedTo": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "attachmentDownloadFailed": "The attachment could not be fetched from the daemon.",
+  "importedStory": "Imported story {name} with {saves} saves and {media} media files.",
+  "@importedStory": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "saves": {
+        "type": "int"
+      },
+      "media": {
+        "type": "int"
+      }
+    }
+  },
+  "importedAgent": "Imported agent {name} with {agents} agents and {media} media files.",
+  "@importedAgent": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "agents": {
+        "type": "int"
+      },
+      "media": {
+        "type": "int"
+      }
+    }
+  },
+  "bundleWarnings": "Warnings:\n{warnings}",
+  "@bundleWarnings": {
+    "placeholders": {
+      "warnings": {
+        "type": "String"
+      }
+    }
+  },
+  "storyAdvancing": "Story moves on",
+  "mediaFlowTooLong": "The media flow is at most {max} characters",
+  "@mediaFlowTooLong": {
+    "placeholders": {
+      "max": {
+        "type": "int"
+      }
+    }
+  },
+  "backgroundTasks": "Background tasks {count}",
+  "@backgroundTasks": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "backgroundTasksTitle": "Background tasks",
+  "backgroundTasksEmpty": "No background tasks are running.",
+  "backToParentAgent": "Back to parent agent"
+}

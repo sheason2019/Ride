@@ -1,0 +1,8 @@
+/target
+.env
+.worktrees/
+.superpowers/
+.agents/
+.workbuddy/
+.DS_Store
+.temp/

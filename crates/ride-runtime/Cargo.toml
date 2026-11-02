@@ -1,0 +1,41 @@
+[package]
+name = "ride-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The ride workspace runtime: agents, their history and the tools they carry. No HTTP, no UI."
+
+[dependencies]
+chrono = { workspace = true }
+schemars = "0.8"
+ride-agent = { path = "../ride-agent" }
+ride-ai = { path = "../ride-ai" }
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["fs", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+serde_yaml = "0.9"
+base64 = "0.22"
+sha2 = "0.10"
+loro = "1.17"
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
+rmcp = { version = "3.7", default-features = false, features = [
+    "client",
+    # The TLS provider is ring, chosen by this workspace's own stacks: rmcp
+    # must not pick a second one.
+    "reqwest-tls-no-provider",
+    "transport-child-process",
+    "transport-streamable-http-client-reqwest",
+] }
+# The same ring, taken directly so the process can install it: rmcp's client
+# is built without one and panics when it finds none.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+http = "1"
+
+[dev-dependencies]
+# The unit tests in src/ assert real persistence behaviour (chains, rewinds,
+# model updates), so they build a real store rather than a stub.
+tempfile = "3"

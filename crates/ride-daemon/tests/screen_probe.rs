@@ -1,0 +1,156 @@
+//! The screen the app draws, as the app listens: a client connects, takes
+//! the screen's feed, then selects a conversation — and from then on every
+//! frame of the selected agent's stream reaches that feed and the history a
+//! row reads, without anyone first saying they read either. What a screen
+//! draws is the selected agent's, and nothing else decides whether it is
+//! drawn.
+
+use std::net::SocketAddr;
+use std::path::Path;
+use std::time::Duration;
+
+use ride_daemon::DaemonClient;
+use ride_daemon::prompts::{History, Part};
+
+async fn start_daemon(home: &Path) -> (SocketAddr, ride_daemon::Daemon) {
+    let daemon = ride_daemon::Daemon::new(ride_daemon::DaemonConfig {
+        home: home.to_path_buf(),
+        port: 0,
+        ..Default::default()
+    })
+    .await
+    .expect("daemon");
+    (SocketAddr::from(([127, 0, 0, 1], daemon.port)), daemon)
+}
+
+async fn next_part(screens: &mut tokio::sync::mpsc::UnboundedReceiver<Part>) -> Part {
+    tokio::time::timeout(Duration::from_secs(5), screens.recv())
+        .await
+        .expect("a part in time")
+        .expect("the feed is open")
+}
+
+async fn until_history_moves(history: &tokio::sync::watch::Receiver<History>) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if history.has_changed().unwrap_or(false) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the history moves in time");
+}
+
+/// The selection opens the stream, and the screen is told the listing; a
+/// message the app sends comes back on the stream, and the screen is told
+/// the inbox it landed in — the feed the app took carries the frames, which
+/// it does however late it was taken.
+#[tokio::test]
+async fn the_selected_stream_reaches_the_screen_as_the_app_listens() {
+    let home = tempfile::tempdir().unwrap();
+    let (addr, _daemon) = start_daemon(home.path()).await;
+    let client = DaemonClient::with_files(
+        ride_daemon::RidePaths::new(home.path()),
+        format!("http://{addr}"),
+    );
+
+    let agent = client.agents.create("alice", None, None).await.unwrap();
+    let id = agent.record.id.clone();
+
+    // The app connects, and its events take the screen's feed before any
+    // conversation is selected.
+    let mut screens = client.take_screens().expect("the screen's feed");
+    client.select(&id);
+
+    // The selection opens the stream: the snapshot's progress, then the
+    // screen is told the listing.
+    let mut saw_rows = false;
+    for _ in 0..32 {
+        match next_part(&mut screens).await {
+            Part::Rows { .. } => {
+                saw_rows = true;
+                break;
+            }
+            Part::Sync { .. } | Part::Row { .. } | Part::Text { .. } | Part::Live(_) => continue,
+        }
+    }
+    assert!(saw_rows, "the selection tells the screen the listing");
+
+    // A message the app sends: the inbox of the document takes it, the
+    // daemon hears of the write, and the stream says so. The screen draws
+    // the inbox from the live part.
+    let text = [ride_ai::ContentBlock::Text {
+        text: "where does the stream go".into(),
+    }];
+    client.prompts.chat(&id, &text).await.expect("the send");
+
+    let mut saw_inbox = false;
+    for _ in 0..32 {
+        match next_part(&mut screens).await {
+            Part::Live(live) => {
+                if !live.inbox.is_empty() {
+                    saw_inbox = true;
+                    break;
+                }
+            }
+            Part::Rows { .. } | Part::Sync { .. } | Part::Row { .. } | Part::Text { .. } => {
+                continue;
+            }
+        }
+    }
+    assert!(
+        saw_inbox,
+        "the screen is told of the inbox the write landed in"
+    );
+}
+
+/// The same frames rest in the history a row reads, though the only thing
+/// that ever subscribed did so before any of it arrived — a reader is never
+/// asked whether it reads before the history is kept current for it.
+#[tokio::test]
+async fn the_selected_stream_moves_the_history_a_reader_reads() {
+    let home = tempfile::tempdir().unwrap();
+    let (addr, _daemon) = start_daemon(home.path()).await;
+    let client = DaemonClient::with_files(
+        ride_daemon::RidePaths::new(home.path()),
+        format!("http://{addr}"),
+    );
+
+    let agent = client.agents.create("alice", None, None).await.unwrap();
+    let id = agent.record.id.clone();
+
+    let mut history = client.history();
+    client.select(&id);
+
+    // The stream opens, and the snapshot rests the copy it names: what a row
+    // reads, and the version the stream's next opening declares. The watch
+    // moved once already — the selection starts the history over — so what
+    // this waits for is the copy, not the news.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if client.prompts.version(&id).is_some() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the stream rests the copy in time");
+    history.borrow_and_update();
+
+    // A message sent comes back as a frame of the stream: the watch moves
+    // with it, and the copy this client holds lands on the version the
+    // stream named.
+    let before = client.prompts.version(&id);
+    let text = [ride_ai::ContentBlock::Text { text: "hi".into() }];
+    client.prompts.chat(&id, &text).await.expect("the send");
+
+    until_history_moves(&history).await;
+    let after = client.prompts.version(&id);
+    assert_ne!(
+        before, after,
+        "the write the daemon heard moved the copy it answered"
+    );
+}

@@ -1,0 +1,278 @@
+use crate::session::SessionInfo;
+use ride_daemon::DaemonClient;
+use ride_daemon::agents::{AgentInfo, ModelEntry};
+use ride_daemon::http::ApiError;
+use ride_runtime::InboxItem;
+use ride_runtime::RideConfig;
+use ride_runtime::slash::Slashed;
+
+use crossterm::event::{Event, EventStream, KeyEvent, KeyEventKind, MouseEvent, MouseEventKind};
+use futures::future::{self, BoxFuture, FutureExt};
+use futures::stream::{self, FuturesUnordered, Stream, StreamExt};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+pub enum ClientEvent {
+    Input(InputEvent),
+    Action(ActionResult),
+}
+
+pub enum InputEvent {
+    Key(KeyEvent),
+
+    Paste(String),
+
+    Mouse(MouseEvent),
+
+    LogicScroll(i32),
+
+    Resize(u16, u16),
+}
+
+pub enum ActionResult {
+    /// The answer to a prompt posted to `agent_id` (and the newly created
+    /// agent when the prompt started a new session).
+    Chat {
+        agent_id: String,
+        created: Option<AgentInfo>,
+        result: Result<(), String>,
+    },
+
+    Interrupt {
+        session_id: String,
+        result: Result<bool, ApiError>,
+    },
+
+    /// What was taken back from the inbox: none once it was all taken in.
+    Withdrew {
+        session_id: String,
+        result: Result<Option<InboxItem>, ApiError>,
+    },
+
+    /// A command on an existing session; ignored after switching away.
+    SessionSlashed {
+        session_id: String,
+        result: Result<Slashed, ApiError>,
+    },
+
+    /// The model a session was set to; ignored after switching away.
+    ModelSet {
+        session_id: String,
+        result: Result<(), ApiError>,
+    },
+
+    /// The answer sent to a session's waiting question; ignored after
+    /// switching away.
+    Answered {
+        session_id: String,
+        result: Result<(), ApiError>,
+    },
+
+    /// The models the daemon offers once it has read its config again.
+    Reloaded(Result<Vec<ModelEntry>, ApiError>),
+
+    /// The daemon's config, read for its MCP servers.
+    Mcp(Result<RideConfig, ApiError>),
+
+    DeleteAgent(Result<Vec<String>, ApiError>),
+
+    /// The agent the picker's name form asked for, once the daemon answers.
+    AgentCreated(Result<AgentInfo, ApiError>),
+
+    Reconnected(ReconnectOutcome),
+}
+
+pub enum ReconnectOutcome {
+    Connected {
+        client: DaemonClient,
+        session: Option<SessionInfo>,
+    },
+    NeedSecret {
+        url: String,
+    },
+    Failed {
+        url: String,
+        reason: String,
+    },
+}
+
+#[derive(Clone)]
+pub struct BusHandle {
+    actions: Arc<Mutex<FuturesUnordered<BoxFuture<'static, ClientEvent>>>>,
+}
+
+impl BusHandle {
+    pub fn push_action<F>(&self, fut: F)
+    where
+        F: std::future::Future<Output = ActionResult> + Send + 'static,
+    {
+        self.actions
+            .lock()
+            .expect("actions poisoned")
+            .push(fut.map(ClientEvent::Action).boxed());
+    }
+
+    pub fn push_call<T, F, W>(&self, call: F, wrap: W)
+    where
+        F: std::future::Future<Output = Result<T, ApiError>> + Send + 'static,
+        W: FnOnce(Result<T, ApiError>) -> ActionResult + Send + 'static,
+        T: Send + 'static,
+    {
+        self.push_action(async move { wrap(call.await) });
+    }
+}
+
+pub struct ClientBus {
+    handle: BusHandle,
+    input: Pin<Box<dyn Stream<Item = ClientEvent> + Send>>,
+    input_open: bool,
+}
+
+impl ClientBus {
+    pub fn new() -> Self {
+        Self::with_input(Box::pin(input_stream()))
+    }
+
+    pub fn with_input(input: Pin<Box<dyn Stream<Item = ClientEvent> + Send>>) -> Self {
+        Self {
+            handle: BusHandle {
+                actions: Arc::new(Mutex::new(FuturesUnordered::new())),
+            },
+            input,
+            input_open: true,
+        }
+    }
+
+    pub fn handle(&self) -> BusHandle {
+        self.handle.clone()
+    }
+}
+
+impl Default for ClientBus {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Stream for ClientBus {
+    type Item = ClientEvent;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<ClientEvent>> {
+        let this = &mut *self;
+        if this.input_open {
+            match this.input.as_mut().poll_next(cx) {
+                Poll::Ready(Some(ev)) => return Poll::Ready(Some(ev)),
+                Poll::Ready(None) => this.input_open = false,
+                Poll::Pending => {}
+            }
+        }
+        let mut actions = this.handle.actions.lock().expect("actions poisoned");
+        if let Poll::Ready(Some(ev)) = Pin::new(&mut *actions).poll_next(cx) {
+            return Poll::Ready(Some(ev));
+        }
+        Poll::Pending
+    }
+}
+
+fn input_stream() -> impl Stream<Item = ClientEvent> + Send + 'static {
+    let events = EventStream::new().take_while(|ev| future::ready(ev.is_ok()));
+
+    let mapped = events.filter_map(|ev| async move {
+        match ev {
+            Ok(Event::Key(key))
+                if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) =>
+            {
+                Some(ClientEvent::Input(InputEvent::Key(key)))
+            }
+            Ok(Event::Paste(text)) => Some(ClientEvent::Input(InputEvent::Paste(text))),
+            Ok(Event::Mouse(mouse)) => Some(ClientEvent::Input(InputEvent::Mouse(mouse))),
+            Ok(Event::Resize(w, h)) => Some(ClientEvent::Input(InputEvent::Resize(w, h))),
+            _ => None,
+        }
+    });
+
+    let mapped = Box::pin(mapped);
+
+    stream::unfold((mapped, 0i32), |(mut stream, mut pending)| async move {
+        loop {
+            if pending != 0 {
+                match tokio::time::timeout(Duration::from_millis(1), stream.next()).await {
+                    Ok(Some(ClientEvent::Input(InputEvent::Mouse(m))))
+                        if matches!(m.kind, MouseEventKind::ScrollUp) =>
+                    {
+                        pending += 1;
+                        continue;
+                    }
+                    Ok(Some(ClientEvent::Input(InputEvent::Mouse(m))))
+                        if matches!(m.kind, MouseEventKind::ScrollDown) =>
+                    {
+                        pending -= 1;
+                        continue;
+                    }
+                    _ => {
+                        let out = ClientEvent::Input(InputEvent::LogicScroll(pending));
+                        return Some((out, (stream, 0)));
+                    }
+                }
+            }
+            match stream.next().await {
+                Some(ClientEvent::Input(InputEvent::Mouse(m))) => match m.kind {
+                    MouseEventKind::ScrollUp => pending = 1,
+                    MouseEventKind::ScrollDown => pending = -1,
+                    _ => {
+                        return Some((ClientEvent::Input(InputEvent::Mouse(m)), (stream, pending)));
+                    }
+                },
+                Some(ev) => return Some((ev, (stream, pending))),
+                None => return None,
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+impl BusHandle {
+    pub(crate) fn for_test() -> Self {
+        Self {
+            actions: Arc::new(Mutex::new(FuturesUnordered::new())),
+        }
+    }
+
+    pub(crate) fn pending_actions(&self) -> usize {
+        self.actions.lock().expect("actions poisoned").len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_bus() -> ClientBus {
+        ClientBus::with_input(Box::pin(futures::stream::pending()))
+    }
+
+    #[tokio::test]
+    async fn pushed_actions_are_driven_to_completion() {
+        let mut bus = test_bus();
+        let handle = bus.handle();
+        handle.push_call(
+            async { Err::<bool, _>(ApiError::Other("boom".into())) },
+            |result| ActionResult::Interrupt {
+                session_id: "a1".into(),
+                result,
+            },
+        );
+        match tokio::time::timeout(std::time::Duration::from_secs(2), bus.next())
+            .await
+            .expect("bus stalled")
+            .expect("bus ended")
+        {
+            ClientEvent::Action(ActionResult::Interrupt {
+                result: Err(err), ..
+            }) => assert_eq!(err.to_string(), "boom"),
+            _ => panic!("unexpected event"),
+        }
+    }
+}

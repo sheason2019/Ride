@@ -1,0 +1,301 @@
+use pulldown_cmark::{Options, Parser};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::Line;
+
+use crate::text::CONTENT_PAD;
+use crate::theme::*;
+
+pub fn render_lines(text: &str, width: usize) -> Vec<Line<'static>> {
+    render_uncached(text, width, MD_NORMAL)
+}
+
+pub fn render_lines_styled(text: &str, width: usize, theme: MarkdownTheme) -> Vec<Line<'static>> {
+    render_uncached(text, width, theme)
+}
+
+fn render_uncached(text: &str, width: usize, theme: MarkdownTheme) -> Vec<Line<'static>> {
+    let width = width.max(1);
+    let inner_w = width.saturating_sub(CONTENT_PAD).max(1);
+    let pad = " ".repeat(CONTENT_PAD);
+
+    let mut opts = Options::empty();
+    opts.insert(Options::ENABLE_TABLES);
+    opts.insert(Options::ENABLE_STRIKETHROUGH);
+    let parser = Parser::new_ext(text, opts);
+
+    let mut r = Renderer::new(width, inner_w, pad, theme);
+    for event in parser {
+        r.handle(event);
+    }
+    r.finish();
+    r.out
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+struct InlineStyle {
+    bold: bool,
+    italic: bool,
+    code: bool,
+    link: bool,
+    strike: bool,
+}
+
+impl InlineStyle {
+    fn to_style(self, heading_level: usize, quote: bool, theme: MarkdownTheme) -> Style {
+        if self.code {
+            return Style::default()
+                .bg(theme.inline_code_bg)
+                .fg(theme.inline_code_fg);
+        }
+        let fg = if self.link {
+            theme.link_fg
+        } else if heading_level > 0 {
+            if heading_level <= 3 {
+                theme.heading_fg
+            } else {
+                theme.text_fg
+            }
+        } else if quote {
+            theme.quote_fg
+        } else {
+            theme.text_fg
+        };
+        let mut m = Modifier::empty();
+        if self.bold || heading_level > 0 {
+            m |= Modifier::BOLD;
+        }
+        if self.italic || quote {
+            m |= Modifier::ITALIC;
+        }
+        if self.strike {
+            m |= Modifier::CROSSED_OUT;
+        }
+        let mut s = Style::default().bg(BG).fg(fg);
+        if self.link {
+            s = s.add_modifier(Modifier::UNDERLINED);
+        }
+        if !m.is_empty() {
+            s = s.add_modifier(m);
+        }
+        s
+    }
+}
+
+mod renderer;
+mod table;
+mod wrap;
+
+use renderer::Renderer;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use unicode_width::UnicodeWidthStr;
+
+    fn text_of(lines: &[Line]) -> String {
+        lines
+            .iter()
+            .flat_map(|l| l.spans.iter().map(|s| s.content.as_ref()))
+            .collect::<String>()
+    }
+
+    #[test]
+    fn cjk_text_breaks_between_characters() {
+        let text = "这是一段没有任何空格的中文内容它应该在任意字符处折行而不是作为整块跳到下一行";
+        let lines = render_lines(text, 20);
+        assert!(
+            lines.len() > 3,
+            "a long CJK run must wrap at width, got {}",
+            lines.len()
+        );
+        for l in &lines {
+            let used: usize = l.spans.iter().map(|s| s.content.width()).sum();
+            assert!(used <= 20 + 1, "line over width: {used}");
+        }
+    }
+
+    #[test]
+    fn latin_words_stay_whole_but_cjk_does_not() {
+        let text = "cargo 这行是中文没有空格 test";
+        let lines = render_lines(text, 10);
+        let widths: Vec<usize> = lines
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.width()).sum())
+            .collect();
+        let joined = text_of(&lines);
+        assert!(widths.len() == 4, "{widths:?}");
+        // The Latin words ride whole lines; the CJK run fills the rest by
+        // characters, none of it pushed aside as an unbreakable block.
+        assert!(widths.iter().all(|w| *w <= 11), "{widths:?}");
+        assert!(
+            joined.contains("cargo") && joined.contains("test"),
+            "{joined:?}"
+        );
+    }
+
+    #[test]
+    fn heading_and_paragraph() {
+        let lines = render_lines("# Hello\n\nWorld text.", 80);
+        let t = text_of(&lines);
+        assert!(t.contains("Hello"));
+        assert!(t.contains("World"));
+    }
+
+    #[test]
+    fn code_block_with_lang() {
+        let lines = render_lines("```rust\nfn main() {}\n```", 80);
+        let t = text_of(&lines);
+        assert!(t.contains("fn main()"), "code content: {t}");
+    }
+
+    #[test]
+    fn code_block_wraps_long_lines() {
+        let long_line = "a".repeat(100);
+        let md = format!("```\n{long_line}\n```");
+        let lines = render_lines(&md, 20);
+
+        let t = text_of(&lines);
+        assert_eq!(t.matches('a').count(), 100, "content truncated: {t}");
+
+        assert!(
+            lines.len() > 6,
+            "long code line should wrap across rows: {} lines",
+            lines.len()
+        );
+    }
+
+    #[test]
+    fn inline_code() {
+        let lines = render_lines("Use `cargo build` now.", 80);
+        let t = text_of(&lines);
+        assert!(t.contains("cargo build"));
+    }
+
+    #[test]
+    fn unordered_list() {
+        let lines = render_lines("- apple\n- banana\n- cherry", 80);
+        let t = text_of(&lines);
+        assert!(t.contains("apple") && t.contains("banana") && t.contains("cherry"));
+    }
+
+    #[test]
+    fn ordered_list() {
+        let lines = render_lines("1. first\n2. second", 80);
+        let t = text_of(&lines);
+        assert!(t.contains("first") && t.contains("second"));
+    }
+
+    #[test]
+    fn blockquote() {
+        let lines = render_lines("> wisdom here", 80);
+        let t = text_of(&lines);
+        assert!(t.contains("wisdom") && t.contains("│"));
+    }
+
+    #[test]
+    fn table_basic() {
+        let md = "| Name | Age |\n|------|-----|\n| Alice | 30 |\n| Bob | 25 |";
+        let lines = render_lines(md, 80);
+        let t = text_of(&lines);
+        assert!(t.contains("Name") && t.contains("Alice") && t.contains("Bob"));
+        assert!(t.contains('┌'), "top border");
+        assert!(t.contains('┐'), "top-right corner");
+        assert!(t.contains('└'), "bottom border");
+        assert!(t.contains('┘'), "bottom-right corner");
+        assert!(t.contains('┼'), "row separator");
+    }
+
+    #[test]
+    fn horizontal_rule() {
+        let lines = render_lines("before\n\n---\n\nafter", 80);
+        let t = text_of(&lines);
+        assert!(t.contains("before") && t.contains("after"));
+        assert!(t.contains("─"));
+    }
+
+    #[test]
+    fn bold_italic() {
+        let lines = render_lines("**bold** and *italic*", 80);
+        let t = text_of(&lines);
+        assert!(t.contains("bold") && t.contains("italic"));
+    }
+
+    #[test]
+    fn nested_list() {
+        let md = "- outer\n  - inner";
+        let lines = render_lines(md, 80);
+        let t = text_of(&lines);
+        assert!(t.contains("outer") && t.contains("inner"));
+    }
+
+    #[test]
+    fn empty_input() {
+        let lines = render_lines("", 80);
+        assert!(!lines.is_empty());
+    }
+
+    #[test]
+    fn word_wrap() {
+        let long = "word ".repeat(50);
+        let lines = render_lines(&long, 20);
+        assert!(lines.len() > 1);
+    }
+
+    #[test]
+    fn table_shrinks_wide_columns() {
+        let md = "| short | very long column header |\n|-------|-------------------------|\n| a | bbbbbbbbbbbbbbbbbbb |";
+        let lines = render_lines(md, 40);
+
+        let t = text_of(&lines);
+        assert!(t.contains("│"));
+    }
+
+    #[test]
+    fn table_cjk_unicode_width() {
+        let md = "| 名字 | 年龄 |\n|------|------|\n| 张三 | 30 |\n| 李四 | 25 |";
+        let lines = render_lines(md, 80);
+        let t = text_of(&lines);
+        assert!(t.contains('┌'), "top border");
+        assert!(t.contains('└'), "bottom border");
+        assert!(t.contains("张三") && t.contains("李四"));
+
+        assert!(
+            t.contains("┌──────┬──────┐"),
+            "top border should match CJK width: {t}"
+        );
+    }
+
+    #[test]
+    fn link() {
+        let lines = render_lines("[click](https://example.com)", 80);
+        let t = text_of(&lines);
+        assert!(t.contains("click"));
+    }
+
+    #[test]
+    fn list_item_continuation_aligns_under_content() {
+        let md = "- one two three four five six seven eight nine ten eleven twelve";
+        let lines = render_lines(md, 20);
+        let second: String = lines[1].spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(
+            second.starts_with("  "),
+            "continuation indents under the marker: {second:?}"
+        );
+    }
+
+    #[test]
+    fn cjk_list_item_continuation_aligns() {
+        let md = "- 这是一段很长的中文列表项内容没有空格也会逐字折行并且续行需要对齐到内容列继续输出更多文字";
+        let lines = render_lines(md, 24);
+        let second: String = lines[1].spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(
+            second.starts_with("  "),
+            "CJK continuation indents: {second:?}"
+        );
+        for (i, l) in lines.iter().enumerate().skip(1) {
+            let t: String = l.spans.iter().map(|s| s.content.as_ref()).collect();
+            let w = t.trim_end().width();
+            assert!(w <= 25, "row {i} within width: {w}: {t:?}");
+        }
+    }
+}

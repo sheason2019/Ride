@@ -1,0 +1,21 @@
+[package]
+name = "ride-flutter"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The Flutter view's Rust side: the daemon client, folded into what the screen shows."
+
+[lib]
+crate-type = ["cdylib", "staticlib", "lib"]
+
+[dependencies]
+flutter_rust_bridge = "=2.13.0"
+ride-runtime = { path = "../../ride-runtime" }
+ride-ai = { path = "../../ride-ai" }
+ride-daemon = { path = "../../ride-daemon" }
+chrono = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+uuid = { version = "1", features = ["serde"] }
