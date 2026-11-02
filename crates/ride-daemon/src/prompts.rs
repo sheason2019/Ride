@@ -110,6 +110,12 @@ fn command_slot(agent_id: &str) -> String {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum ClientCommand {
+    /// Sends a message: the daemon appends it to the inbox and takes it in —
+    /// one round trip, the message landing in the chat stream as the
+    /// conversation's own event says it did.
+    Chat {
+        content: Vec<ride_ai::ContentBlock>,
+    },
     Control {
         action: ControlAction,
     },
@@ -250,6 +256,17 @@ async fn run_command(
 ) -> Result<Ack, ServeError> {
     let agent = workspace.runtime(agent_id).await?;
     match command {
+        ClientCommand::Chat { content } => {
+            let entry = ride_runtime::InboxEntry {
+                id: Uuid::new_v4(),
+                content,
+                sent_at: chrono::Utc::now(),
+                taken: None,
+            };
+            agent.history().inbox_append(&entry).await?;
+            consume_inbox(workspace, agent_id, &agent, None).await;
+            Ok(Ack::done(None))
+        }
         ClientCommand::Control { action } => {
             agent.send(InboxItem::Control(action), None).await?;
             Ok(Ack::done(None))
@@ -2028,32 +2045,24 @@ impl Prompts {
         ))
     }
 
-    /// Appends the message to the conversation's inbox, in this client's own
-    /// copy of the document, and answers before anyone has heard of it: a
-    /// screen shows the message from that moment, and the daemon reads it
-    /// when the append arrives 鈥?the same trip the whole store makes, at the
-    /// pace the socket allows. What the daemon takes in leaves the inbox by
-    /// a write of its own, which lands here as any other history does.
+    /// Sends the message to the conversation: one command, the daemon
+    /// appends it to the inbox and takes it in — the message shows in the
+    /// chat stream as the conversation's own event says it did, and the
+    /// inbox a screen lists is what the daemon holds, never a local guess.
     pub async fn chat(
         &self,
         agent_id: &str,
         content: &[ride_ai::ContentBlock],
     ) -> Result<(), ApiError> {
         self.ensure(agent_id).await?;
-        let entry = ride_runtime::InboxEntry {
-            id: Uuid::new_v4(),
-            content: content.to_vec(),
-            sent_at: Utc::now(),
-            taken: None,
-        };
-        let update = {
-            let replicas = self.lock();
-            let replica = replicas
-                .get(agent_id)
-                .ok_or_else(|| ApiError::Other("the conversation was not read".into()))?;
-            replica.view.inbox_append(&entry).map_err(settle)?
-        };
-        self.send_doc_update(agent_id, entry.id, update);
+        self.command(
+            agent_id,
+            ClientCommand::Chat {
+                content: content.to_vec(),
+            },
+        )
+        .await?
+        .into_result()?;
         Ok(())
     }
 

@@ -509,10 +509,6 @@ impl Gui {
                 let id = self.agent()?;
                 let content = prompt_content(&command)?;
                 inner.client.prompts.chat(&id, &content).await?;
-                // The append the send made stands in this client's copy of
-                // the conversation: the inbox shows it now, not when the
-                // daemon first speaks of it.
-                inner.client.refresh_pending(&id);
                 Ok("{}".into())
             }
             "control" => {

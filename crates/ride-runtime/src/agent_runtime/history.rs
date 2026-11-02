@@ -7,6 +7,7 @@
 //! linear: a record's place is the one before it in the list, and what came
 //! after a rewind is gone.
 
+use super::InboxEntry;
 use super::conversation::Conversation;
 use super::prompt;
 use crate::error::RideError;
@@ -143,6 +144,13 @@ impl History {
     /// the document took: nothing left when there was no such message.
     pub async fn inbox_remove(&self, id: &str) -> Result<bool, RideError> {
         self.conversation.inbox_remove(id).await
+    }
+
+    /// Appends `entry` to the conversation's inbox, and keeps what the
+    /// document took: the message waits for its take-in from here on.
+    pub async fn inbox_append(&self, entry: &InboxEntry) -> Result<(), RideError> {
+        self.conversation.inbox_append(entry)?;
+        self.conversation.persist().await
     }
 
     /// Takes every entry out of the conversation's inbox: what a rewind
