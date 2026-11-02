@@ -288,14 +288,25 @@ async fn run_command(
             Ok(Ack::done(None))
         }
         ClientCommand::RewindTo { record } => {
+            // The revert and the clearing are one move, away from the pass
+            // that keeps an inbox moving: awoke between the two, it would
+            // release the orphaned marks and re-send the messages first. A
+            // pass that holds the claim says the rewind is busy — the next
+            // one finds the inbox already clear.
+            if !claim_consuming(agent_id) {
+                return Ok(Ack::failed(ServeError::InvalidRequest(
+                    "the inbox is moving; rewind again in a moment".into(),
+                )));
+            }
+            let _consuming = Consuming(agent_id.to_string());
             let undone =
                 ride_runtime::slash::rewind_to_message(&workspace, agent_id, record).await?;
-            // The revert took each undone message's mark, not its entry: the
-            // entry waits again, and the next pass would re-send the message
-            // exactly as it was. The messages belong to the editor now — the
-            // client holds their text from `undone` — so the waiting entries
-            // leave, and nothing re-sends them.
-            let _ = agent.history().inbox_clear_waiting().await;
+            // The revert is a checkout of the document, and the inbox is part
+            // of the document: what it queued came back, its marks and all.
+            // The messages belong to the editor now — the client holds their
+            // text from `undone` — so the inbox empties, and nothing
+            // re-sends them unchanged.
+            let _ = agent.history().inbox_clear().await;
             Ok(Ack::done(serde_json::to_value(undone).ok()))
         }
         ClientCommand::ForkAt { record } => {
