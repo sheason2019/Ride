@@ -1009,14 +1009,32 @@ impl Conversation {
     async fn write_durable(&self) -> Result<(), RideError> {
         tokio::fs::create_dir_all(&self.dir).await?;
         let doc = self.doc.clone();
-        let bytes = tokio::task::spawn_blocking(move || {
+        let exported = tokio::task::spawn_blocking(move || {
             doc.compact_change_store();
             doc.export(ExportMode::Snapshot)
         })
-        .await
-        .map_err(|err| RideError::Io(std::io::Error::other(err.to_string())))?
-        .map_err(|err| RideError::Corrupt(format!("conversation export: {err}")))?;
-        write(&self.dir.join(SNAPSHOT), &bytes).await?;
+        .await;
+        // A stop races this write: the runtime tears down while a change is
+        // still being kept, and the pool a blocking task needs is already
+        // gone. The export runs here instead — the write that carries a
+        // message never fails for the shutdown of the pool it wanted.
+        let bytes = match exported {
+            Ok(Ok(bytes)) => bytes,
+            Ok(Err(err)) => return Err(RideError::Corrupt(format!("conversation export: {err}"))),
+            Err(_) => {
+                self.doc.compact_change_store();
+                self.doc
+                    .export(ExportMode::Snapshot)
+                    .map_err(|err| RideError::Corrupt(format!("conversation export: {err}")))?
+            }
+        };
+        if write(&self.dir.join(SNAPSHOT), &bytes).await.is_err() {
+            // The pool a tokio file wants is gone with the runtime: the
+            // write goes on regardless, on this thread.
+            let staging = self.dir.join(format!("{SNAPSHOT}.staging"));
+            std::fs::write(&staging, &bytes)?;
+            std::fs::rename(&staging, self.dir.join(SNAPSHOT))?;
+        }
         self.snap.lock().expect("snap lock poisoned").written = Some(Instant::now());
         Ok(())
     }
