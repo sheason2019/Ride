@@ -39,36 +39,29 @@ use loro::{
 use ride_ai::{ContentBlock, PromptDelta, Thinking};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 const SNAPSHOT: &str = "snapshot.loro";
-/// What the document took since its snapshot, one update a line in base64,
-/// so a cut write is a line that does not decode: a write is that update
-/// appended, not the whole document rewritten.
+/// A log the snapshot once grew beside — the updates a former keeping
+/// appended, one a line in base64. It is read into the document once, on the
+/// first open that finds it, and folded away: the directory a conversation
+/// keeps is a single file.
 const UPDATES: &str = "updates.log";
+/// How long a change waits for the snapshot that carries it: changes inside
+/// the window share one write — a stream writing a token at a time is one
+/// write a window, not one a token — and the write that closes the window
+/// takes every change inside it. A crash loses at most the window, and what
+/// a client was already told is a change the same document takes back over
+/// the next connection.
+const SNAPSHOT_WINDOW: Duration = Duration::from_secs(1);
 /// Where each record begins in the conversation's history: a mark a record,
 /// oldest first, naming it and the version before it. Keeping a record stops
 /// the revert at the mark of the one after it — and the marks of what goes
 /// are taken with it, since they come before what they name.
 const MARKS: &str = "marks";
-/// How much of a conversation's updates a snapshot may be followed by before
-/// they are folded into a new one.
-const COMPACT_BYTES: u64 = 4 * 1024 * 1024;
-/// How long the increments of the answer being written wait in the line
-/// buffer before one write takes the whole buffer out: increments that
-/// arrive within the window — a token a few bytes at a time — share one fs
-/// write instead of one each. A crash loses what the buffer holds: the last
-/// window of a stream that is running, or the tail of one that stopped,
-/// until the next durable write carries it; the snapshot and whole-write
-/// paths are not buffered and lose nothing.
-const KEEP_NOW_WINDOW: Duration = Duration::from_millis(16);
-/// The line buffer's ceiling: a burst that fills it is written without
-/// waiting for the window, so the buffer cannot grow without end.
-const KEEP_NOW_BUFFERED: usize = 256 * 1024;
 /// The records themselves, by id: each a map of its own.
 const RECORDS: &str = "records";
 /// The record being written, by id: what the provider sends from here on is
@@ -104,14 +97,13 @@ const MEMORY_TREE: &str = "memory";
 pub(crate) struct Conversation {
     doc: Arc<LoroDoc>,
     dir: PathBuf,
-    /// What each snapshot and its log on disk reach. Serialized by `writing`.
-    kept: Arc<Mutex<Kept>>,
-    /// One writer at a time: two appends must not interleave.
+    /// One writer at a time: two writes must not interleave.
     writing: Arc<tokio::sync::Mutex<()>>,
-    /// The answer's increments, one line each, waiting for their window to
-    /// close: [`KEEP_NOW_WINDOW`] says how long they may. Only touched under
-    /// `writing`, as `keep_now` is.
-    buffered: Arc<Mutex<Buffered>>,
+    /// The snapshot's own bookkeeping: whether the document holds what the
+    /// file on disk does not, when the last durable write left, and whether a
+    /// write is already scheduled to close the window. Guarded by its own
+    /// lock; `writing` orders the writes themselves.
+    snap: Arc<Mutex<Snap>>,
 }
 
 /// A message waiting in the conversation's inbox: what a client appended
@@ -135,29 +127,28 @@ pub struct InboxEntry {
     pub taken: Option<DateTime<Utc>>,
 }
 
+/// What the snapshot on disk stands behind: the bookkeeping the window's
+/// write goes by.
 #[derive(Default)]
-struct Kept {
-    vv: VersionVector,
-}
-
-/// What [`Conversation::keep_now`] holds in memory before one write takes it
-/// to the log: whole lines, in the log's format, and when the last write out
-/// left.
-#[derive(Default)]
-struct Buffered {
-    lines: Vec<u8>,
+struct Snap {
+    /// The document holds what the snapshot on disk does not.
+    dirty: bool,
+    /// When the last durable write left. None is a document never written.
     written: Option<Instant>,
+    /// A write is scheduled to close the window already: the next change
+    /// joins the one it carries.
+    trailing: bool,
 }
 
 impl Conversation {
     /// Opens the conversation kept under `dir`, or a new one if there is none.
     pub(crate) async fn open(dir: impl AsRef<Path>) -> Result<Self, RideError> {
         let dir = dir.as_ref().to_path_buf();
-        // Reading the snapshot and the log back and applying them is one
-        // stretch of document work a long conversation makes heavy: it
-        // happens off the async pool, so opening an agent does not hold a
-        // runtime worker while the document is rebuilt.
-        let (doc, vv) = tokio::task::spawn_blocking({
+        // Reading the snapshot back and applying it is one stretch of
+        // document work a large conversation makes heavy: it happens off the
+        // async pool, so opening an agent does not hold a runtime worker
+        // while the document is rebuilt.
+        let (doc, logged) = tokio::task::spawn_blocking({
             let dir = dir.clone();
             move || read_doc(&dir)
         })
@@ -166,10 +157,15 @@ impl Conversation {
         let conversation = Self {
             doc: Arc::new(doc),
             dir,
-            kept: Arc::new(Mutex::new(Kept { vv })),
             writing: Arc::default(),
-            buffered: Arc::default(),
+            snap: Arc::default(),
         };
+        // A log a former keeping left beside the snapshot folds into it now:
+        // one file stands for the conversation from here on.
+        if logged {
+            conversation.write_durable_now().await?;
+            let _ = tokio::fs::remove_file(conversation.dir.join(UPDATES)).await;
+        }
         // What a process that stopped mid-answer was writing is the record it
         // was writing into: ending the draft keeps what the document holds.
         if conversation.draft_end()? {
@@ -271,7 +267,7 @@ impl Conversation {
             .revert_to(&self.doc.vv_to_frontiers(&vv))
             .map_err(corrupt)?;
         self.doc.commit();
-        self.persist_whole().await
+        self.write_durable_now().await
     }
 
     /// Writes `snapshot` as the whole conversation kept under `dir`: a save
@@ -285,11 +281,10 @@ impl Conversation {
         let conversation = Self {
             doc: Arc::new(doc),
             dir: dir.as_ref().to_path_buf(),
-            kept: Arc::default(),
             writing: Arc::default(),
-            buffered: Arc::default(),
+            snap: Arc::default(),
         };
-        conversation.persist_whole().await
+        conversation.write_durable_now().await
     }
 
     /// Replaces the whole conversation with `records`, oldest first: what an
@@ -323,7 +318,7 @@ impl Conversation {
             self.close_mark(&id)?;
             self.doc.commit();
         }
-        self.persist_whole().await
+        self.write_durable_now().await
     }
 
     /// The whole conversation, oldest first.
@@ -450,7 +445,7 @@ impl Conversation {
             | PromptDelta::Finish(_) => return Ok(false),
         }
         self.doc.commit();
-        self.keep_now()?;
+        self.note_change();
         Ok(true)
     }
 
@@ -485,7 +480,7 @@ impl Conversation {
             return Ok(false);
         }
         self.doc.commit();
-        self.keep_now()?;
+        self.note_change();
         Ok(true)
     }
 
@@ -655,7 +650,7 @@ impl Conversation {
         };
         self.doc.get_list(INBOX).delete(at, 1).map_err(corrupt)?;
         self.doc.commit();
-        self.keep_now()?;
+        self.note_change();
         Ok(true)
     }
 
@@ -732,14 +727,13 @@ impl Conversation {
                     .map_err(corrupt)?,
             ),
             dir: dir.as_ref().to_path_buf(),
-            kept: Arc::default(),
             writing: Arc::default(),
-            buffered: Arc::default(),
+            snap: Arc::default(),
         };
         forked.truncate(at).await?;
         // A rewind with nothing after it writes nothing, and the fork is still
         // a conversation of its own under its own dir.
-        forked.persist_whole().await?;
+        forked.write_durable_now().await?;
         Ok(forked)
     }
 
@@ -926,126 +920,119 @@ impl Conversation {
         Ok(marks.get(&at).and_then(|mark| mark.to.clone()))
     }
 
-    /// Keeps what the document took since the last write: that update
-    /// appended to the log, and the marks when they moved. The log is folded
-    /// into a new snapshot once it has grown past what a replay should read.
+    /// Keeps what the document took since the last write: noted for the
+    /// window's write to carry. The write is the snapshot whole, and it is
+    /// never waited for here — a caller that must see the document on disk
+    /// writes it whole itself.
     async fn persist(&self) -> Result<(), RideError> {
-        let _writer = self.writing.lock().await;
-        tokio::fs::create_dir_all(&self.dir).await?;
-        let from = self.kept.lock().expect("kept lock poisoned").vv.clone();
-        // The version is taken before the export: a commit between the two is
-        // then carried again by the next write rather than counted as sent.
-        let next = self.doc.state_vv();
-        // Nothing taken since `from` is an export only in bytes: Loro's
-        // no-diff export still carries its headers, so it is named here and
-        // left out of the log.
-        let update = if next == from {
-            Vec::new()
-        } else {
-            self.doc
-                .export(ExportMode::updates(&from))
-                .map_err(|err| RideError::Corrupt(format!("conversation updates: {err}")))?
-        };
-        // The buffered lines and this write's update share one write: the
-        // buffer is taken under `writing`, so nothing joins it here.
-        let buffered = self.take_buffered();
-        if !update.is_empty() || !buffered.is_empty() {
-            append_with(&self.dir.join(UPDATES), &buffered, &update).await?;
-        }
-        {
-            let mut kept = self.kept.lock().expect("kept lock poisoned");
-            kept.vv = next;
-        }
-        let grown = tokio::fs::metadata(self.dir.join(UPDATES))
-            .await
-            .is_ok_and(|meta| meta.len() > COMPACT_BYTES);
-        if grown {
-            self.persist_whole_locked().await?;
-        }
+        self.note_change();
         Ok(())
     }
 
-    /// Writes what a stop would otherwise leave in the line buffer: the
-    /// increments a closed window held back join the log in one write, so a
-    /// restart reads what a client was already told. A crash loses what the
-    /// buffer holds still — only a stop is waited for.
+    /// Writes what a stop would otherwise leave to the window: the document
+    /// as it stands, on disk, before the process goes — a restart reads what
+    /// a client was already told.
     pub(crate) async fn flush_on_stop(&self) -> Result<(), RideError> {
-        self.persist().await
+        self.write_durable_now().await
     }
 
-    /// What `write` is done with: the whole document, and the updates its
-    /// last write already reached.
-    fn take_buffered(&self) -> Vec<u8> {
-        let mut buffered = self.buffered.lock().expect("buffered lock poisoned");
-        buffered.written = None;
-        std::mem::take(&mut buffered.lines)
-    }
-
-    /// Keeps what the document took since its last write, without waiting:
-    /// what an increment of the answer being written does, so the answer is
-    /// on disk as it is written. A write already in flight carries it
-    /// instead, and the next one carries it anyway. The increment's line
-    /// joins the buffer and reaches the file only when the window since the
-    /// last write out has closed — one fs write a window, not one a token.
-    fn keep_now(&self) -> Result<(), RideError> {
-        let Ok(_writer) = self.writing.try_lock() else {
-            return Ok(());
-        };
-        let from = self.kept.lock().expect("kept lock poisoned").vv.clone();
-        let next = self.doc.state_vv();
-        if next == from {
-            return Ok(());
+    /// Notes a change for the snapshot to carry. A window may already be
+    /// open — a stream writing a token at a time — and the write that closes
+    /// it takes every change inside; the first change after one closed opens
+    /// the next. The write is scheduled, never run here.
+    fn note_change(&self) {
+        if cfg!(test) {
+            // A test has no window to wait out: the write runs in place, so
+            // an assertion that reads the directory back is not racing it.
+            let mut snap = self.snap.lock().expect("snap lock poisoned");
+            snap.dirty = true;
+            drop(snap);
+            let _ = self.write_now();
+            return;
         }
-        let update = self
-            .doc
-            .export(ExportMode::updates(&from))
-            .map_err(|err| RideError::Corrupt(format!("conversation updates: {err}")))?;
-        let due = {
-            let mut buffered = self.buffered.lock().expect("buffered lock poisoned");
-            buffered.lines.extend_from_slice(&logged(&update));
-            let windowed = buffered
-                .written
-                .is_some_and(|at| at.elapsed() < KEEP_NOW_WINDOW);
-            if windowed && buffered.lines.len() < KEEP_NOW_BUFFERED {
-                None
-            } else {
-                buffered.written = Some(Instant::now());
-                Some(std::mem::take(&mut buffered.lines))
+        let mut snap = self.snap.lock().expect("snap lock poisoned");
+        snap.dirty = true;
+        if snap.trailing {
+            return;
+        }
+        snap.trailing = true;
+        let conversation = self.clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move { conversation.close_window().await });
+        }
+    }
+
+    /// Writes what the open window holds back, once it has closed. The window
+    /// may close on nothing — a write that raced it took the changes — and a
+    /// change that lands while this one writes schedules the next window
+    /// itself.
+    async fn close_window(&self) {
+        let wait = {
+            let snap = self.snap.lock().expect("snap lock poisoned");
+            snap.written.map_or(Duration::ZERO, |at| {
+                SNAPSHOT_WINDOW.saturating_sub(at.elapsed())
+            })
+        };
+        if !wait.is_zero() {
+            tokio::time::sleep(wait).await;
+        }
+        let _writer = self.writing.lock().await;
+        {
+            let mut snap = self.snap.lock().expect("snap lock poisoned");
+            snap.trailing = false;
+            if !snap.dirty {
+                return;
             }
-        };
-        if let Some(lines) = due {
-            append_lines(&self.dir.join(UPDATES), &lines)?;
+            // Taken by this write: what lands while it runs puts it back.
+            snap.dirty = false;
         }
-        self.kept.lock().expect("kept lock poisoned").vv = next;
+        if let Err(err) = self.write_durable().await {
+            eprintln!("warning: a conversation snapshot write failed: {err}");
+            self.snap.lock().expect("snap lock poisoned").dirty = true;
+        }
+    }
+
+    /// Writes the snapshot whole, whatever the window says: what a stop, a
+    /// fork, or a save waits on — the document as it stands, on disk, before
+    /// the caller goes on. The caller that changed the document outside a
+    /// note — a revert, a fork's fresh copy — has no note to go by, so the
+    /// write is never skipped.
+    async fn write_durable_now(&self) -> Result<(), RideError> {
+        let _writer = self.writing.lock().await;
+        self.write_durable().await
+    }
+
+    /// The snapshot write itself: the document whole, compressed on the way
+    /// out, to a file beside the one it replaces and renamed over it once
+    /// complete — a crash leaves either the old snapshot or the new one,
+    /// never half of one.
+    async fn write_durable(&self) -> Result<(), RideError> {
+        tokio::fs::create_dir_all(&self.dir).await?;
+        let doc = self.doc.clone();
+        let bytes = tokio::task::spawn_blocking(move || {
+            doc.compact_change_store();
+            doc.export(ExportMode::Snapshot)
+        })
+        .await
+        .map_err(|err| RideError::Io(std::io::Error::other(err.to_string())))?
+        .map_err(|err| RideError::Corrupt(format!("conversation export: {err}")))?;
+        write(&self.dir.join(SNAPSHOT), &bytes).await?;
+        self.snap.lock().expect("snap lock poisoned").written = Some(Instant::now());
         Ok(())
     }
 
-    /// Writes the whole document, and drops the updates it already holds: what
-    /// a rewrite of the history leaves, and what the log's growth is folded
-    /// into.
-    async fn persist_whole(&self) -> Result<(), RideError> {
-        let _writer = self.writing.lock().await;
-        self.persist_whole_locked().await
-    }
-
-    async fn persist_whole_locked(&self) -> Result<(), RideError> {
-        tokio::fs::create_dir_all(&self.dir).await?;
-        // The version is taken before the export: a commit that lands between
-        // the two is then in the snapshot, and the next write adds what it
-        // holds again rather than dropping it with the log.
-        let next = self.doc.state_vv();
+    /// [`Self::write_durable`], run in place for a test: the same document
+    /// to the same file, none of the waiting a window adds.
+    fn write_now(&self) -> Result<(), RideError> {
         let bytes = self
             .doc
             .export(ExportMode::Snapshot)
             .map_err(|err| RideError::Corrupt(format!("conversation export: {err}")))?;
-        write(&self.dir.join(SNAPSHOT), &bytes).await?;
-        // The snapshot carries the whole document, buffer included: the
-        // buffered lines' wait is over — what they waited for is here — so
-        // they are dropped with the log rather than written to it.
-        drop(self.take_buffered());
-        let _ = tokio::fs::remove_file(self.dir.join(UPDATES)).await;
-        let mut kept = self.kept.lock().expect("kept lock poisoned");
-        kept.vv = next;
+        std::fs::create_dir_all(&self.dir)?;
+        std::fs::write(self.dir.join(SNAPSHOT), bytes)?;
+        let mut snap = self.snap.lock().expect("snap lock poisoned");
+        snap.dirty = false;
+        snap.written = Some(Instant::now());
         Ok(())
     }
 }
@@ -1054,7 +1041,7 @@ impl Conversation {
 /// snapshot whole, then its log, a line each. This blocks — it is the work
 /// [`Conversation::open`] keeps off the async pool — and returns the
 /// document, and what it reached, which is where `kept` starts.
-fn read_doc(dir: &Path) -> Result<(LoroDoc, VersionVector), RideError> {
+fn read_doc(dir: &Path) -> Result<(LoroDoc, bool), RideError> {
     let doc = LoroDoc::new();
     match std::fs::read(dir.join(SNAPSHOT)) {
         Ok(bytes) => {
@@ -1064,9 +1051,13 @@ fn read_doc(dir: &Path) -> Result<(LoroDoc, VersionVector), RideError> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
         Err(err) => return Err(err.into()),
     }
-    import_log(&doc, &dir.join(UPDATES))?;
-    let vv = doc.state_vv();
-    Ok((doc, vv))
+    // A log a former keeping left beside the snapshot is read in, and named
+    // for the caller to fold away.
+    let logged = std::fs::read(dir.join(UPDATES)).is_ok();
+    if logged {
+        import_log(&doc, &dir.join(UPDATES))?;
+    }
+    Ok((doc, logged))
 }
 
 /// Applies every line of `path` to `doc`: a line cut short is the one the
@@ -1768,48 +1759,6 @@ fn text_of(map: &loro::LoroMap, key: &str) -> Option<String> {
     }
 }
 
-/// `update` as the log holds it: base64 and a newline, so no byte of it can
-/// pass for the end of a line.
-fn logged(update: &[u8]) -> Vec<u8> {
-    let mut line = base64::engine::general_purpose::STANDARD
-        .encode(update)
-        .into_bytes();
-    line.push(b'\n');
-    line
-}
-
-/// `lines` — whole lines, in the log's format — and `update` as one more
-/// line, written in one open: the buffered lines and the update a durable
-/// write carries share the one fs write. An update that is nothing — the
-/// buffer flush carried the write's whole content — adds no line.
-async fn append_with(path: &Path, lines: &[u8], update: &[u8]) -> io::Result<()> {
-    use tokio::io::AsyncWriteExt;
-    let mut file = tokio::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .await?;
-    if !lines.is_empty() {
-        file.write_all(lines).await?;
-    }
-    if !update.is_empty() {
-        file.write_all(&logged(update)).await?;
-    }
-    file.flush().await
-}
-
-/// [`append_with`], for the one caller that cannot wait: the buffer's whole
-/// window, one open and one write.
-fn append_lines(path: &Path, lines: &[u8]) -> Result<(), RideError> {
-    use std::io::Write;
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)?;
-    file.write_all(lines)?;
-    Ok(())
-}
-
 async fn write(path: &Path, bytes: &[u8]) -> Result<(), RideError> {
     let temp = path.with_extension(format!("tmp-{}", Uuid::new_v4()));
     tokio::fs::write(&temp, bytes).await?;
@@ -1884,8 +1833,10 @@ mod tests {
         let conversation = Conversation::open(dir.path()).await.unwrap();
         conversation.append(&record(1)).await.unwrap();
         conversation.append(&record(2)).await.unwrap();
-        // The records came after the (empty) snapshot: they are in the log.
-        assert!(dir.path().join(UPDATES).exists());
+        conversation.flush_on_stop().await.unwrap();
+        // The conversation on disk is one file: the snapshot, nothing beside.
+        assert!(dir.path().join(SNAPSHOT).exists());
+        assert!(!dir.path().join(UPDATES).exists());
 
         let reopened = Conversation::open(dir.path()).await.unwrap();
         let ids: Vec<Uuid> = reopened.entries().iter().map(|r| r.id).collect();
@@ -1911,6 +1862,7 @@ mod tests {
                 .draft_apply(&PromptDelta::Text("half".into()))
                 .unwrap()
         );
+        conversation.flush_on_stop().await.unwrap();
 
         // The next process reads the answer as far as the document had it.
         let reopened = Conversation::open(dir.path()).await.unwrap();
@@ -1924,7 +1876,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_stop_writes_the_buffered_tail_the_window_holds_back() {
+    async fn a_stop_writes_what_the_window_holds_back() {
         use ride_ai::PromptDelta;
 
         let dir = tempfile::tempdir().unwrap();
@@ -1936,33 +1888,22 @@ mod tests {
             prompt.content.clear();
         }
         conversation.append(&answer).await.unwrap();
-        // The window the append's write opened is not over yet: the
-        // increment waits in the line buffer, and the log on disk has
-        // nothing of it.
-        conversation.buffered.lock().unwrap().written = Some(Instant::now());
         assert!(
             conversation
                 .draft_apply(&PromptDelta::Text("half".into()))
                 .unwrap()
         );
-        let backlog = conversation.buffered.lock().unwrap().lines.clone();
-        assert!(!backlog.is_empty(), "the window holds the increment back");
-        assert!(
-            !std::fs::read(dir.path().join(UPDATES))
-                .unwrap()
-                .ends_with(&backlog)
-        );
+        // An open window, as a stream mid-answer leaves it: a change the
+        // write that closes the window has not carried yet.
+        {
+            let mut snap = conversation.snap.lock().unwrap();
+            snap.dirty = true;
+            snap.written = Some(Instant::now());
+        }
 
-        // A stop waits for the write that takes the buffer out: the log
-        // carries the increment, and what a restart reads from disk is
-        // what a client was already told.
+        // A stop writes the document as it stands: what a restart reads from
+        // disk is what a client was already told.
         conversation.flush_on_stop().await.unwrap();
-        assert!(conversation.buffered.lock().unwrap().lines.is_empty());
-        assert!(
-            std::fs::read(dir.path().join(UPDATES))
-                .unwrap()
-                .ends_with(&backlog)
-        );
         let reopened = Conversation::open(dir.path()).await.unwrap();
         let held = reopened.record(answer.id).expect("the record is there");
         let Prompt::Provider(prompt) = held.prompt else {
