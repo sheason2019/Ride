@@ -62,20 +62,38 @@ impl<T: TypedTool> Tool for T {
     }
 
     fn call(&self, input: Value) -> BoxStream<'_, ToolEvent> {
-        match serde_json::from_value(input.clone()) {
+        // The schema reads the arguments field by field: a wrong shape
+        // fails with each field named — what it was expected to be, what
+        // came instead — so the model knows exactly what to mend, not
+        // merely that the call was refused.
+        let schema = SchemaSettings::draft07()
+            .with(|settings| settings.inline_subschemas = true)
+            .into_generator()
+            .into_root_schema_for::<T::Input>();
+        let schema = serde_json::to_value(&schema).unwrap_or_default();
+        if let Ok(validator) = jsonschema::validator_for(&schema) {
+            let errors: Vec<String> = validator
+                .iter_errors(&input)
+                .map(|err| field_error(&err))
+                .collect();
+            if !errors.is_empty() {
+                let message = format!(
+                    "参数格式错误，工具 `{}` 没有执行：\n{}\n请修正后重新调用。",
+                    T::NAME,
+                    errors.join("\n")
+                );
+                return stream::iter([ToolEvent::Done(Err(Box::<
+                    dyn std::error::Error + Send + Sync,
+                >::from(message)))])
+                .boxed();
+            }
+        }
+        match serde_json::from_value(input) {
             Ok(input) => self.execute(input),
             Err(err) => {
-                // The arguments did not read as the tool's schema: the call
-                // fails before the tool, and the model is told what it sent,
-                // what the tool takes, and to call again — a wrong shape is
-                // the model's to mend, not the run's to end.
                 let message = format!(
-                    "参数格式错误，工具 `{}` 没有执行：{}\n收到的是{}。\n`{}` 期望的参数：{}\n请用合法 JSON object 重新调用。",
-                    T::NAME,
-                    err,
-                    received_shape(&input),
-                    T::NAME,
-                    expected_shape::<T>()
+                    "参数格式错误，工具 `{}` 没有执行：{err}\n请修正后重新调用。",
+                    T::NAME
                 );
                 stream::iter([ToolEvent::Done(Err(Box::<
                     dyn std::error::Error + Send + Sync,
@@ -86,66 +104,39 @@ impl<T: TypedTool> Tool for T {
     }
 }
 
-/// What the call's input was, in the model's own terms: a string a gateway
-/// wrapped, a bare value, an object of the wrong shape.
-fn received_shape(input: &Value) -> String {
-    match input {
-        Value::String(text) => format!(
-            "一个字符串（{} 字符，可能是整个 JSON 被当成字符串传了）：{}",
-            text.chars().count(),
-            truncate(text, 120)
-        ),
-        Value::Null => "null".into(),
-        Value::Bool(b) => format!("一个布尔值：{b}"),
-        Value::Number(n) => format!("一个数字：{n}"),
-        Value::Array(_) => "一个数组".into(),
-        Value::Object(_) => "一个对象（但字段不符合工具的 schema）".into(),
-    }
-}
-
-/// The tool's input as a line the model can read: its object's fields and
-/// their types, from the schema the tool already declared.
-fn expected_shape<T: TypedTool>() -> String {
-    let schema = SchemaSettings::draft07()
-        .with(|settings| settings.inline_subschemas = true)
-        .into_generator()
-        .into_root_schema_for::<T::Input>();
-    let Some(object) = schema.schema.object.as_ref() else {
-        return "一个 JSON object".into();
-    };
-    let fields: Vec<String> = object
-        .properties
-        .iter()
-        .map(|(name, schema)| {
-            let ty = match schema {
-                Schema::Object(o) => match o.instance_type.as_ref() {
-                    Some(schemars::schema::SingleOrVec::Single(t)) => format!("{t:?}"),
-                    Some(schemars::schema::SingleOrVec::Vec(ts)) => ts
-                        .iter()
-                        .map(|t| format!("{t:?}"))
-                        .collect::<Vec<_>>()
-                        .join("|"),
-                    None => "any".into(),
-                },
-                Schema::Bool(_) => "any".into(),
+/// One field's failure, in the model's own terms: what the field was
+/// expected to be, and what it came as.
+fn field_error(err: &jsonschema::ValidationError<'_>) -> String {
+    let field = err.instance_path.to_string();
+    let field = field.trim_start_matches('/').replace('/', ".");
+    match &err.kind {
+        jsonschema::error::ValidationErrorKind::Type { kind } => {
+            let expected = match kind {
+                jsonschema::error::TypeKind::Single(t) => format!("{t}"),
+                jsonschema::error::TypeKind::Multiple(ts) => format!("{ts:?}")
+                    .trim_start_matches("PrimitiveTypesBitMap(")
+                    .trim_end_matches(')')
+                    .to_string(),
             };
-            format!("{name}({ty})")
-        })
-        .collect();
-    if fields.is_empty() {
-        "一个 JSON object".into()
-    } else {
-        format!("一个 JSON object，字段：{}", fields.join(", "))
+            format!(
+                "field \"{field}\": expect {expected} but got {}",
+                type_of(&err.instance)
+            )
+        }
+        _ => format!("field \"{field}\": {err}"),
     }
 }
 
-/// The start of `text`, cut at a character boundary near `max`.
-fn truncate(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text.into();
+/// The JSON value's kind, in the model's own words.
+fn type_of(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
     }
-    let cut: String = text.chars().take(max).collect();
-    format!("{cut}…")
 }
 
 /// What a call streams: its output as it runs, then its answer.
@@ -194,26 +185,29 @@ mod tests {
         }
     }
 
-    /// A string the model wrapped its arguments in — the shape a gateway
-    /// leaves — fails with what it sent, what the tool takes, and the ask
-    /// to call again.
+    /// A string the model wrapped its arguments in fails with the shape
+    /// the tool takes: an object, where the string came.
     #[tokio::test]
     async fn a_string_input_fails_with_the_shape_the_tool_takes() {
         let message = message_of(Value::String(r#"{"name": 摩卡}"#.into())).await;
-        assert!(message.contains("一个字符串"), "{message}");
+        assert!(
+            message.contains("expect object but got string"),
+            "{message}"
+        );
         assert!(message.contains("probe"), "{message}");
-        assert!(message.contains("name"), "{message}");
-        assert!(message.contains("重新调用"), "{message}");
+        assert!(message.contains("修正后重新调用"), "{message}");
     }
 
-    /// An object of the wrong shape fails the same way: the model is told
-    /// the object did not fit, not only that parsing failed.
+    /// An object of the wrong shape fails field by field: the model is
+    /// told what `name` was expected to be and what came instead.
     #[tokio::test]
-    async fn an_object_of_the_wrong_shape_fails_with_the_fields_the_tool_takes() {
+    async fn an_object_of_the_wrong_shape_fails_field_by_field() {
         let message = message_of(json!({"name": 42})).await;
-        assert!(message.contains("对象"), "{message}");
-        assert!(message.contains("count"), "{message}");
-        assert!(message.contains("重新调用"), "{message}");
+        assert!(
+            message.contains(r#"field "name": expect string but got number"#),
+            "{message}"
+        );
+        assert!(message.contains("修正后重新调用"), "{message}");
     }
 
     /// A call that reads runs the tool: the message never appears.
