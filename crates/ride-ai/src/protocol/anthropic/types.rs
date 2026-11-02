@@ -158,11 +158,19 @@ enum Kind<'a> {
 /// model's history left a string is unwrapped once — the string was the
 /// object, serialized a second time — and what is not a string travels
 /// as it is.
+/// The tool call's input as the endpoint takes it: an object, always. What
+/// a model's history left a string is unwrapped once — the string was the
+/// object, serialized a second time — and a string that wraps no JSON at
+/// all, a model's half-formed arguments, goes out as the empty object: the
+/// endpoint takes no other shape, and a call whose arguments cannot be
+/// read is the tool's to refuse, not the request's to fail. The document
+/// keeps what it kept.
 fn wire_input<S: serde::Serializer>(input: &Value, serializer: S) -> Result<S::Ok, S::Error> {
+    let empty = || Value::Object(Default::default());
     match input {
         Value::String(text) => match serde_json::from_str::<Value>(text) {
             Ok(value) => value.serialize(serializer),
-            Err(_) => input.serialize(serializer),
+            Err(_) => empty().serialize(serializer),
         },
         other => other.serialize(serializer),
     }
@@ -505,6 +513,34 @@ mod tests {
         let body = body(&prompts, &tools);
         let input = &body["messages"][0]["content"][0]["input"];
         assert_eq!(input, &serde_json::json!({"name": "摩卡"}));
+    }
+
+    /// The string a model left holds no JSON at all — its arguments
+    /// half-formed, keys quoted and values bare. The request still goes
+    /// out as an object: the empty one, which the tool refuses, rather
+    /// than the string, which the endpoint refuses and the whole
+    /// conversation dies on.
+    #[test]
+    fn a_tool_calls_half_formed_string_goes_out_as_the_empty_object() {
+        #[derive(schemars::JsonSchema)]
+        struct Probe {}
+
+        let prompts = vec![Prompt::new(
+            Role::User,
+            vec![ContentBlock::ToolCall(ToolCall {
+                id: "toolu_1".into(),
+                name: "persona".into(),
+                input: Value::String(r#"{"name": 摩卡, "description": 猫女仆"#.into()),
+            })],
+        )];
+        let tools = vec![Tool {
+            name: "persona".into(),
+            description: "a probe".into(),
+            input_schema: Schema::Object(schemars::schema_for!(Probe).schema),
+        }];
+        let body = body(&prompts, &tools);
+        let input = &body["messages"][0]["content"][0]["input"];
+        assert_eq!(input, &serde_json::json!({}));
     }
 
     #[test]
