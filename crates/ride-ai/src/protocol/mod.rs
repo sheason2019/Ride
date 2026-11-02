@@ -186,10 +186,14 @@ impl ToolCalls {
 
 impl OpenCall {
     /// The call, stopped, with its arguments parsed. No arguments are an empty
-    /// object. Arguments that do not parse stay text, so the tool's typed input
-    /// fails and its answer carries the error.
+    /// object. An arguments text a model wrapped in a JSON string — a gateway
+    /// that serializes the arguments twice, LongCat among them — is unwrapped
+    /// once, so what the tool receives is the object the model meant. What
+    /// still does not parse stays text, so the tool's typed input fails and
+    /// its answer carries the error.
     fn stop(self) -> PromptDelta {
         let input = match serde_json::from_str(&self.arguments) {
+            Ok(Value::String(text)) => serde_json::from_str(&text).unwrap_or(Value::String(text)),
             Ok(input) => input,
             Err(_) if self.arguments.trim().is_empty() => Value::Object(Default::default()),
             Err(_) => Value::String(self.arguments),
@@ -240,6 +244,27 @@ mod tests {
     #[test]
     fn arguments_that_do_not_parse_stay_as_text() {
         assert_eq!(stopped(&["{oops"]), stop(Value::String("{oops".into())));
+    }
+
+    /// A gateway that serializes the arguments twice — LongCat among them —
+    /// leaves the call's text a JSON string literal. The tool receives the
+    /// object the model meant, not the string around it.
+    #[test]
+    fn arguments_wrapped_in_a_string_are_unwrapped() {
+        assert_eq!(
+            stopped(&["\"{\\\"command\\\":", "\\\"ls\\\"}\""]),
+            stop(serde_json::json!({"command": "ls"}))
+        );
+    }
+
+    /// What the string wraps and is not an object stays text, so the tool's
+    /// typed input fails and its answer carries the error.
+    #[test]
+    fn a_string_that_wraps_no_object_stays_as_text() {
+        assert_eq!(
+            stopped(&["\"just a string\""]),
+            stop(Value::String("just a string".into()))
+        );
     }
 
     #[test]
