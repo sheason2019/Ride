@@ -28,3 +28,10 @@ the worktree up when you are done. Every commit must build: `cargo check
 Use `cargo check` to verify compilation. Do not run `cargo build` and do not run
 `cargo test` unless the user asks. Compilation is the signal you are allowed to
 act on; the rest is scheduled by the user.
+
+## One source of truth
+
+The server checkout `/path/to/ride`, on `main`, is the only place a
+commit lands: work in its worktrees and push from there. Other machines are
+build farms only — they pull from origin and build what the server shipped;
+they never edit or commit.
