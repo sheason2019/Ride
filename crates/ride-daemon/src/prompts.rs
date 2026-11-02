@@ -290,8 +290,12 @@ async fn run_command(
         ClientCommand::RewindTo { record } => {
             let undone =
                 ride_runtime::slash::rewind_to_message(&workspace, agent_id, record).await?;
-            let _ = agent.history().inbox_release_taken().await;
-            consume_inbox(workspace, agent_id, &agent, None).await;
+            // The revert took each undone message's mark, not its entry: the
+            // entry waits again, and the next pass would re-send the message
+            // exactly as it was. The messages belong to the editor now — the
+            // client holds their text from `undone` — so the waiting entries
+            // leave, and nothing re-sends them.
+            let _ = agent.history().inbox_clear_waiting().await;
             Ok(Ack::done(serde_json::to_value(undone).ok()))
         }
         ClientCommand::ForkAt { record } => {
@@ -2141,11 +2145,7 @@ impl Prompts {
     /// this client that: an agent just created has no stream yet, and one
     /// whose document was taken whole had a stream that ended with it. What
     /// the screen watches stays its own stream's to carry.
-    pub(crate) async fn command(
-        &self,
-        agent_id: &str,
-        command: ClientCommand,
-    ) -> Result<Ack, ApiError> {
+    pub async fn command(&self, agent_id: &str, command: ClientCommand) -> Result<Ack, ApiError> {
         let answered = self.ask(agent_id, command).await;
         // The socket this wait opened is done with: none is left open behind
         // a command, and the next one takes its place.

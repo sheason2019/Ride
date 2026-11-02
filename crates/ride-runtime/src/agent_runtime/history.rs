@@ -145,6 +145,13 @@ impl History {
         self.conversation.inbox_remove(id).await
     }
 
+    /// Takes every entry that waits out of the conversation's inbox: what a
+    /// rewind restored to waiting, its message handed back for editing, so
+    /// no pass re-sends it unchanged.
+    pub async fn inbox_clear_waiting(&self) -> Result<(), RideError> {
+        self.conversation.inbox_clear_waiting().await
+    }
+
     /// Marks the message `id` taken by the queue, at `at`: the entry stays in
     /// the inbox, waiting only for the take-in whose write removes it.
     pub async fn inbox_mark_taken(
