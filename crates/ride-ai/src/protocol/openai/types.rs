@@ -34,11 +34,13 @@ impl<'a> Request<'a> {
             max_tokens: model.max_output_tokens,
             reasoning_effort: model.effort,
             // An empty prompt says nothing, and the API refuses an empty message.
-            messages: prompts
-                .iter()
-                .filter(|p| !p.content.is_empty())
-                .flat_map(Vec::<Message>::from)
-                .collect(),
+            messages: mend_broken_calls(
+                prompts
+                    .iter()
+                    .filter(|p| !p.content.is_empty())
+                    .flat_map(Vec::<Message>::from)
+                    .collect(),
+            ),
             tools: tools.iter().map(FunctionTool::from).collect(),
             stream: true,
             stream_options: StreamOptions {
@@ -46,6 +48,103 @@ impl<'a> Request<'a> {
             },
         }
     }
+}
+
+/// The conversation with its broken calls mended: a tool call whose
+/// arguments read as no JSON travels as no call at all. It and the result
+/// that answered it become one note, in the model's own words, saying what
+/// was sent, that the tool never ran, and to call again — the model meets
+/// its own failure as words.
+fn mend_broken_calls(messages: Vec<Message<'_>>) -> Vec<Message<'_>> {
+    let mut broken = std::collections::HashSet::new();
+    for message in &messages {
+        if let Message::Assistant { tool_calls, .. } = message {
+            for call in tool_calls {
+                let reads_as_object = serde_json::from_str::<Value>(&call.function.arguments)
+                    .is_ok_and(|v| v.is_object());
+                if !reads_as_object {
+                    broken.insert(call.id.to_string());
+                }
+            }
+        }
+    }
+    if broken.is_empty() {
+        return messages;
+    }
+    let mut mended = Vec::with_capacity(messages.len());
+    for message in messages {
+        match message {
+            Message::Assistant {
+                content,
+                tool_calls,
+                reasoning,
+            } => {
+                let mut notes = Vec::new();
+                let kept: Vec<ToolCall> = tool_calls
+                    .into_iter()
+                    .filter(|call| {
+                        if broken.contains(call.id) {
+                            notes.push(mend_note(&call.function.name, &call.function.arguments));
+                            false
+                        } else {
+                            true
+                        }
+                    })
+                    .collect();
+                if content.is_some() || !kept.is_empty() {
+                    mended.push(Message::Assistant {
+                        content,
+                        tool_calls: kept,
+                        reasoning,
+                    });
+                }
+                mended.extend(
+                    notes
+                        .into_iter()
+                        .map(|note| Message::Note { content: note }),
+                );
+            }
+            Message::Tool {
+                tool_call_id,
+                name,
+                content,
+            } => {
+                if !broken.contains(tool_call_id) {
+                    mended.push(Message::Tool {
+                        tool_call_id,
+                        name,
+                        content,
+                    });
+                }
+            }
+            other => mended.push(other),
+        }
+    }
+    mended
+}
+
+/// The note a broken call becomes, in words the model can act on.
+fn mend_note(name: &str, arguments: &str) -> String {
+    let received = if arguments.trim_start().starts_with('"') {
+        format!(
+            "一个 JSON 字符串（{} 字符）：{}",
+            arguments.chars().count(),
+            truncate(arguments, 160)
+        )
+    } else {
+        format!("一段不是 JSON 的文本：{}", truncate(arguments, 160))
+    };
+    format!(
+        "工具调用未执行：你调用 `{name}` 的参数不是合法 JSON object（收到的是{received}）。请用合法 JSON object 重新调用。"
+    )
+}
+
+/// The start of `text`, cut at a character boundary near `max`.
+fn truncate(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.into();
+    }
+    format!("{}…", text.chars().take(max).collect::<String>())
 }
 
 #[derive(Serialize)]
@@ -73,6 +172,12 @@ enum Message<'a> {
     Tool {
         tool_call_id: &'a str,
         name: &'a str,
+        content: String,
+    },
+    /// What a tool call whose arguments read as no JSON became: the call
+    /// and the result that answered it, as words the model can act on.
+    #[serde(rename = "user")]
+    Note {
         content: String,
     },
 }
@@ -212,25 +317,9 @@ impl<'a> ToolCall<'a> {
             kind: "function",
             function: CallFunction {
                 name,
-                arguments: wire_arguments(input),
+                arguments: input.to_string(),
             },
         })
-    }
-}
-
-/// The arguments as the endpoint takes them: JSON text of an object. What a
-/// model's history left a string — its arguments wrapped once more than the
-/// protocol asks, or half-formed — is unwrapped once, and a string that
-/// wraps no object goes out as the empty one: the endpoint reads no other
-/// shape, and a call whose arguments cannot be read is the tool's to
-/// refuse, not the request's to fail.
-fn wire_arguments(input: &Value) -> String {
-    match input {
-        Value::String(text) => match serde_json::from_str::<Value>(text) {
-            Ok(value @ Value::Object(_)) => value.to_string(),
-            _ => "{}".to_string(),
-        },
-        other => other.to_string(),
     }
 }
 
@@ -549,42 +638,49 @@ mod tests {
     }
 
     /// A history a model left a string in — its arguments wrapped once more
-    /// than the protocol asks — still goes out as JSON text of an object,
-    /// so a request built from it is one the endpoint accepts.
+    /// than the protocol asks — travels as no call at all: the call and the
+    /// result that answered it become one note, saying what was sent, that
+    /// the tool never ran, and to call again.
     #[test]
-    fn a_tool_calls_string_input_goes_out_as_an_objects_text() {
-        let body = body(&[Prompt::new(
-            Role::Assistant,
-            vec![ContentBlock::ToolCall(crate::types::ToolCall {
-                id: "call_1".into(),
-                name: "persona".into(),
-                input: Value::String(r#"{"name":"摩卡"}"#.into()),
-            })],
-        )]);
-        let arguments = body["messages"][0]["tool_calls"][0]["function"]["arguments"]
-            .as_str()
-            .unwrap();
-        assert_eq!(arguments, r#"{"name":"摩卡"}"#);
-    }
-
-    /// The string a model left holds no JSON at all — its arguments
-    /// half-formed. The request still goes out with an object's text: the
-    /// empty one, which the tool refuses, rather than a string the endpoint
-    /// refuses and the conversation dies on.
-    #[test]
-    fn a_tool_calls_half_formed_string_goes_out_as_the_empty_objects_text() {
-        let body = body(&[Prompt::new(
-            Role::Assistant,
-            vec![ContentBlock::ToolCall(crate::types::ToolCall {
-                id: "call_1".into(),
-                name: "persona".into(),
-                input: Value::String(r#"{"name": 摩卡"#.into()),
-            })],
-        )]);
-        let arguments = body["messages"][0]["tool_calls"][0]["function"]["arguments"]
-            .as_str()
-            .unwrap();
-        assert_eq!(arguments, "{}");
+    fn a_tool_calls_string_input_becomes_a_note_the_model_can_read() {
+        let body = body(&[
+            Prompt::new(
+                Role::Assistant,
+                vec![ContentBlock::ToolCall(crate::types::ToolCall {
+                    id: "call_1".into(),
+                    name: "persona".into(),
+                    input: Value::String(r#"{"name": 摩卡"#.into()),
+                })],
+            ),
+            Prompt::new(
+                Role::ToolResult,
+                vec![ContentBlock::ToolResult(crate::types::ToolResult {
+                    tool_use_id: "call_1".into(),
+                    name: "persona".into(),
+                    content: vec![plain("invalid type: string")],
+                    is_error: true,
+                    started_at: None,
+                    ended_at: None,
+                })],
+            ),
+        ]);
+        let messages = body["messages"].as_array().unwrap();
+        let mut note = None;
+        for message in messages {
+            assert!(
+                message.get("tool_calls").is_none(),
+                "a broken call travels as no call"
+            );
+            if message["role"] == "user" {
+                if let Some(text) = message["content"].as_str() {
+                    note = Some(text.to_string());
+                }
+            }
+        }
+        let note = note.expect("the broken call becomes a note");
+        assert!(note.contains("persona"), "{note}");
+        assert!(note.contains("字符串"), "{note}");
+        assert!(note.contains("重新调用"), "{note}");
     }
 
     #[test]

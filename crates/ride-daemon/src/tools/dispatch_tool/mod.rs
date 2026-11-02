@@ -524,10 +524,7 @@ mod tests {
         std::fs::write(&file, "fn main() {}\n").unwrap();
         let path = file.to_string_lossy().into_owned();
         let root = dir.path().to_string_lossy().into_owned();
-        let read = Read {
-            vision: false,
-            cwd: None,
-        };
+        let read = Read { cwd: None };
 
         let (_, page) = call(&read, json!({ "path": path, "limit": 10 })).await;
         assert!(page.unwrap().contains("fn main"));
@@ -561,7 +558,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.txt"), "hello").unwrap();
         let read = Read {
-            vision: false,
             cwd: Some(dir.path().to_path_buf()),
         };
         let (_, page) = call(&read, json!({ "path": "a.txt" })).await;
@@ -569,7 +565,6 @@ mod tests {
 
         std::fs::create_dir(dir.path().join("missing")).unwrap();
         let missing = Read {
-            vision: false,
             cwd: Some(dir.path().join("missing")),
         };
         let err = call(&missing, json!({ "path": "gone.txt" }))

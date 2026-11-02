@@ -21,7 +21,7 @@ pub(super) struct Request<'a> {
     max_tokens: u32,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     system: Vec<Block<'a>>,
-    messages: Vec<Message<'a>>,
+    messages: Vec<Conversation<'a>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<WireTool<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -46,13 +46,16 @@ impl<'a> Request<'a> {
 
         // Turns alternate, so adjacent turns of one role merge: tool answers and
         // the user's words after them are one user turn.
-        let mut messages: Vec<Message> = Vec::with_capacity(prompts.len());
+        let mut messages: Vec<Conversation> = Vec::with_capacity(prompts.len());
         for message in prompts.iter().filter_map(Message::from_prompt) {
             match messages.last_mut() {
-                Some(last) if last.role == message.role => last.content.extend(message.content),
-                _ => messages.push(message),
+                Some(Conversation::Carried(last)) if last.role == message.role => {
+                    last.content.extend(message.content)
+                }
+                _ => messages.push(Conversation::Carried(message)),
             }
         }
+        let messages = mend_broken_calls(messages);
 
         let mut request = Request {
             model: &model.id,
@@ -66,7 +69,6 @@ impl<'a> Request<'a> {
         request.cache_breakpoints();
         request
     }
-
     /// Prompt caching: a breakpoint on the last system block, on the last tool,
     /// and on the newest block of the conversation.
     fn cache_breakpoints(&mut self) {
@@ -75,7 +77,10 @@ impl<'a> Request<'a> {
             self.tools.last_mut().map(|t| &mut t.cache_control),
             self.messages
                 .last_mut()
-                .and_then(|m| m.content.last_mut())
+                .and_then(|m| match m {
+                    Conversation::Carried(message) => message.content.last_mut(),
+                    Conversation::Note(_) => None,
+                })
                 .map(|b| &mut b.cache_control),
         ];
         for cache_control in breakpoints.into_iter().flatten() {
@@ -84,10 +89,130 @@ impl<'a> Request<'a> {
     }
 }
 
+/// The conversation with its broken calls mended: a tool call whose
+/// arguments read as no JSON — a model that wrapped them in a string, or
+/// left them half-formed — travels as no call at all. It and the result
+/// that answered it become one note, in the model's own words, saying what
+/// was sent, that the tool never ran, and to call again: the model meets
+/// its own failure and can mend its ways, rather than a call whose
+/// arguments were quietly replaced.
+fn mend_broken_calls(messages: Vec<Conversation<'_>>) -> Vec<Conversation<'_>> {
+    let mut broken = std::collections::HashSet::new();
+    for message in &messages {
+        if let Conversation::Carried(Message { content, .. }) = message {
+            for block in content {
+                if let Kind::ToolUse { id, input, .. } = &block.kind
+                    && !input.is_object()
+                {
+                    broken.insert(id.clone());
+                }
+            }
+        }
+    }
+    if broken.is_empty() {
+        return messages;
+    }
+    let mut mended = Vec::with_capacity(messages.len());
+    for message in messages {
+        let Conversation::Carried(Message { role, content }) = message else {
+            mended.push(message);
+            continue;
+        };
+        let mut notes = Vec::new();
+        let kept: Vec<Block> = content
+            .into_iter()
+            .filter(|block| match &block.kind {
+                Kind::ToolUse { id, name, input } if broken.contains(id) => {
+                    notes.push(mend_note(name, input));
+                    false
+                }
+                Kind::ToolResult { tool_use_id, .. } if broken.contains(tool_use_id) => false,
+                _ => true,
+            })
+            .collect();
+        if !kept.is_empty() {
+            mended.push(Conversation::Carried(Message {
+                role,
+                content: kept,
+            }));
+        }
+        mended.extend(notes.into_iter().map(Conversation::Note));
+    }
+    mended
+}
+
+/// The note a broken call becomes, in words the model can act on.
+fn mend_note(name: &str, input: &Value) -> String {
+    let received = match input {
+        Value::String(text) => format!(
+            "一个 JSON 字符串（{} 字符）：{}",
+            text.chars().count(),
+            truncate(text, 160)
+        ),
+        other => format!("一个{}", json_type_name(other)),
+    };
+    format!(
+        "工具调用未执行：你调用 `{name}` 的参数不是合法 JSON object（收到的是{received}）。请用合法 JSON object 重新调用。"
+    )
+}
+
+/// The JSON value's kind, in the model's own words.
+fn json_type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "布尔值",
+        Value::Number(_) => "数字",
+        Value::String(_) => "字符串",
+        Value::Array(_) => "数组",
+        Value::Object(_) => "对象",
+    }
+}
+
+/// The start of `text`, cut at a character boundary near `max`.
+fn truncate(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.into();
+    }
+    format!("{}…", text.chars().take(max).collect::<String>())
+}
+
 #[derive(Serialize)]
 struct Message<'a> {
     role: WireRole,
     content: Vec<Block<'a>>,
+}
+
+/// A message of the conversation: one the prompts carried, or a note this
+/// request writes — what a tool call whose arguments read as no JSON became,
+/// so the model meets its own failure as words, not as a call with its
+/// arguments quietly replaced.
+enum Conversation<'a> {
+    Carried(Message<'a>),
+    Note(String),
+}
+
+impl Serialize for Conversation<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct NoteWire<'a> {
+            role: &'a str,
+            content: Vec<NoteBlock<'a>>,
+        }
+        #[derive(Serialize)]
+        struct NoteBlock<'a> {
+            #[serde(rename = "type")]
+            kind: &'a str,
+            text: &'a str,
+        }
+        match self {
+            Conversation::Carried(message) => message.serialize(serializer),
+            Conversation::Note(text) => NoteWire {
+                role: "user",
+                content: vec![NoteBlock { kind: "text", text }],
+            }
+            .serialize(serializer),
+        }
+    }
 }
 
 #[derive(Serialize, Clone, Copy, PartialEq, Eq)]
@@ -140,11 +265,6 @@ enum Kind<'a> {
     ToolUse {
         id: &'a str,
         name: &'a str,
-        /// What goes on the wire: an object, always. A history a model left
-        /// a string in — its arguments wrapped once more than the protocol
-        /// asks — is unwrapped here, so a request built from it stays one
-        /// the endpoint accepts. The document keeps what it kept.
-        #[serde(serialize_with = "wire_input")]
         input: &'a Value,
     },
     ToolResult {
@@ -152,28 +272,6 @@ enum Kind<'a> {
         content: Vec<Block<'a>>,
         is_error: bool,
     },
-}
-
-/// The tool call's input as the endpoint takes it: an object. What a
-/// model's history left a string is unwrapped once — the string was the
-/// object, serialized a second time — and what is not a string travels
-/// as it is.
-/// The tool call's input as the endpoint takes it: an object, always. What
-/// a model's history left a string is unwrapped once — the string was the
-/// object, serialized a second time — and a string that wraps no JSON at
-/// all, a model's half-formed arguments, goes out as the empty object: the
-/// endpoint takes no other shape, and a call whose arguments cannot be
-/// read is the tool's to refuse, not the request's to fail. The document
-/// keeps what it kept.
-fn wire_input<S: serde::Serializer>(input: &Value, serializer: S) -> Result<S::Ok, S::Error> {
-    let empty = || Value::Object(Default::default());
-    match input {
-        Value::String(text) => match serde_json::from_str::<Value>(text) {
-            Ok(value) => value.serialize(serializer),
-            Err(_) => empty().serialize(serializer),
-        },
-        other => other.serialize(serializer),
-    }
 }
 
 impl<'a> Block<'a> {
@@ -490,57 +588,60 @@ mod tests {
     }
 
     /// A history a model left a string in — its arguments wrapped once more
-    /// than the protocol asks — still goes out as an object, so a request
-    /// built from it is one the endpoint accepts.
+    /// than the protocol asks — travels as no call at all: the call and the
+    /// result that answered it become one note, saying what was sent, that
+    /// the tool never ran, and to call again. The model meets its own
+    /// failure as words.
     #[test]
-    fn a_tool_calls_string_input_goes_out_as_an_object() {
+    fn a_tool_calls_string_input_becomes_a_note_the_model_can_read() {
         #[derive(schemars::JsonSchema)]
         struct Probe {}
 
-        let prompts = vec![Prompt::new(
-            Role::User,
-            vec![ContentBlock::ToolCall(ToolCall {
-                id: "toolu_1".into(),
-                name: "persona".into(),
-                input: Value::String(r#"{"name":"摩卡"}"#.into()),
-            })],
-        )];
+        let prompts = vec![
+            Prompt::new(
+                Role::Assistant,
+                vec![ContentBlock::ToolCall(ToolCall {
+                    id: "toolu_1".into(),
+                    name: "persona".into(),
+                    input: Value::String(r#"{"name": 摩卡"#.into()),
+                })],
+            ),
+            Prompt::new(
+                Role::ToolResult,
+                vec![ContentBlock::ToolResult(crate::types::ToolResult {
+                    tool_use_id: "toolu_1".into(),
+                    name: "persona".into(),
+                    content: vec![plain("invalid type: string")],
+                    is_error: true,
+                    started_at: None,
+                    ended_at: None,
+                })],
+            ),
+        ];
         let tools = vec![Tool {
             name: "persona".into(),
             description: "a probe".into(),
             input_schema: Schema::Object(schemars::schema_for!(Probe).schema),
         }];
         let body = body(&prompts, &tools);
-        let input = &body["messages"][0]["content"][0]["input"];
-        assert_eq!(input, &serde_json::json!({"name": "摩卡"}));
-    }
-
-    /// The string a model left holds no JSON at all — its arguments
-    /// half-formed, keys quoted and values bare. The request still goes
-    /// out as an object: the empty one, which the tool refuses, rather
-    /// than the string, which the endpoint refuses and the whole
-    /// conversation dies on.
-    #[test]
-    fn a_tool_calls_half_formed_string_goes_out_as_the_empty_object() {
-        #[derive(schemars::JsonSchema)]
-        struct Probe {}
-
-        let prompts = vec![Prompt::new(
-            Role::User,
-            vec![ContentBlock::ToolCall(ToolCall {
-                id: "toolu_1".into(),
-                name: "persona".into(),
-                input: Value::String(r#"{"name": 摩卡, "description": 猫女仆"#.into()),
-            })],
-        )];
-        let tools = vec![Tool {
-            name: "persona".into(),
-            description: "a probe".into(),
-            input_schema: Schema::Object(schemars::schema_for!(Probe).schema),
-        }];
-        let body = body(&prompts, &tools);
-        let input = &body["messages"][0]["content"][0]["input"];
-        assert_eq!(input, &serde_json::json!({}));
+        let messages = body["messages"].as_array().unwrap();
+        let mut note = None;
+        for message in messages {
+            let content = message["content"].as_array().unwrap();
+            for block in content {
+                assert_ne!(
+                    block["type"], "tool_use",
+                    "a broken call travels as no call"
+                );
+                if block["type"] == "text" {
+                    note = Some(block["text"].as_str().unwrap().to_string());
+                }
+            }
+        }
+        let note = note.expect("the broken call becomes a note");
+        assert!(note.contains("persona"), "{note}");
+        assert!(note.contains("字符串"), "{note}");
+        assert!(note.contains("重新调用"), "{note}");
     }
 
     #[test]
