@@ -2141,11 +2141,7 @@ impl Prompts {
     /// this client that: an agent just created has no stream yet, and one
     /// whose document was taken whole had a stream that ended with it. What
     /// the screen watches stays its own stream's to carry.
-    pub(crate) async fn command(
-        &self,
-        agent_id: &str,
-        command: ClientCommand,
-    ) -> Result<Ack, ApiError> {
+    pub async fn command(&self, agent_id: &str, command: ClientCommand) -> Result<Ack, ApiError> {
         let answered = self.ask(agent_id, command).await;
         // The socket this wait opened is done with: none is left open behind
         // a command, and the next one takes its place.
