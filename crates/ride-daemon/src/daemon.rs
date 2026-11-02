@@ -7,6 +7,7 @@ use std::fs::{File, OpenOptions};
 use std::io::ErrorKind;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::Path;
+use std::sync::Arc;
 
 use axum::Router;
 
@@ -96,7 +97,8 @@ impl From<DaemonError> for Failure {
 /// - **Standalone service** (`ride daemon`): [`Daemon::new`] takes the
 ///   machine's claim on `daemon.lock` — a second construction fails, naming
 ///   the running pid — and brings the HTTP service up over the workspace.
-///   Dropping the [`Daemon`] stops the service, closes the workspace, and
+///   A stop that can wait calls [`Daemon::flush_on_stop`] first, then
+///   dropping the [`Daemon`] stops the service, closes the workspace, and
 ///   releases the claim, in that order; the OS also releases the claim when
 ///   the process dies, whatever the file still says.
 /// - **Embedded** (TUI and GUI): [`Daemon::embedded`] reuses whoever already
@@ -104,6 +106,9 @@ impl From<DaemonError> for Failure {
 ///   process for the rest of its life.
 pub struct Daemon {
     server: tokio::task::AbortHandle,
+    /// The workspace the service serves, held beside its state so a stop
+    /// can reach the conversations the router holds.
+    workspace: Arc<ride_runtime::Ride>,
     /// Held for its lifetime, not read: the lock stays taken until the claim
     /// is released.
     _claim: File,
@@ -142,6 +147,9 @@ impl Daemon {
             tools::offered(ride, connections.clone())
         })
         .await?;
+        // Held beside the router's state: a stop flushes the conversations
+        // the service would drop with it.
+        let workspace_clone = workspace.clone();
         let auth = AuthState::open(&paths)?;
         auth.admit(config.remote_secret).await?;
         // The inboxes move whether or not a stream is open to carry them.
@@ -167,12 +175,22 @@ impl Daemon {
             serve(app, std::net::SocketAddr::new(config.bind, config.port)).await?;
         let mut daemon = Self {
             server,
+            workspace: workspace_clone,
             _claim: claim,
             holder: paths.daemon_holder(),
             port: addr.port(),
         };
         daemon.announce();
         Ok(daemon)
+    }
+
+    /// Writes every opened conversation's buffered tail to its log, before
+    /// the service stops: a client may already hold the version vector those
+    /// increments name, and the daemon that follows must answer it without
+    /// replaying the whole conversation. What a crash loses stays lost —
+    /// only the stop is waited for.
+    pub async fn flush_on_stop(&self) -> Result<(), ride_runtime::RideError> {
+        self.workspace.flush_on_stop().await
     }
 
     /// URL of the daemon running under `paths`, once it is listening.

@@ -920,10 +920,16 @@ impl Conversation {
         // The version is taken before the export: a commit between the two is
         // then carried again by the next write rather than counted as sent.
         let next = self.doc.state_vv();
-        let update = self
-            .doc
-            .export(ExportMode::updates(&from))
-            .map_err(|err| RideError::Corrupt(format!("conversation updates: {err}")))?;
+        // Nothing taken since `from` is an export only in bytes: Loro's
+        // no-diff export still carries its headers, so it is named here and
+        // left out of the log.
+        let update = if next == from {
+            Vec::new()
+        } else {
+            self.doc
+                .export(ExportMode::updates(&from))
+                .map_err(|err| RideError::Corrupt(format!("conversation updates: {err}")))?
+        };
         // The buffered lines and this write's update share one write: the
         // buffer is taken under `writing`, so nothing joins it here.
         let buffered = self.take_buffered();
@@ -941,6 +947,14 @@ impl Conversation {
             self.persist_whole_locked().await?;
         }
         Ok(())
+    }
+
+    /// Writes what a stop would otherwise leave in the line buffer: the
+    /// increments a closed window held back join the log in one write, so a
+    /// restart reads what a client was already told. A crash loses what the
+    /// buffer holds still — only a stop is waited for.
+    pub(crate) async fn flush_on_stop(&self) -> Result<(), RideError> {
+        self.persist().await
     }
 
     /// What `write` is done with: the whole document, and the updates its
@@ -1734,7 +1748,8 @@ fn logged(update: &[u8]) -> Vec<u8> {
 
 /// `lines` — whole lines, in the log's format — and `update` as one more
 /// line, written in one open: the buffered lines and the update a durable
-/// write carries share the one fs write.
+/// write carries share the one fs write. An update that is nothing — the
+/// buffer flush carried the write's whole content — adds no line.
 async fn append_with(path: &Path, lines: &[u8], update: &[u8]) -> io::Result<()> {
     use tokio::io::AsyncWriteExt;
     let mut file = tokio::fs::OpenOptions::new()
@@ -1745,7 +1760,9 @@ async fn append_with(path: &Path, lines: &[u8], update: &[u8]) -> io::Result<()>
     if !lines.is_empty() {
         file.write_all(lines).await?;
     }
-    file.write_all(&logged(update)).await?;
+    if !update.is_empty() {
+        file.write_all(&logged(update)).await?;
+    }
     file.flush().await
 }
 
@@ -1868,6 +1885,54 @@ mod tests {
         let held = reopened.record(answer.id).expect("the record is there");
         assert_eq!(held.state, State::Writing);
         assert!(reopened.draft().is_none(), "nothing is being written now");
+        let Prompt::Provider(prompt) = held.prompt else {
+            panic!("an answer is a provider prompt");
+        };
+        assert!(matches!(&prompt.content[..], [ContentBlock::Text { text }] if text == "half"));
+    }
+
+    #[tokio::test]
+    async fn a_stop_writes_the_buffered_tail_the_window_holds_back() {
+        use ride_ai::PromptDelta;
+
+        let dir = tempfile::tempdir().unwrap();
+        let conversation = Conversation::open(dir.path()).await.unwrap();
+        // An answer joins empty: what it says is what streams into it.
+        let mut answer = record(1);
+        answer.state = State::Writing;
+        if let Prompt::Provider(prompt) = &mut answer.prompt {
+            prompt.content.clear();
+        }
+        conversation.append(&answer).await.unwrap();
+        // The window the append's write opened is not over yet: the
+        // increment waits in the line buffer, and the log on disk has
+        // nothing of it.
+        conversation.buffered.lock().unwrap().written = Some(Instant::now());
+        assert!(
+            conversation
+                .draft_apply(&PromptDelta::Text("half".into()))
+                .unwrap()
+        );
+        let backlog = conversation.buffered.lock().unwrap().lines.clone();
+        assert!(!backlog.is_empty(), "the window holds the increment back");
+        assert!(
+            !std::fs::read(dir.path().join(UPDATES))
+                .unwrap()
+                .ends_with(&backlog)
+        );
+
+        // A stop waits for the write that takes the buffer out: the log
+        // carries the increment, and what a restart reads from disk is
+        // what a client was already told.
+        conversation.flush_on_stop().await.unwrap();
+        assert!(conversation.buffered.lock().unwrap().lines.is_empty());
+        assert!(
+            std::fs::read(dir.path().join(UPDATES))
+                .unwrap()
+                .ends_with(&backlog)
+        );
+        let reopened = Conversation::open(dir.path()).await.unwrap();
+        let held = reopened.record(answer.id).expect("the record is there");
         let Prompt::Provider(prompt) = held.prompt else {
             panic!("an answer is a provider prompt");
         };

@@ -120,6 +120,12 @@ impl History {
         self.conversation.updates_since(from)
     }
 
+    /// Writes what a stop would otherwise leave in the conversation's line
+    /// buffer: a restart reads what clients were already told.
+    pub async fn flush_on_stop(&self) -> Result<(), RideError> {
+        self.conversation.flush_on_stop().await
+    }
+
     /// The messages waiting in the conversation's inbox, oldest first: what
     /// clients appended there and this agent has yet to take in.
     pub fn inbox_entries(&self) -> Vec<super::InboxEntry> {
