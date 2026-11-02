@@ -549,6 +549,15 @@ const SYNC_PART: usize = 128 * 1024;
 /// once.
 const PUSH_WINDOW: std::time::Duration = std::time::Duration::from_millis(16);
 
+/// How often a stream pings its reader: the same ten seconds the client's
+/// own socket pings on. A thinking answer sends no frames — the model is
+/// reading, not writing — and a reader that goes thirty seconds without one
+/// gives the stream up as dead and opens another, so the quiet between
+/// tokens would cut a long thought into a chain of openings. The ping
+/// carries nothing but liveness, and the reader counts any frame, pong
+/// included, as life.
+const PING_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// How long the taking of a new agent's conversation whole may wait for the
 /// snapshot a stream opened without a version owes it. A start that hangs
 /// here is a start whose daemon cannot speak 鈥?dead socket, absent daemon 鈥?
@@ -831,8 +840,24 @@ async fn socket(
             // what an earlier run of this daemon left waiting, is read here:
             // the inbox the document holds is taken in before anything else.
             consume_inbox(&workspace, &id, &agent, Some(&sender)).await;
+            let mut beat = tokio::time::interval(PING_EVERY);
+            beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 tokio::select! {
+                    // The stream's own heartbeat: a reader that goes quiet
+                    // past its window gives the stream up, and a thinking
+                    // answer is quiet for a long while between tokens. What
+                    // goes out keeps the reader's clock fed; its pong comes
+                    // back as any frame does.
+                    _ = beat.tick() => {
+                        if out
+                            .send(Message::Ping(Vec::new().into()))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
                     frame = input.next() => match frame {
                         Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                         Some(Ok(Message::Text(text))) => match serde_json::from_str::<ClientFrame>(&text) {
