@@ -602,6 +602,29 @@ impl Conversation {
         Ok(true)
     }
 
+    /// Takes every entry that waits out of the conversation's inbox: what a
+    /// rewind restored — the mark it took reverted, its message handed back
+    /// for editing — so no pass re-sends it unchanged. Entries a queue has
+    /// already taken stay: their take-ins are the writes that take them out.
+    pub(crate) async fn inbox_clear_waiting(&self) -> Result<(), RideError> {
+        loop {
+            let list = self.doc.get_list(INBOX);
+            let waiting = (0..list.len()).find(|at| {
+                matches!(
+                    list.get(*at),
+                    Some(loro::ValueOrContainer::Value(loro::LoroValue::String(text)))
+                        if serde_json::from_str::<InboxEntry>(&text)
+                            .is_ok_and(|entry| entry.taken.is_none())
+                )
+            });
+            let Some(at) = waiting else { break };
+            list.delete(at, 1).map_err(corrupt)?;
+        }
+        self.doc.commit();
+        self.persist().await?;
+        Ok(())
+    }
+
     /// Marks the message `id` taken by the queue, at `at`: the entry stays
     /// where it stands, waiting only for the take-in that turns it into a
     /// record — which is the write that takes it out. Nothing marked when

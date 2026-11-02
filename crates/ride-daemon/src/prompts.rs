@@ -290,8 +290,12 @@ async fn run_command(
         ClientCommand::RewindTo { record } => {
             let undone =
                 ride_runtime::slash::rewind_to_message(&workspace, agent_id, record).await?;
-            let _ = agent.history().inbox_release_taken().await;
-            consume_inbox(workspace, agent_id, &agent, None).await;
+            // The revert took each undone message's mark, not its entry: the
+            // entry waits again, and the next pass would re-send the message
+            // exactly as it was. The messages belong to the editor now — the
+            // client holds their text from `undone` — so the waiting entries
+            // leave, and nothing re-sends them.
+            let _ = agent.history().inbox_clear_waiting().await;
             Ok(Ack::done(serde_json::to_value(undone).ok()))
         }
         ClientCommand::ForkAt { record } => {
