@@ -847,7 +847,18 @@ class _ChatViewState extends State<ChatView>
       await showFailureDialog(context, e);
       return;
     }
-    if (!mounted || fork) return;
+    if (!mounted) return;
+    if (reply['ok'] == false) {
+      // The daemon said why it did not — usually the inbox was moving, and
+      // the rewind can simply be asked again a moment later.
+      final failure = reply['failure'];
+      final message = failure is Map && failure['message'] is String
+          ? failure['message'] as String
+          : 'rewind refused';
+      await showFailureDialog(context, message);
+      return;
+    }
+    if (fork) return;
     // What the rewind took out comes back as the editor's draft: the last
     // message a person sent, unchanged and unsent — the inbox holds none of
     // it, so editing is the only way it goes again.
