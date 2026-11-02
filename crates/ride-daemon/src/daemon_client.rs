@@ -842,6 +842,17 @@ impl State {
                     self.request_resync();
                 }
             }
+            AgentEvent::Behind { vv } => {
+                // The daemon stands behind this copy — a restart that dropped
+                // a window of writes, usually. What this copy holds beyond it
+                // goes back as any client's write does, and the stream the
+                // frame came on carries the two to where they meet. Nothing
+                // beyond it is a copy as behind as the daemon: the next
+                // version the stream names says where to stand.
+                if let Some(update) = prompts.ahead_update(agent_id, &vv) {
+                    prompts.send_doc_update(agent_id, Uuid::new_v4(), update);
+                }
+            }
             AgentEvent::Ephemeral { update } => {
                 let live = match prompts.apply_live(agent_id, &update).await {
                     Ok(live) => live,

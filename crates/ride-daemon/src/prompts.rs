@@ -8,7 +8,7 @@
 
 use crate::cache::Cache;
 use crate::http::extract::{BodyJson, SentBy};
-use crate::http::{ApiError, Failure, ServeError, Session, SseStream};
+use crate::http::{ApiError, BinaryReadable, Failure, ServeError, Session, SseStream};
 use crate::media::{MediaStat as AssetStat, stat as media_stat};
 use axum::Json;
 use axum::Router;
@@ -65,6 +65,13 @@ pub enum AgentEvent {
     /// The live state moved: ephemeral updates since the last one, as
     /// base64.
     Ephemeral { update: String },
+    /// The opening client stands ahead of this document: the version this
+    /// document holds, for the client to hand back what it holds beyond it
+    /// — the daemon restarting with a window of writes unwritten is the
+    /// usual way one gets here — and the stream carries on where the two
+    /// meet, without the document ever traveling whole. A stream speaks it
+    /// only to a client that declared the protocol it belongs to.
+    Behind { vv: String },
 }
 
 /// What a client writes on an agent's socket: its own changes to the
@@ -666,6 +673,68 @@ fn encode(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
+/// The frames a socket of the second protocol carries whole — a
+/// conversation's move and the live state's, the two a busy answer sends a
+/// window at a time — with their Loro bytes bare, not folded into base64
+/// inside JSON: a third smaller on the wire, and no encoding and decoding on
+/// either side of it. Every other event stays a text frame, whatever the
+/// protocol: the opening's answer and a document sent whole travel once a
+/// stream, not a window at a time, and the small saving is not worth a
+/// second shape for them.
+///
+/// A frame is a one-byte kind, then each field by its own length: a `u16`
+/// before the version vector's JSON, a `u32` before the Loro bytes. Reads
+/// back with [`read_frame`], which the client's socket reader runs on the
+/// binary frames it receives.
+fn frame(event: &AgentEvent) -> Option<Vec<u8>> {
+    let (kind, vv, update) = match event {
+        AgentEvent::Conversation { update, vv } => (0x01, Some(vv.as_str()), update),
+        AgentEvent::Ephemeral { update } => (0x02, None, update),
+        _ => return None,
+    };
+    let vv = vv.unwrap_or("");
+    let mut out = Vec::with_capacity(3 + vv.len() + 4 + update.len());
+    out.push(kind);
+    out.extend_from_slice(&(vv.len() as u16).to_be_bytes());
+    out.extend_from_slice(vv.as_bytes());
+    // Base64 on the wire would defeat the frame; the update is ASCII either
+    // way, but the bytes are the Loro ones as they are, and the reader
+    // decodes them back where a text frame's reader would have. What the
+    // length names is those bytes — not the base64 that carried them in.
+    let decoded = decode(update).unwrap_or_default();
+    out.extend_from_slice(&(decoded.len() as u32).to_be_bytes());
+    out.extend_from_slice(&decoded);
+    Some(out)
+}
+
+/// Reads a binary frame [`frame`] wrote back into the event it carries.
+fn read_frame(bytes: &[u8]) -> Option<AgentEvent> {
+    let (&kind, rest) = bytes.split_first()?;
+    let (len, rest) = rest.split_at_checked(2)?;
+    let len = u16::from_be_bytes(len.try_into().ok()?) as usize;
+    let (vv, rest) = rest.split_at_checked(len)?;
+    let vv = std::str::from_utf8(vv).ok()?;
+    let (len, rest) = rest.split_at_checked(4)?;
+    let len = u32::from_be_bytes(len.try_into().ok()?) as usize;
+    let update = rest.get(..len)?;
+    match kind {
+        0x01 => Some(AgentEvent::Conversation {
+            update: encode(update),
+            vv: vv.to_string(),
+        }),
+        0x02 => Some(AgentEvent::Ephemeral {
+            update: encode(update),
+        }),
+        _ => None,
+    }
+}
+
+impl BinaryReadable for AgentEvent {
+    fn read_binary(bytes: &[u8]) -> Result<Self, String> {
+        read_frame(bytes).ok_or_else(|| "an unknown binary frame".to_string())
+    }
+}
+
 /// The sizes of the images the records `ids` name, for a client that reads
 /// the records from its own copy of the conversation.
 async fn asset_sizes(
@@ -691,6 +760,11 @@ async fn asset_sizes(
 #[derive(Debug, Deserialize)]
 struct StreamQuery {
     vv: Option<String>,
+    /// The protocol a client speaks: 2 carries the busy stream's frames as
+    /// binary and allows the daemon to stand behind the client's version
+    /// without the document traveling whole. A client that names none —
+    /// one built before the protocol — is spoken to exactly as before.
+    proto: Option<u8>,
 }
 
 /// The vv a stream opened with, when it is one a version vector can be: one
@@ -732,6 +806,7 @@ async fn socket(
     workspace.agent_record(&id).await?;
     let held = held_version(&query.vv);
     let watcher = watching(&sender);
+    let proto = query.proto;
     Ok(upgrade
         .max_message_size(MAX_CHAT_BODY_BYTES * 2)
         .max_frame_size(MAX_CHAT_BODY_BYTES * 2)
@@ -744,7 +819,8 @@ async fn socket(
             };
             let live = agent.live();
             let Ok(events) =
-                agent_events(workspace.clone(), agent.clone(), held, &watcher).await
+                agent_events(workspace.clone(), agent.clone(), held, &watcher, proto == Some(2))
+                    .await
             else {
                 eprintln!("warning: stream of {id} did not open");
                 return;
@@ -779,10 +855,20 @@ async fn socket(
                     },
                     event = events.next() => match event {
                         Some(event) => {
-                            let Ok(text) = serde_json::to_string(&event) else {
-                                break;
+                            // The busy stream's frames go out bare bytes to a
+                            // client that declared the second protocol; every
+                            // other event, and everything a first-protocol
+                            // client reads, stays text.
+                            let message = match (proto, frame(&event)) {
+                                (Some(2), Some(bytes)) => Message::Binary(bytes.into()),
+                                _ => {
+                                    let Ok(text) = serde_json::to_string(&event) else {
+                                        break;
+                                    };
+                                    Message::Text(text.into())
+                                }
                             };
-                            if out.send(Message::Text(text.into())).await.is_err() {
+                            if out.send(message).await.is_err() {
                                 break;
                             }
                         }
@@ -801,6 +887,7 @@ async fn agent_events(
     agent: Arc<ride_runtime::AgentRuntime>,
     held: Option<String>,
     watcher: &str,
+    second: bool,
 ) -> Result<impl Stream<Item = AgentEvent>, ServeError> {
     let mut updates = agent.watch().await?;
     let live = agent.live();
@@ -826,8 +913,20 @@ async fn agent_events(
             return;
         };
         // A version this document did not go through leaves the client the
+        // document itself, and the stream to open again with what it holds —
+        // unless the document is the one standing behind: a restart that
+        // dropped a window of writes is the usual way there, and what the
+        // client holds beyond this document is the way back. The opening
+        // says where this document stands, the client hands its beyond back
+        // as the write any client's is, and the stream carries on where the
+        // two meet. Only to a client of the second protocol: one of the
+        // first reads the document whole as it always has.
+        let behind = !joined
+            && second
+            && held.as_deref().is_some_and(|held| history.stands_behind(held));
+        // A version this document did not go through leaves the client the
         // document itself, and the stream to open again with what it holds.
-        let conversation = if joined {
+        let conversation = if joined || behind {
             None
         } else {
             match history.snapshot().await {
@@ -856,6 +955,14 @@ async fn agent_events(
             drop(watched);
             drop(subscription);
             return;
+        }
+        if behind {
+            // The document this daemon holds stands behind the client's:
+            // said, so the client hands back what it holds beyond it. What
+            // the apply writes arrives here as any write does — one frame
+            // the client has already folded, which its next version check
+            // steps over.
+            yield AgentEvent::Behind { vv: vv.clone() };
         }
         if let Some(held) = &held {
             match history.updates_since(held).await {
@@ -1452,6 +1559,21 @@ impl Prompts {
             .is_some_and(|replica| replica.holds(vv))
     }
 
+    /// What the copy this client holds of `agent_id` stands beyond the
+    /// version `vv` — the daemon's own, said by a [`AgentEvent::Behind`] when
+    /// it stands behind what it once told: handed back, the two converge
+    /// where this copy stands and the document never travels whole. None is
+    /// a copy with nothing beyond to give.
+    pub fn ahead_update(&self, agent_id: &str, vv: &str) -> Option<Vec<u8>> {
+        let replicas = self.lock();
+        let replica = replicas.get(agent_id)?;
+        replica
+            .view
+            .updates_since(vv)
+            .ok()
+            .filter(|u| !u.is_empty())
+    }
+
     /// Opens the copy this client kept of `agent_id`, unless one is held, and
     /// answers what it lists: what a screen opens on before the stream says
     /// anything, and what an away daemon still leaves readable.
@@ -1902,7 +2024,7 @@ impl Prompts {
     /// it over: now if the socket takes it, with the next send if it does
     /// not. Either way the write stands in this copy, and what a screen
     /// shows of it does not wait.
-    fn send_doc_update(&self, agent_id: &str, id: Uuid, update: Vec<u8>) {
+    pub(crate) fn send_doc_update(&self, agent_id: &str, id: Uuid, update: Vec<u8>) {
         self.remember_unsent(agent_id, id, &update);
         let prompts = self.clone();
         let agent_id = agent_id.to_string();
@@ -2087,6 +2209,9 @@ impl Prompts {
             AgentEvent::Ephemeral { update } => {
                 let _ = self.apply_live(agent_id, &update).await;
             }
+            // A behind daemon is mended on the screen's own stream, where
+            // the opening said it: nothing for a command's stream to do.
+            AgentEvent::Behind { .. } => {}
             AgentEvent::Snapshot { ephemeral, .. } => {
                 let _ = self.apply_live_snapshot(agent_id, &ephemeral).await;
                 // A stream opening whole is a socket that works, or one that
@@ -2313,9 +2438,9 @@ impl Prompts {
             .live_socket(slot, move || match prompts.version(&agent_id) {
                 Some(vv) => {
                     let vv = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(vv.as_bytes());
-                    format!("{path}?vv={vv}")
+                    format!("{path}?vv={vv}&proto=2")
                 }
-                None => path.clone(),
+                None => format!("{path}?proto=2"),
             })
     }
 
@@ -2928,5 +3053,128 @@ mod tests {
             );
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
+    }
+
+    /// What the second protocol does instead of sending the document whole:
+    /// a client that stands ahead of a daemon that lost a window of writes
+    /// is told where the daemon stands, hands its beyond back as the write
+    /// any client's is, and the stream carries the two together — no
+    /// `Part`, no reopening, the one stream mends it.
+    #[tokio::test]
+    async fn a_daemon_behind_the_client_is_mended_not_refed() {
+        let provider = ride_runtime::config::Provider {
+            endpoint: ride_ai::ProviderConfig {
+                api_type: ride_ai::ApiType::OpenAiChatComplete,
+                base_url: "http://127.0.0.1:1".into(),
+                api_key: "stub".into(),
+                auth_style: ride_ai::AuthStyle::XApiKey,
+            },
+            models: [(
+                "stub-model".to_string(),
+                ride_runtime::config::Model::default(),
+            )]
+            .into(),
+        };
+        let mut config = ride_runtime::config::RideConfig::default();
+        config.providers.insert("stub".into(), provider);
+        let dir = tempfile::tempdir().unwrap();
+        let offered: ride_runtime::tools::Offered = Arc::new(|_, _| Vec::new());
+        let workspace = ride_runtime::Ride::open(dir.path(), config, |_| offered)
+            .await
+            .unwrap();
+        let made = workspace
+            .create_agent("alice", Some("stub-model"), None, None)
+            .await
+            .unwrap();
+        let alice = workspace.agent(&made.id).await.unwrap();
+
+        // The client's copy: the daemon's document, and a write of its own
+        // the daemon never took — the window a restart drops, standing in
+        // for the daemon that lost it.
+        let entry = ride_runtime::InboxEntry {
+            id: Uuid::now_v7(),
+            content: vec![ContentBlock::Text {
+                text: "the write a restart lost".into(),
+            }],
+            sent_at: Utc::now(),
+            taken: None,
+        };
+        let view = ride_runtime::ConversationView::open(&alice.history().snapshot().await.unwrap())
+            .unwrap();
+        let update = view.inbox_append(&entry).unwrap();
+        let held = view.version();
+
+        // The stream opens with the client ahead: no document travels.
+        let events = agent_events(
+            workspace.clone(),
+            alice.clone(),
+            Some(held.clone()),
+            "test",
+            true,
+        )
+        .await
+        .unwrap();
+        tokio::pin!(events);
+        let first = events.next().await.unwrap();
+        let AgentEvent::Snapshot { bytes, vv, .. } = &first else {
+            panic!("the stream opens with a snapshot");
+        };
+        assert_eq!(*bytes, None, "no document travels to a client ahead");
+        let daemon_stands = vv.clone();
+        let second = events.next().await.unwrap();
+        let AgentEvent::Behind { vv } = &second else {
+            panic!("the daemon says where it stands");
+        };
+        assert_eq!(*vv, daemon_stands);
+
+        // The client hands its beyond back — the write any client's is — and
+        // the one stream carries the two together: the op comes around as a
+        // conversation's move, and the version it names is the client's own.
+        alice.history().apply_remote(&update).await.unwrap();
+        let mended = tokio::time::timeout(std::time::Duration::from_secs(5), events.next())
+            .await
+            .expect("the mending frame in time")
+            .expect("the stream stays open");
+        let AgentEvent::Conversation { vv, .. } = &mended else {
+            panic!("the write comes around as a move");
+        };
+        assert_eq!(*vv, held, "the stream lands where the client stood");
+    }
+
+    /// The busy stream's binary frame carries what a text frame would, and
+    /// reads back to it: the same event, after the wire's round trip.
+    #[test]
+    fn a_binary_frame_reads_back_to_its_event() {
+        let update = encode(b"\x00\x01loro-bytes");
+        let event = AgentEvent::Conversation {
+            update: update.clone(),
+            vv: r#"{"1":7}"#.to_string(),
+        };
+        let bytes = frame(&event).expect("a conversation frames");
+        assert_eq!(read_frame(&bytes), Some(event));
+        let event = AgentEvent::Ephemeral {
+            update: encode(b"live"),
+        };
+        let bytes = frame(&event).expect("an ephemeral frames");
+        assert_eq!(read_frame(&bytes), Some(event));
+    }
+
+    /// A frame a second protocol does not define — an opening, a part, a
+    /// behind — stays text: `frame` makes no bytes for it, and what does
+    /// arrive as bytes but reads no event is dropped, not fatal.
+    #[test]
+    fn what_the_second_protocol_does_not_frame_stays_text() {
+        assert!(frame(&AgentEvent::Behind { vv: "1".into() }).is_none());
+        assert!(
+            frame(&AgentEvent::Snapshot {
+                bytes: None,
+                vv: "1".into(),
+                ephemeral: String::new(),
+            })
+            .is_none()
+        );
+        assert!(read_frame(&[]).is_none());
+        assert!(read_frame(&[0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]).is_none());
+        assert!(read_frame(&[0x01, 0xff, 0xff]).is_none());
     }
 }

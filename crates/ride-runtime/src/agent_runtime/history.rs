@@ -108,6 +108,13 @@ impl History {
         self.conversation.joins(from)
     }
 
+    /// Whether this conversation stands at or behind the version `from`
+    /// names: the client holding it is ahead, and what it holds beyond here
+    /// is the way back — no whole document has to travel.
+    pub fn stands_behind(&self, from: &str) -> bool {
+        self.conversation.stands_behind(from)
+    }
+
     /// Tells `wake` whenever the conversation's document changes, however it
     /// was written. Dropping the subscription stops it.
     pub fn subscribe(&self, wake: impl Fn() + Send + Sync + 'static) -> loro::Subscription {

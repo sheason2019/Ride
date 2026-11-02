@@ -554,6 +554,22 @@ impl Conversation {
         })
     }
 
+    /// Whether this document stands at or behind the version `from` names:
+    /// every op `from` holds is one this document lost — a restart that
+    /// dropped a window of writes is the usual way — rather than a fork the
+    /// document never went through. What the client holding `from` has
+    /// beyond this document is the way back: handed over as an update, the
+    /// two converge where the client already stands, and no whole document
+    /// has to travel.
+    pub(crate) fn stands_behind(&self, from: &str) -> bool {
+        serde_json::from_str::<VersionVector>(from).is_ok_and(|from| {
+            matches!(
+                self.doc.state_vv().partial_cmp(&from),
+                Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+            )
+        })
+    }
+
     /// What the document holds, as a version vector a client keeps.
     pub(crate) fn version(&self) -> String {
         serde_json::to_string(&self.doc.state_vv()).unwrap_or_default()
@@ -1185,6 +1201,22 @@ impl ConversationView {
     pub fn apply(&self, update: &[u8]) -> Result<(), RideError> {
         self.doc.import(update).map_err(corrupt)?;
         Ok(())
+    }
+
+    /// What this copy holds beyond the version `from` names — the daemon's
+    /// own, said when it stands behind what it once told: handed back as an
+    /// update, the two converge where this copy already stands, and the
+    /// whole document never has to travel. Nothing is a copy standing there
+    /// already.
+    pub fn updates_since(&self, from: &str) -> Result<Vec<u8>, RideError> {
+        let from: VersionVector = serde_json::from_str(from)
+            .map_err(|err| RideError::Corrupt(format!("conversation version: {err}")))?;
+        if from == self.doc.state_vv() {
+            return Ok(Vec::new());
+        }
+        self.doc
+            .export(ExportMode::updates(&from))
+            .map_err(|err| RideError::Corrupt(format!("conversation updates: {err}")))
     }
 
     /// The whole conversation as a document, history and all: what a client
@@ -2224,5 +2256,67 @@ mod tests {
         assert_eq!(released.taken, None, "the orphan waits to be sent");
         let kept = held.iter().find(|entry| entry.id == held_entry.id).unwrap();
         assert!(kept.taken.is_some(), "the queue's mark stays on");
+    }
+
+    /// A document stands behind a version that holds ops it lost — and the
+    /// version it stands at itself, and one it never went through either
+    /// way, does not.
+    #[tokio::test]
+    async fn a_document_behind_a_version_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let conversation = Conversation::open(dir.path()).await.unwrap();
+        conversation.append(&record(1)).await.unwrap();
+        let ahead = conversation.version();
+        // The same version: neither ahead nor behind, a join.
+        assert!(conversation.joins(&ahead));
+        assert!(
+            conversation.stands_behind(&ahead),
+            "a document stands behind the version it is at"
+        );
+        // A version the document went past: the client holding it is behind,
+        // not ahead.
+        let empty = serde_json::to_string(&loro::VersionVector::new()).unwrap();
+        assert!(conversation.joins(&empty));
+        assert!(
+            !conversation.stands_behind(&empty),
+            "an empty version is behind the document, not ahead"
+        );
+        // A fork — an op this document never saw from a replica it does not
+        // know: neither holds the other, and only the document whole mends
+        // it.
+        let forked = LoroDoc::new();
+        forked
+            .get_text("fork")
+            .insert(0, "an op of its own")
+            .unwrap();
+        forked.commit();
+        let fork = serde_json::to_string(&forked.state_vv()).unwrap();
+        assert!(!conversation.joins(&fork));
+        assert!(
+            !conversation.stands_behind(&fork),
+            "a fork is not a document standing behind"
+        );
+        // A document behind a client ahead: the client's copy of this very
+        // document, written past what it was told — the write a restart
+        // drops is the usual way one gets here. The version the client
+        // holds names ops this document does not keep, and it stands behind
+        // every one of them.
+        let view = ConversationView::open(&conversation.snapshot().unwrap()).unwrap();
+        view.inbox_append(&InboxEntry {
+            id: Uuid::now_v7(),
+            content: vec![],
+            sent_at: DateTime::<Utc>::from_timestamp_millis(1).unwrap(),
+            taken: None,
+        })
+        .unwrap();
+        let ahead = view.version();
+        assert!(
+            !conversation.joins(&ahead),
+            "a client ahead cannot be told what it lacks"
+        );
+        assert!(
+            conversation.stands_behind(&ahead),
+            "the document stands behind the client's write"
+        );
     }
 }
