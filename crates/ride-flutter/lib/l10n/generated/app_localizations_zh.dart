@@ -1133,6 +1133,8 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get apiKey => 'API Key';
 
+  String get authHeader => '密钥请求头';
+
   @override
   String get apiKeyPlaceholder => 'API Key';
 

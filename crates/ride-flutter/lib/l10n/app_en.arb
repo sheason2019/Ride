@@ -618,6 +618,7 @@
   "protocol": "Protocol",
   "baseUrl": "Base URL",
   "apiKey": "API Key",
+  "authHeader": "API Key Header",
   "apiKeyPlaceholder": "API key",
   "hideApiKey": "Hide API key",
   "showApiKey": "Show API key",
