@@ -811,7 +811,9 @@ class _ChatViewState extends State<ChatView>
             child: ListView(
               shrinkWrap: true,
               children: [
-                for (final target in targets)
+                // Newest first: the target a rewind usually wants is the
+                // conversation's latest, so it opens at the top.
+                for (final target in targets.reversed)
                   ListTile(
                     onPressed: () => Navigator.pop(context, target),
                     contentPadding: const EdgeInsets.symmetric(
@@ -825,6 +827,7 @@ class _ChatViewState extends State<ChatView>
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontSize: 12.5),
                     ),
+                    trailing: _sentAt(target),
                   ),
               ],
             ),
@@ -845,14 +848,68 @@ class _ChatViewState extends State<ChatView>
       return;
     }
     if (!mounted || fork) return;
-    final text = '${reply['text'] ?? ''}'.trim();
-    if (text.isNotEmpty) {
+    // What the rewind took out comes back as the editor's draft: the last
+    // message a person sent, unchanged and unsent — the inbox holds none of
+    // it, so editing is the only way it goes again.
+    final text = _lastUserText(reply['result']);
+    if (text != null && text.isNotEmpty) {
       _text.text = text;
       _focus.requestFocus();
     }
   }
 
+  /// The last user message of `result`, the rows a rewind answers with: what
+  /// goes back to the composer for editing. None when the answer holds no
+  /// message a person sent.
+  String? _lastUserText(Object? result) {
+    final rows = result;
+    if (rows is! List) return null;
+    for (final row in rows.reversed) {
+      if (row is! Map) continue;
+      final prompt = row['prompt'];
+      if (prompt is! Map) continue;
+      if (prompt['kind'] != 'provider' || '${prompt['role']}' != 'user') {
+        continue;
+      }
+      final content = prompt['content'];
+      if (content is! List) continue;
+      final words = [
+        for (final block in content)
+          if (block is Map && block['type'] == 'text') '${block['text'] ?? ''}',
+      ];
+      final joined = words.join('\n').trim();
+      if (joined.isNotEmpty) return joined;
+    }
+    return null;
+  }
+
   String _plain(Map<String, dynamic> row) => '${row['text'] ?? ''}'.trim();
+
+  /// When the target was sent: the time beside its preview. Today reads as
+  /// the clock alone; another day names its date; another year its year.
+  Widget _sentAt(Map<String, dynamic> row) {
+    final at = DateTime.tryParse('${row['at'] ?? ''}')?.toLocal();
+    if (at == null) return const SizedBox.shrink();
+    final now = DateTime.now();
+    String two(int n) => n.toString().padLeft(2, '0');
+    final clock = '${two(at.hour)}:${two(at.minute)}';
+    final day = DateTime(at.year, at.month, at.day);
+    final today = DateTime(now.year, now.month, now.day);
+    final label = day == today
+        ? clock
+        : at.year == now.year
+            ? '${at.month}/${at.day} $clock'
+            : '${at.year % 100}/${at.month}/${at.day} $clock';
+    final theme = FluentTheme.of(this.context);
+    return Text(
+      label,
+      style: TextStyle(
+        fontSize: 11,
+        fontFamily: 'Consolas',
+        color: theme.resources.textFillColorSecondary,
+      ),
+    );
+  }
 }
 
 /// A scroll controller for the chat list whose position can be anchored by a
