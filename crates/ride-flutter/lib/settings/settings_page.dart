@@ -1202,19 +1202,62 @@ class _SettingsPageState extends State<SettingsPage> {
         ],
       ),
     );
+    final anthropic = provider.apiType == 'anthropic_messages';
+    final authHeader = FormEntry(
+      label: l10n.authHeader,
+      child: _authHeaderPicker(provider),
+    );
     if (narrow) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [baseUrl, const SizedBox(height: 14), apiKey],
+        children: [
+          baseUrl,
+          const SizedBox(height: 14),
+          apiKey,
+          if (anthropic) ...[const SizedBox(height: 14), authHeader],
+        ],
       );
     }
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.end,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Expanded(child: baseUrl),
-        const SizedBox(width: 10),
-        Expanded(child: apiKey),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Expanded(child: baseUrl),
+            const SizedBox(width: 10),
+            Expanded(child: apiKey),
+          ],
+        ),
+        if (anthropic) ...[const SizedBox(height: 14), authHeader],
       ],
+    );
+  }
+
+  /// How an Anthropic endpoint reads its API key: the header its own API
+  /// names, or the bearer token a gateway asks for instead. Absent from
+  /// config is the header; the form keeps it that way.
+  Widget _authHeaderPicker(ProviderDraft provider) {
+    return ComboBox<String>(
+      value: provider.authHeader.isEmpty ? 'x_api_key' : provider.authHeader,
+      isExpanded: true,
+      items: const [
+        ComboBoxItem(
+          value: 'x_api_key',
+          child: Text('x-api-key', style: TextStyle(fontSize: 13)),
+        ),
+        ComboBoxItem(
+          value: 'bearer',
+          child: Text('Authorization: Bearer', style: TextStyle(fontSize: 13)),
+        ),
+      ],
+      onChanged: (value) {
+        if (value != null) {
+          setState(
+            () => provider.authHeader = value == 'x_api_key' ? '' : value,
+          );
+        }
+      },
     );
   }
 

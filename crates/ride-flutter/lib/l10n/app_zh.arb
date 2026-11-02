@@ -401,6 +401,7 @@
   "protocol": "协议",
   "baseUrl": "Base URL",
   "apiKey": "API Key",
+  "authHeader": "密钥请求头",
   "apiKeyPlaceholder": "API Key",
   "hideApiKey": "隐藏 API Key",
   "showApiKey": "显示 API Key",
