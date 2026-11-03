@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:ui' show Locale;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/scheduler.dart';
 
 import 'chat/attachment.dart';
 import 'daemon_history.dart';
@@ -164,11 +163,6 @@ class Ride extends ChangeNotifier {
   /// Takes the mark a row was given: only the row that reads it consumes it,
   /// so asking for a row elsewhere leaves its redraw pending.
   bool takeMoved(String id) => _moved.remove(id);
-
-  /// Whether a token moved an answer since the frame last drew: the rows are
-  /// told when the next other change comes, so a burst of tokens does not
-  /// wake the conversation's frame for nothing.
-  bool _streamedSent = false;
 
   /// Where a streamed write is announced. The rows listen here and nowhere
   /// else, so a token redraws the answer taking it and leaves the frame it
@@ -963,26 +957,26 @@ class Ride extends ChangeNotifier {
   void _event(String line) {
     final event = (jsonDecode(line) as Map).cast<String, dynamic>();
     if (historyReady && !chatAtEnd && _hold(event)) return;
-    // A streamed token is not news for the conversation's frame: only the
-    // answer being written shows it, and only that row is told.
-    if (_tokensOnly(event)) {
-      _apply(event);
-      _streamedSent = true;
-      return;
-    }
-    final tookToken = _streamedSent;
-    _streamedSent = false;
+    // What a move says is state the rows read: applying it leaves the marks
+    // they check. A move that touched no row is news for the conversation —
+    // a listing that changed, a rewind — and the frame that draws it is told
+    // here; a move that named rows told them already, and asking again would
+    // rebuild the conversation for every token of an answer.
     _apply(event);
-    notifyListeners();
-    // The answer's last token came with the news this frame just took.
-    if (tookToken) streamed.notifyListeners();
+    if (!_rowsOnly(event)) notifyListeners();
   }
 
-  /// Whether [event] moves nothing but the answer being written.
-  static bool _tokensOnly(Map<String, dynamic> event) {
+  /// Whether [event] moves only rows that were already drawn, and not the
+  /// listing: a token of an answer. The rows it named are told themselves, so
+  /// the conversation's own frame is not rebuilt for it.
+  static bool _rowsOnly(Map<String, dynamic> event) {
     if (event['type'] != 'step') return false;
     final step = (event['step'] as Map?) ?? const {};
-    return '${step['kind']}' == 'moved';
+    if ('${step['kind']}' != 'moved') return false;
+    final data = (step['data'] as Map?) ?? const {};
+    if (data['listing'] == true) return false;
+    final rows = (data['rows'] as List?) ?? const [];
+    return rows.isNotEmpty;
   }
 
   static rust.Failure _asFailure(Object error) {
@@ -1074,29 +1068,11 @@ class Ride extends ChangeNotifier {
     _moved.addAll(touched);
     historyReady = true;
     _liveId = touched.isEmpty ? _liveId : touched.last;
-    // A token asks for one frame, however many arrive in it: a frame per
-    // token keeps the engine drawing for as long as the answer runs.
-    if (touched.isNotEmpty) _askForAFrame();
-  }
-
-  bool _textScheduled = false;
-
-  /// Asks for one frame, unless one is already on its way: an answer being
-  /// written moves a row between frames, and the row is read when the frame
-  /// that draws it comes.
-  void _askForAFrame() {
-    if (_textScheduled) return;
-    _textScheduled = true;
-    // A frame that is already on its way carries this callback with it; one
-    // that is not is asked for here, once. Asking again while one stands
-    // would have every token schedule a frame of its own.
-    if (!SchedulerBinding.instance.hasScheduledFrame) {
-      SchedulerBinding.instance.scheduleFrame();
-    }
-    SchedulerBinding.instance.scheduleFrameCallback((_) {
-      _textScheduled = false;
-      streamed.notifyListeners();
-    }, rescheduling: false);
+    // A token leaves the state the row reads marked. The row that draws
+    // itself calls setState when it is told, and flutter draws it on the next
+    // frame it was already going to draw — no frame is asked for here, so a
+    // burst of tokens costs one frame rather than one frame each.
+    if (touched.isNotEmpty) streamed.notifyListeners();
   }
 
   /// How many rows the conversation lists, as the copy this client holds has
