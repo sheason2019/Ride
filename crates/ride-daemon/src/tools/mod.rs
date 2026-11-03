@@ -26,11 +26,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Weak};
 
-/// The `connections` tool says where the daemon itself runs, since its own
-/// client serves it like any other machine, and a model reading the list
-/// should not take it for a stranger.
-const SERVER_TIPS: &str = "其中 `role: \"server\"` 的那条就是运行这个 workspace 的服务器本身：\
-    它不是外部机器，而是 daemon 自己的 client 所用的连接。屏掉它不会让任何调用更快。";
+/// Where the daemon itself runs, in the `connections` output: its own client
+/// holds a feed here like any other machine, so the list of connections does
+/// not single it out, and this does.
+const SERVER_TIPS: &str = "运行这个 workspace 的服务器本身也是一台机器：daemon 自己的 client 为它\
+    持有一条连接，`machine` 就是这里给出的那个。要对服务器执行，用 `dispatch_anchors` 给它设一个\
+    锚点——它与别的机器完全同构。";
 
 /// What an agent of `workspace` is offered by the daemon: the dispatch tools,
 /// each run where its anchor says, then `connections`, `dispatch_anchors`,
@@ -116,6 +117,9 @@ struct ConnectionsOutcome {
 #[derive(Serialize)]
 struct ServerEntry {
     tips: &'static str,
+    /// The machine key the daemon's own tools run under: what an anchor for
+    /// the server names.
+    machine: Option<String>,
     os: &'static str,
     arch: &'static str,
 }
@@ -129,6 +133,7 @@ impl ConnectionsTool {
         let outcome = ConnectionsOutcome {
             server: ServerEntry {
                 tips: SERVER_TIPS,
+                machine: self.connections.server_machine(),
                 os: std::env::consts::OS,
                 arch: std::env::consts::ARCH,
             },
@@ -142,10 +147,10 @@ impl ConnectionsTool {
 impl TypedTool for ConnectionsTool {
     const NAME: &'static str = "connections";
     const DESCRIPTION: &'static str = "列出这个 workspace 的机器：`server`（运行 daemon 的那台，\
-        `tips` 说明它为什么也在列表里）和活跃的客户端 `connections`，每条给出 `connect_id`、`role`、\
-        `machine`、`cwd`、`os` 与 `arch`。`machine` 是机器的稳定标识，客户端重连或重启后不变——\
-        `dispatch_anchors` 的 `machine` 要的就是它。按 `os` 选择命令语法；android/ios 连接不能运行\
-        文件和 shell 工具。";
+        `machine` 就是给服务器设锚点时要给的值，`tips` 说清它为什么也在列表里）和活跃的客户端 \
+        `connections`，每条给出 `connect_id`、`machine`、`cwd`、`os` 与 `arch`。`machine` 是机器的\
+        稳定标识，客户端重连或重启后不变——`dispatch_anchors` 的 `machine` 要的就是它。按 `os` \
+        选择命令语法；android/ios 连接不能运行文件和 shell 工具。";
     type Input = NoInput;
 
     fn execute(&self, _: NoInput) -> BoxStream<'_, ToolEvent> {

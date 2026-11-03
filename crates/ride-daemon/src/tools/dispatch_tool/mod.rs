@@ -78,8 +78,9 @@ fn whole(pending: &mut Vec<u8>) -> String {
     text
 }
 
-/// The internal tool `move` uses to ask a machine about a path. It is not
-/// offered to agents; a client runs it through the same dispatch feed.
+/// The internal tool `dispatch_anchors` uses to ask a machine about a path
+/// before it sets an anchor there. It is not offered to agents; a client runs
+/// it through the same dispatch feed.
 pub const STAT_TOOL: &str = "stat";
 
 /// The dispatch tools, made for `caller`.
@@ -140,7 +141,7 @@ impl Bash {
 
 impl TypedTool for Bash {
     const NAME: &'static str = "bash";
-    const DESCRIPTION: &'static str = "在 agent 当前 context 的 cwd 下运行一条 shell 命令（Unix 上为 sh，Windows 上为 PowerShell）。`timeout_ms` 默认 10000，最大 300000。";
+    const DESCRIPTION: &'static str = "在 `dispatch_anchor` 名字所指的目录下运行一条 shell 命令（Unix 上为 sh，Windows 上为 PowerShell）。`timeout_ms` 默认 10000，最大 300000。";
     type Input = BashInput;
 
     /// Streams the command's output, then answers with the whole outcome. A
@@ -216,7 +217,7 @@ struct Read {
 
 impl TypedTool for Read {
     const NAME: &'static str = "read";
-    const DESCRIPTION: &'static str = "读取文件。相对路径基于 agent 当前 context 的 cwd。文本文件返回带行号的文本行（`LINE|TEXT`），从 `offset` 指定的行开始（从 1 计数，默认 1），最多 `limit` 行（默认 500，最大 2000）；内容被截断时会带上 `[N lines before]` / `[N lines after]` 标记。图片（png/jpeg/gif/webp，最大 4MB）会作为可查看的图片返回。";
+    const DESCRIPTION: &'static str = "读取文件。相对路径基于 `dispatch_anchor` 所指的目录。文本文件返回带行号的文本行（`LINE|TEXT`），从 `offset` 指定的行开始（从 1 计数，默认 1），最多 `limit` 行（默认 500，最大 2000）；内容被截断时会带上 `[N lines before]` / `[N lines after]` 标记。图片（png/jpeg/gif/webp，最大 4MB）会作为可查看的图片返回。";
     type Input = ReadInput;
 
     fn execute(&self, input: ReadInput) -> BoxStream<'_, ToolEvent> {
@@ -256,7 +257,7 @@ struct Write {
 impl TypedTool for Write {
     const NAME: &'static str = "write";
     const DESCRIPTION: &'static str =
-        "创建或覆盖一个文本文件（会自动创建父目录）。相对路径基于 agent 当前 context 的 cwd。";
+        "创建或覆盖一个文本文件（会自动创建父目录）。相对路径基于 `dispatch_anchor` 所指的目录。";
     type Input = WriteInput;
 
     fn execute(&self, input: WriteInput) -> BoxStream<'_, ToolEvent> {
@@ -277,7 +278,7 @@ struct Edit {
 
 impl TypedTool for Edit {
     const NAME: &'static str = "edit";
-    const DESCRIPTION: &'static str = "替换文件中的一段精确字符串。相对路径基于 agent 当前 context 的 cwd。`old_string` 必须唯一匹配，除非 `replace_all: true`。";
+    const DESCRIPTION: &'static str = "替换文件中的一段精确字符串。相对路径基于 `dispatch_anchor` 所指的目录。`old_string` 必须唯一匹配，除非 `replace_all: true`。";
     type Input = EditInput;
 
     fn execute(&self, input: EditInput) -> BoxStream<'_, ToolEvent> {
@@ -298,7 +299,7 @@ struct Grep {
 
 impl TypedTool for Grep {
     const NAME: &'static str = "grep";
-    const DESCRIPTION: &'static str = "在 `path`（默认 agent 当前 context 的 cwd）下的文件中做正则搜索。`output_mode`：`content` | `files_with_matches` | `count`。";
+    const DESCRIPTION: &'static str = "在 `path`（默认 `dispatch_anchor` 所指的目录）下的文件中做正则搜索。`output_mode`：`content` | `files_with_matches` | `count`。";
     type Input = GrepInput;
 
     fn execute(&self, input: GrepInput) -> BoxStream<'_, ToolEvent> {
@@ -318,8 +319,7 @@ struct Glob {
 
 impl TypedTool for Glob {
     const NAME: &'static str = "glob";
-    const DESCRIPTION: &'static str =
-        "在 `path`（默认 agent 当前 context 的 cwd）下查找匹配 glob 模式的文件（例如 `**/*.rs`）。";
+    const DESCRIPTION: &'static str = "在 `path`（默认 `dispatch_anchor` 所指的目录）下查找匹配 glob 模式的文件（例如 `**/*.rs`）。";
     type Input = GlobInput;
 
     fn execute(&self, input: GlobInput) -> BoxStream<'_, ToolEvent> {

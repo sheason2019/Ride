@@ -405,9 +405,11 @@ async fn the_daemon_serves_itself_as_one_machine_among_the_others() {
         .iter()
         .find(|link| link.connect_id == "c-server")
         .expect("the server's own link is listed");
-    assert_eq!(server.role, "server");
     assert_eq!(server.machine, "linux-x86_64-own");
-    assert!(listed.iter().filter(|link| link.role == "client").count() == 0);
+    assert_eq!(
+        connections.server_machine().as_deref(),
+        Some("linux-x86_64-own")
+    );
 
     // A call named by the machine runs here, in this process, through the
     // feed the daemon holds for itself.
