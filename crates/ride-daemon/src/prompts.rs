@@ -1211,23 +1211,13 @@ pub struct Writing {
 
 /// The listing, the rows a screen lists and the results each record's calls
 /// returned, as the document holds them.
+///
+/// None of it is worked out from the records: `order` is the rows, and each
+/// call's own list says which results it answered. Asking every record what it
+/// was — which is what this used to do — cost a second on a conversation of
+/// seven thousand, and it was asked on every open.
 fn index_of(view: &ConversationView) -> (Vec<Uuid>, Vec<Uuid>, HashMap<Uuid, Vec<Uuid>>) {
-    let order = view.ids();
-    let mut rows = Vec::new();
-    let mut results: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
-    // A record is read by its own fields, never whole: opening a conversation
-    // asks this of every record it holds, and reading the content of each one
-    // is what made a long conversation slow to open.
-    for (id, is_result, parent) in view.index() {
-        if is_result {
-            if let Some(parent) = parent {
-                results.entry(parent).or_default().push(id);
-            }
-        } else {
-            rows.push(id);
-        }
-    }
-    (order, rows, results)
+    (view.ids(), view.rows(), view.results())
 }
 
 /// Whether `now` only added text to what `held` said.
@@ -1240,26 +1230,52 @@ fn extends(held: &DraftText, now: &DraftText) -> bool {
 
 impl Replica {
     /// The conversation `snapshot` holds, whole.
-    fn open(snapshot: &[u8]) -> Result<Self, ApiError> {
-        Self::from_view(ConversationView::open(snapshot).map_err(settle)?)
+    ///
+    /// Reading a conversation of thousands of records is work worth the better
+    /// part of two seconds — the import, then the index that says which
+    /// records are rows — and none of it may run on the runtime: a worker
+    /// held here carries no stream frame and answers no row until it returns,
+    /// which a screen feels as the conversation freezing. So it runs on a
+    /// thread of its own, and the caller waits for it there.
+    async fn open(snapshot: Vec<u8>) -> Result<Self, ApiError> {
+        Self::off_thread(move || Self::from_view(ConversationView::open(&snapshot)?)).await
     }
 
     /// The conversation `snapshot` holds, with the updates applied after it:
     /// what this client kept of it.
-    fn replay(snapshot: &[u8], updates: &[Vec<u8>]) -> Result<Self, ApiError> {
-        let view = ConversationView::open(snapshot).map_err(settle)?;
-        for update in updates {
-            view.apply(update).map_err(settle)?;
-        }
-        Self::from_view(view)
+    async fn replay(snapshot: Vec<u8>, updates: Vec<Vec<u8>>) -> Result<Self, ApiError> {
+        Self::off_thread(move || {
+            let view = ConversationView::open(&snapshot)?;
+            for update in &updates {
+                view.apply(update)?;
+            }
+            Self::from_view(view)
+        })
+        .await
     }
 
-    /// The document as it stands: what this client keeps to start from.
-    fn snapshot(&self) -> Result<Vec<u8>, ApiError> {
-        self.view.snapshot().map_err(settle)
+    /// `read` run on a thread of its own, its failure settled the way a
+    /// document's is.
+    async fn off_thread(
+        read: impl FnOnce() -> Result<Self, RideError> + Send + 'static,
+    ) -> Result<Self, ApiError> {
+        tokio::task::spawn_blocking(read)
+            .await
+            .map_err(|err| ApiError::Other(format!("the conversation could not be read: {err}")))?
+            .map_err(settle)
     }
 
-    fn from_view(view: ConversationView) -> Result<Self, ApiError> {
+    /// The document itself, cheap to hold: a copy of it is what the cache
+    /// writes, and the write happens away from every other reader of this
+    /// copy. Exporting the whole of a long conversation is the better part of
+    /// a second, and holding the replicas' lock for it would stop the stream
+    /// that keeps it current — and every row a screen reads — for as long as
+    /// the disk took.
+    fn document(&self) -> ConversationView {
+        self.view.clone()
+    }
+
+    fn from_view(view: ConversationView) -> Result<Self, RideError> {
         let (order, rows, results) = index_of(&view);
         let daemon_vv = view.version();
         Ok(Self {
@@ -1444,18 +1460,37 @@ fn decode(text: &str) -> Result<Vec<u8>, ApiError> {
 /// never a log replayed. What the window still holds when the client dies is
 /// lost: the snapshot is a cache of what the daemon holds, and the next
 /// stream rebuilds it.
+/// How long a moved copy waits for the snapshot that carries it: frames that
+/// arrive together — a burst of follow-ups — share one rewrite.
+const KEEP_WINDOW: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// How long the wait stretches once a rewrite took longer than the window it
+/// was for. A conversation of tens of megabytes costs most of a second to
+/// export, so rewriting it every window spends the whole time between windows
+/// writing; the copy on disk is a cache, and one that lags is worth far more
+/// than one that keeps a screen waiting for a stream the writes crowd out.
+const KEEP_WINDOW_MOST: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long the next rewrite of a copy waits, given how long the last one
+/// took: the window it took to keep up with, at least a window and at most
+/// the longest.
+fn keep_window(took: std::time::Duration) -> std::time::Duration {
+    took.clamp(KEEP_WINDOW, KEEP_WINDOW_MOST)
+}
+
 async fn keep_updates(
     cache: Cache,
     replicas: Arc<std::sync::Mutex<HashMap<String, Replica>>>,
     mut inbox: tokio::sync::mpsc::UnboundedReceiver<String>,
 ) {
-    /// How long a moved copy waits for the snapshot that carries it: frames
-    /// that arrive together — a burst of follow-ups — share one rewrite.
-    const KEEP_WINDOW: std::time::Duration = std::time::Duration::from_secs(1);
-
     // The agents whose copy the disk's snapshot stands behind, and when
     // their window closes.
     let mut due: HashMap<String, std::time::Instant> = HashMap::new();
+    // How long each agent's window is: the window the last rewrite took to
+    // keep up with, at least KEEP_WINDOW. A rewrite that outlasts its window
+    // is one the next window would arrive in the middle of, so the wait
+    // stretches to what the write actually costs.
+    let mut windows: HashMap<String, std::time::Duration> = HashMap::new();
     loop {
         // The next window to close, when one is open.
         let earliest = due.values().copied().min();
@@ -1466,9 +1501,13 @@ async fn keep_updates(
                 while let Ok(more) = inbox.try_recv() {
                     agents.push(more);
                 }
-                let closes = std::time::Instant::now() + KEEP_WINDOW;
+                let now = std::time::Instant::now();
                 for agent in agents {
-                    due.entry(agent).or_insert(closes);
+                    let window = windows
+                        .get(&agent)
+                        .copied()
+                        .unwrap_or(KEEP_WINDOW);
+                    due.entry(agent).or_insert(now + window);
                 }
             }
             _ = maybe_sleep(earliest), if earliest.is_some() => {
@@ -1480,16 +1519,32 @@ async fn keep_updates(
                     .collect();
                 for agent in ready {
                     due.remove(&agent);
-                    let snapshot = {
+                    // The lock is held for the lookup alone: the document it
+                    // hands back is a handle on the same document, and the
+                    // export the write needs runs after the lock is given up.
+                    let document = {
                         let replicas = replicas
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        replicas.get(&agent).and_then(|replica| replica.snapshot().ok())
+                        replicas.get(&agent).map(Replica::document)
                     };
-                    if let Some(snapshot) = snapshot {
-                        let _ = cache.write(&cache.snapshot(&agent), &snapshot).await;
-                        let _ = tokio::fs::remove_file(cache.updates(&agent)).await;
-                    }
+                    let Some(document) = document else {
+                        continue;
+                    };
+                    // A conversation of tens of megabytes is exported off the
+                    // runtime: the export blocks, and a blocked worker is a
+                    // stream that stops carrying frames until it returns.
+                    let writing = std::time::Instant::now();
+                    let exported = tokio::task::spawn_blocking(move || document.snapshot()).await;
+                    let Ok(Ok(snapshot)) = exported else {
+                        continue;
+                    };
+                    let _ = cache.write(&cache.snapshot(&agent), &snapshot).await;
+                    let _ = tokio::fs::remove_file(cache.updates(&agent)).await;
+                    // The next window is at least as long as this write took:
+                    // one that costs a second cannot be repeated every second
+                    // without spending the stream's whole budget on the cache.
+                    windows.insert(agent, keep_window(writing.elapsed()));
                 }
             }
         }
@@ -1663,7 +1718,7 @@ impl Prompts {
         conversation: &str,
     ) -> Result<(Vec<Uuid>, Option<DraftText>), ApiError> {
         let snapshot = decode(conversation)?;
-        let replica = Replica::open(&snapshot)?;
+        let replica = Replica::open(snapshot.clone()).await?;
         let held = (replica.rows.clone(), replica.view.draft_text());
         self.lock().insert(agent_id.to_string(), replica);
         self.keep_base(agent_id, &snapshot).await;
@@ -1750,12 +1805,12 @@ impl Prompts {
         let snapshot = self.cache.read(&self.cache.snapshot(agent_id)).await?;
         let updates = self.cache.updates_since(agent_id).await;
         if updates.is_empty() {
-            return Replica::open(&snapshot).ok();
+            return Replica::open(snapshot).await.ok();
         }
         // A log an earlier keeping left beside the snapshot: replayed once,
         // here, and folded away — the cache is one file from here on.
-        let replica = Replica::replay(&snapshot, &updates).ok()?;
-        let folded = replica.snapshot().ok()?;
+        let replica = Replica::replay(snapshot, updates).await.ok()?;
+        let folded = replica.document().snapshot().ok()?;
         self.keep_base(agent_id, &folded).await;
         Some(replica)
     }
@@ -3282,6 +3337,26 @@ mod tests {
 
     /// The busy stream's binary frame carries what a text frame would, and
     /// reads back to it: the same event, after the wire's round trip.
+    #[test]
+    fn a_rewrite_that_outlasts_its_window_waits_as_long_as_it_took() {
+        use std::time::Duration;
+        // A short write keeps the window: bursts still share one rewrite.
+        assert_eq!(keep_window(Duration::from_millis(5)), KEEP_WINDOW);
+        assert_eq!(keep_window(KEEP_WINDOW), KEEP_WINDOW);
+        // A write inside the window still fits in one: the window is not
+        // shortened to meet it.
+        assert_eq!(keep_window(Duration::from_millis(864)), KEEP_WINDOW);
+        // A write that outlasts the window — a conversation of tens of
+        // megabytes takes the better part of a second to export, and three
+        // cold — is not repeated every second: the wait grows to what it took.
+        assert_eq!(
+            keep_window(Duration::from_millis(1_500)),
+            Duration::from_millis(1_500)
+        );
+        // And one that costs more than the longest window is capped there.
+        assert_eq!(keep_window(Duration::from_secs(90)), KEEP_WINDOW_MOST);
+    }
+
     #[test]
     fn a_binary_frame_reads_back_to_its_event() {
         let update = encode(b"\x00\x01loro-bytes");
