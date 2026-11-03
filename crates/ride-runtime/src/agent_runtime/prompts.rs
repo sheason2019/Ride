@@ -87,7 +87,9 @@ pub(crate) const NARRATOR_SYSTEM: &str = r##"你是 Ride 中一个故事的叙�
 - `connect_id`：消息来自的客户端连接。"##;
 
 pub(crate) const INSTRUCTIONS: &str = r##"## 配置与技能
-在第一次任务开始前，先用 `instructions` 读一遍你所在目录的规则：它给出锚点目录及其上级目录里的 `AGENTS.md`（也认 `CLAUDE.md`、`GEMINI.md`）和 `.agents/skills` 技能列表。越近的文件越说了算，机器级 `~/.agents/AGENTS.md` 排在最前。需要某个技能的正文时，用 `read` 打开列表给出的 path。压缩之后，如果这些配置可能已被压缩掉，视需要重新读取。"##;
+`bash`、`read`、`write`、`edit`、`grep`、`glob` 和 `instructions` 都要求一个 `dispatch_anchor`：一个由 `dispatch_anchors` 设过的名字，代表一台机器加它上面的一个目录。没有锚点，任何工具都跑不起来。
+第一次用工具之前，先 `dispatch_anchors` 的 `action=list` 看你有哪些锚点；一个都没有时，用 `action=set` 建一个——`machine` 取 `connections` 里列出的 `machine`（`connections.server.machine` 是 daemon 自己那台），`path` 是那台机器上的目录，缺省是它的 `~/.ride`。设定时就会校验机器在线、目录存在。之后每次调用都把锚点名放进 `dispatch_anchor`。
+在第一次任务开始前，再用 `instructions` 读一遍那个目录的规则：它给出锚点目录及其上级目录里的 `AGENTS.md`（也认 `CLAUDE.md`、`GEMINI.md`）和 `.agents/skills` 技能列表。越近的文件越说了算，机器级 `~/.agents/AGENTS.md` 排在最前。需要某个技能的正文时，用 `read` 打开列表给出的 path。压缩之后，如果这些配置可能已被压缩掉，视需要重新读取。"##;
 
 pub(crate) const MEMORY: &str = r#"## 记忆与记录
 长期记忆是提炼后的权威结论，权重高于原始记录；有记忆树时先查记忆，再按需要核对历史。新的压缩检查点只保留继续工作所需的状态，不必逐条引用原始提示词。旧检查点可能包含 [record:UUID] 引用；需要核对细节时用 `memory` 的 `record` 读取，如果它是检查点且你需要更多细节，就沿着它的引用查阅更早的检查点或原始提示词。`record` 直接读取现有历史；用 next_offset 读完一条长提示词，或用 parent/next 查看相邻提示词。再次总结时，折叠旧检查点并保留当前状态，不必复制旧检查点或列出所有来源。
