@@ -604,7 +604,7 @@ fn answer_parts(
                 }
                 parts.push(part);
                 if name != "sub_agent" {
-                    parts.extend(result_images(result, sizes, kinds));
+                    parts.extend(result_media(result, sizes, kinds));
                 }
             }
             _ => {}
@@ -612,8 +612,11 @@ fn answer_parts(
     }
 }
 
-/// Images a viewing tool returned, so the reader sees what the Narrator saw.
-fn result_images(
+/// Media a viewing tool returned: the videos join the row, so the reader
+/// sees what the Narrator saw — an image does not, for it went to the
+/// model's input already, and where it is stands written in the tool's own
+/// answer: a picture is not shown twice.
+fn result_media(
     result: Option<&Value>,
     sizes: &HashMap<String, MediaStat>,
     kinds: &HashMap<String, &'static str>,
@@ -626,8 +629,15 @@ fn result_images(
         if block["type"] != "image" {
             continue;
         }
-        if let Some(url) = image_url(&block["source"]) {
-            let mut part = ChatPart::of(media_kind(&url, kinds));
+        let Some(url) = image_url(&block["source"]) else {
+            continue;
+        };
+        let kind = media_kind(&url, kinds);
+        if kind == "image" {
+            continue;
+        }
+        {
+            let mut part = ChatPart::of(kind);
             let size = sizes.get(media_path(&url));
             part.width = size.and_then(|size| size.width);
             part.height = size.and_then(|size| size.height);
@@ -1583,7 +1593,7 @@ mod tests {
     }
 
     #[test]
-    fn an_image_a_tool_viewed_joins_the_row_with_its_size() {
+    fn an_image_a_tool_viewed_never_joins_the_row() {
         let record = model(
             1,
             Role::Assistant,
@@ -1627,10 +1637,9 @@ mod tests {
             &HashMap::new(),
             &HashMap::new(),
         );
-        let image = find_part(&shaped, "image");
-        assert_eq!(image.url.as_deref(), Some("asset:refs/p1.png"));
-        assert_eq!(image.width, Some(4000));
-        assert_eq!(image.height, Some(1000));
+        // The picture went to the model's input; the chat shows none of it,
+        // only what the tool's own answer says about it.
+        assert!(shaped.parts.iter().all(|part| part.kind != "image"));
     }
 
     #[test]

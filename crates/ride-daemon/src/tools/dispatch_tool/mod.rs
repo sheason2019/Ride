@@ -15,7 +15,7 @@ use files::{
 };
 use futures::stream::{self, BoxStream, StreamExt};
 use ride_agent::Answer;
-use ride_ai::ContentBlock;
+use ride_ai::{ContentBlock, ImageSource};
 use ride_runtime::tools::{Caller, Tool, ToolEvent, ToolOutputDelta, TypedTool};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -36,11 +36,8 @@ const FILE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_STREAM_CHARS: usize = 16_000;
 
 /// What `read` tells a model without image input in place of the image.
-/// What an image's answer says about itself: the model is told where the
-/// image is, not shown it — a picture is for the answer to show a person,
-/// and the model's input stays text.
-const IMAGE_NOT_FOR_THE_MODEL: &str =
-    "图片内容不提供给模型（保持模型输入简单）；图片会在对话输出中呈现给人";
+const TEXT_ONLY_IMAGE_NOTE: &str =
+    "this model has no image input; inspect the file with shell tools (e.g. `file`, OCR) instead";
 
 /// A tool that answers once, with no output before.
 fn once<'a>(answer: impl Future<Output = Answer> + Send + 'a) -> BoxStream<'a, ToolEvent> {
@@ -90,7 +87,10 @@ pub fn tools(caller: &Caller) -> Vec<Box<dyn Tool>> {
     let cwd = caller.cwd.clone();
     vec![
         Box::new(Bash { cwd: cwd.clone() }),
-        Box::new(Read { cwd: cwd.clone() }),
+        Box::new(Read {
+            vision: caller.vision,
+            cwd: cwd.clone(),
+        }),
         Box::new(Write { cwd: cwd.clone() }),
         Box::new(Edit { cwd: cwd.clone() }),
         Box::new(Grep { cwd: cwd.clone() }),
@@ -210,6 +210,7 @@ fn bash_answer(outcome: &BashOutcome) -> Answer {
 /// big — never its pixels. The model's input stays text: a picture is for
 /// the answer to show, not for the model to hold.
 struct Read {
+    vision: bool,
     cwd: Option<std::path::PathBuf>,
 }
 
@@ -233,11 +234,17 @@ impl TypedTool for Read {
                 };
             let outcome = ImageOutcome {
                 path,
-                media_type,
+                media_type: media_type.clone(),
                 bytes: data.len() * 3 / 4,
-                note: Some(IMAGE_NOT_FOR_THE_MODEL.to_string()),
+                note: (!self.vision).then(|| TEXT_ONLY_IMAGE_NOTE.to_string()),
             };
-            Ok(text(serde_json::to_string(&outcome)?))
+            let mut answer = text(serde_json::to_string(&outcome)?);
+            if self.vision {
+                answer.push(ContentBlock::Image {
+                    source: ImageSource::Base64 { media_type, data },
+                });
+            }
+            Ok(answer)
         })
     }
 }
@@ -524,7 +531,10 @@ mod tests {
         std::fs::write(&file, "fn main() {}\n").unwrap();
         let path = file.to_string_lossy().into_owned();
         let root = dir.path().to_string_lossy().into_owned();
-        let read = Read { cwd: None };
+        let read = Read {
+            vision: false,
+            cwd: None,
+        };
 
         let (_, page) = call(&read, json!({ "path": path, "limit": 10 })).await;
         assert!(page.unwrap().contains("fn main"));
@@ -558,6 +568,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.txt"), "hello").unwrap();
         let read = Read {
+            vision: false,
             cwd: Some(dir.path().to_path_buf()),
         };
         let (_, page) = call(&read, json!({ "path": "a.txt" })).await;
@@ -565,6 +576,7 @@ mod tests {
 
         std::fs::create_dir(dir.path().join("missing")).unwrap();
         let missing = Read {
+            vision: false,
             cwd: Some(dir.path().join("missing")),
         };
         let err = call(&missing, json!({ "path": "gone.txt" }))
@@ -598,27 +610,39 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_image_answers_with_its_place_and_never_its_pixels() {
+    async fn an_image_is_attached_only_for_a_model_that_sees() {
         let dir = tempfile::tempdir().unwrap();
         let png = dir.path().join("x.png");
         ::image::RgbaImage::from_pixel(1, 1, ::image::Rgba([9, 9, 9, 255]))
             .save(&png)
             .unwrap();
-        let read = Read { cwd: None };
-        let blocks = match read
-            .call(json!({ "path": png.to_string_lossy() }))
-            .next()
-            .await
-        {
-            Some(ToolEvent::Done(Ok(blocks))) => blocks,
-            _ => panic!("read did not answer"),
+        let blocks = |vision| {
+            let input = json!({ "path": png.to_string_lossy() });
+            async move {
+                let read = Read { vision, cwd: None };
+                match read.call(input).next().await {
+                    Some(ToolEvent::Done(Ok(blocks))) => blocks,
+                    _ => panic!("read did not answer"),
+                }
+            }
         };
-        assert_eq!(blocks.len(), 1, "an image's answer is one text block");
-        let ContentBlock::Text { text } = &blocks[0] else {
-            panic!("an image answers in text");
+        // A model that sees gets the picture beside where it is.
+        let seen = blocks(true).await;
+        assert!(matches!(seen.last(), Some(ContentBlock::Image { .. })));
+        let ContentBlock::Text { text } = &seen[0] else {
+            panic!("the place is said in text");
         };
         let outcome: ImageOutcome = serde_json::from_str(text).unwrap();
         assert_eq!(outcome.media_type, "image/png");
+        assert!(outcome.note.is_none(), "a seeing model needs no note");
+        // A model that does not is told where the image is, with the note
+        // saying what to do instead.
+        let blind = blocks(false).await;
+        assert_eq!(blind.len(), 1);
+        let ContentBlock::Text { text } = &blind[0] else {
+            panic!("a blind read answers in text");
+        };
+        let outcome: ImageOutcome = serde_json::from_str(text).unwrap();
         assert!(outcome.note.is_some());
     }
 }
