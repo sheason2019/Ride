@@ -9,6 +9,15 @@ import 'chat/attachment.dart';
 import 'daemon_history.dart';
 import 'src/rust/api.dart' as rust;
 
+/// What a streamed answer tells the rows: nothing of the conversation's
+/// frame listens here, so a token costs the row that shows it.
+class StreamedTokens extends ChangeNotifier {
+  /// Announces that an answer moved, from inside this class so the ride can
+  /// announce a frame's worth of tokens without exposing the notification.
+  @override
+  void notifyListeners() => super.notifyListeners();
+}
+
 /// Everything the screens draw: the daemon's streams folded by Rust, the
 /// listings it reports, the commands sent back, and the handles of the rows
 /// as the client's copy shapes them.
@@ -118,6 +127,18 @@ class Ride extends ChangeNotifier {
   /// so asking for a row elsewhere leaves its redraw pending.
   bool takeMoved(String id) => _moved.remove(id);
 
+  /// Whether a token moved an answer since the frame last drew: the rows are
+  /// told when the next other change comes, so a burst of tokens does not
+  /// wake the conversation's frame for nothing.
+  bool _streamedSent = false;
+
+  /// Where a streamed write is announced. The rows listen here and nowhere
+  /// else, so a token redraws the answer taking it and leaves the frame it
+  /// sits in — the sidebar, the list, the composer — where it is.
+  /// Where a streamed write is announced: the rows listen here and nowhere
+  /// else.
+  final StreamedTokens streamed = StreamedTokens();
+
   /// Whether the list shows the conversation's end. While it does not,
   /// updates that would land below the viewport are held: applying them
   /// changes the list's geometry under the reader, and the list compensates
@@ -142,6 +163,10 @@ class Ride extends ChangeNotifier {
   /// The record the live stream is writing: its body is kept even before a
   /// row asks for it, so its moments and text are complete when one does.
   String? _liveId;
+
+  /// The record a token is writing, or none: the one row that waits for
+  /// tokens.
+  String? get streamingId => _liveId;
 
   /// The selected agent's status as its own stream last said it. The status
   /// stays off the listing stream so Finished cannot overtake the text that
@@ -891,14 +916,34 @@ class Ride extends ChangeNotifier {
       );
     }
     unawaited(events?.cancel());
+    streamed.dispose();
     super.dispose();
   }
 
   void _event(String line) {
     final event = (jsonDecode(line) as Map).cast<String, dynamic>();
     if (historyReady && !chatAtEnd && _hold(event)) return;
+    // A streamed token is not news for the conversation's frame: only the
+    // answer being written shows it, and only that row is told.
+    if (_tokensOnly(event)) {
+      _apply(event);
+      _streamedSent = true;
+      return;
+    }
+    final tookToken = _streamedSent;
+    _streamedSent = false;
     _apply(event);
     notifyListeners();
+    // The answer's last token came with the news this frame just took.
+    if (tookToken) streamed.notifyListeners();
+  }
+
+  /// Whether [event] moves nothing but the answer being written.
+  static bool _tokensOnly(Map<String, dynamic> event) {
+    if (event['type'] != 'step') return false;
+    final step = (event['step'] as Map?) ?? const {};
+    final kind = '${step['kind']}';
+    return kind == 'text' || kind == 'row';
   }
 
   static rust.Failure _asFailure(Object error) {
@@ -1010,13 +1055,17 @@ class Ride extends ChangeNotifier {
     final id = '${data['row'] ?? ''}';
     if (id.isEmpty) return;
     _moved.add(id);
+    // One redraw per frame, however many tokens arrive in it. The frame is
+    // asked for as well: a callback alone runs only if something else
+    // schedules one, and the token that would have drawn the answer is
+    // exactly what nothing else knows about.
     if (_textScheduled) return;
     _textScheduled = true;
     SchedulerBinding.instance.scheduleFrameCallback((_) {
       _textScheduled = false;
-      if (_moved.isEmpty) return;
-      notifyListeners();
-    });
+      streamed.notifyListeners();
+    }, rescheduling: false);
+    SchedulerBinding.instance.scheduleFrame();
   }
 
   /// Takes the live state beside the rows: what the agent is doing, the

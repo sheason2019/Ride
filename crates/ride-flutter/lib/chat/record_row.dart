@@ -34,6 +34,33 @@ class RecordRow extends StatefulWidget {
 class _RecordRowState extends State<RecordRow> {
   rust.RowView? _view;
 
+  /// Whether this row is the answer being written. Only that row listens for
+  /// tokens: a streamed write costs the answer, and no other row is even
+  /// woken to find out it did not move.
+  bool _listening = false;
+
+  @override
+  void dispose() {
+    _listen(false);
+    super.dispose();
+  }
+
+  /// Follows the streamed tokens while this row is the one being written.
+  void _listen(bool streaming) {
+    if (streaming == _listening) return;
+    _listening = streaming;
+    if (streaming) {
+      widget.ride.streamed.addListener(_tick);
+    } else {
+      widget.ride.streamed.removeListener(_tick);
+    }
+  }
+
+  /// A token moved the answer: this row reads itself again in this frame.
+  void _tick() {
+    if (mounted) setState(() {});
+  }
+
   /// The listing the view was read against: when it changes, every row's
   /// place may have moved.
   int _reading = -1;
@@ -49,6 +76,7 @@ class _RecordRowState extends State<RecordRow> {
   @override
   Widget build(BuildContext context) {
     final ride = widget.ride;
+    _listen(ride.streamingId == widget.id);
     if (_view == null ||
         _reading != ride.listing ||
         ride.takeMoved(widget.id)) {
