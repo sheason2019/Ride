@@ -1183,6 +1183,39 @@ impl Conversation {
         out
     }
 
+    /// What each record is, by id, without reading any of them whole.
+    pub(crate) fn index(&self) -> Vec<(Uuid, bool, Option<Uuid>)> {
+        let records = self.doc.get_map(RECORDS);
+        order_ids_of(&self.doc)
+            .iter()
+            .filter_map(|id| {
+                let id = Uuid::parse_str(id).ok()?;
+                let loro::ValueOrContainer::Container(Container::Map(map)) =
+                    records.get(&id.to_string())?
+                else {
+                    return None;
+                };
+                let fields = fields_of(&map)?;
+                // A prompt is kept as its kind and role beside its content,
+                // so the role is read on its own: the blocks are what makes a
+                // record heavy, and none of them is touched.
+                let is_result = fields
+                    .get("prompt")
+                    .filter(|prompt| {
+                        prompt.get("kind").and_then(|kind| kind.as_str()) == Some("provider")
+                    })
+                    .and_then(|prompt| prompt.get("role"))
+                    .and_then(|role| role.as_str())
+                    .is_some_and(|role| role == "tool_result");
+                let parent = fields
+                    .get("parent_id")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(|parent| Uuid::parse_str(parent).ok());
+                Some((id, is_result, parent))
+            })
+            .collect()
+    }
+
     /// What the conversation was counted, added up, without reading a single
     /// record's content. The numbers live in each record's own fields; the
     /// blocks — the bulk of it — are never touched. A conversation of
@@ -1489,6 +1522,46 @@ impl ConversationView {
         order_ids_of(&self.doc)
             .iter()
             .filter_map(|id| Uuid::parse_str(id).ok())
+            .collect()
+    }
+
+    /// What each record is, by id, without reading a single one of them
+    /// whole: the id, whether it is a tool result, and the call it answers.
+    /// The blocks are the bulk of a record, and a conversation a long one
+    /// keeps thousands — reading every one of them to learn which are results
+    /// is what made opening a conversation cost more the longer it had run.
+    pub fn index(&self) -> Vec<(Uuid, bool, Option<Uuid>)> {
+        let records = self.doc.get_map(RECORDS);
+        order_ids_of(&self.doc)
+            .iter()
+            .filter_map(|id| {
+                let id = Uuid::parse_str(id).ok()?;
+                let loro::ValueOrContainer::Container(Container::Map(map)) =
+                    records.get(&id.to_string())?
+                else {
+                    return None;
+                };
+                let fields = fields_of(&map)?;
+                // A record is a tool result when its prompt is one a provider
+                // sent with the tool-result role; the role is all the index
+                // needs of it, so the content is never read.
+                // A prompt is kept as its kind and role beside its content,
+                // so the role is read on its own: the blocks are what makes a
+                // record heavy, and none of them is touched.
+                let is_result = fields
+                    .get("prompt")
+                    .filter(|prompt| {
+                        prompt.get("kind").and_then(|kind| kind.as_str()) == Some("provider")
+                    })
+                    .and_then(|prompt| prompt.get("role"))
+                    .and_then(|role| role.as_str())
+                    .is_some_and(|role| role == "tool_result");
+                let parent = fields
+                    .get("parent_id")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(|parent| Uuid::parse_str(parent).ok());
+                Some((id, is_result, parent))
+            })
             .collect()
     }
 
@@ -1989,6 +2062,63 @@ mod tests {
     use super::*;
     use crate::agent_runtime::{Prompt, State};
     use ride_ai::{ContentBlock, Role};
+
+    /// The same record, its prompt a tool result under `parent`.
+    fn tool_result(n: u128, parent: u128) -> prompts::Model {
+        prompts::Model {
+            id: Uuid::from_u128(n),
+            parent_id: Some(Uuid::from_u128(parent)),
+            prompt: Prompt::Provider(ride_ai::Prompt::new(
+                Role::ToolResult,
+                vec![ContentBlock::Text {
+                    text: format!("result {n}"),
+                }],
+            )),
+            ..record(n)
+        }
+    }
+
+    #[tokio::test]
+    async fn the_index_reads_what_a_record_is_without_reading_the_record() {
+        // Opening a conversation needs to know which records are tool
+        // results and which call each answers. Reading every record whole to
+        // learn that is what made a long conversation slow to open; the index
+        // answers the same thing from each record's own fields.
+        let dir = tempfile::tempdir().unwrap();
+        let conversation = Conversation::open(dir.path()).await.unwrap();
+        conversation.append(&record(1)).await.unwrap();
+        conversation.append(&record(2)).await.unwrap();
+        conversation.append(&tool_result(3, 2)).await.unwrap();
+
+        let index = conversation.index();
+        let by_id: Vec<(u128, bool, Option<u128>)> = index
+            .into_iter()
+            .map(|(id, is_result, parent)| {
+                (
+                    id.as_u128(),
+                    is_result,
+                    parent.map(|parent| parent.as_u128()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            by_id,
+            [(1, false, None), (2, false, None), (3, true, Some(2)),]
+        );
+        // What the whole read would have said, said the same way.
+        let whole: Vec<(u128, bool, Option<u128>)> = conversation
+            .entries()
+            .iter()
+            .map(|record| {
+                (
+                    record.id.as_u128(),
+                    is_tool_result(record),
+                    record.parent_id.map(|parent| parent.as_u128()),
+                )
+            })
+            .collect();
+        assert_eq!(by_id, whole);
+    }
 
     fn record(n: u128) -> prompts::Model {
         prompts::Model {

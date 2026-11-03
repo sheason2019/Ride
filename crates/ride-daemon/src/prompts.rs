@@ -953,7 +953,15 @@ async fn agent_events(
             sender.send(bytes.clone()).is_ok()
         }));
         let (touched, mut writes) = tokio::sync::mpsc::unbounded_channel::<()>();
+        // Where a wake comes from, for the diagnosis: the count says how many
+        // writes landed between two exports.
+        let wakes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counting = wakes.clone();
         let watched = history.subscribe(move || {
+            let n = counting.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if std::env::var_os("RIDE_STREAM_LOG").is_some() {
+                eprintln!("push: wake #{n}");
+            }
             let _ = touched.send(());
         });
         let joined = held.as_deref().is_some_and(|held| history.joins(held));
@@ -1086,9 +1094,19 @@ async fn agent_events(
                     if next == vv {
                         continue 'stream;
                     }
+                    let export_at = std::time::Instant::now();
+                    let wakes_now = wakes.load(std::sync::atomic::Ordering::Relaxed);
                     let Ok(update) = history.updates_since(&vv).await else {
                         return;
                     };
+                    if std::env::var_os("RIDE_STREAM_LOG").is_some() {
+                        eprintln!(
+                            "push: export {} bytes in {:?} ({} wakes since start)",
+                            update.len(),
+                            export_at.elapsed(),
+                            wakes_now
+                        );
+                    }
                     // Read again after the export: a write that landed while
                     // it ran is already in what was exported, so the version
                     // to hold 鈥?and to name 鈥?is the one the document stands
@@ -1197,13 +1215,16 @@ fn index_of(view: &ConversationView) -> (Vec<Uuid>, Vec<Uuid>, HashMap<Uuid, Vec
     let order = view.ids();
     let mut rows = Vec::new();
     let mut results: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
-    for record in view.entries() {
-        if is_tool_result(&record) {
-            if let Some(parent) = record.parent_id {
-                results.entry(parent).or_default().push(record.id);
+    // A record is read by its own fields, never whole: opening a conversation
+    // asks this of every record it holds, and reading the content of each one
+    // is what made a long conversation slow to open.
+    for (id, is_result, parent) in view.index() {
+        if is_result {
+            if let Some(parent) = parent {
+                results.entry(parent).or_default().push(id);
             }
         } else {
-            rows.push(record.id);
+            rows.push(id);
         }
     }
     (order, rows, results)

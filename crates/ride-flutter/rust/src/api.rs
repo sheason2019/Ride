@@ -430,6 +430,15 @@ impl Gui {
 
     /// Every stream the screen draws from, as JSON events: the selected
     /// agent's screen as it moves, and the lists it shows.
+    ///
+    /// A screen that comes back — a hot restart, a page rebuilt, a client
+    /// attached again — calls this once more with a new sink. The parts of
+    /// the screen are handed to a task started at the first call, and that
+    /// task outlives the sinks it writes to: it is started once, and every
+    /// later call only takes the new sink. Starting a second task would need
+    /// a second receiver, which a channel has only one of — the first task
+    /// would hold it, the second would read nothing, and the screen would
+    /// stop moving with nothing wrong to see.
     pub fn events(&self, sink: StreamSink<String>) {
         *self.inner.sink.lock().unwrap() = Some(sink);
         let inner = self.inner.clone();
@@ -744,13 +753,21 @@ fn emit(inner: &Inner, value: Value) {
 }
 
 fn emit_text(inner: &Inner, line: String) {
-    let mut sink = inner.sink.lock().unwrap();
-    let failed = match sink.as_ref() {
-        Some(sink) => sink.add(line).is_err(),
-        None => return,
-    };
-    if failed {
-        *sink = None;
+    // The sink is taken out of the lock before it is written to: `add` hands
+    // the line to the other side of the bridge, and a screen that is slow to
+    // take one holds this call here. Held under the lock, that wait would
+    // also keep `events` from attaching a new sink — the screen would stop
+    // moving with nothing wrong to see, and only a restart would mend it.
+    let held = inner.sink.lock().unwrap().clone();
+    let Some(sink) = held else { return };
+    // A sink that would not take this line has no reader left: it is dropped
+    // for the next `events` call to fill. The parts of a screen go on being
+    // folded meanwhile — a screen that attaches again is told the whole
+    // screen, and what it missed is not lost by a listener that went away
+    // and came back.
+    if sink.add(line).is_err() {
+        let mut slot = inner.sink.lock().unwrap();
+        *slot = None;
     }
 }
 
