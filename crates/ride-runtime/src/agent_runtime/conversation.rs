@@ -104,6 +104,9 @@ pub(crate) struct Conversation {
     /// write is already scheduled to close the window. Guarded by its own
     /// lock; `writing` orders the writes themselves.
     snap: Arc<Mutex<Snap>>,
+    /// The thread the whole-document write is carried on, out of the
+    /// runtime's way.
+    writer: Writer,
 }
 
 /// A message waiting in the conversation's inbox: what a client appended
@@ -125,6 +128,95 @@ pub struct InboxEntry {
     /// A rewind that undoes the mark brings the message back to be sent.
     #[serde(default)]
     pub taken: Option<DateTime<Utc>>,
+}
+
+/// A write waiting for the thread that carries it: the document as it stands
+/// when the writer takes it, and where it goes.
+struct Pending {
+    doc: Arc<LoroDoc>,
+    dir: PathBuf,
+    /// Answered when the write is on disk. A caller that must not go on
+    /// before the file stands — a message, a mark, a stop — waits on it; the
+    /// stream of an answer being written does not.
+    done: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
+}
+
+/// The thread a conversation's snapshots are written on. Exporting a large
+/// document costs well over a hundred milliseconds of CPU and disk time, and
+/// putting that on the runtime's blocking pool still parks a thread the
+/// runtime hands work to: a stream of tokens then competes with it for a
+/// worker, and the screen shows the stall. This thread is the write's alone —
+/// the runtime only hands it documents and moves on.
+#[derive(Clone)]
+struct Writer {
+    to: tokio::sync::mpsc::UnboundedSender<Pending>,
+}
+
+impl Writer {
+    fn start() -> Self {
+        let (to, mut inbox) = tokio::sync::mpsc::unbounded_channel::<Pending>();
+        std::thread::Builder::new()
+            .name("ride-conversation-writer".into())
+            .spawn(move || {
+                while let Some(Pending { doc, dir, done }) = inbox.blocking_recv() {
+                    let outcome = write_document(&doc, &dir);
+                    if let Some(done) = done {
+                        let _ = done.send(outcome.map_err(|err| err.to_string()));
+                    }
+                }
+            })
+            .ok();
+        Self { to }
+    }
+
+    /// Hands `doc` to the thread and answers at once: the write happens
+    /// there, and nothing here waits for it. The stream of an answer being
+    /// written goes this way — a crash loses the window, never a message.
+    fn hand_over(&self, doc: Arc<LoroDoc>, dir: PathBuf) {
+        let _ = self.to.send(Pending {
+            doc,
+            dir,
+            done: None,
+        });
+    }
+
+    /// Hands `doc` over and waits until it is on disk: what a message, a mark
+    /// or a stop needs, since the next process reads the file for it.
+    async fn hand_over_and_wait(&self, doc: Arc<LoroDoc>, dir: PathBuf) -> Result<(), RideError> {
+        let (done, wait) = tokio::sync::oneshot::channel();
+        let _ = self.to.send(Pending {
+            doc,
+            dir,
+            done: Some(done),
+        });
+        match wait.await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(err)) => Err(RideError::Corrupt(format!("conversation export: {err}"))),
+            Err(_) => Err(RideError::Corrupt(
+                "the conversation writer went away".into(),
+            )),
+        }
+    }
+}
+
+/// The write itself: the document whole, compressed on the way out, to a file
+/// beside the one it replaces and renamed over it once complete — a crash
+/// leaves either the old snapshot or the new one, never half of one.
+fn write_document(doc: &LoroDoc, dir: &Path) -> Result<(), RideError> {
+    let exported = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        doc.compact_change_store();
+        doc.export(ExportMode::Snapshot)
+    }));
+    let bytes = match exported {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(err)) => return Err(RideError::Corrupt(format!("conversation export: {err}"))),
+        Err(_) => return Err(RideError::Corrupt("the export panicked".into())),
+    };
+    std::fs::create_dir_all(dir)?;
+    let staging = dir.join(format!("{SNAPSHOT}.staging"));
+    std::fs::write(&staging, &bytes)?;
+    std::fs::rename(&staging, dir.join(SNAPSHOT))?;
+    Ok(())
 }
 
 /// What the snapshot on disk stands behind: the bookkeeping the window's
@@ -159,6 +251,7 @@ impl Conversation {
             dir,
             writing: Arc::default(),
             snap: Arc::default(),
+            writer: Writer::start(),
         };
         // A log a former keeping left beside the snapshot folds into it now:
         // one file stands for the conversation from here on.
@@ -283,6 +376,7 @@ impl Conversation {
             dir: dir.as_ref().to_path_buf(),
             writing: Arc::default(),
             snap: Arc::default(),
+            writer: Writer::start(),
         };
         conversation.write_durable_now().await
     }
@@ -755,6 +849,7 @@ impl Conversation {
             dir: dir.as_ref().to_path_buf(),
             writing: Arc::default(),
             snap: Arc::default(),
+            writer: Writer::start(),
         };
         forked.truncate(at).await?;
         // A rewind with nothing after it writes nothing, and the fork is still
@@ -1025,42 +1120,19 @@ impl Conversation {
     /// write is never skipped.
     async fn write_durable_now(&self) -> Result<(), RideError> {
         let _writer = self.writing.lock().await;
-        self.write_durable().await
+        self.writer
+            .hand_over_and_wait(self.doc.clone(), self.dir.clone())
+            .await?;
+        self.snap.lock().expect("snap lock poisoned").written = Some(Instant::now());
+        Ok(())
     }
 
-    /// The snapshot write itself: the document whole, compressed on the way
-    /// out, to a file beside the one it replaces and renamed over it once
-    /// complete — a crash leaves either the old snapshot or the new one,
-    /// never half of one.
+    /// Hands the document to the thread that writes it: the write runs
+    /// there, and this answers at once. Exporting a large document is more
+    /// than a hundred milliseconds of CPU and disk work, and doing it here
+    /// would hold a runtime worker the stream of tokens also needs.
     async fn write_durable(&self) -> Result<(), RideError> {
-        tokio::fs::create_dir_all(&self.dir).await?;
-        let doc = self.doc.clone();
-        let exported = tokio::task::spawn_blocking(move || {
-            doc.compact_change_store();
-            doc.export(ExportMode::Snapshot)
-        })
-        .await;
-        // A stop races this write: the runtime tears down while a change is
-        // still being kept, and the pool a blocking task needs is already
-        // gone. The export runs here instead — the write that carries a
-        // message never fails for the shutdown of the pool it wanted.
-        let bytes = match exported {
-            Ok(Ok(bytes)) => bytes,
-            Ok(Err(err)) => return Err(RideError::Corrupt(format!("conversation export: {err}"))),
-            Err(_) => {
-                self.doc.compact_change_store();
-                self.doc
-                    .export(ExportMode::Snapshot)
-                    .map_err(|err| RideError::Corrupt(format!("conversation export: {err}")))?
-            }
-        };
-        if write(&self.dir.join(SNAPSHOT), &bytes).await.is_err() {
-            // The pool a tokio file wants is gone with the runtime: the
-            // write goes on regardless, on this thread.
-            let staging = self.dir.join(format!("{SNAPSHOT}.staging"));
-            std::fs::write(&staging, &bytes)?;
-            std::fs::rename(&staging, self.dir.join(SNAPSHOT))?;
-        }
+        self.writer.hand_over(self.doc.clone(), self.dir.clone());
         self.snap.lock().expect("snap lock poisoned").written = Some(Instant::now());
         Ok(())
     }
