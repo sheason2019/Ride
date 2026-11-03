@@ -7,7 +7,8 @@
 use super::{Call, Connections, Frame, run};
 use crate::tools::MAX_TIMEOUT;
 use futures::stream::{self, BoxStream, StreamExt};
-use ride_runtime::tools::{Caller, Tool, ToolEvent, ToolOutputDelta};
+use ride_ai::ContentBlock;
+use ride_runtime::tools::{Caller, Tool, ToolEvent};
 use ride_runtime::{AgentContexts, ToolContext};
 use schemars::schema::{InstanceType, Metadata, Schema, SchemaObject};
 use serde_json::Value;
@@ -133,20 +134,27 @@ impl Tool for Dispatched {
                 tool,
                 input,
             };
-            // The call names where it ran: the agent sees the machine its
-            // tools touched, so a path that "does not exist" on one machine
-            // says why, and a wrong-machine call is caught at a glance.
+            // The call names where it ran, in its answer: the agent reads
+            // the machine its tools touched, so a path that "does not
+            // exist" on one machine says why, and a wrong-machine call is
+            // caught at a glance.
             let ran_at = target.clone().unwrap_or_else(|| "server".into());
-            let head = Frame::OutputDelta(ToolOutputDelta::Stdout(format!(
-                "[ran on {ran_at}]\n"
-            )));
-            match target {
-                Some(name) => {
-                    let frames = connections.dispatch(&name, call, BUDGET);
-                    stream::iter([head]).chain(frames).boxed()
-                }
-                None => stream::iter([head]).chain(run(call, BUDGET)).boxed(),
-            }
+            let note = ContentBlock::Text {
+                text: format!("[ran on {ran_at}]\n"),
+            };
+            let frames = match target {
+                Some(name) => connections.dispatch(&name, call, BUDGET),
+                None => run(call, BUDGET),
+            };
+            frames
+                .map(move |frame| match frame {
+                    Frame::Done(mut blocks) => {
+                        blocks.insert(0, note.clone());
+                        Frame::Done(blocks)
+                    }
+                    other => other,
+                })
+                .boxed()
         })
         .flatten()
         .map(ToolEvent::from)
