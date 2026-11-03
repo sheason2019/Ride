@@ -581,6 +581,13 @@ const PUSH_WINDOW: std::time::Duration = std::time::Duration::from_millis(16);
 /// included, as life.
 const PING_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// How long a reader may leave a ping unanswered before the socket is taken
+/// for dead. A link that dies without a word looks like an open one: nothing
+/// fails, the writes go nowhere, and a screen keeps a conversation that
+/// stopped moving. Three beats is long enough for a slow phone to answer and
+/// short enough that a screen waits less than a minute for the next stream.
+const QUIET_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// How long the taking of a new agent's conversation whole may wait for the
 /// snapshot a stream opened without a version owes it. A start that hangs
 /// here is a start whose daemon cannot speak 鈥?dead socket, absent daemon 鈥?
@@ -850,9 +857,14 @@ async fn socket(
                 return;
             };
             let live = agent.live();
-            let Ok(events) =
-                agent_events(workspace.clone(), agent.clone(), held, &watcher, proto == Some(2))
-                    .await
+            let Ok(events) = agent_events(
+                workspace.clone(),
+                agent.clone(),
+                held,
+                &watcher,
+                proto == Some(2),
+            )
+            .await
             else {
                 eprintln!("warning: stream of {id} did not open");
                 return;
@@ -865,6 +877,13 @@ async fn socket(
             consume_inbox(&workspace, &id, &agent, Some(&sender)).await;
             let mut beat = tokio::time::interval(PING_EVERY);
             beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            // What the reader last said it heard. A ping goes out on the beat
+            // and its pong comes back as any frame does; a reader that has not
+            // answered in a whole window is a link that died without a word —
+            // the socket looks open, nothing fails, and the stream goes on
+            // writing into it. The stream ends here so the next one opens on a
+            // link that answers.
+            let mut heard = std::time::Instant::now();
             loop {
                 tokio::select! {
                     // The stream's own heartbeat: a reader that goes quiet
@@ -873,6 +892,9 @@ async fn socket(
                     // goes out keeps the reader's clock fed; its pong comes
                     // back as any frame does.
                     _ = beat.tick() => {
+                        if reader_gone(heard.elapsed()) {
+                            break;
+                        }
                         if out
                             .send(Message::Ping(Vec::new().into()))
                             .await
@@ -881,26 +903,37 @@ async fn socket(
                             break;
                         }
                     }
-                    frame = input.next() => match frame {
-                        Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
-                        Some(Ok(Message::Text(text))) => match serde_json::from_str::<ClientFrame>(&text) {
-                            Ok(ClientFrame::Ephemeral { update }) => {
-                                if let Ok(bytes) = decode(&update) {
-                                    let _ = live.apply(&bytes);
-                                    run_commands(&workspace, &id, &live, &sender).await;
+                    frame = input.next() => {
+                        let Some(Ok(message)) = frame else { break };
+                        // Anything the reader sent is a byte that crossed:
+                        // what a busy client writes satisfies the beat as
+                        // surely as its pongs do.
+                        heard = std::time::Instant::now();
+                        match message {
+                            Message::Text(text) => {
+                                match serde_json::from_str::<ClientFrame>(&text) {
+                                    Ok(ClientFrame::Ephemeral { update }) => {
+                                        if let Ok(bytes) = decode(&update) {
+                                            let _ = live.apply(&bytes);
+                                            run_commands(&workspace, &id, &live, &sender).await;
+                                        }
+                                    }
+                                    Ok(ClientFrame::DocUpdate { update }) => {
+                                        if let Ok(bytes) = decode(&update)
+                                            && agent.history().apply_remote(&bytes).await.is_ok()
+                                        {
+                                            consume_inbox(&workspace, &id, &agent, Some(&sender))
+                                                .await;
+                                        }
+                                    }
+                                    Err(_) => {}
                                 }
                             }
-                            Ok(ClientFrame::DocUpdate { update }) => {
-                                if let Ok(bytes) = decode(&update)
-                                    && agent.history().apply_remote(&bytes).await.is_ok()
-                                {
-                                    consume_inbox(&workspace, &id, &agent, Some(&sender)).await;
-                                }
-                            }
-                            Err(_) => {}
-                        },
-                        Some(Ok(_)) => {}
-                    },
+                            // A pong, a ping, a close: nothing this stream
+                            // reads, and the byte already counted above.
+                            _ => {}
+                        }
+                    }
                     event = events.next() => match event {
                         Some(event) => {
                             // The busy stream's frames go out bare bytes to a
@@ -1141,6 +1174,13 @@ async fn agent_events(
         drop(watched);
         drop(subscription);
     })
+}
+
+/// Whether a reader that last crossed a byte `silent` ago is taken for gone:
+/// one that has not answered a whole window of beats, on a socket that looks
+/// open and fails at nothing. The stream ends so the next one opens afresh.
+fn reader_gone(silent: std::time::Duration) -> bool {
+    silent >= QUIET_AFTER
 }
 
 /// An attached image must be base64 that decodes, under a MIME type.
@@ -3007,6 +3047,23 @@ mod tests {
     use ride_runtime::Prompt;
     use std::convert::Infallible;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A reader that stopped answering pings is a link that died without a
+    /// word: the socket is still open, the writes still succeed, and nothing
+    /// says the conversation stopped moving. It is given up once a whole
+    /// window of beats has gone unanswered.
+    #[test]
+    fn a_reader_that_answers_no_ping_is_given_up_after_a_window() {
+        use std::time::Duration;
+        assert!(!reader_gone(Duration::from_secs(0)));
+        assert!(!reader_gone(PING_EVERY), "one beat unanswered is alive");
+        assert!(
+            !reader_gone(QUIET_AFTER - Duration::from_secs(1)),
+            "just inside the window is still alive"
+        );
+        assert!(reader_gone(QUIET_AFTER), "a whole window silent is gone");
+        assert!(reader_gone(QUIET_AFTER * 3), "and it stays gone");
+    }
 
     fn uid(n: u128) -> Uuid {
         Uuid::from_u128(n)
