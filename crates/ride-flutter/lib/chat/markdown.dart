@@ -93,12 +93,13 @@ Map<String, MarkdownElementBuilder> markdownBuilders(
   'img': _ImageBuilder(ride, sizes),
 };
 
-/// Inline code is a small piece of the code block's surface: the same fill
-/// and hairline, sized to the token it marks. The token keeps the style of
-/// its context — the size a heading or a paragraph reads at, its weight and
-/// its line height — with only the code face and colour laid over it, so a
-/// token in a heading reads as part of the heading and a token in a note as
-/// part of the note.
+/// Inline code is a quiet chip of the code block's surface: a fill sized to
+/// the token it marks, a shade smaller than the text around it — the way a
+/// web style sheet sets it, so a long token does not take the line over. The
+/// token keeps the style of its context — the size a heading or a paragraph
+/// reads at, its weight and its line height — with only the code face and
+/// colour laid over it, so a token in a heading reads as part of the heading
+/// and a token in a note as part of the note.
 class InlineCodeBuilder extends MarkdownElementBuilder {
   @override
   Widget? visitElementAfterWithContext(
@@ -117,20 +118,20 @@ class InlineCodeBuilder extends MarkdownElementBuilder {
       fontFamilyFallback: preferredStyle?.fontFamilyFallback,
       color: preferredStyle?.color,
     );
-    // The chip swells with the text it wraps: a token beside a heading is a
-    // heading-sized chip, a token in a note a note-sized one.
-    final fontSize = style.fontSize ?? bodyStyle.fontSize!;
+    // The chip rides at a shade under its context, not the context's whole
+    // size: inline code reads as marked-up text, not a block of its own.
+    final around = style.fontSize ?? bodyStyle.fontSize!;
+    final fontSize = around * 0.88;
     return Container(
       padding: EdgeInsets.symmetric(
-        horizontal: fontSize * 0.3,
-        vertical: fontSize * 0.1,
+        horizontal: fontSize * 0.26,
+        vertical: fontSize * 0.05,
       ),
       decoration: BoxDecoration(
         color: theme.resources.controlFillColorSecondary,
-        border: Border.all(color: theme.resources.cardStrokeColorDefault),
-        borderRadius: BorderRadius.circular(max(4.0, fontSize * 0.25)),
+        borderRadius: BorderRadius.circular(max(3.0, fontSize * 0.22)),
       ),
-      child: Text(element.textContent, style: style),
+      child: Text(element.textContent, style: style.copyWith(fontSize: fontSize)),
     );
   }
 }
