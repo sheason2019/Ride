@@ -15,7 +15,7 @@ fn probe<'a>() -> ToolView<'a> {
         exit_code: Some(0),
         cut: false,
         reference_images: 0,
-        connection: None,
+        anchor: None,
         budget_ms: None,
         elapsed_ms: None,
         running: false,

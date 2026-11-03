@@ -37,7 +37,8 @@ pub struct ToolView<'a> {
     pub exit_code: Option<i32>,
     pub cut: bool,
     pub reference_images: u32,
-    pub connection: Option<&'a str>,
+    /// The anchor the call ran on, when it named one.
+    pub anchor: Option<&'a str>,
     pub budget_ms: Option<u64>,
     pub elapsed_ms: Option<i64>,
     pub running: bool,
@@ -62,7 +63,7 @@ impl<'a> From<&'a ChatPart> for ToolView<'a> {
             exit_code: part.exit_code,
             cut: part.cut,
             reference_images: part.reference_images,
-            connection: part.connection.as_deref(),
+            anchor: part.connection.as_deref(),
             budget_ms: part.budget_ms,
             elapsed_ms: part.elapsed_ms,
             running: part.running,
@@ -191,8 +192,8 @@ impl ToolView<'_> {
         }
         if open {
             let mut info = format!("tool:{}", self.name);
-            if let Some(connection) = self.connection {
-                info.push_str(&format!(" on {connection}"));
+            if let Some(anchor) = self.anchor {
+                info.push_str(&format!(" @{anchor}"));
             }
             if let Some(b) = self.budget_label() {
                 info.push_str(&format!(" · {b}"));
@@ -415,7 +416,7 @@ mod tests {
             exit_code: None,
             cut: false,
             reference_images: 0,
-            connection: None,
+            anchor: None,
             budget_ms: None,
             elapsed_ms: None,
             running: false,
@@ -426,16 +427,13 @@ mod tests {
     }
 
     #[test]
-    fn the_info_line_carries_tool_connection_and_budget() {
+    fn the_info_line_carries_tool_anchor_and_budget() {
         let mut tool = view("bash", "run");
         tool.target = Some("ls");
-        tool.connection = Some("4f1c2a9e");
+        tool.anchor = Some("work");
         tool.budget_ms = Some(10_000);
         let text = text_of(&tool.lines(100, true));
-        assert!(
-            text.contains("tool:bash on 4f1c2a9e · "),
-            "info line: {text}"
-        );
+        assert!(text.contains("tool:bash @work · "), "info line: {text}");
         assert!(text.contains("10s"), "info line budget: {text}");
     }
 
