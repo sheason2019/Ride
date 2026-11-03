@@ -596,12 +596,18 @@ pub(crate) async fn post_unsigned<T: DeserializeOwned>(
     Ok(serde_json::from_value(Session::json_of(resp).await?)?)
 }
 
-/// The wait before the `attempt`th reopening: doubling from a quarter
-/// second, up to eight.
+/// The wait before the `attempt`th reopening: the first is not waited for at
+/// all — a break is the link between two processes, and a screen is sitting
+/// on whatever the copy holds until it is mended — and each after doubles
+/// from a quarter second, up to two. Eight, as it was, was long enough for a
+/// daemon that restarted to look gone.
 fn backoff(attempt: u32) -> Duration {
     const BASE_MS: u64 = 250;
-    const MAX_MS: u64 = 8_000;
-    let shift = attempt.saturating_sub(1).min(5);
+    const MAX_MS: u64 = 2_000;
+    if attempt <= 1 {
+        return Duration::ZERO;
+    }
+    let shift = attempt.saturating_sub(2).min(3);
     Duration::from_millis((BASE_MS << shift).min(MAX_MS))
 }
 
@@ -620,11 +626,13 @@ mod tests {
     #[test]
     fn the_backoff_grows_then_caps() {
         let ms = |attempt| backoff(attempt).as_millis();
-        assert_eq!(ms(1), 250);
-        assert_eq!(ms(2), 500);
-        assert_eq!(ms(3), 1000);
-        assert_eq!(ms(6), 8000);
-        assert_eq!(ms(20), 8000);
+        // A fresh break is not waited for: the stream is opened again at once.
+        assert_eq!(ms(1), 0);
+        assert_eq!(ms(2), 250);
+        assert_eq!(ms(3), 500);
+        assert_eq!(ms(4), 1000);
+        assert_eq!(ms(5), 2000);
+        assert_eq!(ms(20), 2000);
     }
 
     #[test]
