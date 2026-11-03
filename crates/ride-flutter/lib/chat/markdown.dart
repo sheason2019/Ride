@@ -12,11 +12,58 @@ import 'media.dart';
 /// message a person wrote is set in.
 const bodyStyle = TextStyle(fontSize: 14, height: 1.58);
 
-/// The reading typography of the Dioxus page: 14px body, mono code, flat
-/// code blocks and bordered tables.
-MarkdownStyleSheet markdownStyle(BuildContext context) {
+/// What a stylesheet was built for: the colours it reads off the theme. A
+/// sheet built for the same colours is the same sheet, and handing back the
+/// one already built is what keeps a markdown widget from parsing its text
+/// again — it reparses whenever the sheet it is given is not the sheet it
+/// had, and a new object is never the one it had, however alike the two look.
+class _SheetKey {
+  const _SheetKey(this.kind, this.brightness, this.accent, this.muted);
+
+  /// Which sheet it is — an answer's, a thought's — so two kinds set from one
+  /// theme are two sheets and not one.
+  final String kind;
+  final Brightness brightness;
+  final Color accent;
+  final Color muted;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _SheetKey &&
+      other.kind == kind &&
+      other.brightness == brightness &&
+      other.accent == accent &&
+      other.muted == muted;
+
+  @override
+  int get hashCode => Object.hash(kind, brightness, accent, muted);
+}
+
+final Map<_SheetKey, MarkdownStyleSheet> _sheets = {};
+
+/// What the theme says a sheet is built from, and the sheet itself.
+MarkdownStyleSheet _sheet(
+  String kind,
+  BuildContext context,
+  MarkdownStyleSheet Function(FluentThemeData theme, Color accent, Color muted)
+  build,
+) {
   final theme = FluentTheme.of(context);
   final accent = theme.accentColor.defaultBrushFor(theme.brightness);
+  final muted = theme.resources.textFillColorSecondary;
+  final key = _SheetKey(kind, theme.brightness, accent, muted);
+  return _sheets.putIfAbsent(key, () => build(theme, accent, muted));
+}
+
+/// The reading typography of the Dioxus page: 14px body, mono code, flat
+/// code blocks and bordered tables.
+MarkdownStyleSheet markdownStyle(BuildContext context) => _sheet(
+  'answer',
+  context,
+  (theme, accent, muted) => _markdownStyle(theme, accent),
+);
+
+MarkdownStyleSheet _markdownStyle(FluentThemeData theme, Color accent) {
   const body = bodyStyle;
   return MarkdownStyleSheet(
     p: body,
@@ -66,16 +113,25 @@ MarkdownStyleSheet markdownStyle(BuildContext context) {
 
 /// The same reading style as an answer, quieter: thinking is a note beside
 /// the answer, not a second voice.
-MarkdownStyleSheet thinkingStyle(BuildContext context) {
-  final theme = FluentTheme.of(context);
-  final muted = theme.resources.textFillColorSecondary;
+MarkdownStyleSheet thinkingStyle(BuildContext context) => _sheet(
+  'thinking',
+  context,
+  (theme, accent, muted) => _thinkingStyle(theme, accent, muted),
+);
+
+MarkdownStyleSheet _thinkingStyle(
+  FluentThemeData theme,
+  Color accent,
+  Color muted,
+) {
   final body = TextStyle(fontSize: 12.5, height: 1.55, color: muted);
-  return markdownStyle(context).copyWith(
+  final base = _markdownStyle(theme, accent);
+  return base.copyWith(
     p: body,
     em: body.copyWith(fontStyle: FontStyle.italic),
     strong: body.copyWith(fontWeight: FontWeight.w600),
     del: body.copyWith(decoration: TextDecoration.lineThrough),
-    code: markdownStyle(context).code?.copyWith(color: muted),
+    code: base.code?.copyWith(color: muted),
     listBullet: body,
     h1: body.copyWith(fontSize: 15.5, fontWeight: FontWeight.w600),
     h2: body.copyWith(fontSize: 14.5, fontWeight: FontWeight.w600),
