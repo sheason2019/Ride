@@ -1561,6 +1561,61 @@ fn doc_inbox_line(entry: &ride_runtime::InboxEntry) -> crate::view::InboxLine {
     }
 }
 
+/// What a message carries, with its pictures kept as files and named by the
+/// reference the document holds instead of the bytes it would otherwise hold.
+///
+/// A reference is a line the conversation syncs once. The bytes behind it
+/// would be synced to every side that ever reads the conversation, and read
+/// again on every frame that touches it, for as long as the conversation is
+/// kept. The name is the content's hash, so the same picture is one file
+/// however often it is sent.
+impl Prompts {
+    async fn keep_images(
+        &self,
+        agent_id: &str,
+        content: &[ride_ai::ContentBlock],
+    ) -> Vec<ride_ai::ContentBlock> {
+        let mut kept = content.to_vec();
+        for block in &mut kept {
+            if let ride_ai::ContentBlock::Image { source } = block
+                && let Some(reference) = self.keep_image(agent_id, source).await
+            {
+                *source = reference;
+            }
+        }
+        kept
+    }
+
+    /// The reference `source` becomes once its bytes are kept; none for one
+    /// that is a reference already, or whose bytes cannot be read or written.
+    ///
+    /// The bytes go to the daemon, which keeps them under the agent's media
+    /// directory: the document names them, and every side that reads the name
+    /// reads them from there. A client that kept them only for itself would
+    /// write a document no other side could read.
+    async fn keep_image(
+        &self,
+        agent_id: &str,
+        source: &ride_ai::ImageSource,
+    ) -> Option<ride_ai::ImageSource> {
+        let ride_ai::ImageSource::Base64 { data, .. } = source else {
+            return None;
+        };
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data.as_bytes())
+            .ok()?;
+        let relative = ride_runtime::content_path(&bytes);
+        let route = crate::media::route(agent_id, &relative);
+        self.session
+            .post_bytes::<crate::media::Kept>(&route, bytes)
+            .await
+            .ok()?;
+        Some(ride_ai::ImageSource::Url {
+            url: format!("asset:{relative}"),
+        })
+    }
+}
+
 fn settle(err: RideError) -> ApiError {
     ApiError::Other(err.to_string())
 }
@@ -2303,6 +2358,12 @@ impl Prompts {
         content: &[ride_ai::ContentBlock],
     ) -> Result<(), ApiError> {
         self.ensure(agent_id).await?;
+        // The pictures a message carries are kept as files here, and the
+        // document names them. Bytes in the document are bytes every side
+        // syncs, re-reads and re-writes for as long as the conversation is
+        // kept; a reference is one line, and the file behind it is written
+        // once because its name is its hash.
+        let content = self.keep_images(agent_id, content).await;
         // The message is the document's, and it joins the queue every send
         // joins: what a client writes and the daemon reads. The daemon takes
         // it in from its own copy — the message becomes an entry in the
@@ -2311,9 +2372,7 @@ impl Prompts {
         // go unanswered.
         let entry = ride_runtime::QueuedAction {
             id: Uuid::new_v4(),
-            action: ride_runtime::ActionRequest::Message {
-                content: content.to_vec(),
-            },
+            action: ride_runtime::ActionRequest::Message { content },
             sent_at: chrono::Utc::now(),
         };
         let update = {

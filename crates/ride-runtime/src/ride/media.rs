@@ -285,7 +285,11 @@ async fn externalize_image(ride: &Ride, owner: &str, source: &ImageSource) -> Op
 
 /// The path an image's bytes are kept at under its owner: its content hash, so
 /// the same bytes are one file, written once.
-fn content_path(bytes: &[u8]) -> String {
+///
+/// A client that keeps the bytes itself, before the document ever names them,
+/// names them the same way here — the hash is of the bytes, not of who wrote
+/// them, so the two sides land on one path and one file.
+pub fn content_path(bytes: &[u8]) -> String {
     let hash = Sha256::digest(bytes);
     let hex: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
     let extension = media_type(bytes).map_or("bin", |media_type| match media_type {

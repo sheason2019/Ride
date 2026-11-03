@@ -5,12 +5,13 @@
 
 use crate::cache::Cache;
 use crate::http::{ApiError, ServeError, Session};
+use axum::Json;
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use bytes::Bytes;
 use ride_runtime::Ride;
 use serde::{Deserialize, Serialize};
@@ -33,7 +34,37 @@ pub struct MediaStat {
 }
 
 pub(crate) fn routes() -> Router<Arc<Ride>> {
-    Router::new().route("/api/media/{context}/{*path}", get(bytes))
+    Router::new()
+        .route("/api/media/{context}/{*path}", get(bytes))
+        .route(
+            "/api/media/{context}/{*path}",
+            post(keep).layer(DefaultBodyLimit::max(ride_runtime::MAX_MEDIA_BYTES)),
+        )
+}
+
+/// Keeps the bytes a client sends at the path it names, under the media
+/// directory `context` owns.
+///
+/// A client sends a picture ahead of the document that names it: the document
+/// holds the reference, never the bytes, so the bytes have to be here before
+/// any side reads the reference. The name is the bytes' own hash, so sending
+/// the same picture twice writes one file and answers the same path.
+async fn keep(
+    State(workspace): State<Arc<Ride>>,
+    Path((context, path)): Path<(String, String)>,
+    body: bytes::Bytes,
+) -> Result<Json<Kept>, ServeError> {
+    let relative = path.trim_start_matches('/').to_string();
+    let owner = workspace.media_owner(&context).await?;
+    workspace.media_write(&owner, &relative, &body).await?;
+    Ok(Json(Kept { path: relative }))
+}
+
+/// What the daemon says it kept: the path under the owner's media directory,
+/// which is the path the client sent.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Kept {
+    pub path: String,
 }
 
 /// One media file, by the context that owns it and its path under that
@@ -257,10 +288,16 @@ impl Media {
         if tokio::fs::metadata(&kept).await.is_ok() {
             return Ok(kept);
         }
-        let remote = format!("/api/media/{}/{}", encode(context), encode_path(relative));
+        let remote = route(context, relative);
         self.session.download(&remote, &kept).await?;
         Ok(kept)
     }
+}
+
+/// The route a media file is read from and sent to, by the context that owns
+/// it and its path under that context's directory.
+pub(crate) fn route(context: &str, path: &str) -> String {
+    format!("/api/media/{}/{}", encode(context), encode_path(path))
 }
 
 fn encode_path(path: &str) -> String {

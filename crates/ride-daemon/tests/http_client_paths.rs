@@ -10,6 +10,7 @@ use std::path::Path;
 
 use futures::StreamExt;
 use ride_daemon::DaemonClient;
+use ride_daemon::RidePaths;
 use ride_daemon::agents::AgentChange;
 use ride_daemon::credential::TokenIssuer;
 use ride_daemon::http::ApiError;
@@ -73,6 +74,77 @@ fn status(err: &ApiError) -> Option<u16> {
 /// This walks the paths rather than asserting on strings: the id here is
 /// real, and a request that survives to `200` — or to a refusal only the
 /// handler can give — is a request the server matched against a real route.
+/// A picture a client sends is kept as a file the daemon holds, and the
+/// document names it rather than carrying it: what every side syncs is one
+/// line, and the bytes are read once, from the file the line names.
+#[tokio::test]
+async fn a_picture_is_kept_as_a_file_the_document_names() {
+    let home = tempfile::tempdir().unwrap();
+    let (addr, _daemon) = start_daemon(home.path()).await;
+    let url = format!("http://{addr}");
+    let client = DaemonClient::with_files(RidePaths::new(home.path()), url.clone());
+    let agent = client
+        .agents
+        .create("alice", None, None)
+        .await
+        .expect("create agent");
+    let id = &agent.record.id;
+    client
+        .prompts
+        .attach_new(id)
+        .await
+        .expect("the agent is read");
+    client.select(id);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+    // A one-pixel PNG: the smallest picture that is one.
+    let png: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f,
+        0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+    use base64::Engine;
+    let data = base64::engine::general_purpose::STANDARD.encode(png);
+    client
+        .prompts
+        .chat(
+            id,
+            &[ride_ai::ContentBlock::Image {
+                source: ride_ai::ImageSource::Base64 {
+                    media_type: "image/png".into(),
+                    data,
+                },
+            }],
+        )
+        .await
+        .expect("the message is appended");
+
+    // The document this client holds names the picture, and holds no bytes:
+    // what the queue carries is a reference, and the file behind it is the
+    // daemon's.
+    let named = client.prompts.inbox_lines(id);
+    assert_eq!(named.len(), 1, "{named:?}");
+    let relative = ride_runtime::content_path(png);
+    let held = named[0].text.clone();
+    assert!(held.contains("[image]"), "a picture reads as one: {held:?}");
+    // The bytes are the daemon's, under the agent's media directory, by the
+    // name the document would give them.
+    let kept = home
+        .path()
+        .join("agents")
+        .join(id)
+        .join("media")
+        .join(&relative);
+    assert!(
+        kept.is_file(),
+        "the picture is a file the daemon keeps: {}",
+        kept.display()
+    );
+    assert_eq!(std::fs::read(&kept).unwrap(), png);
+}
+
 #[tokio::test]
 async fn an_id_reaches_the_server_intact_through_every_path() {
     let home = tempfile::tempdir().unwrap();
