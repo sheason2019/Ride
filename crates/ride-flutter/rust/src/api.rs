@@ -411,6 +411,35 @@ impl Gui {
         serde_json::to_string(held.ids()).expect("ids are JSON")
     }
 
+    /// How many rows the selected conversation lists, read from the copy this
+    /// client holds. A virtual list asks this far more often than it asks for
+    /// anything else, so it is answered without building a list.
+    #[frb(sync)]
+    pub fn row_count(&self) -> u32 {
+        let history = self.inner.client.history();
+        let held = history.borrow();
+        u32::try_from(held.ids().len()).unwrap_or(u32::MAX)
+    }
+
+    /// The id of row `at`, oldest first. None past the end.
+    #[frb(sync)]
+    pub fn row_id(&self, at: u32) -> Option<String> {
+        let history = self.inner.client.history();
+        let held = history.borrow();
+        held.ids().get(at as usize).map(|id| id.to_string())
+    }
+
+    /// Where row `id` stands in the listing, or none when it is not there.
+    #[frb(sync)]
+    pub fn index_of(&self, id: String) -> Option<u32> {
+        let history = self.inner.client.history();
+        let held = history.borrow();
+        held.ids()
+            .iter()
+            .position(|held| held.to_string() == id)
+            .and_then(|at| u32::try_from(at).ok())
+    }
+
     /// The live state beside the selected conversation's rows, as JSON: what
     /// the agent is doing, the inbox, the questions and the running calls. A
     /// screen asks for it when it is told that half moved.

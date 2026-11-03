@@ -381,7 +381,8 @@ class FakeRide extends Ride {
 
   @override
   rust.RowView? rowView(int index) {
-    if (index < 0 || index >= ids.length) return null;
-    return views[ids[index]];
+    final id = rowIdAt(index);
+    if (id == null) return null;
+    return views[id];
   }
 }

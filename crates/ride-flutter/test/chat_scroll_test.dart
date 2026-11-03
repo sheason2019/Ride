@@ -42,7 +42,7 @@ void main() {
       ..selected = 'a'
       ..ready = true;
     final ids = [for (var at = 0; at < messages; at++) 'r$at'];
-    ride.listing = ids;
+    ride.rowsForTest = ids;
     ride.live = {'started': true};
     for (final part in [
       {

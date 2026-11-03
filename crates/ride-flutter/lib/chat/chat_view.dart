@@ -407,7 +407,7 @@ class _ChatViewState extends State<ChatView>
           onInterrupt: _interrupt,
         ),
     ];
-    _pinToEnd(ride.ids.length + footers.length);
+    _pinToEnd(ride.rowCount + footers.length);
     return Column(
       children: [
         Container(
@@ -534,7 +534,7 @@ class _ChatViewState extends State<ChatView>
                             // not cost a re-read.
                             cacheExtent: MediaQuery.sizeOf(context).height * 3,
                             padding: const EdgeInsets.symmetric(vertical: 8),
-                            itemCount: ride.ids.length + footers.length,
+                            itemCount: ride.rowCount + footers.length,
                             findChildIndexCallback: (key) {
                               if (key is! ValueKey<String>) return null;
                               final at = ride.indexOfId(key.value);
@@ -542,8 +542,13 @@ class _ChatViewState extends State<ChatView>
                             },
                             itemBuilder: (context, index) {
                               final Widget row;
-                              if (index < ride.ids.length) {
-                                final id = ride.ids[index];
+                              // The rows are the document's: a place is asked
+                              // for its id as it is drawn, and the copy is
+                              // asked what that place holds when it draws it.
+                              final id = index < ride.rowCount
+                                  ? ride.rowIdAt(index)
+                                  : null;
+                              if (id != null) {
                                 row = RecordRow(
                                   key: ValueKey(id),
                                   ride: ride,
@@ -555,7 +560,7 @@ class _ChatViewState extends State<ChatView>
                                   onToggleReport: _toggleReport,
                                 );
                               } else {
-                                row = footers[index - ride.ids.length];
+                                row = footers[index - ride.rowCount];
                               }
                               return readingColumn(child: row);
                             },

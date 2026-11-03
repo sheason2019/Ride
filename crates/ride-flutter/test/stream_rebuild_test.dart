@@ -24,15 +24,23 @@ FakeRide chat(int messages) {
     ..ready = true
     ..started = true;
   for (var at = 0; at < messages; at++) {
-    ride.ids.add('r$at');
+    ride.rowsForTest = [
+      ...ride.rowsForTest,
+      'r$at',
+    ];
     ride.views['r$at'] = plainRow('r$at', 'Message $at');
   }
   return ride;
 }
 
-/// A token as the client receives it: the row it moved.
+/// A token as the client receives it: the conversation moved, and the row
+/// being written is the one it names.
 String token(String row) =>
-    '{"type":"step","step":{"kind":"text","data":{"row":"$row"}}}';
+    '{"type":"step","step":{"kind":"moved","data":{"listing":false,"rows":["$row"]}}}';
+
+/// The stream saying which row the answer is being written into.
+String writing(String row) =>
+    '{"type":"step","step":{"kind":"moved","data":{"listing":false,"rows":["$row"]}}}';
 
 void main() {
   testWidgets('a streamed token does not rebuild the conversation', (
@@ -105,9 +113,7 @@ void main() {
   ) async {
     final ride = chat(8);
     // The stream says the last row is the answer being written.
-    ride.handleEvent(
-      '{"type":"step","step":{"kind":"row","data":{"row":{"id":"r7"}}}}',
-    );
+    ride.handleEvent(writing('r7'));
     await tester.pumpWidget(
       FluentApp(
         localizationsDelegates: AppLocalizations.localizationsDelegates,

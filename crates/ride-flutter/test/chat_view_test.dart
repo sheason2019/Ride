@@ -21,7 +21,7 @@ class _Hanging extends FakeRide {
     selected = 'a';
     started = true;
     for (var at = 0; at < messages; at++) {
-      ids.add('r$at');
+      rowsForTest = [...rowsForTest, 'r$at'];
     }
   }
 }
@@ -38,7 +38,7 @@ class _ThinkingRide extends FakeRide {
     started = true;
     for (var at = 0; at < messages; at++) {
       final id = 'r$at';
-      ids.add(id);
+      rowsForTest = [...rowsForTest, id];
       views[id] = _view(at, thinkingAt, open: false);
     }
   }
@@ -89,7 +89,7 @@ class _ToolRide extends FakeRide {
     started = true;
     for (var at = 0; at < messages; at++) {
       final id = 'r$at';
-      ids.add(id);
+      rowsForTest = [...rowsForTest, id];
       views[id] = _view(at, _toolAt, output, open: false);
     }
   }
@@ -151,7 +151,7 @@ class _ShiftRide extends FakeRide {
     started = true;
     for (var at = 0; at < messages; at++) {
       final id = 'r$at';
-      ids.add(id);
+      rowsForTest = [...rowsForTest, id];
       views[id] = _row(at, open: false);
     }
   }
@@ -190,8 +190,9 @@ class _ShiftRide extends FakeRide {
   @override
   void toggleTool(String row, String call) {
     open = !open;
-    for (var at = 0; at < ids.length; at++) {
-      views[ids[at]] = _row(at, open: open);
+    for (var at = 0; at < rowCount; at++) {
+      final id = rowIdAt(at);
+      if (id != null) views[id] = _row(at, open: open);
     }
     notifyListeners();
   }
@@ -213,14 +214,18 @@ void main() {
 
     // The listing and the live state live in the copy the client holds; a
     // part only says which half moved.
-    ride.listing = ((screen['ids'] as List?) ?? const []).cast<String>();
+    ride.rowsForTest = ((screen['ids'] as List?) ?? const []).cast<String>();
     ride.live = {
       'inbox': screen['inbox'] ?? const [],
       'questions': screen['questions'] ?? const [],
       'calls_revision': screen['calls_revision'] ?? '',
       'started': screen['started'] ?? ((screen['ids'] as List?)?.isNotEmpty ?? false),
     };
-    part('moved', {'listing': true, 'rows': const []});
+    final writing = (screen['writing'] as Map?)?['id'];
+    part('moved', {
+      'listing': true,
+      'rows': [if (writing != null) '$writing'],
+    });
     part('live', const {});
   }
 
@@ -281,7 +286,7 @@ void main() {
 
   void append(FakeRide ride, int at) {
     final id = 'r$at';
-    ride.ids.add(id);
+    ride.rowsForTest = [...ride.rowsForTest, id];
     ride.views[id] = plainRow(id, 'Message $at');
   }
 
@@ -322,7 +327,7 @@ void main() {
       ..started = true;
     for (var at = 0; at < 60; at++) {
       final id = 'r$at';
-      ride.ids.add(id);
+      ride.rowsForTest = [...ride.rowsForTest, id];
       ride.views[id] = plainRow(
         id,
         at < 50 ? 'Message $at' : 'Message $at\n${'A tall row.\n' * 40}',
@@ -761,7 +766,7 @@ void main() {
     expect(ride.chatAtEnd, isFalse);
 
     state(ride, {
-      'ids': [...ride.ids, 'r60'],
+      'ids': [...ride.rowsForTest, 'r60'],
       
       'writing': {
         'id': 'r60',
@@ -781,14 +786,14 @@ void main() {
     await tester.pump();
     await tester.pump();
 
-    expect(ride.ids.length, 60);
+    expect(ride.rowCount, 60);
 
     ride.setChatAtEnd(true);
     // The answer being written ticks, so the frames never settle.
     await tester.pump();
     await tester.pump();
 
-    expect(ride.ids.length, 61);
+    expect(ride.rowCount, 61);
   });
 
   testWidgets('a screen that moves one row leaves the others alone', (
@@ -821,9 +826,9 @@ void main() {
     await tester.drag(find.byType(SuperListView), const Offset(0, 500));
     await tester.pumpAndSettle();
 
-    state(ride, {'ids': ride.ids.sublist(0, 50)});
+    state(ride, {'ids': ride.rowsForTest.sublist(0, 50)});
     await tester.pumpAndSettle();
 
-    expect(ride.ids.length, 50);
+    expect(ride.rowCount, 50);
   });
 }

@@ -108,11 +108,41 @@ class Ride extends ChangeNotifier {
   /// Whether the conversation has a row: what a Story’s stage reads.
   bool started = false;
 
-  List<String> ids = [];
+  /// The rows the copy this client holds lists. The list itself lives in the
+  /// document; what a screen reads is its length and its places, asked of the
+  /// bridge. Nothing here keeps a second copy of it to fall out of step.
+  int _rows = 0;
 
-  /// The listing as the client's copy holds it: a screen without a bridge —
-  /// a test — sets it, and reading it back through the bridge keeps it.
-  List<String> listing = const [];
+  /// How many rows the conversation lists.
+  int get rowCount => _rows;
+
+  /// The id of row `at`, or null past the end.
+  String? rowIdAt(int at) {
+    final gui = _gui;
+    if (gui == null) {
+      return at >= 0 && at < _rowsForTest.length ? _rowsForTest[at] : null;
+    }
+    try {
+      return gui.rowId(at: at);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Where row `id` stands, or -1 when it is not listed.
+  int indexOfRow(String id) {
+    final gui = _gui;
+    if (gui == null) return _rowsForTest.indexOf(id);
+    try {
+      return gui.indexOf(id: id) ?? -1;
+    } catch (_) {
+      return -1;
+    }
+  }
+
+  /// The listing a test draws, standing in for the copy: a screen without a
+  /// bridge has nothing else to read it from.
+  List<String> _rowsForTest = const [];
 
   /// The live state beside the rows, as the client's copy holds it: a screen
   /// without a bridge — a test — sets it, and reading it back keeps it.
@@ -606,8 +636,8 @@ class Ride extends ChangeNotifier {
 
   /// Drops the conversation's rows and what they were built from.
   void _clearChat() {
-    ids = [];
-    _idIndex = null;
+    _rows = 0;
+    _rowsForTest = const [];
     _listingRevision++;
     _moved.clear();
     inbox = [];
@@ -652,12 +682,33 @@ class Ride extends ChangeNotifier {
     final step = (event['step'] as Map?) ?? const {};
     if ('${step['kind']}' != 'moved') return false;
     final data = (step['data'] as Map?)?.cast<String, dynamic>() ?? const {};
-    if (data['listing'] == true) return false;
+    // A listing that only grew is held: applying it changes the geometry
+    // under a reader who is not at the end. One that lost or reordered rows is
+    // not — a rewind or a fork is its own move, and holding it would leave the
+    // reader on rows the conversation no longer has.
+    if (data['listing'] == true && !_onlyGrew()) return false;
     // One move is enough: each names every row it touched since the last.
     _held.removeWhere((held) => _kindOf(held) == 'moved');
     _held.add(event);
     return true;
   }
+
+  /// Whether the listing the copy now holds keeps every row this screen drew,
+  /// in the same places, and only grew at its end. What the screen drew is the
+  /// places it read last; the rows themselves are the document's throughout.
+  bool _onlyGrew() {
+    final count = rowCountFromBridge();
+    if (count < _readRows.length) return false;
+    for (var at = 0; at < _readRows.length; at++) {
+      if (rowIdAt(at) != _readRows[at]) return false;
+    }
+    return true;
+  }
+
+  /// The ids this screen last read, by place: kept only to tell a listing that
+  /// grew from one that was rewritten. The list a screen draws is not this —
+  /// it is whatever the copy holds, asked for by place as each row is drawn.
+  List<String> _readRows = const [];
 
   static String _kindOf(Map<String, dynamic> event) {
     final step = (event['step'] as Map?) ?? const {};
@@ -671,21 +722,30 @@ class Ride extends ChangeNotifier {
   /// this and draws it, and keeps no row of its own.
   rust.RowView? rowView(int index) {
     final gui = _gui;
-    if (gui == null || index < 0 || index >= ids.length) return null;
-    final id = ids[index];
+    if (index < 0 || index >= rowCount) return null;
+    final id = rowIdAt(index);
+    if (id == null) return null;
     final open = <int>[
       for (final key in _openThinking)
         if (key.startsWith('$id:'))
           int.tryParse(key.substring(id.length + 1)) ?? -1,
     ]..removeWhere((block) => block < 0);
+    if (gui == null) return _rowForTest(index);
     return gui.row(index: index, open: open);
   }
+
+  /// The row a test draws at `index`: a screen without a bridge shapes none of
+  /// its own, so a test supplies the handle it wants drawn.
+  @visibleForTesting
+  rust.RowView? Function(int)? rowForTest;
+
+  rust.RowView? _rowForTest(int index) => rowForTest?.call(index);
 
   /// The question the selected agent waits on, as the view marks it: the
   /// call it is, and what it asked. None when nothing waits.
   ({String call, List<Map<String, dynamic>> questions})? waitingAsk() {
-    if (ids.isEmpty) return null;
-    final view = rowView(ids.length - 1);
+    if (rowCount == 0) return null;
+    final view = rowView(rowCount - 1);
     if (view == null) return null;
     for (final part in view.parts()) {
       if (!part.pending()) continue;
@@ -948,22 +1008,29 @@ class Ride extends ChangeNotifier {
     }
   }
 
-  /// Replaces the timeline with the rows the daemon lists, dropping every
-  /// open block whose row is gone. Every row's place may have moved: its
-  /// view is read again when it draws.
-  void _replaceIds(List<String> next) {
-    ids = next;
-    _idIndex = null;
-    final live = ids.toSet();
-    _moved.removeWhere((id) => !live.contains(id));
+  /// Takes the listing as it now stands. What the stream does when it says
+  /// the listing moved, and what a test does when it lists rows.
+  @visibleForTesting
+  @protected
+  void takeListing() => _applyTakeListing();
+
+  /// Takes the listing as it now stands: how many rows it holds, and the id
+  /// of its end. What the screen keeps beside the rows — the blocks the reader
+  /// opened, the row being written — is dropped for rows that are no longer
+  /// listed, which the copy is asked about, one id at a time.
+  void _applyTakeListing() {
+    final count = rowCountFromBridge();
+    _rows = count;
+    _readRows = [for (var at = 0; at < count; at++) ?rowIdAt(at)];
+    _moved.removeWhere((id) => indexOfRow(id) < 0);
     _openThinking.removeWhere((key) {
       final at = key.indexOf(':');
-      return at < 0 || !live.contains(key.substring(0, at));
+      return at < 0 || indexOfRow(key.substring(0, at)) < 0;
     });
-    final last = ids.isEmpty ? null : ids.last;
+    final last = count == 0 ? null : rowIdAt(count - 1);
     if (help && last != _lastId && last != null) help = false;
     _lastId = last;
-    if (_liveId != null && !live.contains(_liveId)) _liveId = null;
+    if (_liveId != null && indexOfRow(_liveId!) < 0) _liveId = null;
   }
 
   /// Applies one part of the selected agent's stream: the conversation moved
@@ -995,14 +1062,13 @@ class Ride extends ChangeNotifier {
   }
 
   /// Takes a move of the conversation. The listing is the document's: when it
-  /// moved, the ids are read from the copy this client holds, and a list that
-  /// lost or reordered rows is replaced whole. Every row the move names is
-  /// read again when it draws; no other row is.
+  /// moved, its length is asked of the copy this client holds, and the rows
+  /// it no longer lists lose the state the screen kept beside them. Every row
+  /// the move names is read again when it draws; no other row is.
   void _applyMoved(Map<String, dynamic> data) {
     final touched = ((data['rows'] as List?) ?? const []).cast<String>();
     if (data['listing'] == true) {
-      final next = listingFromBridge();
-      if (!listEquals(next, ids)) _replaceIds(next);
+      _applyTakeListing();
       _listingRevision++;
     }
     _moved.addAll(touched);
@@ -1033,18 +1099,38 @@ class Ride extends ChangeNotifier {
     }, rescheduling: false);
   }
 
-  /// The rows the conversation lists, as the copy this client holds has them.
-  /// A screen without a bridge — a test — keeps the list it set.
+  /// How many rows the conversation lists, as the copy this client holds has
+  /// them. The rows themselves stay in the document: a screen asks for one by
+  /// its place when it draws it, and never keeps a list of its own that could
+  /// fall out of step with the one the document has.
+  ///
+  /// A screen without a bridge — a test — answers with the list it set.
   @protected
-  List<String> listingFromBridge() {
+  int rowCountFromBridge() {
     final gui = _gui;
-    if (gui == null) return listing;
+    if (gui == null) return _rowsForTest.length;
     try {
-      return listing = (jsonDecode(gui.listing()) as List).cast<String>();
+      return gui.rowCount();
     } catch (_) {
-      return listing;
+      return _rows;
     }
   }
+
+  /// The rows a test lists, standing in for the copy it has no bridge to.
+  @visibleForTesting
+  @protected
+  set rowsForTest(List<String> rows) {
+    // What the copy holds. A test that wants the screen to have taken it says
+    // so through `takeListing`, which is what the stream does.
+    _rowsForTest = rows;
+    if (!chatAtEnd) return;
+    takeListing();
+  }
+
+  /// The rows a test listed, read back as the screen sees them.
+  @visibleForTesting
+  @protected
+  List<String> get rowsForTest => _rowsForTest;
 
   /// The live state beside the rows, as the store that holds it has them.
   /// A screen without a bridge — a test — keeps the state it set.
@@ -1072,7 +1158,7 @@ class Ride extends ChangeNotifier {
     final calls = '${live['calls_revision'] ?? ''}';
     if (calls != _callState) {
       _callState = calls;
-      final last = _liveId ?? (ids.isEmpty ? null : ids.last);
+      final last = _liveId ?? (rowCount == 0 ? null : rowIdAt(rowCount - 1));
       if (last != null) _moved.add(last);
     }
     inbox = _list(live['inbox']);
@@ -1114,20 +1200,9 @@ class Ride extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Where `id` stands in the timeline: a map built on first use and dropped
-  /// when the timeline changes, so a streamed token costs a lookup, not a
-  /// scan of every row.
-  Map<String, int>? _idIndex;
-
-  int indexOfId(String id) {
-    final held = _idIndex;
-    if (held != null) return held[id] ?? -1;
-    final index = <String, int>{
-      for (var at = 0; at < ids.length; at++) ids[at]: at,
-    };
-    _idIndex = index;
-    return index[id] ?? -1;
-  }
+  /// Where `id` stands in the timeline, asked of the copy this client holds:
+  /// the list is the document's, so no map of it is built here to go stale.
+  int indexOfId(String id) => indexOfRow(id);
 
   List<Map<String, dynamic>> _list(dynamic raw) {
     if (raw is! List) return [];

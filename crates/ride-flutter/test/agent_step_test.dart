@@ -43,7 +43,7 @@ void _state(Ride ride, Map<String, dynamic> screen) {
   });
   // The listing and the live state live in the copy the client holds; a part
   // only says which half moved.
-  ride.listing = ((screen['ids'] as List?) ?? const []).cast<String>();
+  ride.rowsForTest = ((screen['ids'] as List?) ?? const []).cast<String>();
   ride.live = {
     'inbox': screen['inbox'] ?? const [],
     'waiting': screen['waiting'],
@@ -51,11 +51,21 @@ void _state(Ride ride, Map<String, dynamic> screen) {
     'calls_revision': screen['calls_revision'] ?? '',
     'started': screen['started'] ?? ((screen['ids'] as List?)?.isNotEmpty ?? false),
   };
-  part('moved', {'listing': true, 'rows': const []});
+  // The answer being written is the row a token moves, and it is named the
+  // way the stream names it: the listing moved, and this row's body did.
+  final writing = (screen['writing'] as Map?)?['id'];
+  part('moved', {
+    'listing': true,
+    'rows': [if (writing != null) '$writing'],
+  });
   part('live', const {});
 }
 
 void main() {
+  // A move asks for a frame, and asking needs the binding: these are not
+  // widget tests, but the same code runs.
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   test("the writing row is redrawn, and the listing stays the bridge's", () {
     final ride = Ride()..selected = 'a1';
     _state(ride, {
@@ -70,7 +80,7 @@ void main() {
         ],
       ),
     });
-    expect(ride.ids, ['r1'], reason: 'the document lists its own rows');
+    expect(ride.rowsForTest, ['r1'], reason: 'the document lists its own rows');
     expect(ride.busyOf('a1'), isTrue);
     expect(ride.moved('r2'), isTrue, reason: 'the writing row is read again');
 
@@ -86,13 +96,13 @@ void main() {
         ],
       ),
     });
-    expect(ride.ids, ['r1'], reason: 'no row is added by the screen');
+    expect(ride.rowsForTest, ['r1'], reason: 'no row is added by the screen');
 
     _state(ride, {
       'ids': ['r1', 'r2'],
       
     });
-    expect(ride.ids, ['r1', 'r2'], reason: 'the row is the document');
+    expect(ride.rowsForTest, ['r1', 'r2'], reason: 'the row is the document');
     expect(ride.busyOf('a1'), isFalse);
   });
 
@@ -118,7 +128,7 @@ void main() {
       'ids': ['r0', 'r1'],
       
     });
-    expect(ride.ids, ['r0', 'r1']);
+    expect(ride.rowsForTest, ['r0', 'r1']);
 
     _state(ride, {
       'ids': ['r0'],
@@ -130,7 +140,7 @@ void main() {
       
     });
 
-    expect(ride.ids, ['r0']);
+    expect(ride.rowsForTest, ['r0']);
     expect(ride.inbox, [
       {'kind': 'prompt', 'text': 'next\n[image]'},
       {'kind': 'compact', 'text': '/compact'},
@@ -165,15 +175,20 @@ void main() {
       'ids': ['r1', 'r2'],
       
     });
-    expect(ride.ids, ['r1'], reason: 'a row below the viewport is held');
+    // The copy lists two rows now, but the screen has not taken them: a
+    // listing that only grew waits for the reader to come back to the end.
+    expect(ride.rowsForTest, ['r1', 'r2'], reason: 'the copy lists both');
+    expect(ride.rowCount, 1, reason: 'a row below the viewport is held');
 
+    // A listing that lost rows is its own move, and is taken at once.
     _state(ride, {
       'ids': ['r0'],
       
     });
-    expect(ride.ids, ['r0'], reason: 'a rewind is its own move');
+    expect(ride.rowCount, 1, reason: 'a rewind is taken whatever the reader does');
+    expect(ride.rowIdAt(0), 'r0', reason: 'the row that is left is the one listed');
 
     ride.setChatAtEnd(true);
-    expect(ride.ids, ['r0'], reason: 'the held state was dropped with it');
+    expect(ride.rowIdAt(0), 'r0', reason: 'the held state was dropped with it');
   });
 }

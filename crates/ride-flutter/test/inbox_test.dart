@@ -17,7 +17,7 @@ void main() {
   /// The move that says the conversation lists `next`: the listing itself
   /// lives in the copy the client holds, which is where a screen reads it.
   void rows(FakeRide ride, List<String> next) {
-    ride.listing = next;
+    ride.rowsForTest = next;
     ride.handleEvent(
       jsonEncode({
         'type': 'step',
