@@ -42,12 +42,14 @@ void main() {
       ..selected = 'a'
       ..ready = true;
     final ids = [for (var at = 0; at < messages; at++) 'r$at'];
+    ride.listing = ids;
+    ride.live = {'started': true};
     for (final part in [
-      {'kind': 'rows', 'data': {'ids': ids}},
       {
-        'kind': 'live',
-        'data': {'started': true},
+        'kind': 'moved',
+        'data': {'listing': true, 'rows': const <String>[]},
       },
+      {'kind': 'live'},
     ]) {
       ride.handleEvent(
         jsonEncode({'type': 'step', 'step': part}),

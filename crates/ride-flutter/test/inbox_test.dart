@@ -14,34 +14,35 @@ import 'support/view.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  /// The rows part that says the daemon listed `next`.
+  /// The move that says the conversation lists `next`: the listing itself
+  /// lives in the copy the client holds, which is where a screen reads it.
   void rows(FakeRide ride, List<String> next) {
+    ride.listing = next;
     ride.handleEvent(
       jsonEncode({
         'type': 'step',
         'step': {
-          'kind': 'rows',
-          'data': {'ids': next},
+          'kind': 'moved',
+          'data': {'listing': true, 'rows': const <String>[]},
         },
       }),
     );
   }
 
-  /// The live part that says the inbox now holds `lines`: what the
-  /// conversation's document holds, a message just sent among them.
+  /// The move that says the inbox now holds `lines`: what the conversation's
+  /// document holds, a message just sent among them. The state itself lives
+  /// in the store the client holds.
   void live(FakeRide ride, List<String> lines) {
+    ride.live = {
+      'started': true,
+      'inbox': [
+        for (final line in lines) {'kind': 'prompt', 'text': line},
+      ],
+    };
     ride.handleEvent(
       jsonEncode({
         'type': 'step',
-        'step': {
-          'kind': 'live',
-          'data': {
-            'started': true,
-            'inbox': [
-              for (final line in lines) {'kind': 'prompt', 'text': line},
-            ],
-          },
-        },
+        'step': {'kind': 'live'},
       }),
     );
   }

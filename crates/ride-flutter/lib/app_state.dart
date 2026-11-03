@@ -633,32 +633,20 @@ class Ride extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Holds a part the reader cannot see yet. Rows that lose or reorder rows
-  /// are never held: a rewind or a fork is their own move and must show now.
-  /// Rows that only grow the list, and the answer being written, wait until
-  /// the reader comes back to the end; the live state is never hidden. A rows
-  /// part is the listing whole, so the latest one held is the one applied.
+  /// Holds a part the reader cannot see yet. A move of the live state is
+  /// never held — it is the agent's own, and hiding it would show a status
+  /// that stopped being true. A move of the conversation waits until the
+  /// reader comes back to the end, unless the listing moved: a rewind or a
+  /// fork is its own move, and one held would leave the reader looking at
+  /// rows the conversation no longer has.
   bool _hold(Map<String, dynamic> event) {
     if (event['type'] != 'step') return false;
     final step = (event['step'] as Map?) ?? const {};
-    final kind = '${step['kind']}';
+    if ('${step['kind']}' != 'moved') return false;
     final data = (step['data'] as Map?)?.cast<String, dynamic>() ?? const {};
-    switch (kind) {
-      case 'rows':
-        final next = _rowsOf(data);
-        if (!_grows(next)) {
-          _held.clear();
-          return false;
-        }
-      case 'row':
-        // Only the last one matters: each says how far the answer is.
-        _held.removeWhere((held) => _kindOf(held) == 'row');
-      case 'text':
-      // Only the last one matters: each moves the answer being written.
-      default:
-        return false;
-    }
-    _held.removeWhere((held) => _kindOf(held) == kind);
+    if (data['listing'] == true) return false;
+    // One move is enough: each names every row it touched since the last.
+    _held.removeWhere((held) => _kindOf(held) == 'moved');
     _held.add(event);
     return true;
   }
@@ -666,22 +654,6 @@ class Ride extends ChangeNotifier {
   static String _kindOf(Map<String, dynamic> event) {
     final step = (event['step'] as Map?) ?? const {};
     return '${step['kind']}';
-  }
-
-  /// Whether `next` keeps every row the screen holds, in the same order: a
-  /// list that only grew, or that is the one already shown.
-  bool _grows(List<String> next) {
-    if (next.length < ids.length) return false;
-    for (var at = 0; at < ids.length; at++) {
-      if (next[at] != ids[at]) return false;
-    }
-    return true;
-  }
-
-  /// The rows a rows part names: the listing whole, and the answer being
-  /// written, which is a row before the document lists it.
-  List<String> _rowsOf(Map<String, dynamic> data) {
-    return ((data['ids'] as List?) ?? const []).cast<String>();
   }
 
   @visibleForTesting
@@ -942,8 +914,7 @@ class Ride extends ChangeNotifier {
   static bool _tokensOnly(Map<String, dynamic> event) {
     if (event['type'] != 'step') return false;
     final step = (event['step'] as Map?) ?? const {};
-    final kind = '${step['kind']}';
-    return kind == 'text' || kind == 'row';
+    return '${step['kind']}' == 'moved';
   }
 
   static rust.Failure _asFailure(Object error) {
@@ -987,8 +958,11 @@ class Ride extends ChangeNotifier {
     if (_liveId != null && !live.contains(_liveId)) _liveId = null;
   }
 
-  /// Applies one part of the selected agent's stream: the rows it lists, the
-  /// answer being written, or the live state beside them — whichever moved.
+  /// Applies one part of the selected agent's stream: the conversation moved
+  /// — the rows it lists, and which rows' bodies did — or the live state
+  /// beside them. Nothing derived travels either way: what a part says is
+  /// which half moved, and what a screen draws it reads from the copy this
+  /// client holds.
   void _applyStep(Map step) {
     final data = (step['data'] as Map?)?.cast<String, dynamic>() ?? const {};
     switch ('${step['kind']}') {
@@ -1004,63 +978,39 @@ class Ride extends ChangeNotifier {
         syncProgress = total <= 0 || done >= total
             ? null
             : (done: done, total: total);
-      case 'rows':
+      case 'moved':
         syncProgress = null;
-        _applyRows(data);
-      case 'row':
-        _applyWriting((data['row'] as Map?)?.cast<String, dynamic>());
-      case 'text':
-        _applyText(data);
+        _applyMoved(data);
       case 'live':
-        _applyLive(data);
+        _applyLive();
     }
   }
 
-  /// Takes the rows the conversation lists. Nothing else moves: a row is
-  /// read again where its own body or its own call changed, and not else.
-  void _applyRows(Map<String, dynamic> data) {
-    // The listing comes from the document: whatever streamed is in it. A
-    // rows part marks a listing a screen may have missed — an attach, or rows
-    // that came while it was away — so every row is read again.
-    final next = _rowsOf(data);
-    if (!listEquals(next, ids)) _replaceIds(next);
-    _listing++;
+  /// Takes a move of the conversation. The listing is the document's: when it
+  /// moved, the ids are read from the copy this client holds, and a list that
+  /// lost or reordered rows is replaced whole. Every row the move names is
+  /// read again when it draws; no other row is.
+  void _applyMoved(Map<String, dynamic> data) {
+    final touched = ((data['rows'] as List?) ?? const []).cast<String>();
+    if (data['listing'] == true) {
+      final next = listingFromBridge();
+      if (!listEquals(next, ids)) _replaceIds(next);
+      _listing++;
+    }
+    _moved.addAll(touched);
     historyReady = true;
-  }
-
-  /// Takes the answer being written as far as the provider has written it:
-  /// the one part a streamed token moves. None once nothing is written.
-  void _applyWriting(Map<String, dynamic>? writing) {
-    final id = writing == null ? null : '${writing['id'] ?? ''}';
-    final live = id == null || id.isEmpty ? null : id;
-    final previous = _liveId;
-    _liveId = live;
-    if (live != null) {
-      // The document lists the answer as soon as its run opens it, so the
-      // listing is the bridge's alone; this only marks the row for a redraw.
-      _moved.add(live);
-      return;
-    }
-    if (previous != null && previous != live) {
-      // The answer ended: what the document holds is its body now.
-      _moved.add(previous);
-    }
+    _liveId = touched.isEmpty ? _liveId : touched.last;
+    // A token asks for one frame, however many arrive in it: a frame per
+    // token keeps the engine drawing for as long as the answer runs.
+    if (touched.isNotEmpty) _askForAFrame();
   }
 
   bool _textScheduled = false;
 
-  /// A token moved the answer being written: the row it names is read again
-  /// in the frame that draws, not once per token.
-  void _applyText(Map<String, dynamic> data) {
-    final id = '${data['row'] ?? ''}';
-    if (id.isEmpty) return;
-    _moved.add(id);
-    // One redraw per frame, however many tokens arrive in it. The frame is
-    // asked for only when one is not on its way already: a frame asked for
-    // while another stands is a second frame, and a token that answers with
-    // one redraw per token would then keep the engine drawing for as long as
-    // the answer runs — a screen that never rests, and a machine that never
-    // idles.
+  /// Asks for one frame, unless one is already on its way: an answer being
+  /// written moves a row between frames, and the row is read when the frame
+  /// that draws it comes.
+  void _askForAFrame() {
     if (_textScheduled) return;
     _textScheduled = true;
     // A frame that is already on its way carries this callback with it; one
@@ -1075,9 +1025,38 @@ class Ride extends ChangeNotifier {
     }, rescheduling: false);
   }
 
-  /// Takes the live state beside the rows: what the agent is doing, the
-  /// inbox, the questions and what the running tools already returned.
-  void _applyLive(Map<String, dynamic> live) {
+  /// The rows the conversation lists, as the copy this client holds has them.
+  /// A screen without a bridge — a test — keeps the list it has.
+  @protected
+  List<String> listingFromBridge() {
+    final gui = _gui;
+    if (gui == null) return ids;
+    try {
+      return (jsonDecode(gui.listing()) as List).cast<String>();
+    } catch (_) {
+      return ids;
+    }
+  }
+
+  /// The live state beside the rows, as the store that holds it has them.
+  /// A screen without a bridge — a test — holds none of it.
+  @protected
+  Map<String, dynamic>? liveStateFromBridge() {
+    final gui = _gui;
+    if (gui == null) return null;
+    try {
+      return (jsonDecode(gui.liveState()) as Map).cast<String, dynamic>();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Takes the live state beside the rows, read from the store that holds it:
+  /// what the agent is doing, the inbox, the questions and what the running
+  /// tools already returned.
+  void _applyLive() {
+    final live = liveStateFromBridge();
+    if (live == null) return;
     // The calls a row draws: when one starts, prints, or answers, the row
     // that carries them — the answer being written — is read again. The
     // domain says when their picture moved.

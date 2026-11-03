@@ -33,7 +33,7 @@ use crate::health::{Health, ResourceSnapshot};
 use crate::http::{ApiError, Credential, Failure, Session, SseStream, post_unsigned};
 use crate::media::Media;
 use crate::narrators::{NarratorChange, NarratorInfo, Narrators};
-use crate::prompts::{AgentEvent, History, HistoryPage, LiveData, Part, Prompts, Writing};
+use crate::prompts::{AgentEvent, History, HistoryPage, Part, Prompts, Writing};
 use crate::stories::{Stories, StoryInfo};
 use crate::{DEFAULT_PORT, Daemon, RidePaths, local_url};
 use ride_runtime::LiveState;
@@ -386,8 +386,9 @@ impl DaemonClient {
                 h.attach(ids, LiveState::default());
                 h.set_draft(Some(writing.clone()));
             });
-            state.publish_rows(&id);
-            state.publish_writing(&id, &writing, &prompts);
+            // The copy a client kept is what a screen opens on: no row came
+            // from the stream, so the screen reads the listing whole.
+            state.publish_moved(&id, ids_of(&state));
             state.publish_live(&id);
         });
     }
@@ -396,14 +397,9 @@ impl DaemonClient {
     /// listening is told.
     pub fn rescreen(&self, agent_id: &str) {
         *lock(&self.running.state.sent) = Sent::default();
-        let writing = Writing {
-            text: self.running.state.history.borrow().draft().cloned(),
-            row: None,
-        };
-        self.running.state.publish_rows(agent_id);
         self.running
             .state
-            .publish_writing(agent_id, &writing, &self.prompts);
+            .publish_moved(agent_id, ids_of(&self.running.state));
         self.running.state.publish_live(agent_id);
     }
 
@@ -546,25 +542,16 @@ struct Syncing {
     ephemeral: String,
 }
 
-/// What of the answer being written a screen was last sent: the row it
-/// belongs to, and how much of the open block.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct SentDraft {
-    id: Uuid,
-    len: usize,
-}
-
-/// Each part of a screen as it was last handed out: a part that comes to the
-/// same is not handed out again.
+/// What a screen was last told, so the same thing is not said twice: the
+/// listing it holds, and a cheap stamp of the live state beside it. The rows'
+/// bodies are not kept here — a body moves once per streamed token, and a
+/// screen reads it from its own copy of the document rather than being sent
+/// it.
 #[derive(Debug, Default)]
 struct Sent {
     rows: Option<Vec<Uuid>>,
-    /// The outer option is whether a writing row was ever sent: a stream
-    /// that has written nothing yet is not the same as one that ended.
-    writing: Option<Option<SentDraft>>,
-    live: Option<LiveData>,
-    /// A cheap stamp of the live state: what `live` was built from, so a
-    /// token that moved nothing but the answer does not build it again.
+    /// A cheap stamp of the live state: what it was last said to hold, so a
+    /// token that moved nothing in it says nothing.
     live_stamp: Option<String>,
 }
 
@@ -826,6 +813,7 @@ impl State {
                     };
                 let trim = self.following.load(Ordering::Relaxed);
                 let pending = prompts.inbox_lines(agent_id);
+                let touched = moved_rows(&ids, &writing);
                 self.history.send_modify(|h| {
                     h.append(records);
                     h.set_ids(ids);
@@ -835,12 +823,10 @@ impl State {
                         h.keep_last(KEEP);
                     }
                 });
-                // A token moves only the answer being written; the rows
-                // and the live state are told when they move. The inbox
-                // moved with the listing: what the document held has been
-                // taken in, or a send of this client's own came back.
-                self.publish_rows(agent_id);
-                self.publish_writing(agent_id, &writing, prompts);
+                // The rows this update touched are the ones a screen reads
+                // again: a token names its own row, and nothing else. The
+                // live state is told when it moved, not per token.
+                self.publish_moved(agent_id, touched);
                 self.publish_live(agent_id);
                 // The copy did not land where the stream said this update
                 // leaves it: it opens again and declares what it holds now.
@@ -935,8 +921,7 @@ impl State {
             h.set_draft(Some(writing.clone()));
             h.set_pending(pending);
         });
-        self.publish_rows(agent_id);
-        self.publish_writing(agent_id, &writing, prompts);
+        self.publish_moved(agent_id, ids_of(self));
         self.publish_live(agent_id);
         // A document taken whole is the one the stream said it stands at; one
         // that is not opens the stream again with what it has.
@@ -991,92 +976,55 @@ impl State {
         }
     }
 
-    /// Hands the rows the conversation lists to a screen: the listing whole,
-    /// whenever it moved.
-    fn publish_rows(&self, agent_id: &str) {
+    /// Tells a screen that the conversation moved, and what of it: whether
+    /// the rows it lists are not the ones it held, and which rows' bodies
+    /// moved. A screen reads those rows from its own copy of the document and
+    /// leaves the rest alone; nothing derived travels here.
+    ///
+    /// `rows` is what the update touched, not a diff worked out against what
+    /// a screen was last sent: the stream carries one update per move, and a
+    /// screen reads a row for a token as readily as for a rewind. `listing`
+    /// is the one thing a screen cannot work out for itself — that the rows
+    /// it lists are not the ones it held, because a rewind took some out —
+    /// so it is said whenever the ids moved.
+    fn publish_moved(&self, agent_id: &str, rows: Vec<Uuid>) {
         if !self.listening(agent_id) {
             return;
         }
-        let ids = self.history.borrow().ids().to_vec();
-        {
-            let sent = lock(&self.sent);
+        let listing = {
+            let ids = self.history.borrow().ids().to_vec();
+            let mut sent = lock(&self.sent);
             if sent.rows.as_ref() == Some(&ids) {
-                return;
-            }
-        }
-        if self.deliver(Part::Rows { ids: ids.clone() }) {
-            lock(&self.sent).rows = Some(ids);
-        }
-    }
-
-    /// Hands what the answer being written came to to a screen: the text the
-    /// update added, or the row whole when more than text moved.
-    fn publish_writing(&self, agent_id: &str, writing: &Writing, prompts: &Prompts) {
-        if !self.listening(agent_id) {
-            return;
-        }
-        let part = {
-            let sent = lock(&self.sent);
-            match (&writing.text, &sent.writing) {
-                // Nothing is being written, and the screen was told.
-                (None, Some(None)) | (None, None) => return,
-                (None, _) => Part::Row { row: None },
-                (Some(text), held) => {
-                    // How much of the block the screen holds: from its start
-                    // when it was sent this one, else none of it.
-                    let from = match held {
-                        Some(Some(held)) if held.id == text.id && held.len <= text.text.len() => {
-                            held.len
-                        }
-                        _ => text.text.len(),
-                    };
-                    match &writing.row {
-                        Some(row) => Part::Row {
-                            row: Some(row.clone()),
-                        },
-                        None if from < text.text.len() => Part::Text { row: text.id },
-                        // The screen holds none of the row and the update did
-                        // not carry it: it is sent whole.
-                        None => match prompts.draft_row(agent_id) {
-                            Some(row) => Part::Row { row: Some(row) },
-                            None => return,
-                        },
-                    }
-                }
+                false
+            } else {
+                sent.rows = Some(ids);
+                true
             }
         };
-        if self.deliver(part) {
-            lock(&self.sent).writing = Some(writing.text.as_ref().map(|text| SentDraft {
-                id: text.id,
-                len: text.text.len(),
-            }));
-        }
+        self.deliver(Part::Moved { listing, rows });
     }
 
-    /// Hands the live state beside the rows to a screen, unless it holds it
-    /// already.
+    /// Tells a screen the live state beside the rows moved: what the agent is
+    /// doing, the inbox, the questions and the running calls. What it comes to
+    /// stays in the store that holds it — a screen asks for it there — so the
+    /// saying costs a stamp, and a streamed token, which moves none of it,
+    /// says nothing.
     fn publish_live(&self, agent_id: &str) {
         if !self.listening(agent_id) {
             return;
         }
-        // The state beside the rows is asked for once a token at least, and
-        // building it clones the inbox, the calls and their output. A cheap
-        // stamp says whether anything in it moved at all, so a streamed token
-        // — which moves the answer and nothing else — costs a string, not the
-        // whole screen's worth of state.
+        // Building the state clones the inbox, the calls and their output, and
+        // a token moves none of it: whether anything moved is answered by a
+        // string first.
         let stamp = self.history.borrow().live_stamp();
         {
-            let sent = lock(&self.sent);
+            let mut sent = lock(&self.sent);
             if sent.live_stamp.as_deref() == Some(stamp.as_str()) {
                 return;
             }
-        }
-        let live = self.history.borrow().live_data();
-        if self.deliver(Part::Live(live.clone())) {
-            let mut sent = lock(&self.sent);
-            sent.live = Some(live);
             sent.live_stamp = Some(stamp);
         }
+        self.deliver(Part::Live);
     }
 
     /// Whether `agent_id` is the conversation a screen is drawing.
@@ -1225,6 +1173,29 @@ impl State {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Every row the history holds, oldest first: what a screen reads a listing
+/// from when it is told the whole of one, or is shown a copy it kept.
+fn ids_of(state: &State) -> Vec<Uuid> {
+    state.history.borrow().ids().to_vec()
+}
+
+/// The rows one update touched: the row it appended, when it appended one,
+/// and the row being written, which is the one a token moves. What a rewind
+/// or a fork took out is not a body that moved — the listing says that — so
+/// no row is named for it.
+fn moved_rows(ids: &[Uuid], writing: &Writing) -> Vec<Uuid> {
+    let mut rows = Vec::new();
+    if let Some(last) = ids.last() {
+        rows.push(*last);
+    }
+    if let Some(text) = &writing.text
+        && !rows.contains(&text.id)
+    {
+        rows.push(text.id);
+    }
+    rows
 }
 
 /// This process's connection to the server `session` reaches, running the
@@ -1555,14 +1526,16 @@ mod tests {
         state.select(Some("a1"));
         attach(&state, vec![user(1)]);
 
-        state.publish_rows("a1");
+        state.publish_moved("a1", Vec::new());
         let part = heard.try_recv().expect("a screen for the selected agent");
-        let Part::Rows { ids } = part else {
-            panic!("the rows are the part that moved");
+        let Part::Moved { listing, rows } = part else {
+            panic!("the conversation is what moved");
         };
-        assert_eq!(ids, vec![Uuid::from_u128(1)]);
+        // The screen was never told the listing, so this one says it.
+        assert!(listing);
+        assert!(rows.is_empty());
 
-        state.publish_rows("b1");
+        state.publish_moved("b1", Vec::new());
         assert!(heard.try_recv().is_err());
     }
 

@@ -401,6 +401,26 @@ impl Gui {
         Some(RowView(row))
     }
 
+    /// The rows the selected conversation lists, oldest first, as JSON: the
+    /// ids a screen builds its list from. The ids come from the copy this
+    /// client holds, so reading them costs the listing and no row body.
+    #[frb(sync)]
+    pub fn listing(&self) -> String {
+        let history = self.inner.client.history();
+        let held = history.borrow();
+        serde_json::to_string(held.ids()).expect("ids are JSON")
+    }
+
+    /// The live state beside the selected conversation's rows, as JSON: what
+    /// the agent is doing, the inbox, the questions and the running calls. A
+    /// screen asks for it when it is told that half moved.
+    #[frb(sync)]
+    pub fn live_state(&self) -> String {
+        let history = self.inner.client.history();
+        let held = history.borrow();
+        serde_json::to_string(&held.live_data()).expect("the live state is JSON")
+    }
+
     /// Story `id`'s bundle, as the daemon exports it: the client writes the
     /// file, so an export always lands on this device.
     pub async fn export_story(&self, id: String) -> Result<Vec<u8>, Failure> {

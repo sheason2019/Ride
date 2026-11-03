@@ -65,18 +65,18 @@ async fn the_selected_stream_reaches_the_screen_as_the_app_listens() {
     client.select(&id);
 
     // The selection opens the stream: the snapshot's progress, then the
-    // screen is told the listing.
-    let mut saw_rows = false;
+    // screen is told the listing moved.
+    let mut saw_listing = false;
     for _ in 0..32 {
         match next_part(&mut screens).await {
-            Part::Rows { .. } => {
-                saw_rows = true;
+            Part::Moved { listing: true, .. } => {
+                saw_listing = true;
                 break;
             }
-            Part::Sync { .. } | Part::Row { .. } | Part::Text { .. } | Part::Live(_) => continue,
+            Part::Moved { .. } | Part::Sync { .. } | Part::Live => continue,
         }
     }
-    assert!(saw_rows, "the selection tells the screen the listing");
+    assert!(saw_listing, "the selection tells the screen the listing");
 
     // A message the app sends: the inbox of the document takes it, the
     // daemon hears of the write, and the stream says so. The screen draws
@@ -86,23 +86,21 @@ async fn the_selected_stream_reaches_the_screen_as_the_app_listens() {
     }];
     client.prompts.chat(&id, &text).await.expect("the send");
 
-    let mut saw_inbox = false;
+    // The live part says only that the state beside the rows moved: what it
+    // comes to is read from the history, which is where a screen asks.
+    let mut saw_live = false;
     for _ in 0..32 {
         match next_part(&mut screens).await {
-            Part::Live(live) => {
-                if !live.inbox.is_empty() {
-                    saw_inbox = true;
-                    break;
-                }
+            Part::Live => {
+                saw_live = true;
+                break;
             }
-            Part::Rows { .. } | Part::Sync { .. } | Part::Row { .. } | Part::Text { .. } => {
-                continue;
-            }
+            Part::Moved { .. } | Part::Sync { .. } => continue,
         }
     }
     assert!(
-        saw_inbox,
-        "the screen is told of the inbox the write landed in"
+        saw_live,
+        "the screen is told the state beside the rows moved"
     );
 }
 

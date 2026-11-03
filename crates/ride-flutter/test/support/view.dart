@@ -373,11 +373,23 @@ FakeRow rowOf(Map<String, dynamic> row) {
 class FakeRide extends Ride {
   final Map<String, FakeRow> views = {};
 
+  /// The listing the test's document holds: what a move is read back from.
+  List<String> listing = const [];
+
+  /// The live state the test's store holds, as a screen asks for it.
+  Map<String, dynamic>? live;
+
   @override
   bool moved(String id) => true;
 
   @override
   bool takeMoved(String id) => true;
+
+  @override
+  List<String> listingFromBridge() => listing;
+
+  @override
+  Map<String, dynamic>? liveStateFromBridge() => live;
 
   @override
   rust.RowView? rowView(int index) {

@@ -1505,25 +1505,25 @@ async fn maybe_sleep(until: Option<std::time::Instant>) {
     }
 }
 
-/// One part of what a screen shows of one agent, carried to it when it
-/// changes and only when it changes: the rows, the answer being written, and
-/// the live state beside them. The daemon's document and its ephemeral store
-/// are the only inputs; nothing here is an event.
+/// What a screen is told about the conversation it draws: that it moved, and
+/// what of it. The document is the screen's own to read — the rows it lists,
+/// the row being written, the live state beside them are all in the copy this
+/// client holds — so nothing derived travels here. What travels is what a copy
+/// cannot work out by itself: which of the two halves moved, and which rows,
+/// so a screen reads those and no others.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum Part {
-    /// The rows the conversation lists, oldest first, but for the tool
-    /// results: the listing whole, not a step from what a screen held. A
-    /// screen replaces its rows with these, however far behind it was 鈥?a
-    /// listing that moved past what the screen holds still reads whole.
-    Rows { ids: Vec<Uuid> },
-    /// A row as it now reads, whole: the answer being written when it moved
-    /// in a way a text cannot carry, and none once nothing is being written.
-    Row { row: Option<prompts::Model> },
-    /// The answer being written moved: the row to read again.
-    Text { row: Uuid },
-    /// What the agent is doing beside its rows.
-    Live(LiveData),
+    /// The conversation moved: `listing` when the rows a screen lists are not
+    /// the ones it held — a row joined, a rewind took rows out — and the
+    /// `rows` whose bodies moved, oldest first, so a screen reads those and
+    /// leaves the rest where they are. An empty `rows` with no `listing` is
+    /// the answer being written and nothing beside it.
+    Moved { listing: bool, rows: Vec<Uuid> },
+    /// The live state beside the rows moved: what the agent is doing, the
+    /// inbox, the questions and the running calls. What it comes to is read
+    /// from the store that holds it, where the screen asks for it.
+    Live,
     /// How much of a conversation the stream is sending whole has arrived,
     /// and whether the copy now holds the version the daemon names: what a
     /// screen shows while it waits, and the dot beside the title after.

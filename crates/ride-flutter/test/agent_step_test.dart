@@ -41,15 +41,18 @@ void _state(Ride ride, Map<String, dynamic> screen) {
     'done': 0,
     'total': 0,
   });
-  part('rows', {'ids': screen['ids'] ?? const []});
-  part('row', {'row': screen['writing']});
-  part('live', {
+  // The listing and the live state live in the copy the client holds; a part
+  // only says which half moved.
+  ride.listing = ((screen['ids'] as List?) ?? const []).cast<String>();
+  ride.live = {
     'inbox': screen['inbox'] ?? const [],
     'waiting': screen['waiting'],
     'busy': screen['busy'] ?? false,
     'calls_revision': screen['calls_revision'] ?? '',
     'started': screen['started'] ?? ((screen['ids'] as List?)?.isNotEmpty ?? false),
-  });
+  };
+  part('moved', {'listing': true, 'rows': const []});
+  part('live', const {});
 }
 
 void main() {
