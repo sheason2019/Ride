@@ -26,9 +26,16 @@ MarkdownStyleSheet markdownStyle(BuildContext context) {
     em: const TextStyle(fontStyle: FontStyle.italic),
     strong: const TextStyle(fontWeight: FontWeight.w600),
     del: const TextStyle(decoration: TextDecoration.lineThrough),
-    // Inline code draws through a builder: its size rides on the text
-    // around it, so the style only names the code face and colour.
-    code: mono,
+    // Inline code draws in the text's own flow — a marked-up span, the way
+    // a web style sheet sets it — so a long token breaks with the Chinese
+    // around it instead of being pushed to a line of its own. The fill is
+    // GitHub's: a wash over the page's colour, named by the brightness.
+    code: mono.copyWith(
+      fontSize: 12.5,
+      backgroundColor: theme.brightness == Brightness.dark
+          ? const Color(0x666E7681)
+          : const Color(0x33AFB8C1),
+    ),
     codeblockPadding: const EdgeInsets.fromLTRB(12, 16, 12, 4),
     codeblockDecoration: const BoxDecoration(),
     blockquotePadding: const EdgeInsets.only(left: 12),
@@ -70,7 +77,7 @@ MarkdownStyleSheet thinkingStyle(BuildContext context) {
     em: body.copyWith(fontStyle: FontStyle.italic),
     strong: body.copyWith(fontWeight: FontWeight.w600),
     del: body.copyWith(decoration: TextDecoration.lineThrough),
-    code: mono.copyWith(color: muted),
+    code: markdownStyle(context).code.copyWith(color: muted),
     listBullet: body,
     h1: body.copyWith(fontSize: 15.5, fontWeight: FontWeight.w600),
     h2: body.copyWith(fontSize: 14.5, fontWeight: FontWeight.w600),
@@ -89,55 +96,13 @@ Map<String, MarkdownElementBuilder> markdownBuilders(
   Map<String, dynamic>? sizes,
 ]) => {
   'pre': CodeBlockBuilder(),
-  'code': InlineCodeBuilder(),
   'img': _ImageBuilder(ride, sizes),
 };
 
-/// Inline code is a quiet chip of the code block's surface: a fill sized to
-/// the token it marks, a shade smaller than the text around it — the way a
-/// web style sheet sets it, so a long token does not take the line over. The
-/// token keeps the style of its context — the size a heading or a paragraph
-/// reads at, its weight and its line height — with only the code face and
-/// colour laid over it, so a token in a heading reads as part of the heading
-/// and a token in a note as part of the note.
-class InlineCodeBuilder extends MarkdownElementBuilder {
-  @override
-  Widget? visitElementAfterWithContext(
-    BuildContext context,
-    md.Element element,
-    TextStyle? preferredStyle,
-    TextStyle? parentStyle,
-  ) {
-    final theme = FluentTheme.of(context);
-    // Only the code face and colour are the code's own. The style sheet the
-    // package hands over has the theme's body text merged into it field by
-    // field, so reading it whole would drag the body's weight and height
-    // over the heading's; the context style stays the whole truth.
-    final style = (parentStyle ?? const TextStyle()).copyWith(
-      fontFamily: preferredStyle?.fontFamily,
-      fontFamilyFallback: preferredStyle?.fontFamilyFallback,
-      color: preferredStyle?.color,
-    );
-    // The chip rides at a shade under its context, not the context's whole
-    // size: inline code reads as marked-up text, not a block of its own.
-    final around = style.fontSize ?? bodyStyle.fontSize!;
-    final fontSize = around * 0.88;
-    return Container(
-      padding: EdgeInsets.symmetric(
-        horizontal: fontSize * 0.26,
-        vertical: fontSize * 0.05,
-      ),
-      decoration: BoxDecoration(
-        color: theme.resources.controlFillColorSecondary,
-        borderRadius: BorderRadius.circular(max(3.0, fontSize * 0.22)),
-      ),
-      child: Text(element.textContent, style: style.copyWith(fontSize: fontSize)),
-    );
-  }
-}
-
-/// A fenced block reads as one panel: a filled surface inside a thin stroke,
-/// its language over the code's corner. Long lines wrap inside the panel.
+/// A fenced block reads as one panel: GitHub's own pair of surfaces — a
+/// page-grey block in the light, a near-black one in the dark — so the code
+/// stands off the page whichever theme reads it. Its language rides the
+/// code's corner. Long lines wrap inside the panel.
 class CodeBlockBuilder extends MarkdownElementBuilder {
   @override
   bool isBlockElement() => true;
@@ -159,8 +124,11 @@ class CodeBlockBuilder extends MarkdownElementBuilder {
       }
     }
     final theme = FluentTheme.of(context);
+    final dark = theme.brightness == Brightness.dark;
     return Panel(
       padding: EdgeInsets.zero,
+      borderColor: Colors.transparent,
+      background: dark ? const Color(0xFF161B22) : const Color(0xFFF6F8FA),
       child: Stack(
         children: [
           Padding(
@@ -171,7 +139,11 @@ class CodeBlockBuilder extends MarkdownElementBuilder {
             // page is still read down the page, not sideways off it.
             child: SelectableText(
               element.textContent.trimRight(),
-              style: mono.copyWith(fontSize: 12.5, height: 1.5),
+              style: mono.copyWith(
+                fontSize: 12.5,
+                height: 1.5,
+                color: dark ? const Color(0xFFC9D1D9) : const Color(0xFF24292F),
+              ),
             ),
           ),
           if (language.isNotEmpty)
