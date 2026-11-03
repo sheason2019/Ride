@@ -1056,16 +1056,23 @@ class Ride extends ChangeNotifier {
     if (id.isEmpty) return;
     _moved.add(id);
     // One redraw per frame, however many tokens arrive in it. The frame is
-    // asked for as well: a callback alone runs only if something else
-    // schedules one, and the token that would have drawn the answer is
-    // exactly what nothing else knows about.
+    // asked for only when one is not on its way already: a frame asked for
+    // while another stands is a second frame, and a token that answers with
+    // one redraw per token would then keep the engine drawing for as long as
+    // the answer runs — a screen that never rests, and a machine that never
+    // idles.
     if (_textScheduled) return;
     _textScheduled = true;
+    // A frame that is already on its way carries this callback with it; one
+    // that is not is asked for here, once. Asking again while one stands
+    // would have every token schedule a frame of its own.
+    if (!SchedulerBinding.instance.hasScheduledFrame) {
+      SchedulerBinding.instance.scheduleFrame();
+    }
     SchedulerBinding.instance.scheduleFrameCallback((_) {
       _textScheduled = false;
       streamed.notifyListeners();
     }, rescheduling: false);
-    SchedulerBinding.instance.scheduleFrame();
   }
 
   /// Takes the live state beside the rows: what the agent is doing, the
