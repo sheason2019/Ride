@@ -820,7 +820,7 @@ impl State {
                         Ok(applied) => applied,
                         Err(err) => {
                             self.agent_stream_broke(agent_id, err);
-                            self.request_resync();
+                            self.request_resync_because("update would not apply");
                             return;
                         }
                     };
@@ -846,7 +846,7 @@ impl State {
                 // leaves it: it opens again and declares what it holds now.
                 self.publish_sync_state(agent_id, 0, 0, landed, vv.clone(), true);
                 if !landed {
-                    self.request_resync();
+                    self.request_resync_because("an update did not land");
                 }
             }
             AgentEvent::Behind { vv } => {
@@ -865,7 +865,7 @@ impl State {
                     Ok(live) => live,
                     Err(err) => {
                         self.agent_stream_broke(agent_id, err);
-                        self.request_resync();
+                        self.request_resync_because("live state would not apply");
                         return;
                     }
                 };
@@ -903,7 +903,7 @@ impl State {
             Ok(held) => held,
             Err(err) => {
                 self.agent_stream_broke(agent_id, err);
-                self.request_resync();
+                self.request_resync_because("the snapshot would not open");
                 return;
             }
         };
@@ -911,7 +911,7 @@ impl State {
             Ok(live) => live,
             Err(err) => {
                 self.agent_stream_broke(agent_id, err);
-                self.request_resync();
+                self.request_resync_because("the live snapshot would not apply");
                 return;
             }
         };
@@ -941,7 +941,7 @@ impl State {
         // A document taken whole is the one the stream said it stands at; one
         // that is not opens the stream again with what it has.
         if whole && !prompts.holds(agent_id, &vv) {
-            self.request_resync();
+            self.request_resync_because("a whole snapshot did not reach its version");
         }
     }
 
@@ -1159,7 +1159,7 @@ impl State {
         }
         if let Some(err) = error {
             self.set_error(|e| &mut e.agent, Some(err.failure()));
-            self.request_resync();
+            self.request_resync_because("a page would not read");
         }
     }
 
@@ -1173,6 +1173,18 @@ impl State {
 
     /// Asks the stream to open again: the snapshot it starts from carries the
     /// ids and the current record, and the newest page is read once more.
+    /// `why` is kept for the diagnosis below.
+    fn request_resync_because(&self, why: &'static str) {
+        // A stream that reopens costs the wait before it opens and whatever
+        // the daemon owes it. `RIDE_RESYNC_LOG` prints each request with the
+        // reason, so a stutter that shows up in use can be traced to the
+        // path that caused it instead of guessed at.
+        if std::env::var_os("RIDE_RESYNC_LOG").is_some() {
+            eprintln!("resync: {why}");
+        }
+        self.request_resync();
+    }
+
     fn request_resync(&self) {
         self.resync
             .send_modify(|round| *round = round.wrapping_add(1));
@@ -1398,13 +1410,18 @@ async fn follow(
                         .as_ref()
                         .is_some_and(|named| !prompts.holds(agent_id, named));
                     if behind {
-                        state.request_resync();
+                        state.request_resync_because("the stream went quiet short of its version");
                     }
                 }
             }
             _ = resync.changed() => {
+                // The stream is opened again at once: unlike a stream that
+                // broke, this one is being replaced on purpose, and the wait
+                // a broken one is given would only hold the screen on what it
+                // already has. The opening carries the version this copy
+                // holds, so the daemon answers what is missing rather than
+                // the conversation whole.
                 if let Some((agent_id, _)) = watched.take() {
-                    tokio::time::sleep(REOPEN).await;
                     if lock(&state.selected).as_deref() == Some(agent_id.as_str()) {
                         watched = Some((agent_id.clone(), domains.prompts.events(&agent_id)));
                     }
