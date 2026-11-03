@@ -13,7 +13,7 @@ import 'part_view.dart';
 /// shows what is about to be sent.
 const _attachmentSide = 72.0;
 
-class ChatRow extends StatelessWidget {
+class ChatRow extends StatefulWidget {
   const ChatRow({
     super.key,
     required this.ride,
@@ -38,14 +38,65 @@ class ChatRow extends StatelessWidget {
   final void Function(String row)? onToggleReport;
 
   @override
+  State<ChatRow> createState() => _ChatRowState();
+}
+
+/// What one row reads of the handle it was given, read once per handle.
+///
+/// Everything here is a crossing into the client's own copy: the id, what kind
+/// of row it is, its parts, its images, who sent it. They are asked for when
+/// the handle is a new one and kept until another comes, so a frame that
+/// redraws a row — a scroll, a theme change, a neighbour that grew — draws
+/// what was already read rather than reading it again.
+class _ChatRowState extends State<ChatRow> {
+  String _id = '';
+  String _role = '';
+  List<rust.PartView> _parts = const [];
+  List<rust.ImageRef> _images = const [];
+  String? _sender;
+  /// Who sent it, by name alone: the report header names the writer, where an
+  /// answer names them and the time it came.
+  String? _senderLabel;
+
+  @override
+  void initState() {
+    super.initState();
+    _readHandle();
+  }
+
+  @override
+  void didUpdateWidget(ChatRow old) {
+    super.didUpdateWidget(old);
+    // The handle is a new value whenever the row moved; an equal one is the
+    // row this state already read.
+    if (!identical(widget.row, old.row)) _readHandle();
+  }
+
+  void _readHandle() {
+    final row = widget.row;
+    _id = row.id();
+    _role = row.role();
+    _parts = row.parts();
+    _images = row.images();
+    final sender = row.sender();
+    _sender = _senderLine(sender);
+    _senderLabel = sender?.label();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final ride = widget.ride;
+    final hideSender = widget.hideSender;
+    final onToggleThinking = widget.onToggleThinking;
+    final onToggleTool = widget.onToggleTool;
+    final onToggleReport = widget.onToggleReport;
     final theme = FluentTheme.of(context);
     final muted = theme.resources.textFillColorSecondary;
-    final id = row.id();
-    final role = row.role();
-    final parts = row.parts();
-    final images = row.images();
-    final sender = _senderLine(row.sender());
+    final id = _id;
+    final role = _role;
+    final parts = _parts;
+    final images = _images;
+    final sender = _sender;
 
     if (role == 'notice') {
       return Padding(
@@ -80,7 +131,7 @@ class ChatRow extends StatelessWidget {
     }
 
     if (role == 'report') {
-      final name = row.sender()?.label() ?? '';
+      final name = _senderLabel ?? '';
       final text = parts
           .where((part) => part.kind() == 'text')
           .map((part) => part.text() ?? '')

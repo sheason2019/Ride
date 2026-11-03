@@ -1,6 +1,6 @@
 import 'package:fluent_ui/fluent_ui.dart';
-import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'package:flutter_test/flutter_test.dart';
 import 'package:ride_gui/chat/markdown.dart';
 
 /// A markdown widget parses its text again whenever the sheet it is handed is
