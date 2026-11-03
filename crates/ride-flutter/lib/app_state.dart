@@ -110,15 +110,23 @@ class Ride extends ChangeNotifier {
 
   List<String> ids = [];
 
+  /// The listing as the client's copy holds it: a screen without a bridge —
+  /// a test — sets it, and reading it back through the bridge keeps it.
+  List<String> listing = const [];
+
+  /// The live state beside the rows, as the client's copy holds it: a screen
+  /// without a bridge — a test — sets it, and reading it back keeps it.
+  Map<String, dynamic>? live;
+
   /// The listing as the screen last read it: it moves when rows were added
   /// or removed, and every row's place may have moved with it.
-  int _listing = 0;
+  int _listingRevision = 0;
 
   /// Rows whose view changed since a screen last read it: the stream says
   /// which row a token or a call moved, and no other row is read again.
   final Set<String> _moved = {};
 
-  int get listing => _listing;
+  int get listingRevision => _listingRevision;
 
   @visibleForTesting
   bool moved(String id) => _moved.contains(id);
@@ -600,7 +608,7 @@ class Ride extends ChangeNotifier {
   void _clearChat() {
     ids = [];
     _idIndex = null;
-    _listing++;
+    _listingRevision++;
     _moved.clear();
     inbox = [];
     _liveId = null;
@@ -995,7 +1003,7 @@ class Ride extends ChangeNotifier {
     if (data['listing'] == true) {
       final next = listingFromBridge();
       if (!listEquals(next, ids)) _replaceIds(next);
-      _listing++;
+      _listingRevision++;
     }
     _moved.addAll(touched);
     historyReady = true;
@@ -1026,28 +1034,29 @@ class Ride extends ChangeNotifier {
   }
 
   /// The rows the conversation lists, as the copy this client holds has them.
-  /// A screen without a bridge — a test — keeps the list it has.
+  /// A screen without a bridge — a test — keeps the list it set.
   @protected
   List<String> listingFromBridge() {
     final gui = _gui;
-    if (gui == null) return ids;
+    if (gui == null) return listing;
     try {
-      return (jsonDecode(gui.listing()) as List).cast<String>();
+      return listing = (jsonDecode(gui.listing()) as List).cast<String>();
     } catch (_) {
-      return ids;
+      return listing;
     }
   }
 
   /// The live state beside the rows, as the store that holds it has them.
-  /// A screen without a bridge — a test — holds none of it.
+  /// A screen without a bridge — a test — keeps the state it set.
   @protected
   Map<String, dynamic>? liveStateFromBridge() {
     final gui = _gui;
-    if (gui == null) return null;
+    if (gui == null) return live;
     try {
-      return (jsonDecode(gui.liveState()) as Map).cast<String, dynamic>();
+      return live = (jsonDecode(gui.liveState()) as Map)
+          .cast<String, dynamic>();
     } catch (_) {
-      return null;
+      return live;
     }
   }
 

@@ -388,7 +388,7 @@ impl DaemonClient {
             });
             // The copy a client kept is what a screen opens on: no row came
             // from the stream, so the screen reads the listing whole.
-            state.publish_moved(&id, ids_of(&state));
+            state.publish_moved(&id, true, listing_of(&state));
             state.publish_live(&id);
         });
     }
@@ -399,7 +399,7 @@ impl DaemonClient {
         *lock(&self.running.state.sent) = Sent::default();
         self.running
             .state
-            .publish_moved(agent_id, ids_of(&self.running.state));
+            .publish_moved(agent_id, true, listing_of(&self.running.state));
         self.running.state.publish_live(agent_id);
     }
 
@@ -542,14 +542,12 @@ struct Syncing {
     ephemeral: String,
 }
 
-/// What a screen was last told, so the same thing is not said twice: the
-/// listing it holds, and a cheap stamp of the live state beside it. The rows'
-/// bodies are not kept here — a body moves once per streamed token, and a
-/// screen reads it from its own copy of the document rather than being sent
-/// it.
+/// What a screen was last told, so the same thing is not said twice: a cheap
+/// stamp of the live state beside the rows. Nothing of the conversation is
+/// kept here — a row moves once per streamed token, and a screen reads it
+/// from its own copy of the document rather than being sent it.
 #[derive(Debug, Default)]
 struct Sent {
-    rows: Option<Vec<Uuid>>,
     /// A cheap stamp of the live state: what it was last said to hold, so a
     /// token that moved nothing in it says nothing.
     live_stamp: Option<String>,
@@ -814,6 +812,7 @@ impl State {
                 let trim = self.following.load(Ordering::Relaxed);
                 let pending = prompts.inbox_lines(agent_id);
                 let touched = moved_rows(&ids, &writing);
+                let listing = self.history.borrow().ids() != ids.as_slice();
                 self.history.send_modify(|h| {
                     h.append(records);
                     h.set_ids(ids);
@@ -826,7 +825,7 @@ impl State {
                 // The rows this update touched are the ones a screen reads
                 // again: a token names its own row, and nothing else. The
                 // live state is told when it moved, not per token.
-                self.publish_moved(agent_id, touched);
+                self.publish_moved(agent_id, listing, touched);
                 self.publish_live(agent_id);
                 // The copy did not land where the stream said this update
                 // leaves it: it opens again and declares what it holds now.
@@ -921,7 +920,7 @@ impl State {
             h.set_draft(Some(writing.clone()));
             h.set_pending(pending);
         });
-        self.publish_moved(agent_id, ids_of(self));
+        self.publish_moved(agent_id, true, listing_of(self));
         self.publish_live(agent_id);
         // A document taken whole is the one the stream said it stands at; one
         // that is not opens the stream again with what it has.
@@ -983,24 +982,17 @@ impl State {
     ///
     /// `rows` is what the update touched, not a diff worked out against what
     /// a screen was last sent: the stream carries one update per move, and a
-    /// screen reads a row for a token as readily as for a rewind. `listing`
-    /// is the one thing a screen cannot work out for itself — that the rows
-    /// it lists are not the ones it held, because a rewind took some out —
-    /// so it is said whenever the ids moved.
-    fn publish_moved(&self, agent_id: &str, rows: Vec<Uuid>) {
+    /// screen reads a row for a token as readily as for a rewind.
+    ///
+    /// `listing` is whether the ids themselves moved — a row joined, a rewind
+    /// took rows out — which a screen cannot work out for itself, since the
+    /// rows it holds say nothing of the ones it never read. The caller
+    /// answers it from the history it just wrote, which is the only thing
+    /// that knows.
+    fn publish_moved(&self, agent_id: &str, listing: bool, rows: Vec<Uuid>) {
         if !self.listening(agent_id) {
             return;
         }
-        let listing = {
-            let ids = self.history.borrow().ids().to_vec();
-            let mut sent = lock(&self.sent);
-            if sent.rows.as_ref() == Some(&ids) {
-                false
-            } else {
-                sent.rows = Some(ids);
-                true
-            }
-        };
         self.deliver(Part::Moved { listing, rows });
     }
 
@@ -1175,9 +1167,9 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Every row the history holds, oldest first: what a screen reads a listing
-/// from when it is told the whole of one, or is shown a copy it kept.
-fn ids_of(state: &State) -> Vec<Uuid> {
+/// Every row the history holds, oldest first: what a screen reads again when
+/// it is told the listing moved, or is shown a copy it kept.
+fn listing_of(state: &State) -> Vec<Uuid> {
     state.history.borrow().ids().to_vec()
 }
 
@@ -1519,6 +1511,24 @@ mod tests {
     }
 
     #[test]
+    fn a_conversation_with_no_rows_yet_still_has_its_listing_told() {
+        // A new conversation lists nothing, and nothing said yet is not a
+        // listing already shown: a screen told neither would keep drawing the
+        // rows of the conversation it left.
+        let state = State::default();
+        let (screens, mut heard) = mpsc::unbounded_channel();
+        *lock(&state.screens) = Some(screens);
+        state.select(Some("a1"));
+
+        state.publish_moved("a1", true, Vec::new());
+        let part = heard.try_recv().expect("a screen for the selected agent");
+        let Part::Moved { listing, .. } = part else {
+            panic!("the conversation is what moved");
+        };
+        assert!(listing, "an empty listing is a listing to be shown");
+    }
+
+    #[test]
     fn only_the_selected_agents_screen_reaches_the_feed() {
         let state = State::default();
         let (screens, mut heard) = mpsc::unbounded_channel();
@@ -1526,16 +1536,15 @@ mod tests {
         state.select(Some("a1"));
         attach(&state, vec![user(1)]);
 
-        state.publish_moved("a1", Vec::new());
+        state.publish_moved("a1", true, Vec::new());
         let part = heard.try_recv().expect("a screen for the selected agent");
         let Part::Moved { listing, rows } = part else {
             panic!("the conversation is what moved");
         };
-        // The screen was never told the listing, so this one says it.
         assert!(listing);
         assert!(rows.is_empty());
 
-        state.publish_moved("b1", Vec::new());
+        state.publish_moved("b1", true, Vec::new());
         assert!(heard.try_recv().is_err());
     }
 

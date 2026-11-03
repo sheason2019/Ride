@@ -78,10 +78,10 @@ class _RecordRowState extends State<RecordRow> {
     final ride = widget.ride;
     _listen(ride.streamingId == widget.id);
     if (_view == null ||
-        _reading != ride.listing ||
+        _reading != ride.listingRevision ||
         ride.takeMoved(widget.id)) {
       _view = ride.rowView(widget.index);
-      _reading = ride.listing;
+      _reading = ride.listingRevision;
     }
     final row = _view;
     if (row == null) return const SizedBox.shrink();

@@ -72,6 +72,15 @@ abstract class Gui implements RustOpaqueInterface {
 
   /// Every stream the screen draws from, as JSON events: the selected
   /// agent's screen as it moves, and the lists it shows.
+  ///
+  /// A screen that comes back — a hot restart, a page rebuilt, a client
+  /// attached again — calls this once more with a new sink. The parts of
+  /// the screen are handed to a task started at the first call, and that
+  /// task outlives the sinks it writes to: it is started once, and every
+  /// later call only takes the new sink. Starting a second task would need
+  /// a second receiver, which a channel has only one of — the first task
+  /// would hold it, the second would read nothing, and the screen would
+  /// stop moving with nothing wrong to see.
   Stream<String> events();
 
   /// Agent `id`'s bundle, as the daemon exports it.
@@ -83,6 +92,16 @@ abstract class Gui implements RustOpaqueInterface {
 
   /// Imports a bundle's bytes; what it brought, as JSON.
   Future<String> importBundle({required List<int> bytes});
+
+  /// The rows the selected conversation lists, oldest first, as JSON: the
+  /// ids a screen builds its list from. The ids come from the copy this
+  /// client holds, so reading them costs the listing and no row body.
+  String listing();
+
+  /// The live state beside the selected conversation's rows, as JSON: what
+  /// the agent is doing, the inbox, the questions and the running calls. A
+  /// screen asks for it when it is told that half moved.
+  String liveState();
 
   /// The kinds a log entry of `scope` may have, in menu order.
   List<String> logKinds({required String scope});
