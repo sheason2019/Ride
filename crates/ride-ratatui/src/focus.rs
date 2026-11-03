@@ -7,7 +7,6 @@ pub enum AppMode {
     Chat,
     AgentPicker,
     NarratorPicker,
-    RewindPicker { fork: bool },
     Disconnected,
 }
 
@@ -16,7 +15,6 @@ pub enum Focus {
     Disconnected,
     AgentPicker,
     NarratorPicker,
-    RewindPicker,
     ModelSelector,
     /// A question the run waits on, answered in the composer's place: the
     /// answer is the higher-priority input.
@@ -55,8 +53,6 @@ pub enum Outcome {
     /// Fold or unfold every tool card in the chat.
     ToggleTools,
 
-    RewindSelect,
-
     LeavePicker(AppMode),
 
     ModelSelect,
@@ -93,9 +89,6 @@ pub fn focus_of(app: &App) -> Focus {
     if app.mode == AppMode::NarratorPicker {
         return Focus::NarratorPicker;
     }
-    if matches!(app.mode, AppMode::RewindPicker { .. }) {
-        return Focus::RewindPicker;
-    }
     if app.model_selector.is_open() {
         return Focus::ModelSelector;
     }
@@ -119,7 +112,6 @@ pub fn route(app: &mut App, key: KeyEvent) -> Outcome {
         Focus::Disconnected => app.disconnected.handle_key(key),
         Focus::AgentPicker => app.picker.handle_key(key),
         Focus::NarratorPicker => app.narrator_picker.handle_key(key),
-        Focus::RewindPicker => app.rewind_picker.handle_key(key),
         Focus::ModelSelector => app.model_selector.handle_key(key),
         Focus::Ask => app.ask.handle_key(key),
         // Up on an empty composer takes back what is queued, before it
@@ -173,12 +165,6 @@ mod tests {
         app.model_selector.open(Vec::new(), None);
         assert_eq!(focus_of(&app), Focus::ModelSelector);
         app.model_selector.close();
-        app.mode = AppMode::RewindPicker { fork: false };
-        assert_eq!(
-            focus_of(&app),
-            Focus::RewindPicker,
-            "fullscreen mode wins over overlays"
-        );
         app.mode = AppMode::AgentPicker;
         assert_eq!(focus_of(&app), Focus::AgentPicker);
         app.mode = AppMode::NarratorPicker;
@@ -286,13 +272,7 @@ mod tests {
 
     #[tokio::test]
     async fn ctrl_c_quits_globally() {
-        for mode in [
-            AppMode::Chat,
-            AppMode::AgentPicker,
-            AppMode::NarratorPicker,
-            AppMode::RewindPicker { fork: false },
-            AppMode::RewindPicker { fork: true },
-        ] {
+        for mode in [AppMode::Chat, AppMode::AgentPicker, AppMode::NarratorPicker] {
             let mut app = test_app();
             app.mode = mode;
             assert_eq!(

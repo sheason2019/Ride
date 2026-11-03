@@ -24,7 +24,6 @@ use super::bus::{ActionResult, BusHandle, ClientBus, ClientEvent, InputEvent, Re
 use super::focus::{self, AppMode};
 use super::model_selector::ModelSelector;
 use super::resource_monitor::ResourceMonitor;
-use super::rewind_picker::RewindPicker;
 use super::ui;
 use crate::agent_picker::AgentPicker;
 use crate::ask::AskPanel;
@@ -92,8 +91,6 @@ pub struct App {
 
     pub narrator_picker: NarratorPicker,
 
-    pub rewind_picker: RewindPicker,
-
     pub model_selector: ModelSelector,
 
     pub ask: AskPanel,
@@ -103,9 +100,6 @@ pub struct App {
     /// Set when `client` is replaced so the terminal loop re-subscribes its
     /// watch receivers.
     rebind_streams: bool,
-
-    /// The prompt a rewind in flight gives back to the composer once it lands.
-    rewind_draft: Option<String>,
 }
 
 impl App {
@@ -133,12 +127,10 @@ impl App {
             mode: AppMode::Chat,
             picker: AgentPicker::default(),
             narrator_picker: NarratorPicker::default(),
-            rewind_picker: RewindPicker::default(),
             model_selector: ModelSelector::default(),
             ask: AskPanel::default(),
             disconnected: Disconnected::default(),
             rebind_streams: false,
-            rewind_draft: None,
         };
         if app.session.is_none() {
             show_help_card(&mut app);
@@ -218,11 +210,6 @@ impl App {
 
     pub fn leave_agent_picker(&mut self) {
         self.picker.leave();
-        self.mode = AppMode::Chat;
-    }
-
-    pub fn leave_rewind_picker(&mut self) {
-        self.rewind_picker.close();
         self.mode = AppMode::Chat;
     }
 
@@ -734,9 +721,6 @@ async fn run_terminal(
                 if let Some(generation) = app.client.take_latest_request() {
                     app.client.load_latest(generation);
                 }
-                if matches!(app.mode, AppMode::RewindPicker { .. }) {
-                    show_rewind_targets(app);
-                }
                 sync_ask(app);
                 dirty = true;
             }
@@ -856,7 +840,6 @@ fn handle_input(app: &mut App, input: InputEvent, bus: &BusHandle) -> bool {
                 }
                 focus::Outcome::ToggleThinking => app.chat.toggle_thinking(),
                 focus::Outcome::ToggleTools => app.chat.toggle_tool(),
-                focus::Outcome::RewindSelect => handle_rewind_confirm(app, bus),
                 focus::Outcome::LeavePicker(to) => app.mode = to,
                 focus::Outcome::ModelSelect => handle_model_select(app, bus),
                 focus::Outcome::SubmitAnswer => submit_answer(app, bus),
@@ -1087,9 +1070,7 @@ fn handle_action(app: &mut App, act: ActionResult) {
                 app.narrator_picker = NarratorPicker::default();
                 app.model_selector = Default::default();
                 app.ask = AskPanel::default();
-                app.rewind_picker = Default::default();
                 app.rebind_streams = true;
-                app.rewind_draft = None;
                 app.last_error = None;
                 // The sends of the dropped client never answer here.
                 app.in_flight = 0;
@@ -1175,16 +1156,8 @@ async fn resolve_session(
 /// conversation rolled back — shows in the listings and the history as the
 /// document moves; nothing here says it twice.
 fn handle_slashed(app: &mut App, result: Result<(), ApiError>) {
-    let draft = app.rewind_draft.take();
     match result {
-        Ok(()) => {
-            app.last_error = None;
-            // A rewind hands its message back for editing: the draft the
-            // picker held goes into the composer, where the user left it.
-            if let Some(draft) = draft {
-                app.composer.set_text(draft);
-            }
-        }
+        Ok(()) => app.last_error = None,
         Err(err) => app.set_client_error(err),
     }
 }
@@ -1391,22 +1364,6 @@ fn send_slash(app: &App, line: String, bus: &BusHandle) {
     });
 }
 
-fn handle_rewind_confirm(app: &mut App, bus: &BusHandle) {
-    let fork = matches!(app.mode, AppMode::RewindPicker { fork: true });
-    let picked = app.rewind_picker.selected_id();
-    let draft = app.rewind_picker.selected_body();
-    app.leave_rewind_picker();
-    let Some(record) = picked else {
-        return;
-    };
-    if fork {
-        send_slash(app, format!("/fork {record}"), bus);
-    } else {
-        app.rewind_draft = draft;
-        send_slash(app, format!("/rewind {record}"), bus);
-    }
-}
-
 fn handle_model_select(app: &mut App, bus: &BusHandle) {
     let picked = app.model_selector.selected_model().map(|m| m.name.clone());
     app.model_selector.close();
@@ -1500,12 +1457,6 @@ fn dispatch_slash(app: &mut App, bus: &BusHandle) -> bool {
             app.set_client_error("Story creation is not available in the TUI yet. Use the GUI.");
         }
         MenuKind::New if answer.args.is_empty() => enter_new_agent(app),
-        MenuKind::Rewind | MenuKind::Fork if answer.args.is_empty() && app.session.is_some() => {
-            app.mode = AppMode::RewindPicker {
-                fork: kind == MenuKind::Fork,
-            };
-            show_rewind_targets(app);
-        }
         MenuKind::Models if answer.args.is_empty() => match app.client.models().borrow().clone() {
             Some(models) => {
                 app.last_error = None;
@@ -1569,7 +1520,6 @@ fn enter_new_agent(app: &mut App) {
     app.session = None;
     app.chat.reset();
     app.ask.close();
-    app.rewind_draft = None;
 
     app.composer.core.history.clear();
     app.composer.reset_history_nav();
@@ -1590,7 +1540,6 @@ fn switch_to_session(app: &mut App, session: SessionInfo) {
     // The next session's own waiting question opens with its history; this
     // one's must not linger over it.
     app.ask.close();
-    app.rewind_draft = None;
 
     app.composer.core.history.clear();
     app.composer.reset_history_nav();
@@ -1599,19 +1548,6 @@ fn switch_to_session(app: &mut App, session: SessionInfo) {
 }
 
 /// Offers the targets the domain says a cut may begin at.
-fn show_rewind_targets(app: &mut App) {
-    let Some(id) = app.session.as_ref().map(|session| session.id().to_string()) else {
-        app.leave_rewind_picker();
-        return;
-    };
-    let targets = app.client.prompts.rewind_targets(&id);
-    if targets.is_empty() {
-        app.leave_rewind_picker();
-        app.set_client_error("No user messages to go back to.");
-        return;
-    }
-    app.rewind_picker.open_targets(&targets);
-}
 
 /// Asks for the records before the first one held, once the chat is
 /// scrolled to the top of them.
@@ -1792,14 +1728,6 @@ mod tests {
         );
         assert_eq!(app.last_error.as_deref(), Some("boom"));
 
-        app.mode = AppMode::RewindPicker { fork: false };
-        show_rewind_targets(&mut app);
-        assert_eq!(
-            app.last_error.as_deref(),
-            Some("No user messages to go back to.")
-        );
-        assert_eq!(app.mode, AppMode::Chat);
-
         let session_id = app.session.as_ref().unwrap().id().to_string();
         handle_action(
             &mut app,
@@ -1880,28 +1808,6 @@ mod tests {
                 .is_some_and(|e| e.contains("Unknown command"))
         );
         assert_eq!(bus.pending_actions(), 0);
-    }
-
-    #[tokio::test]
-    async fn a_landed_rewind_gives_its_prompt_back_to_the_editor() {
-        let mut app = test_app();
-        let bus = BusHandle::for_test();
-        app.rewind_draft = Some("try again".into());
-
-        let session_id = app.session.as_ref().unwrap().id().to_string();
-        handle_action(
-            &mut app,
-            ActionResult::Slashed {
-                session_id,
-                result: Ok(()),
-            },
-        );
-        assert_eq!(app.composer.core.input, "try again");
-        assert_eq!(
-            bus.pending_actions(),
-            0,
-            "the agent stream brings the history"
-        );
     }
 
     #[tokio::test]

@@ -206,10 +206,8 @@ impl History {
     }
 
     /// Applies an update another process wrote into the conversation, and
-    /// keeps it: what a client's append to the inbox brings. Answers the rows
-    /// the conversation lost, if it lost any — a client's rewind is a revert,
-    /// and its update arrives like any other.
-    pub async fn apply_remote(&self, update: &[u8]) -> Result<usize, RideError> {
+    /// keeps it: what a client's append to the inbox brings.
+    pub async fn apply_remote(&self, update: &[u8]) -> Result<(), RideError> {
         self.conversation.apply_remote(update).await
     }
 
@@ -425,19 +423,6 @@ impl History {
         self.conversation.truncate(at).await
     }
 
-    /// Starts a conversation under `dir` as this one ended at `at`: a fork.
-    pub(crate) async fn fork_at(
-        &self,
-        dir: impl AsRef<Path>,
-        at: Option<Uuid>,
-    ) -> Result<(), RideError> {
-        if let Some(at) = at {
-            self.record_at(at).await?;
-        }
-        self.conversation.fork_at(dir, at).await?;
-        Ok(())
-    }
-
     /// Adds the record `id`, sent by `sender`, after the end, and makes it
     /// the end.
     #[cfg(test)]
@@ -569,7 +554,7 @@ mod tests {
         let view = super::super::ConversationView::open(&agent.history().snapshot().await.unwrap())
             .unwrap();
         let update = view.inbox_append(entry).unwrap();
-        agent.history().apply_remote(&update).await.map(|_lost| ())
+        agent.history().apply_remote(&update).await
     }
 
     /// The take-in of a message queued under the entry's own id is the write
@@ -659,9 +644,14 @@ mod tests {
         push(&alice, "after").await;
         assert_eq!(alice.context(), None, "the running agent never saw it");
 
-        alice.rewind(Some(answer.id)).await.unwrap();
-        assert_eq!(chain(&alice).await.last().unwrap().usage(), Some(usage));
-        assert_eq!(alice.context(), Some(usage));
+        // The counts the answer was sent with are the record's, read back off
+        // the chain it sits in.
+        let held = chain(&alice).await;
+        let kept = held
+            .iter()
+            .find(|record| record.id == answer.id)
+            .expect("the answer is a record");
+        assert_eq!(kept.usage(), Some(usage));
     }
 
     #[tokio::test]
@@ -792,11 +782,11 @@ mod tests {
         assert_eq!(second.parent_id, Some(first.id));
         assert_eq!(chain(&alice).await, [first.clone(), second]);
 
-        alice.rewind(Some(first.id)).await.unwrap();
+        alice.history().truncate(Some(first.id)).await.unwrap();
         let branch = push(&alice, "branch").await;
         assert_eq!(chain(&alice).await, [first, branch]);
 
-        alice.rewind(None).await.unwrap();
+        alice.history().truncate(None).await.unwrap();
         assert!(chain(&alice).await.is_empty());
     }
 
@@ -866,29 +856,6 @@ mod tests {
         assert_eq!(
             alice.history().ids().await.unwrap(),
             [asked.id, summary.id, answer.id]
-        );
-    }
-
-    #[tokio::test]
-    async fn a_fork_shares_the_chain_and_branches_off_it() {
-        let ride = Ride::bare().await;
-        let a1 = agent(&ride, "a1").await;
-        let first = push(&a1, "one").await;
-        let second = push(&a1, "two").await;
-
-        let a2 = ride.fork_agent(&a1.id, Some(first.id), "a2").await.unwrap();
-        let a2 = ride.agent(&a2.id).await.unwrap();
-        assert_eq!(chain(&a2).await, std::slice::from_ref(&first));
-        let own = push(&a2, "own").await;
-        assert_eq!(chain(&a2).await, [first.clone(), own]);
-        assert_eq!(chain(&a1).await, [first, second.clone()]);
-
-        assert!(a2.history().parent_of(second.id).await.is_err());
-        assert!(a2.rewind(Some(second.id)).await.is_err());
-        assert!(
-            ride.fork_agent(&a2.id, Some(second.id), "a3")
-                .await
-                .is_err()
         );
     }
 }

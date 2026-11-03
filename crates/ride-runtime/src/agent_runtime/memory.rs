@@ -100,7 +100,7 @@ mod tests {
             )
             .await
             .unwrap();
-        a.rewind(Some(original.id)).await.unwrap();
+        a.history().truncate(Some(original.id)).await.unwrap();
         let summary = a
             .history()
             .append(
@@ -135,23 +135,6 @@ mod tests {
         assert!(
             a.history()
                 .memory_read(abandoned.id, 0, 4000)
-                .await
-                .is_err()
-        );
-        let fork = ride
-            .fork_agent(&id, Some(original.id), "fork")
-            .await
-            .unwrap();
-        let fork = ride.agent(&fork.id).await.unwrap();
-        assert!(
-            fork.history()
-                .memory_read(original.id, 0, 4000)
-                .await
-                .is_ok()
-        );
-        assert!(
-            fork.history()
-                .memory_read(summary.id, 0, 4000)
                 .await
                 .is_err()
         );

@@ -18,9 +18,6 @@ pub enum MenuKind {
     New,
     /// The client opens the model picker.
     Models,
-    /// The client picks the record.
-    Rewind,
-    Fork,
     /// The daemon runs the line as it is.
     Daemon,
 }
@@ -77,8 +74,6 @@ impl Menu {
             kind: match c.kind {
                 Builtin::New => MenuKind::New,
                 Builtin::Models => MenuKind::Models,
-                Builtin::Rewind => MenuKind::Rewind,
-                Builtin::Fork => MenuKind::Fork,
                 _ => MenuKind::Daemon,
             },
             name: c.name,

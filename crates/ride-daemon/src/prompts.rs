@@ -136,44 +136,6 @@ async fn act(
             agent.set_effort(effort.as_deref()).await?;
             Ok(())
         }
-        ride_runtime::ActionRequest::Rewind { record } => {
-            // The revert and the clearing are one move, and this pass holds
-            // the claim that keeps another from starting between them: a pass
-            // that awoke there would release the orphaned marks and re-send
-            // the messages first.
-            let undone =
-                ride_runtime::slash::rewind_to_message(workspace, agent_id, record).await?;
-            // The revert is a checkout of the document, and the inbox is part
-            // of the document: what it queued came back, its marks and all.
-            // The messages belong to the editor now, so the inbox empties and
-            // nothing re-sends them unchanged.
-            let _ = agent.history().inbox_clear().await;
-            let _ = undone;
-            Ok(())
-        }
-        ride_runtime::ActionRequest::RewindSave { record } => {
-            let narrator = workspace.narrator(agent_id).await?;
-            match record {
-                Some(record) => narrator.rewind_to(record).await?,
-                None => narrator.rewind_to_start().await?,
-            };
-            // The undo brings the taken entries back with their marks on —
-            // the marks sit older than the records it took — and the reset
-            // left nothing queued: every message goes out again.
-            let _ = agent.history().inbox_release_taken().await;
-            Ok(())
-        }
-        ride_runtime::ActionRequest::Fork { record } => {
-            let forked_id = ride_runtime::slash::fork_at(workspace, agent_id, record, None).await?;
-            // The fork carries the document's inbox as it stands: an entry
-            // the take-in had marked waits on a queue the fork does not
-            // carry, so its mark goes. The new agent's own pass takes it in
-            // from there, as it takes in everything else that waits.
-            if let Ok(forked) = workspace.runtime(&forked_id).await {
-                let _ = forked.history().inbox_release_taken().await;
-            }
-            Ok(())
-        }
         ride_runtime::ActionRequest::Slash { line } => {
             workspace
                 .slash
@@ -833,18 +795,8 @@ async fn socket(
                                     }
                                     Ok(ClientFrame::DocUpdate { update }) => {
                                         if let Ok(bytes) = decode(&update)
-                                            && let Ok(lost) =
-                                                agent.history().apply_remote(&bytes).await
+                                            && agent.history().apply_remote(&bytes).await.is_ok()
                                         {
-                                            // A conversation that got shorter is
-                                            // one a client cut: the run that was
-                                            // writing into it has no end to
-                                            // write towards any more, and it is
-                                            // stopped before anything else looks
-                                            // at the document.
-                                            if lost > 0 {
-                                                agent.interrupt().await;
-                                            }
                                             consume_inbox(&workspace, &id, &agent, Some(&sender))
                                                 .await;
                                         }
@@ -1163,15 +1115,6 @@ struct Replica {
     /// client's own writes in it is one the daemon never went through 鈥?
     /// naming it would hand the document whole for every message.
     daemon_vv: String,
-}
-
-/// A message a rewind or a fork may cut at, as a picker shows it.
-#[derive(Debug, Clone, Serialize)]
-pub struct RewindTarget {
-    pub id: Uuid,
-    pub text: String,
-    /// When the message was sent, as its record says.
-    pub at: DateTime<Utc>,
 }
 
 /// What one update left of the answer being written.
@@ -1913,35 +1856,6 @@ impl Prompts {
         Ok((rows, bodies, writing, caught))
     }
 
-    /// The messages a rewind or a fork may cut at, oldest first: every
-    /// prompt a person sent, which is where a cut can begin.
-    pub fn rewind_targets(&self, agent_id: &str) -> Vec<RewindTarget> {
-        let replicas = self.lock();
-        let Some(replica) = replicas.get(agent_id) else {
-            return Vec::new();
-        };
-        replica
-            .view
-            .entries()
-            .into_iter()
-            .filter(|record| {
-                matches!(
-                    &record.prompt,
-                    Prompt::Provider(prompt) if prompt.role == Role::User
-                )
-            })
-            .map(|record| RewindTarget {
-                id: record.id,
-                text: crate::view::prompt_text(&record),
-                at: record
-                    .sender
-                    .as_ref()
-                    .map_or(record.created_at, |sender| sender.sent_at)
-                    .with_timezone(&Utc),
-            })
-            .collect()
-    }
-
     /// The row the answer being written belongs to, whole: what a screen that
     /// holds none of it needs.
     pub fn draft_row(&self, agent_id: &str) -> Option<prompts::Model> {
@@ -2375,15 +2289,6 @@ impl Prompts {
         Ok(entry.id)
     }
 
-    /// Rolls the save back to `record`, or to before its first turn without
-    /// one. What went is the records the copy loses, read from the document
-    /// as it stands once the daemon has moved it.
-    pub async fn rewind(&self, agent_id: &str, record: Option<Uuid>) -> Result<(), ApiError> {
-        self.enqueue(agent_id, ride_runtime::ActionRequest::RewindSave { record })
-            .await?;
-        Ok(())
-    }
-
     /// Picks the model `agent_id` runs on from now on.
     pub async fn set_model(&self, agent_id: &str, model: &str) -> Result<(), ApiError> {
         self.enqueue(
@@ -2405,65 +2310,6 @@ impl Prompts {
             },
         )
         .await?;
-        Ok(())
-    }
-
-    /// Rolls `agent_id`'s conversation back to before the message `record`.
-    pub async fn rewind_to(&self, agent_id: &str, record: Uuid) -> Result<(), ApiError> {
-        self.cut_at(agent_id, Some(record)).await
-    }
-
-    /// Ends `agent_id`'s conversation at `at`, or clears it: the cut this
-    /// client makes, in the copy it holds, and hands over.
-    ///
-    /// A rewind is a revert, and a revert is a write like any other: this side
-    /// makes it, validates it against the copy it holds, and pushes the ops.
-    /// The daemon merges what it is handed, so both sides land on the same
-    /// conversation — there is nothing to ask and nothing to answer.
-    ///
-    /// Refused while a run is in flight. A run writes into the conversation as
-    /// it goes, and cutting the conversation out from under it would leave the
-    /// run writing past its own end. The caller is told to stop first.
-    async fn cut_at(&self, agent_id: &str, at: Option<Uuid>) -> Result<(), ApiError> {
-        self.ensure(agent_id).await?;
-        let update =
-            {
-                let replicas = self.lock();
-                let replica = replicas
-                    .get(agent_id)
-                    .ok_or_else(|| ApiError::Other("the conversation was not read".into()))?;
-                if ride_runtime::LiveState::read(&replica.live)
-                    .status
-                    .is_busy()
-                {
-                    return Err(ApiError::Other(
-                        "the agent is still running; stop it before going back".into(),
-                    ));
-                }
-                // The message goes back to the editor, so the conversation ends
-                // before it: the record kept is the one just ahead of it.
-                let kept =
-                    match at {
-                        Some(at) => {
-                            let entries = replica.view.entries();
-                            let end = entries.iter().position(|entry| entry.id == at).ok_or_else(
-                                || ApiError::Other(format!("the conversation has no `{at}`")),
-                            )?;
-                            entries[..end].last().map(|entry| entry.id)
-                        }
-                        None => None,
-                    };
-                replica.view.truncate(kept).map_err(settle)?
-            };
-        self.send_doc_update(agent_id, Uuid::new_v4(), update);
-        Ok(())
-    }
-
-    /// Forks `agent_id` at the message `record`. The new agent is the one the
-    /// listing grows with, whose `parent_id` names this one.
-    pub async fn fork_at(&self, agent_id: &str, record: Uuid) -> Result<(), ApiError> {
-        self.enqueue(agent_id, ride_runtime::ActionRequest::Fork { record })
-            .await?;
         Ok(())
     }
 

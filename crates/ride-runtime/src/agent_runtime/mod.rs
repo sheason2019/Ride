@@ -678,22 +678,6 @@ impl AgentRuntime {
             .map_err(|err| self.refused(err))
     }
 
-    /// Stops a run in flight, then ends the agent's conversation at a record,
-    /// or at nothing, and names the records that went. The agent goes on from
-    /// there, with nothing queued; the stopped run is not waited for. The
-    /// reset is what ends the conversation, through the journal.
-    pub async fn rewind(
-        &self,
-        head: Option<Uuid>,
-    ) -> Result<Vec<crate::store::model::prompts::Model>, RideError> {
-        self.interrupt().await;
-        let undone = self.history.undone(head).await?;
-        let context = self.history.context_at(head).await?;
-        let reset = self.agent.reset(prompt::entries(&context)).await;
-        reset.map_err(|err| self.refused(err))?;
-        Ok(undone)
-    }
-
     /// Drops a question a restart left waiting, with the history it waited on.
     fn drop_recovered(&self) {
         let removed: Vec<String> = {

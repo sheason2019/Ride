@@ -352,17 +352,6 @@ impl Gui {
             .collect())
     }
 
-    /// The messages a rewind or a fork may cut at, as JSON: what a picker
-    /// lists, read from the domain rather than paged through history.
-    #[frb(sync)]
-    pub fn rewind_targets(&self) -> String {
-        let Some(agent) = self.inner.selected.lock().ok().and_then(|id| id.clone()) else {
-            return "[]".into();
-        };
-        serde_json::to_string(&self.inner.client.prompts.rewind_targets(&agent))
-            .expect("rewind targets are JSON")
-    }
-
     /// The menu items `input`'s command name matches, as JSON: the list a
     /// screen offers while the name is being typed.
     #[frb(sync)]
@@ -720,54 +709,6 @@ impl Gui {
                 inner.client.prompts.set_effort(&id, effort).await?;
                 Ok("{}".into())
             }
-            "rewind_to" => {
-                let id = self.agent()?;
-                let record = record_of(&command)?;
-                // The text the editor gets back is the message being returned
-                // to, read from the copy this client already holds.
-                let text = inner
-                    .client
-                    .prompts
-                    .rewind_targets(&id)
-                    .into_iter()
-                    .find(|target| target.id == record)
-                    .map(|target| target.text);
-                inner.client.prompts.rewind_to(&id, record).await?;
-                Ok(json!({ "text": text }).to_string())
-            }
-            "fork_at" => {
-                let id = self.agent()?;
-                let record = record_of(&command)?;
-                inner.client.prompts.fork_at(&id, record).await?;
-                Ok("{}".into())
-            }
-            "narrator_rewind" => {
-                let id = self.agent()?;
-                // No record clears the Story back to before its first turn;
-                // a record that does not parse is refused, never read as
-                // "clear everything".
-                let record = match command["record"].as_str().filter(|s| !s.is_empty()) {
-                    Some(raw) => Some(
-                        uuid::Uuid::parse_str(raw)
-                            .map_err(|_| Failure::invalid("a record id is not a UUID"))?,
-                    ),
-                    None => None,
-                };
-                // The text the editor gets back is the message the save is
-                // rolled back to, read from the copy this client holds: none
-                // when the save is cleared to before its first turn.
-                let text = record.and_then(|record| {
-                    inner
-                        .client
-                        .prompts
-                        .rewind_targets(&id)
-                        .into_iter()
-                        .find(|target| target.id == record)
-                        .map(|target| target.text)
-                });
-                inner.client.prompts.rewind(&id, record).await?;
-                Ok(json!({ "text": text }).to_string())
-            }
             other => Err(format!("unknown command {other}").into()),
         }
     }
@@ -847,12 +788,6 @@ fn log_scope(name: &str, character: Option<&str>) -> Result<ride_runtime::LogSco
             other => format!("unknown log scope `{other}`"),
         })
     })
-}
-
-/// The record a command names: missing and malformed are refused apart.
-fn record_of(command: &Value) -> Result<uuid::Uuid, Failure> {
-    let raw = required(command, "record")?;
-    uuid::Uuid::parse_str(raw).map_err(|_| Failure::invalid("a record id is not a UUID"))
 }
 
 /// A text field a command cannot do without.

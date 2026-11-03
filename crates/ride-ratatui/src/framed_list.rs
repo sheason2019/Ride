@@ -214,7 +214,7 @@ mod tests {
     fn every_line_fills_the_width_and_the_hint_is_last() {
         let items = [item("alpha"), item("beta")];
         let list = FramedList {
-            title: "Rewind",
+            title: "Menu",
             items: &items,
             selected: 1,
             top: &Cell::new(0),
@@ -226,7 +226,7 @@ mod tests {
         for line in &lines {
             assert_eq!(text(line).width(), 30, "{:?}", text(line));
         }
-        assert!(text(&lines[0]).starts_with("╭ Rewind ─"));
+        assert!(text(&lines[0]).starts_with("╭ Menu ─"));
         assert!(text(&lines[1]).starts_with("│  alpha"));
         assert!(text(&lines[2]).starts_with("│› beta"));
         assert!(text(&lines[2]).ends_with(" 12:34 │"));
@@ -264,7 +264,7 @@ mod tests {
         // The five body rows of a frame eight lines tall.
         let body = |selected| -> Vec<String> {
             let list = FramedList {
-                title: "Rewind",
+                title: "Menu",
                 items: &items,
                 selected,
                 top: &top,

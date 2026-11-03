@@ -27,8 +27,6 @@ pub struct Command {
 pub enum Builtin {
     New,
     Compact,
-    Rewind,
-    Fork,
     Models,
     Effort,
 }
@@ -46,7 +44,7 @@ impl Builtin {
 }
 
 /// Each built-in: its name, how it is called, and what it does.
-const BUILTINS: [(Builtin, &str, &str, &str); 6] = [
+const BUILTINS: [(Builtin, &str, &str, &str); 4] = [
     (
         Builtin::New,
         "new",
@@ -58,18 +56,6 @@ const BUILTINS: [(Builtin, &str, &str, &str); 6] = [
         "compact",
         "/compact",
         "Compact the current agent's context",
-    ),
-    (
-        Builtin::Rewind,
-        "rewind",
-        "/rewind <record>",
-        "Go back to before a message of the current agent",
-    ),
-    (
-        Builtin::Fork,
-        "fork",
-        "/fork <record> [name]",
-        "Copy the current agent up to before a message into a new agent",
     ),
     (
         Builtin::Models,
@@ -215,17 +201,6 @@ impl Slash {
                 agent.send(InboxItem::Compaction, sender).await?;
                 Ok(Slashed::Sent)
             }
-            Builtin::Rewind => {
-                let record = record(words.next().ok_or_else(usage)?)?;
-                rewind_to_message(ride, id, record).await?;
-                Ok(Slashed::Done)
-            }
-            Builtin::Fork => {
-                let record = record(words.next().ok_or_else(usage)?)?;
-                let name = words.next().map(str::to_string);
-                let id = fork_at(ride, id, record, name.as_deref()).await?;
-                Ok(Slashed::Created(id))
-            }
             Builtin::Models => {
                 let model = words.next().ok_or_else(usage)?;
                 agent.set_model(model).await?;
@@ -240,44 +215,6 @@ impl Slash {
                 Ok(Slashed::Done)
             }
         }
-    }
-}
-
-/// Rolls `id`'s conversation back to before the message `record`: the move
-/// a rewind makes, for an agent or a Story's Narrator.
-pub async fn rewind_to_message(
-    ride: &Ride,
-    id: &str,
-    record: Uuid,
-) -> Result<Vec<crate::store::model::prompts::Model>, RideError> {
-    let agent = match ride.agent(id).await {
-        Ok(agent) => agent,
-        Err(RideError::UnknownAgent { .. }) => ride.runtime(id).await?,
-        Err(err) => return Err(err),
-    };
-    let head = agent.history().parent_of(record).await?;
-    agent.rewind(head).await
-}
-
-/// Forks `id` at the message `record` and answers the new agent's id. A
-/// Story's Narrator forks as a save of the same Story.
-pub async fn fork_at(
-    ride: &Ride,
-    id: &str,
-    record: Uuid,
-    name: Option<&str>,
-) -> Result<String, RideError> {
-    let (agent, is_narrator) = match ride.agent(id).await {
-        Ok(agent) => (agent, false),
-        Err(RideError::UnknownAgent { .. }) => (ride.runtime(id).await?, true),
-        Err(err) => return Err(err),
-    };
-    let head = agent.history().parent_of(record).await?;
-    let name = name.map_or_else(|| generated("fork"), str::to_string);
-    if is_narrator {
-        Ok(ride.fork_narrator(id, head, &name).await?.id)
-    } else {
-        Ok(ride.fork_agent(id, head, &name).await?.id)
     }
 }
 
@@ -307,10 +244,7 @@ mod tests {
     fn only_the_builtins_are_offered() {
         let listed = commands();
         let names: Vec<_> = listed.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(
-            names,
-            ["new", "compact", "rewind", "fork", "models", "effort"]
-        );
+        assert_eq!(names, ["new", "compact", "models", "effort"]);
         assert!(listed.iter().all(|c| c.usage.starts_with('/')));
     }
 }

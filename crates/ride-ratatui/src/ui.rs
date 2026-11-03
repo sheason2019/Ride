@@ -35,11 +35,6 @@ pub fn draw(frame: &mut Frame, app: &App) {
         super::focus::Focus::NarratorPicker => {
             app.narrator_picker.render(frame, frame.area());
         }
-        super::focus::Focus::RewindPicker => {
-            let area = frame.area();
-            let fork = matches!(app.mode, AppMode::RewindPicker { fork: true });
-            app.rewind_picker.render(frame, area, fork);
-        }
         super::focus::Focus::ModelSelector
         | super::focus::Focus::Ask
         | super::focus::Focus::Editor => {

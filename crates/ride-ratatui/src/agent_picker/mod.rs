@@ -686,10 +686,6 @@ mod key_tests {
         delete.pending = true;
         pending.picker.set_confirm_for_test(delete);
         assert_eq!(pending.picker.handle_key(q()), Outcome::Continue);
-
-        let mut rewind = test_app();
-        rewind.mode = AppMode::RewindPicker { fork: false };
-        assert_eq!(rewind.rewind_picker.handle_key(q()), Outcome::Continue);
     }
 
     #[tokio::test]

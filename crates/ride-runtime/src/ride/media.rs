@@ -161,34 +161,6 @@ impl Ride {
         Ok(())
     }
 
-    /// Copies every media file `from` holds into `to`, so a fork names its
-    /// own files. Both are owner ids.
-    pub(crate) async fn copy_media_tree(&self, from: &str, to: &str) -> Result<(), RideError> {
-        let Some(source) = self.media_roots(from).await?.into_iter().next() else {
-            return Ok(());
-        };
-        let mut dirs = vec![PathBuf::new()];
-        while let Some(relative) = dirs.pop() {
-            let mut entries = match tokio::fs::read_dir(source.join(&relative)).await {
-                Ok(entries) => entries,
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(err) => return Err(err.into()),
-            };
-            while let Some(entry) = entries.next_entry().await? {
-                let path = relative.join(entry.file_name());
-                let kind = entry.file_type().await?;
-                if kind.is_dir() {
-                    dirs.push(path);
-                } else if kind.is_file() {
-                    let bytes = tokio::fs::read(entry.path()).await?;
-                    let relative = path.to_string_lossy().replace('\\', "/");
-                    self.media_write(to, &relative, &bytes).await?;
-                }
-            }
-        }
-        Ok(())
-    }
-
     /// The blocks `content` holds with every inline image turned into a
     /// reference: the bytes go to a content-addressed file under `agent_id`'s
     /// owner, so the same image is written once and a record names it by path.

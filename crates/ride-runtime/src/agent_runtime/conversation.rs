@@ -236,12 +236,6 @@ pub enum ActionRequest {
         question: String,
         answers: Vec<crate::ask::AskAnswer>,
     },
-    /// Rolls the conversation back to before `record`.
-    Rewind { record: Uuid },
-    /// Rolls a Story's save back to `record`, or clears it without one.
-    RewindSave { record: Option<Uuid> },
-    /// Forks the conversation at `record`.
-    Fork { record: Uuid },
     /// Runs the slash command `line`.
     Slash { line: String },
     /// Picks the model the agent runs on from now on.
@@ -1079,22 +1073,9 @@ impl Conversation {
     /// keeps it: a client's append to the inbox does, and the message it
     /// carries is read here once the import has landed.
     ///
-    /// Answers the rows the conversation lost, if it lost any: a client's
-    /// rewind is a revert, and a revert arrives as an update like any other.
-    /// What a caller does with that is the caller's — the document says only
-    /// that it got shorter.
-    pub(crate) async fn apply_remote(&self, update: &[u8]) -> Result<usize, RideError> {
-        let before = self.rows_len();
+    pub(crate) async fn apply_remote(&self, update: &[u8]) -> Result<(), RideError> {
         self.doc.import(update).map_err(corrupt)?;
-        let after = self.rows_len();
-        self.persist().await?;
-        Ok(before.saturating_sub(after))
-    }
-
-    /// How many rows the conversation lists, counted from the document's own
-    /// order rather than read record by record.
-    fn rows_len(&self) -> usize {
-        self.doc.get_list("order").len()
+        self.persist().await
     }
 
     /// Where the message `id` stands in the inbox, when it is there.
@@ -1849,50 +1830,6 @@ impl ConversationView {
         self.doc
             .export(ExportMode::updates(&before))
             .map_err(|err| RideError::Corrupt(format!("queue update: {err}")))
-    }
-
-    /// Ends this copy's conversation at `at`, or clears it: a rewind this
-    /// client makes and hands over, so the document it pushes is the whole of
-    /// the move.
-    ///
-    /// What came after `at` stays in the history, undone, as a Loro revert
-    /// leaves it: the write is a set of ops like any other, and both sides
-    /// land on the same conversation once they meet. Refused when `at` is not
-    /// a record of this copy.
-    ///
-    /// Nothing of the run is touched here. The caller asks before it cuts:
-    /// the agent's status is the live state's, and a run in flight is no
-    /// conversation to end under it.
-    pub fn truncate(&self, at: Option<Uuid>) -> Result<Vec<u8>, RideError> {
-        let before = self.doc.state_vv();
-        let vv = match at {
-            Some(at) => {
-                if self.record(at).is_none() {
-                    return Err(RideError::Corrupt(format!(
-                        "conversation has no record `{at}`"
-                    )));
-                }
-                stop_of(&self.doc, at)?
-            }
-            // Nothing is to be left: the version before everything the
-            // conversation wrote.
-            None => Some(VersionVector::default()),
-        };
-        if let Some(vv) = vv
-            && self.doc.state_vv() != vv
-        {
-            self.doc
-                .revert_to(&self.doc.vv_to_frontiers(&vv))
-                .map_err(corrupt)?;
-            self.doc.commit();
-            // What the revert took may have been the record the conversation
-            // ended at: the end is read off what is left.
-            note_last_of(&self.doc)?;
-            self.doc.commit();
-        }
-        self.doc
-            .export(ExportMode::updates(&before))
-            .map_err(|err| RideError::Corrupt(format!("rewind update: {err}")))
     }
 
     /// Takes the newest message out of this copy's queue, naming it and the
