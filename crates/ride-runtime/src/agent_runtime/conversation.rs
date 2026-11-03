@@ -1843,21 +1843,44 @@ impl ConversationView {
             .collect()
     }
 
-    /// The id `at` places from the start, counting the way [`Self::order_from`]
-    /// does. Reading one place costs the walk to it, not the list after it —
-    /// which is what a caller checking the list has not moved needs.
+    /// The id `at` places from the start, counted the way [`Self::order_from`]
+    /// counts: the whole conversation, results unfolded behind their calls.
+    ///
+    /// The two must count the same thing — a caller compares a place in one
+    /// against a place in the other to learn whether what it holds still
+    /// stands where it stood. Counting rows here and records there says the
+    /// listing moved on every update, and a listing that moves on every
+    /// update is a copy rebuilt from the whole document per frame: the bodies
+    /// of what arrived are then never handed over, and a screen keeps the
+    /// rows it opened with while the answer runs on unseen.
+    ///
+    /// Reading one place still costs only the walk to it: the rows are read
+    /// first, and only the part of a call's own list the place falls in is
+    /// walked.
     pub fn id_at(&self, at: usize) -> Option<Uuid> {
         let doc = &self.doc;
+        // A conversation written since results stopped being rows has nothing
+        // to unfold, and its `order` is that whole sequence already.
         if doc.get_map(LAST).get(LAST).is_none() {
-            // A conversation of the old shape: its order holds the results
-            // too, so a place in the listing is not a place in `order`.
             return record_ids_of(doc)
                 .get(at)
                 .and_then(|id| Uuid::parse_str(id).ok());
         }
-        order_ids_of(doc)
-            .get(at)
-            .and_then(|id| Uuid::parse_str(id).ok())
+        // Walk the sequence the way `order_from` counts it: each row, then
+        // what its calls answered, depth first.
+        let mut seen = 0usize;
+        for id in order_ids_of(doc) {
+            if seen == at {
+                return Uuid::parse_str(&id).ok();
+            }
+            seen += 1;
+            let held = descendants_of(doc, &id);
+            if at < seen + held.len() {
+                return held.get(at - seen).and_then(|id| Uuid::parse_str(id).ok());
+            }
+            seen += held.len();
+        }
+        None
     }
 
     /// The answer being written, as far as its open block goes: the record it
@@ -2968,6 +2991,47 @@ mod tests {
             rows,
             "a second open rewrites nothing"
         );
+    }
+
+    /// A place in the listing says the same thing whether it is asked for as
+    /// a window or as one id: a client compares one against the other to
+    /// learn whether what it holds still stands, and two countings of the
+    /// same sequence would say the listing moved on every update.
+    #[tokio::test]
+    async fn a_place_in_the_listing_reads_the_same_one_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let conversation = Conversation::open(dir.path()).await.unwrap();
+        // A call, the results it answered, and rows after them: the entries
+        // that are not rows are what the two countings could disagree on.
+        conversation.append(&record(1)).await.unwrap();
+        conversation.append(&record(2)).await.unwrap();
+        conversation.append(&tool_result(3, 2)).await.unwrap();
+        conversation.append(&tool_result(4, 3)).await.unwrap();
+        conversation.append(&record(5)).await.unwrap();
+
+        // The copy a client holds: the same document, read the way a stream
+        // opening reads it.
+        let view = ConversationView::open(&conversation.snapshot().unwrap()).unwrap();
+        let listed = view.ids();
+        assert_eq!(listed.len(), 5, "every record, results among them");
+        for at in 0..listed.len() {
+            assert_eq!(
+                view.id_at(at),
+                Some(listed[at]),
+                "place {at} reads the same either way"
+            );
+        }
+        assert_eq!(view.id_at(listed.len()), None, "past the end is none");
+
+        // And the window the stream asks for agrees with it, place for place.
+        for at in 0..listed.len() {
+            let window = view.order_from(at);
+            assert_eq!(
+                window.first().copied(),
+                view.id_at(at),
+                "the window from {at} starts where the place is"
+            );
+        }
     }
 
     #[tokio::test]
