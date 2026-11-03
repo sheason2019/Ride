@@ -447,7 +447,13 @@ impl Session {
                             }
                         }
                     }
-                    Ok(tokio_tungstenite::tungstenite::Message::Close(_)) => None,
+                    // The daemon closed the socket: the stream ends now, not
+                    // when the wait for a frame runs out. Skipped, a closed
+                    // socket would look like a quiet one for another window,
+                    // and a screen would sit on a copy nothing is sending.
+                    Ok(tokio_tungstenite::tungstenite::Message::Close(_)) => {
+                        Some(Err(ApiError::Other("socket: the daemon closed it".into())))
+                    }
                     Ok(_) => None,
                     Err(err) => Some(Err(ApiError::Other(format!("socket: {err}")))),
                 }
