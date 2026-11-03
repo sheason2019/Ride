@@ -1843,6 +1843,23 @@ impl ConversationView {
             .collect()
     }
 
+    /// The id `at` places from the start, counting the way [`Self::order_from`]
+    /// does. Reading one place costs the walk to it, not the list after it —
+    /// which is what a caller checking the list has not moved needs.
+    pub fn id_at(&self, at: usize) -> Option<Uuid> {
+        let doc = &self.doc;
+        if doc.get_map(LAST).get(LAST).is_none() {
+            // A conversation of the old shape: its order holds the results
+            // too, so a place in the listing is not a place in `order`.
+            return record_ids_of(doc)
+                .get(at)
+                .and_then(|id| Uuid::parse_str(id).ok());
+        }
+        order_ids_of(doc)
+            .get(at)
+            .and_then(|id| Uuid::parse_str(id).ok())
+    }
+
     /// The answer being written, as far as its open block goes: the record it
     /// belongs to, the kind of block it is in, a thought's signature, and the
     /// text it holds so far. Reading the one block is what a client does per
