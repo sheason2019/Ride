@@ -127,6 +127,7 @@ pub type FrameStream = BoxStream<'static, Frame>;
 pub fn router(connections: Connections, auth: AuthState) -> Router {
     Router::new()
         .route("/api/dispatch", get(server::dispatch))
+        .route("/api/dispatch/ping", post(server::ping))
         .route("/api/exec/{task_id}", post(server::exec))
         .route_layer(axum::middleware::from_fn_with_state(auth, auth_middleware))
         .with_state(connections)

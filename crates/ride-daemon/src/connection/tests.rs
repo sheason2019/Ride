@@ -7,7 +7,7 @@ use serde_json::json;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::run;
-use super::server::{Attachment, UnknownTask};
+use super::server::{Attachment, STALE_AFTER, UnknownTask};
 use super::{Call, Connections, Frame, FrameStream, Message, Request};
 
 fn bash(command: &str) -> Call {
@@ -332,4 +332,51 @@ async fn dropping_a_hosted_call_kills_the_child() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("process {pid} survived the dropped call");
+}
+
+#[tokio::test]
+async fn a_link_gone_quiet_is_taken_down_and_served_no_calls() {
+    let connections = Connections::default();
+    let (feed, mut inbox) = machine(&connections, "c1", "the-mac");
+    assert_eq!(connections.list().len(), 1);
+
+    // The link goes quiet past every heartbeat: it is taken down wherever
+    // its socket stands, and its feed ends with it.
+    connections.sweep(Instant::now() + STALE_AFTER + Duration::from_secs(1));
+    assert!(connections.list().is_empty(), "the stale link is gone");
+    assert!(
+        inbox.recv().await.is_none(),
+        "the feed's inbox closed with the link"
+    );
+
+    let (_, mut frames) = settle(
+        connections
+            .dispatch("the-mac", bash("echo hi"), Duration::from_secs(60))
+            .boxed(),
+    )
+    .await;
+    assert!(
+        matches!(frames, Frame::Error(ref text) if text.contains("not online")),
+        "a swept machine answers offline, not with a wait: {frames:?}"
+    );
+    drop(feed);
+}
+
+#[tokio::test]
+async fn a_heartbeat_keeps_a_quiet_link_alive() {
+    let connections = Connections::default();
+    let (_feed, _inbox) = machine(&connections, "c1", "the-mac");
+
+    // One heartbeat's worth of quiet passes: the link stands.
+    connections.sweep(Instant::now() + Duration::from_secs(30));
+    assert_eq!(connections.list().len(), 1, "a quiet beat is not death");
+
+    // The heartbeat lands: the word resets the clock, so a sweep a second
+    // short of the whole window that followed it keeps the link.
+    assert!(connections.ping("c1"));
+    connections.sweep(Instant::now() + STALE_AFTER - Duration::from_secs(1));
+    assert_eq!(connections.list().len(), 1, "the word renewed the link");
+
+    // A ping nothing answers: no link of that connection stands.
+    assert!(!connections.ping("c2"));
 }
