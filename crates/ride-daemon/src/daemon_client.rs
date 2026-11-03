@@ -41,6 +41,10 @@ use ride_runtime::LiveState;
 /// How long a dispatch feed that ended waits to open again.
 const REOPEN: Duration = Duration::from_millis(500);
 
+/// How often a live feed says it is alive: a link unheard from past twice
+/// this is taken down, wherever its socket stands.
+const HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// How long the watched agent's stream may keep quiet before the copy is
 /// checked against the version the stream last named. A frame's arrival runs
 /// the check; a stream that says nothing runs it for just as long.
@@ -1214,14 +1218,28 @@ async fn serve_dispatch(session: Arc<Session>) {
             let messages = feed
                 .take_while(|message| ready(message.is_ok()))
                 .filter_map(|message| ready(message.ok()));
-            serve(Box::pin(messages), |task_id, frames| {
+            let served = serve(Box::pin(messages), |task_id, frames| {
                 let session = session.clone();
                 async move {
                     let path = format!("/api/exec/{task_id}");
                     let _ = session.post_stream(&path, ndjson_body(frames)).await;
                 }
-            })
-            .await;
+            });
+            // The feed's heartbeat: a word every so often, so the server
+            // never has to take a quiet-but-alive link for a dead one — and
+            // a dead one is found within its beat, not a TCP timeout away.
+            tokio::pin!(served);
+            let mut beat = tokio::time::interval(HEARTBEAT);
+            loop {
+                tokio::select! {
+                    _ = &mut served => break,
+                    _ = beat.tick() => {
+                        let _ = session
+                            .post_bytes::<serde_json::Value>("/api/dispatch/ping", Vec::new())
+                            .await;
+                    }
+                }
+            }
         }
         tokio::time::sleep(REOPEN).await;
     }
