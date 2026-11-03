@@ -8,7 +8,7 @@
 
 use crate::cache::Cache;
 use crate::http::extract::{BodyJson, SentBy};
-use crate::http::{ApiError, BinaryReadable, Failure, ServeError, Session, SseStream};
+use crate::http::{ApiError, BinaryReadable, ServeError, Session, SseStream};
 use crate::media::{MediaStat as AssetStat, stat as media_stat};
 use axum::Json;
 use axum::Router;
@@ -92,200 +92,68 @@ pub enum ClientFrame {
     },
 }
 
-/// The key a client's command is written under, and the one its answer comes
-/// back in: `cmd/<id>`, `ack/<id>`.
-const CMD: &str = "cmd/";
-const ACK: &str = "ack/";
-
-/// The slot of the socket a command to `agent_id` waits on: its own, beside
-/// the screen's, so a command's socket never takes the screen's away.
-fn command_slot(agent_id: &str) -> String {
-    format!("{agent_id}#command")
+/// The slot of the socket a conversation is taken whole on: its own, beside
+/// the screen's, so an opening never takes the screen's socket away. A new
+/// agent has no stream yet, and a document taken whole has a stream that
+/// ended with it.
+fn whole_slot(agent_id: &str) -> String {
+    format!("{agent_id}#whole")
 }
 
-/// What a client asks an agent to do, written into the ephemeral store so it
-/// travels with the same sync as everything else. A message to the agent is
-/// no longer one of these: it is appended to the conversation's inbox, in
-/// the document itself, and the daemon reads it there.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "cmd", rename_all = "snake_case")]
-pub enum ClientCommand {
-    /// Sends a message: the daemon appends it to the inbox and takes it in —
-    /// one round trip, the message landing in the chat stream as the
-    /// conversation's own event says it did.
-    Chat {
-        content: Vec<ride_ai::ContentBlock>,
-    },
-    Control {
-        action: ControlAction,
-    },
-    Withdraw,
-    Answer {
-        question: String,
-        answers: Vec<AskAnswer>,
-    },
-    Interrupt,
-    Slash {
-        line: String,
-    },
-    /// Rolls a Story's save back to a turn, or clears it without one, and
-    /// answers with what went.
-    Rewind {
-        record: Option<Uuid>,
-    },
-    /// Rolls the conversation back to before `record`, any agent's.
-    RewindTo {
-        record: Uuid,
-    },
-    /// Picks the model the agent runs on from now on.
-    SetModel {
-        model: String,
-    },
-    /// Picks the thinking effort; none is the model's own default.
-    SetEffort {
-        effort: Option<String>,
-    },
-    /// Forks the agent at `record`, answering the new agent's id.
-    ForkAt {
-        record: Uuid,
-    },
-}
-
-/// What came of a command, written where it was asked.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Ack {
-    pub ok: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub result: Option<serde_json::Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub failure: Option<Failure>,
-}
-
-impl Ack {
-    fn done(result: Option<serde_json::Value>) -> Self {
-        Self {
-            ok: true,
-            result,
-            failure: None,
-        }
-    }
-
-    fn failed(err: ServeError) -> Self {
-        Self {
-            ok: false,
-            result: None,
-            failure: Some(err.failure()),
-        }
-    }
-
-    /// What the command came to, or why it did not.
-    fn into_result(self) -> Result<Option<serde_json::Value>, ApiError> {
-        match (self.ok, self.failure) {
-            (true, _) => Ok(self.result),
-            (false, Some(failure)) => Err(ApiError::Api {
-                status: failure.status.unwrap_or(500),
-                failure,
-            }),
-            (false, None) => Err(ApiError::Other("the command failed".into())),
-        }
-    }
-}
-
-/// Runs the commands a client wrote into the store, oldest first, and answers
-/// each where it was asked. One already answered is not run again.
-async fn run_commands(
+/// Does what one queued action asks, once it has reached the daemon.
+///
+/// The action is the client's, and nothing is sent back: what it became is in
+/// the document — the records a rewind left, the agent a fork made, the model
+/// the agent now runs on — and the client reads that from the copy it holds.
+/// Only a failure is said here, and only where a client can still be told:
+/// the queue entry stays, and the next pass tries it again.
+async fn act(
     workspace: &Arc<Ride>,
     agent_id: &str,
-    live: &loro::awareness::EphemeralStore,
-    sender: &ride_runtime::SenderInfo,
-) {
-    let mut ids: Vec<String> = live
-        .keys()
-        .into_iter()
-        .filter_map(|key| key.strip_prefix(CMD).map(str::to_string))
-        .collect();
-    ids.sort();
-    // What no command answered any more takes its answer with it.
-    for key in live.keys() {
-        let Some(id) = key.strip_prefix(ACK) else {
-            continue;
-        };
-        if live.get(&format!("{CMD}{id}")).is_none() {
-            live.delete(&key);
+    agent: &Arc<ride_runtime::AgentRuntime>,
+    action: ride_runtime::ActionRequest,
+    sender: Option<&ride_runtime::SenderInfo>,
+) -> Result<(), ServeError> {
+    match action {
+        // A message and a control were taken in above, where each becomes the
+        // thing it is; they never reach here.
+        ride_runtime::ActionRequest::Message { .. } | ride_runtime::ActionRequest::Control(_) => {
+            Ok(())
         }
-    }
-    for id in ids {
-        if live.get(&format!("{ACK}{id}")).is_some() {
-            continue;
+        ride_runtime::ActionRequest::Interrupt => {
+            agent.interrupt().await;
+            Ok(())
         }
-        let Some(value) = live.get(&format!("{CMD}{id}")) else {
-            continue;
-        };
-        let command = serde_json::from_value::<ClientCommand>(serde_json::Value::from(value));
-        let ack = match command {
-            Ok(command) => execute(workspace, agent_id, command, sender).await,
-            Err(err) => Ack::failed(ServeError::InvalidRequest(format!(
-                "unknown command: {err}"
-            ))),
-        };
-        if let Ok(value) = serde_json::to_value(&ack) {
-            live.set(&format!("{ACK}{id}"), loro::LoroValue::from(value));
-        }
-    }
-}
-
-/// The work one command names.
-async fn execute(
-    workspace: &Arc<Ride>,
-    agent_id: &str,
-    command: ClientCommand,
-    sender: &ride_runtime::SenderInfo,
-) -> Ack {
-    match run_command(workspace, agent_id, command, sender).await {
-        Ok(ack) => ack,
-        Err(err) => Ack::failed(err),
-    }
-}
-
-/// The one command, with the errors a request may bring.
-async fn run_command(
-    workspace: &Arc<Ride>,
-    agent_id: &str,
-    command: ClientCommand,
-    sender: &ride_runtime::SenderInfo,
-) -> Result<Ack, ServeError> {
-    let agent = workspace.runtime(agent_id).await?;
-    match command {
-        ClientCommand::Chat { content } => {
-            let entry = ride_runtime::InboxEntry {
-                id: Uuid::new_v4(),
-                content,
-                sent_at: chrono::Utc::now(),
-                taken: None,
-            };
-            agent.history().inbox_append(&entry).await?;
-            consume_inbox(workspace, agent_id, &agent, None).await;
-            Ok(Ack::done(None))
-        }
-        ClientCommand::Control { action } => {
-            agent.send(InboxItem::Control(action), None).await?;
-            Ok(Ack::done(None))
-        }
-        ClientCommand::Withdraw => {
-            let item = agent.withdraw().await?;
-            Ok(Ack::done(serde_json::to_value(item).ok()))
-        }
-        ClientCommand::Answer { question, answers } => {
+        ride_runtime::ActionRequest::Answer { question, answers } => {
             agent.answer_question(&question, answers).await?;
-            Ok(Ack::done(None))
+            Ok(())
         }
-        ClientCommand::Interrupt => {
-            let cut = agent.interrupt().await;
-            Ok(Ack::done(Some(serde_json::json!(cut))))
+        ride_runtime::ActionRequest::SetModel { model } => {
+            agent.set_model(&model).await?;
+            Ok(())
         }
-        ClientCommand::Rewind { record } => {
+        ride_runtime::ActionRequest::SetEffort { effort } => {
+            agent.set_effort(effort.as_deref()).await?;
+            Ok(())
+        }
+        ride_runtime::ActionRequest::Rewind { record } => {
+            // The revert and the clearing are one move, and this pass holds
+            // the claim that keeps another from starting between them: a pass
+            // that awoke there would release the orphaned marks and re-send
+            // the messages first.
+            let undone =
+                ride_runtime::slash::rewind_to_message(workspace, agent_id, record).await?;
+            // The revert is a checkout of the document, and the inbox is part
+            // of the document: what it queued came back, its marks and all.
+            // The messages belong to the editor now, so the inbox empties and
+            // nothing re-sends them unchanged.
+            let _ = agent.history().inbox_clear().await;
+            let _ = undone;
+            Ok(())
+        }
+        ride_runtime::ActionRequest::RewindSave { record } => {
             let narrator = workspace.narrator(agent_id).await?;
-            let undone = match record {
+            match record {
                 Some(record) => narrator.rewind_to(record).await?,
                 None => narrator.rewind_to_start().await?,
             };
@@ -293,57 +161,25 @@ async fn run_command(
             // the marks sit older than the records it took — and the reset
             // left nothing queued: every message goes out again.
             let _ = agent.history().inbox_release_taken().await;
-            consume_inbox(workspace, agent_id, &agent, None).await;
-            Ok(Ack::done(serde_json::to_value(undone).ok()))
+            Ok(())
         }
-        ClientCommand::SetModel { model } => {
-            agent.set_model(&model).await?;
-            Ok(Ack::done(None))
-        }
-        ClientCommand::SetEffort { effort } => {
-            agent.set_effort(effort.as_deref()).await?;
-            Ok(Ack::done(None))
-        }
-        ClientCommand::RewindTo { record } => {
-            // The revert and the clearing are one move, away from the pass
-            // that keeps an inbox moving: awoke between the two, it would
-            // release the orphaned marks and re-send the messages first. A
-            // pass that holds the claim says the rewind is busy — the next
-            // one finds the inbox already clear.
-            if !claim_consuming(agent_id) {
-                return Ok(Ack::failed(ServeError::InvalidRequest(
-                    "the inbox is moving; rewind again in a moment".into(),
-                )));
-            }
-            let _consuming = Consuming(agent_id.to_string());
-            let undone =
-                ride_runtime::slash::rewind_to_message(&workspace, agent_id, record).await?;
-            // The revert is a checkout of the document, and the inbox is part
-            // of the document: what it queued came back, its marks and all.
-            // The messages belong to the editor now — the client holds their
-            // text from `undone` — so the inbox empties, and nothing
-            // re-sends them unchanged.
-            let _ = agent.history().inbox_clear().await;
-            Ok(Ack::done(serde_json::to_value(undone).ok()))
-        }
-        ClientCommand::ForkAt { record } => {
-            let id = ride_runtime::slash::fork_at(&workspace, agent_id, record, None).await?;
+        ride_runtime::ActionRequest::Fork { record } => {
+            let forked_id = ride_runtime::slash::fork_at(workspace, agent_id, record, None).await?;
             // The fork carries the document's inbox as it stands: an entry
             // the take-in had marked waits on a queue the fork does not
-            // carry, so its mark goes, and the new agent takes it in afresh.
-            if let Ok(forked) = workspace.runtime(&id).await {
+            // carry, so its mark goes. The new agent's own pass takes it in
+            // from there, as it takes in everything else that waits.
+            if let Ok(forked) = workspace.runtime(&forked_id).await {
                 let _ = forked.history().inbox_release_taken().await;
-                consume_inbox(&workspace, &id, &forked, None).await;
             }
-            consume_inbox(workspace, agent_id, &agent, None).await;
-            Ok(Ack::done(Some(serde_json::json!(id))))
+            Ok(())
         }
-        ClientCommand::Slash { line } => {
-            let slashed = workspace
+        ride_runtime::ActionRequest::Slash { line } => {
+            workspace
                 .slash
-                .run(workspace, agent_id, &line, Some(sender.clone()))
+                .run(workspace, agent_id, &line, sender.cloned())
                 .await?;
-            Ok(Ack::done(serde_json::to_value(slashed).ok()))
+            Ok(())
         }
     }
 }
@@ -472,6 +308,16 @@ async fn consume_inbox(
                     .await
                 {
                     eprintln!("warning: queued control {id} of {agent_id} did not queue: {err}");
+                    return;
+                }
+                let _ = agent.history().queue_take_out(&id).await;
+            }
+            // Everything else the agent does about it, in the order it was
+            // written: the queue keeps that order for everything a client
+            // sends, so a turn and the action it carries arrive together.
+            action => {
+                if let Err(err) = act(workspace, agent_id, agent, action, sender).await {
+                    eprintln!("warning: queued action {id} of {agent_id} did not run: {err}");
                     return;
                 }
                 let _ = agent.history().queue_take_out(&id).await;
@@ -983,13 +829,22 @@ async fn socket(
                                     Ok(ClientFrame::Ephemeral { update }) => {
                                         if let Ok(bytes) = decode(&update) {
                                             let _ = live.apply(&bytes);
-                                            run_commands(&workspace, &id, &live, &sender).await;
                                         }
                                     }
                                     Ok(ClientFrame::DocUpdate { update }) => {
                                         if let Ok(bytes) = decode(&update)
-                                            && agent.history().apply_remote(&bytes).await.is_ok()
+                                            && let Ok(lost) =
+                                                agent.history().apply_remote(&bytes).await
                                         {
+                                            // A conversation that got shorter is
+                                            // one a client cut: the run that was
+                                            // writing into it has no end to
+                                            // write towards any more, and it is
+                                            // stopped before anything else looks
+                                            // at the document.
+                                            if lost > 0 {
+                                                agent.interrupt().await;
+                                            }
                                             consume_inbox(&workspace, &id, &agent, Some(&sender))
                                                 .await;
                                         }
@@ -1939,7 +1794,7 @@ impl Prompts {
         };
         // The socket the document whole rode is done with: none is left open
         // behind it.
-        self.session.close_socket(&command_slot(agent_id));
+        self.session.close_socket(&whole_slot(agent_id));
         taken
     }
 
@@ -2484,149 +2339,6 @@ impl Prompts {
         lines
     }
 
-    /// Writes a command where the daemon reads it, and waits for what came of
-    /// it: the same store carries both, over the same socket. The agent's
-    /// stream is opened here and read while the answer waits 鈥?the answer
-    /// arrives as the store moves, and no other reader of this agent owes
-    /// this client that: an agent just created has no stream yet, and one
-    /// whose document was taken whole had a stream that ended with it. What
-    /// the screen watches stays its own stream's to carry.
-    pub async fn command(&self, agent_id: &str, command: ClientCommand) -> Result<Ack, ApiError> {
-        let answered = self.ask(agent_id, command).await;
-        // The socket this wait opened is done with: none is left open behind
-        // a command, and the next one takes its place.
-        self.session.close_socket(&command_slot(agent_id));
-        answered
-    }
-
-    /// One command's wait.
-    async fn ask(&self, agent_id: &str, command: ClientCommand) -> Result<Ack, ApiError> {
-        let id = Uuid::new_v4().to_string();
-        let key = format!("{CMD}{id}");
-        let ack_key = format!("{ACK}{id}");
-        let value = loro::LoroValue::from(serde_json::to_value(&command)?);
-        // The writes of this wait ride the connection this stream opens 鈥?
-        // a slot of its own, so an open never takes another stream's socket
-        // away. One left behind 鈥?the one that carried the document whole,
-        // say 鈥?is not written to. The opening may take a moment to connect,
-        // and the writes wait for it below.
-        let slot = command_slot(agent_id);
-        let mut events = self.listen(agent_id);
-        if let Ok(Some(Ok(opening))) =
-            tokio::time::timeout(std::time::Duration::from_secs(1), events.next()).await
-        {
-            self.absorb(agent_id, opening).await;
-        }
-        // The socket may still be opening: the frame it carries is the whole
-        // store, so handing it over again costs nothing.
-        let mut wrote = Ok(());
-        for _ in 0..25 {
-            wrote = self.write_store(agent_id, &slot, &key, Some(value.clone()));
-            if wrote.is_ok() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
-        }
-        wrote?;
-        // The answer is written where the command was, and shows once the
-        // stream brings it: read as it comes, until it shows or the wait
-        // runs out.
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
-        let mut ended = false;
-        let mut failure = None;
-        loop {
-            if let Some(ack) = self.read_store(agent_id, &ack_key) {
-                // The command is done and its answer read: neither is kept.
-                self.write_store(agent_id, &slot, &key, None)?;
-                self.write_store(agent_id, &slot, &ack_key, None)?;
-                return Ok(ack);
-            }
-            let rest =
-                tokio::time::sleep(deadline.saturating_duration_since(tokio::time::Instant::now()));
-            tokio::pin!(rest);
-            if ended {
-                rest.await;
-                continue;
-            }
-            tokio::select! {
-                _ = &mut rest => break,
-                event = events.next() => match event {
-                    Some(Ok(event)) => self.absorb(agent_id, event).await,
-                    // An error a reopening mends passes by as one event,
-                    // kept as the last word should nothing better come: the
-                    // stream may still carry the answer after it reopens,
-                    // so only its end, not an error, ends this wait.
-                    Some(Err(err)) => failure = Some(err),
-                    None => ended = true,
-                },
-            }
-        }
-        // The wait ran out: what was written is taken back, for the next
-        // whole store handed over would give the daemon the command to
-        // run again. What failed along the way, if anything did, says
-        // more than the silence does.
-        let _ = self.write_store(agent_id, &slot, &key, None);
-        Err(failure.unwrap_or_else(|| ApiError::Other("the daemon did not answer".into())))
-    }
-
-    /// Folds one event of the agent's live state into the copy this client
-    /// holds: what an answer needs to be seen, and no more. The
-    /// conversation's moves are the stream a screen watches to carry.
-    async fn absorb(&self, agent_id: &str, event: AgentEvent) {
-        match event {
-            AgentEvent::Ephemeral { update } => {
-                let _ = self.apply_live(agent_id, &update).await;
-            }
-            // A behind daemon is mended on the screen's own stream, where
-            // the opening said it: nothing for a command's stream to do.
-            AgentEvent::Behind { .. } => {}
-            AgentEvent::Snapshot { ephemeral, .. } => {
-                let _ = self.apply_live_snapshot(agent_id, &ephemeral).await;
-                // A stream opening whole is a socket that works, or one that
-                // says it does: what this client wrote and no daemon heard
-                // of goes again here.
-                let prompts = self.clone();
-                let agent_id = agent_id.to_string();
-                tokio::spawn(async move {
-                    prompts.flush_unsent(&agent_id).await;
-                });
-            }
-            AgentEvent::Conversation { .. } | AgentEvent::Part { .. } => {}
-        }
-    }
-
-    /// Writes (or, with None, takes away) one key of the agent's store here,
-    /// and hands the whole of it over: the store is small, and what arrives
-    /// is the same either way.
-    fn write_store(
-        &self,
-        agent_id: &str,
-        slot: &str,
-        key: &str,
-        value: Option<loro::LoroValue>,
-    ) -> Result<(), ApiError> {
-        let encoded = {
-            let replicas = self.lock();
-            let replica = replicas
-                .get(agent_id)
-                .ok_or_else(|| ApiError::Other("the conversation was not read".into()))?;
-            match value {
-                Some(value) => replica.live.set(key, value),
-                None => replica.live.delete(key),
-            }
-            base64::engine::general_purpose::STANDARD.encode(replica.live.encode_all())
-        };
-        let frame = ClientFrame::Ephemeral { update: encoded };
-        self.session.write(slot, serde_json::to_string(&frame)?)
-    }
-
-    /// The answer written at `key`, when one is there.
-    fn read_store(&self, agent_id: &str, key: &str) -> Option<Ack> {
-        let replicas = self.lock();
-        let replica = replicas.get(agent_id)?;
-        serde_json::from_value(serde_json::Value::from(replica.live.get(key)?)).ok()
-    }
-
     /// The decisions the save holds, newest first: read from the copy this
     /// client keeps, not asked of the daemon.
     pub fn decisions(&self, agent_id: &str) -> Vec<ride_runtime::NarratorDecision> {
@@ -2637,104 +2349,19 @@ impl Prompts {
         ride_runtime::decisions_of(&replica.view.entries())
     }
 
-    /// Rolls the save back to `record`, or to before its first turn without
-    /// one, and names the records that went.
-    pub async fn rewind(
+    /// Puts `action` in the conversation's queue, where the daemon reads it:
+    /// the one way anything a client asks for reaches the agent. Nothing is
+    /// asked back — what became of it is a fact of the document, and a client
+    /// reads that from the copy it holds once the document has moved.
+    async fn enqueue(
         &self,
         agent_id: &str,
-        record: Option<Uuid>,
-    ) -> Result<Vec<prompts::Model>, ApiError> {
-        let result = self
-            .command(agent_id, ClientCommand::Rewind { record })
-            .await?
-            .into_result()?;
-        serde_json::from_value(result.unwrap_or(serde_json::Value::Null)).map_err(ApiError::from)
-    }
-
-    /// Picks the model `agent_id` runs on from now on.
-    pub async fn set_model(&self, agent_id: &str, model: &str) -> Result<(), ApiError> {
-        self.command(
-            agent_id,
-            ClientCommand::SetModel {
-                model: model.to_string(),
-            },
-        )
-        .await?
-        .into_result()?;
-        Ok(())
-    }
-
-    /// Picks `agent_id`'s thinking effort; none is the model's own default.
-    pub async fn set_effort(&self, agent_id: &str, effort: Option<&str>) -> Result<(), ApiError> {
-        self.command(
-            agent_id,
-            ClientCommand::SetEffort {
-                effort: effort.map(str::to_string),
-            },
-        )
-        .await?
-        .into_result()?;
-        Ok(())
-    }
-
-    /// Rolls `agent_id`'s conversation back to before the message `record`,
-    /// answering with the records that went.
-    pub async fn rewind_to(
-        &self,
-        agent_id: &str,
-        record: Uuid,
-    ) -> Result<Vec<prompts::Model>, ApiError> {
-        let result = self
-            .command(agent_id, ClientCommand::RewindTo { record })
-            .await?
-            .into_result()?;
-        serde_json::from_value(result.unwrap_or(serde_json::Value::Null)).map_err(ApiError::from)
-    }
-
-    /// Forks `agent_id` at the message `record`, answering the new agent's id.
-    pub async fn fork_at(&self, agent_id: &str, record: Uuid) -> Result<String, ApiError> {
-        let result = self
-            .command(agent_id, ClientCommand::ForkAt { record })
-            .await?
-            .into_result()?;
-        serde_json::from_value(result.unwrap_or(serde_json::Value::Null)).map_err(ApiError::from)
-    }
-
-    /// Runs the slash command `line` names, as the daemon would.
-    pub async fn slash(
-        &self,
-        agent_id: &str,
-        line: &str,
-    ) -> Result<ride_runtime::slash::Slashed, ApiError> {
-        let result = self
-            .command(
-                agent_id,
-                ClientCommand::Slash {
-                    line: line.to_string(),
-                },
-            )
-            .await?
-            .into_result()?;
-        serde_json::from_value(result.unwrap_or(serde_json::Value::Null)).map_err(ApiError::from)
-    }
-
-    /// Stops the agent's run once it has closed: whether a run was in flight.
-    pub async fn interrupt(&self, agent_id: &str) -> Result<bool, ApiError> {
-        let result = self
-            .command(agent_id, ClientCommand::Interrupt)
-            .await?
-            .into_result()?;
-        Ok(result.and_then(|value| value.as_bool()).unwrap_or(false))
-    }
-
-    /// A control to the agent, put in the queue this client holds: the daemon
-    /// takes it in from the document, and what the agent does about it is the
-    /// document's to say. Nothing is asked, so nothing waits.
-    pub async fn control(&self, agent_id: &str, action: ControlAction) -> Result<(), ApiError> {
+        action: ride_runtime::ActionRequest,
+    ) -> Result<Uuid, ApiError> {
         self.ensure(agent_id).await?;
         let entry = ride_runtime::QueuedAction {
             id: Uuid::new_v4(),
-            action: ride_runtime::ActionRequest::Control(action),
+            action,
             sent_at: chrono::Utc::now(),
         };
         let update = {
@@ -2745,37 +2372,166 @@ impl Prompts {
             replica.view.queue_append(&entry).map_err(settle)?
         };
         self.send_doc_update(agent_id, entry.id, update);
+        Ok(entry.id)
+    }
+
+    /// Rolls the save back to `record`, or to before its first turn without
+    /// one. What went is the records the copy loses, read from the document
+    /// as it stands once the daemon has moved it.
+    pub async fn rewind(&self, agent_id: &str, record: Option<Uuid>) -> Result<(), ApiError> {
+        self.enqueue(agent_id, ride_runtime::ActionRequest::RewindSave { record })
+            .await?;
         Ok(())
     }
 
-    /// Takes back the newest of the agent's inbox, which is then never taken
-    /// in: none once it is empty. A message the daemon has not heard of yet
-    /// leaves this client's copy of the inbox here — the removal travels the
-    /// way the append came, and the daemon reads an inbox without it; one it
-    /// already holds goes back by the command, which takes back the newest of
-    /// what it queued.
+    /// Picks the model `agent_id` runs on from now on.
+    pub async fn set_model(&self, agent_id: &str, model: &str) -> Result<(), ApiError> {
+        self.enqueue(
+            agent_id,
+            ride_runtime::ActionRequest::SetModel {
+                model: model.to_string(),
+            },
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Picks `agent_id`'s thinking effort; none is the model's own default.
+    pub async fn set_effort(&self, agent_id: &str, effort: Option<&str>) -> Result<(), ApiError> {
+        self.enqueue(
+            agent_id,
+            ride_runtime::ActionRequest::SetEffort {
+                effort: effort.map(str::to_string),
+            },
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Rolls `agent_id`'s conversation back to before the message `record`.
+    pub async fn rewind_to(&self, agent_id: &str, record: Uuid) -> Result<(), ApiError> {
+        self.cut_at(agent_id, Some(record)).await
+    }
+
+    /// Ends `agent_id`'s conversation at `at`, or clears it: the cut this
+    /// client makes, in the copy it holds, and hands over.
+    ///
+    /// A rewind is a revert, and a revert is a write like any other: this side
+    /// makes it, validates it against the copy it holds, and pushes the ops.
+    /// The daemon merges what it is handed, so both sides land on the same
+    /// conversation — there is nothing to ask and nothing to answer.
+    ///
+    /// Refused while a run is in flight. A run writes into the conversation as
+    /// it goes, and cutting the conversation out from under it would leave the
+    /// run writing past its own end. The caller is told to stop first.
+    async fn cut_at(&self, agent_id: &str, at: Option<Uuid>) -> Result<(), ApiError> {
+        self.ensure(agent_id).await?;
+        let update =
+            {
+                let replicas = self.lock();
+                let replica = replicas
+                    .get(agent_id)
+                    .ok_or_else(|| ApiError::Other("the conversation was not read".into()))?;
+                if ride_runtime::LiveState::read(&replica.live)
+                    .status
+                    .is_busy()
+                {
+                    return Err(ApiError::Other(
+                        "the agent is still running; stop it before going back".into(),
+                    ));
+                }
+                // The message goes back to the editor, so the conversation ends
+                // before it: the record kept is the one just ahead of it.
+                let kept =
+                    match at {
+                        Some(at) => {
+                            let entries = replica.view.entries();
+                            let end = entries.iter().position(|entry| entry.id == at).ok_or_else(
+                                || ApiError::Other(format!("the conversation has no `{at}`")),
+                            )?;
+                            entries[..end].last().map(|entry| entry.id)
+                        }
+                        None => None,
+                    };
+                replica.view.truncate(kept).map_err(settle)?
+            };
+        self.send_doc_update(agent_id, Uuid::new_v4(), update);
+        Ok(())
+    }
+
+    /// Forks `agent_id` at the message `record`. The new agent is the one the
+    /// listing grows with, whose `parent_id` names this one.
+    pub async fn fork_at(&self, agent_id: &str, record: Uuid) -> Result<(), ApiError> {
+        self.enqueue(agent_id, ride_runtime::ActionRequest::Fork { record })
+            .await?;
+        Ok(())
+    }
+
+    /// Runs the slash command `line` names.
+    pub async fn slash(&self, agent_id: &str, line: &str) -> Result<(), ApiError> {
+        self.enqueue(
+            agent_id,
+            ride_runtime::ActionRequest::Slash {
+                line: line.to_string(),
+            },
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Stops the agent's run once it has closed. Whether a run was in flight
+    /// is what the live state said, and says again.
+    pub async fn interrupt(&self, agent_id: &str) -> Result<(), ApiError> {
+        self.enqueue(agent_id, ride_runtime::ActionRequest::Interrupt)
+            .await?;
+        Ok(())
+    }
+
+    /// A control to the agent, put in the queue this client holds.
+    pub async fn control(&self, agent_id: &str, action: ControlAction) -> Result<(), ApiError> {
+        self.enqueue(agent_id, ride_runtime::ActionRequest::Control(action))
+            .await?;
+        Ok(())
+    }
+
+    /// Takes back the newest message the daemon has not read yet, answering
+    /// what it took: none once there is nothing to take.
+    ///
+    /// The message waits in one of two lists of the document, and both are
+    /// this client's to read: the queue, from the send that wrote it to the
+    /// moment the daemon read it, and the inbox, from that moment until the
+    /// take-in that gives it to the agent. The queue goes first, for what the
+    /// daemon has not read is what it has not acted on. What was taken leaves
+    /// the document by this client's own write, and the words are the entry's
+    /// — nothing is asked of any side.
     pub async fn withdraw(&self, agent_id: &str) -> Result<Option<InboxItem>, ApiError> {
         self.ensure(agent_id).await?;
-        let taken = {
+        let (content, update) = {
             let replicas = self.lock();
             let replica = replicas
                 .get(agent_id)
                 .ok_or_else(|| ApiError::Other("the conversation was not read".into()))?;
-            replica.view.inbox_take().map_err(settle)?
+            match replica.view.queue_take().map_err(settle)? {
+                Some((entry, update)) => {
+                    let content = match entry.action {
+                        ride_runtime::ActionRequest::Message { content } => content,
+                        _ => Vec::new(),
+                    };
+                    (content, update)
+                }
+                None => {
+                    // Nothing in the queue: what the daemon did read waits in
+                    // the inbox until the take-in that removes it.
+                    match replica.view.inbox_take().map_err(settle)? {
+                        Some((entry, update)) => (entry.content, update),
+                        None => return Ok(None),
+                    }
+                }
+            }
         };
-        if let Some((entry, update)) = taken {
-            self.forget_unsent(agent_id, &entry.id);
-            self.send_doc_update(agent_id, entry.id, update);
-            return Ok(Some(InboxItem::Prompt(entry.content)));
-        }
-        let result = self
-            .command(agent_id, ClientCommand::Withdraw)
-            .await?
-            .into_result()?;
-        match result {
-            Some(value) => Ok(Some(serde_json::from_value(value)?)),
-            None => Ok(None),
-        }
+        // The removal travels the way the append came.
+        self.send_doc_update(agent_id, Uuid::new_v4(), update);
+        Ok(Some(InboxItem::Prompt(content)))
     }
 
     /// Answers the question `question_id` `agent_id` waits on; an empty list
@@ -2786,11 +2542,14 @@ impl Prompts {
         question_id: &str,
         answers: &[AskAnswer],
     ) -> Result<(), ApiError> {
-        let command = ClientCommand::Answer {
-            question: question_id.to_string(),
-            answers: answers.to_vec(),
-        };
-        self.command(agent_id, command).await?.into_result()?;
+        self.enqueue(
+            agent_id,
+            ride_runtime::ActionRequest::Answer {
+                question: question_id.to_string(),
+                answers: answers.to_vec(),
+            },
+        )
+        .await?;
         Ok(())
     }
 
@@ -2803,11 +2562,11 @@ impl Prompts {
         self.stream(agent_id, agent_id)
     }
 
-    /// The same stream, over a socket of its own: what a command's wait
-    /// reads. The screen's socket is never taken for it, so a message never
-    /// ends the stream the screen watches.
+    /// The same stream, over a socket of its own: what taking a conversation
+    /// whole reads. The screen's socket is never taken for it, so an opening
+    /// never ends the stream the screen watches.
     fn listen(&self, agent_id: &str) -> SseStream<AgentEvent> {
-        self.stream(agent_id, &command_slot(agent_id))
+        self.stream(agent_id, &whole_slot(agent_id))
     }
 
     /// The agent's stream at `slot`.

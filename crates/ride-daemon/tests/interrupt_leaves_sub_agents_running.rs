@@ -233,16 +233,27 @@ async fn an_interrupted_agent_leaves_its_sub_agents_running() {
         worker_now.status
     );
 
-    // The stop, the way a client sends it: over the agent's socket.
-    let cut = client
+    // The stop, the way a client sends it: an action in the document. That a
+    // run was in flight is what the status says it settled from.
+    client
         .prompts
         .interrupt(&main_id)
         .await
-        .expect("the interrupt is served");
-    assert!(cut, "a run was in flight");
+        .expect("the interrupt is asked for");
 
     // The caller's run stopped; the sub-agent's did not.
-    let stopped = client.agents.get(&main_id).await.expect("main answers");
+    let stopped = loop {
+        let stopped = client.agents.get(&main_id).await.expect("main answers");
+        if stopped.status == Status::Interrupted {
+            break stopped;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the stop never settled: {:?}",
+            stopped.status
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
     assert_eq!(stopped.status, Status::Interrupted, "main settled");
     let kept = client
         .agents

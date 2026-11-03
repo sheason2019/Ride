@@ -322,14 +322,29 @@ async fn an_interrupt_leaves_no_consumed_message_in_both_segments() {
             );
         }
     }
-    let cut = client
+    // The stop, the way a client sends it: an action in the document. That a
+    // run was in flight is what the status says it settled from.
+    client
         .prompts
         .interrupt(&main_id)
         .await
-        .expect("the interrupt is served");
-    assert!(cut, "a run was in flight");
-    let stopped = client.agents.get(&main_id).await.expect("main answers");
-    assert_eq!(stopped.status, Status::Interrupted, "main settled");
+        .expect("the interrupt is asked for");
+    wait_for(
+        || {
+            let client = client.clone();
+            let main_id = main_id.clone();
+            async move {
+                client
+                    .agents
+                    .get(&main_id)
+                    .await
+                    .is_ok_and(|info| info.status == Status::Interrupted)
+            }
+        },
+        "the stop settles",
+        WAIT,
+    )
+    .await;
 
     // What the stop wrote reached this client's copy: the notice stands
     // among the records the screen lists.

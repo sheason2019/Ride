@@ -15,7 +15,6 @@ use ride_daemon::agents::AgentChange;
 use ride_daemon::credential::TokenIssuer;
 use ride_daemon::http::ApiError;
 use ride_daemon::prompts::AgentEvent;
-use ride_runtime::slash::Slashed;
 use uuid::Uuid;
 
 async fn start_daemon(home: &Path) -> (SocketAddr, ride_daemon::Daemon) {
@@ -233,23 +232,18 @@ async fn an_id_reaches_the_server_intact_through_every_path() {
         matches!(second, AgentEvent::Snapshot { bytes: None, .. }),
         "a version the daemon went through needs no document: {second:?}"
     );
-    assert!(!client.prompts.interrupt(id).await.expect("interrupt"));
+    client.prompts.interrupt(id).await.expect("interrupt");
 
-    // Chat is optimistic: the message lands in the document's inbox and the
-    // send returns before the daemon weighs in — a daemon without a model
-    // cannot take it in, so the entry stays queued there instead of failing
-    // synchronously. /compact still rides the command channel and is
-    // refused the agent's way there.
+    // Everything a client asks for is the document's: the send returns once
+    // the write is in this client's copy, before the daemon weighs in. An
+    // agent without a model cannot take a turn in, so the message stays in
+    // the inbox rather than failing synchronously.
     let text = [ride_ai::ContentBlock::Text { text: "hi".into() }];
     client
         .prompts
         .chat(id, &text)
         .await
         .expect("an optimistic chat");
-    let refused = client.prompts.slash(id, "/compact").await.map(|_| ());
-    let err = refused.expect_err("an agent without a model is refused");
-    assert_eq!(status(&err), Some(400), "{err}");
-    assert!(err.to_string().contains("no model"), "{err}");
     let queued = client.prompts.inbox_lines(id);
     assert_eq!(
         queued.len(),
@@ -258,10 +252,20 @@ async fn an_id_reaches_the_server_intact_through_every_path() {
     );
     assert!(queued[0].text.contains("hi"), "{queued:?}");
 
-    // A built-in that makes something answers what it made.
-    let Slashed::Created(created) = client.prompts.slash(id, "/new bob").await.expect("/new")
-    else {
-        panic!("/new creates an agent");
+    // A built-in that makes something is a fact of the listing: /new makes an
+    // agent, and the change the daemon pushes names it. Nothing is answered
+    // back — the new agent is the one the listing grows with.
+    let mut changes = client.agents.changes();
+    client.prompts.slash(id, "/new bob").await.expect("/new");
+    let created = loop {
+        let Some(Ok(change)) = changes.next().await else {
+            panic!("the agents' stream broke off");
+        };
+        if let AgentChange::Changed(made) = change
+            && made.record.name == "bob"
+        {
+            break made.record.id;
+        }
     };
     // The commands ride the agent's live state: the menu is read from it.
     assert!(

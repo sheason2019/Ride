@@ -4,7 +4,6 @@ use ride_daemon::agents::{AgentInfo, ModelEntry};
 use ride_daemon::http::ApiError;
 use ride_runtime::InboxItem;
 use ride_runtime::RideConfig;
-use ride_runtime::slash::Slashed;
 
 use crossterm::event::{Event, EventStream, KeyEvent, KeyEventKind, MouseEvent, MouseEventKind};
 use futures::future::{self, BoxFuture, FutureExt};
@@ -40,9 +39,10 @@ pub enum ActionResult {
         result: Result<(), String>,
     },
 
+    /// The stop was asked for; the live state says when it settled.
     Interrupt {
         session_id: String,
-        result: Result<bool, ApiError>,
+        result: Result<(), ApiError>,
     },
 
     /// What was taken back from the inbox: none once it was all taken in.
@@ -51,10 +51,11 @@ pub enum ActionResult {
         result: Result<Option<InboxItem>, ApiError>,
     },
 
-    /// A command on an existing session; ignored after switching away.
-    SessionSlashed {
+    /// A slash command on an existing session; ignored after switching away.
+    /// What it made shows in the listings, not in an answer.
+    Slashed {
         session_id: String,
-        result: Result<Slashed, ApiError>,
+        result: Result<(), ApiError>,
     },
 
     /// The model a session was set to; ignored after switching away.
@@ -258,7 +259,7 @@ mod tests {
         let mut bus = test_bus();
         let handle = bus.handle();
         handle.push_call(
-            async { Err::<bool, _>(ApiError::Other("boom".into())) },
+            async { Err::<(), _>(ApiError::Other("boom".into())) },
             |result| ActionResult::Interrupt {
                 session_id: "a1".into(),
                 result,

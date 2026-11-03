@@ -21,7 +21,6 @@ use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::{Stream, StreamExt};
 use ride_ai::{ApiType, ContentBlock, ProviderConfig, Role};
-use ride_daemon::prompts::ClientCommand;
 use ride_daemon::{Daemon, DaemonClient, DaemonConfig, RidePaths};
 use ride_runtime::config::{Model, Provider, RideConfig};
 use serde_json::json;
@@ -191,12 +190,31 @@ async fn a_rewind_leaves_no_turn_to_run_on_its_own() {
         })
         .expect("the question is a record")
         .id;
-    let ack = client
+    client
         .prompts
-        .command(&main_id, ClientCommand::RewindTo { record: asked })
+        .rewind_to(&main_id, asked)
         .await
-        .expect("the rewind answers");
-    assert!(ack.ok, "the rewind works");
+        .expect("the rewind is asked for");
+    // The rewind is the document's: it has landed when the records the copy
+    // holds no longer carry the message it cut at.
+    wait_for(
+        || {
+            let client = client.clone();
+            let main_id = main_id.clone();
+            async move {
+                let page = client
+                    .prompts
+                    .history(&main_id, None, 200)
+                    .await
+                    .map(|page| page.records)
+                    .unwrap_or_default();
+                !page.iter().any(|record| record.id == asked)
+            }
+        },
+        "the rewind lands",
+        WAIT,
+    )
+    .await;
 
     // Long enough for every timer pass that could have re-sent the message.
     tokio::time::sleep(QUIET).await;
@@ -326,12 +344,31 @@ async fn a_rewind_to_an_older_message_leaves_no_turn_either() {
         })
         .expect("the first question is a record")
         .id;
-    let ack = client
+    client
         .prompts
-        .command(&main_id, ClientCommand::RewindTo { record: first })
+        .rewind_to(&main_id, first)
         .await
-        .expect("the rewind answers");
-    assert!(ack.ok, "the rewind works");
+        .expect("the rewind is asked for");
+    // The rewind is the document's: it has landed when the records the copy
+    // holds no longer carry the message it cut at.
+    wait_for(
+        || {
+            let client = client.clone();
+            let main_id = main_id.clone();
+            async move {
+                let page = client
+                    .prompts
+                    .history(&main_id, None, 200)
+                    .await
+                    .map(|page| page.records)
+                    .unwrap_or_default();
+                !page.iter().any(|record| record.id == first)
+            }
+        },
+        "the rewind lands",
+        WAIT,
+    )
+    .await;
 
     tokio::time::sleep(QUIET).await;
     assert_eq!(
@@ -436,17 +473,58 @@ async fn a_rewind_of_a_run_still_writing_stops_it_and_runs_nothing() {
         })
         .expect("the question is a record")
         .id;
-    let ack = client
+    // A run still writing is no conversation to cut: the rewind is refused
+    // while the answer is being written, and says why.
+    let refused = client
         .prompts
-        .command(&main_id, ClientCommand::RewindTo { record: asked })
+        .rewind_to(&main_id, asked)
         .await
-        .expect("the rewind answers");
-    assert!(ack.ok, "the rewind works");
+        .expect_err("a run still writing refuses the rewind");
+    assert!(
+        refused.to_string().contains("still running"),
+        "the refusal names the run: {refused}"
+    );
 
-    // The stream the rewind cut loose finds its end: whatever it still had
-    // to say goes nowhere.
+    // The stream the run writes into finds its end: whatever it still had
+    // to say goes nowhere, and the run settles.
     let _ = release.send(true);
-    tokio::time::sleep(QUIET).await;
+    wait_for(
+        || async {
+            client
+                .agents
+                .get(&main_id)
+                .await
+                .is_ok_and(|info| !info.status.is_busy())
+        },
+        "the run settles",
+        WAIT,
+    )
+    .await;
+
+    // Stopped, the conversation is the one to cut.
+    client
+        .prompts
+        .rewind_to(&main_id, asked)
+        .await
+        .expect("the rewind is asked for once the run has stopped");
+    wait_for(
+        || {
+            let client = client.clone();
+            let main_id = main_id.clone();
+            async move {
+                let page = client
+                    .prompts
+                    .history(&main_id, None, 200)
+                    .await
+                    .map(|page| page.records)
+                    .unwrap_or_default();
+                !page.iter().any(|record| record.id == asked)
+            }
+        },
+        "the rewind lands",
+        WAIT,
+    )
+    .await;
 
     assert_eq!(
         stub.replies.load(Ordering::SeqCst),
@@ -540,12 +618,56 @@ async fn a_rewind_while_a_tool_runs_leaves_no_late_result_behind() {
         })
         .expect("the question is a record")
         .id;
-    let ack = client
+    // A tool still running is a run in flight: the rewind is refused, and
+    // the caller is told to stop first.
+    let refused = client
         .prompts
-        .command(&main_id, ClientCommand::RewindTo { record: asked })
+        .rewind_to(&main_id, asked)
         .await
-        .expect("the rewind answers");
-    assert!(ack.ok, "the rewind works");
+        .expect_err("a running tool refuses the rewind");
+    assert!(
+        refused.to_string().contains("still running"),
+        "the refusal names the run: {refused}"
+    );
+
+    // Stopped, the conversation is the one to cut — and the tool's result,
+    // landing after the cut, starts nothing.
+    client.prompts.interrupt(&main_id).await.expect("stop");
+    wait_for(
+        || async {
+            client
+                .agents
+                .get(&main_id)
+                .await
+                .is_ok_and(|info| !info.status.is_busy())
+        },
+        "the run settles",
+        WAIT,
+    )
+    .await;
+    client
+        .prompts
+        .rewind_to(&main_id, asked)
+        .await
+        .expect("the rewind is asked for once the run has stopped");
+    wait_for(
+        || {
+            let client = client.clone();
+            let main_id = main_id.clone();
+            async move {
+                let page = client
+                    .prompts
+                    .history(&main_id, None, 200)
+                    .await
+                    .map(|page| page.records)
+                    .unwrap_or_default();
+                !page.iter().any(|record| record.id == asked)
+            }
+        },
+        "the rewind lands",
+        WAIT,
+    )
+    .await;
 
     // Long enough for the sleeping tool to finish and whatever its late
     // result could have started to have started.

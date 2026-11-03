@@ -723,8 +723,16 @@ impl Gui {
             "rewind_to" => {
                 let id = self.agent()?;
                 let record = record_of(&command)?;
-                let undone = inner.client.prompts.rewind_to(&id, record).await?;
-                let text = ride_daemon::view::first_user_text(&undone);
+                // The text the editor gets back is the message being returned
+                // to, read from the copy this client already holds.
+                let text = inner
+                    .client
+                    .prompts
+                    .rewind_targets(&id)
+                    .into_iter()
+                    .find(|target| target.id == record)
+                    .map(|target| target.text);
+                inner.client.prompts.rewind_to(&id, record).await?;
                 Ok(json!({ "text": text }).to_string())
             }
             "fork_at" => {
@@ -745,8 +753,19 @@ impl Gui {
                     ),
                     None => None,
                 };
-                let undone = inner.client.prompts.rewind(&id, record).await?;
-                let text = ride_daemon::view::first_user_text(&undone);
+                // The text the editor gets back is the message the save is
+                // rolled back to, read from the copy this client holds: none
+                // when the save is cleared to before its first turn.
+                let text = record.and_then(|record| {
+                    inner
+                        .client
+                        .prompts
+                        .rewind_targets(&id)
+                        .into_iter()
+                        .find(|target| target.id == record)
+                        .map(|target| target.text)
+                });
+                inner.client.prompts.rewind(&id, record).await?;
                 Ok(json!({ "text": text }).to_string())
             }
             other => Err(format!("unknown command {other}").into()),

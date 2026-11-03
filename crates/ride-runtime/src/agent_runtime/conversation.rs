@@ -74,6 +74,33 @@ const SNAPSHOT_WINDOW: Duration = Duration::from_secs(1);
 /// the revert at the mark of the one after it — and the marks of what goes
 /// are taken with it, since they come before what they name.
 const MARKS: &str = "marks";
+/// The version a rewind that keeps `at` and drops what came after it stops
+/// at: the version just before the record that follows `at`. None when
+/// nothing follows it.
+///
+/// What follows is read in the conversation's own order — each row, with the
+/// results its call returned behind it — and not from `order`, which is the
+/// rows alone: a tool result is still a record a rewind may stop at, and the
+/// record after it is the one whose mark the revert begins at.
+fn stop_of(doc: &LoroDoc, at: Uuid) -> Result<Option<VersionVector>, RideError> {
+    let order = record_ids_of(doc);
+    let at = at.to_string();
+    let end = order
+        .iter()
+        .position(|id| *id == at)
+        .ok_or_else(|| RideError::Corrupt(format!("conversation has no record `{at}`")))?;
+    let marks = marks_of(doc);
+    if let Some(next) = order.get(end + 1) {
+        let mark = marks.get(next).ok_or_else(|| {
+            RideError::Corrupt(format!("conversation has no mark for record `{next}`"))
+        })?;
+        return Ok(Some(mark.from.clone()));
+    }
+    // Nothing came after it as a record: what follows is whatever was
+    // written after its own write ended.
+    Ok(marks.get(&at).and_then(|mark| mark.to.clone()))
+}
+
 /// The records themselves, by id: each a map of its own.
 const RECORDS: &str = "records";
 /// The record ids a call's own map lists: the tool results that call
@@ -186,9 +213,15 @@ pub struct QueuedAction {
 ///
 /// The queue is the one list a client writes and the daemon reads. What the
 /// daemon takes in becomes what the thing itself is — a message turns into an
-/// [`InboxEntry`] and waits for the agent, a control turns into what the agent
-/// does about it — so there is one place that says what arrived, and one place
+/// [`InboxEntry`] and waits for the agent, everything else the agent does
+/// about it — so there is one place that says what arrived, and one place
 /// that says what was taken.
+///
+/// Nothing here answers. What a client needs to know of an action it took —
+/// what a rewind left in the editor, the id a fork made — is a fact of the
+/// document, and it reads that from the copy it holds once the document has
+/// moved. A reply would be a second answer beside the document's, and the two
+/// can disagree.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum ActionRequest {
@@ -196,6 +229,25 @@ pub enum ActionRequest {
     Message { content: Vec<ContentBlock> },
     /// A control the host sends the agent.
     Control(ride_agent::ControlAction),
+    /// Stops the run in flight, if one is.
+    Interrupt,
+    /// Answers the question `question` a run waits on; an empty list skips it.
+    Answer {
+        question: String,
+        answers: Vec<crate::ask::AskAnswer>,
+    },
+    /// Rolls the conversation back to before `record`.
+    Rewind { record: Uuid },
+    /// Rolls a Story's save back to `record`, or clears it without one.
+    RewindSave { record: Option<Uuid> },
+    /// Forks the conversation at `record`.
+    Fork { record: Uuid },
+    /// Runs the slash command `line`.
+    Slash { line: String },
+    /// Picks the model the agent runs on from now on.
+    SetModel { model: String },
+    /// Picks the thinking effort; none is the model's own default.
+    SetEffort { effort: Option<String> },
 }
 
 /// A write waiting for the thread that carries it: the document as it stands
@@ -470,11 +522,6 @@ impl Conversation {
             // Nothing is left of the conversation or of what it wrote.
             return self.replace(&[]).await;
         };
-        if self.record(at).is_none() {
-            return Err(RideError::Corrupt(format!(
-                "conversation has no record `{at}`"
-            )));
-        }
         // What follows `at` begins at the next record's mark: reverting to it
         // keeps `at` whole, side effects and all.
         let Some(vv) = self.after(at)? else {
@@ -491,23 +538,9 @@ impl Conversation {
         // at: the end is read off what is left, once, here — a rewind is not a
         // write of a record, and an append after it must still see where the
         // conversation stands.
-        self.note_last()?;
+        note_last_of(&self.doc)?;
         self.doc.commit();
         self.write_durable_now().await
-    }
-
-    /// Writes the record the conversation ends at beside the records: the one
-    /// an append made now follows. Read off the conversation whole the one
-    /// time it moved without an append — a rewind, a migration — since from
-    /// then on each append writes it itself.
-    fn note_last(&self) -> Result<(), RideError> {
-        let map = self.doc.get_map(LAST);
-        match record_ids_of(&self.doc).pop() {
-            Some(last) => map.insert(LAST, last).map_err(corrupt),
-            // Nothing is left: the next record appended is the first of a
-            // conversation that holds nothing to follow.
-            None => map.clear().map_err(corrupt),
-        }
     }
 
     /// Writes `snapshot` as the whole conversation kept under `dir`: a save
@@ -1045,9 +1078,23 @@ impl Conversation {
     /// Applies an update another process wrote into the conversation, and
     /// keeps it: a client's append to the inbox does, and the message it
     /// carries is read here once the import has landed.
-    pub(crate) async fn apply_remote(&self, update: &[u8]) -> Result<(), RideError> {
+    ///
+    /// Answers the rows the conversation lost, if it lost any: a client's
+    /// rewind is a revert, and a revert arrives as an update like any other.
+    /// What a caller does with that is the caller's — the document says only
+    /// that it got shorter.
+    pub(crate) async fn apply_remote(&self, update: &[u8]) -> Result<usize, RideError> {
+        let before = self.rows_len();
         self.doc.import(update).map_err(corrupt)?;
-        self.persist().await
+        let after = self.rows_len();
+        self.persist().await?;
+        Ok(before.saturating_sub(after))
+    }
+
+    /// How many rows the conversation lists, counted from the document's own
+    /// order rather than read record by record.
+    fn rows_len(&self) -> usize {
+        self.doc.get_list("order").len()
     }
 
     /// Where the message `id` stands in the inbox, when it is there.
@@ -1252,22 +1299,7 @@ impl Conversation {
     /// at. That is the same answer `order` gave when the results were listed
     /// there, which is what a rewind to a result kept relying on.
     fn after(&self, at: Uuid) -> Result<Option<VersionVector>, RideError> {
-        let order = record_ids_of(&self.doc);
-        let at = at.to_string();
-        let end = order
-            .iter()
-            .position(|id| *id == at)
-            .ok_or_else(|| RideError::Corrupt(format!("conversation has no record `{at}`")))?;
-        let marks = marks_of(&self.doc);
-        if let Some(next) = order.get(end + 1) {
-            let mark = marks.get(next).ok_or_else(|| {
-                RideError::Corrupt(format!("conversation has no mark for record `{next}`"))
-            })?;
-            return Ok(Some(mark.from.clone()));
-        }
-        // Nothing came after it as a record: what follows is whatever was
-        // written after its own write ended.
-        Ok(marks.get(&at).and_then(|mark| mark.to.clone()))
+        stop_of(&self.doc, at)
     }
 
     /// Keeps what the document took: the snapshot rewritten whole, now, for
@@ -1819,6 +1851,81 @@ impl ConversationView {
             .map_err(|err| RideError::Corrupt(format!("queue update: {err}")))
     }
 
+    /// Ends this copy's conversation at `at`, or clears it: a rewind this
+    /// client makes and hands over, so the document it pushes is the whole of
+    /// the move.
+    ///
+    /// What came after `at` stays in the history, undone, as a Loro revert
+    /// leaves it: the write is a set of ops like any other, and both sides
+    /// land on the same conversation once they meet. Refused when `at` is not
+    /// a record of this copy.
+    ///
+    /// Nothing of the run is touched here. The caller asks before it cuts:
+    /// the agent's status is the live state's, and a run in flight is no
+    /// conversation to end under it.
+    pub fn truncate(&self, at: Option<Uuid>) -> Result<Vec<u8>, RideError> {
+        let before = self.doc.state_vv();
+        let vv = match at {
+            Some(at) => {
+                if self.record(at).is_none() {
+                    return Err(RideError::Corrupt(format!(
+                        "conversation has no record `{at}`"
+                    )));
+                }
+                stop_of(&self.doc, at)?
+            }
+            // Nothing is to be left: the version before everything the
+            // conversation wrote.
+            None => Some(VersionVector::default()),
+        };
+        if let Some(vv) = vv
+            && self.doc.state_vv() != vv
+        {
+            self.doc
+                .revert_to(&self.doc.vv_to_frontiers(&vv))
+                .map_err(corrupt)?;
+            self.doc.commit();
+            // What the revert took may have been the record the conversation
+            // ended at: the end is read off what is left.
+            note_last_of(&self.doc)?;
+            self.doc.commit();
+        }
+        self.doc
+            .export(ExportMode::updates(&before))
+            .map_err(|err| RideError::Corrupt(format!("rewind update: {err}")))
+    }
+
+    /// Takes the newest message out of this copy's queue, naming it and the
+    /// history the removal wrote: none when the queue holds no message.
+    ///
+    /// A message still in the queue is one the daemon has not read, so taking
+    /// it back is this copy's own write, and the message's words are the
+    /// queue's to give — nothing has to be asked of any side.
+    pub fn queue_take(&self) -> Result<Option<(QueuedAction, Vec<u8>)>, RideError> {
+        let list = self.doc.get_list(QUEUE);
+        let mut found = None;
+        for at in (0..list.len()).rev() {
+            if let Some(loro::ValueOrContainer::Value(loro::LoroValue::String(text))) = list.get(at)
+                && let Ok(entry) = serde_json::from_str::<QueuedAction>(&text)
+                && matches!(entry.action, ActionRequest::Message { .. })
+            {
+                found = Some((at, entry));
+                break;
+            }
+        }
+        let Some((position, entry)) = found else {
+            return Ok(None);
+        };
+        let before = self.doc.state_vv();
+        list.delete(position, 1).map_err(corrupt)?;
+        self.doc.commit();
+        let update = self
+            .doc
+            .export(ExportMode::updates(&before))
+            .map_err(|err| RideError::Corrupt(format!("queue update: {err}")))?;
+        Ok(Some((entry, update)))
+    }
+
     /// Takes the newest message the queue has not taken in out of the inbox,
     /// naming the entry and the history the removal wrote: none when every
     /// entry waits only for its take-in, or the inbox holds nothing. An entry
@@ -2100,6 +2207,20 @@ fn order_ids_of(doc: &LoroDoc) -> Vec<String> {
 /// results hang under it in turn: a row's results are unfolded depth first,
 /// which is the order they were appended in — each was appended after the
 /// record before it, and so it is that record's result.
+/// Writes the record `doc`'s conversation ends at beside the records: the one
+/// an append made now follows. Read off the conversation whole the one time
+/// it moved without an append — a rewind, a migration — since from then on
+/// each append writes it itself.
+fn note_last_of(doc: &LoroDoc) -> Result<(), RideError> {
+    let map = doc.get_map(LAST);
+    match record_ids_of(doc).pop() {
+        Some(last) => map.insert(LAST, last).map_err(corrupt),
+        // Nothing is left: the next record appended is the first of a
+        // conversation that holds nothing to follow.
+        None => map.clear().map_err(corrupt),
+    }
+}
+
 fn record_ids_of(doc: &LoroDoc) -> Vec<String> {
     let order = order_ids_of(doc);
     // A conversation written since results stopped being rows has nothing to

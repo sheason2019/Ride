@@ -17,7 +17,6 @@ use ride_daemon::commands::{self, MenuKind};
 use ride_daemon::http::ApiError;
 use ride_daemon::narrators::NarratorInfo;
 use ride_daemon::{DaemonClient, Failure, StreamErrors};
-use ride_runtime::slash::Slashed;
 use std::io::stdout;
 use std::time::Duration;
 
@@ -107,10 +106,6 @@ pub struct App {
 
     /// The prompt a rewind in flight gives back to the composer once it lands.
     rewind_draft: Option<String>,
-
-    /// The agent a command created, to switch to once the agent stream lists
-    /// it.
-    created: Option<(SessionKind, String)>,
 }
 
 impl App {
@@ -144,7 +139,6 @@ impl App {
             disconnected: Disconnected::default(),
             rebind_streams: false,
             rewind_draft: None,
-            created: None,
         };
         if app.session.is_none() {
             show_help_card(&mut app);
@@ -924,7 +918,7 @@ fn show_agents(app: &mut App, agents: Vec<AgentInfo>) {
         let current_id = agent.record.id.clone();
         match app.picker.agent(&current_id) {
             Some(current) => app.session = Some(SessionInfo::Agent(current.clone())),
-            None if app.created.as_ref() != Some(&(SessionKind::Agent, current_id.clone())) => {
+            None => {
                 let next = app
                     .picker
                     .selected_agent_cloned()
@@ -934,10 +928,8 @@ fn show_agents(app: &mut App, agents: Vec<AgentInfo>) {
                     None => enter_new_agent(app),
                 }
             }
-            None => {}
         }
     }
-    switch_to_created(app);
 }
 
 /// Narrators follow their own listing; agent updates never replace it.
@@ -947,11 +939,9 @@ fn show_narrators(app: &mut App, narrators: Vec<NarratorInfo>) {
         && session.kind().is_narrator()
     {
         let current_id = session.narrator_id().unwrap_or_default().to_string();
-        let kind = session.kind();
-        let created_here = app.created.as_ref() == Some(&(kind, current_id.clone()));
         match app.narrator_picker.narrator(&current_id) {
             Some(current) => app.session = Some(SessionInfo::Narrator(current.clone())),
-            None if !created_here => match app.narrator_picker.selected_narrator().cloned() {
+            None => match app.narrator_picker.selected_narrator().cloned() {
                 Some(next) => switch_to_session(app, SessionInfo::Narrator(next)),
                 None => {
                     enter_new_agent(app);
@@ -961,7 +951,6 @@ fn show_narrators(app: &mut App, narrators: Vec<NarratorInfo>) {
             None => {}
         }
     }
-    switch_to_created(app);
 }
 
 fn handle_action(app: &mut App, act: ActionResult) {
@@ -1013,14 +1002,13 @@ fn handle_action(app: &mut App, act: ActionResult) {
                 }
             }
         }
-        ActionResult::SessionSlashed { session_id, result } => {
-            if let Some(session) = app
+        ActionResult::Slashed { session_id, result } => {
+            if app
                 .session
                 .as_ref()
-                .filter(|session| session.id() == session_id)
+                .is_some_and(|session| session.id() == session_id)
             {
-                let kind = session.kind();
-                handle_slashed(app, kind, result);
+                handle_slashed(app, result);
             }
         }
         ActionResult::ModelSet { session_id, result } => {
@@ -1103,7 +1091,6 @@ fn handle_action(app: &mut App, act: ActionResult) {
                 app.rebind_streams = true;
                 app.rewind_draft = None;
                 app.last_error = None;
-                app.created = None;
                 // The sends of the dropped client never answer here.
                 app.in_flight = 0;
                 app.release_held_editor();
@@ -1184,17 +1171,16 @@ async fn resolve_session(
     }
 }
 
-fn handle_slashed(app: &mut App, kind: SessionKind, result: Result<Slashed, ApiError>) {
+/// A slash command has left this client. What it did — an agent made, a
+/// conversation rolled back — shows in the listings and the history as the
+/// document moves; nothing here says it twice.
+fn handle_slashed(app: &mut App, result: Result<(), ApiError>) {
     let draft = app.rewind_draft.take();
     match result {
-        Ok(Slashed::Sent) => app.last_error = None,
-        Ok(Slashed::Created(id)) => {
+        Ok(()) => {
             app.last_error = None;
-            app.created = Some((kind, id));
-            switch_to_created(app);
-        }
-        Ok(Slashed::Done) => {
-            app.last_error = None;
+            // A rewind hands its message back for editing: the draft the
+            // picker held goes into the composer, where the user left it.
             if let Some(draft) = draft {
                 app.composer.set_text(draft);
             }
@@ -1398,7 +1384,7 @@ fn send_slash(app: &App, line: String, bus: &BusHandle) {
     let agent_id = session.id().to_string();
     bus.push_action(async move {
         let result = client.prompts.slash(&agent_id, &line).await;
-        ActionResult::SessionSlashed {
+        ActionResult::Slashed {
             session_id: agent_id,
             result,
         }
@@ -1588,7 +1574,6 @@ fn enter_new_agent(app: &mut App) {
     app.composer.core.history.clear();
     app.composer.reset_history_nav();
     app.last_error = None;
-    app.created = None;
     // What this view's sends still owe the daemon does not follow it into
     // another conversation.
     app.in_flight = 0;
@@ -1610,23 +1595,7 @@ fn switch_to_session(app: &mut App, session: SessionInfo) {
     app.composer.core.history.clear();
     app.composer.reset_history_nav();
     app.last_error = None;
-    app.created = None;
     app.in_flight = 0;
-}
-
-/// Switches to the agent a command created, once the agent stream lists it.
-fn switch_to_created(app: &mut App) {
-    let listed = app.created.as_ref().and_then(|(kind, id)| match kind {
-        SessionKind::Agent => app.picker.agent(id).cloned().map(SessionInfo::Agent),
-        SessionKind::Narrator => app
-            .narrator_picker
-            .narrator(id)
-            .cloned()
-            .map(SessionInfo::Narrator),
-    });
-    if let Some(session) = listed {
-        switch_to_session(app, session);
-    }
 }
 
 /// Offers the targets the domain says a cut may begin at.
@@ -1816,7 +1785,7 @@ mod tests {
         let session_id = app.session.as_ref().unwrap().id().to_string();
         handle_action(
             &mut app,
-            ActionResult::SessionSlashed {
+            ActionResult::Slashed {
                 session_id,
                 result: Err(ApiError::Other("boom".into())),
             },
@@ -1922,9 +1891,9 @@ mod tests {
         let session_id = app.session.as_ref().unwrap().id().to_string();
         handle_action(
             &mut app,
-            ActionResult::SessionSlashed {
+            ActionResult::Slashed {
                 session_id,
-                result: Ok(Slashed::Done),
+                result: Ok(()),
             },
         );
         assert_eq!(app.composer.core.input, "try again");
@@ -1933,30 +1902,6 @@ mod tests {
             0,
             "the agent stream brings the history"
         );
-    }
-
-    #[tokio::test]
-    async fn a_created_agent_is_switched_to_once_the_stream_lists_it() {
-        let mut app = test_app();
-        let Some(SessionInfo::Agent(current)) = app.session.clone() else {
-            panic!("expected agent")
-        };
-        let listed = vec![current];
-        show_agents(&mut app, listed.clone());
-        let created = Ok(Slashed::Created("b1".into()));
-        let session_id = app.session.as_ref().unwrap().id().to_string();
-        handle_action(
-            &mut app,
-            ActionResult::SessionSlashed {
-                session_id,
-                result: created,
-            },
-        );
-        assert_eq!(app.session.as_ref().unwrap().id(), "a1", "not listed yet");
-
-        let b1 = agent("b1", Status::Idle);
-        show_agents(&mut app, [listed, vec![b1]].concat());
-        assert_eq!(app.session.as_ref().unwrap().id(), "b1");
     }
 
     #[tokio::test]
@@ -2129,33 +2074,5 @@ mod tests {
             4,
             "all existing runtime operations are queued"
         );
-    }
-
-    #[tokio::test]
-    async fn a_narrator_fork_follows_its_listing_and_stale_commands_are_ignored() {
-        use crate::narrator_picker::fixtures::narrator;
-        let mut app = test_app();
-        switch_to_session(&mut app, SessionInfo::Narrator(narrator("c1")));
-        show_narrators(&mut app, vec![narrator("c1")]);
-        handle_action(
-            &mut app,
-            ActionResult::SessionSlashed {
-                session_id: "c1".into(),
-                result: Ok(Slashed::Created("c2".into())),
-            },
-        );
-        assert_eq!(app.created, Some((SessionKind::Narrator, "c2".into())));
-        show_agents(&mut app, vec![agent("a1", Status::Idle)]);
-        assert_eq!(app.session.as_ref().unwrap().id(), "c1");
-        show_narrators(&mut app, vec![narrator("c1"), narrator("c2")]);
-        assert!(matches!(&app.session, Some(SessionInfo::Narrator(c)) if c.record.id == "c2"));
-        handle_action(
-            &mut app,
-            ActionResult::SessionSlashed {
-                session_id: "c1".into(),
-                result: Err(ApiError::Other("late error".into())),
-            },
-        );
-        assert!(app.last_error.is_none());
     }
 }

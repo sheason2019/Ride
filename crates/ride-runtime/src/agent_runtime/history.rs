@@ -206,8 +206,10 @@ impl History {
     }
 
     /// Applies an update another process wrote into the conversation, and
-    /// keeps it: what a client's append to the inbox brings.
-    pub async fn apply_remote(&self, update: &[u8]) -> Result<(), RideError> {
+    /// keeps it: what a client's append to the inbox brings. Answers the rows
+    /// the conversation lost, if it lost any — a client's rewind is a revert,
+    /// and its update arrives like any other.
+    pub async fn apply_remote(&self, update: &[u8]) -> Result<usize, RideError> {
         self.conversation.apply_remote(update).await
     }
 
@@ -567,7 +569,7 @@ mod tests {
         let view = super::super::ConversationView::open(&agent.history().snapshot().await.unwrap())
             .unwrap();
         let update = view.inbox_append(entry).unwrap();
-        agent.history().apply_remote(&update).await
+        agent.history().apply_remote(&update).await.map(|_lost| ())
     }
 
     /// The take-in of a message queued under the entry's own id is the write

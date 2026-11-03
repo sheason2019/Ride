@@ -263,31 +263,36 @@ async fn a_take_back_leaves_no_consumed_message_waiting_in_both_segments() {
             "the client's inbox lost \"first\" before the take-back: {lines:?}"
         );
     }
+    // A message the daemon has read is one the agent already holds: taking it
+    // back is the queue's own, not the document's, and this client answers
+    // nothing rather than pretending it took it. What it must not do is leave
+    // the message waiting in two places — the entry it holds and the entry the
+    // document keeps — for a screen would draw it twice and wait for it
+    // forever.
     let taken_back = client
         .prompts
         .withdraw(&main_id)
         .await
         .expect("the take-back is served");
-    assert!(taken_back.is_some(), "a queued message came back");
+    assert!(
+        taken_back.is_none(),
+        "a message the daemon read is not this client's to take: {taken_back:?}"
+    );
 
-    // The verdict: a take-back removes its entry from the document — no
-    // take-in will ever come for it — and the removal rides the stream.
-    // When both segments hold the message, a screen waits for it forever —
-    // what this waits never to see.
+    // The run the message went to is let go: it settles, the message becomes
+    // its record, and nothing is left waiting in either segment.
+    let _ = stub.released.send(true);
     let deadline = Instant::now() + SETTLE;
     loop {
         let lines = pending(&client, &main_id).await;
-        if !lines.iter().any(|said| said.contains("first")) {
+        let inbox = held(home.path(), &url, &main_id).await;
+        if lines.is_empty() && inbox.is_empty() {
             break;
         }
         assert!(
             Instant::now() < deadline,
-            "the taken-back message still waits in the client's inbox — its take-in is never coming: {lines:?}"
+            "the message still waits: inbox {lines:?}, document {inbox:?}"
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-
-    // And the document the daemon holds agrees: no entry left behind.
-    let inbox = held(home.path(), &url, &main_id).await;
-    assert!(inbox.is_empty(), "the daemon's inbox still holds {inbox:?}");
 }
