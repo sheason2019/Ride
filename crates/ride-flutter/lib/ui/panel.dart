@@ -9,6 +9,7 @@ class Panel extends StatelessWidget {
     this.padding = const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
     this.radius = 6,
     this.borderColor,
+    this.background,
     this.minHeight,
   });
 
@@ -16,6 +17,8 @@ class Panel extends StatelessWidget {
   final EdgeInsetsGeometry padding;
   final double radius;
   final Color? borderColor;
+  /// The surface the panel fills with; the theme's own when null.
+  final Color? background;
   final double? minHeight;
 
   @override
@@ -27,7 +30,7 @@ class Panel extends StatelessWidget {
           ? null
           : BoxConstraints(minHeight: minHeight!),
       decoration: BoxDecoration(
-        color: theme.resources.controlFillColorSecondary,
+        color: background ?? theme.resources.controlFillColorSecondary,
         border: Border.all(
           color: borderColor ?? theme.resources.cardStrokeColorDefault,
         ),
