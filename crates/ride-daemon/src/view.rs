@@ -1210,7 +1210,7 @@ fn image_url(source: &Value) -> Option<String> {
 /// holds, and those the live store holds before their turn is written.
 pub fn answers<'a>(
     recorded: impl IntoIterator<Item = &'a ToolResult>,
-    returned: &'a [ToolResult],
+    returned: impl IntoIterator<Item = &'a ToolResult>,
 ) -> HashMap<String, Value> {
     let mut map = HashMap::new();
     for result in recorded.into_iter().chain(returned) {

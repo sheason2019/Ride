@@ -1307,10 +1307,10 @@ impl Replica {
         let held = self.order.len();
         let listed = self.view.order_len();
         // What the listing held, it still holds where it stood, and may have
-        // grown at its end.
+        // grown at its end. The place is asked for on its own: unfolding the
+        // whole listing to compare one id cost the stream its window.
         let kept = listed >= held
-            && (held == 0
-                || self.view.order_from(held - 1).first().copied() == self.order.last().copied());
+            && (held == 0 || self.view.id_at(held - 1) == self.order.last().copied());
         if !kept {
             // The conversation lost rows 鈥?a rewind, or a fork written over
             // it: the listing is the document's again.
@@ -1645,9 +1645,24 @@ pub struct Prompts {
     /// when the daemon says the document moved.
     unsent: Arc<std::sync::Mutex<HashMap<String, HashMap<Uuid, Vec<u8>>>>>,
     /// Where `keep_update` hands an update over: started when the first one
-    /// arrives 鈥?an async context, where the writer's task can spawn 鈥?and
+    /// arrives — an async context, where the writer's task can spawn — and
     /// shared by every copy of this `Prompts`.
     disk: Arc<std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<String>>>,
+    /// What each kept media file came to — its bytes, its pixels, its type —
+    /// by the owner and the path it was kept under. A row asks for this as it
+    /// draws, and reading it means opening the file; the same picture is drawn
+    /// by every frame of a scroll, so it is read once.
+    media: Arc<std::sync::Mutex<HashMap<(String, String), Option<KeptMedia>>>>,
+}
+
+/// What a media file this client keeps came to: the size the screen lays a row
+/// out by, and the type it draws it as. Read once from the file and kept, so a
+/// row that redraws does not read it again.
+#[derive(Debug, Clone, Copy)]
+struct KeptMedia {
+    bytes: u64,
+    pixels: Option<(u32, u32)>,
+    kind: Option<&'static str>,
 }
 
 impl Prompts {
@@ -1658,6 +1673,7 @@ impl Prompts {
             replicas: Arc::default(),
             unsent: Arc::default(),
             disk: Arc::default(),
+            media: Arc::default(),
         }
     }
 
@@ -1991,6 +2007,50 @@ impl Prompts {
             .ok_or_else(|| ApiError::Other(format!("unknown character `{character}`")))
     }
 
+    /// What a media file this client keeps came to, read once: the file is
+    /// opened for its size, its pixels and its type the first time a row draws
+    /// it, and every frame after that takes the answer already here.
+    ///
+    /// A row asks for this as it draws — on the screen's own thread — so the
+    /// file is read once per picture and never once per frame.
+    fn kept_media(&self, agent_id: &str, path: &str) -> Option<KeptMedia> {
+        let relative = path.trim_start_matches('/');
+        let key = (agent_id.to_string(), relative.to_string());
+        {
+            let held = self
+                .media
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(known) = held.get(&key) {
+                return *known;
+            }
+        }
+        let read = self.read_kept_media(agent_id, relative);
+        self.media
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key, read);
+        read
+    }
+
+    /// The file itself, read: its bytes, its pixels when it is an image, and
+    /// its type. None when this client does not keep it.
+    fn read_kept_media(&self, agent_id: &str, relative: &str) -> Option<KeptMedia> {
+        let kept = self.cache.media(agent_id, relative)?;
+        let bytes = std::fs::metadata(&kept).ok()?.len();
+        let pixels = image::image_dimensions(&kept).ok();
+        let kind = std::fs::File::open(&kept).ok().and_then(|mut file| {
+            let mut head = [0u8; 256];
+            let read = std::io::Read::read(&mut file, &mut head).ok()?;
+            ride_runtime::media_type(&head[..read])
+        });
+        Some(KeptMedia {
+            bytes,
+            pixels,
+            kind,
+        })
+    }
+
     /// What this client already knows about the media `paths` it keeps: read
     /// from the files themselves, nothing asked of anyone. A path whose file
     /// has not been kept yet is left out.
@@ -2019,18 +2079,11 @@ impl Prompts {
         let mut kinds = HashMap::new();
         for path in paths {
             let relative = path.trim_start_matches('/');
-            let Some(kept) = self.cache.media(agent_id, relative) else {
-                continue;
-            };
-            let Ok(mut file) = std::fs::File::open(&kept) else {
-                continue;
-            };
-            let mut head = [0u8; 256];
-            let Ok(read) = std::io::Read::read(&mut file, &mut head) else {
-                continue;
-            };
-            if let Some(media_type) = ride_runtime::media_type(&head[..read]) {
-                kinds.insert(relative.to_string(), media_type);
+            if let Some(kind) = self
+                .kept_media(agent_id, relative)
+                .and_then(|kept| kept.kind)
+            {
+                kinds.insert(relative.to_string(), kind);
             }
         }
         kinds
@@ -2039,13 +2092,11 @@ impl Prompts {
     /// What this client's kept copy of one media file says: its bytes, and an
     /// image's pixels; none when the file has not been kept here yet.
     pub fn held_stat(&self, agent_id: &str, path: &str) -> Option<AssetStat> {
-        let kept = self.cache.media(agent_id, path.trim_start_matches('/'))?;
-        let bytes = std::fs::metadata(&kept).ok().map(|meta| meta.len());
-        let dims = image::image_dimensions(&kept).ok();
-        bytes.map(|bytes| AssetStat {
-            width: dims.map(|(width, _)| width),
-            height: dims.map(|(_, height)| height),
-            bytes: Some(bytes),
+        let kept = self.kept_media(agent_id, path)?;
+        Some(AssetStat {
+            width: kept.pixels.map(|(width, _)| width),
+            height: kept.pixels.map(|(_, height)| height),
+            bytes: Some(kept.bytes),
         })
     }
 
@@ -2089,13 +2140,14 @@ impl Prompts {
         let id = *history.ids().get(index)?;
         let records = self.record_held(agent, id)?;
         let (record, _) = records.split_first()?;
-        let live = history.live_data();
-        let answers = crate::view::answers(crate::view::record_results(&records), &live.returned);
-        let running = crate::view::Running {
-            started: &live.tool_started,
-            output: &live.tool_output,
-            waiting: live.waiting.is_some(),
-        };
+        // A row reads the live state beside it, not a copy of it: this runs
+        // once per row drawn, on the screen's own thread, and building the
+        // state whole would clone every tool's output for every row.
+        let answers = crate::view::answers(
+            crate::view::record_results(&records),
+            history.returned_borrowed().values(),
+        );
+        let running = history.running();
         let paths = media_paths(&records);
         let mut sizes = self.held_stats(agent, &paths);
         // What the daemon reported is there even before this client keeps the
@@ -2798,6 +2850,29 @@ impl History {
         );
         let _ = write!(stamp, "{}|{}|", self.live.tasks.len(), self.inbox().len());
         stamp
+    }
+
+    /// What a row draws of the live state beside it, borrowed rather than
+    /// built: a screen asks this once per row it draws, and building the state
+    /// whole — cloning the inbox, every tool's output and every task — costs
+    /// the whole screen's worth for each one of them.
+    pub fn running(&self) -> crate::view::Running<'_> {
+        crate::view::Running {
+            started: &self.live.tool_started,
+            output: &self.live.tool_output,
+            waiting: self.live.waiting.is_some(),
+        }
+    }
+
+    /// What the running tools already returned, before their turn is
+    /// recorded: borrowed, for the same reason as [`Self::running`].
+    pub fn returned_borrowed(&self) -> &BTreeMap<String, ToolResult> {
+        &self.live.returned
+    }
+
+    /// Whether the run waits on a question now.
+    pub fn waiting_now(&self) -> bool {
+        self.live.waiting.is_some()
     }
 
     /// The live state beside the rows, as the ephemeral store has it.
