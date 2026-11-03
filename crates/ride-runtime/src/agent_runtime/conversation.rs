@@ -1079,6 +1079,75 @@ impl Conversation {
         snap.written = Some(Instant::now());
         Ok(())
     }
+
+    /// The tool results whose call is one of `calls`, read whole: a row that
+    /// lists a call draws what it returned under it. The document keeps no
+    /// index from a call to its results, so the conversation is walked — but
+    /// only each record's own fields are read on the way, and a record that
+    /// is not a tool result of one of these calls is never read whole.
+    pub(crate) fn tool_results_of(&self, calls: &[Uuid]) -> Vec<prompts::Model> {
+        let want: std::collections::HashSet<&Uuid> = calls.iter().collect();
+        let records = self.doc.get_map(RECORDS);
+        let mut out = Vec::new();
+        for id in order_ids_of(&self.doc) {
+            let Some(loro::ValueOrContainer::Container(Container::Map(map))) = records.get(&id)
+            else {
+                continue;
+            };
+            let Some(fields) = fields_of(&map) else {
+                continue;
+            };
+            let parent = fields
+                .get("parent_id")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|parent| Uuid::parse_str(parent).ok());
+            if !parent.is_some_and(|parent| want.contains(&parent)) {
+                continue;
+            }
+            if let Some(record) = record_of(&map) {
+                out.push(record);
+            }
+        }
+        out
+    }
+
+    /// What the conversation was counted, added up, without reading a single
+    /// record's content. The numbers live in each record's own fields; the
+    /// blocks — the bulk of it — are never touched. A conversation of
+    /// thousands of records is summed this way at a fraction of the cost of
+    /// reading it whole, and reading it whole is what a listing of agents
+    /// used to do on every change.
+    pub(crate) fn spent(&self) -> super::Spent {
+        let records = self.doc.get_map(RECORDS);
+        let mut spent = super::Spent::default();
+        for id in order_ids_of(&self.doc) {
+            let Some(loro::ValueOrContainer::Container(Container::Map(map))) = records.get(&id)
+            else {
+                continue;
+            };
+            let Some(fields) = fields_of(&map) else {
+                continue;
+            };
+            // An answer still being written has not been counted yet: its
+            // numbers are the provider's report of a request still running.
+            if fields.get("state").and_then(serde_json::Value::as_str) == Some("writing") {
+                continue;
+            }
+            let count = |key: &str| {
+                fields
+                    .get(key)
+                    .and_then(serde_json::Value::as_u64)
+                    .map(|count| u32::try_from(count).unwrap_or(u32::MAX))
+            };
+            spent.add(ride_ai::Usage {
+                input_tokens: count("input_tokens"),
+                output_tokens: count("output_tokens"),
+                cache_read_tokens: count("cache_read_tokens"),
+                cache_write_tokens: count("cache_write_tokens"),
+            });
+        }
+        spent
+    }
 }
 
 /// Reads the conversation kept under `dir` into a fresh document: its
@@ -1871,6 +1940,38 @@ mod tests {
         }
     }
 
+    /// The same record, counted as a provider reported it.
+    fn counted(n: u128, input: u32, output: u32, state: State) -> prompts::Model {
+        prompts::Model {
+            input_tokens: Some(input),
+            output_tokens: Some(output),
+            state,
+            ..record(n)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_spend_is_summed_without_reading_the_records_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let conversation = Conversation::open(dir.path()).await.unwrap();
+        conversation
+            .append(&counted(1, 100, 10, State::Done))
+            .await
+            .unwrap();
+        conversation
+            .append(&counted(2, 200, 20, State::Done))
+            .await
+            .unwrap();
+        // An answer still being written is not spent yet.
+        conversation
+            .append(&counted(3, 400, 40, State::Writing))
+            .await
+            .unwrap();
+
+        let spent = conversation.spent();
+        assert_eq!(spent.input_tokens, Some(300));
+        assert_eq!(spent.output_tokens, Some(30));
+    }
     #[tokio::test]
     async fn what_was_written_since_the_snapshot_is_read_back() {
         let dir = tempfile::tempdir().unwrap();

@@ -264,36 +264,29 @@ impl History {
     }
 
     /// What the requests that wrote the whole conversation were counted,
-    /// added up, but for a record still being written.
+    /// added up, but for a record still being written. The numbers come out
+    /// of each record's own fields, so the conversation is never read whole
+    /// for them — a listing of agents asks this on every change.
     pub(crate) async fn spent(&self) -> Result<Spent, RideError> {
-        let mut spent = Spent::default();
-        for record in self.conversation.entries() {
-            match record.usage() {
-                Some(usage) if record.state != super::State::Writing => spent.add(usage),
-                _ => {}
-            }
-        }
-        Ok(spent)
+        Ok(self.conversation.spent())
     }
 
     /// The records of `ids`, with the tool results their calls returned:
-    /// what a row needs to draw itself.
+    /// what a row needs to draw itself. A record is read by its own id, so a
+    /// page of a long conversation costs the page rather than the whole of
+    /// the conversation it sits in.
     pub async fn records_by_ids(&self, ids: &[Uuid]) -> Result<Vec<prompts::Model>, RideError> {
         let want: HashSet<Uuid> = ids.iter().copied().collect();
-        let mut out: Vec<prompts::Model> = self
-            .conversation
-            .entries()
-            .into_iter()
-            .filter(|record| {
-                if is_tool_result(record) {
-                    record
-                        .parent_id
-                        .is_some_and(|parent| want.contains(&parent))
-                } else {
-                    want.contains(&record.id)
-                }
-            })
-            .collect();
+        let mut out: Vec<prompts::Model> = Vec::with_capacity(want.len());
+        for id in &want {
+            if let Some(record) = self.conversation.record(*id) {
+                out.push(record);
+            }
+        }
+        // A tool result draws under the call that made it, so the page's
+        // calls bring theirs.
+        let calls: Vec<Uuid> = want.iter().copied().collect();
+        out.extend(self.conversation.tool_results_of(&calls));
         out.sort_by_key(|record| (record.created_at, record.id));
         Ok(out)
     }
