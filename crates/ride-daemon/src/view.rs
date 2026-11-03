@@ -133,7 +133,7 @@ pub struct ChatPart {
     /// What the call said beyond its line, when it says more: a sub-agent's
     /// brief.
     pub detail: Option<String>,
-    /// The machine a call ran on, when it named one, and the budget it was
+    /// The anchor a call ran on, when it named one, and the budget it was
     /// given in milliseconds.
     pub connection: Option<String>,
     pub budget_ms: Option<u64>,
@@ -710,10 +710,7 @@ fn tool_semantics(name: &str, input: &Value, result: Option<&Value>, part: &mut 
         .as_array()
         .map_or(0, |list| list.len() as u32);
     part.budget_ms = input["timeout_ms"].as_u64();
-    part.connection = input["connect_id"]
-        .as_str()
-        .map(|id| id.split('-').next().unwrap_or(id).to_string())
-        .filter(|id| !id.is_empty());
+    part.connection = field(input, "dispatch_anchor");
     part.detail = match name {
         "sub_agent" | "agent" => field(input, "prompt"),
         _ => None,
@@ -750,6 +747,11 @@ fn tool_verb(name: &str, input: &Value) -> Option<&'static str> {
         "sub_agents" | "agents" => "list-agents",
         "logs" => "logs",
         "instructions" => "instructions",
+        "dispatch_anchors" => match input["action"].as_str() {
+            Some("set") => "anchors-set",
+            Some("delete") => "anchors-delete",
+            _ => "anchors-list",
+        },
         "story" => match input["action"].as_str() {
             Some("read") => "script-read",
             Some("publish") => "script-publish",
@@ -861,6 +863,21 @@ fn tool_target(
                 None,
                 None,
             )
+        }
+        "dispatch_anchors" => {
+            if matches!(input["action"].as_str(), Some("set" | "delete")) {
+                return (field(input, "name"), None, None);
+            }
+            let names = answered
+                .and_then(|held| held["anchors"].as_array())
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|anchor| field(anchor, "name"))
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                })
+                .filter(|joined| !joined.is_empty());
+            (names, None, None)
         }
         "sources" => {
             if matches!(input["action"].as_str(), Some("set" | "remove")) {

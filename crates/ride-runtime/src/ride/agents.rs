@@ -251,7 +251,6 @@ impl Ride {
             runtime.stop().await;
         }
         for id in &family {
-            self.contexts.remove(id).await;
             self.remove_agent_files(id).await;
             let _ = self.changes.send(id.clone());
         }

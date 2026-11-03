@@ -1,8 +1,7 @@
-//! What agents read from disk: markdown files under `.agents/<kind>`. Skills
-//! are `skills/<name>/SKILL.md` under the directory an agent works in; command
-//! templates are `commands/<name>.md` in the workspace and then the user's
-//! home. A file may open with YAML frontmatter between two `---` lines, whose
-//! `description` says what the file is for.
+//! What agents read from disk: markdown files under `.agents/`. Skills are
+//! `skills/<name>/SKILL.md` under the directory an agent works in, and then
+//! the machine's own. A file may open with YAML frontmatter between two `---`
+//! lines, whose `description` says what the file is for.
 
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -38,32 +37,27 @@ struct Frontmatter {
 }
 
 /// Skills under `root/.agents/skills`, by name: each folder holding a
-/// `SKILL.md`. Instructions are read from the directory an agent works in, so
-/// this one does not fall back to the user's home.
+/// `SKILL.md`, and then the machine's own `~/.agents/skills` for the names
+/// the directory does not have. A skill of a repository is how work there is
+/// done, so it wins its name against the machine's.
 pub fn skills_at(root: &Path) -> Vec<Doc> {
-    docs(&[root.join(AGENTS_DIR).join("skills")], |entry| {
+    let mut dirs = vec![root.join(AGENTS_DIR).join("skills")];
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        let home = PathBuf::from(home).join(AGENTS_DIR).join("skills");
+        if home != dirs[0] {
+            dirs.push(home);
+        }
+    }
+    skills_under(&dirs)
+}
+
+/// The skills under `dirs`, by name: the first directory to name one wins.
+fn skills_under(dirs: &[PathBuf]) -> Vec<Doc> {
+    docs(dirs, |entry| {
         let file = entry.join("SKILL.md");
         let name = entry.file_name()?.to_string_lossy().into_owned();
         file.is_file().then_some((name, file))
     })
-}
-
-/// The command templates, by name: each `.md` file of `commands`, named by
-/// its file name in lower case.
-pub(crate) fn commands(root: &Path) -> Vec<Doc> {
-    docs(&dirs(root, "commands"), |entry| {
-        let name = entry.file_stem()?.to_string_lossy().to_lowercase();
-        (entry.extension()? == "md").then(|| (name, entry.to_path_buf()))
-    })
-}
-
-/// Where docs of `kind` are kept, in the order they are searched.
-fn dirs(root: &Path, kind: &str) -> Vec<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    std::iter::once(root.to_path_buf())
-        .chain(home)
-        .map(|dir| dir.join(AGENTS_DIR).join(kind))
-        .collect()
 }
 
 /// The docs under `dirs`, by name. `locate` names the doc an entry holds, and

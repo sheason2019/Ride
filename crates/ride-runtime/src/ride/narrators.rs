@@ -201,7 +201,6 @@ impl Ride {
             {
                 self.delete_agent(&worker.id).await?;
             }
-            self.contexts.remove(id).await;
             self.remove_agent_files(id).await;
             let _ = self.changes.send(id.into());
             Ok(id.into())

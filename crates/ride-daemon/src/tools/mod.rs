@@ -4,11 +4,11 @@
 //! run where its call says, and `connections`, run in place: where a call can
 //! run.
 
+mod anchors;
 mod attach;
 mod dispatch_tool;
 mod media;
 mod reload;
-mod relocate;
 mod sources;
 
 pub use dispatch_tool::{BashOutcome, ImageOutcome};
@@ -26,21 +26,19 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Weak};
 
-/// The server's entry in the `connections` tool output.
-const SERVER_DESCRIPTION: &str = "运行这个 workspace 的服务器——不带 `connect_id` 的调用\
-    直接在服务器上执行。";
+/// The `connections` tool says where the daemon itself runs, since its own
+/// client serves it like any other machine, and a model reading the list
+/// should not take it for a stranger.
+const SERVER_TIPS: &str = "其中 `role: \"server\"` 的那条就是运行这个 workspace 的服务器本身：\
+    它不是外部机器，而是 daemon 自己的 client 所用的连接。屏掉它不会让任何调用更快。";
 
 /// What an agent of `workspace` is offered by the daemon: the dispatch tools,
-/// each run where its call says, then `connections`, `move`, `media`,
-/// `attach` and (for an agent that is not a sub-agent) `reload`.
+/// each run where its anchor says, then `connections`, `dispatch_anchors`,
+/// `media`, `attach` and (for an agent that is not a sub-agent) `reload`.
 pub(crate) fn offered(ride: Weak<Ride>, connections: Connections) -> Offered {
     Arc::new(move |caller: Caller, updates| {
         let upgraded = ride.upgrade();
-        let contexts = upgraded.as_ref().map(|ride| ride.contexts());
-        let server_root = upgraded
-            .as_ref()
-            .map(|ride| ride.root.clone())
-            .unwrap_or_default();
+        let anchors = upgraded.as_ref().map(|ride| ride.anchors());
         let media_ride = upgraded
             .as_ref()
             .map_or_else(|| ride.clone(), |ride| Arc::downgrade(ride));
@@ -55,8 +53,7 @@ pub(crate) fn offered(ride: Weak<Ride>, connections: Connections) -> Offered {
                 let dispatched = Dispatched::new(
                     tool.as_ref(),
                     connections.clone(),
-                    contexts.clone(),
-                    server_root.clone(),
+                    anchors.clone(),
                     caller.clone(),
                 );
                 ride_runtime::tools::in_place(Box::new(dispatched), updates.clone())
@@ -70,12 +67,11 @@ pub(crate) fn offered(ride: Weak<Ride>, connections: Connections) -> Offered {
             updates.clone(),
         ));
         tools.push(ride_runtime::tools::in_place(
-            Box::new(relocate::Move {
-                contexts,
-                connections: connections.clone(),
-                caller: caller.clone(),
-                server_root,
-            }),
+            Box::new(anchors::Anchors::new(
+                media_ride.clone(),
+                connections.clone(),
+                caller.clone(),
+            )),
             updates.clone(),
         ));
         if !caller.subagent {
@@ -119,7 +115,7 @@ struct ConnectionsOutcome {
 
 #[derive(Serialize)]
 struct ServerEntry {
-    description: &'static str,
+    tips: &'static str,
     os: &'static str,
     arch: &'static str,
 }
@@ -132,7 +128,7 @@ impl ConnectionsTool {
     fn answer(&self) -> Answer {
         let outcome = ConnectionsOutcome {
             server: ServerEntry {
-                description: SERVER_DESCRIPTION,
+                tips: SERVER_TIPS,
                 os: std::env::consts::OS,
                 arch: std::env::consts::ARCH,
             },
@@ -145,10 +141,11 @@ impl ConnectionsTool {
 
 impl TypedTool for ConnectionsTool {
     const NAME: &'static str = "connections";
-    const DESCRIPTION: &'static str = "列出 `server`（省略 `connect_id` 时使用）和活跃的客户端 \
-        `connections`：`connect_id`、`machine`、`cwd`、`os` 与 `arch`。`machine` 是机器的稳定标识，\
-        客户端重连或重启后不变——选机器时优先用它（工具的 `connect_id` 参数也接受它）。\
-        按 `os` 选择命令语法；android/ios 连接不能运行文件和 shell 工具。";
+    const DESCRIPTION: &'static str = "列出这个 workspace 的机器：`server`（运行 daemon 的那台，\
+        `tips` 说明它为什么也在列表里）和活跃的客户端 `connections`，每条给出 `connect_id`、`role`、\
+        `machine`、`cwd`、`os` 与 `arch`。`machine` 是机器的稳定标识，客户端重连或重启后不变——\
+        `dispatch_anchors` 的 `machine` 要的就是它。按 `os` 选择命令语法；android/ios 连接不能运行\
+        文件和 shell 工具。";
     type Input = NoInput;
 
     fn execute(&self, _: NoInput) -> BoxStream<'_, ToolEvent> {
@@ -188,7 +185,7 @@ mod tests {
             "grep",
             "glob",
             "connections",
-            "move",
+            "dispatch_anchors",
             "instructions",
             "media",
             "attach",

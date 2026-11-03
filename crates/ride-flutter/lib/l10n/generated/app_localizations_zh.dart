@@ -318,6 +318,24 @@ class AppLocalizationsZh extends AppLocalizations {
   String get toolInstructionsReading => '正在读取说明';
 
   @override
+  String get toolAnchorsList => '查看了锚点';
+
+  @override
+  String get toolAnchorsListing => '正在查看锚点';
+
+  @override
+  String get toolAnchorsSet => '设定了锚点';
+
+  @override
+  String get toolAnchorsSetting => '正在设定锚点';
+
+  @override
+  String get toolAnchorsDelete => '删除了锚点';
+
+  @override
+  String get toolAnchorsDeleting => '正在删除锚点';
+
+  @override
   String get toolReferenceViewed => '查看了图片';
 
   @override

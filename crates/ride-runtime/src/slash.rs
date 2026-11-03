@@ -1,43 +1,25 @@
 //! Slash commands: a line that opens with `/` names a command instead of being
-//! a message. The built-in ones are things ride does to an agent. The rest are
-//! templates: markdown files under
-//! `.agents/commands`, in the workspace or the user's home, named by their
-//! file name, read when the workspace opens and again on each reload. A
-//! template's body, with the arguments in it, is sent to the agent as a
-//! message.
+//! a message. The commands are ride's own — the ones it does to an agent —
+//! and nothing else: templates on disk are not read, since what an agent
+//! follows is what `instructions` reads, not a file the user has to place.
 //!
 //! What a client does on its own, such as quitting, or picking the record a
 //! rewind goes back to, is the client's; it runs the built-in with what it
 //! picked.
 
 use crate::agent_runtime::{InboxItem, SenderInfo};
-use crate::docs;
 use crate::error::RideError;
 use crate::ride::Ride;
-use ride_ai::ContentBlock;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use uuid::Uuid;
-
-/// Where a template takes its arguments. A template without it takes them
-/// after its body.
-const ARGUMENTS: &str = "$ARGUMENTS";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Command {
     pub name: String,
     pub description: String,
     pub usage: String,
-    pub kind: Kind,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Kind {
-    Builtin(Builtin),
-    /// The template's body.
-    Template(String),
+    pub kind: Builtin,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,29 +97,17 @@ pub enum Slashed {
     Done,
 }
 
-/// The built-in commands, then the templates on disk now by name. A template
-/// named like a built-in is not offered.
-fn commands(root: &Path) -> Vec<Command> {
-    let builtins = BUILTINS.map(|(builtin, name, usage, description)| Command {
-        name: name.to_string(),
-        description: description.to_string(),
-        usage: usage.to_string(),
-        kind: Kind::Builtin(builtin),
-    });
-    let templates = docs::commands(root)
+/// The built-in commands, in the order they are offered.
+fn commands() -> Vec<Command> {
+    BUILTINS
+        .map(|(builtin, name, usage, description)| Command {
+            name: name.to_string(),
+            description: description.to_string(),
+            usage: usage.to_string(),
+            kind: builtin,
+        })
         .into_iter()
-        .filter(|doc| !BUILTINS.iter().any(|(_, name, ..)| *name == doc.name))
-        .map(|doc| Command {
-            usage: if doc.body.contains(ARGUMENTS) {
-                format!("/{} <arguments>", doc.name)
-            } else {
-                format!("/{}", doc.name)
-            },
-            name: doc.name,
-            description: doc.description,
-            kind: Kind::Template(doc.body),
-        });
-    builtins.into_iter().chain(templates).collect()
+        .collect()
 }
 
 /// The command a line names, and its arguments; `None` when the line is a
@@ -153,39 +123,23 @@ pub fn first_arg(args: &str) -> Option<&str> {
     args.split_whitespace().next()
 }
 
-/// A template's body with its arguments in.
-fn expand(body: &str, args: &str) -> String {
-    if body.contains(ARGUMENTS) {
-        body.replace(ARGUMENTS, args)
-    } else if args.is_empty() {
-        body.to_string()
-    } else {
-        format!("{body}\n\n{args}")
-    }
+/// The commands there are: ride's own, made once, since nothing on disk
+/// changes them.
+pub struct Slash {
+    commands: Arc<Vec<Command>>,
 }
 
-/// The commands of a workspace, as they were read when it opened or last
-/// reloaded.
-pub struct Slash {
-    commands: RwLock<Arc<Vec<Command>>>,
+impl Default for Slash {
+    fn default() -> Self {
+        Self {
+            commands: Arc::new(commands()),
+        }
+    }
 }
 
 impl Slash {
-    pub(crate) fn load(root: &Path) -> Self {
-        Self {
-            commands: RwLock::new(Arc::new(commands(root))),
-        }
-    }
-
-    pub(crate) fn reload(&self, root: &Path) {
-        *self.commands.write().expect("commands lock poisoned") = Arc::new(commands(root));
-    }
-
     pub fn list(&self) -> Arc<Vec<Command>> {
-        self.commands
-            .read()
-            .expect("commands lock poisoned")
-            .clone()
+        self.commands.clone()
     }
 
     /// Runs the command `line` names on agent `id` of `ride`. A template's
@@ -212,15 +166,7 @@ impl Slash {
             Err(err) => return Err(err),
         };
         let story_id = id;
-        let builtin = match command.kind {
-            Kind::Template(body) => {
-                let text = expand(&body, args);
-                let prompt = InboxItem::Prompt(vec![ContentBlock::Text { text }]);
-                agent.send(prompt, sender).await?;
-                return Ok(Slashed::Sent);
-            }
-            Kind::Builtin(builtin) => builtin,
-        };
+        let builtin = command.kind;
         let usage = || RideError::Usage {
             usage: command.usage.clone(),
         };
@@ -358,38 +304,13 @@ mod tests {
     }
 
     #[test]
-    fn arguments_go_where_the_template_puts_them_or_after_it() {
-        assert_eq!(expand("Review $ARGUMENTS now", "a.rs"), "Review a.rs now");
-        assert_eq!(expand("Review", "a.rs"), "Review\n\na.rs");
-        assert_eq!(expand("Review", ""), "Review");
-    }
-
-    #[test]
-    fn templates_follow_the_builtins_and_cannot_replace_them() {
-        let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join(".agents/commands");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("Review.md"),
-            "---\ndescription: Review a file\n---\nReview $ARGUMENTS\n",
-        )
-        .unwrap();
-        std::fs::write(dir.join("compact.md"), "not the builtin").unwrap();
-        std::fs::write(dir.join("notes.txt"), "not a command").unwrap();
-
-        let listed = commands(root.path());
+    fn only_the_builtins_are_offered() {
+        let listed = commands();
         let names: Vec<_> = listed.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(names[..5], ["new", "compact", "rewind", "fork", "models"]);
-        let review = listed.iter().find(|c| c.name == "review").unwrap();
-        assert_eq!(review.description, "Review a file");
-        assert_eq!(review.usage, "/review <arguments>");
-        assert_eq!(review.kind, Kind::Template("Review $ARGUMENTS".into()));
         assert_eq!(
-            listed
-                .iter()
-                .filter(|c| c.name == "compact" || c.name == "notes")
-                .count(),
-            1
+            names,
+            ["new", "compact", "rewind", "fork", "models", "effort"]
         );
+        assert!(listed.iter().all(|c| c.usage.starts_with('/')));
     }
 }

@@ -40,6 +40,10 @@ pub struct UnknownTask;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Connection {
     pub connect_id: String,
+    /// `server` for the daemon's own machine — the client it runs inside
+    /// itself, through which its dispatch calls travel like any other — and
+    /// `client` for a connected one.
+    pub role: &'static str,
     /// The machine the client declared, empty when it declared none: such a
     /// connection stands as its own machine, for nothing else tells two
     /// machines of one make apart, and guessing would run a call on the
@@ -79,6 +83,9 @@ pub struct Connections {
 
 #[derive(Default)]
 struct Links {
+    /// The machine key of the daemon itself, once it knows it: the one
+    /// connection whose calls never leave this process.
+    server: Option<String>,
     /// The current link of each connection, by `connect_id`.
     links: HashMap<String, Link>,
     /// The calls not yet ended, by task id.
@@ -126,6 +133,12 @@ struct Owed {
 }
 
 impl Connections {
+    /// Notes the machine key of the daemon itself, so `list` can say which
+    /// of the connections is the server's own.
+    pub(crate) fn declare_server(&self, machine: &str) {
+        self.lock().server = Some(machine.to_string());
+    }
+
     /// The feed of `connect_id` comes up, serving `machine` (declared by
     /// the client, `None` when it said nothing), working in `cwd` on
     /// `os`/`arch`, and replaces any older feed of the same connection for
@@ -206,12 +219,16 @@ impl Connections {
 
     /// Every live connection, by `connect_id`.
     pub fn list(&self) -> Vec<Connection> {
-        let mut listed: Vec<Connection> = self
-            .lock()
+        let state = self.lock();
+        let mut listed: Vec<Connection> = state
             .links
             .values()
             .map(|link| Connection {
                 connect_id: link.connect_id.clone(),
+                role: match (&state.server, &link.machine) {
+                    (Some(server), Some(machine)) if server == machine => "server",
+                    _ => "client",
+                },
                 machine: link.machine.clone().unwrap_or_default(),
                 cwd: link.cwd.clone(),
                 os: link.os.clone(),

@@ -7,6 +7,7 @@ use serde_json::json;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::run;
+use super::serve_own_client;
 use super::server::{Attachment, STALE_AFTER, UnknownTask};
 use super::{Call, Connections, Frame, FrameStream, Message, Request};
 
@@ -379,4 +380,44 @@ async fn a_heartbeat_keeps_a_quiet_link_alive() {
 
     // A ping nothing answers: no link of that connection stands.
     assert!(!connections.ping("c2"));
+}
+
+/// A call's whole budget, for a test that expects it to come back.
+const BUDGET: Duration = Duration::from_secs(10);
+
+#[tokio::test]
+async fn the_daemon_serves_itself_as_one_machine_among_the_others() {
+    // The server's own client holds a feed like a client process does, so a
+    // call to the daemon's machine travels the road every other call
+    // travels: no branch in dispatch, and the sweeper holds that feed to
+    // the same heartbeat as the rest.
+    let connections = Connections::default();
+    let root = tempfile::tempdir().unwrap();
+    let own = serve_own_client(
+        &connections,
+        "c-server",
+        "linux-x86_64-own",
+        &root.path().display().to_string(),
+        &root.path().display().to_string(),
+    );
+    let listed = connections.list();
+    let server = listed
+        .iter()
+        .find(|link| link.connect_id == "c-server")
+        .expect("the server's own link is listed");
+    assert_eq!(server.role, "server");
+    assert_eq!(server.machine, "linux-x86_64-own");
+    assert!(listed.iter().filter(|link| link.role == "client").count() == 0);
+
+    // A call named by the machine runs here, in this process, through the
+    // feed the daemon holds for itself.
+    let (out, ended) =
+        settle(connections.dispatch("linux-x86_64-own", bash("echo hi"), BUDGET)).await;
+    assert!(out.contains("hi"), "{out:?} {ended:?}");
+    assert!(matches!(ended, Frame::Done(_)), "{ended:?}");
+
+    // And it is a link like the others: taken down when it goes quiet.
+    connections.sweep(Instant::now() + STALE_AFTER + Duration::from_secs(1));
+    assert!(connections.list().is_empty());
+    drop(own);
 }

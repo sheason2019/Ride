@@ -27,8 +27,7 @@ pub use ride::logs::page_of as log_page;
 pub use ride::logs::{LogEntry, LogFilter, LogKind, LogPage, LogScope, LogSource};
 pub use ride::media::{MAX_MEDIA_BYTES, MAX_VIDEO_BYTES, image_type, is_safe_relative, media_type};
 pub use ride::{
-    AgentContexts, AgentSelf, ImportSummary, MemoryNode, PersonaState, Ride, ToolContext,
-    memory_tree,
+    AgentSelf, Anchor, DispatchAnchors, ImportSummary, MemoryNode, PersonaState, Ride, memory_tree,
 };
 pub use ride_agent::{AgentError, Status};
 pub use tools::ToolOutputDelta;

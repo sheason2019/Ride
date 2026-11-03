@@ -12,7 +12,7 @@ use std::sync::Arc;
 use axum::Router;
 
 use crate::config::RidePaths;
-use crate::connection::Connections;
+use crate::connection::{Connections, OwnClient, connect_id, serve_own_client};
 use crate::credential::{self, AuthState, auth_middleware};
 use crate::http::Failure;
 use crate::{
@@ -114,6 +114,9 @@ pub struct Daemon {
     _claim: File,
     /// Where the holder describes itself: pid and URL, beside the claim.
     holder: std::path::PathBuf,
+    /// The daemon's own client: the feed through which the server runs its
+    /// own dispatch tools, held for as long as the daemon serves.
+    _own_client: OwnClient,
     pub port: u16,
 }
 
@@ -160,6 +163,22 @@ impl Daemon {
             tools::offered(ride, connections.clone())
         })
         .await?;
+        // The daemon serves itself as one machine among the others: its own
+        // client holds a feed here, so a call naming the server's anchor
+        // travels the same road as a call to any client, and the sweeper
+        // holds that feed to the same heartbeat.
+        let _own_client = serve_own_client(
+            &connections,
+            &format!("{}-server", connect_id()),
+            &format!(
+                "{}-{}-{}",
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+                paths.machine_id()
+            ),
+            &root.display().to_string(),
+            &root.display().to_string(),
+        );
         // Held beside the router's state: a stop flushes the conversations
         // the service would drop with it.
         let workspace_clone = workspace.clone();
@@ -191,6 +210,7 @@ impl Daemon {
             workspace: workspace_clone,
             _claim: claim,
             holder: paths.daemon_holder(),
+            _own_client,
             port: addr.port(),
         };
         daemon.announce();

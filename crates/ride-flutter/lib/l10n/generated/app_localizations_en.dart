@@ -324,6 +324,24 @@ class AppLocalizationsEn extends AppLocalizations {
   String get toolInstructionsReading => 'Reading instructions';
 
   @override
+  String get toolAnchorsList => 'Listed the anchors';
+
+  @override
+  String get toolAnchorsListing => 'Listing the anchors';
+
+  @override
+  String get toolAnchorsSet => 'Set an anchor';
+
+  @override
+  String get toolAnchorsSetting => 'Setting an anchor';
+
+  @override
+  String get toolAnchorsDelete => 'Deleted an anchor';
+
+  @override
+  String get toolAnchorsDeleting => 'Deleting an anchor';
+
+  @override
   String get toolReferenceViewed => 'Viewed an image';
 
   @override

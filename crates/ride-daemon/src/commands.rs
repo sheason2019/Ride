@@ -2,7 +2,7 @@
 //! them in. Running one is a command like any other: it is written into the
 //! agent's store and answered there.
 
-use ride_runtime::slash::{Builtin, Command, Kind};
+use ride_runtime::slash::{Builtin, Command};
 use serde::Serialize;
 
 /// Which side answers a command.
@@ -75,10 +75,10 @@ impl Menu {
         };
         let daemon = daemon.into_iter().map(|c| MenuItem {
             kind: match c.kind {
-                Kind::Builtin(Builtin::New) => MenuKind::New,
-                Kind::Builtin(Builtin::Models) => MenuKind::Models,
-                Kind::Builtin(Builtin::Rewind) => MenuKind::Rewind,
-                Kind::Builtin(Builtin::Fork) => MenuKind::Fork,
+                Builtin::New => MenuKind::New,
+                Builtin::Models => MenuKind::Models,
+                Builtin::Rewind => MenuKind::Rewind,
+                Builtin::Fork => MenuKind::Fork,
                 _ => MenuKind::Daemon,
             },
             name: c.name,
@@ -196,7 +196,7 @@ pub fn complete_line(input: &str, name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ride_runtime::slash::{Builtin, Kind};
+    use ride_runtime::slash::Builtin;
 
     fn menu() -> Menu {
         Menu::new(vec![
@@ -204,13 +204,13 @@ mod tests {
                 name: "new".into(),
                 description: "Create".into(),
                 usage: "/new [name]".into(),
-                kind: Kind::Builtin(Builtin::New),
+                kind: Builtin::New,
             },
             Command {
                 name: "compact".into(),
                 description: "Compact".into(),
                 usage: "/compact".into(),
-                kind: Kind::Builtin(Builtin::Compact),
+                kind: Builtin::Compact,
             },
         ])
     }

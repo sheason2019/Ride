@@ -1,7 +1,7 @@
 //! A ride: many agents together. Where it is, what its agents run on, and its
-//! slash commands. It reloads what is read from disk: the config and the
-//! commands. Each agent runs as its own [`AgentRuntime`], with its history,
-//! made on its first use and kept until it is deleted.
+//! slash commands. It reloads what is read from disk: the config. Each agent
+//! runs as its own [`AgentRuntime`], with its history, made on its first use
+//! and kept until it is deleted.
 //!
 //! [`AgentRuntime`]: crate::agent_runtime::AgentRuntime
 
@@ -14,9 +14,9 @@ pub(crate) mod narrators;
 pub(crate) mod self_state;
 pub use bundle::ImportSummary;
 pub use self_state::{AgentSelf, MemoryNode, PersonaState, memory_tree};
+mod anchors;
 pub(crate) mod stories;
-mod tool_context;
-pub use tool_context::{AgentContexts, ToolContext};
+pub use anchors::{Anchor, DispatchAnchors};
 
 use crate::agent_runtime::{AgentRuntime, Settings};
 use crate::config::RideConfig;
@@ -52,8 +52,9 @@ pub struct Ride {
     /// The external connectors (MCP servers, inbox sources), supervised and
     /// followed from the config.
     connectors: Connectors,
-    /// Where each agent's dispatch tools run.
-    contexts: AgentContexts,
+    /// Where a dispatch call may run, by name: the workspace's, not an
+    /// agent's.
+    anchors: DispatchAnchors,
     /// The runtime of each agent used so far. Held while one is made, so each
     /// is made once.
     runtimes: Mutex<HashMap<String, Arc<AgentRuntime>>>,
@@ -84,21 +85,21 @@ impl Ride {
         offered: impl FnOnce(Weak<Ride>) -> Offered,
     ) -> Result<Arc<Self>, RideError> {
         let store = Store::new(&root);
-        let contexts = AgentContexts::load(&root).await;
+        let anchors = DispatchAnchors::load(&root).await;
         let mcp_config = config.mcp.clone();
         let sources_config = config.sources.clone();
         let ride = Arc::new_cyclic(|me| {
             let host = offered(me.clone());
             Self {
                 settings: Arc::new(Settings::load(config)),
-                slash: Slash::load(&root),
+                slash: Slash::default(),
                 changes: broadcast::channel(CHANGES).0,
                 story_changes: broadcast::channel(CHANGES).0,
                 reloads: broadcast::channel(1).0,
                 store,
                 tools: tools::offered(me.clone(), host),
                 connectors: Connectors::new(root.clone(), me.clone()),
-                contexts,
+                anchors,
                 runtimes: Mutex::new(HashMap::new()),
                 openings: Mutex::new(HashMap::new()),
                 root,
@@ -109,14 +110,12 @@ impl Ride {
         Ok(ride)
     }
 
-    /// Agents run on `config` from their next loop on, and the commands are
-    /// those on disk now. An agent whose model `config` no longer has is
-    /// refused a loop.
+    /// Agents run on `config` from their next loop on. An agent whose model
+    /// `config` no longer has is refused a loop.
     pub fn reload(&self, config: RideConfig) {
         let mcp = config.mcp.clone();
         let sources = config.sources.clone();
         self.settings.reload(config);
-        self.slash.reload(&self.root);
         self.connectors.reconcile(mcp, sources);
         let _ = self.reloads.send(());
     }
@@ -144,9 +143,9 @@ impl Ride {
         }
     }
 
-    /// Where this workspace's agents run their dispatch tools.
-    pub fn contexts(&self) -> AgentContexts {
-        self.contexts.clone()
+    /// The anchors this workspace's dispatch calls name.
+    pub fn anchors(&self) -> DispatchAnchors {
+        self.anchors.clone()
     }
 }
 

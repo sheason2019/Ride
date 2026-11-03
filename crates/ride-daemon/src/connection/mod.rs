@@ -28,7 +28,6 @@ mod server;
 mod tests;
 
 pub(crate) use dispatched::Dispatched;
-#[cfg(test)]
 pub(crate) use server::Attachment;
 pub use server::{Connection, Connections};
 
@@ -239,3 +238,74 @@ pub(crate) fn serve_feed(
     }));
     attachment
 }
+
+/// The daemon's own client: the daemon serves itself the way it serves any
+/// machine, by holding a feed of its own and answering the calls placed on
+/// it here, in this process. That keeps one rule for every call that names a
+/// place — an anchor names a machine, and a call goes down that machine's
+/// live feed — with the server standing as a machine like the rest, and no
+/// branch in dispatch for "the daemon itself".
+///
+/// The feed comes up under a `connect_id` of the daemon's own, declaring the
+/// machine of the home it serves, and beats so the link is never taken for
+/// gone: a link the sweeper drops would take the server's tools with it.
+/// Dropping the returned guard takes the feed down.
+pub(crate) struct OwnClient {
+    _feed: Attachment,
+    beat: tokio::task::AbortHandle,
+}
+
+impl Drop for OwnClient {
+    fn drop(&mut self) {
+        self.beat.abort();
+    }
+}
+
+/// Serves this daemon to itself, on `connect_id`, as the machine `machine`
+/// whose `~/.ride` is `default_cwd`, working in `cwd`.
+pub(crate) fn serve_own_client(
+    connections: &Connections,
+    connect_id: &str,
+    machine: &str,
+    cwd: &str,
+    default_cwd: &str,
+) -> OwnClient {
+    connections.declare_server(machine);
+    let (feed, inbox) = connections.attach(
+        connect_id,
+        Some(machine),
+        cwd,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        default_cwd,
+    );
+    let messages = futures::stream::unfold(inbox, |mut inbox| async move {
+        inbox.recv().await.map(|message| (message, inbox))
+    });
+    let serving = connections.clone();
+    tokio::spawn(serve(Box::pin(messages), move |task_id, mut frames| {
+        let serving = serving.clone();
+        async move {
+            while let Some(frame) = frames.next().await {
+                if serving.deliver(&task_id, frame).is_err() {
+                    break;
+                }
+            }
+        }
+    }));
+    let beating = connections.clone();
+    let name = connect_id.to_string();
+    let beat = tokio::spawn(async move {
+        let mut tick = tokio::time::interval(HEARTBEAT);
+        loop {
+            tick.tick().await;
+            beating.ping(&name);
+        }
+    })
+    .abort_handle();
+    OwnClient { _feed: feed, beat }
+}
+
+/// How often the daemon's own client says its feed is alive: the same beat a
+/// client process keeps, so the sweeper holds both alike.
+const HEARTBEAT: Duration = Duration::from_secs(30);
