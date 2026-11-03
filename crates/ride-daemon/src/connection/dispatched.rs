@@ -7,7 +7,7 @@
 use super::{Call, Connections, Frame, run};
 use crate::tools::MAX_TIMEOUT;
 use futures::stream::{self, BoxStream, StreamExt};
-use ride_runtime::tools::{Caller, Tool, ToolEvent};
+use ride_runtime::tools::{Caller, Tool, ToolEvent, ToolOutputDelta};
 use ride_runtime::{AgentContexts, ToolContext};
 use schemars::schema::{InstanceType, Metadata, Schema, SchemaObject};
 use serde_json::Value;
@@ -133,9 +133,19 @@ impl Tool for Dispatched {
                 tool,
                 input,
             };
+            // The call names where it ran: the agent sees the machine its
+            // tools touched, so a path that "does not exist" on one machine
+            // says why, and a wrong-machine call is caught at a glance.
+            let ran_at = target.clone().unwrap_or_else(|| "server".into());
+            let head = Frame::OutputDelta(ToolOutputDelta::Stdout(format!(
+                "[ran on {ran_at}]\n"
+            )));
             match target {
-                Some(name) => connections.dispatch(&name, call, BUDGET),
-                None => run(call, BUDGET),
+                Some(name) => {
+                    let frames = connections.dispatch(&name, call, BUDGET);
+                    stream::iter([head]).chain(frames).boxed()
+                }
+                None => stream::iter([head]).chain(run(call, BUDGET)).boxed(),
             }
         })
         .flatten()
