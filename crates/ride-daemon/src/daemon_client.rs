@@ -563,6 +563,9 @@ struct Sent {
     /// that has written nothing yet is not the same as one that ended.
     writing: Option<Option<SentDraft>>,
     live: Option<LiveData>,
+    /// A cheap stamp of the live state: what `live` was built from, so a
+    /// token that moved nothing but the answer does not build it again.
+    live_stamp: Option<String>,
 }
 
 impl Default for State {
@@ -1056,15 +1059,23 @@ impl State {
         if !self.listening(agent_id) {
             return;
         }
-        let live = self.history.borrow().live_data();
+        // The state beside the rows is asked for once a token at least, and
+        // building it clones the inbox, the calls and their output. A cheap
+        // stamp says whether anything in it moved at all, so a streamed token
+        // — which moves the answer and nothing else — costs a string, not the
+        // whole screen's worth of state.
+        let stamp = self.history.borrow().live_stamp();
         {
             let sent = lock(&self.sent);
-            if sent.live.as_ref() == Some(&live) {
+            if sent.live_stamp.as_deref() == Some(stamp.as_str()) {
                 return;
             }
         }
+        let live = self.history.borrow().live_data();
         if self.deliver(Part::Live(live.clone())) {
-            lock(&self.sent).live = Some(live);
+            let mut sent = lock(&self.sent);
+            sent.live = Some(live);
+            sent.live_stamp = Some(stamp);
         }
     }
 

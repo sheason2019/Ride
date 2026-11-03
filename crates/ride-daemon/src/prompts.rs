@@ -2695,6 +2695,35 @@ impl History {
         self.draft.as_ref()
     }
 
+    /// A cheap stamp of the live state: everything that would make
+    /// [`Self::live_data`] differ, written small. Counting and joining what
+    /// it holds keeps a streamed token — which moves no part of it — from
+    /// building the state whole on every event.
+    pub fn live_stamp(&self) -> String {
+        use std::fmt::Write as _;
+        let mut stamp = String::new();
+        let _ = write!(
+            stamp,
+            "{}|{}|{}|{}|",
+            self.inbox().len(),
+            self.ids.len(),
+            self.live.status.is_busy(),
+            self.live.waiting.is_some()
+        );
+        let _ = write!(stamp, "{}|", self.live.commands.len());
+        let _ = write!(
+            stamp,
+            "{}|",
+            crate::view::calls_revision(
+                &self.live.returned,
+                &self.live.tool_started,
+                &self.live.tool_output,
+            )
+        );
+        let _ = write!(stamp, "{}|{}|", self.live.tasks.len(), self.inbox().len());
+        stamp
+    }
+
     /// The live state beside the rows, as the ephemeral store has it.
     pub fn live_data(&self) -> LiveData {
         LiveData {
@@ -2855,6 +2884,53 @@ mod tests {
             .iter()
             .map(|record| record.id.as_u128())
             .collect()
+    }
+
+    #[test]
+    fn the_live_stamp_moves_whenever_the_live_state_does() {
+        // Every part of the screen beside the rows is in the stamp: a part
+        // that moved without it moving would be a part the screen is never
+        // told about.
+        let mut history = History::default();
+        let settled = history.live_stamp();
+        assert_eq!(settled, history.live_stamp(), "an idle stamp is stable");
+
+        // Rows arriving make the conversation started: the listing is what
+        // says so, not the bodies.
+        history.absorb(vec![record(1, Role::User, "one")], Default::default());
+        history.set_ids(vec![uid(1)]);
+        assert_ne!(history.live_stamp(), settled, "a row arrived");
+
+        // A call that started, which the screen draws beside the rows.
+        let with_row = history.live_stamp();
+        history.live.tool_started.insert(
+            "c1".into(),
+            chrono::DateTime::<Utc>::from_timestamp_millis(1).unwrap(),
+        );
+        assert_ne!(history.live_stamp(), with_row, "a call started");
+
+        // What that call printed.
+        let with_call = history.live_stamp();
+        history.live.tool_output.insert(
+            "c1".into(),
+            ToolOutput {
+                stdout: "hi".into(),
+                stderr: String::new(),
+            },
+        );
+        assert_ne!(history.live_stamp(), with_call, "a call printed");
+
+        // The answer being written does not move it: it is the row's own.
+        let with_output = history.live_stamp();
+        history.set_draft(Some(Writing {
+            text: Some(draft(1, "text", "partial")),
+            row: None,
+        }));
+        assert_eq!(
+            history.live_stamp(),
+            with_output,
+            "a streamed token is not news for the live state"
+        );
     }
 
     #[test]
