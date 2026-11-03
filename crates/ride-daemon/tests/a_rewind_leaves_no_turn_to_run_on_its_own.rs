@@ -564,7 +564,7 @@ async fn tool_then_talk(
     State(stub): State<Stub>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let _ = stub.replies.fetch_add(1, Ordering::SeqCst);
-    let call = r#"{"id":"call_1","type":"function","function":{"name":"bash","arguments":"{\"command\":\"sleep 5\"}"}}"#;
+    let call = r#"{"id":"call_1","type":"function","function":{"name":"bash","arguments":"{\"command\":\"sleep 5\",\"dispatch_anchor\":\"default\"}"}}"#;
     let events = stream! {
         yield Ok(Event::default().data(text("")));
         yield Ok(Event::default().data(format!(
