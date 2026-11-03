@@ -296,40 +296,59 @@ impl TypedTool for Memory {
                     } else {
                         MEMORY_DIR
                     };
-                    // One path says where it goes, and the dirs that are
-                    // not there are made on the way down: writing
-                    // `/项目/Ride/某次排查` needs no `dir` first.
-                    let (path, above) = match input.node.as_deref().map(str::trim) {
-                        Some(path) if !path.is_empty() => match path.rsplit_once('/') {
-                            Some((above, name)) => {
-                                let above =
-                                    (!above.trim().is_empty()).then(|| above.trim().to_string());
-                                (Some(name.to_string()), above)
+                    // One path says where it goes: `/项目/Ride/某次排查` is
+                    // a log named last, under the dirs before it, and the
+                    // dirs that are not there are made on the way down. The
+                    // path is settled here, so `write_memory` is asked for one
+                    // shape of the answer rather than three.
+                    let named = input
+                        .node
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|node| !node.is_empty());
+                    let given_name = input
+                        .name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty());
+                    // The path a node is written at, split into the dirs above
+                    // it and its own name; none when the call names the parts
+                    // itself.
+                    let split = match (given_name, named) {
+                        (Some(_), _) | (None, None) => None,
+                        (None, Some(path)) => {
+                            let there = ride.agent_self(&self.0.agent_id).await?;
+                            if memory_find(&there.memory, path).is_some() {
+                                // A node that is there is updated by its path.
+                                None
+                            } else {
+                                match path.rsplit_once('/') {
+                                    Some((above, name)) => {
+                                        let above = above.trim();
+                                        Some((
+                                            (!above.is_empty()).then(|| above.to_string()),
+                                            name.to_string(),
+                                        ))
+                                    }
+                                    None => None,
+                                }
                             }
-                            None => (Some(path.to_string()), None),
-                        },
-                        _ => (None, None),
+                        }
                     };
-                    // An old-style call names a parent and a name apart, and
-                    // is taken as it always was.
-                    let (node_path, name) = match &input.name {
-                        Some(name) if path.as_deref() != Some(name.as_str()) => (
-                            input.node.as_deref().filter(|node| !node.trim().is_empty()),
-                            Some(name.as_str()),
-                        ),
-                        _ => (
-                            path.as_deref()
-                                .map(|_| input.node.as_deref().unwrap_or_default())
-                                .filter(|node| !node.trim().is_empty()),
-                            path.as_deref(),
-                        ),
+                    let (node_path, parent, name) = match &split {
+                        // A full path: the dirs above it and the name it ends
+                        // with, the dirs made where they are missing.
+                        Some((above, name)) => (None, above.as_deref(), Some(name.as_str())),
+                        // A path that is already there, or one given as a
+                        // parent and a name apart.
+                        None => (named, input.parent.as_deref(), given_name),
                     };
                     let node = ride
                         .write_memory(
                             &self.0.agent_id,
                             kind,
                             node_path,
-                            above.as_deref().or(input.parent.as_deref()),
+                            parent,
                             name,
                             input.text.as_deref(),
                         )
