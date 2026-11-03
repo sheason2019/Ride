@@ -12,7 +12,7 @@ mod event;
 mod slot;
 mod tool;
 
-pub use agent::{Agent, AgentConfig, CompactionConfig, ResolveImage, Status, View};
+pub use agent::{Agent, AgentConfig, CompactionConfig, PlaceImage, ResolveImage, Status, View};
 pub use entry::{Body, Compaction, Control, ControlAction, Entry, Notice, State, render};
 pub use error::AgentError;
 pub use event::{Ask, Change, Event, Queued};

@@ -1,7 +1,7 @@
 //! The steps a run is made of. Each is a stream of what it makes, which the
 //! agent takes as it comes; dropping it stops the step where it is.
 
-use super::{AgentConfig, ResolveImage};
+use super::{AgentConfig, PlaceImage, ResolveImage};
 use crate::error::AgentError;
 use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
@@ -56,20 +56,30 @@ pub(super) fn answer<M: 'static>(
 }
 
 /// Reads what each image `request` carries names, where the config resolves
-/// one: an image the resolver leaves goes as it is.
+/// one: an image the resolver leaves goes as it is. A model that cannot see
+/// images has a placer instead — each image becomes the note that names the
+/// file it is kept in, so the model can point a tool that looks at images
+/// for it.
 async fn resolve_images<M>(config: &AgentConfig<M>, mut request: Vec<Prompt>) -> Vec<Prompt> {
     let Some(resolve) = config.resolve_image.as_ref() else {
         return request;
     };
+    let place = config.place_image.as_ref();
     for prompt in &mut request {
         for block in &mut prompt.content {
             match block {
-                ContentBlock::Image { source } => resolve_source(resolve, source).await,
+                ContentBlock::Image { source } => match place {
+                    Some(place) => *block = note_of(place, source.clone()).await,
+                    None => resolve_source(resolve, source).await,
+                },
                 // A tool result carries the images a call returned.
                 ContentBlock::ToolResult(result) => {
                     for inner in &mut result.content {
                         if let ContentBlock::Image { source } = inner {
-                            resolve_source(resolve, source).await;
+                            match place {
+                                Some(place) => *inner = note_of(place, source.clone()).await,
+                                None => resolve_source(resolve, source).await,
+                            }
                         }
                     }
                 }
@@ -78,6 +88,31 @@ async fn resolve_images<M>(config: &AgentConfig<M>, mut request: Vec<Prompt>) ->
         }
     }
     request
+}
+
+/// The note an image a model cannot see becomes: where the file is kept, and
+/// what to do with the path — hand it to a tool that looks at images. A
+/// handle the placer does not know, or bytes never kept anywhere, still say
+/// there was an image, so the model reasons about what it cannot see rather
+/// than nothing at all.
+async fn note_of(place: &PlaceImage, source: ImageSource) -> ContentBlock {
+    let text = match source {
+        ImageSource::Url { url } => match place(url.clone()).await {
+            Some(path) => format!(
+                "（一张图片，保存在服务器：{path}）\n\
+                 此模型不接收图片输入。如需了解图片内容，请调用图片分析工具 \
+                 （如 mcp 的 analyze_image），把上面的路径作为 image_source 参数。"
+            ),
+            None => {
+                format!("（一张图片，句柄 {url}）\n此模型不接收图片输入，且该句柄未能定位到文件。")
+            }
+        },
+        ImageSource::Base64 { media_type, .. } => format!(
+            "（一张内嵌的 {media_type} 图片）\n\
+             此模型不接收图片输入，且该图片未外置为文件，无法引用。"
+        ),
+    };
+    ContentBlock::Text { text }
 }
 
 /// What `source` names, read: a URL the resolver answers becomes the bytes it
@@ -141,5 +176,53 @@ async fn call_tool<M>(
         is_error,
         started_at: Some(started_at),
         ended_at: Some(Utc::now()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_image_a_model_cannot_see_names_where_it_is_kept() {
+        let place: PlaceImage = Arc::new(|url: String| {
+            Box::pin(async move {
+                (url == "asset:images/a.png").then(|| "/srv/media/images/a.png".to_string())
+            })
+        });
+        let block = note_of(
+            &place,
+            ImageSource::Url {
+                url: "asset:images/a.png".into(),
+            },
+        )
+        .await;
+        let ContentBlock::Text { text } = block else {
+            panic!("a note is text");
+        };
+        assert!(
+            text.contains("/srv/media/images/a.png"),
+            "the note names the file: {text}"
+        );
+        assert!(
+            text.contains("image_source"),
+            "the note says how to look at it: {text}"
+        );
+
+        // A handle the placer does not know still says there was an image.
+        let block = note_of(
+            &place,
+            ImageSource::Url {
+                url: "asset:elsewhere.png".into(),
+            },
+        )
+        .await;
+        let ContentBlock::Text { text } = block else {
+            panic!("a note is text");
+        };
+        assert!(
+            text.contains("未能定位"),
+            "an unknown handle says so: {text}"
+        );
     }
 }

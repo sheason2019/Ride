@@ -38,12 +38,22 @@ pub struct AgentConfig<M> {
     /// resolves becomes the bytes it names, and one it leaves (`None`) goes as
     /// it is. Without one, every image goes as it is.
     pub resolve_image: Option<ResolveImage>,
+    /// Where an image a model cannot see is kept, for the model: a handle it
+    /// places becomes a path the model can hand to a tool that looks at
+    /// images for it. One of this and [`Self::resolve_image`] is set: a model
+    /// either sees images, or is told where they are.
+    pub place_image: Option<PlaceImage>,
 }
 
 /// Reads the image a request's `url` names, for the model to see it. The
 /// history keeps a reference; the bytes are read only as a request goes out.
 pub type ResolveImage =
     Arc<dyn Fn(String) -> BoxFuture<'static, Option<ImageSource>> + Send + Sync>;
+
+/// Names the file an image a request's `url` is kept in, for the model to
+/// point a tool at: the path on the machine the tools run on, or `None` for
+/// a handle this keeper does not know.
+pub type PlaceImage = Arc<dyn Fn(String) -> BoxFuture<'static, Option<String>> + Send + Sync>;
 
 impl<M> AgentConfig<M> {
     /// The prompts a request sends: the system prompt, then the history.
