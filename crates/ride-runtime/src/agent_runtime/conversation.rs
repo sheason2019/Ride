@@ -112,6 +112,15 @@ const LOGS: &str = "logs";
 /// the list only ever grows at its end and loses from the middle — a client
 /// and the daemon never rewrite what the other wrote.
 const INBOX: &str = "inbox";
+/// The actions waiting to be taken in, oldest first: what a client asked the
+/// agent to do rather than what it said to it.
+///
+/// An inbox entry is a message — text and pictures, with the shapes a message
+/// has. An action is none of those: a Story started, a run interrupted, a model
+/// chosen. Kept in one list, an action had to be spelled as content, which is a
+/// message the agent would read. Two lists say which is which, and each side
+/// reads only the one it knows what to do with.
+const QUEUE: &str = "queue";
 /// A save's cast, by character id.
 const CAST: &str = "cast";
 /// An agent's self: the persona it wrote for itself, and the memory tree it
@@ -155,6 +164,38 @@ pub struct InboxEntry {
     /// A rewind that undoes the mark brings the message back to be sent.
     #[serde(default)]
     pub taken: Option<DateTime<Utc>>,
+}
+
+/// An action waiting in the conversation's queue: what a client asked the
+/// agent to do, which is not something the agent reads as words.
+///
+/// It stands beside [`InboxEntry`] and is kept apart from it, so a message
+/// stays a message and an action stays a thing to do. A client appends one and
+/// the daemon takes it in the same way, marking it taken when it has.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QueuedAction {
+    /// The id the action is known by, along every side: what a take-back names.
+    pub id: Uuid,
+    /// The request itself.
+    pub action: ActionRequest,
+    /// When its sender asked for it.
+    pub sent_at: DateTime<Utc>,
+}
+
+/// What a client sends the agent: everything it sends arrives here first.
+///
+/// The queue is the one list a client writes and the daemon reads. What the
+/// daemon takes in becomes what the thing itself is — a message turns into an
+/// [`InboxEntry`] and waits for the agent, a control turns into what the agent
+/// does about it — so there is one place that says what arrived, and one place
+/// that says what was taken.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "data", rename_all = "snake_case")]
+pub enum ActionRequest {
+    /// Something a person said, with the blocks it carries.
+    Message { content: Vec<ContentBlock> },
+    /// A control the host sends the agent.
+    Control(ride_agent::ControlAction),
 }
 
 /// A write waiting for the thread that carries it: the document as it stands
@@ -833,6 +874,11 @@ impl Conversation {
         inbox_of(&self.doc)
     }
 
+    /// The actions waiting in the conversation's queue, oldest first.
+    pub(crate) fn queue_entries(&self) -> Vec<QueuedAction> {
+        queue_of(&self.doc)
+    }
+
     /// Takes the message `id` out of the conversation's inbox, and keeps what
     /// the document took: nothing left when there was no such message. What
     /// the removal wrote reaches every side as the document moved.
@@ -902,6 +948,32 @@ impl Conversation {
         let list = self.doc.get_list(INBOX);
         list.delete(position, 1).map_err(corrupt)?;
         list.insert(position, marked).map_err(corrupt)?;
+        self.doc.commit();
+        self.persist().await?;
+        Ok(true)
+    }
+
+    /// Takes the action `id` out of the conversation's queue: the daemon has
+    /// taken it in, and what became of it stands elsewhere — the message in
+    /// the inbox, the control with the agent. Nothing left for the queue to
+    /// hold, and nothing left for a second pass to take in. False when the
+    /// queue holds no such action: what a rewind undid, or one already taken.
+    pub(crate) async fn queue_take_out(&self, id: &str) -> Result<bool, RideError> {
+        let list = self.doc.get_list(QUEUE);
+        let mut found = None;
+        for at in 0..list.len() {
+            if let Some(loro::ValueOrContainer::Value(loro::LoroValue::String(text))) = list.get(at)
+                && let Ok(entry) = serde_json::from_str::<QueuedAction>(&text)
+                && entry.id.to_string() == id
+            {
+                found = Some(at);
+                break;
+            }
+        }
+        let Some(position) = found else {
+            return Ok(false);
+        };
+        list.delete(position, 1).map_err(corrupt)?;
         self.doc.commit();
         self.persist().await?;
         Ok(true)
@@ -1708,6 +1780,11 @@ impl ConversationView {
         inbox_of(&self.doc)
     }
 
+    /// The actions waiting in this copy's queue, oldest first.
+    pub fn queue(&self) -> Vec<QueuedAction> {
+        queue_of(&self.doc)
+    }
+
     /// Whether the message `id` still waits in this copy's inbox.
     pub fn inbox_holds(&self, id: &str) -> bool {
         inbox_position_of(&self.doc, id).is_some()
@@ -1726,6 +1803,20 @@ impl ConversationView {
         self.doc
             .export(ExportMode::updates(&before))
             .map_err(|err| RideError::Corrupt(format!("inbox update: {err}")))
+    }
+
+    /// Puts `action` in the queue for the daemon to take in, naming the
+    /// history the append wrote: what travels to the daemon as the document
+    /// moves, the way a message does.
+    pub fn queue_append(&self, action: &QueuedAction) -> Result<Vec<u8>, RideError> {
+        let before = self.doc.state_vv();
+        let text = serde_json::to_string(action)
+            .map_err(|err| RideError::Corrupt(format!("queued action: {err}")))?;
+        self.doc.get_list(QUEUE).push(text).map_err(corrupt)?;
+        self.doc.commit();
+        self.doc
+            .export(ExportMode::updates(&before))
+            .map_err(|err| RideError::Corrupt(format!("queue update: {err}")))
     }
 
     /// Takes the newest message the queue has not taken in out of the inbox,
@@ -2428,6 +2519,19 @@ async fn write(path: &Path, bytes: &[u8]) -> Result<(), RideError> {
 /// left where it stands.
 fn inbox_of(doc: &LoroDoc) -> Vec<InboxEntry> {
     let list = doc.get_list(INBOX);
+    (0..list.len())
+        .filter_map(|at| match list.get(at) {
+            Some(loro::ValueOrContainer::Value(loro::LoroValue::String(text))) => {
+                serde_json::from_str(&text).ok()
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The actions waiting in `doc`'s queue, oldest first.
+fn queue_of(doc: &LoroDoc) -> Vec<QueuedAction> {
+    let list = doc.get_list(QUEUE);
     (0..list.len())
         .filter_map(|at| match list.get(at) {
             Some(loro::ValueOrContainer::Value(loro::LoroValue::String(text))) => {
@@ -3250,6 +3354,81 @@ mod tests {
         let other = ConversationView::open(&view.snapshot().unwrap()).unwrap();
         assert!(other.apply(&update).is_ok());
         assert!(other.inbox_take().unwrap().is_none(), "the marked stays");
+    }
+
+    /// A message a client sends waits in the queue, not in the inbox: the
+    /// list the client writes carries what it asked for, and what a message
+    /// becomes is the daemon's write, not its own.
+    #[tokio::test]
+    async fn a_message_waits_in_the_queue_until_the_daemon_takes_it_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let conversation = Conversation::open(dir.path()).await.unwrap();
+        let view = ConversationView::open(&conversation.snapshot().unwrap()).unwrap();
+        let action = QueuedAction {
+            id: Uuid::from_u128(7),
+            action: ActionRequest::Message {
+                content: vec![ContentBlock::Text {
+                    text: "hello".into(),
+                }],
+            },
+            sent_at: Utc::now(),
+        };
+        let update = view.queue_append(&action).unwrap();
+        assert!(!update.is_empty(), "the append travels as a write");
+        assert_eq!(view.queue(), [action.clone()]);
+        assert!(view.inbox().is_empty(), "a message is not in the inbox yet");
+
+        conversation.apply_remote(&update).await.unwrap();
+        assert_eq!(conversation.queue_entries(), [action.clone()]);
+        assert!(conversation.inbox_entries().is_empty());
+
+        let reopened = Conversation::open(dir.path()).await.unwrap();
+        assert_eq!(reopened.queue_entries(), [action]);
+    }
+
+    /// What the daemon takes in leaves the queue: a taken action is not one
+    /// a second pass finds again, and the queue holds only what was not read.
+    #[tokio::test]
+    async fn an_action_the_daemon_took_is_out_of_the_queue() {
+        let dir = tempfile::tempdir().unwrap();
+        let conversation = Conversation::open(dir.path()).await.unwrap();
+        let view = ConversationView::open(&conversation.snapshot().unwrap()).unwrap();
+        let first = QueuedAction {
+            id: Uuid::from_u128(7),
+            action: ActionRequest::Message { content: vec![] },
+            sent_at: Utc::now(),
+        };
+        let second = QueuedAction {
+            id: Uuid::from_u128(8),
+            action: ActionRequest::Control(ride_agent::ControlAction::StoryStart),
+            sent_at: Utc::now(),
+        };
+        conversation
+            .apply_remote(&view.queue_append(&first).unwrap())
+            .await
+            .unwrap();
+        conversation
+            .apply_remote(&view.queue_append(&second).unwrap())
+            .await
+            .unwrap();
+
+        assert!(
+            conversation
+                .queue_take_out(&first.id.to_string())
+                .await
+                .unwrap()
+        );
+        assert_eq!(conversation.queue_entries(), [second.clone()]);
+        assert!(
+            !conversation
+                .queue_take_out(&first.id.to_string())
+                .await
+                .unwrap(),
+            "an action taken once is not taken again"
+        );
+
+        let reopened = Conversation::open(dir.path()).await.unwrap();
+        assert_eq!(reopened.queue_entries(), [second]);
     }
 
     /// A rewind to the record the message became undoes the take-in's write

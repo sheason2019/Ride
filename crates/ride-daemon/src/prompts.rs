@@ -430,6 +430,56 @@ async fn consume_inbox(
     if let Err(err) = agent.history().inbox_release_orphans(&queued).await {
         eprintln!("warning: inbox marks of {agent_id} did not release: {err}");
     }
+    // The queue is what a client writes: every send arrives here first, and
+    // what the daemon takes in becomes what the thing itself is. A message
+    // becomes an entry in the inbox, appended where the inbox ends so it keeps
+    // the order its sender wrote it in; a control becomes what the agent does
+    // about it. Both leave the queue as they land, so a pass that stops
+    // halfway leaves the queue holding only what it has not read.
+    let held: Vec<Uuid> = agent
+        .history()
+        .inbox_entries()
+        .into_iter()
+        .map(|entry| entry.id)
+        .collect();
+    for entry in agent.history().queue_entries() {
+        let id = entry.id.to_string();
+        match entry.action {
+            ride_runtime::ActionRequest::Message { content } => {
+                // A message the inbox already carries is one a pass before
+                // this left behind: it needs no second copy.
+                if !held.contains(&entry.id) {
+                    let held = ride_runtime::InboxEntry {
+                        id: entry.id,
+                        content,
+                        sent_at: entry.sent_at,
+                        taken: None,
+                    };
+                    if let Err(err) = agent.history().inbox_append(&held).await {
+                        eprintln!("warning: queued message {id} of {agent_id} did not land: {err}");
+                        return;
+                    }
+                }
+                let _ = agent.history().queue_take_out(&id).await;
+            }
+            ride_runtime::ActionRequest::Control(action) => {
+                if let Err(err) = agent
+                    .send_as(
+                        ride_runtime::InboxItem::Control(action),
+                        sender.cloned(),
+                        entry.id,
+                    )
+                    .await
+                {
+                    eprintln!("warning: queued control {id} of {agent_id} did not queue: {err}");
+                    return;
+                }
+                let _ = agent.history().queue_take_out(&id).await;
+            }
+        }
+    }
+    // Every message the inbox holds now: the queue's own, the ones a client
+    // wrote before the queue was the way in, and what a stop left waiting.
     for entry in agent.history().inbox_entries() {
         let id = entry.id.to_string();
         if entry.taken.is_some() {
@@ -437,27 +487,45 @@ async fn consume_inbox(
             // removes it. Queuing it again would answer it twice.
             continue;
         }
-        if let Err(err) = check_images(&entry.content) {
-            eprintln!("warning: inbox entry {id} of {agent_id} did not read: {err}");
-            let _ = agent.history().inbox_remove(&id).await;
-            continue;
+        if !take_in(workspace, agent_id, agent, &entry, sender).await {
+            return;
         }
-        let content = workspace.externalize_images(agent_id, entry.content).await;
-        match agent
-            .send_as(
-                ride_runtime::InboxItem::Prompt(content),
-                sender.cloned(),
-                entry.id,
-            )
-            .await
-        {
-            Ok(_) => {
-                let _ = agent.history().inbox_mark_taken(&id, Utc::now()).await;
-            }
-            Err(err) => {
-                eprintln!("warning: inbox entry {id} of {agent_id} did not queue: {err}");
-                return;
-            }
+        let _ = agent.history().inbox_mark_taken(&id, Utc::now()).await;
+    }
+}
+
+/// Takes `entry` in: the message reaches the agent's own inbox under the id
+/// the document holds it by, so the take-in and the entry tell of one
+/// message. False when it could not be taken in, and the pass stops where it
+/// stands — the entry stays in the document, and the next pass tries again.
+async fn take_in(
+    workspace: &Arc<Ride>,
+    agent_id: &str,
+    agent: &Arc<ride_runtime::AgentRuntime>,
+    entry: &ride_runtime::InboxEntry,
+    sender: Option<&ride_runtime::SenderInfo>,
+) -> bool {
+    let id = entry.id.to_string();
+    if let Err(err) = check_images(&entry.content) {
+        eprintln!("warning: inbox entry {id} of {agent_id} did not read: {err}");
+        let _ = agent.history().inbox_remove(&id).await;
+        return true;
+    }
+    let content = workspace
+        .externalize_images(agent_id, entry.content.clone())
+        .await;
+    match agent
+        .send_as(
+            ride_runtime::InboxItem::Prompt(content),
+            sender.cloned(),
+            entry.id,
+        )
+        .await
+    {
+        Ok(_) => true,
+        Err(err) => {
+            eprintln!("warning: inbox entry {id} of {agent_id} did not queue: {err}");
+            false
         }
     }
 }
@@ -2235,23 +2303,25 @@ impl Prompts {
         content: &[ride_ai::ContentBlock],
     ) -> Result<(), ApiError> {
         self.ensure(agent_id).await?;
-        // The message is the document's: it is appended to the inbox this
-        // client holds, and the append travels the way every other write
-        // does. The daemon takes it in from its own copy and marks it taken,
-        // which comes back as the document moves — there is nothing to ask
-        // and nothing to wait for, and so nothing that can go unanswered.
-        let entry = ride_runtime::InboxEntry {
+        // The message is the document's, and it joins the queue every send
+        // joins: what a client writes and the daemon reads. The daemon takes
+        // it in from its own copy — the message becomes an entry in the
+        // conversation's inbox, and the agent reads it from there — so there
+        // is nothing to ask and nothing to wait for, and so nothing that can
+        // go unanswered.
+        let entry = ride_runtime::QueuedAction {
             id: Uuid::new_v4(),
-            content: content.to_vec(),
+            action: ride_runtime::ActionRequest::Message {
+                content: content.to_vec(),
+            },
             sent_at: chrono::Utc::now(),
-            taken: None,
         };
         let update = {
             let replicas = self.lock();
             let replica = replicas
                 .get(agent_id)
                 .ok_or_else(|| ApiError::Other("the conversation was not read".into()))?;
-            replica.view.inbox_append(&entry).map_err(settle)?
+            replica.view.queue_append(&entry).map_err(settle)?
         };
         self.send_doc_update(agent_id, entry.id, update);
         Ok(())
@@ -2327,15 +2397,32 @@ impl Prompts {
         Ok(self.session.write(slot, serde_json::to_string(frame)?)?)
     }
 
-    /// The conversation's inbox, as a screen lists it: what the document
-    /// holds, oldest first 鈥?the messages no daemon has taken in yet, this
-    /// client's own on top of what it heard of from the others.
+    /// The messages waiting in the conversation, as a screen lists them,
+    /// oldest first: what no daemon has taken in yet.
+    ///
+    /// Two lists hold one: the queue a client writes, which carries a message
+    /// until the daemon has read it, and the inbox the daemon writes, which
+    /// carries it from then until the take-in that removes it. A message is
+    /// named by one id in both, so the moment it is in both shows it once.
     pub fn inbox_lines(&self, agent_id: &str) -> Vec<crate::view::InboxLine> {
         let replicas = self.lock();
         let Some(replica) = replicas.get(agent_id) else {
             return Vec::new();
         };
-        replica.view.inbox().iter().map(doc_inbox_line).collect()
+        let held = replica.view.inbox();
+        let mut lines = Vec::new();
+        for action in replica.view.queue() {
+            if let ride_runtime::ActionRequest::Message { content } = action.action {
+                lines.push(doc_inbox_line(&ride_runtime::InboxEntry {
+                    id: action.id,
+                    content,
+                    sent_at: action.sent_at,
+                    taken: None,
+                }));
+            }
+        }
+        lines.extend(held.iter().map(doc_inbox_line));
+        lines
     }
 
     /// Writes a command where the daemon reads it, and waits for what came of
@@ -2581,11 +2668,24 @@ impl Prompts {
         Ok(result.and_then(|value| value.as_bool()).unwrap_or(false))
     }
 
-    /// A control to the agent, queued before this answers.
+    /// A control to the agent, put in the queue this client holds: the daemon
+    /// takes it in from the document, and what the agent does about it is the
+    /// document's to say. Nothing is asked, so nothing waits.
     pub async fn control(&self, agent_id: &str, action: ControlAction) -> Result<(), ApiError> {
-        self.command(agent_id, ClientCommand::Control { action })
-            .await?
-            .into_result()?;
+        self.ensure(agent_id).await?;
+        let entry = ride_runtime::QueuedAction {
+            id: Uuid::new_v4(),
+            action: ride_runtime::ActionRequest::Control(action),
+            sent_at: chrono::Utc::now(),
+        };
+        let update = {
+            let replicas = self.lock();
+            let replica = replicas
+                .get(agent_id)
+                .ok_or_else(|| ApiError::Other("the conversation was not read".into()))?;
+            replica.view.queue_append(&entry).map_err(settle)?
+        };
+        self.send_doc_update(agent_id, entry.id, update);
         Ok(())
     }
 

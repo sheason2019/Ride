@@ -140,6 +140,11 @@ impl History {
         self.conversation.inbox_entries()
     }
 
+    /// The actions waiting in the conversation's queue, oldest first.
+    pub fn queue_entries(&self) -> Vec<super::QueuedAction> {
+        self.conversation.queue_entries()
+    }
+
     /// Takes the message `id` out of the conversation's inbox, and keeps what
     /// the document took: nothing left when there was no such message.
     pub async fn inbox_remove(&self, id: &str) -> Result<bool, RideError> {
@@ -167,6 +172,12 @@ impl History {
         at: chrono::DateTime<chrono::Utc>,
     ) -> Result<bool, RideError> {
         self.conversation.inbox_mark_taken(id, at).await
+    }
+
+    /// Takes the action `id` out of the conversation's queue: the daemon has
+    /// taken it in.
+    pub async fn queue_take_out(&self, id: &str) -> Result<bool, RideError> {
+        self.conversation.queue_take_out(id).await
     }
 
     /// Puts every taken entry back to be sent: what a rewind and a fork ask

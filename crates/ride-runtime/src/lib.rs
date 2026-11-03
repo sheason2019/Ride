@@ -16,10 +16,10 @@ pub mod store;
 pub mod tools;
 
 pub use agent_runtime::{
-    AgentRuntime, AgentRuntimeEvent, COMMANDS, Compaction, Control, ControlAction,
+    ActionRequest, AgentRuntime, AgentRuntimeEvent, COMMANDS, Compaction, Control, ControlAction,
     ConversationView, DelegateTask, DraftText, History, InboxEntry, InboxItem, LiveState,
-    MemoryRead, NarratorDecision, NarratorDecisionQuestion, Notice, Prompt, Sender, SenderInfo,
-    Settings, Spent, State, ToolOutput, decisions_of, narrator_control, prompt_blocks,
+    MemoryRead, NarratorDecision, NarratorDecisionQuestion, Notice, Prompt, QueuedAction, Sender,
+    SenderInfo, Settings, Spent, State, ToolOutput, decisions_of, narrator_control, prompt_blocks,
 };
 pub use config::{RideConfig, RideConfigPatch};
 pub use error::RideError;

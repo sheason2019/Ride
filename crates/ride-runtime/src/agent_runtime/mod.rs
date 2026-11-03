@@ -33,7 +33,7 @@ mod settings;
 
 pub(crate) use prompts::WORKER_MEDIA;
 
-pub use conversation::{ConversationView, DraftText, InboxEntry};
+pub use conversation::{ActionRequest, ConversationView, DraftText, InboxEntry, QueuedAction};
 pub use decisions::{NarratorDecision, NarratorDecisionQuestion, decisions_of};
 pub use history::{History, Spent};
 pub use live::{COMMANDS, DelegateTask, LiveState, ToolOutput};
