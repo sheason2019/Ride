@@ -1049,7 +1049,16 @@ async fn agent_events(
                 update = updates.recv() => match update {
                     Ok(AgentRuntimeEvent::HeadMoved { .. }) => break,
                     Ok(_) => {}
-                    Err(_) => return,
+                    // A watcher that fell behind missed some of what the
+                    // agent said. None of it is a frame this stream owes: the
+                    // stream carries the document's moves, which the export
+                    // below reads from the document itself, and the version it
+                    // holds says what a reader lacks. Ending the stream here
+                    // is what left a screen with a conversation that stopped
+                    // moving after a busy answer — a burst of writes is all it
+                    // takes to fall 1024 behind.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                 },
                 reloaded = reloads.recv() => {
                     if reloaded.is_ok() {
@@ -1070,7 +1079,10 @@ async fn agent_events(
                             update = updates.recv() => match update {
                                 Ok(AgentRuntimeEvent::HeadMoved { .. }) => break 'stream,
                                 Ok(_) => {}
-                                Err(_) => return,
+                                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                                    return;
+                                }
                             },
                             reloaded = reloads.recv() => {
                                 if reloaded.is_ok() {

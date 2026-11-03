@@ -1335,28 +1335,34 @@ async fn follow(
                     Some(Ok(step)) => state.apply_step(&agent_id, step, &prompts).await,
                     Some(Err(err)) => state.agent_stream_broke(&agent_id, err),
                     None => {
-                        // The stream ended without saying why. Whether the
-                        // copy stands where the stream last said it does, no
-                        // frame's check says — no frame comes — and a
-                        // take-in's removal missed on the way would wait for
-                        // a frame that never comes. The check runs once
-                        // here: what the copy lacks, the stream reopens to
-                        // carry; what it does not, waits for a selection, as
-                        // it did.
+                        // The stream ended without saying why. A copy that
+                        // still stands where the stream last named it is not a
+                        // reason to stop following: the conversation goes on,
+                        // and a screen that stopped hearing it shows the rows
+                        // it opened with while everything after them is
+                        // written unseen. Only a selection that moved on ends
+                        // the following — that is read below, against the
+                        // selection as it stands when the wait is over.
                         let behind = lock(&state.watched_vv)
                             .as_ref()
                             .is_some_and(|named| !prompts.holds(&agent_id, named));
                         state.publish_offline(&agent_id);
+                        if std::env::var_os("RIDE_RESYNC_LOG").is_some() {
+                            eprintln!(
+                                "stream ended: agent={agent_id} behind={behind} named={:?}",
+                                lock(&state.watched_vv)
+                            );
+                        }
                         if behind {
-                            watched = None;
-                            tokio::time::sleep(REOPEN).await;
-                            if lock(&state.selected).as_deref() == Some(agent_id.as_str()) {
-                                watched =
-                                    Some((agent_id.clone(), domains.prompts.events(&agent_id)));
-                            }
+                            state.request_resync_because("the stream ended short of its version");
+                        }
+                        watched = None;
+                        tokio::time::sleep(REOPEN).await;
+                        if lock(&state.selected).as_deref() == Some(agent_id.as_str()) {
+                            watched =
+                                Some((agent_id.clone(), domains.prompts.events(&agent_id)));
                         } else {
                             *lock(&state.watched_vv) = None;
-                            watched = None;
                         }
                     }
                 }
