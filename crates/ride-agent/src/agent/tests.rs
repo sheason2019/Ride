@@ -94,6 +94,7 @@ fn answering() -> Arc<AgentConfig<()>> {
         },
         render: crate::entry::render,
         resolve_image: None,
+        place_image: None,
     })
 }
 

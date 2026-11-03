@@ -52,7 +52,9 @@ use crate::store::{AGENT, Store};
 use crate::tools::{Caller, Offered, ToolOutputDelta};
 use chrono::{DateTime, Utc};
 use journal::{Journal, Watchers};
-use ride_agent::{Agent, AgentConfig, AgentError, Ask, CompactionConfig, ResolveImage, Status};
+use ride_agent::{
+    Agent, AgentConfig, AgentError, Ask, CompactionConfig, PlaceImage, ResolveImage, Status,
+};
 use ride_ai::{ContentBlock, Effort, PromptDelta, ToolResult, Usage};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex as StdMutex, Weak};
@@ -816,7 +818,21 @@ impl Configure {
             },
             render: prompt::render,
             resolve_image: Some(self.image_resolver()),
+            place_image: (!model.sees_images()).then(|| self.image_placer()),
         }))
+    }
+
+    /// Names the file an outgoing request's image is kept in, for a model
+    /// that cannot see images: the path on this machine, for it to point a
+    /// tool that looks at images for it.
+    fn image_placer(&self) -> PlaceImage {
+        let ride = self.ride.clone();
+        let agent_id = self.id.clone();
+        Arc::new(move |url: String| {
+            let ride = ride.clone();
+            let agent_id = agent_id.clone();
+            Box::pin(async move { ride.upgrade()?.place_image(&agent_id, &url).await })
+        })
     }
 
     /// Reads what an outgoing request's images name: an `asset:` handle

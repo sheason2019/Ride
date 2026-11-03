@@ -207,6 +207,23 @@ impl Ride {
         content
     }
 
+    /// The file an image `url` names is kept in, as a path on this machine:
+    /// what a model that cannot see images is told instead, for it to point
+    /// a tool that looks at images for it. `None` for a handle that is not
+    /// this owner's, or names nothing kept.
+    pub async fn place_image(&self, agent_id: &str, url: &str) -> Option<String> {
+        let relative = url.strip_prefix("asset:")?;
+        let owner = self.media_owner(agent_id).await.ok()?;
+        let roots = self.media_roots(&owner).await.ok()?;
+        for root in roots {
+            let path = root.join(relative);
+            if tokio::fs::try_exists(&path).await.unwrap_or(false) {
+                return Some(path.display().to_string());
+            }
+        }
+        None
+    }
+
     /// The image an outgoing request's `url` names, read for the model: an
     /// `asset:` handle becomes the bytes it names under `agent_id`'s owner.
     /// A plain URL, or a handle that cannot be read, is `None` and goes as it
