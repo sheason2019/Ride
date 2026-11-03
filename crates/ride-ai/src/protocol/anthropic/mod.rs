@@ -24,6 +24,10 @@ pub(super) fn stream(
 /// The request that asks `endpoint` for `model`'s reply to `prompts` under
 /// `tools`. The API key rides the header the endpoint reads it off: the
 /// official API takes `x-api-key`, bearer gateways take `Authorization`.
+/// Every request names its session: gateways route by it
+/// (`x-opencode-session`, `x-session-id` — one stable value each), and the
+/// official APIs ignore a session they do not know, so one header serves
+/// them all.
 fn request(
     http: &reqwest::Client,
     endpoint: &ProviderConfig,
@@ -34,6 +38,7 @@ fn request(
     let request = http
         .post(format!("{}/v1/messages", endpoint.base_url))
         .header("anthropic-version", "2023-06-01")
+        .header("x-session-id", "ride")
         .json(&Request::new(model, prompts, tools));
     match endpoint.auth_style {
         AuthStyle::XApiKey => request.header("x-api-key", &endpoint.api_key),
