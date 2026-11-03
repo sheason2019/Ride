@@ -887,7 +887,7 @@ class _ChatViewState extends State<ChatView>
         : at.year == now.year
             ? '${at.month}/${at.day} $clock'
             : '${at.year % 100}/${at.month}/${at.day} $clock';
-    final theme = FluentTheme.of(this.context);
+    final theme = FluentTheme.of(context);
     return Text(
       label,
       style: TextStyle(
