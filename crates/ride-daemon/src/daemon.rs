@@ -167,18 +167,39 @@ impl Daemon {
         // client holds a feed here, so a call naming the server's anchor
         // travels the same road as a call to any client, and the sweeper
         // holds that feed to the same heartbeat.
+        let server_machine = format!(
+            "{}-{}-{}",
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            paths.machine_id()
+        );
         let _own_client = serve_own_client(
             &connections,
             &format!("{}-server", connect_id()),
-            &format!(
-                "{}-{}-{}",
-                std::env::consts::OS,
-                std::env::consts::ARCH,
-                paths.machine_id()
-            ),
+            &server_machine,
             &root.display().to_string(),
             &root.display().to_string(),
         );
+        // A workspace with no anchor at all has nowhere to run its first
+        // tool, and the server is always a place it can run one: `default`
+        // stands for the server itself, in the workspace's own directory.
+        // Nothing of the older per-agent contexts is carried over — an
+        // anchor names a machine and a directory someone chose, and those
+        // records named a machine that may be long gone.
+        {
+            let anchors = workspace.anchors();
+            if anchors.list().await.is_empty() {
+                anchors
+                    .set(
+                        "default",
+                        ride_runtime::Anchor {
+                            machine: server_machine,
+                            cwd: root.display().to_string(),
+                        },
+                    )
+                    .await?;
+            }
+        }
         // Held beside the router's state: a stop flushes the conversations
         // the service would drop with it.
         let workspace_clone = workspace.clone();
