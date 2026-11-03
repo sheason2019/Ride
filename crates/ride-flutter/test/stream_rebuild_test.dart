@@ -77,6 +77,53 @@ void main() {
     );
   });
 
+  testWidgets('no row listens for tokens when nothing is being written', (
+    tester,
+  ) async {
+    final ride = chat(30);
+    await tester.pumpWidget(
+      FluentApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: ScaffoldPage(content: ChatView(ride: ride)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // A row follows the tokens only while it is the answer being written.
+    // With nothing live, no row listens at all, so a token that arrives while
+    // the conversation is quiet wakes nothing on screen.
+    expect(
+      ride.streamed.hasListeners,
+      isFalse,
+      reason: 'a row listens for tokens though no answer is being written',
+    );
+  });
+
+  testWidgets('the row being written is the one that follows its tokens', (
+    tester,
+  ) async {
+    final ride = chat(8);
+    // The stream says the last row is the answer being written.
+    ride.handleEvent(
+      '{"type":"step","step":{"kind":"row","data":{"row":{"id":"r7"}}}}',
+    );
+    await tester.pumpWidget(
+      FluentApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: ScaffoldPage(content: ChatView(ride: ride)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      ride.streamed.hasListeners,
+      isTrue,
+      reason: 'the answer being written does not follow its tokens',
+    );
+  });
+
   testWidgets('news other than a token still rebuilds the conversation', (
     tester,
   ) async {
