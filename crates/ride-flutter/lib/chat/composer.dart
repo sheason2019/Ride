@@ -70,10 +70,20 @@ class Composer extends StatefulWidget {
   State<Composer> createState() => ComposerState();
 }
 
+/// How many matches the slash menu has room for: it scrolls past this many.
+const int slashRows = 6;
+
 class ComposerState extends State<Composer> {
   String? _model;
   String? _effort;
   int _selected = 0;
+  /// The first match the slash menu shows: the list scrolls with the
+  /// selection, so more matches than the six rows it has room for stay
+  /// reachable.
+  int _top = 0;
+  /// The key handler the field already had, so wrapping it does not take it
+  /// away: the field's own keys still answer after this one has looked.
+  FocusOnKeyEventCallback? _prevOnKey;
   bool _modelDialogOpen = false;
   bool _effortDialogOpen = false;
   bool _pickedModel = false;
@@ -91,11 +101,17 @@ class ComposerState extends State<Composer> {
   void initState() {
     super.initState();
     widget.text.addListener(_changed);
+    // The field is the thing that has focus, so its own handler is where a
+    // key is caught: wrapping it here keeps the box's keys and this screen's
+    // in one place, and hands anything untouched back to the box.
+    _prevOnKey = widget.focus.onKeyEvent;
+    widget.focus.onKeyEvent = _key;
   }
 
   @override
   void dispose() {
     widget.text.removeListener(_changed);
+    widget.focus.onKeyEvent = _prevOnKey;
     super.dispose();
   }
 
@@ -264,7 +280,10 @@ class ComposerState extends State<Composer> {
     }
   }
 
-  void _changed() => setState(() => _selected = 0);
+  void _changed() => setState(() {
+    _selected = 0;
+    _top = 0;
+  });
 
   KeyEventResult _key(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
@@ -278,28 +297,39 @@ class ComposerState extends State<Composer> {
       // path, so it is added here.
       paste();
     }
-    final shift = HardwareKeyboard.instance.isShiftPressed;
+    // Enter writes a new line, as it does in any other text box: a message
+    // is sent by Cmd+Enter on a Mac and Ctrl+Enter elsewhere, so a long
+    // draft is never sent by accident.
+    final cmd = HardwareKeyboard.instance.isControlPressed ||
+        HardwareKeyboard.instance.isMetaPressed;
+    if (cmd && key == LogicalKeyboardKey.enter) {
+      _send();
+      return KeyEventResult.handled;
+    }
     final slash = _slash;
     if (slash.isNotEmpty) {
       if (key == LogicalKeyboardKey.arrowUp) {
-        setState(
-          () => _selected = (_selected - 1 + slash.length) % slash.length,
-        );
+        setState(() {
+          _selected = (_selected - 1 + slash.length) % slash.length;
+          _revealSelected(slash.length);
+        });
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.arrowDown) {
-        setState(() => _selected = (_selected + 1) % slash.length);
+        setState(() {
+          _selected = (_selected + 1) % slash.length;
+          _revealSelected(slash.length);
+        });
         return KeyEventResult.handled;
       }
-      if (key == LogicalKeyboardKey.enter && !shift) {
+      // Tab completes the highlighted match and keeps the line being
+      // written, which is what a reader filling in a command expects.
+      if (key == LogicalKeyboardKey.tab &&
+          !HardwareKeyboard.instance.isShiftPressed) {
         final index = _selected.clamp(0, slash.length - 1);
         widget.onComplete(slash[index]['usage'].toString());
         return KeyEventResult.handled;
       }
-    }
-    if (key == LogicalKeyboardKey.enter && !shift) {
-      _send();
-      return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.arrowUp && widget.text.text.isEmpty) {
       widget.onTakeBack();
@@ -309,8 +339,21 @@ class ComposerState extends State<Composer> {
       widget.onInterrupt();
       return KeyEventResult.handled;
     }
-    return KeyEventResult.ignored;
+    final prev = _prevOnKey;
+    return prev?.call(node, event) ?? KeyEventResult.ignored;
   }
+
+  /// Keeps the selected match among the rows the menu shows: the list
+  /// scrolls with the selection instead of running off the bottom.
+  void _revealSelected(int matches) {
+    if (_selected < _top) _top = _selected;
+    if (_selected >= _top + slashRows) _top = _selected - (slashRows - 1);
+    final last = (matches - slashRows).clamp(0, matches);
+    if (_top > last) _top = last;
+  }
+
+  /// The first and the last match the menu shows, of `matches` in all.
+  (int, int) _shown(int matches) => (_top, (_top + slashRows).clamp(0, matches));
 
   List<Map<String, dynamic>> get _slash =>
       ride.menuMatches(widget.text.text);
@@ -333,6 +376,7 @@ class ComposerState extends State<Composer> {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final slash = _slash;
+    final (first, last) = _shown(slash.length);
     final current = _currentModel;
     final efforts = _effortsOf(current);
     final effort = _currentEffort;
@@ -356,16 +400,17 @@ class ComposerState extends State<Composer> {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          for (final item in slash.take(6))
+                          for (var i = first; i < last; i++)
                             FlyoutListTile(
+                              selected: i == slashSelected,
                               onPressed: () =>
-                                  widget.onComplete('${item['usage']}'),
+                                  widget.onComplete('${slash[i]['usage']}'),
                               text: Row(
                                 children: [
                                   SizedBox(
                                     width: 110,
                                     child: Text(
-                                      '${item['usage']}',
+                                      '${slash[i]['usage']}',
                                       style: const TextStyle(
                                         fontSize: 12,
                                         fontFamily: 'Consolas',
@@ -374,7 +419,7 @@ class ComposerState extends State<Composer> {
                                   ),
                                   Expanded(
                                     child: Text(
-                                      '${item['description']}',
+                                      '${slash[i]['description']}',
                                       style: const TextStyle(fontSize: 12),
                                     ),
                                   ),
@@ -478,62 +523,61 @@ class ComposerState extends State<Composer> {
   Widget _input() {
     final l10n = context.l10n;
     final stop = widget.busy;
-    return Focus(
-      onKeyEvent: _key,
-      child: Tooltip(
-        message: l10n.composerHint,
-        child: Stack(
-          children: [
-            // The button no longer lives in the field's suffix: a suffix is a
-            // row sibling of the text, and with the box aligned to its end a
-            // single line hangs at the button's height instead of the middle.
-            // Layered here, the text alone sets the line's height and
-            // TextAlignVertical centers it in the button's 40px floor.
-            ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 40),
-              child: TextBox(
-                controller: widget.text,
-                focusNode: widget.focus,
-                minLines: 1,
-                maxLines: 8,
-                style: const TextStyle(fontSize: 13.5),
-                placeholder: widget.placeholder ?? l10n.messagePlaceholder,
-                placeholderStyle: const TextStyle(fontSize: 13.5),
-                // The right inset clears the 35px the send button keeps.
-                padding: const EdgeInsets.fromLTRB(12, 9, 40, 9),
-                textAlignVertical: TextAlignVertical.center,
-                onSubmitted: (_) => _send(),
-              ),
+    // The key handler is not wrapped around this: it is on the field's own
+    // focus node, set in initState, so the keys belong to the box that has
+    // the focus and nothing has to be refocused to catch them.
+    return Tooltip(
+      message: l10n.composerHint,
+      child: Stack(
+        children: [
+          // The button no longer lives in the field's suffix: a suffix is a
+          // row sibling of the text, and with the box aligned to its end a
+          // single line hangs at the button's height instead of the middle.
+          // Layered here, the text alone sets the line's height and
+          // TextAlignVertical centers it in the button's 40px floor.
+          ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 40),
+            child: TextBox(
+              controller: widget.text,
+              focusNode: widget.focus,
+              minLines: 1,
+              maxLines: 8,
+              style: const TextStyle(fontSize: 13.5),
+              placeholder: widget.placeholder ?? l10n.messagePlaceholder,
+              placeholderStyle: const TextStyle(fontSize: 13.5),
+              // The right inset clears the 35px the send button keeps.
+              padding: const EdgeInsets.fromLTRB(12, 9, 40, 9),
+              textAlignVertical: TextAlignVertical.center,
             ),
-            Positioned(
-              right: 5,
-              bottom: 5,
-              child: Tooltip(
-                message: stop ? l10n.interrupt : l10n.send,
-                child: SizedBox(
-                  width: 30,
-                  height: 30,
-                  child: FilledButton(
-                    onPressed: () {
-                      if (stop) {
-                        widget.onInterrupt();
-                      } else {
-                        _send();
-                      }
-                    },
-                    style: const ButtonStyle(
-                      padding: WidgetStatePropertyAll(EdgeInsets.zero),
-                    ),
-                    child: Icon(
-                      stop ? FluentIcons.stop_solid : FluentIcons.send,
-                      size: 14,
-                    ),
+          ),
+          Positioned(
+            right: 5,
+            bottom: 5,
+            child: Tooltip(
+              message: stop ? l10n.interrupt : l10n.send,
+              child: SizedBox(
+                width: 30,
+                height: 30,
+                child: FilledButton(
+                  onPressed: () {
+                    if (stop) {
+                      widget.onInterrupt();
+                    } else {
+                      _send();
+                    }
+                  },
+                  style: const ButtonStyle(
+                    padding: WidgetStatePropertyAll(EdgeInsets.zero),
+                  ),
+                  child: Icon(
+                    stop ? FluentIcons.stop_solid : FluentIcons.send,
+                    size: 14,
                   ),
                 ),
               ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

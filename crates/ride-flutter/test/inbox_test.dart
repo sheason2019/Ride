@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:fluent_ui/fluent_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ride_gui/app_state.dart';
 import 'package:ride_gui/chat/chat_view.dart';
@@ -96,9 +97,13 @@ void main() {
     );
   }
 
+  /// Sends `text` the way a reader does: Ctrl+Enter, since Enter belongs to
+  /// the box and writes a new line.
   Future<void> send(WidgetTester tester, String text) async {
     await tester.enterText(find.byType(TextBox), text);
-    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     await tester.pump();
   }
 
