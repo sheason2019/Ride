@@ -120,10 +120,12 @@ pub enum MemoryAction {
 #[serde(deny_unknown_fields)]
 pub struct MemoryInput {
     action: MemoryAction,
-    /// 节点路径，用 `/` 连接各级目录名，例如 `/项目/Ride`；`read`/`move`/`forget` 和更新已有节点时填写。
+    /// 节点的完整路径，用 `/` 连接各级目录名，例如 `/项目/Ride/某次排查`。
+    /// `log`/`dir` 写这个路径（父目录不存在会自动建好）；`read`/`move`/`forget`
+    /// 指的就是它；`tree` 从它开始展开。
     #[serde(default)]
     node: Option<String>,
-    /// 父目录路径：新节点放在哪里，或 `move` 的目标；顶层目录省略。
+    /// 只有 `move` 用它：搬到的目标目录；搬回顶层省略。
     #[serde(default)]
     parent: Option<String>,
     /// 目录或记录的名字；新建时填写。
@@ -157,11 +159,16 @@ pub(in crate::tools) struct Memory(pub Arc<Context>);
 
 impl TypedTool for Memory {
     const NAME: &'static str = "memory";
-    const DESCRIPTION: &'static str = "长期记忆是你提炼后的权威结论，权重高于原始记录：行动前\
-        先 `search`/`tree`/`read` 记忆树，再按需要回看历史。`record` 读取 [record:UUID] 引用的\
-        原始提示词或更早的检查点，只在核对引用细节时使用。顶层 Agent 用 `log`/`dir`/`move`/\
-        `forget` 维护记忆树；Narrator 和 sub-agent 没有记忆树，只用 `record`。每个 log 必须属于\
-        一个 dir；只记值得以后回看的事件与结论，不记过程噪音。路径用 `/` 连接目录名。";
+    const DESCRIPTION: &'static str = "长期记忆是你提炼后的权威结论，权重高于原始记录：\
+        行动前先 `search`/`tree`/`read` 记忆树，再按需要回看历史。\n\
+        - `log`：记一件事，`node` 给完整路径，如 `/项目/Ride/某次排查`；路径上缺的目录会\
+        自动建好，不需要先 `dir`。`text` 写来龙去脉、结果、后续。\n\
+        - `dir`：建一个分类，`node` 给完整路径，`text` 写这个分类最重要的信息（摘要）。\n\
+        - 同名同父的节点会被更新（`log` 同名即追加改写），不是重复创建。\n\
+        - `tree`/`search`/`read` 看已有的；`move` 改父（`node` + `parent`）；`forget` 删除。\n\
+        - `record` 读 [record:UUID] 引用的原始提示词，只在核对引用细节时用。\n\
+        Narrator 和 sub-agent 没有记忆树，只用 `record`。只记值得以后回看的事件与结论，\
+        不记过程噪音。";
     type Input = MemoryInput;
 
     fn execute(&self, input: MemoryInput) -> BoxStream<'_, ToolEvent> {
@@ -289,13 +296,41 @@ impl TypedTool for Memory {
                     } else {
                         MEMORY_DIR
                     };
+                    // One path says where it goes, and the dirs that are
+                    // not there are made on the way down: writing
+                    // `/项目/Ride/某次排查` needs no `dir` first.
+                    let (path, above) = match input.node.as_deref().map(str::trim) {
+                        Some(path) if !path.is_empty() => match path.rsplit_once('/') {
+                            Some((above, name)) => {
+                                let above =
+                                    (!above.trim().is_empty()).then(|| above.trim().to_string());
+                                (Some(name.to_string()), above)
+                            }
+                            None => (Some(path.to_string()), None),
+                        },
+                        _ => (None, None),
+                    };
+                    // An old-style call names a parent and a name apart, and
+                    // is taken as it always was.
+                    let (node_path, name) = match &input.name {
+                        Some(name) if path.as_deref() != Some(name.as_str()) => (
+                            input.node.as_deref().filter(|node| !node.trim().is_empty()),
+                            Some(name.as_str()),
+                        ),
+                        _ => (
+                            path.as_deref()
+                                .map(|_| input.node.as_deref().unwrap_or_default())
+                                .filter(|node| !node.trim().is_empty()),
+                            path.as_deref(),
+                        ),
+                    };
                     let node = ride
                         .write_memory(
                             &self.0.agent_id,
                             kind,
-                            input.node.as_deref(),
-                            input.parent.as_deref(),
-                            input.name.as_deref(),
+                            node_path,
+                            above.as_deref().or(input.parent.as_deref()),
+                            name,
                             input.text.as_deref(),
                         )
                         .await?;

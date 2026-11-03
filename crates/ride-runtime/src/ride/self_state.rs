@@ -148,32 +148,74 @@ pub fn memory_tree(nodes: &[MemoryNode]) -> Vec<MemoryNode> {
     out
 }
 
-fn memory_parent(
+/// The path split into its segments, without the empty ones a leading,
+/// trailing or doubled slash leaves.
+fn memory_segments(path: &str) -> Vec<&str> {
+    path.split('/')
+        .map(str::trim)
+        .filter(|segment| !segment.is_empty())
+        .collect()
+}
+
+/// The dir `parent` names, made where it is not there yet: a path like
+/// `/项目/Ride/排查` brings its own headings into being, so a log never
+/// waits on someone having made a dir in advance. Answers the dir's id, and
+/// the dirs it had to make, so a caller can write them down.
+fn memory_parent_making(
     nodes: &[MemoryNode],
     kind: &str,
     parent: Option<&str>,
-) -> Result<Option<String>, RideError> {
+) -> Result<(Option<String>, Vec<MemoryNode>), RideError> {
     let path = parent
         .map(str::trim)
         .filter(|path| !path.is_empty() && *path != "/");
     let Some(path) = path else {
         return if kind == MEMORY_DIR {
-            Ok(None)
+            Ok((None, Vec::new()))
         } else {
             Err(RideError::Usage {
                 usage: "a log needs a parent dir".into(),
             })
         };
     };
-    let dir = memory_find(nodes, path).ok_or_else(|| RideError::Usage {
-        usage: format!("no reachable memory dir at `{path}`"),
-    })?;
-    if dir.kind != MEMORY_DIR {
-        return Err(RideError::Usage {
-            usage: format!("`{path}` is not a dir"),
-        });
+    if let Some(dir) = memory_find(nodes, path) {
+        if dir.kind != MEMORY_DIR {
+            return Err(RideError::Usage {
+                usage: format!("`{path}` is not a dir"),
+            });
+        }
+        return Ok((Some(dir.id.clone()), Vec::new()));
     }
-    Ok(Some(dir.id.clone()))
+    // The path names dirs that are not there: each segment becomes one, in
+    // order, under the one before it.
+    let mut made: Vec<MemoryNode> = Vec::new();
+    let mut parent_id: Option<String> = None;
+    let mut known: Vec<MemoryNode> = nodes.to_vec();
+    for segment in memory_segments(path) {
+        let found = known
+            .iter()
+            .find(|node| node.parent_id == parent_id && node.name.eq_ignore_ascii_case(segment))
+            .map(|node| node.id.clone());
+        let id = match found {
+            Some(id) => id,
+            None => {
+                let node = MemoryNode {
+                    id: Uuid::new_v4().to_string(),
+                    parent_id: parent_id.clone(),
+                    kind: MEMORY_DIR.to_string(),
+                    name: memory_name(segment)?,
+                    text: String::new(),
+                    created_at: Utc::now(),
+                    updated_at: Utc::now(),
+                };
+                known.push(node.clone());
+                made.push(node.clone());
+                node.id
+            }
+        };
+        parent_id = Some(id);
+    }
+    Ok((parent_id, made))
 }
 
 fn memory_name(value: &str) -> Result<String, RideError> {
@@ -362,11 +404,15 @@ impl Ride {
                 existing.parent_id.clone(),
                 existing.created_at.to_owned(),
             ),
-            None => (
-                Uuid::new_v4().to_string(),
-                memory_parent(&nodes, kind, parent)?,
-                Utc::now(),
-            ),
+            None => {
+                let (parent_id, made) = memory_parent_making(&nodes, kind, parent)?;
+                // The headings this log brings with it are written first, so
+                // the node lands under a dir that is really there.
+                for dir in &made {
+                    runtime.history().put_memory(dir).await?;
+                }
+                (Uuid::new_v4().to_string(), parent_id, Utc::now())
+            }
         };
         let name = match name {
             Some(name) => memory_name(name)?,
@@ -546,6 +592,35 @@ mod tests {
             created_at: at,
             updated_at: at,
         }
+    }
+
+    #[test]
+    fn a_path_brings_the_dirs_above_it_into_being() {
+        // Writing a log under a path nobody made yet is one call: the dirs
+        // the path names are made on the way down, so a memory is written
+        // down when it is thought of rather than after a second call that
+        // only says where it goes.
+        let (parent, made) =
+            memory_parent_making(&[], MEMORY_LOG, Some("/项目/Ride/排查")).unwrap();
+        let names: Vec<&str> = made.iter().map(|node| node.name.as_str()).collect();
+        assert_eq!(names, ["项目", "Ride", "排查"]);
+        assert!(made.iter().all(|node| node.kind == MEMORY_DIR));
+        // Each one hangs under the one before it.
+        assert_eq!(made[0].parent_id, None);
+        assert_eq!(made[1].parent_id.as_deref(), Some(made[0].id.as_str()));
+        assert_eq!(made[2].parent_id.as_deref(), Some(made[1].id.as_str()));
+        assert_eq!(parent.as_deref(), Some(made[2].id.as_str()));
+    }
+
+    #[test]
+    fn a_path_whose_dirs_are_there_makes_nothing() {
+        let nodes = vec![
+            node("dir", None, "dir", "项目", 1),
+            node("sub", Some("dir"), "dir", "Ride", 2),
+        ];
+        let (parent, made) = memory_parent_making(&nodes, MEMORY_LOG, Some("/项目/Ride")).unwrap();
+        assert!(made.is_empty(), "a dir that is there is not made again");
+        assert_eq!(parent.as_deref(), Some("sub"));
     }
 
     #[test]
