@@ -533,7 +533,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get configureModels => '配置模型';
 
   @override
-  String get composerHint => 'Enter 发送，Shift+Enter 换行';
+  String get composerHint => 'Ctrl/⌘+Enter 发送，Enter 换行';
 
   @override
   String get interrupt => '中断';
@@ -1151,6 +1151,7 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get apiKey => 'API Key';
 
+  @override
   String get authHeader => '密钥请求头';
 
   @override

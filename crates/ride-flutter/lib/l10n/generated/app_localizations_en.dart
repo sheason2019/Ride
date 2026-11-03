@@ -546,7 +546,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get configureModels => 'Configure models';
 
   @override
-  String get composerHint => 'Enter sends, Shift+Enter for a new line';
+  String get composerHint => 'Cmd/Ctrl+Enter sends, Enter for a new line';
 
   @override
   String get interrupt => 'Interrupt';
@@ -1179,6 +1179,7 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get apiKey => 'API Key';
 
+  @override
   String get authHeader => 'API Key Header';
 
   @override

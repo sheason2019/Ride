@@ -237,7 +237,7 @@
   "connectingToDaemon": "Connecting to the daemon",
   "noModelsHint": "Add a provider and model in Settings before sending.",
   "configureModels": "Configure models",
-  "composerHint": "Enter sends, Shift+Enter for a new line",
+  "composerHint": "Cmd/Ctrl+Enter sends, Enter for a new line",
   "interrupt": "Interrupt",
   "send": "Send",
   "stop": "Stop",

@@ -173,7 +173,7 @@
   "connectingToDaemon": "正在连接 Daemon",
   "noModelsHint": "请先在设置中添加 provider 和模型，再发送消息。",
   "configureModels": "配置模型",
-  "composerHint": "Enter 发送，Shift+Enter 换行",
+  "composerHint": "Ctrl/⌘+Enter 发送，Enter 换行",
   "interrupt": "中断",
   "send": "发送",
   "stop": "停止",

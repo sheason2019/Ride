@@ -1103,7 +1103,7 @@ abstract class AppLocalizations {
   /// No description provided for @composerHint.
   ///
   /// In en, this message translates to:
-  /// **'Enter sends, Shift+Enter for a new line'**
+  /// **'Cmd/Ctrl+Enter sends, Enter for a new line'**
   String get composerHint;
 
   /// No description provided for @interrupt.
