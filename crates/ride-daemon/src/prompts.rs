@@ -2235,14 +2235,25 @@ impl Prompts {
         content: &[ride_ai::ContentBlock],
     ) -> Result<(), ApiError> {
         self.ensure(agent_id).await?;
-        self.command(
-            agent_id,
-            ClientCommand::Chat {
-                content: content.to_vec(),
-            },
-        )
-        .await?
-        .into_result()?;
+        // The message is the document's: it is appended to the inbox this
+        // client holds, and the append travels the way every other write
+        // does. The daemon takes it in from its own copy and marks it taken,
+        // which comes back as the document moves — there is nothing to ask
+        // and nothing to wait for, and so nothing that can go unanswered.
+        let entry = ride_runtime::InboxEntry {
+            id: Uuid::new_v4(),
+            content: content.to_vec(),
+            sent_at: chrono::Utc::now(),
+            taken: None,
+        };
+        let update = {
+            let replicas = self.lock();
+            let replica = replicas
+                .get(agent_id)
+                .ok_or_else(|| ApiError::Other("the conversation was not read".into()))?;
+            replica.view.inbox_append(&entry).map_err(settle)?
+        };
+        self.send_doc_update(agent_id, entry.id, update);
         Ok(())
     }
 
@@ -2274,29 +2285,18 @@ impl Prompts {
                 _ => return,
             }
         };
-        let slot = command_slot(agent_id);
-        let mut events = self.listen(agent_id);
-        // The socket may still be opening: the first event says it is there.
-        // What it says, the screen's own stream carries; this one is held
-        // for the writes, and what the daemon makes of them comes back on
-        // it as on any other.
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), events.next()).await;
+        // The socket the screen already holds is the one these go out on:
+        // the stream is the conversation's in both directions, and a write
+        // needs no socket of its own. What is still unsent when there is no
+        // stream open waits, and the stream's next opening brings the flush.
         for (id, update) in batch {
             let frame = ClientFrame::DocUpdate {
                 update: encode(&update),
             };
-            let mut wrote = self.write_frame(&slot, &frame);
-            for _ in 0..25 {
-                if wrote.is_ok() {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(40)).await;
-                wrote = self.write_frame(&slot, &frame);
-            }
-            if wrote.is_ok() {
-                self.forget_unsent(agent_id, &id);
-            } else {
-                return;
+            match self.write_frame(agent_id, &frame) {
+                Ok(()) => self.forget_unsent(agent_id, &id),
+                // No stream is open to take it: what waits stays waiting.
+                Err(_) => return,
             }
         }
     }
