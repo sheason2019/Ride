@@ -1,5 +1,3 @@
-import 'dart:math';
-
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:markdown/markdown.dart' as md;
@@ -77,7 +75,7 @@ MarkdownStyleSheet thinkingStyle(BuildContext context) {
     em: body.copyWith(fontStyle: FontStyle.italic),
     strong: body.copyWith(fontWeight: FontWeight.w600),
     del: body.copyWith(decoration: TextDecoration.lineThrough),
-    code: markdownStyle(context).code.copyWith(color: muted),
+    code: markdownStyle(context).code?.copyWith(color: muted),
     listBullet: body,
     h1: body.copyWith(fontSize: 15.5, fontWeight: FontWeight.w600),
     h2: body.copyWith(fontSize: 14.5, fontWeight: FontWeight.w600),
