@@ -89,7 +89,8 @@ connections.dispatch(&anchor.machine, call, BUDGET)
 - **技能**：`<锚点>/.agents/skills/<name>/SKILL.md` 的索引，再叠加机器级的
   `~/.agents/skills`，同名时目录的赢；
 - **返回**分段文本，不是 JSON：`cwd:` 一行，每个规则文件一段，最后是技能
-  `name — description — path`。正文靠 `read` 打开。
+  `name — description — path`。`path` 在锚点目录下时是相对它的路径，来自
+  机器级时是绝对路径——两种都能直接交给 `read` 打开。正文靠 `read` 读。
 
 `.agents/commands` 的模板不再读给用户：`/` 命令只剩 ride 自己的那几条。从
 磁盘读配置的入口只有 `instructions` 一处。
