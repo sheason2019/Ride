@@ -9,9 +9,18 @@ all-lowercase sentence naming what the user sees.
 
 ## Format by hand
 
-The pre-commit hook is gone on purpose. Run `cargo fmt` before you commit,
-and stage only what the commit is about — how fine the commits sit is the
-committer's to choose.
+Run `cargo fmt` before you commit, and stage only what the commit is about —
+how fine the commits sit is the committer's to choose.
+
+The pre-commit hook is back, at `.githooks/pre-commit` (`core.hooksPath` names
+it). It runs `cargo check --tests` and, when the Flutter client is here,
+`flutter analyze`. It exists because a Rust type the bridge exposes is read by
+Dart through generated bindings: a field that moves on one side and not the
+other compiles in Rust and in Dart separately and fails only when someone
+builds the client. Both checks answer from cache in seconds when nothing moved.
+
+Skip it with `git commit --no-verify` for a commit that cannot affect either —
+a document, a script. Not because the check is in the way.
 
 ## Work in a worktree
 

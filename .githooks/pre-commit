@@ -1,0 +1,70 @@
+#!/bin/sh
+# What has to hold before a commit lands: the tree compiles, and the client's
+# Dart compiles against it.
+#
+# Why it is here at all: a change to a Rust type that a Dart side reads breaks
+# the build without breaking this crate's. Nothing in `cargo check` sees the
+# Dart, and nothing in `flutter analyze` sees the Rust, so a commit that moves
+# a field from one side only passes both checks and fails at the picker's
+# build machine. This is the one place that reads both.
+#
+# The rules ask for `cargo check --tests` on the tree a commit hands over, and
+# for commits that build. This runs exactly that, plus the client's analyze.
+# It is fast when nothing moved: cargo answers from its cache in a fraction of
+# a second, and the analyzer in a few.
+#
+# Skip it with `git commit --no-verify` when the commit cannot affect either —
+# a document, a script. Not because the check is in the way.
+
+set -e
+
+root=$(git rev-parse --show-toplevel)
+
+# ---- Rust ----
+# Tests are checked, not run: compilation is the signal, and running them is
+# the user's to schedule.
+if ! out=$(cd "$root" && cargo check --tests --message-format short 2>&1); then
+    printf '%s\n' "$out" | grep -E '^(error|.*: error)' | head -20 >&2
+    echo "" >&2
+    echo "cargo check --tests failed: the tree does not compile." >&2
+    echo "Run it in the worktree and read the whole of it." >&2
+    exit 1
+fi
+
+# ---- Dart ----
+# Only when the client is here and its analyzer is: a Rust-only checkout has
+# no reason to wait on one.
+flutter_pkg="$root/crates/ride-flutter"
+flutter_bin=${FLUTTER_BIN:-$HOME/flutter/bin/flutter}
+if [ -d "$flutter_pkg/lib" ] && [ -x "$flutter_bin" ]; then
+    # A Rust type the bridge exposes is read by Dart through the generated
+    # bindings. A field that moved on one side and not the other shows up
+    # here as a compile error in `lib/`, which is the whole point.
+    # The git variables are cleared for the analyzer: it runs `git` on its own
+    # SDK to learn its version, and inheriting `GIT_DIR`/`GIT_WORK_TREE` points
+    # that at this repository instead — the SDK then reports this tree's branch
+    # as its version, package resolution refuses the tree's own dependencies,
+    # and every commit fails for a reason that has nothing to do with the
+    # commit.
+    #
+    # Warnings and infos are the tree's business, not this gate's: what must
+    # hold is that the client compiles. `analyze` fails on any diagnostic
+    # without these flags, so a tree that has always had warnings could never
+    # be committed.
+    if ! out=$(cd "$flutter_pkg" && \
+        env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY \
+        "$flutter_bin" analyze --no-fatal-infos --no-fatal-warnings 2>&1); then
+        printf '%s\n' "$out" | grep -E '^\s+error' | head -20 >&2
+        echo "" >&2
+        echo "flutter analyze found errors: the client does not compile." >&2
+        exit 1
+    fi
+    # An error is an error even where the analyzer did not stop on it.
+    if printf '%s\n' "$out" | grep -qE '^\s+error'; then
+        printf '%s\n' "$out" | grep -E '^\s+error' | head -20 >&2
+        echo "flutter analyze found errors: the client does not compile." >&2
+        exit 1
+    fi
+fi
+
+exit 0
