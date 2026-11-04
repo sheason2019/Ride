@@ -759,7 +759,6 @@ impl State {
                 self.publish_live(agent_id);
             }
             Frame::Update { update } => {
-                self.attach_if_held(agent_id, prompts);
                 let (ids, records, writing) = match prompts.apply_update(agent_id, &update).await {
                     Ok(applied) => applied,
                     Err(err) => {
@@ -792,33 +791,26 @@ impl State {
                 // and what the copy holds is what a screen draws — even when
                 // the conversation is empty and no update moved it.
                 *lock(&self.watched_vv) = Some(vv.clone());
+                // The version is worth declaring only once the copy holds it:
+                // one this copy fell short of would tell the daemon to skip
+                // exactly what was missed.
+                if prompts.holds(agent_id, &vv) {
+                    prompts.name_version(agent_id, &vv);
+                } else {
+                    // The opening said it carried what this copy lacked, and
+                    // the copy does not stand where it should: the stream is
+                    // opened again, and the version it declares is the one it
+                    // holds, not the one it was promised.
+                    self.request_resync_because("the opening fell short of its version");
+                }
                 self.set_error(|e| &mut e.agent, None);
                 self.publish_moved(agent_id, true, listing_of(self));
-                self.publish_sync_state(
-                    agent_id,
-                    0,
-                    0,
-                    prompts.holds(agent_id, &vv),
-                    vv.clone(),
-                    true,
-                );
+                self.publish_sync_state(agent_id, prompts.holds(agent_id, &vv), vv.clone(), true);
                 if let Some(update) = prompts.ahead_update(agent_id, &vv) {
                     prompts.send_doc_update(agent_id, Uuid::new_v4(), update);
                 }
             }
         }
-    }
-
-    /// Opens the copy this client keeps for `agent_id`, when the opening's
-    /// live frame came before anything held it: a conversation the stream
-    /// sends whole arrives as one update, and there is nothing to apply it
-    /// to until the copy exists.
-    fn attach_if_held(&self, agent_id: &str, prompts: &Prompts) {
-        if prompts.held_rows(agent_id).is_some() {
-            return;
-        }
-        // Nothing held: the update that follows carries the whole document,
-        // and `apply_update` opens the copy from it.
     }
 
     /// The menu the commands a client offers make, when they changed.
@@ -832,28 +824,18 @@ impl State {
     /// Tells a screen the stream of `agent_id` is not open: what the copy
     /// holds is all it will hold until the stream comes back.
     fn publish_offline(&self, agent_id: &str) {
-        self.publish_sync_state(agent_id, 0, 0, false, String::new(), false);
+        self.publish_sync_state(agent_id, false, String::new(), false);
     }
 
     /// Tells a screen how the copy stands against the version the daemon
-    /// named: how much of a document sent whole arrived, whether what it
-    /// holds is that version, and whether the stream that says so is open.
-    fn publish_sync_state(
-        &self,
-        agent_id: &str,
-        done: usize,
-        total: usize,
-        synced: bool,
-        version: String,
-        online: bool,
-    ) {
+    /// named: whether what it holds is that version, and whether the stream
+    /// that says so is open.
+    fn publish_sync_state(&self, agent_id: &str, synced: bool, version: String, online: bool) {
         if !self.listening(agent_id) {
             return;
         }
         if let Some(screens) = lock(&self.screens).as_ref() {
             let _ = screens.send(Part::Sync {
-                done,
-                total,
                 synced,
                 version,
                 online,

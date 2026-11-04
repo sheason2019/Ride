@@ -648,17 +648,17 @@ async fn socket(
                         // The burst a streamed answer arrives in gathers for
                         // one window, then goes as one frame.
                         tokio::time::sleep(PUSH_WINDOW).await;
-                        let Ok(update) = history.updates_since(&sent).await else { break };
+                        // The bytes and the version they stand at are read
+                        // together: a write that lands after this export
+                        // belongs to the next frame, and naming a version read
+                        // later would step over it.
+                        let Ok((update, at)) = history.updates_since_version(&sent).await else {
+                            break;
+                        };
                         if update.is_empty() {
                             continue;
                         }
-                        // What was sent is read *after* the export: a write
-                        // that landed while it ran is in them, and naming the
-                        // version before it would step over that write — the
-                        // other end would wait for an op this side believes it
-                        // already sent.
-                        let Ok(sent_now) = history.version().await else { break };
-                        sent = sent_now;
+                        sent = at;
                         let frame = Frame::Update { update: encode(&update) };
                         let Ok(text) = frame.text() else { continue };
                         if out.send(Message::Text(text.into())).await.is_err() {
@@ -881,7 +881,6 @@ impl Replica {
         update: &[u8],
     ) -> Result<(Vec<Uuid>, Vec<prompts::Model>, Writing), ApiError> {
         self.view.apply(update).map_err(settle)?;
-        self.told = self.view.version();
         let held = self.order.len();
         let listed = self.view.order_len();
         // What the listing held, it still holds where it stood, and may have
@@ -1220,12 +1219,11 @@ pub enum Part {
     /// inbox, the questions and the running calls. What it comes to is read
     /// from the store that holds it, where the screen asks for it.
     Live,
-    /// How much of a conversation the stream is sending whole has arrived,
-    /// and whether the copy now holds the version the daemon names: what a
-    /// screen shows while it waits, and the dot beside the title after.
+    /// How the copy stands against the version the daemon named: whether it
+    /// holds that version, which version that is, and whether the stream
+    /// saying so is open. The document travels as one update now, so there
+    /// is no part-way to show.
     Sync {
-        done: usize,
-        total: usize,
         synced: bool,
         version: String,
         online: bool,
@@ -1350,11 +1348,19 @@ impl Prompts {
             .is_some_and(|replica| replica.holds(vv))
     }
 
-    /// What the copy this client holds of `agent_id` stands beyond the
-    /// version `vv` — the daemon's own, said by a [`Frame::Behind`] when
-    /// it stands behind what it once told: handed back, the two converge
-    /// where this copy stands and the document never travels whole. None is
-    /// a copy with nothing beyond to give.
+    /// Takes the version the daemon says it stands at: what the next stream
+    /// opening declares, and what tells this copy whether it holds more than
+    /// the daemon does.
+    pub fn name_version(&self, agent_id: &str, vv: &str) {
+        if let Some(replica) = self.lock().get_mut(agent_id) {
+            replica.told = vv.to_string();
+        }
+    }
+
+    /// What this copy holds beyond the version `vv` — the daemon's own, said
+    /// by the frame that closes a stream's opening: handed back, the two
+    /// converge where this copy stands. None is a copy with nothing beyond to
+    /// give.
     pub fn ahead_update(&self, agent_id: &str, vv: &str) -> Option<Vec<u8>> {
         let replicas = self.lock();
         let replica = replicas.get(agent_id)?;

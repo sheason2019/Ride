@@ -292,20 +292,39 @@ async fn a_restart_takes_what_a_stop_left_waiting() {
         )
         .await
         .expect("the message is appended");
-    wait_for(
-        || {
-            let records = client.prompts.history(&main_id, None, 100);
-            async move {
-                let said = user_words(&records.await.map(|page| page.records).unwrap_or_default());
-                ["kick off", "first", "second"]
-                    .iter()
-                    .all(|one| said.iter().any(|said| said.contains(one)))
+    let settled = tokio::time::timeout(WAIT, async {
+        loop {
+            let page = client
+                .prompts
+                .history(&main_id, None, 100)
+                .await
+                .map(|page| page.records)
+                .unwrap_or_default();
+            if ["kick off", "first", "second"]
+                .iter()
+                .all(|one| user_words(&page).iter().any(|said| said.contains(one)))
+            {
+                return;
             }
-        },
-        "every message stands among the records after the restart",
-        WAIT,
-    )
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
     .await;
+    if settled.is_err() {
+        let page = client
+            .prompts
+            .history(&main_id, None, 100)
+            .await
+            .map(|page| page.records)
+            .unwrap_or_default();
+        let (inbox, words) = held(home.path(), &url, &main_id).await;
+        let copy_vv = client.prompts.version(&main_id);
+        let told_vv = client.prompts.told_version(&main_id);
+        panic!(
+            "copy={:?}\n copy-vv={copy_vv:?}\n told-vv={told_vv:?}\n daemon-inbox={inbox:?}\n daemon={words:?}",
+            user_words(&page)
+        );
+    }
 
     // What a client of its own reads of the daemon's document, at rest.
     let (inbox, words) = held(home.path(), &url, &main_id).await;

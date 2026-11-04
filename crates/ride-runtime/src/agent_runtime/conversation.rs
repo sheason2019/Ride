@@ -900,14 +900,27 @@ impl Conversation {
     /// that fell behind catches up with. Nothing is a client already at the
     /// document's version.
     pub(crate) fn updates_since(&self, from: &str) -> Result<Vec<u8>, RideError> {
+        Ok(self.updates_since_version(from)?.0)
+    }
+
+    /// What `from` lacks, and the version those bytes stand at.
+    ///
+    /// Both are read from the document as it is at one moment: a write that
+    /// lands after the export belongs to the next frame, and a sender that
+    /// named the version it read after the export would step over it — the
+    /// other end would wait for an op this side believes it already sent.
+    pub(crate) fn updates_since_version(&self, from: &str) -> Result<(Vec<u8>, String), RideError> {
         let from: VersionVector = serde_json::from_str(from)
             .map_err(|err| RideError::Corrupt(format!("conversation version: {err}")))?;
-        if from == self.doc.state_vv() {
-            return Ok(Vec::new());
+        let at = self.doc.state_vv();
+        if from == at {
+            return Ok((Vec::new(), self.version()));
         }
-        self.doc
+        let update = self
+            .doc
             .export(ExportMode::updates(&from))
-            .map_err(|err| RideError::Corrupt(format!("conversation updates: {err}")))
+            .map_err(|err| RideError::Corrupt(format!("conversation updates: {err}")))?;
+        Ok((update, self.version()))
     }
 
     /// The messages waiting in the conversation's inbox, oldest first.

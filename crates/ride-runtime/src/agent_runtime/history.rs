@@ -120,6 +120,12 @@ impl History {
         self.conversation.updates_since(from)
     }
 
+    /// What `from` lacks and the version those bytes stand at, read in one
+    /// moment: what a stream names after it sends.
+    pub async fn updates_since_version(&self, from: &str) -> Result<(Vec<u8>, String), RideError> {
+        self.conversation.updates_since_version(from)
+    }
+
     /// Writes what a stop would otherwise leave in the conversation's line
     /// buffer: a restart reads what clients were already told.
     pub async fn flush_on_stop(&self) -> Result<(), RideError> {
