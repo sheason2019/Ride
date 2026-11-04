@@ -186,7 +186,7 @@ async fn a_message_walked_across_the_timer_pass_is_answered_once() {
     let main_id = main.record.id.clone();
     client
         .prompts
-        .attach_new(&main_id)
+        .pull(&main_id)
         .await
         .expect("the agent is read");
     client.select(&main_id);
@@ -203,7 +203,7 @@ async fn a_message_walked_across_the_timer_pass_is_answered_once() {
         let side_id = side.record.id.clone();
         client
             .prompts
-            .attach_new(&side_id)
+            .pull(&side_id)
             .await
             .expect("the side agent is read");
         sides.push(side_id);
@@ -342,7 +342,7 @@ async fn a_message_sent_alone_is_answered_once() {
     let main_id = main.record.id.clone();
     client
         .prompts
-        .attach_new(&main_id)
+        .pull(&main_id)
         .await
         .expect("the agent is read");
     client.select(&main_id);

@@ -90,7 +90,7 @@ async fn a_picture_is_kept_as_a_file_the_document_names() {
     let id = &agent.record.id;
     client
         .prompts
-        .attach_new(id)
+        .pull(id)
         .await
         .expect("the agent is read");
     client.select(id);

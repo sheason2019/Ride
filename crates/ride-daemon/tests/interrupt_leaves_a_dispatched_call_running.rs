@@ -500,7 +500,7 @@ async fn an_interrupted_agent_leaves_its_sub_agents_dispatched_call_running() {
     let main_id = main.record.id.clone();
     client
         .prompts
-        .attach_new(&main_id)
+        .pull(&main_id)
         .await
         .expect("the agent is read");
     client
@@ -571,7 +571,7 @@ async fn an_interrupted_agent_leaves_its_sub_agents_dispatched_call_running() {
     let noise_id = noise.record.id.clone();
     client
         .prompts
-        .attach_new(&noise_id)
+        .pull(&noise_id)
         .await
         .expect("the agent is read");
     client

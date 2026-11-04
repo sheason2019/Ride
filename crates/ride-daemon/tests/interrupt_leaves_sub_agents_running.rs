@@ -166,7 +166,7 @@ async fn an_interrupted_agent_leaves_its_sub_agents_running() {
     let main_id = main.record.id.clone();
     client
         .prompts
-        .attach_new(&main_id)
+        .pull(&main_id)
         .await
         .expect("the agent is read");
     client

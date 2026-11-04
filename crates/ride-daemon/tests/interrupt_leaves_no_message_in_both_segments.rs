@@ -221,7 +221,7 @@ async fn an_interrupt_leaves_no_consumed_message_in_both_segments() {
     let main_id = main.record.id.clone();
     client
         .prompts
-        .attach_new(&main_id)
+        .pull(&main_id)
         .await
         .expect("the agent is read");
     client.select(&main_id);

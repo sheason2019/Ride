@@ -127,7 +127,7 @@ impl DaemonClient {
         // The first command rides the conversation's copy: the new save's
         // document is taken before its Story starts, for no stream of it is
         // open yet.
-        let started = match self.prompts.attach_new(&id).await {
+        let started = match self.prompts.pull(&id).await {
             Ok(()) => {
                 self.prompts
                     .control(&id, ride_agent::ControlAction::StoryStart)
@@ -159,7 +159,7 @@ impl DaemonClient {
         // The first command rides the conversation's copy: the new agent's
         // document is taken before the message, for no stream of it is open
         // yet.
-        let sent = match self.prompts.attach_new(&info.record.id).await {
+        let sent = match self.prompts.pull(&info.record.id).await {
             Ok(()) => self.prompts.chat(&info.record.id, &content).await,
             Err(err) => Err(err),
         };
@@ -1286,6 +1286,11 @@ async fn follow(
     let mut watched: Option<(String, SseStream<Frame>)> = None;
     let mut resync = state.resync.subscribe();
     let prompts = domains.prompts.clone();
+    // A write of this client's own says so here: the syncer aims at whatever
+    // the copy holds beyond the daemon, and the push happens without the
+    // caller waiting for it.
+    let (written, mut writes) = mpsc::unbounded_channel::<String>();
+    prompts.watch_writes(written);
     // The stream's quiet, rearmed by every frame: what runs the version
     // check when no frame comes to run it.
     let mut quiet = Box::pin(tokio::time::sleep(QUIET));
@@ -1367,6 +1372,15 @@ async fn follow(
                         state.request_resync_because("the stream went quiet short of its version");
                     }
                 }
+            }
+            Some(written) = writes.recv() => {
+                // The copy holds a write the daemon has not heard of. The
+                // syncer is aimed at what the daemon was last known to
+                // stand at — the copy holds that, so the round takes the
+                // push side — and a push answers the version the daemon
+                // reached, which the round then settles against.
+                let Some(known) = prompts.told_version(&written) else { continue };
+                State::aim_at(state.clone(), &written, known, &prompts);
             }
             _ = resync.changed() => {
                 // The stream is opened again at once: unlike a stream that

@@ -194,7 +194,7 @@ async fn a_restart_takes_what_a_stop_left_waiting() {
     let main_id = main.record.id.clone();
     client
         .prompts
-        .attach_new(&main_id)
+        .pull(&main_id)
         .await
         .expect("the agent is read");
     client.select(&main_id);
@@ -275,7 +275,7 @@ async fn a_restart_takes_what_a_stop_left_waiting() {
     let client = DaemonClient::with_files(RidePaths::new(home.path()), url.clone());
     client
         .prompts
-        .attach_new(&main_id)
+        .pull(&main_id)
         .await
         .expect("the agent is read");
     client.select(&main_id);

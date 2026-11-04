@@ -1393,15 +1393,14 @@ pub struct Prompts {
     /// Held behind a std lock: a stream opening reads the version here while
     /// building its request, which is no place to wait.
     replicas: Arc<std::sync::Mutex<HashMap<String, Replica>>>,
-    /// What this client appended and the daemon may not have heard of, by
-    /// agent: the entry's id and the history the append wrote, so a send the
-    /// connection dropped travels with the next one. What left here goes
-    /// when the daemon says the document moved.
-    unsent: Arc<std::sync::Mutex<HashMap<String, Vec<Vec<u8>>>>>,
     /// Where `keep_update` hands an update over: started when the first one
     /// arrives — an async context, where the writer's task can spawn — and
     /// shared by every copy of this `Prompts`.
     disk: Arc<std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<String>>>,
+    /// Where a write of this client's own says so: the syncer watching that
+    /// agent wakes and pushes what the copy holds and the daemon lacks. Set
+    /// once, when a client that has a syncer is built.
+    wake: Arc<std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<String>>>,
     /// What each kept media file came to — its bytes, its pixels, its type —
     /// by the owner and the path it was kept under. A row asks for this as it
     /// draws, and reading it means opening the file; the same picture is drawn
@@ -1425,8 +1424,8 @@ impl Prompts {
             session,
             cache,
             replicas: Arc::default(),
-            unsent: Arc::default(),
             disk: Arc::default(),
+            wake: Arc::default(),
             media: Arc::default(),
         }
     }
@@ -1538,22 +1537,27 @@ impl Prompts {
     /// just created, whose first command must ride a copy of it 鈥?from its
     /// stream: asked with no version, it answers the document whole, and ends
     /// once that has arrived.
-    pub async fn attach_new(&self, agent_id: &str) -> Result<(), ApiError> {
-        // The document whole, pulled by its own request: a length comes with
-        // it, so a screen reads its progress against that, and a conversation
-        // too big for a socket frame is no longer too big to open. The wait
-        // runs within [`TAKE_WHOLE_WITHIN`], so a daemon that never answers
-        // fails the read rather than holding the caller forever.
-        let taken = tokio::time::timeout(TAKE_WHOLE_WITHIN, async {
-            if self.held_rows(agent_id).is_some() {
+    /// Pulls the conversation `agent_id` names, until this client holds it.
+    ///
+    /// One thing with one name: a copy holds a version or it does not, and
+    /// what it lacks it pulls. A copy that holds nothing pulls the document
+    /// whole — the same request, with no `vv` — so there is no second way to
+    /// open a conversation, and nothing for a caller to choose between.
+    pub async fn pull(&self, agent_id: &str) -> Result<(), ApiError> {
+        let pulled = tokio::time::timeout(TAKE_WHOLE_WITHIN, async {
+            let held = self.version(agent_id);
+            let bytes = self
+                .session
+                .bytes(&doc_path(agent_id, held.as_deref()))
+                .await?;
+            if bytes.is_empty() {
                 return Ok(());
             }
-            let bytes = self.session.bytes(&doc_path(agent_id, None)).await?;
             self.attach(agent_id, &encode(&bytes)).await.map(|_| ())
         })
         .await;
-        match taken {
-            Ok(taken) => taken,
+        match pulled {
+            Ok(pulled) => pulled,
             Err(_) => Err(ApiError::Other(format!(
                 "the agent's conversation did not arrive within {}s",
                 TAKE_WHOLE_WITHIN.as_secs()
@@ -1945,75 +1949,28 @@ impl Prompts {
                 .ok_or_else(|| ApiError::Other("the conversation was not read".into()))?;
             replica.view.queue_append(&entry).map_err(settle)?
         };
-        self.send_doc_update(agent_id, entry.id, update);
+        self.send_doc_update(agent_id);
         Ok(())
     }
 
-    /// Takes a write of this client's making to the conversation, and hands
-    /// it over: the write stands in this copy, and what a screen shows of it
-    /// does not wait for the daemon to hear it. One that does not land waits
-    /// for the next send, which pushes everything still waiting.
-    pub(crate) fn send_doc_update(&self, agent_id: &str, _id: Uuid, update: Vec<u8>) {
-        self.remember_unsent(agent_id, update);
-        let prompts = self.clone();
-        let agent_id = agent_id.to_string();
-        tokio::spawn(async move {
-            prompts.flush_unsent(&agent_id).await;
-        });
-    }
-
-    /// Hands over what this client has written and no daemon has confirmed
-    /// hearing: one request a write, since an update is a checksummed body
-    /// the daemon takes one at a time. A push that fails leaves what follows
-    /// waiting, and the next send tries again.
-    async fn flush_unsent(&self, agent_id: &str) {
-        let batch: Vec<Vec<u8>> = {
-            let unsent = self.unsent();
-            match unsent.get(agent_id) {
-                Some(held) if !held.is_empty() => held.clone(),
-                _ => return,
-            }
-        };
-        let path = doc_path(agent_id, None);
-        let mut landed = 0usize;
-        for update in &batch {
-            match self.session.put_bytes::<VvReply>(&path, update.clone()).await {
-                Ok(reply) => {
-                    landed += 1;
-                    // What the daemon stands at now: the version the next
-                    // stream opening declares, and the one a later pull is
-                    // measured against.
-                    self.name_version(agent_id, &reply.vv);
-                }
-                Err(err) => {
-                    eprintln!("warning: a push did not go: {err}");
-                    break;
-                }
-            }
-        }
-        if landed > 0 {
-            let mut unsent = self.unsent();
-            if let Some(held) = unsent.get_mut(agent_id) {
-                held.drain(..landed);
-            }
+    /// A write of this client's making reached its own copy, and the daemon
+    /// has not heard of it: the wake says so, and the syncer pushes what the
+    /// copy holds and the daemon lacks. Nothing is kept here — the copy is
+    /// the record, and a version vector names exactly what the daemon is
+    /// missing — so a push that fails is not a write lost, only one still to
+    /// send, and the next wake sends it.
+    pub(crate) fn send_doc_update(&self, agent_id: &str) {
+        if let Some(wake) = self.wake.get() {
+            let _ = wake.send(agent_id.to_string());
         }
     }
 
-    /// The unsent writes, behind their lock.
-    fn unsent(&self) -> std::sync::MutexGuard<'_, HashMap<String, Vec<Vec<u8>>>> {
-        self.unsent
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    /// Where a write of this client's own says so: a channel whose reader
+    /// wakes the syncer for the agent named. Set when the client that owns
+    /// this copy starts, and only once.
+    pub(crate) fn watch_writes(&self, to: tokio::sync::mpsc::UnboundedSender<String>) {
+        let _ = self.wake.set(to);
     }
-
-    /// Keeps `update` until a push lands it: what the next send hands over.
-    fn remember_unsent(&self, agent_id: &str, update: Vec<u8>) {
-        self.unsent()
-            .entry(agent_id.to_string())
-            .or_default()
-            .push(update);
-    }
-
 
     /// The messages waiting in the conversation, as a screen lists them,
     /// oldest first: what no daemon has taken in yet.
@@ -2065,7 +2022,7 @@ impl Prompts {
                 .ok_or_else(|| ApiError::Other("the conversation was not read".into()))?;
             replica.view.queue_append(&entry).map_err(settle)?
         };
-        self.send_doc_update(agent_id, entry.id, update);
+        self.send_doc_update(agent_id);
         Ok(entry.id)
     }
 
@@ -2156,7 +2113,7 @@ impl Prompts {
             }
         };
         // The removal travels the way the append came.
-        self.send_doc_update(agent_id, Uuid::new_v4(), update);
+        self.send_doc_update(agent_id);
         Ok(Some(InboxItem::Prompt(content)))
     }
 

@@ -174,7 +174,7 @@ async fn a_take_back_leaves_no_consumed_message_waiting_in_both_segments() {
     let main_id = main.record.id.clone();
     client
         .prompts
-        .attach_new(&main_id)
+        .pull(&main_id)
         .await
         .expect("the agent is read");
     client.select(&main_id);
