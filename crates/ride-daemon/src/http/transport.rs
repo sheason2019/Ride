@@ -40,18 +40,6 @@ impl Transport {
         format!("{}{}", self.base_url, path)
     }
 
-    /// The same path, spoken in frames both ways.
-    pub(super) fn socket_url(&self, path: &str) -> String {
-        let url = self.url(path);
-        if let Some(rest) = url.strip_prefix("https://") {
-            format!("wss://{rest}")
-        } else if let Some(rest) = url.strip_prefix("http://") {
-            format!("ws://{rest}")
-        } else {
-            url
-        }
-    }
-
     /// What signs a request: the session cookie, and this process's
     /// connection.
     pub(super) fn signed_headers(session: &str) -> [(&'static str, String); 2] {
@@ -125,16 +113,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_socket_is_the_same_path_in_frames() {
+    fn a_path_lands_on_the_base_without_a_second_slash() {
         let plain = Transport::new("http://127.0.0.1:17433");
         assert_eq!(
-            plain.socket_url("/api/agents/a1/socket"),
-            "ws://127.0.0.1:17433/api/agents/a1/socket"
+            plain.url("/api/agents/a1/doc"),
+            "http://127.0.0.1:17433/api/agents/a1/doc"
         );
-        let secure = Transport::new("https://sheason.site:30005/");
+        let trailing = Transport::new("https://sheason.site:30005/");
         assert_eq!(
-            secure.socket_url("/api/agents/a1/socket"),
-            "wss://sheason.site:30005/api/agents/a1/socket"
+            trailing.url("/api/agents/a1/doc"),
+            "https://sheason.site:30005/api/agents/a1/doc"
         );
     }
 }

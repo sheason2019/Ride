@@ -88,11 +88,7 @@ async fn a_picture_is_kept_as_a_file_the_document_names() {
         .await
         .expect("create agent");
     let id = &agent.record.id;
-    client
-        .prompts
-        .pull(id)
-        .await
-        .expect("the agent is read");
+    client.prompts.pull(id).await.expect("the agent is read");
     client.select(id);
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
 

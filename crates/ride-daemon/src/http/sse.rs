@@ -19,9 +19,9 @@ use super::ApiError;
 /// takes the link for dead. The keep-alive above is the link's pulse: it
 /// goes out whenever `max_interval` — 15s by axum's `KeepAlive::default` —
 /// passes without an event, so a live stream is never without a byte for
-/// long. This window holds past twice that beat, in the socket's
-/// `QUIET_AFTER` spirit, so only a link that stopped carrying bytes — one
-/// that died without a word — ends the stream, as an error reopening mends.
+/// long. This window holds past twice that beat, so only a link that stopped
+/// carrying bytes — one that died without a word — ends the stream, as an
+/// error reopening mends.
 const QUIET_AFTER: Duration = Duration::from_secs(35);
 
 /// A daemon event stream, as a client receives one: each event read as the

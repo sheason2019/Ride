@@ -8,24 +8,23 @@
 
 use crate::cache::Cache;
 use crate::http::extract::{BodyJson, SentBy};
+use crate::http::sse::sse;
 use crate::http::{ApiError, ServeError, Session, SseStream};
 use crate::media::{MediaStat as AssetStat, stat as media_stat};
 use axum::Json;
 use axum::Router;
-use axum::extract::ws::{Message, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use base64::Engine;
 use chrono::{DateTime, Utc};
-use futures::{SinkExt, Stream, StreamExt};
 use reqwest::Method;
 use ride_ai::{ContentBlock, ImageSource, Role, ToolResult};
 use ride_runtime::ask::AskAnswer;
 use ride_runtime::store::model::prompts;
 use ride_runtime::{
-    AgentRuntimeEvent, ControlAction, ConversationView, DraftText, InboxItem, LiveState, Prompt,
-    Ride, RideError, ToolOutput,
+    ControlAction, ConversationView, DraftText, InboxItem, LiveState, Prompt, Ride, RideError,
+    ToolOutput,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -37,10 +36,10 @@ use uuid::Uuid;
 /// What a stream says: that the document moved, and where it stands.
 ///
 /// The document itself never travels here. A conversation is hundreds of
-/// megabytes after enough turns, and a socket that carries it refuses the
-/// frame long before the whole of it can be sent — so what goes on the
-/// stream is the version alone, and the bytes take their own request, with
-/// a length the client reads its progress against. A client that hears a
+/// megabytes after enough turns, and a stream that carried it would hold a
+/// screen waiting on the whole of it before showing any — so what goes out
+/// is the version alone, and the bytes take their own request, with a
+/// length the client reads its progress against. A client that hears a
 /// version it does not stand at pulls what it lacks; one that holds more
 /// pushes what it has.
 ///
@@ -90,10 +89,7 @@ pub fn doc_path(agent_id: &str, vv: Option<&str>) -> String {
 /// tried: the question it answers is not one a run waits on, so no pass can
 /// land it. Kept, it would block everything behind it in the queue.
 fn settles_nothing(err: &ServeError) -> bool {
-    matches!(
-        err,
-        ServeError::Domain(RideError::UnknownQuestion { .. })
-    )
+    matches!(err, ServeError::Domain(RideError::UnknownQuestion { .. }))
 }
 
 async fn act(
@@ -411,27 +407,11 @@ async fn watch_open(workspace: &Arc<Ride>, watching: &mut HashMap<String, loro::
 /// once.
 const PUSH_WINDOW: std::time::Duration = std::time::Duration::from_millis(16);
 
-/// How often a stream pings its reader: the same ten seconds the client's
-/// own socket pings on. A thinking answer sends no frames — the model is
-/// reading, not writing — and a reader that goes thirty seconds without one
-/// gives the stream up as dead and opens another, so the quiet between
-/// tokens would cut a long thought into a chain of openings. The ping
-/// carries nothing but liveness, and the reader counts any frame, pong
-/// included, as life.
-const PING_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// How long a reader may leave a ping unanswered before the socket is taken
-/// for dead. A link that dies without a word looks like an open one: nothing
-/// fails, the writes go nowhere, and a screen keeps a conversation that
-/// stopped moving. Three beats is long enough for a slow phone to answer and
-/// short enough that a screen waits less than a minute for the next stream.
-const QUIET_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
-
 /// How long the taking of a new agent's conversation whole may wait for the
-/// snapshot a stream opened without a version owes it. A start that hangs
-/// here is a start whose daemon cannot speak 鈥?dead socket, absent daemon 鈥?
-/// and holding the creation open forever serves nobody: past this the error
-/// goes back up, and the caller rolls the fresh agent or save away.
+/// pull to answer it. A start that hangs here is one whose daemon cannot be
+/// reached, and holding the creation open forever serves nobody: past this
+/// the error goes back up, and the caller rolls the fresh agent or save
+/// away.
 const TAKE_WHOLE_WITHIN: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// A page of history and the sizes of the images its records name, so a
@@ -446,22 +426,22 @@ pub struct HistoryPage {
 pub(crate) fn routes() -> Router<Arc<Ride>> {
     Router::new()
         .route("/api/agents/{id}/assets", post(asset_sizes))
-        .route("/api/agents/{id}/socket", get(socket))
+        .route("/api/agents/{id}/events", get(stream))
         .route("/api/agents/{id}/doc", get(download_doc))
         .route("/api/agents/{id}/doc", put(upload_doc))
 }
 
 /// What a client pulls: the document it lacks, as raw bytes.
 ///
-/// A request of its own, not a frame on a socket: the bytes go out with a
-/// length, so a phone shows how far along the conversation is, and no
-/// ceiling turns a long one away. A `vv` in the query is what the client
-/// stands at — the answer is what it lacks since then — and no `vv` is a
-/// copy that kept nothing, answered whole.
+/// A request of its own: the bytes go out with a length, so a phone shows
+/// how far along the conversation is, and no ceiling turns a long one away.
+/// A `vv` in the query is what the client stands at — the answer is what it
+/// lacks since then — and no `vv` is a copy that kept nothing, answered
+/// whole.
 async fn download_doc(
     State(workspace): State<Arc<Ride>>,
     Path(id): Path<String>,
-    Query(query): Query<StreamQuery>,
+    Query(query): Query<DocQuery>,
 ) -> Result<Response, ServeError> {
     let agent = workspace.runtime(&id).await?;
     let history = agent.history();
@@ -495,10 +475,9 @@ async fn download_doc(
         .headers_mut()
         .insert(axum::http::header::CONTENT_LENGTH, length);
     if let Ok(vv) = axum::http::HeaderValue::from_str(&at) {
-        response.headers_mut().insert(
-            axum::http::HeaderName::from_static("x-ride-vv"),
-            vv,
-        );
+        response
+            .headers_mut()
+            .insert(axum::http::HeaderName::from_static("x-ride-vv"), vv);
     }
     Ok(response)
 }
@@ -520,7 +499,7 @@ async fn upload_doc(
     let agent = workspace.runtime(&id).await?;
     agent.history().apply_remote(&body).await?;
     // What the document now holds: a message now readable is taken in here,
-    // as a write on the socket used to be.
+    // so an upload settles into the runtime before its reply goes back.
     consume_inbox(&workspace, &id, &agent, Some(&sender)).await;
     Ok(Json(VvReply {
         vv: agent.history().version().await?,
@@ -632,8 +611,6 @@ fn encode(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
-/// The frames a socket of the second protocol carries whole — a
-/// conversation's move and the live state's, the two a busy answer sends a
 /// The sizes of the images the records `ids` name, for a client that reads
 /// the records from its own copy of the conversation.
 async fn asset_sizes(
@@ -654,11 +631,11 @@ async fn asset_sizes(
 /// A prompt to the agent, from the machine whose token came with it. It is
 /// queued before this answers.
 
-/// What a stream opening asks for: the version the client holds, its JSON in
-/// url-safe base64, when it holds one. Without one the client holds nothing
-/// and is sent the document whole.
+/// What a pull asks for: the version the client holds, its JSON in url-safe
+/// base64, when it holds one. Without one the client holds nothing and is
+/// sent the document whole.
 #[derive(Debug, Deserialize)]
-struct StreamQuery {
+struct DocQuery {
     vv: Option<String>,
 }
 
@@ -676,132 +653,84 @@ fn held_version(query: &Option<String>) -> Option<String> {
     String::from_utf8(raw).ok()
 }
 
-/// One conversation over one socket, both directions.
+/// One conversation, as a stream of what moved.
 ///
-/// The opening: the live state whole, then what the client's version lacks,
-/// then `ready` with the version this document stands at. From there both
-/// ends do the same thing — subscribe to their own document, and send what it
-/// wrote. What the other end wrote arrives as an import, and an import is not
-/// sent back: that one test is the whole of what keeps a write from orbiting.
-async fn socket(
+/// The document does not travel here: it is pulled by its own request, and
+/// pushed the same way. What a stream says is the live state and the version
+/// the document stands at — the opening names it once, and every move after
+/// names it again. Nothing comes back the other way: a stream carries the
+/// daemon's word alone, and everything a client says takes its own request.
+async fn stream(
     State(workspace): State<Arc<Ride>>,
     Path(id): Path<String>,
-    Query(query): Query<StreamQuery>,
-    SentBy(sender): SentBy,
-    upgrade: WebSocketUpgrade,
 ) -> Result<Response, ServeError> {
-    // The agent is named here, not opened: opening one cold takes as long
-    // as its conversation is big, and the handshake answers before that.
-    // What the opening would have said of an agent that is not there is
-    // read here instead, without opening anything.
+    // The agent is named here, not opened: opening one cold takes as long as
+    // its conversation is big, and the answer goes out before that. What the
+    // opening would have said of an agent that is not there is read here
+    // instead, without opening anything.
     workspace.agent_record(&id).await?;
-    let held = held_version(&query.vv);
-    Ok(upgrade.on_upgrade(move |socket| async move {
-            let Ok(agent) = workspace.runtime(&id).await else {
-                eprintln!("warning: stream of {id} did not open");
-                return;
-            };
-            let live = agent.live();
-            let history = agent.history();
-            let (mut out, mut input) = socket.split();
-            // What the client lacks, then the word that says the opening is
-            // over. The live state goes first: a screen draws what the agent
-            // is doing before it has the history to draw it against.
-            put_commands(&live, &workspace.slash.list());
-            let Ok(opening) = opening_frames(&history, &live, held.as_deref()).await else {
-                eprintln!("warning: stream of {id} did not open");
-                return;
-            };
-            for frame in opening {
-                let Ok(text) = frame.text() else { continue };
-                if out.send(Message::Text(text.into())).await.is_err() {
-                    return;
-                }
-            }
-            // What the client wrote while no stream of theirs was open, and
-            // what an earlier run of this daemon left waiting: the document
-            // holds it, and the pass that takes conversations in reads it.
-            consume_inbox(&workspace, &id, &agent, Some(&sender)).await;
-            // Both sides now send what they wrote. A write lands here as a
-            // wake; the window gathers the burst a streamed answer is, so one
-            // token is not one socket write, and `wrote` is read once for the
-            // lot.
-            let (touched, mut writes) = tokio::sync::mpsc::unbounded_channel::<()>();
-            let watched = history.subscribe_local(move || {
-                let _ = touched.send(());
-            });
-            let mut sent = history.version().await.unwrap_or_default();
-            let (live_touched, mut live_changed) = tokio::sync::mpsc::unbounded_channel::<()>();
-            let live_watch = live.subscribe_local_updates(Box::new(move |_| {
-                let _ = live_touched.send(());
-                true
-            }));
-            let mut beat = tokio::time::interval(PING_EVERY);
-            beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            // A long thought sends no frame for a while, and a link a proxy
-            // has forgotten about looks as open as one that works. The beat
-            // is the protocol's own Ping: it carries nothing, and the pong
-            // that comes back is what says the link is still there.
-            let mut heard = std::time::Instant::now();
-            loop {
-                tokio::select! {
-                    _ = beat.tick() => {
-                        if reader_gone(heard.elapsed())
-                            || out.send(Message::Ping(Vec::new().into())).await.is_err()
-                        {
-                            break;
-                        }
-                    }
-                    frame = input.next() => {
-                        let Some(Ok(message)) = frame else { break };
-                        // Anything that crossed is life, whatever it said.
-                        heard = std::time::Instant::now();
-                        let Message::Text(_text) = message else { continue };
-                        // The document is written by its own request now, so
-                        // nothing on this socket carries it: what a client
-                        // sends here is read and dropped, and the write it
-                        // made has already been folded in by the upload.
+    let opened = async_stream::stream! {
+        let Ok(agent) = workspace.runtime(&id).await else {
+            eprintln!("warning: stream of {id} did not open");
+            return;
+        };
+        let live = agent.live();
+        let history = agent.history();
+        // The live state goes first: a screen draws what the agent is doing
+        // before it has the history to draw it against.
+        put_commands(&live, &workspace.slash.list());
+        let Ok(opening) = opening_frames(&history, &live).await else {
+            eprintln!("warning: stream of {id} did not open");
+            return;
+        };
+        for frame in opening {
+            yield frame;
+        }
+        // What a client wrote while no stream of theirs was open, and what an
+        // earlier run of this daemon left waiting: the document holds it, and
+        // the pass that takes conversations in reads it.
+        consume_inbox(&workspace, &id, &agent, None).await;
+        // Both halves say when they moved: the document names its version, and
+        // the live state goes whole. The window gathers a burst — a streamed
+        // answer writes a token at a time — so one token is not one event.
+        let (touched, mut writes) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let watched = history.subscribe_local(move || {
+            let _ = touched.send(());
+        });
+        let mut sent = history.version().await.unwrap_or_default();
+        let (live_touched, mut live_changed) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let live_watch = live.subscribe_local_updates(Box::new(move |_| {
+            let _ = live_touched.send(());
+            true
+        }));
+        loop {
+            tokio::select! {
+                Some(()) = writes.recv() => {
+                    // The burst a streamed answer arrives in gathers for one
+                    // window, then goes as one event.
+                    tokio::time::sleep(PUSH_WINDOW).await;
+                    while writes.try_recv().is_ok() {}
+                    let Ok(at) = history.version().await else {
+                        break;
+                    };
+                    if at == sent {
                         continue;
                     }
-                    Some(()) = writes.recv() => {
-                        // The burst a streamed answer arrives in gathers for
-                        // one window, then goes as one frame.
-                        tokio::time::sleep(PUSH_WINDOW).await;
-                        // The bytes and the version they stand at are read
-                        // together: a write that lands after this export
-                        // belongs to the next frame, and naming a version read
-                        // later would step over it.
-                        // What goes is where the document stands, not what
-                        // it holds: a client that stands behind pulls the
-                        // difference by its own request, and one that
-                        // streamed a burst does not push a copy of it back
-                        // through a socket that was never built for one.
-                        let Ok(at) = history.version().await else {
-                            break;
-                        };
-                        if at == sent {
-                            continue;
-                        }
-                        sent = at.clone();
-                        let frame = Frame::Vv { vv: at.clone() };
-                        let Ok(text) = frame.text() else { continue };
-                        if out.send(Message::Text(text.into())).await.is_err() {
-                            break;
-                        }
-                    }
-                    Some(()) = live_changed.recv() => {
-                        let frame = Frame::Live { update: encode(&live.encode_all()) };
-                        let Ok(text) = frame.text() else { continue };
-                        if out.send(Message::Text(text.into())).await.is_err() {
-                            break;
-                        }
-                    }
+                    sent = at.clone();
+                    yield Frame::Vv { vv: at };
                 }
+                Some(()) = live_changed.recv() => {
+                    yield Frame::Live {
+                        update: encode(&live.encode_all()),
+                    };
+                }
+                else => break,
             }
-            drop(watched);
-            drop(live_watch);
-            let _ = out.close().await;
-        }))
+        }
+        drop(watched);
+        drop(live_watch);
+    };
+    Ok(sse(opened).into_response())
 }
 
 /// What a stream opens with: the live state whole, what the client's version
@@ -814,7 +743,6 @@ async fn socket(
 async fn opening_frames(
     history: &ride_runtime::History,
     live: &loro::awareness::EphemeralStore,
-    _held: Option<&str>,
 ) -> Result<Vec<Frame>, ride_runtime::RideError> {
     let vv = history.version().await?;
     // The document does not travel here: the client pulls what it lacks by
@@ -827,14 +755,6 @@ async fn opening_frames(
         },
         Frame::Ready { vv },
     ])
-}
-
-/// Whether a reader has left a ping unanswered long enough to be a link that
-/// died without a word: the socket looks open, nothing fails, and the stream
-/// goes on writing into it. The window is where the beat's interval is, so a
-/// reader that answers any one of them is alive.
-fn reader_gone(silent: std::time::Duration) -> bool {
-    silent >= QUIET_AFTER
 }
 
 /// An attached image must be base64 that decodes, under a MIME type.
@@ -1942,13 +1862,13 @@ impl Prompts {
             action: ride_runtime::ActionRequest::Message { content },
             sent_at: chrono::Utc::now(),
         };
-        let update = {
+        {
             let replicas = self.lock();
             let replica = replicas
                 .get(agent_id)
                 .ok_or_else(|| ApiError::Other("the conversation was not read".into()))?;
-            replica.view.queue_append(&entry).map_err(settle)?
-        };
+            replica.view.queue_append(&entry).map_err(settle)?;
+        }
         self.send_doc_update(agent_id);
         Ok(())
     }
@@ -2015,13 +1935,13 @@ impl Prompts {
             action,
             sent_at: chrono::Utc::now(),
         };
-        let update = {
+        {
             let replicas = self.lock();
             let replica = replicas
                 .get(agent_id)
                 .ok_or_else(|| ApiError::Other("the conversation was not read".into()))?;
-            replica.view.queue_append(&entry).map_err(settle)?
-        };
+            replica.view.queue_append(&entry).map_err(settle)?;
+        }
         self.send_doc_update(agent_id);
         Ok(entry.id)
     }
@@ -2089,24 +2009,21 @@ impl Prompts {
     /// — nothing is asked of any side.
     pub async fn withdraw(&self, agent_id: &str) -> Result<Option<InboxItem>, ApiError> {
         self.ensure(agent_id).await?;
-        let (content, update) = {
+        let content = {
             let replicas = self.lock();
             let replica = replicas
                 .get(agent_id)
                 .ok_or_else(|| ApiError::Other("the conversation was not read".into()))?;
             match replica.view.queue_take().map_err(settle)? {
-                Some((entry, update)) => {
-                    let content = match entry.action {
-                        ride_runtime::ActionRequest::Message { content } => content,
-                        _ => Vec::new(),
-                    };
-                    (content, update)
-                }
+                Some((entry, _)) => match entry.action {
+                    ride_runtime::ActionRequest::Message { content } => content,
+                    _ => Vec::new(),
+                },
                 None => {
                     // Nothing in the queue: what the daemon did read waits in
                     // the inbox until the take-in that removes it.
                     match replica.view.inbox_take().map_err(settle)? {
-                        Some((entry, update)) => (entry.content, update),
+                        Some((entry, _)) => entry.content,
                         None => return Ok(None),
                     }
                 }
@@ -2136,24 +2053,13 @@ impl Prompts {
         Ok(())
     }
 
-    /// The agent's document and its live state, and what moves in either.
-    /// Every opening declares the version of this client's copy, so the
-    /// daemon answers what is missing and nothing else.
-    /// The agent's stream: the live state and the version the document
-    /// stands at, and `vv` as it moves. The document itself is pulled by its
-    /// own request, so what a stream opening declares is only how far this
-    /// copy got — the daemon answers the live state either way.
+    /// The agent's stream: the live state, the version the document stands
+    /// at, and a `vv` for every move after. Nothing is declared: the document
+    /// itself is pulled by its own request, so a stream that opened empty
+    /// costs no more than one that opened on a copy already caught up.
     pub fn events(&self, agent_id: &str) -> SseStream<Frame> {
-        let path = format!("/api/agents/{agent_id}/socket");
-        let prompts = self.clone();
-        let agent_id = agent_id.to_string();
-        self.session.live_socket(move || match prompts.told_version(&agent_id) {
-            Some(vv) => {
-                let vv = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(vv.as_bytes());
-                format!("{path}?vv={vv}")
-            }
-            None => path.clone(),
-        })
+        let path = format!("/api/agents/{agent_id}/events");
+        self.session.live(move || path.clone())
     }
 
     /// Works from the copy this client holds, opening what it kept on disk
@@ -2536,7 +2442,6 @@ mod tests {
     use ride_ai::{ContentBlock, Role};
     use ride_runtime::Prompt;
     use std::convert::Infallible;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// Records a client keeps while the conversation is shown at its end.
     const KEEP_WINDOW: usize = 300;
@@ -2546,32 +2451,13 @@ mod tests {
     /// can still happen waits for the next pass, as it always has.
     #[test]
     fn an_answer_to_a_question_nobody_waits_on_is_settled_by_being_dropped() {
-        let unknowable = ServeError::Domain(RideError::UnknownQuestion {
-            id: "gone".into(),
-        });
+        let unknowable = ServeError::Domain(RideError::UnknownQuestion { id: "gone".into() });
         assert!(settles_nothing(&unknowable));
         // Every other refusal is one the next pass may get past.
         let closed = ServeError::Domain(RideError::Closed);
         assert!(!settles_nothing(&closed));
         let never = ServeError::InvalidRequest("a request no handler reads".into());
         assert!(!settles_nothing(&never));
-    }
-
-    /// A reader that stopped answering pings is a link that died without a
-    /// word: the socket is still open, the writes still succeed, and nothing
-    /// says the conversation stopped moving. It is given up once a whole
-    /// window of beats has gone unanswered.
-    #[test]
-    fn a_reader_that_answers_no_ping_is_given_up_after_a_window() {
-        use std::time::Duration;
-        assert!(!reader_gone(Duration::from_secs(0)));
-        assert!(!reader_gone(PING_EVERY), "one beat unanswered is alive");
-        assert!(
-            !reader_gone(QUIET_AFTER - Duration::from_secs(1)),
-            "just inside the window is still alive"
-        );
-        assert!(reader_gone(QUIET_AFTER), "a whole window silent is gone");
-        assert!(reader_gone(QUIET_AFTER * 3), "and it stays gone");
     }
 
     fn uid(n: u128) -> Uuid {

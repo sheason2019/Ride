@@ -8,13 +8,12 @@
 //! once and the request is sent again. A session it was handed is presented
 //! as it is.
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use futures::StreamExt;
 use futures::future::BoxFuture;
-use futures::{SinkExt, StreamExt};
 use reqwest::Method;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -41,14 +40,6 @@ const STEADY: Duration = Duration::from_secs(10);
 /// break is fresh, then only now and again while the capped backoff ticks,
 /// not on every wait.
 const TAKEOVER_EVERY: u32 = 8;
-
-/// How often the socket this client holds is pinged, and how long a silence
-/// on it goes on before the socket is taken for dead: a link that dies
-/// without a word is found inside this window, and opened again. The
-/// protocol answers a ping with a pong by itself; the server needs nothing
-/// of its own.
-const PING_EVERY: Duration = Duration::from_secs(10);
-const QUIET_AFTER: Duration = Duration::from_secs(30);
 
 /// Where a client's access token comes from.
 #[derive(Debug)]
@@ -268,175 +259,6 @@ impl Session {
             let path = path();
             Box::pin(async move { opening.sse::<T>(&path).await })
         })
-    }
-
-    /// The same stream, over a socket: opened again whenever it ends, as
-    /// `live` is.
-    pub(crate) fn live_socket<T: DeserializeOwned + Send + 'static>(
-        self: &Arc<Self>,
-        path: impl Fn() -> String + Send + Sync + 'static,
-    ) -> SseStream<T> {
-        let opening = self.clone();
-        self.retrying(move || {
-            let opening = opening.clone();
-            let path = path();
-            Box::pin(async move {
-                let (events, _egress) = opening.socket::<T>(&path).await?;
-                Ok(events)
-            })
-        })
-    }
-
-    /// Open the stream at `path` and read it to its end: the same item on an
-    /// SSE event and on a socket frame. The socket is kept company by a
-    /// ping, and one that stays quiet past its answer is given up as dead.
-    pub(crate) async fn socket<T: DeserializeOwned + Send + 'static>(
-        &self,
-        path: &str,
-    ) -> Result<(SseStream<T>, tokio::sync::mpsc::Sender<String>), ApiError> {
-        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-        let token = self.session_token()?;
-        let url = self.transport.socket_url(path);
-        // The handshake headers are the ones a client request carries: a
-        // request built from nothing would lack the key the upgrade needs.
-        let mut request = url
-            .as_str()
-            .into_client_request()
-            .map_err(|err| ApiError::Other(format!("socket: {err}")))?;
-        for (name, value) in Transport::signed_headers(&token) {
-            let value = tokio_tungstenite::tungstenite::http::HeaderValue::from_str(&value)
-                .map_err(|err| ApiError::Other(format!("socket: {err}")))?;
-            request.headers_mut().insert(name, value);
-        }
-        // Nagle is off: the frames this socket carries are small — a token at
-        // a time — and coalescing them costs a 40-200ms wait per frame a
-        // screen would feel as a stutter.
-        // The frames this socket carries are a version and the live state:
-        // both small, both natively sized. A document never travels here, so
-        // the library's own ceiling is the one that applies.
-        let (frames, _) =
-            tokio_tungstenite::connect_async_tls_with_config(request, None, true, None)
-                .await
-                .map_err(|err| {
-                    // A refused upgrade carries the same failure a request would.
-                    if let tokio_tungstenite::tungstenite::Error::Http(response) = &err {
-                        let status = response.status().as_u16();
-                        let failure = response
-                            .body()
-                            .as_deref()
-                            .and_then(|body| serde_json::from_slice::<Failure>(body).ok())
-                            .unwrap_or_else(|| {
-                                Failure::new("http", format!("the daemon answered {status}"))
-                            });
-                        return ApiError::Api {
-                            status,
-                            failure: failure.with_status(status),
-                        };
-                    }
-                    ApiError::Other(format!("socket: {err}"))
-                })?;
-        let (mut sink, input) = frames.split();
-        let (egress, mut outgoing) = tokio::sync::mpsc::channel::<String>(32);
-        // One task writes what the rest of the client hands it, pings on a
-        // steady beat, and closes the socket when nothing holds the sender
-        // any more. A link that dies without a word answers no ping, and
-        // the reading end below gives the socket up once its silence has
-        // gone on long enough.
-        tokio::spawn(async move {
-            let mut beat = tokio::time::interval(PING_EVERY);
-            beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            loop {
-                tokio::select! {
-                    _ = beat.tick() => {
-                        if sink
-                            .send(tokio_tungstenite::tungstenite::Message::Ping(
-                                Vec::new().into(),
-                            ))
-                            .await
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                    text = outgoing.recv() => {
-                        let Some(text) = text else { break };
-                        if sink
-                            .send(tokio_tungstenite::tungstenite::Message::Text(text.into()))
-                            .await
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                }
-            }
-            let _ = sink.close().await;
-        });
-        // Any frame — a pong above all, which carries nothing else — says
-        // the socket is still alive; the stamp it leaves holds the stream
-        // open, and a silence past its window closes it as an error
-        // reopening will mend.
-        let heard = Arc::new(Mutex::new(Instant::now()));
-        let marking = heard.clone();
-        let frames = input.filter_map(move |frame| {
-            let marking = marking.clone();
-            async move {
-                *marking.lock().expect("heard lock poisoned") = Instant::now();
-                match frame {
-                    Ok(tokio_tungstenite::tungstenite::Message::Text(text)) => {
-                        let text = text.to_string();
-                        // A frame the reader cannot parse is skipped, not
-                        // fatal: a daemon a step ahead speaks an event this
-                        // build does not know, and one such frame must not
-                        // end the stream for good — the next frame still
-                        // arrives, and a missed document move comes back on
-                        // the next open, which the version it left behind
-                        // asks for.
-                        match serde_json::from_str::<T>(&text) {
-                            Ok(item) => Some(Ok(item)),
-                            Err(err) => {
-                                eprintln!("warning: a socket frame did not read: {err}");
-                                None
-                            }
-                        }
-                    }
-                    // The daemon closed the socket: the stream ends now, not
-                    // when the wait for a frame runs out. Skipped, a closed
-                    // socket would look like a quiet one for another window,
-                    // and a screen would sit on a copy nothing is sending.
-                    Ok(tokio_tungstenite::tungstenite::Message::Close(_)) => {
-                        Some(Err(ApiError::Other("socket: the daemon closed it".into())))
-                    }
-                    Ok(_) => None,
-                    Err(err) => Some(Err(ApiError::Other(format!("socket: {err}")))),
-                }
-            }
-        });
-        let mut frames = frames.boxed();
-        let watching = async_stream::stream! {
-            loop {
-                let quiet = QUIET_AFTER.saturating_sub(
-                    heard.lock().expect("heard lock poisoned").elapsed(),
-                );
-                tokio::select! {
-                    _ = tokio::time::sleep(quiet) => {
-                        // The wait ran out on the last frame's clock: one
-                        // that arrived without passing an item by — a pong,
-                        // say — pushes the next wait out, and only a true
-                        // silence ends the stream.
-                        if heard.lock().expect("heard lock poisoned").elapsed() >= QUIET_AFTER {
-                            yield Err(ApiError::Other("socket: the daemon went quiet".into()));
-                            return;
-                        }
-                    }
-                    frame = frames.next() => match frame {
-                        Some(frame) => yield frame,
-                        None => return,
-                    },
-                }
-            }
-        };
-        Ok((watching.boxed(), egress))
     }
 
     /// `open` whenever the stream it returns ends, until one ends for a

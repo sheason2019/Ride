@@ -350,7 +350,7 @@ async fn a_link_gone_quiet_is_taken_down_and_served_no_calls() {
         "the feed's inbox closed with the link"
     );
 
-    let (_, mut frames) = settle(
+    let (_, frames) = settle(
         connections
             .dispatch("the-mac", bash("echo hi"), Duration::from_secs(60))
             .boxed(),
