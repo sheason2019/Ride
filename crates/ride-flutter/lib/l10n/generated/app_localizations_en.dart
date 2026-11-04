@@ -243,8 +243,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get saySomethingToStart => 'Say something to start.';
 
-
-
   @override
   String get thinking => 'Thinking';
 
@@ -1237,11 +1235,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get vision => 'vision';
-
-
-
-
-
 
   @override
   String get exportStory => 'Export story';

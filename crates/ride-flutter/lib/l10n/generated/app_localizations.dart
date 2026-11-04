@@ -530,8 +530,6 @@ abstract class AppLocalizations {
   /// **'Say something to start.'**
   String get saySomethingToStart;
 
-
-
   /// No description provided for @thinking.
   ///
   /// In en, this message translates to:
@@ -2307,11 +2305,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'vision'**
   String get vision;
-
-
-
-
-
 
   /// No description provided for @exportStory.
   ///

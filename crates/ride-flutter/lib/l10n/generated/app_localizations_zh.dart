@@ -237,8 +237,6 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get saySomethingToStart => '说点什么开始吧。';
 
-
-
   @override
   String get thinking => '思考';
 
@@ -1208,11 +1206,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get vision => '视觉';
-
-
-
-
-
 
   @override
   String get exportStory => '导出故事';

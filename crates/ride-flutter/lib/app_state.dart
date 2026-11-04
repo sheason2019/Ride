@@ -184,10 +184,6 @@ class Ride extends ChangeNotifier {
 
   final List<Map<String, dynamic>> _held = [];
 
-  /// How much of the conversation the daemon is sending whole has arrived:
-  /// what the loading screen shows while it waits, bytes of base64.
-  ({int done, int total})? syncProgress;
-
   /// How the copy stands against the version the daemon last named: whether
   /// it holds it, the version itself, and whether its stream is open.
   ({bool synced, String version, bool online})? syncState;
@@ -634,7 +630,6 @@ class Ride extends ChangeNotifier {
     _held.clear();
     chatAtEnd = true;
     historyReady = false;
-    syncProgress = null;
     syncState = null;
   }
 
@@ -1003,20 +998,13 @@ class Ride extends ChangeNotifier {
     final data = (step['data'] as Map?)?.cast<String, dynamic>() ?? const {};
     switch ('${step['kind']}') {
       case 'sync':
-        final done = (data['done'] as num?)?.toInt() ?? 0;
-        final total = (data['total'] as num?)?.toInt() ?? 0;
-        final version = '${data['version'] ?? ''}';
         syncState = (
           synced: data['synced'] == true,
-          version: version,
+          version: '${data['version'] ?? ''}',
           online: data['online'] == true,
         );
-        syncProgress = total <= 0 || done >= total
-            ? null
-            : (done: done, total: total);
       case 'moved':
-        syncProgress = null;
-        _applyMoved(data);
+            _applyMoved(data);
       case 'live':
         _applyLive();
     }
