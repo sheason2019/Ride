@@ -22,6 +22,34 @@ builds the client. Both checks answer from cache in seconds when nothing moved.
 Skip it with `git commit --no-verify` for a commit that cannot affect either —
 a document, a script. Not because the check is in the way.
 
+## Generated files are generated
+
+`crates/ride-flutter` has two generators, and both write files that are
+committed:
+
+| What | Command, from `crates/ride-flutter` |
+| --- | --- |
+| The bridge's bindings — `rust/src/frb_generated.rs`, `lib/src/rust/` | `flutter_rust_bridge_codegen generate` |
+| The translations — `lib/l10n/generated/` | `flutter gen-l10n` (from `lib/l10n/*.arb`) |
+
+Never edit either by hand. They are committed so a build needs no generator,
+not because they are the source: a hand edit is one the next run throws away,
+and until it does, the two disagree.
+
+What disagreeing costs: I removed a bridge function by hand once. The Rust and
+Dart sides stayed consistent, so it compiled and the tests passed — but the
+`funcId`s no longer matched what the generator numbers, and the file carried a
+stale content hash. Nothing caught it until the generator ran again.
+
+The rule: change the source (`crates/ride-flutter/rust/src/api.rs` for the
+bridge, `lib/l10n/*.arb` for the translations), run the command, commit what it
+wrote. If a generated file changed and no source did, the change is the
+generator's — take it, do not rule on it.
+
+Needs `flutter` on `PATH` for the bridge generator; it asks the toolchain for
+its version and stops without one. On the server:
+`PATH=/home/dev/flutter/bin:$PATH`.
+
 ## Work in a worktree
 
 Do your work in your own `git worktree` — add one at a sibling directory, on
