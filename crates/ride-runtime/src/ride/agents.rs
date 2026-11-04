@@ -7,11 +7,10 @@
 //! directories with it.
 
 use super::Ride;
-use crate::agent_runtime::{AgentRuntime, History, State};
+use crate::agent_runtime::AgentRuntime;
 use crate::error::RideError;
 use crate::store::{AGENT, Store, model::agents};
 use chrono::Utc;
-use ride_agent::AgentError;
 use std::sync::Arc;
 use uuid::Uuid;
 

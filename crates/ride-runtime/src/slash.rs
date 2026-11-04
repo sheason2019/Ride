@@ -156,12 +156,6 @@ impl Slash {
         let usage = || RideError::Usage {
             usage: command.usage.clone(),
         };
-        let record = |word: &str| {
-            Uuid::parse_str(word).map_err(|_| RideError::UnknownRecord {
-                agent_id: id.to_string(),
-                id: Uuid::nil(),
-            })
-        };
         let mut words = args.split_whitespace();
         match builtin {
             Builtin::New => {

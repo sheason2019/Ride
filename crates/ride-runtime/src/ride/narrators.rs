@@ -2,11 +2,10 @@
 //! logs a save owns. Each save is an agent directory: its row, and the
 //! conversation its cast and logs live in.
 use super::{Ride, characters::clean};
-use crate::agent_runtime::{AgentRuntime, History, State};
+use crate::agent_runtime::AgentRuntime;
 use crate::error::RideError;
 use crate::store::{AGENT, model::agents};
 use chrono::Utc;
-use ride_agent::AgentError;
 use std::sync::Arc;
 use uuid::Uuid;
 
