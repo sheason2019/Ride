@@ -1,10 +1,16 @@
-//! One agent's prompts, both ends: its history a page at a time, a prompt to
-//! it, and the stream of the agent: as it is, then what it does. The stream is
-//! a client's one source of the agent's history and inbox. The dialing end
-//! also holds both as a screen shows them, [`History`]: the same document and
-//! ephemeral store as the daemon, read once per state. A row is `ride`'s own
-//! record: the store, the server and the client read the same fields, so
-//! there is no second copy of them to keep in step.
+//! One agent's conversation, both ends, as three requests and one stream.
+//!
+//! The document is the record, and it moves only by its own request: a pull
+//! (`GET …/doc`) takes what this side lacks, a push (`PUT …/doc`) hands over
+//! what the other lacks. The stream (`…/events`) carries the live state whole
+//! and the version the document stands at — never the bytes, which after
+//! enough turns are hundreds of megabytes.
+//!
+//! The dialing end keeps a copy of the document as a screen shows it,
+//! [`History`]: the same document and ephemeral store as the daemon, read once
+//! per state. A row is `ride`'s own record: the store, the server and the
+//! client read the same fields, so there is no second copy of them to keep in
+//! step.
 
 use crate::cache::Cache;
 use crate::http::extract::{BodyJson, SentBy};
@@ -773,8 +779,10 @@ fn check_images(content: &[ContentBlock]) -> Result<(), ServeError> {
     Ok(())
 }
 
+// ---- the dialing end ----
+
 /// One agent's conversation as the daemon has it, as this process holds it:
-/// the same Loro document, kept up to date by the history the daemon sends,
+/// the same Loro document, kept up to date by the versions the stream names,
 /// and read for the rows a screen shows.
 #[derive(Debug)]
 struct Replica {
@@ -809,17 +817,6 @@ pub struct Writing {
     /// The row whole, when what moved is not text appended to the block the
     /// screen was sent.
     pub row: Option<prompts::Model>,
-}
-
-/// The listing, the rows a screen lists and the results each record's calls
-/// returned, as the document holds them.
-///
-/// None of it is worked out from the records: `order` is the rows, and each
-/// call's own list says which results it answered. Asking every record what it
-/// was — which is what this used to do — cost a second on a conversation of
-/// seven thousand, and it was asked on every open.
-fn index_of(view: &ConversationView) -> (Vec<Uuid>, Vec<Uuid>, HashMap<Uuid, Vec<Uuid>>) {
-    (view.ids(), view.rows(), view.results())
 }
 
 /// Whether `now` only added text to what `held` said.
@@ -878,7 +875,11 @@ impl Replica {
     }
 
     fn from_view(view: ConversationView) -> Result<Self, RideError> {
-        let (order, rows, results) = index_of(&view);
+        // None of it is worked out from the records: the listing is the
+        // ids, and each call's own list says which results it answered.
+        // Asking every record what it was cost a second on a conversation of
+        // seven thousand, on every open.
+        let (order, rows, results) = (view.ids(), view.rows(), view.results());
         // Opened from a snapshot the daemon sent: what this copy holds is
         // what the daemon stood at, until a frame says otherwise.
         let told = view.version();
@@ -915,7 +916,7 @@ impl Replica {
         if !kept {
             // The conversation lost rows 鈥?a rewind, or a fork written over
             // it: the listing is the document's again.
-            let (order, rows, results) = index_of(&self.view);
+            let (order, rows, results) = (self.view.ids(), self.view.rows(), self.view.results());
             self.order = order;
             self.rows = rows;
             self.results = results;
