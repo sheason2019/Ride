@@ -18,3 +18,11 @@ pub use api_error::{ApiError, Failure};
 pub use serve_error::ServeError;
 pub(crate) use session::{Credential, Session, post_unsigned};
 pub use sse::SseStream;
+
+/// The largest frame a socket carries, either way, on both ends of it. A
+/// conversation's whole export travels as one update today, and an agent
+/// that has run for weeks holds a document far past the library's default
+/// ceiling: the frame is refused, the link drops, and the conversation can
+/// never be opened again. A gigabyte puts the ceiling out of reach until the
+/// export itself is cut into pieces on the wire — the fix this stands in for.
+pub(crate) const MAX_SOCKET_FRAME_BYTES: usize = 1024 * 1024 * 1024;

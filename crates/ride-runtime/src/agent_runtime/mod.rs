@@ -244,7 +244,10 @@ impl AgentRuntime {
         let pending: Vec<PendingQuestion> = waiting
             .map(|waiting| PendingQuestion {
                 question: UserQuestion {
-                    id: Uuid::new_v4().to_string(),
+                    // The call's own id: what the question was asked under
+                    // while it waited, so the card a client still holds
+                    // names the question this process rebuilds.
+                    id: waiting.tool_use_id.clone(),
                     agent_id: id.to_string(),
                     questions: waiting.questions,
                 },
@@ -518,7 +521,16 @@ impl AgentRuntime {
     /// wait ends only when a client answers or skips them, or the run stops;
     /// a stopped run drops the question and tells its watchers it is done.
     pub async fn ask_user(&self, questions: Vec<AskQuestion>) -> Result<Vec<AskAnswer>, RideError> {
-        let id = Uuid::new_v4().to_string();
+        // The call the model made names the question: the same id the
+        // document keeps for it, so a restart that reads the call back
+        // rebuilds the wait under the name a client's card already holds,
+        // and the answer that card sends finds it. Without a call id — an
+        // ask made outside a tool run — a fresh one stands.
+        let id = crate::tools::call_id().unwrap_or_else(|| {
+            eprintln!("diag: ask_user had no call id in scope; naming a question afresh");
+            Uuid::new_v4().to_string()
+        });
+        eprintln!("diag: ask_user names question {id}");
         let question = UserQuestion {
             id: id.clone(),
             agent_id: self.id.clone(),

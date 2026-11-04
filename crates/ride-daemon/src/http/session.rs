@@ -24,6 +24,7 @@ use super::sse::{SseStream, events_of};
 use super::transport::Transport;
 use super::{ApiError, Failure};
 use crate::RidePaths;
+use crate::http::MAX_SOCKET_FRAME_BYTES;
 use crate::credential::{ACCESS_TTL, TokenIssuer};
 
 /// How long before a token this client signed expires it is given up for a
@@ -339,10 +340,21 @@ impl Session {
         // Nagle is off: the frames this socket carries are small — a token at
         // a time — and coalescing them costs a 40-200ms wait per frame a
         // screen would feel as a stutter.
-        let (frames, _) =
-            tokio_tungstenite::connect_async_tls_with_config(request, None, true, None)
-                .await
-                .map_err(|err| {
+        // The frame ceiling is the daemon's own: a conversation's whole
+        // export arrives as one update, and the library's default would
+        // refuse a document past it and drop the link with no word the
+        // stream could mend by.
+        let config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
+            .max_message_size(Some(MAX_SOCKET_FRAME_BYTES))
+            .max_frame_size(Some(MAX_SOCKET_FRAME_BYTES));
+        let (frames, _) = tokio_tungstenite::connect_async_tls_with_config(
+            request,
+            Some(config),
+            true,
+            None,
+        )
+        .await
+        .map_err(|err| {
                     // A refused upgrade carries the same failure a request would.
                     if let tokio_tungstenite::tungstenite::Error::Http(response) = &err {
                         let status = response.status().as_u16();

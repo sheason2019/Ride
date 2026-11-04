@@ -165,6 +165,19 @@ fn has_image(content: &[ContentBlock]) -> bool {
     })
 }
 
+tokio::task_local! {
+    /// The id of the tool call being run: a tool that outlives its own answer
+    /// — `ask_user` waits for the user — names what it asked by the call the
+    /// model made, so the name a client holds is the same before and after a
+    /// restart reads the call back from the document.
+    static CALL_ID: String;
+}
+
+/// The id of the tool call this task is running, when it runs one.
+pub(crate) fn call_id() -> Option<String> {
+    CALL_ID.try_with(|id| id.clone()).ok()
+}
+
 /// `tool`, run in place for an agent whose watchers hear on `updates` what it
 /// prints.
 pub fn in_place(
@@ -186,7 +199,11 @@ impl ride_agent::Tool for InPlace {
 
     fn call(&self, id: &str, input: Value) -> BoxFuture<'_, Answer> {
         let tool_use_id = id.to_string();
-        async move {
+        let scoped = tool_use_id.clone();
+        CALL_ID.scope(scoped, async move {
+            if std::env::var_os("RIDE_CALLID_LOG").is_some() {
+                eprintln!("diag: tool call {} enters scope", tool_use_id);
+            }
             let mut events = self.tool.call(input);
             while let Some(event) = events.next().await {
                 match event {
@@ -200,7 +217,7 @@ impl ride_agent::Tool for InPlace {
                 }
             }
             Err("the tool ended without an answer".into())
-        }
+        })
         .boxed()
     }
 }
@@ -227,6 +244,18 @@ mod tests {
             subagent: false,
             narrator: true,
         }
+    }
+
+    #[tokio::test]
+    async fn a_tool_run_names_its_own_call() {
+        // The name `ask_user` records a question under is the call's, so a
+        // restart that reads the call back answers to the same name a
+        // client's card already holds.
+        let named = CALL_ID
+            .scope("call_7".to_string(), async { call_id() })
+            .await;
+        assert_eq!(named.as_deref(), Some("call_7"));
+        assert_eq!(call_id(), None, "a task outside a call names no call");
     }
 
     #[tokio::test]

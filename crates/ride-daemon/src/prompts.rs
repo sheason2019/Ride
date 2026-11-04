@@ -8,7 +8,7 @@
 
 use crate::cache::Cache;
 use crate::http::extract::{BodyJson, SentBy};
-use crate::http::{ApiError, ServeError, Session, SseStream};
+use crate::http::{ApiError, MAX_SOCKET_FRAME_BYTES, ServeError, Session, SseStream};
 use crate::media::{MediaStat as AssetStat, stat as media_stat};
 use axum::Json;
 use axum::Router;
@@ -78,6 +78,16 @@ fn whole_slot(agent_id: &str) -> String {
 /// the agent now runs on — and the client reads that from the copy it holds.
 /// Only a failure is said here, and only where a client can still be told:
 /// the queue entry stays, and the next pass tries it again.
+/// Whether `err` says the action can never do anything, however often it is
+/// tried: the question it answers is not one a run waits on, so no pass can
+/// land it. Kept, it would block everything behind it in the queue.
+fn settles_nothing(err: &ServeError) -> bool {
+    matches!(
+        err,
+        ServeError::Domain(RideError::UnknownQuestion { .. })
+    )
+}
+
 async fn act(
     workspace: &Arc<Ride>,
     agent_id: &str,
@@ -250,6 +260,17 @@ async fn consume_inbox(
             // sends, so a turn and the action it carries arrive together.
             action => {
                 if let Err(err) = act(workspace, agent_id, agent, action, sender).await {
+                    // An action the queue can never do again is taken out, not
+                    // kept: an answer naming a question no run waits on — a
+                    // card a client still holds after the run that asked it
+                    // ended — would otherwise be retried on every pass, and
+                    // the queue would never move past it. What can still
+                    // happen waits for the next pass, as it always has.
+                    if settles_nothing(&err) {
+                        eprintln!("warning: queued action {id} of {agent_id} is dropped: {err}");
+                        let _ = agent.history().queue_take_out(&id).await;
+                        continue;
+                    }
                     eprintln!("warning: queued action {id} of {agent_id} did not run: {err}");
                     return;
                 }
@@ -570,8 +591,8 @@ async fn socket(
     workspace.agent_record(&id).await?;
     let held = held_version(&query.vv);
     Ok(upgrade
-        .max_message_size(MAX_CHAT_BODY_BYTES * 2)
-        .max_frame_size(MAX_CHAT_BODY_BYTES * 2)
+        .max_message_size(MAX_SOCKET_FRAME_BYTES)
+        .max_frame_size(MAX_SOCKET_FRAME_BYTES)
         .on_upgrade(move |socket| async move {
             let Ok(agent) = workspace.runtime(&id).await else {
                 eprintln!("warning: stream of {id} did not open");
@@ -2488,6 +2509,22 @@ mod tests {
     use ride_runtime::Prompt;
     use std::convert::Infallible;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// An answer naming a question no run waits on can never land: kept, it
+    /// would be tried on every pass and hold the queue behind it still. What
+    /// can still happen waits for the next pass, as it always has.
+    #[test]
+    fn an_answer_to_a_question_nobody_waits_on_is_settled_by_being_dropped() {
+        let unknowable = ServeError::Domain(RideError::UnknownQuestion {
+            id: "gone".into(),
+        });
+        assert!(settles_nothing(&unknowable));
+        // Every other refusal is one the next pass may get past.
+        let closed = ServeError::Domain(RideError::Closed);
+        assert!(!settles_nothing(&closed));
+        let never = ServeError::InvalidRequest("a request no handler reads".into());
+        assert!(!settles_nothing(&never));
+    }
 
     /// A reader that stopped answering pings is a link that died without a
     /// word: the socket is still open, the writes still succeed, and nothing
