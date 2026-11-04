@@ -1397,7 +1397,7 @@ pub struct Prompts {
     /// agent: the entry's id and the history the append wrote, so a send the
     /// connection dropped travels with the next one. What left here goes
     /// when the daemon says the document moved.
-    unsent: Arc<std::sync::Mutex<HashMap<String, HashMap<Uuid, Vec<u8>>>>>,
+    unsent: Arc<std::sync::Mutex<HashMap<String, Vec<Vec<u8>>>>>,
     /// Where `keep_update` hands an update over: started when the first one
     /// arrives — an async context, where the writer's task can spawn — and
     /// shared by every copy of this `Prompts`.
@@ -1950,11 +1950,11 @@ impl Prompts {
     }
 
     /// Takes a write of this client's making to the conversation, and hands
-    /// it over: now if the socket takes it, with the next send if it does
-    /// not. Either way the write stands in this copy, and what a screen
-    /// shows of it does not wait.
-    pub(crate) fn send_doc_update(&self, agent_id: &str, id: Uuid, update: Vec<u8>) {
-        self.remember_unsent(agent_id, id, &update);
+    /// it over: the write stands in this copy, and what a screen shows of it
+    /// does not wait for the daemon to hear it. One that does not land waits
+    /// for the next send, which pushes everything still waiting.
+    pub(crate) fn send_doc_update(&self, agent_id: &str, _id: Uuid, update: Vec<u8>) {
+        self.remember_unsent(agent_id, update);
         let prompts = self.clone();
         let agent_id = agent_id.to_string();
         tokio::spawn(async move {
@@ -1963,73 +1963,57 @@ impl Prompts {
     }
 
     /// Hands over what this client has written and no daemon has confirmed
-    /// hearing: each write on the agent's command socket, waiting for it to
-    /// open as a first send does, until the wait runs out. What is still
-    /// here when it does waits for the next flush 鈥?the stream's next
-    /// opening brings one.
+    /// hearing: one request a write, since an update is a checksummed body
+    /// the daemon takes one at a time. A push that fails leaves what follows
+    /// waiting, and the next send tries again.
     async fn flush_unsent(&self, agent_id: &str) {
-        let batch: Vec<(Uuid, Vec<u8>)> = {
+        let batch: Vec<Vec<u8>> = {
             let unsent = self.unsent();
             match unsent.get(agent_id) {
-                Some(held) if !held.is_empty() => {
-                    held.iter().map(|(id, u)| (*id, u.clone())).collect()
-                }
+                Some(held) if !held.is_empty() => held.clone(),
                 _ => return,
             }
         };
-        // The document takes its own request now: one upload carries every
-        // write this client holds, so a burst a streamed answer makes is one
-        // push and not one per token. A push that fails leaves them all
-        // waiting — the next flush tries again.
-        //
-        // The updates are merged as Loro merges them, not laid side by side:
-        // an update is a checksummed body, and two put end to end decode as
-        // one corrupt body — the daemon refuses the whole of it, and every
-        // write in the batch is lost with it.
-        // Each write goes up as it is: an update is a checksummed body, and
-        // the daemon's `apply_remote` takes one at a time. Folding them here
-        // would need a scratch document whose own peer id would then travel
-        // with the ops, and the daemon would read them as a stranger's — so
-        // the batch goes one body after another, and the last answer names
-        // where the document stands.
         let path = doc_path(agent_id, None);
-        for (id, update) in batch {
-            match self.session.put_bytes::<VvReply>(&path, update).await {
+        let mut landed = 0usize;
+        for update in &batch {
+            match self.session.put_bytes::<VvReply>(&path, update.clone()).await {
                 Ok(reply) => {
-                    self.forget_unsent(agent_id, &id);
+                    landed += 1;
                     // What the daemon stands at now: the version the next
                     // stream opening declares, and the one a later pull is
-                    // measured against. Left unnamed, every later version
-                    // would be read as the daemon holding more than it does.
+                    // measured against.
                     self.name_version(agent_id, &reply.vv);
                 }
                 Err(err) => {
                     eprintln!("warning: a push did not go: {err}");
-                    return;
+                    break;
                 }
+            }
+        }
+        if landed > 0 {
+            let mut unsent = self.unsent();
+            if let Some(held) = unsent.get_mut(agent_id) {
+                held.drain(..landed);
             }
         }
     }
 
     /// The unsent writes, behind their lock.
-    fn unsent(&self) -> std::sync::MutexGuard<'_, HashMap<String, HashMap<Uuid, Vec<u8>>>> {
+    fn unsent(&self) -> std::sync::MutexGuard<'_, HashMap<String, Vec<Vec<u8>>>> {
         self.unsent
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn remember_unsent(&self, agent_id: &str, id: Uuid, update: &[u8]) {
+    /// Keeps `update` until a push lands it: what the next send hands over.
+    fn remember_unsent(&self, agent_id: &str, update: Vec<u8>) {
         self.unsent()
             .entry(agent_id.to_string())
             .or_default()
-            .insert(id, update.to_vec());
+            .push(update);
     }
 
-    fn forget_unsent(&self, agent_id: &str, id: &Uuid) {
-        if let Some(held) = self.unsent().get_mut(agent_id) {
-            held.remove(id);
-        }
-    }
 
     /// The messages waiting in the conversation, as a screen lists them,
     /// oldest first: what no daemon has taken in yet.
