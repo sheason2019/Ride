@@ -931,7 +931,6 @@ fn show_narrators(app: &mut App, narrators: Vec<NarratorInfo>) {
                     app.mode = AppMode::NarratorPicker;
                 }
             },
-            None => {}
         }
     }
 }

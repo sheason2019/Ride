@@ -104,7 +104,7 @@ fn mend_broken_calls(messages: Vec<Conversation<'_>>) -> Vec<Conversation<'_>> {
                 if let Kind::ToolUse { id, input, .. } = &block.kind
                     && !input.is_object()
                 {
-                    broken.insert(id.clone());
+                    broken.insert(*id);
                 }
             }
         }

@@ -15,7 +15,7 @@ use axum::Json;
 use axum::Router;
 use axum::extract::{Path, Query, State};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{get, post};
 use base64::Engine;
 use chrono::{DateTime, Utc};
 use reqwest::Method;
@@ -425,8 +425,8 @@ pub(crate) fn routes() -> Router<Arc<Ride>> {
     Router::new()
         .route("/api/agents/{id}/assets", post(asset_sizes))
         .route("/api/agents/{id}/events", get(stream))
-        .route("/api/agents/{id}/doc", get(download_doc))
-        .route("/api/agents/{id}/doc", put(upload_doc))
+        // One path, both directions: a pull and a push of the same bytes.
+        .route("/api/agents/{id}/doc", get(download_doc).put(upload_doc))
 }
 
 /// What a client pulls: the document it lacks, as raw bytes.

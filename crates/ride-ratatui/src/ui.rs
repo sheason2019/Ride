@@ -8,7 +8,6 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 use super::app::App;
-use super::focus::AppMode;
 use crate::inbox;
 use crate::text::CONTENT_PAD;
 
