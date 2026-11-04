@@ -34,7 +34,8 @@ dependencies:
   ride_gui_ffi:
     path: rust_builder
   flutter_rust_bridge: 2.13.0
-  flutter_markdown_plus: ^1.0.12
+  gpt_markdown: ^1.4.0
+  material_ui: ^1.0.0
   markdown: ^7.3.1
   file_selector: ^1.1.0
   fluent_ui: ^4.16.1

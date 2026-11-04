@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:fluent_ui/fluent_ui.dart';
-import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 import '../app_state.dart';
 import '../l10n/l10n.dart';
@@ -47,14 +46,12 @@ class RowPart extends StatelessWidget {
         // shown, not rendered.
         return SelectableText(part.text() ?? '', style: bodyStyle);
       case 'markdown':
-        return MarkdownBody(
-          data: part.text() ?? '',
-          selectable: true,
+        return markdownBody(
+          context: context,
+          text: part.text() ?? '',
           styleSheet: markdownStyle(context),
-          builders: markdownBuilders(
-            ride,
-            (part.sizes() as Map?)?.cast<String, dynamic>(),
-          ),
+          ride: ride,
+          sizes: (part.sizes() as Map?)?.cast<String, dynamic>(),
         );
       case 'image':
         final url = part.url() ?? '';
@@ -145,14 +142,12 @@ class RowPart extends StatelessWidget {
                           horizontal: 13,
                           vertical: 9,
                         ),
-                        child: MarkdownBody(
-                          data: text,
-                          selectable: true,
+                        child: markdownBody(
+                          context: context,
+                          text: text,
                           styleSheet: markdownStyle(context),
-                          builders: markdownBuilders(
-                            ride,
-                            (part.sizes() as Map?)?.cast<String, dynamic>(),
-                          ),
+                          ride: ride,
+                          sizes: (part.sizes() as Map?)?.cast<String, dynamic>(),
                         ),
                       ),
                     ],
@@ -198,11 +193,11 @@ class RowPart extends StatelessWidget {
               ),
             ],
           ],
-          body: MarkdownBody(
-            data: part.text() ?? '',
-            selectable: true,
+          body: markdownBody(
+            context: context,
+            text: part.text() ?? '',
             styleSheet: thinkingStyle(context),
-            builders: markdownBuilders(ride),
+            ride: ride,
           ),
         );
       case 'ask':

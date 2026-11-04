@@ -2510,6 +2510,9 @@ mod tests {
     use std::convert::Infallible;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    /// Records a client keeps while the conversation is shown at its end.
+    const KEEP_WINDOW: usize = 300;
+
     /// An answer naming a question no run waits on can never land: kept, it
     /// would be tried on every pass and hold the queue behind it still. What
     /// can still happen waits for the next pass, as it always has.
@@ -2574,6 +2577,51 @@ mod tests {
             signature: None,
             text: text.to_string(),
         }
+    }
+
+    /// What a streamed token costs the copy.
+    ///
+    /// The window is kept whole and merged by id, so the record being written
+    /// replaces its held self and the rest is moved, not copied — the cost is
+    /// a map over the window, and the window is what bounds it. Measured so a
+    /// change that made it per-record work would be caught here rather than
+    /// felt as a slow frame.
+    #[test]
+    fn a_streamed_token_rewrites_the_whole_window() {
+        use std::time::Instant;
+        let mut history = History::default();
+        let body = "a streamed answer, one line of it, about this long. ".repeat(4);
+        let window: Vec<prompts::Model> = (0..KEEP_WINDOW as u128)
+            .map(|n| record(n, Role::Assistant, &body))
+            .collect();
+        history.append(window);
+        // The record being written: it is held, and every token replaces it.
+        let writing = record(KEEP_WINDOW as u128, Role::Assistant, &body);
+        history.append(vec![writing.clone()]);
+
+        let tokens = 200;
+        let start = Instant::now();
+        for _ in 0..tokens {
+            history.append(vec![writing.clone()]);
+        }
+        let elapsed = start.elapsed();
+        let each = elapsed / tokens;
+        eprintln!(
+            "merge: {tokens} tokens over {} records took {:?} ({:?} each)",
+            history.records().len(),
+            elapsed,
+            each
+        );
+        assert_eq!(
+            history.records().len(),
+            KEEP_WINDOW + 1,
+            "the window is what it was"
+        );
+        // A frame is 16ms and a screen can spare a small part of it for this.
+        assert!(
+            each < std::time::Duration::from_micros(500),
+            "a token costs {each:?} of the 16ms a frame has"
+        );
     }
 
     fn answers(history: &History) -> Vec<u128> {

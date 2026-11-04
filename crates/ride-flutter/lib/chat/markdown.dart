@@ -1,6 +1,6 @@
 import 'package:fluent_ui/fluent_ui.dart';
-import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
-import 'package:markdown/markdown.dart' as md;
+import 'package:gpt_markdown/gpt_markdown.dart';
+import 'package:material_ui/material_ui.dart' as m;
 
 import '../app_state.dart';
 import '../theme.dart';
@@ -12,11 +12,9 @@ import 'media.dart';
 /// message a person wrote is set in.
 const bodyStyle = TextStyle(fontSize: 14, height: 1.58);
 
-/// What a stylesheet was built for: the colours it reads off the theme. A
-/// sheet built for the same colours is the same sheet, and handing back the
-/// one already built is what keeps a markdown widget from parsing its text
-/// again — it reparses whenever the sheet it is given is not the sheet it
-/// had, and a new object is never the one it had, however alike the two look.
+/// What a sheet was built for: the colours it reads off the theme. A sheet
+/// built for the same colours is the same sheet, and handing back the one
+/// already built is what keeps a markdown widget from parsing its text again.
 class _SheetKey {
   const _SheetKey(this.kind, this.brightness, this.accent, this.muted);
 
@@ -39,13 +37,12 @@ class _SheetKey {
   int get hashCode => Object.hash(kind, brightness, accent, muted);
 }
 
-final Map<_SheetKey, MarkdownStyleSheet> _sheets = {};
+final Map<_SheetKey, GptMarkdownStyleSheet> _sheets = {};
 
-/// What the theme says a sheet is built from, and the sheet itself.
-MarkdownStyleSheet _sheet(
+GptMarkdownStyleSheet _sheet(
   String kind,
   BuildContext context,
-  MarkdownStyleSheet Function(FluentThemeData theme, Color accent, Color muted)
+  GptMarkdownStyleSheet Function(FluentThemeData theme, Color accent, Color muted)
   build,
 ) {
   final theme = FluentTheme.of(context);
@@ -55,71 +52,62 @@ MarkdownStyleSheet _sheet(
   return _sheets.putIfAbsent(key, () => build(theme, accent, muted));
 }
 
-/// The reading typography of the Dioxus page: 14px body, mono code, flat
+/// The reading typography of the conversation: 14px body, mono code, flat
 /// code blocks and bordered tables.
-MarkdownStyleSheet markdownStyle(BuildContext context) => _sheet(
+GptMarkdownStyleSheet markdownStyle(BuildContext context) => _sheet(
   'answer',
   context,
   (theme, accent, muted) => _markdownStyle(theme, accent),
 );
 
-MarkdownStyleSheet _markdownStyle(FluentThemeData theme, Color accent) {
-  const body = bodyStyle;
-  return MarkdownStyleSheet(
-    p: body,
-    a: TextStyle(color: accent, decoration: TextDecoration.underline),
-    em: const TextStyle(fontStyle: FontStyle.italic),
-    strong: const TextStyle(fontWeight: FontWeight.w600),
-    del: const TextStyle(decoration: TextDecoration.lineThrough),
-    // Inline code draws in the text's own flow — a marked-up span, the way
-    // a web style sheet sets it — so a long token breaks with the Chinese
-    // around it instead of being pushed to a line of its own. The fill is
-    // GitHub's: a wash over the page's colour, named by the brightness.
-    code: mono.copyWith(
-      fontSize: 12.5,
-      backgroundColor: theme.brightness == Brightness.dark
-          ? const Color(0x666E7681)
-          : const Color(0x33AFB8C1),
-    ),
-    codeblockPadding: const EdgeInsets.fromLTRB(12, 16, 12, 4),
-    codeblockDecoration: const BoxDecoration(),
-    blockquotePadding: const EdgeInsets.only(left: 12),
-    horizontalRuleDecoration: BoxDecoration(
-      border: Border(
-        top: BorderSide(color: theme.resources.dividerStrokeColorDefault),
+GptMarkdownStyleSheet _markdownStyle(FluentThemeData theme, Color accent) {
+  final dark = theme.brightness == Brightness.dark;
+  return GptMarkdownStyleSheet(
+    blockSpacing: 12,
+    heading: HeadingStyle(
+      textStyle: const TextStyle(
+        fontSize: 20,
+        fontWeight: FontWeight.w600,
+        height: 1.3,
       ),
     ),
-    blockSpacing: 12,
-    listBullet: body,
-    h1: const TextStyle(fontSize: 24, fontWeight: FontWeight.w600, height: 1.3),
-    h2: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600, height: 1.3),
-    h3: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600, height: 1.3),
-    h4: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, height: 1.3),
-    h5: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, height: 1.3),
-    h6: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, height: 1.3),
-    tableHead: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-    tableBody: const TextStyle(fontSize: 13, height: 1.5),
-    tableHeadAlign: TextAlign.left,
-    tableBorder: TableBorder.all(
-      color: theme.resources.dividerStrokeColorDefault,
+    link: LinkStyle(color: accent, decoration: TextDecoration.underline),
+    // Inline code draws in the text's own flow — a marked-up span, the way a
+    // web style sheet sets it — so a long token breaks with the Chinese
+    // around it instead of being pushed to a line of its own. The fill is
+    // GitHub's: a wash over the page's colour, named by the brightness.
+    inlineCode: InlineCodeStyle(
+      fontFamily: mono.fontFamily,
+      fontSizeFactor: 12.5 / 14,
+      backgroundColor: dark ? const Color(0x666E7681) : const Color(0x33AFB8C1),
     ),
-    tableCellsPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-    tableHeadCellsDecoration: BoxDecoration(
-      color: theme.resources.cardBackgroundFillColorDefault,
+    codeBlock: CodeBlockStyle(
+      backgroundColor: dark ? const Color(0xFF161B22) : const Color(0xFFF6F8FA),
+      fontFamily: mono.fontFamily,
+      fontSize: 12.5,
+      textColor: dark ? const Color(0xFFC9D1D9) : const Color(0xFF24292F),
+      borderColor: Colors.transparent,
+      borderRadius: const Radius.circular(8),
+      padding: const EdgeInsets.fromLTRB(12, 16, 12, 8),
     ),
-    tableVerticalAlignment: TableCellVerticalAlignment.top,
+    table: TableStyle(
+      borderColor: theme.resources.dividerStrokeColorDefault,
+      cellPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      headerBackground: theme.resources.cardBackgroundFillColorDefault,
+      headerTextStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+    ),
   );
 }
 
 /// The same reading style as an answer, quieter: thinking is a note beside
 /// the answer, not a second voice.
-MarkdownStyleSheet thinkingStyle(BuildContext context) => _sheet(
+GptMarkdownStyleSheet thinkingStyle(BuildContext context) => _sheet(
   'thinking',
   context,
   (theme, accent, muted) => _thinkingStyle(theme, accent, muted),
 );
 
-MarkdownStyleSheet _thinkingStyle(
+GptMarkdownStyleSheet _thinkingStyle(
   FluentThemeData theme,
   Color accent,
   Color muted,
@@ -127,156 +115,170 @@ MarkdownStyleSheet _thinkingStyle(
   final body = TextStyle(fontSize: 12.5, height: 1.55, color: muted);
   final base = _markdownStyle(theme, accent);
   return base.copyWith(
-    p: body,
-    em: body.copyWith(fontStyle: FontStyle.italic),
-    strong: body.copyWith(fontWeight: FontWeight.w600),
-    del: body.copyWith(decoration: TextDecoration.lineThrough),
-    code: base.code?.copyWith(color: muted),
-    listBullet: body,
-    h1: body.copyWith(fontSize: 15.5, fontWeight: FontWeight.w600),
-    h2: body.copyWith(fontSize: 14.5, fontWeight: FontWeight.w600),
-    h3: body.copyWith(fontSize: 13.5, fontWeight: FontWeight.w600),
-    h4: body.copyWith(fontSize: 13, fontWeight: FontWeight.w600),
-    h5: body.copyWith(fontSize: 12.5, fontWeight: FontWeight.w600),
-    h6: body.copyWith(fontSize: 12.5, fontWeight: FontWeight.w600),
     blockSpacing: 8,
-    tableHead: body.copyWith(fontWeight: FontWeight.w600),
-    tableBody: body,
+    heading: HeadingStyle(
+      textStyle: body.copyWith(fontSize: 14.5, fontWeight: FontWeight.w600),
+    ),
+    table: TableStyle(
+      borderColor: theme.resources.dividerStrokeColorDefault,
+      cellPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      headerBackground: theme.resources.cardBackgroundFillColorDefault,
+      headerTextStyle: body.copyWith(fontWeight: FontWeight.w600),
+    ),
   );
 }
 
-Map<String, MarkdownElementBuilder> markdownBuilders(
-  Ride ride, [
+/// A markdown body, drawn over the theme the conversation is set in.
+///
+/// `gpt_markdown` resolves its defaults through Material's `Theme`, and this
+/// app is Fluent's: without a Material theme over the body, every colour it
+/// does not name itself would be Material's own, and the conversation would be
+/// drawn in a palette nothing else here uses. The theme below is built from the
+/// Fluent one, so what the package leaves unset still reads as this app.
+Widget markdownBody({
+  required BuildContext context,
+  required String text,
+  required GptMarkdownStyleSheet styleSheet,
+  Ride? ride,
   Map<String, dynamic>? sizes,
-]) => {
-  'pre': CodeBlockBuilder(),
-  'img': _ImageBuilder(ride, sizes),
-};
+}) {
+  final theme = FluentTheme.of(context);
+  final dark = theme.brightness == Brightness.dark;
+  final body = TextStyle(
+    fontSize: 14,
+    height: 1.58,
+    color: theme.typography.body?.color,
+  );
+  return m.Theme(
+    data: m.ThemeData(
+      useMaterial3: true,
+      brightness: dark ? m.Brightness.dark : m.Brightness.light,
+      colorScheme: m.ColorScheme.fromSeed(
+        seedColor: m.Color(theme.accentColor.defaultBrushFor(theme.brightness).toARGB32()),
+        brightness: dark ? m.Brightness.dark : m.Brightness.light,
+      ),
+    ),
+    child: GptMarkdown(
+      text,
+      style: body,
+      styleSheet: styleSheet,
+      codeBuilder: _codeBlock,
+      imageBuilder: ride == null
+          ? null
+          : (context, url, width, height) => _image(
+              context: context,
+              ride: ride,
+              url: url,
+              alt: '',
+              width: width?.round(),
+              height: height?.round(),
+              sizes: sizes,
+            ),
+    ),
+  );
+}
+
+/// A markdown image, drawn as this app draws one.
+///
+/// Narration may only show workspace assets or data URLs: a model-written
+/// remote URL is not a reason to make the client fetch an arbitrary host.
+Widget _image({
+  required BuildContext context,
+  required Ride ride,
+  required String url,
+  required String alt,
+  int? width,
+  int? height,
+  Map<String, dynamic>? sizes,
+}) {
+  final (sized, _) = _sizeOf(url, sizes);
+  if (assetPath(url) case final asset?) {
+    // A prompt's template (`asset:<path>`) is not a handle: drawing it would
+    // reserve a picture-sized box for an image that can never load.
+    if (!isMediaPath(ride, asset)) return const SizedBox.shrink();
+    return ChatImage(
+      ride: ride,
+      url: url,
+      alt: alt,
+      width: sized?.$1 ?? width,
+      height: sized?.$2 ?? height,
+    );
+  }
+  if (url.startsWith('data:')) {
+    return ChatImage(ride: ride, url: url, alt: alt);
+  }
+  if (alt.isEmpty || templateText.hasMatch(alt)) return const SizedBox.shrink();
+  return Text(
+    alt,
+    style: TextStyle(
+      fontStyle: FontStyle.italic,
+      color: FluentTheme.of(context).resources.textFillColorSecondary,
+    ),
+  );
+}
+
+/// The size the row's view reports for `src`, when it reports one.
+((int, int)?, bool) _sizeOf(String src, Map<String, dynamic>? sizes) {
+  final asset = assetPath(src);
+  if (sizes == null || asset == null) return (null, false);
+  final size = sizes[asset];
+  if (size is List && size.length == 2) {
+    final width = (size[0] as num?)?.toInt();
+    final height = (size[1] as num?)?.toInt();
+    if (width != null && height != null && width > 0 && height > 0) {
+      return ((width, height), true);
+    }
+  }
+  return (null, false);
+}
 
 /// A fenced block reads as one panel: GitHub's own pair of surfaces — a
 /// page-grey block in the light, a near-black one in the dark — so the code
 /// stands off the page whichever theme reads it. Its language rides the
-/// code's corner. Long lines wrap inside the panel.
-class CodeBlockBuilder extends MarkdownElementBuilder {
-  @override
-  bool isBlockElement() => true;
-
-  @override
-  Widget? visitElementAfterWithContext(
-    BuildContext context,
-    md.Element element,
-    TextStyle? preferredStyle,
-    TextStyle? parentStyle,
-  ) {
-    var language = '';
-    for (final child in element.children ?? const <md.Node>[]) {
-      if (child is md.Element && child.tag == 'code') {
-        final classes = child.attributes['class'] ?? '';
-        language =
-            RegExp(r'language-([^\s]+)').firstMatch(classes)?.group(1) ?? '';
-        break;
-      }
-    }
-    final theme = FluentTheme.of(context);
-    final dark = theme.brightness == Brightness.dark;
-    return Panel(
-      padding: EdgeInsets.zero,
-      borderColor: Colors.transparent,
-      background: dark ? const Color(0xFF161B22) : const Color(0xFFF6F8FA),
-      child: Stack(
-        children: [
-          Padding(
-            // A block that names its language starts under it, four below:
-            // the label is five from the top and ten and a half tall.
-            padding: EdgeInsets.fromLTRB(12, language.isEmpty ? 16 : 20, 12, 8),
-            // Code wraps in the column it is read in: a line wider than the
-            // page is still read down the page, not sideways off it.
-            child: SelectableText(
-              element.textContent.trimRight(),
-              style: mono.copyWith(
-                fontSize: 12.5,
-                height: 1.5,
-                color: dark ? const Color(0xFFC9D1D9) : const Color(0xFF24292F),
+/// code's corner. Long lines wrap inside the panel: a line wider than the page
+/// is still read down the page, not sideways off it.
+Widget _codeBlock(BuildContext context, String language, String code, bool _) {
+  final theme = FluentTheme.of(context);
+  final dark = theme.brightness == Brightness.dark;
+  return Panel(
+    padding: EdgeInsets.zero,
+    borderColor: Colors.transparent,
+    background: dark ? const Color(0xFF161B22) : const Color(0xFFF6F8FA),
+    child: Stack(
+      children: [
+        Padding(
+          // A block that names its language starts under it, four below: the
+          // label is five from the top and ten and a half tall.
+          padding: EdgeInsets.fromLTRB(
+            12,
+            language.isEmpty ? 16 : 20,
+            12,
+            8,
+          ),
+          child: SelectableText(
+            code.trimRight(),
+            style: mono.copyWith(
+              fontSize: 12.5,
+              height: 1.5,
+              color: dark ? const Color(0xFFC9D1D9) : const Color(0xFF24292F),
+            ),
+          ),
+        ),
+        if (language.isNotEmpty)
+          Positioned(
+            top: 5,
+            right: 10,
+            child: Text(
+              language.toUpperCase(),
+              style: TextStyle(
+                fontSize: 10.5,
+                height: 1,
+                letterSpacing: 0.6,
+                color: theme.resources.textFillColorSecondary,
               ),
             ),
           ),
-          if (language.isNotEmpty)
-            Positioned(
-              top: 5,
-              right: 10,
-              child: Text(
-                language.toUpperCase(),
-                style: TextStyle(
-                  fontSize: 10.5,
-                  height: 1,
-                  letterSpacing: 0.6,
-                  color: theme.resources.textFillColorSecondary,
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-/// Markdown images become their alt text.
-class _ImageBuilder extends MarkdownElementBuilder {
-  _ImageBuilder(this.ride, this.sizes);
-
-  final Ride ride;
-  final Map<String, dynamic>? sizes;
-
-  @override
-  Widget? visitElementAfterWithContext(
-    BuildContext context,
-    md.Element element,
-    TextStyle? preferredStyle,
-    TextStyle? parentStyle,
-  ) {
-    final src = element.attributes['src'] ?? '';
-    final alt = element.attributes['alt'] ?? '';
-    // Narration may only show workspace assets or data URLs: a model-written
-    // remote URL is not a reason to make the client fetch an arbitrary host.
-    final (width, height) = _sizeOf(src);
-    if (assetPath(src) case final asset?) {
-      // A prompt's template (`asset:<path>`) is not a handle: drawing it
-      // would reserve a picture-sized box for an image that can never load.
-      if (!isMediaPath(ride, asset)) return null;
-      return ChatImage(
-        ride: ride,
-        url: src,
-        alt: alt,
-        width: width,
-        height: height,
-      );
-    }
-    if (src.startsWith('data:')) {
-      return ChatImage(ride: ride, url: src, alt: alt);
-    }
-    if (alt.isEmpty || templateText.hasMatch(alt)) return null;
-    return Text(
-      alt,
-      style: TextStyle(
-        fontStyle: FontStyle.italic,
-        color: FluentTheme.of(context).resources.textFillColorSecondary,
-      ),
-    );
-  }
-
-  /// The size the row's view reports for `src`, when it reports one.
-  (int?, int?) _sizeOf(String src) {
-    final sizes = this.sizes;
-    final asset = assetPath(src);
-    if (sizes == null || asset == null) return (null, null);
-    final size = sizes[asset];
-    if (size is List && size.length == 2) {
-      final width = (size[0] as num?)?.toInt();
-      final height = (size[1] as num?)?.toInt();
-      if (width != null && height != null && width > 0 && height > 0) {
-        return (width, height);
-      }
-    }
-    return (null, null);
-  }
+      ],
+    ),
+  );
 }

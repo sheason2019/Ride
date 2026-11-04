@@ -38,6 +38,9 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(tester.takeException(), isNull);
+    // The code is drawn as one text run, laid out inside the column: a line
+    // that wraps is taller than a single line, and no wider than the column
+    // it wraps in.
     final text = find.byType(SelectableText);
     expect(text, findsOneWidget);
     final size = tester.getSize(text);
