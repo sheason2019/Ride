@@ -517,11 +517,20 @@ class _ChatViewState extends State<ChatView>
                             physics: _physics,
                             controller: _scroll,
                             listController: _list,
-                            // Keep about a screen and a half of rows alive on
-                            // either side: image rows that leave the cache
-                            // lose their state, and coming back to them must
-                            // not cost a re-read.
-                            cacheExtent: MediaQuery.sizeOf(context).height * 3,
+                            // Half a screen of rows kept either side: enough
+                            // that scrolling back a little finds the rows it
+                            // just left, and small enough that a frame drawn
+                            // while an answer streams builds the screen rather
+                            // than three of them. A row that leaves the cache
+                            // keeps nothing — an image reads its file again, a
+                            // markdown body parses again — so the cache is
+                            // worth what it costs and no more.
+                            cacheExtent: MediaQuery.sizeOf(context).height,
+                            // The cache fills as the reader scrolls towards
+                            // it, not on the frame the list first lays out:
+                            // the opening draws the end of the conversation
+                            // and nothing above it until it is asked for.
+                            delayPopulatingCacheArea: true,
                             padding: const EdgeInsets.symmetric(vertical: 8),
                             itemCount: ride.rowCount + footers.length,
                             findChildIndexCallback: (key) {
