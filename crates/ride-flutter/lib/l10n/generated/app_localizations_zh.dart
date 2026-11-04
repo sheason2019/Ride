@@ -237,11 +237,7 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get saySomethingToStart => '说点什么开始吧。';
 
-  @override
-  String get forkFrom => '从此分叉';
 
-  @override
-  String get rewindTo => '回退到';
 
   @override
   String get thinking => '思考';
@@ -1213,20 +1209,10 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get vision => '视觉';
 
-  @override
-  String get storyDecisions => '故事节点';
 
-  @override
-  String get rewindStory => '回退故事节点';
 
-  @override
-  String get rewindStoryWarning => '回退会丢弃该节点之后的剧情与日志，且无法撤销。';
 
-  @override
-  String get rewindStoryStart => '故事开始之前';
 
-  @override
-  String get rewindStoryStartNote => '清空本次游玩，从第一个场景重新开始。';
 
   @override
   String get exportStory => '导出故事';

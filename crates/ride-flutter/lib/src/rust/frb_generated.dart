@@ -139,7 +139,6 @@ abstract class RustLibApi extends BaseApi {
     required int selected,
   });
 
-  String crateApiGuiRewindTargets({required Gui that});
 
   RowView? crateApiGuiRow({
     required Gui that,
@@ -887,32 +886,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     debugName: "Gui_resolve_slash",
     argNames: ["that", "line", "selected"],
   );
-
-  @override
-  String crateApiGuiRewindTargets({required Gui that}) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerGui(
-            that,
-            serializer,
-          );
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 19)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_String,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiGuiRewindTargetsConstMeta,
-        argValues: [that],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiGuiRewindTargetsConstMeta =>
-      const TaskConstMeta(debugName: "Gui_rewind_targets", argNames: ["that"]);
 
   @override
   RowView? crateApiGuiRow({
@@ -4309,11 +4282,6 @@ class GuiImpl extends RustOpaque implements Gui {
       .instance
       .api
       .crateApiGuiResolveSlash(that: this, line: line, selected: selected);
-
-  /// The messages a rewind or a fork may cut at, as JSON: what a picker
-  /// lists, read from the domain rather than paged through history.
-  String rewindTargets() =>
-      RustLib.instance.api.crateApiGuiRewindTargets(that: this);
 
   /// Row `index` of the selected conversation, shaped for a screen:
   /// `open` names the thinking blocks the reader has opened.

@@ -161,11 +161,6 @@ class _NewChatPageState extends State<NewChatPage>
   }
 
   @override
-  Future<void> slashRewind({required bool fork}) async {
-    _needsAgent(fork ? 'fork' : 'rewind');
-  }
-
-  @override
   Future<void> slashRun(String name, String line, {required bool known}) async {
     if (known) {
       _needsAgent(name);

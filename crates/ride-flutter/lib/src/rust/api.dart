@@ -135,10 +135,6 @@ abstract class Gui implements RustOpaqueInterface {
   /// the line is no command line.
   String? resolveSlash({required String line, required int selected});
 
-  /// The messages a rewind or a fork may cut at, as JSON: what a picker
-  /// lists, read from the domain rather than paged through history.
-  String rewindTargets();
-
   /// Row `index` of the selected conversation, shaped for a screen:
   /// `open` names the thinking blocks the reader has opened.
   RowView? row({required int index, required List<int> open});

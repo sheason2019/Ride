@@ -2253,16 +2253,6 @@ impl Prompts {
         lines
     }
 
-    /// The decisions the save holds, newest first: read from the copy this
-    /// client keeps, not asked of the daemon.
-    pub fn decisions(&self, agent_id: &str) -> Vec<ride_runtime::NarratorDecision> {
-        let replicas = self.lock();
-        let Some(replica) = replicas.get(agent_id) else {
-            return Vec::new();
-        };
-        ride_runtime::decisions_of(&replica.view.entries())
-    }
-
     /// Puts `action` in the conversation's queue, where the daemon reads it:
     /// the one way anything a client asks for reaches the agent. Nothing is
     /// asked back — what became of it is a fact of the document, and a client

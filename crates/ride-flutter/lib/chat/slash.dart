@@ -28,10 +28,6 @@ mixin SlashDispatch<T extends StatefulWidget> on State<T> {
         await slashNew(resolved.args, line);
       case 'models':
         await slashModels(resolved.args);
-      case 'rewind':
-        await slashRewind(fork: false);
-      case 'fork':
-        await slashRewind(fork: true);
       default:
         await slashRun(
           resolved.name,
@@ -49,8 +45,6 @@ mixin SlashDispatch<T extends StatefulWidget> on State<T> {
   Future<void> slashNew(String args, String line);
 
   Future<void> slashModels(String args);
-
-  Future<void> slashRewind({required bool fork});
 
   /// A command the daemon runs, or one the page cannot run on its own.
   Future<void> slashRun(String name, String line, {required bool known});

@@ -530,17 +530,7 @@ abstract class AppLocalizations {
   /// **'Say something to start.'**
   String get saySomethingToStart;
 
-  /// No description provided for @forkFrom.
-  ///
-  /// In en, this message translates to:
-  /// **'Fork from'**
-  String get forkFrom;
 
-  /// No description provided for @rewindTo.
-  ///
-  /// In en, this message translates to:
-  /// **'Rewind to'**
-  String get rewindTo;
 
   /// No description provided for @thinking.
   ///
@@ -2318,35 +2308,10 @@ abstract class AppLocalizations {
   /// **'vision'**
   String get vision;
 
-  /// No description provided for @storyDecisions.
-  ///
-  /// In en, this message translates to:
-  /// **'Story decisions'**
-  String get storyDecisions;
 
-  /// No description provided for @rewindStory.
-  ///
-  /// In en, this message translates to:
-  /// **'Roll back to a decision'**
-  String get rewindStory;
 
-  /// No description provided for @rewindStoryWarning.
-  ///
-  /// In en, this message translates to:
-  /// **'Rolling back discards what came after the chosen point, including its logs. This cannot be undone.'**
-  String get rewindStoryWarning;
 
-  /// No description provided for @rewindStoryStart.
-  ///
-  /// In en, this message translates to:
-  /// **'Before the story began'**
-  String get rewindStoryStart;
 
-  /// No description provided for @rewindStoryStartNote.
-  ///
-  /// In en, this message translates to:
-  /// **'Clear the play session and start again from its first scene.'**
-  String get rewindStoryStartNote;
 
   /// No description provided for @exportStory.
   ///

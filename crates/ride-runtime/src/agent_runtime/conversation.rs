@@ -1083,31 +1083,6 @@ impl Conversation {
         inbox_position_of(&self.doc, id)
     }
 
-    /// A copy of this conversation kept under `dir`, rewound to `at`: what a
-    /// fork is — the same move as a rewind, on a conversation of its own.
-    pub(crate) async fn fork_at(
-        &self,
-        dir: impl AsRef<Path>,
-        at: Option<Uuid>,
-    ) -> Result<Self, RideError> {
-        let forked = Self {
-            doc: Arc::new(
-                self.doc
-                    .fork_at(&self.doc.state_frontiers())
-                    .map_err(corrupt)?,
-            ),
-            dir: dir.as_ref().to_path_buf(),
-            writing: Arc::default(),
-            snap: Arc::default(),
-            writer: Writer::start(),
-        };
-        forked.truncate(at).await?;
-        // A rewind with nothing after it writes nothing, and the fork is still
-        // a conversation of its own under its own dir.
-        forked.write_durable_now().await?;
-        Ok(forked)
-    }
-
     /// The map a record is kept in, created when it has none.
     fn record_map(&self, id: &str) -> Result<LoroMap, RideError> {
         self.doc
@@ -1416,20 +1391,6 @@ impl Conversation {
     /// makes a result, and the parent every record names, are each one field
     /// of a record's own map; the blocks — the bulk of it — are never
     /// touched, and neither is the rest of its fields.
-    pub(crate) fn index(&self) -> Vec<(Uuid, bool, Option<Uuid>)> {
-        record_ids_of(&self.doc)
-            .iter()
-            .filter_map(|id| {
-                let uuid = Uuid::parse_str(id).ok()?;
-                let map = record_map_of(&self.doc, id)?;
-                let is_result = is_result_id(&self.doc, id);
-                let parent = field_data(&map, "parent_id")
-                    .and_then(|parent| serde_json::from_value::<Option<Uuid>>(parent).ok())
-                    .flatten();
-                Some((uuid, is_result, parent))
-            })
-            .collect()
-    }
 
     /// What the conversation was counted, added up, without reading a single
     /// record's content. The numbers live in each record's own fields; the
@@ -2565,13 +2526,6 @@ fn text_of(map: &loro::LoroMap, key: &str) -> Option<String> {
     }
 }
 
-async fn write(path: &Path, bytes: &[u8]) -> Result<(), RideError> {
-    let temp = path.with_extension(format!("tmp-{}", Uuid::new_v4()));
-    tokio::fs::write(&temp, bytes).await?;
-    tokio::fs::rename(&temp, path).await?;
-    Ok(())
-}
-
 /// The inbox `doc` holds, oldest first: each entry one JSON line, read back
 /// by the id it names. A line that does not read is not the inbox's — it is
 /// left where it stands.
@@ -2624,63 +2578,6 @@ mod tests {
     use crate::agent_runtime::{Prompt, State};
     use ride_ai::{ContentBlock, Role};
 
-    /// The same record, its prompt a tool result under `parent`.
-    fn tool_result(n: u128, parent: u128) -> prompts::Model {
-        prompts::Model {
-            id: Uuid::from_u128(n),
-            parent_id: Some(Uuid::from_u128(parent)),
-            prompt: Prompt::Provider(ride_ai::Prompt::new(
-                Role::ToolResult,
-                vec![ContentBlock::Text {
-                    text: format!("result {n}"),
-                }],
-            )),
-            ..record(n)
-        }
-    }
-
-    #[tokio::test]
-    async fn the_index_reads_what_a_record_is_without_reading_the_record() {
-        // Opening a conversation needs to know which records are tool
-        // results and which call each answers. Reading every record whole to
-        // learn that is what made a long conversation slow to open; the index
-        // answers the same thing from each record's own fields.
-        let dir = tempfile::tempdir().unwrap();
-        let conversation = Conversation::open(dir.path()).await.unwrap();
-        conversation.append(&record(1)).await.unwrap();
-        conversation.append(&record(2)).await.unwrap();
-        conversation.append(&tool_result(3, 2)).await.unwrap();
-
-        let index = conversation.index();
-        let by_id: Vec<(u128, bool, Option<u128>)> = index
-            .into_iter()
-            .map(|(id, is_result, parent)| {
-                (
-                    id.as_u128(),
-                    is_result,
-                    parent.map(|parent| parent.as_u128()),
-                )
-            })
-            .collect();
-        assert_eq!(
-            by_id,
-            [(1, false, None), (2, false, None), (3, true, Some(2)),]
-        );
-        // What the whole read would have said, said the same way.
-        let whole: Vec<(u128, bool, Option<u128>)> = conversation
-            .entries()
-            .iter()
-            .map(|record| {
-                (
-                    record.id.as_u128(),
-                    is_tool_result(record),
-                    record.parent_id.map(|parent| parent.as_u128()),
-                )
-            })
-            .collect();
-        assert_eq!(by_id, whole);
-    }
-
     fn record(n: u128) -> prompts::Model {
         prompts::Model {
             id: Uuid::from_u128(n),
@@ -2709,6 +2606,21 @@ mod tests {
             input_tokens: Some(input),
             output_tokens: Some(output),
             state,
+            ..record(n)
+        }
+    }
+
+    /// The same record, its prompt a tool result under `parent`.
+    fn tool_result(n: u128, parent: u128) -> prompts::Model {
+        prompts::Model {
+            id: Uuid::from_u128(n),
+            parent_id: Some(Uuid::from_u128(parent)),
+            prompt: Prompt::Provider(ride_ai::Prompt::new(
+                Role::ToolResult,
+                vec![ContentBlock::Text {
+                    text: format!("result {n}"),
+                }],
+            )),
             ..record(n)
         }
     }

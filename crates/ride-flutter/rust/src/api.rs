@@ -692,11 +692,6 @@ impl Gui {
                 let models = inner.client.agents.reload().await?;
                 Ok(json!({"models": models}).to_string())
             }
-            "narrator_nodes" => {
-                let id = self.agent()?;
-                let nodes = inner.client.prompts.decisions(&id);
-                Ok(json!({ "nodes": nodes }).to_string())
-            }
             "set_model" => {
                 let id = self.agent()?;
                 let model = required(&command, "model")?;

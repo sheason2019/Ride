@@ -537,18 +537,6 @@ class Ride extends ChangeNotifier {
     }
   }
 
-  /// The messages a rewind or a fork may cut at, as JSON from the domain.
-  List<Map<String, dynamic>> rewindTargets() {
-    final raw = _gui?.rewindTargets();
-    if (raw == null || raw.isEmpty) return const [];
-    final list = jsonDecode(raw);
-    if (list is! List) return const [];
-    return list
-        .whereType<Map>()
-        .map((row) => row.cast<String, dynamic>())
-        .toList();
-  }
-
   /// The menu items `input`'s command name matches: the domain's matching,
   /// rendered as the overlay shows it.
   List<Map<String, dynamic>> menuMatches(String input) {
@@ -852,27 +840,6 @@ class Ride extends ChangeNotifier {
   Future<Map<String, dynamic>> agentSelf(String id) async {
     final reply = await send({'type': 'self', 'id': id});
     return ((reply['self'] as Map?) ?? const {}).cast<String, dynamic>();
-  }
-
-  /// The Narrator's decisions, newest first, as the daemon lists them.
-  Future<List<Map<String, dynamic>>> narratorDecisions() async {
-    final reply = await send({'type': 'narrator_nodes'});
-    return ((reply['nodes'] as List?) ?? const [])
-        .map((node) => (node as Map).cast<String, dynamic>())
-        .toList();
-  }
-
-  /// Rolls the Narrator save back to [record], or to before its first turn
-  /// without one: why it failed, or null, and the message the undone turn
-  /// began with — what goes back into the composer.
-  Future<(rust.Failure?, String?)> rewindNarrator(String? record) async {
-    try {
-      final reply = await send({'type': 'narrator_rewind', 'record': ?record});
-      final text = reply['text'];
-      return (null, text is String && text.isNotEmpty ? text : null);
-    } catch (e) {
-      return (_asFailure(e), null);
-    }
   }
 
   /// The local file each media reference was kept as, by `context/path`: a

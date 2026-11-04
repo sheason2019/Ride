@@ -22,7 +22,6 @@
 //! effect, so what the agent holds is never ahead of what is written.
 
 mod conversation;
-mod decisions;
 mod history;
 mod journal;
 mod live;
@@ -34,7 +33,6 @@ mod settings;
 pub(crate) use prompts::WORKER_MEDIA;
 
 pub use conversation::{ActionRequest, ConversationView, DraftText, InboxEntry, QueuedAction};
-pub use decisions::{NarratorDecision, NarratorDecisionQuestion, decisions_of};
 pub use history::{History, Spent};
 pub use live::{COMMANDS, DelegateTask, LiveState, ToolOutput};
 pub use memory::MemoryRead;

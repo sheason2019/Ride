@@ -77,20 +77,6 @@ impl History {
         self.conversation.entries()
     }
 
-    /// The records after `at`, oldest first: what a rewind to it takes out,
-    /// the messages among them back to the composer.
-    pub(crate) async fn undone(&self, at: Option<Uuid>) -> Result<Vec<prompts::Model>, RideError> {
-        let entries = self.entries().await;
-        let Some(at) = at else {
-            return Ok(entries);
-        };
-        let end = entries
-            .iter()
-            .position(|entry| entry.id == at)
-            .ok_or_else(|| self.unknown(at))?;
-        Ok(entries[end + 1..].to_vec())
-    }
-
     /// The whole conversation as a document, history and all: what a client
     /// that holds none reads.
     pub async fn snapshot(&self) -> Result<Vec<u8>, RideError> {
@@ -234,32 +220,6 @@ impl History {
     /// on, or all of it before the first, oldest first.
     pub(crate) async fn context(&self) -> Result<Vec<prompts::Model>, RideError> {
         Ok(context_of(&self.conversation.entries()))
-    }
-
-    /// What the agent would go on from with its conversation ending at
-    /// `head`.
-    pub(crate) async fn context_at(
-        &self,
-        head: Option<Uuid>,
-    ) -> Result<Vec<prompts::Model>, RideError> {
-        Ok(context_of(&self.ancestors_at(head).await?))
-    }
-
-    /// Every record from the first to `head`, oldest first, across
-    /// compactions: what branch membership is read from.
-    pub(crate) async fn ancestors_at(
-        &self,
-        head: Option<Uuid>,
-    ) -> Result<Vec<prompts::Model>, RideError> {
-        let entries = self.conversation.entries();
-        let Some(head) = head else {
-            return Ok(Vec::new());
-        };
-        let end = entries
-            .iter()
-            .position(|entry| entry.id == head)
-            .ok_or_else(|| self.unknown(head))?;
-        Ok(entries[..=end].to_vec())
     }
 
     /// The ids of the whole conversation, oldest first, but for the tool

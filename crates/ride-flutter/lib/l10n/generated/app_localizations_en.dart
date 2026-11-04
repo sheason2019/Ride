@@ -243,11 +243,7 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get saySomethingToStart => 'Say something to start.';
 
-  @override
-  String get forkFrom => 'Fork from';
 
-  @override
-  String get rewindTo => 'Rewind to';
 
   @override
   String get thinking => 'Thinking';
@@ -1242,22 +1238,10 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get vision => 'vision';
 
-  @override
-  String get storyDecisions => 'Story decisions';
 
-  @override
-  String get rewindStory => 'Roll back to a decision';
 
-  @override
-  String get rewindStoryWarning =>
-      'Rolling back discards what came after the chosen point, including its logs. This cannot be undone.';
 
-  @override
-  String get rewindStoryStart => 'Before the story began';
 
-  @override
-  String get rewindStoryStartNote =>
-      'Clear the play session and start again from its first scene.';
 
   @override
   String get exportStory => 'Export story';

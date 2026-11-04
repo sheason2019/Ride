@@ -107,8 +107,6 @@
   "storyContinued": "Story continued",
   "scriptUpdated": "The script was updated",
   "saySomethingToStart": "Say something to start.",
-  "forkFrom": "Fork from",
-  "rewindTo": "Rewind to",
   "thinking": "Thinking",
   "elapsedTime": "{value}",
   "@elapsedTime": {
@@ -662,11 +660,6 @@
     }
   },
   "vision": "vision",
-  "storyDecisions": "Story decisions",
-  "rewindStory": "Roll back to a decision",
-  "rewindStoryWarning": "Rolling back discards what came after the chosen point, including its logs. This cannot be undone.",
-  "rewindStoryStart": "Before the story began",
-  "rewindStoryStartNote": "Clear the play session and start again from its first scene.",
   "exportStory": "Export story",
   "exportAgent": "Export agent",
   "exportDone": "Export complete",
