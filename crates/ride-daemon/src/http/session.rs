@@ -14,16 +14,16 @@ use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use futures::future::BoxFuture;
-use reqwest::Method;
+use reqwest::{Client, Method, RequestBuilder};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use uuid::Uuid;
 
 use super::sse::{SseStream, events_of};
-use super::transport::Transport;
 use super::{ApiError, Failure};
 use crate::RidePaths;
-use crate::credential::{ACCESS_TTL, TokenIssuer};
+use crate::connection::{CONNECT_ID_HEADER, connect_id};
+use crate::credential::{ACCESS_TTL, SESSION_COOKIE, TokenIssuer};
 
 /// How long before a token this client signed expires it is given up for a
 /// fresh one: a request whose body is a live stream cannot be sent again
@@ -62,7 +62,11 @@ pub enum Credential {
 /// assembles share one of these.
 #[derive(Debug)]
 pub struct Session {
-    transport: Transport,
+    /// Where the daemon is, without a trailing slash, and the client every
+    /// request goes through. The only place a URL exists: a path goes in, an
+    /// address comes out, and the address never leaves this file.
+    base_url: String,
+    http: Client,
     credential: Credential,
     /// The token this client signed, and when to stop presenting it.
     signed: Mutex<Option<(String, Instant)>>,
@@ -71,14 +75,37 @@ pub struct Session {
 impl Session {
     pub(crate) fn new(credential: Credential, base_url: impl Into<String>) -> Self {
         Self {
-            transport: Transport::new(base_url),
+            base_url: base_url.into().trim_end_matches('/').to_string(),
+            http: Client::new(),
             credential,
             signed: Mutex::new(None),
         }
     }
 
     pub(crate) fn base_url(&self) -> &str {
-        self.transport.base_url()
+        &self.base_url
+    }
+
+    /// An absolute path on the daemon: `url("/api/agents")`.
+    fn url(&self, path: &str) -> String {
+        format!("{}{}", self.base_url, path)
+    }
+
+    /// What signs a request: the session cookie, and this process's
+    /// connection.
+    fn signed_headers(session: &str) -> [(&'static str, String); 2] {
+        [
+            ("Cookie", format!("{SESSION_COOKIE}={session}")),
+            (CONNECT_ID_HEADER, connect_id().to_string()),
+        ]
+    }
+
+    /// `req` with the cookie and this process's `connect_id`, when there is a
+    /// session to sign with.
+    fn signed(req: RequestBuilder, session: &str) -> RequestBuilder {
+        Self::signed_headers(session)
+            .into_iter()
+            .fold(req, |req, (name, value)| req.header(name, value))
     }
 
     /// The session token to present: the one handed over, or one signed here
@@ -120,14 +147,46 @@ impl Session {
         body: Option<&Value>,
     ) -> Result<reqwest::Response, ApiError> {
         let session = self.session_token()?;
-        let resp = self
-            .transport
-            .send(method.clone(), path, body, Some(&session))
-            .await?;
+        let resp = self.post_json(method.clone(), path, body, &session).await?;
         match self.fresher(&resp)? {
-            Some(fresh) => self.transport.send(method, path, body, Some(&fresh)).await,
+            Some(fresh) => self.post_json(method, path, body, &fresh).await,
             None => Ok(resp),
         }
+    }
+
+    /// Put a JSON body on the wire at `path`, the way every request but a
+    /// binary one goes. `session` is the token the caller already decided on —
+    /// nothing here chooses whether a request is signed.
+    async fn post_json(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        session: &str,
+    ) -> Result<reqwest::Response, ApiError> {
+        let mut req = self.http.request(method, self.url(path));
+        if let Some(body) = body {
+            let encoded = serde_json::to_vec(body)?;
+            req = req.header("content-type", "application/json").body(encoded);
+        }
+        Ok(Self::signed(req, session).send().await?)
+    }
+
+    /// Send bytes to `path`, as the media type they are. The bytes are kept by
+    /// the caller, so a fresh token can send them again.
+    async fn send_bytes(
+        &self,
+        method: Method,
+        path: &str,
+        body: Vec<u8>,
+        session: &str,
+    ) -> Result<reqwest::Response, ApiError> {
+        let req = self
+            .http
+            .request(method, self.url(path))
+            .header("content-type", ZIP)
+            .body(body);
+        Ok(Self::signed(req, session).send().await?)
     }
 
     /// A token to send `resp`'s request again with, when the daemon refused
@@ -177,15 +236,10 @@ impl Session {
     ) -> Result<reqwest::Response, ApiError> {
         let session = self.session_token()?;
         let resp = self
-            .transport
-            .send_bytes(method.clone(), path, ZIP, body.clone(), Some(&session))
+            .send_bytes(method.clone(), path, body.clone(), &session)
             .await?;
         match self.fresher(&resp)? {
-            Some(fresh) => {
-                self.transport
-                    .send_bytes(method, path, ZIP, body, Some(&fresh))
-                    .await
-            }
+            Some(fresh) => self.send_bytes(method, path, body, &fresh).await,
             None => Ok(resp),
         }
     }
@@ -347,7 +401,10 @@ impl Session {
         body: reqwest::Body,
     ) -> Result<reqwest::Response, ApiError> {
         let session = self.session_token()?;
-        self.transport.send_stream(path, body, Some(&session)).await
+        // A live body cannot be replayed, so a refusal is not retried: the
+        // token is renewed ahead of expiry instead, so that one is not met.
+        let req = self.http.post(self.url(path)).body(body);
+        Ok(Self::signed(req, &session).send().await?)
     }
 
     /// Read a reply as JSON: the body when the daemon accepted it, the status
@@ -383,9 +440,11 @@ pub(crate) async fn post_unsigned<T: DeserializeOwned>(
     body: &impl serde::Serialize,
 ) -> Result<T, ApiError> {
     let body = serde_json::to_value(body)?;
-    let resp = Transport::new(base_url)
-        .send(Method::POST, path, Some(&body), None)
-        .await?;
+    let req = Client::new()
+        .post(format!("{}{path}", base_url.trim_end_matches('/')))
+        .header("content-type", "application/json")
+        .body(serde_json::to_vec(&body)?);
+    let resp = req.send().await?;
     Ok(serde_json::from_value(Session::json_of(resp).await?)?)
 }
 
@@ -426,6 +485,19 @@ mod tests {
         assert_eq!(ms(4), 1000);
         assert_eq!(ms(5), 2000);
         assert_eq!(ms(20), 2000);
+    }
+
+    #[test]
+    fn a_path_lands_on_the_base_without_a_second_slash() {
+        let session = |base: &str| Session::new(Credential::Token("t".into()), base);
+        assert_eq!(
+            session("http://127.0.0.1:17433").url("/api/agents/a1/doc"),
+            "http://127.0.0.1:17433/api/agents/a1/doc"
+        );
+        assert_eq!(
+            session("https://sheason.site:30005/").url("/api/agents/a1/doc"),
+            "https://sheason.site:30005/api/agents/a1/doc"
+        );
     }
 
     #[test]
