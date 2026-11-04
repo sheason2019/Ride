@@ -164,15 +164,24 @@ impl Ride {
     /// The blocks `content` holds with every inline image turned into a
     /// reference: the bytes go to a content-addressed file under `agent_id`'s
     /// owner, so the same image is written once and a record names it by path.
-    /// An image that cannot be written stays as it is, and a tool result's
-    /// images are turned with it.
+    ///
+    /// No inline image survives this, written or not. The document is what
+    /// every side syncs and keeps: bytes left in it are bytes every client
+    /// copies, every open re-reads, and every frame that touches the record
+    /// carries — one pasted screenshot grows the conversation for good, and
+    /// there is no way to take it back out. An image whose bytes cannot be
+    /// written is dropped instead: a picture that will not load is a picture
+    /// that is missing, and the conversation around it still reads.
     pub async fn externalize_images(
         &self,
         agent_id: &str,
         content: Vec<ContentBlock>,
     ) -> Vec<ContentBlock> {
+        // An owner is where the bytes would be kept. Without one they cannot
+        // be kept at all, and an inline image left here is one the document
+        // carries for good — so the pictures go, and the words stay.
         let Ok(owner) = self.media_owner(agent_id).await else {
-            return content;
+            return content.into_iter().filter_map(drop_inline_images).collect();
         };
         let mut content = content;
         externalize_blocks(self, &owner, &mut content).await;
@@ -219,33 +228,53 @@ impl Ride {
 
 /// Turns every inline image in `blocks` into a reference, in place: an image
 /// at the top level, or one a tool result carries.
-async fn externalize_blocks(ride: &Ride, owner: &str, blocks: &mut [ContentBlock]) {
-    for block in blocks {
+///
+/// An image that cannot be kept is taken out of the blocks rather than left
+/// inline. Nothing here may fail the caller: a conversation is worth more than
+/// the picture in it.
+async fn externalize_blocks(ride: &Ride, owner: &str, blocks: &mut Vec<ContentBlock>) {
+    let mut kept = Vec::with_capacity(blocks.len());
+    for block in std::mem::take(blocks) {
         match block {
             ContentBlock::Image { source } => {
-                if let Some(reference) = externalize_image(ride, owner, source).await {
-                    *source = reference;
+                match externalize_image(ride, owner, source).await {
+                    Some(reference) => kept.push(ContentBlock::Image { source: reference }),
+                    // The bytes would not be written. The picture is lost and
+                    // the conversation keeps its words.
+                    None => {}
                 }
             }
-            ContentBlock::ToolResult(result) => {
-                for inner in &mut result.content {
-                    if let ContentBlock::Image { source } = inner
-                        && let Some(reference) = externalize_image(ride, owner, source).await
-                    {
-                        *source = reference;
+            ContentBlock::ToolResult(mut result) => {
+                // A result's own blocks are images and text: one level is all
+                // the nesting there is, so it is walked here rather than
+                // handed back to this function, which would need boxing.
+                let mut inner = Vec::with_capacity(result.content.len());
+                for block in std::mem::take(&mut result.content) {
+                    if let ContentBlock::Image { source } = block {
+                        if let Some(reference) = externalize_image(ride, owner, source).await {
+                            inner.push(ContentBlock::Image { source: reference });
+                        }
+                        continue;
                     }
+                    inner.push(block);
                 }
+                result.content = inner;
+                kept.push(ContentBlock::ToolResult(result));
             }
-            _ => {}
+            other => kept.push(other),
         }
     }
+    *blocks = kept;
 }
 
-/// The reference an inline image becomes, once its bytes are written; `None`
-/// for one already a reference, or one whose bytes cannot be read or written.
-async fn externalize_image(ride: &Ride, owner: &str, source: &ImageSource) -> Option<ImageSource> {
+/// The reference an inline image becomes, once its bytes are written.
+///
+/// `None` for one already a reference — nothing to do — and for one whose
+/// bytes cannot be read or written: an inline image is never handed back, so
+/// the document cannot keep the bytes.
+async fn externalize_image(ride: &Ride, owner: &str, source: ImageSource) -> Option<ImageSource> {
     let ImageSource::Base64 { data, .. } = source else {
-        return None;
+        return Some(source);
     };
     let bytes = STANDARD.decode(data.as_bytes()).ok()?;
     let relative = content_path(&bytes);
@@ -253,6 +282,23 @@ async fn externalize_image(ride: &Ride, owner: &str, source: &ImageSource) -> Op
     Some(ImageSource::Url {
         url: format!("asset:{relative}"),
     })
+}
+
+/// `block` with any inline image taken out of it: the block itself when it
+/// carries none, and none at all when it was one.
+fn drop_inline_images(block: ContentBlock) -> Option<ContentBlock> {
+    match block {
+        ContentBlock::Image { .. } => None,
+        ContentBlock::ToolResult(mut result) => {
+            result.content = result
+                .content
+                .into_iter()
+                .filter_map(drop_inline_images)
+                .collect();
+            Some(ContentBlock::ToolResult(result))
+        }
+        other => Some(other),
+    }
 }
 
 /// The path an image's bytes are kept at under its owner: its content hash, so

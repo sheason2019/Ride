@@ -147,12 +147,31 @@ impl ride_agent::Tool for Externalizing {
                 // Only an answer with an image in it reaches the media store.
                 Ok(content) if has_image(&content) => match self.ride.upgrade() {
                     Some(ride) => Ok(ride.externalize_images(&self.agent_id, content).await),
-                    None => Ok(content),
+                    // No workspace to keep the bytes in: the pictures go
+                    // rather than ride into the document inline.
+                    None => Ok(content.into_iter().filter_map(strip_images).collect()),
                 },
                 other => other,
             }
         }
         .boxed()
+    }
+}
+
+/// `block` with its images taken out: the block itself when it carries none,
+/// and none at all when it was one.
+fn strip_images(block: ContentBlock) -> Option<ContentBlock> {
+    match block {
+        ContentBlock::Image { .. } => None,
+        ContentBlock::ToolResult(mut result) => {
+            result.content = result
+                .content
+                .into_iter()
+                .filter_map(strip_images)
+                .collect();
+            Some(ContentBlock::ToolResult(result))
+        }
+        other => Some(other),
     }
 }
 
@@ -200,25 +219,26 @@ impl ride_agent::Tool for InPlace {
     fn call(&self, id: &str, input: Value) -> BoxFuture<'_, Answer> {
         let tool_use_id = id.to_string();
         let scoped = tool_use_id.clone();
-        CALL_ID.scope(scoped, async move {
-            if std::env::var_os("RIDE_CALLID_LOG").is_some() {
-                eprintln!("diag: tool call {} enters scope", tool_use_id);
-            }
-            let mut events = self.tool.call(input);
-            while let Some(event) = events.next().await {
-                match event {
-                    ToolEvent::OutputDelta(delta) => {
-                        let _ = self.updates.send(AgentRuntimeEvent::ToolOutputDelta {
-                            tool_use_id: tool_use_id.clone(),
-                            delta,
-                        });
-                    }
-                    ToolEvent::Done(answer) => return answer,
+        CALL_ID
+            .scope(scoped, async move {
+                if std::env::var_os("RIDE_CALLID_LOG").is_some() {
+                    eprintln!("diag: tool call {} enters scope", tool_use_id);
                 }
-            }
-            Err("the tool ended without an answer".into())
-        })
-        .boxed()
+                let mut events = self.tool.call(input);
+                while let Some(event) = events.next().await {
+                    match event {
+                        ToolEvent::OutputDelta(delta) => {
+                            let _ = self.updates.send(AgentRuntimeEvent::ToolOutputDelta {
+                                tool_use_id: tool_use_id.clone(),
+                                delta,
+                            });
+                        }
+                        ToolEvent::Done(answer) => return answer,
+                    }
+                }
+                Err("the tool ended without an answer".into())
+            })
+            .boxed()
     }
 }
 
@@ -277,6 +297,34 @@ mod tests {
         let story = ride.create_narrator("One", None, None).await.unwrap();
         let story_id = story.story_id.clone().expect("a Story");
         let narrator = ride.narrator(&story.id).await.unwrap();
+        // The picture is kept as media before the record is written, which is
+        // the only way an image reaches a conversation: the document holds a
+        // path, and the bytes are the store's.
+        let content = ride
+            .externalize_images(
+                &story.id,
+                vec![
+                    ContentBlock::Text {
+                        text: "this is Kela".into(),
+                    },
+                    ContentBlock::Image {
+                        source: ImageSource::Base64 {
+                            media_type: "image/png".into(),
+                            data: "aGk=".into(),
+                        },
+                    },
+                ],
+            )
+            .await;
+        assert!(
+            content.iter().any(|block| matches!(
+                block,
+                ContentBlock::Image {
+                    source: ImageSource::Url { .. }
+                }
+            )),
+            "the picture became the path it is kept at"
+        );
         narrator
             .history()
             .append(
@@ -285,20 +333,7 @@ mod tests {
                     from: Sender::Anonymous,
                     sent_at: chrono::Utc::now(),
                 }),
-                RuntimePrompt::Provider(ride_ai::Prompt::new(
-                    Role::User,
-                    vec![
-                        ContentBlock::Text {
-                            text: "this is Kela".into(),
-                        },
-                        ContentBlock::Image {
-                            source: ImageSource::Base64 {
-                                media_type: "image/png".into(),
-                                data: "aGk=".into(),
-                            },
-                        },
-                    ],
-                )),
+                RuntimePrompt::Provider(ride_ai::Prompt::new(Role::User, content)),
             )
             .await
             .unwrap();

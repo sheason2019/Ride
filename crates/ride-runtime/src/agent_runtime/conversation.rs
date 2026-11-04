@@ -36,6 +36,7 @@
 //! one move; a fork is the same rewind on a copy. The mark comes before what
 //! it names, so a revert never has to repair it.
 
+use super::{Sender, SenderInfo, State};
 use crate::error::RideError;
 use crate::ride::logs::LogEntry;
 use crate::store::model::{characters, prompts};
@@ -44,7 +45,7 @@ use chrono::{DateTime, Utc};
 use loro::{
     Container, ExportMode, LoroDoc, LoroList, LoroMap, LoroText, Subscription, VersionVector,
 };
-use ride_ai::{ContentBlock, PromptDelta, Thinking};
+use ride_ai::{ContentBlock, ImageSource, PromptDelta, Thinking, ToolCall, ToolResult};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1135,10 +1136,18 @@ impl Conversation {
     }
 
     /// Writes `blocks` over the content the record holds.
+    ///
+    /// An inline image never reaches the document. Its bytes belong in the
+    /// media store, named by a path; bytes kept here are bytes every side
+    /// syncs, every open re-reads and every frame carries, and there is no way
+    /// to take them back out. Whatever put one here — a path that could not
+    /// write the file, a workspace that had gone — the picture is dropped as
+    /// it is written, and the conversation keeps its words.
     fn put_blocks(&self, map: &LoroMap, blocks: &[ContentBlock]) -> Result<(), RideError> {
         let content = serde_json::Value::Array(
             blocks
                 .iter()
+                .filter_map(inline_image_dropped)
                 .map(serde_json::to_value)
                 .collect::<Result<_, _>>()?,
         );
@@ -2242,14 +2251,203 @@ fn record_map_of(doc: &LoroDoc, id: &str) -> Option<LoroMap> {
     }
 }
 
+// ---- reading the document as what it holds ----
+//
+// The document keeps a record's fields where they are: a string as a string, a
+// number as a number, a nested object as a map, a list as a list. Writing one
+// already puts it there that way.
+//
+// Reading one went through `serde_json::Value`: the document flattened into a
+// generic tree, then the tree parsed back into the struct it came from. Both
+// sides of that trip are types this crate owns, so the tree carried nothing
+// the structure did not — it was a copy of the record, made and unmade on
+// every read. A row is read once per frame on the screen's own thread while an
+// answer streams, so that copy was the cost of a frame.
+
+/// The text `key` holds, when it holds text.
+fn string_at(map: &LoroMap, key: &str) -> Option<String> {
+    match map.get(key)? {
+        loro::ValueOrContainer::Value(loro::LoroValue::String(text)) => Some(text.to_string()),
+        loro::ValueOrContainer::Container(Container::Text(text)) => Some(text.to_string()),
+        _ => None,
+    }
+}
+
+/// The number `key` holds, when it holds one.
+fn u32_at(map: &LoroMap, key: &str) -> Option<u32> {
+    match map.get(key)? {
+        loro::ValueOrContainer::Value(loro::LoroValue::I64(n)) => u32::try_from(n).ok(),
+        loro::ValueOrContainer::Value(loro::LoroValue::Double(n)) => {
+            (n >= 0.0 && n <= u32::MAX as f64).then_some(n as u32)
+        }
+        _ => None,
+    }
+}
+
+/// The uuid `key` holds, when it holds one.
+fn uuid_at(map: &LoroMap, key: &str) -> Option<Uuid> {
+    Uuid::parse_str(&string_at(map, key)?).ok()
+}
+
+/// The instant `key` holds, when it holds one this crate wrote.
+fn time_at(map: &LoroMap, key: &str) -> Option<DateTime<Utc>> {
+    match map.get(key)? {
+        loro::ValueOrContainer::Value(loro::LoroValue::String(text)) => {
+            DateTime::parse_from_rfc3339(&text)
+                .ok()
+                .map(|at| at.with_timezone(&Utc))
+        }
+        // A `chrono` time may also be kept as the parts it is made of.
+        loro::ValueOrContainer::Container(Container::Map(parts)) => {
+            let seconds = u32_at(&parts, "secs")? as i64;
+            let nanos = u32_at(&parts, "nanos").unwrap_or(0);
+            DateTime::<Utc>::from_timestamp(seconds, nanos)
+        }
+        _ => None,
+    }
+}
+
+/// The map `key` holds, when it holds a map.
+fn map_at(map: &LoroMap, key: &str) -> Option<LoroMap> {
+    match map.get(key)? {
+        loro::ValueOrContainer::Container(Container::Map(inner)) => Some(inner),
+        _ => None,
+    }
+}
+
+/// The list `key` holds, when it holds a list.
+fn list_at(map: &LoroMap, key: &str) -> Option<LoroList> {
+    match map.get(key)? {
+        loro::ValueOrContainer::Container(Container::List(list)) => Some(list),
+        _ => None,
+    }
+}
+
+/// What the sender of a record was, from the map that holds it.
+fn sender_of(meta: &LoroMap) -> Option<SenderInfo> {
+    let sender = map_at(meta, "sender")?;
+    // The sender is `from` — a map carrying its own tag — beside when it was
+    // sent: the shape the record's own serialisation has.
+    let from = map_at(&sender, "from")?;
+    Some(SenderInfo {
+        from: sender_from(&from)?,
+        sent_at: time_at(&sender, "sent_at")?,
+    })
+}
+
+/// The sender a map names, by the tag it carries.
+fn sender_from(sender: &LoroMap) -> Option<Sender> {
+    Some(match string_at(sender, "kind")?.as_str() {
+        "client" => Sender::Client {
+            connect_id: string_at(sender, "connect_id")?,
+        },
+        "agent" => Sender::Agent {
+            name: string_at(sender, "name")?,
+        },
+        "report" => Sender::Report {
+            name: string_at(sender, "name")?,
+        },
+        "anonymous" => Sender::Anonymous,
+        "channel" => Sender::Channel {
+            channel: string_at(sender, "channel")?,
+            conversation: string_at(sender, "conversation")?,
+            from: string_at(sender, "from")?,
+            display: string_at(sender, "display"),
+            tips: string_at(sender, "tips"),
+        },
+        _ => return None,
+    })
+}
+
+/// The state a record is in, from the tag it carries; done when it carries
+/// none, which is what a record written before the field means.
+fn state_at(meta: &LoroMap) -> State {
+    match string_at(meta, "state").as_deref() {
+        Some("writing") => State::Writing,
+        Some("cut") => State::Cut,
+        _ => State::Done,
+    }
+}
+
 /// A record as its own map holds it: its fields, then its content. A control
 /// or a notice carries its content in its fields and has none of its own.
 fn record_of(map: &LoroMap) -> Option<prompts::Model> {
-    let mut model: prompts::Model = serde_json::from_value(fields_of(map)?).ok()?;
+    let meta = map_at(map, META)?;
+    let mut model = prompts::Model {
+        id: uuid_at(&meta, "id")?,
+        parent_id: uuid_at(&meta, "parent_id"),
+        created_at: time_at(&meta, "created_at")?,
+        sender: sender_of(&meta),
+        prompt: prompt_of(&meta, map)?,
+        input_tokens: u32_at(&meta, "input_tokens"),
+        output_tokens: u32_at(&meta, "output_tokens"),
+        cache_read_tokens: u32_at(&meta, "cache_read_tokens"),
+        cache_write_tokens: u32_at(&meta, "cache_write_tokens"),
+        state: state_at(&meta),
+        thinking_started_at: time_at(&meta, "thinking_started_at"),
+        thinking_ended_at: time_at(&meta, "thinking_ended_at"),
+    };
+    // The blocks are the record's own list rather than a field of its meta:
+    // the one being written sits beside them as the open text.
     if let Some(content) = content_mut(&mut model.prompt) {
         *content = blocks_of(map);
     }
     Some(model)
+}
+
+/// The prompt a record holds: which kind it is, from the tag its meta carries,
+/// and what that kind keeps.
+fn prompt_of(meta: &LoroMap, map: &LoroMap) -> Option<super::Prompt> {
+    let prompt = map_at(meta, "prompt")?;
+    let kind = string_at(&prompt, "kind")?;
+    Some(match kind.as_str() {
+        "provider" => super::Prompt::Provider(ride_ai::Prompt {
+            role: role_at(&prompt)?,
+            content: blocks_of(map),
+        }),
+        "compaction" => super::Prompt::Compaction(super::Compaction {
+            content: blocks_of(map),
+        }),
+        "notice" => super::Prompt::Notice(notice_of(&prompt)?),
+        "control" => super::Prompt::Control(super::Control {
+            action: control_action(&prompt)?,
+            content: blocks_of(map),
+        }),
+        _ => return None,
+    })
+}
+
+/// The notice a record carries: which it is, and what it says.
+fn notice_of(prompt: &LoroMap) -> Option<super::Notice> {
+    Some(match string_at(prompt, "notice")?.as_str() {
+        "interrupted" => super::Notice::Interrupted,
+        "failed" => super::Notice::Failed {
+            message: string_at(prompt, "message").unwrap_or_default(),
+        },
+        _ => return None,
+    })
+}
+
+/// What a control asked the agent to do.
+fn control_action(prompt: &LoroMap) -> Option<super::ControlAction> {
+    Some(match string_at(prompt, "action")?.as_str() {
+        "story_start" => super::ControlAction::StoryStart,
+        "story_continue" => super::ControlAction::StoryContinue,
+        "story_advance" => super::ControlAction::StoryAdvance,
+        "script_updated" => super::ControlAction::ScriptUpdated,
+        _ => return None,
+    })
+}
+
+/// The role a provider prompt was sent with.
+fn role_at(prompt: &LoroMap) -> Option<ride_ai::Role> {
+    Some(match string_at(prompt, "role")?.as_str() {
+        "user" => ride_ai::Role::User,
+        "assistant" => ride_ai::Role::Assistant,
+        "tool" | "tool_result" => ride_ai::Role::ToolResult,
+        "system" => ride_ai::Role::System,
+        _ => return None,
+    })
 }
 
 /// The fields a record's map holds, as the data they were written from.
@@ -2417,6 +2615,28 @@ fn read_data(value: loro::ValueOrContainer) -> serde_json::Value {
     }
 }
 
+/// `block` as it may be written: unchanged unless it carries an inline image,
+/// which the document never keeps.
+fn inline_image_dropped(block: &ContentBlock) -> Option<ContentBlock> {
+    match block {
+        ContentBlock::Image {
+            source: ImageSource::Base64 { .. },
+        } => None,
+        ContentBlock::ToolResult(result) => {
+            let content: Vec<ContentBlock> = result
+                .content
+                .iter()
+                .filter_map(inline_image_dropped)
+                .collect();
+            Some(ContentBlock::ToolResult(ToolResult {
+                content,
+                ..result.clone()
+            }))
+        }
+        other => Some(other.clone()),
+    }
+}
+
 /// The blocks a record's content holds; a control or a notice keeps its
 /// content in its fields and has none of its own.
 fn content_of(record: &prompts::Model) -> &[ContentBlock] {
@@ -2429,14 +2649,90 @@ fn content_of(record: &prompts::Model) -> &[ContentBlock] {
 
 /// The content a record holds: the blocks it closed, and the block it is
 /// writing when one is open.
-fn blocks_of(map: &LoroMap) -> Vec<ContentBlock> {
-    let mut content: Vec<ContentBlock> = match map.get(BLOCKS) {
-        Some(loro::ValueOrContainer::Container(Container::List(list))) => (0..list.len())
-            .filter_map(|at| list.get(at))
-            .filter_map(|item| serde_json::from_value(read_data(item)).ok())
-            .collect(),
-        _ => Vec::new(),
+/// One block of a record's content, from the map it is kept in.
+fn block_of(value: loro::ValueOrContainer) -> Option<ContentBlock> {
+    let loro::ValueOrContainer::Container(Container::Map(block)) = value else {
+        return None;
     };
+    Some(match string_at(&block, "type")?.as_str() {
+        "text" => ContentBlock::Text {
+            text: string_at(&block, "text").unwrap_or_default(),
+        },
+        "image" => ContentBlock::Image {
+            source: image_source(&block)?,
+        },
+        "thinking" => ContentBlock::Thinking(Thinking {
+            text: string_at(&block, "text").unwrap_or_default(),
+            signature: string_at(&block, "signature"),
+        }),
+        "tool_call" | "tool_use" => ContentBlock::ToolCall(ToolCall {
+            id: string_at(&block, "id")?,
+            name: string_at(&block, "name")?,
+            input: json_at(&block, "input").unwrap_or(serde_json::Value::Null),
+        }),
+        "tool_result" => ContentBlock::ToolResult(tool_result_of(&block)?),
+        _ => return None,
+    })
+}
+
+/// Where an image block's pixels are: a reference, or the bytes themselves.
+fn image_source(block: &LoroMap) -> Option<ImageSource> {
+    let source = map_at(block, "source")?;
+    Some(match string_at(&source, "type")?.as_str() {
+        "url" => ImageSource::Url {
+            url: string_at(&source, "url")?,
+        },
+        "base64" => ImageSource::Base64 {
+            media_type: string_at(&source, "media_type")?,
+            data: string_at(&source, "data")?,
+        },
+        _ => return None,
+    })
+}
+
+/// What a call answered, with the blocks it answered in.
+fn tool_result_of(block: &LoroMap) -> Option<ToolResult> {
+    Some(ToolResult {
+        tool_use_id: string_at(block, "tool_use_id")?,
+        name: string_at(block, "name")?,
+        content: list_at(block, "content")
+            .map(|list| {
+                (0..list.len())
+                    .filter_map(|at| list.get(at))
+                    .filter_map(block_of)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        is_error: matches!(
+            block.get("is_error"),
+            Some(loro::ValueOrContainer::Value(loro::LoroValue::Bool(true)))
+        ),
+        started_at: time_at(block, "started_at"),
+        ended_at: time_at(block, "ended_at"),
+    })
+}
+
+/// The JSON value `key` holds, made from the values the document keeps.
+///
+/// One field is JSON and stays JSON: a tool call's arguments are whatever the
+/// model wrote, a shape this crate does not know. It is still read from the
+/// document's own map rather than from a copy of the whole record.
+fn json_at(map: &LoroMap, key: &str) -> Option<serde_json::Value> {
+    map.get(key).map(read_data)
+}
+
+fn blocks_of(map: &LoroMap) -> Vec<ContentBlock> {
+    // Each block is a map the document holds: what it is, from its tag, and
+    // what that kind keeps. Read here rather than through a generic tree, for
+    // the same reason the record is.
+    let mut content: Vec<ContentBlock> = list_at(map, BLOCKS)
+        .map(|list| {
+            (0..list.len())
+                .filter_map(|at| list.get(at))
+                .filter_map(block_of)
+                .collect()
+        })
+        .unwrap_or_default();
     match text_of(map, TAIL).as_deref() {
         Some("text") => content.push(ContentBlock::Text {
             text: text_container(map)
@@ -2770,6 +3066,79 @@ mod tests {
         assert!(heard.try_recv().is_err());
         conversation.append(&record(1)).await.unwrap();
         assert!(heard.try_recv().is_ok());
+    }
+
+    /// An inline image never reaches the document, whatever path brought it.
+    ///
+    /// The document is what every side syncs and keeps. Bytes left in it are
+    /// bytes every client copies, every open re-reads and every frame that
+    /// touches the record carries — and there is no way to take them back out.
+    /// The check is on the document itself, not on the path that wrote it:
+    /// every way in goes through the same write.
+    #[tokio::test]
+    async fn an_inline_image_never_reaches_the_document() {
+        use crate::agent_runtime::{Prompt as RuntimePrompt, Sender, SenderInfo};
+        use ride_ai::{ContentBlock, ImageSource, Role};
+
+        let dir = tempfile::tempdir().unwrap();
+        let conversation = Conversation::open(dir.path()).await.unwrap();
+        conversation
+            .append(&prompts::Model {
+                id: Uuid::from_u128(1),
+                parent_id: None,
+                created_at: Utc::now(),
+                sender: Some(SenderInfo {
+                    from: Sender::Anonymous,
+                    sent_at: Utc::now(),
+                }),
+                prompt: RuntimePrompt::Provider(ride_ai::Prompt::new(
+                    Role::User,
+                    vec![
+                        ContentBlock::Text {
+                            text: "look at this".into(),
+                        },
+                        ContentBlock::Image {
+                            source: ImageSource::Base64 {
+                                media_type: "image/png".into(),
+                                data: "aGk=".into(),
+                            },
+                        },
+                    ],
+                )),
+                input_tokens: None,
+                output_tokens: None,
+                cache_read_tokens: None,
+                cache_write_tokens: None,
+                state: Default::default(),
+                thinking_started_at: None,
+                thinking_ended_at: None,
+            })
+            .await
+            .unwrap();
+
+        let back = conversation.record(Uuid::from_u128(1)).expect("read back");
+        let content = match &back.prompt {
+            RuntimePrompt::Provider(prompt) => &prompt.content,
+            _ => panic!("a provider prompt"),
+        };
+        assert!(
+            !content.iter().any(|block| matches!(
+                block,
+                ContentBlock::Image {
+                    source: ImageSource::Base64 { .. }
+                }
+            )),
+            "the document kept the bytes: {content:?}"
+        );
+        // What is left is the words: a picture that could not be kept is a
+        // picture that is missing, and the conversation still reads.
+        assert!(
+            content.iter().any(|block| matches!(
+                block,
+                ContentBlock::Text { text } if text == "look at this"
+            )),
+            "the words went with the picture"
+        );
     }
 
     #[tokio::test]
