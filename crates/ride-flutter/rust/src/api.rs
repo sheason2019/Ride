@@ -14,6 +14,7 @@ use ride_runtime::ask::AskAnswer;
 use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
+use uuid::Uuid;
 
 /// A daemon failure as the Flutter layer receives it: the daemon's stable
 /// code and fields, mirrored by FRB into a Dart exception.
@@ -393,11 +394,18 @@ impl Gui {
     /// The rows the selected conversation lists, oldest first, as JSON: the
     /// ids a screen builds its list from. The ids come from the copy this
     /// client holds, so reading them costs the listing and no row body.
+    ///
+    /// The list itself, not a place at a time: a screen that asks how many
+    /// rows, then the id at each place, then where an id stands pays a
+    /// crossing and a lock per question — and `indexOf`, walking the whole
+    /// listing and allocating an id at every step, turns keeping three
+    /// hundred rows into ninety thousand questions a frame. What the screen
+    /// wants is the list, so it is given the list.
     #[frb(sync)]
-    pub fn listing(&self) -> String {
+    pub fn listing(&self) -> Vec<String> {
         let history = self.inner.client.history();
         let held = history.borrow();
-        serde_json::to_string(held.ids()).expect("ids are JSON")
+        held.ids().iter().map(Uuid::to_string).collect()
     }
 
     /// How many rows the selected conversation lists, read from the copy this
@@ -408,25 +416,6 @@ impl Gui {
         let history = self.inner.client.history();
         let held = history.borrow();
         u32::try_from(held.ids().len()).unwrap_or(u32::MAX)
-    }
-
-    /// The id of row `at`, oldest first. None past the end.
-    #[frb(sync)]
-    pub fn row_id(&self, at: u32) -> Option<String> {
-        let history = self.inner.client.history();
-        let held = history.borrow();
-        held.ids().get(at as usize).map(|id| id.to_string())
-    }
-
-    /// Where row `id` stands in the listing, or none when it is not there.
-    #[frb(sync)]
-    pub fn index_of(&self, id: String) -> Option<u32> {
-        let history = self.inner.client.history();
-        let held = history.borrow();
-        held.ids()
-            .iter()
-            .position(|held| held.to_string() == id)
-            .and_then(|at| u32::try_from(at).ok())
     }
 
     /// The live state beside the selected conversation's rows, as JSON: what

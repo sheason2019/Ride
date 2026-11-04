@@ -116,28 +116,15 @@ class Ride extends ChangeNotifier {
   int get rowCount => _rows;
 
   /// The id of row `at`, or null past the end.
-  String? rowIdAt(int at) {
-    final gui = _gui;
-    if (gui == null) {
-      return at >= 0 && at < _rowsForTest.length ? _rowsForTest[at] : null;
-    }
-    try {
-      return gui.rowId(at: at);
-    } catch (_) {
-      return null;
-    }
-  }
+  ///
+  /// Read off the listing this screen took last, which is the document's as
+  /// of the last move: asking the bridge per place is a crossing and a lock
+  /// for something the screen already holds.
+  String? rowIdAt(int at) =>
+      at >= 0 && at < _readRows.length ? _readRows[at] : null;
 
   /// Where row `id` stands, or -1 when it is not listed.
-  int indexOfRow(String id) {
-    final gui = _gui;
-    if (gui == null) return _rowsForTest.indexOf(id);
-    try {
-      return gui.indexOf(id: id) ?? -1;
-    } catch (_) {
-      return -1;
-    }
-  }
+  int indexOfRow(String id) => _readRows.indexOf(id);
 
   /// The listing a test draws, standing in for the copy: a screen without a
   /// bridge has nothing else to read it from.
@@ -674,10 +661,10 @@ class Ride extends ChangeNotifier {
   /// in the same places, and only grew at its end. What the screen drew is the
   /// places it read last; the rows themselves are the document's throughout.
   bool _onlyGrew() {
-    final count = rowCountFromBridge();
-    if (count < _readRows.length) return false;
+    final now = readingFromBridge();
+    if (now.length < _readRows.length) return false;
     for (var at = 0; at < _readRows.length; at++) {
-      if (rowIdAt(at) != _readRows[at]) return false;
+      if (now[at] != _readRows[at]) return false;
     }
     return true;
   }
@@ -975,18 +962,19 @@ class Ride extends ChangeNotifier {
   /// opened, the row being written — is dropped for rows that are no longer
   /// listed, which the copy is asked about, one id at a time.
   void _applyTakeListing() {
-    final count = rowCountFromBridge();
-    _rows = count;
-    _readRows = [for (var at = 0; at < count; at++) ?rowIdAt(at)];
-    _moved.removeWhere((id) => indexOfRow(id) < 0);
+    final now = readingFromBridge();
+    final listed = now.toSet();
+    _rows = now.length;
+    _readRows = now;
+    _moved.removeWhere((id) => !listed.contains(id));
     _openThinking.removeWhere((key) {
       final at = key.indexOf(':');
-      return at < 0 || indexOfRow(key.substring(0, at)) < 0;
+      return at < 0 || !listed.contains(key.substring(0, at));
     });
-    final last = count == 0 ? null : rowIdAt(count - 1);
+    final last = now.isEmpty ? null : now.last;
     if (help && last != _lastId && last != null) help = false;
     _lastId = last;
-    if (_liveId != null && indexOfRow(_liveId!) < 0) _liveId = null;
+    if (_liveId != null && !listed.contains(_liveId)) _liveId = null;
   }
 
   /// Applies one part of the selected agent's stream: the conversation moved
@@ -1037,13 +1025,22 @@ class Ride extends ChangeNotifier {
   ///
   /// A screen without a bridge — a test — answers with the list it set.
   @protected
-  int rowCountFromBridge() {
+  int rowCountFromBridge() => readingFromBridge().length;
+
+  /// The listing whole, in one crossing.
+  ///
+  /// Asked place by place it costs a crossing and a lock per question, and a
+  /// frame that compares three hundred rows to the ones it drew asked
+  /// thousands — each answer a walk of the listing, each walk allocating an
+  /// id. The screen wants the list, so it asks for the list.
+  @protected
+  List<String> readingFromBridge() {
     final gui = _gui;
-    if (gui == null) return _rowsForTest.length;
+    if (gui == null) return List<String>.of(_rowsForTest);
     try {
-      return gui.rowCount();
+      return gui.listing();
     } catch (_) {
-      return _rows;
+      return const [];
     }
   }
 
@@ -1089,7 +1086,8 @@ class Ride extends ChangeNotifier {
     final calls = '${live['calls_revision'] ?? ''}';
     if (calls != _callState) {
       _callState = calls;
-      final last = _liveId ?? (rowCount == 0 ? null : rowIdAt(rowCount - 1));
+      // The end of the listing this screen last read: no crossing for it.
+      final last = _liveId ?? (_readRows.isEmpty ? null : _readRows.last);
       if (last != null) _moved.add(last);
     }
     inbox = _list(live['inbox']);
