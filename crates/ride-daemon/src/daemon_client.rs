@@ -736,34 +736,15 @@ impl State {
         tokio::spawn(async move { cache.remove(&owner).await });
     }
 
-    /// A frame of `agent_id`'s stream; one of an agent no longer selected is
-    /// dropped. What remains is the selected agent's: the conversation is
-    /// applied to the copy this client holds, the live state to its ephemeral
-    /// store, and the screen is told what those two come to — whether or not
-    /// anyone has said yet that it reads either. A screen that misses the
-    /// saying of it is sent the whole of it when it listens.
-    ///
-    /// `ready` is the only frame that says more than "here are some ops": it
-    /// closes the opening, and carries the version the daemon stands at, so
-    /// this side can send back what the daemon lacks.
-    /// Brings this copy and the daemon's to the same document, by whichever
-    /// side is behind.
-    ///
-    /// The stream names a version and never carries the bytes, so what a
-    /// client does about a named version is its own request: a copy behind
-    /// the daemon pulls the difference, a copy ahead pushes the ops the
-    /// daemon lacks. Both go over HTTP with a length, so a screen shows how
-    /// far along a long conversation is and no frame ceiling turns one away.
-    ///
-    /// One pull and one push are in flight at a time. A streamed answer
-    /// names a version every window, and a pull of a large conversation
-    /// takes far more than a window: without the gate, every version would
-    /// start its own download of the same bytes and a screen would keep
-    /// whichever finished last.
     /// Names the version the daemon stands at and wakes the syncer, without
-    /// waiting for it: what a frame does is say where the document is, and a
-    /// pull or a push is a request of its own that may take a while. Waiting
-    /// here would hold every frame behind the one transfer.
+    /// waiting for it: a frame only says where the document is, and the pull
+    /// or push it leads to may take a while. Waiting here would hold every
+    /// frame behind one transfer.
+    ///
+    /// One round at a time. A streamed answer names a version every window
+    /// and a pull of a large conversation takes far more than a window;
+    /// without the gate every version would start its own download of the
+    /// same bytes and a screen would keep whichever finished last.
     fn aim_at(state: Arc<State>, agent_id: &str, vv: String, prompts: &Prompts) {
         *lock(&state.target) = Some(vv);
         if state.syncing.swap(true, Ordering::SeqCst) {
@@ -892,6 +873,11 @@ impl State {
         self.publish_live(agent_id);
     }
 
+    /// One frame of `agent_id`'s stream; one of an agent no longer selected is
+    /// dropped. The live state is applied to the copy's ephemeral store and
+    /// the screen is told what it comes to; a version is not applied at all —
+    /// it aims the syncer, which fetches or sends the bytes by its own
+    /// request.
     async fn apply_step(state: Arc<State>, agent_id: &str, frame: Frame, prompts: &Prompts) {
         if lock(&state.selected).as_deref() != Some(agent_id) {
             return;
@@ -1599,8 +1585,13 @@ mod tests {
 
         // The live state first: a screen draws what the agent is doing before
         // it has the history to draw it against.
-        State::apply_step(state.clone(), "a1", Frame::Live { update: ephemeral }, &prompts)
-            .await;
+        State::apply_step(
+            state.clone(),
+            "a1",
+            Frame::Live { update: ephemeral },
+            &prompts,
+        )
+        .await;
         // Then the document whole, applied as the pull's answer delivers it:
         // a client that stands behind takes the bytes by its own request, and
         // the copy keeps what they make.
@@ -1609,7 +1600,13 @@ mod tests {
             .await
             .expect("the document applies");
         // And the word that the opening is over, with the version it reached.
-        State::apply_step(state.clone(), "a1", Frame::Ready { vv: vv.clone() }, &prompts).await;
+        State::apply_step(
+            state.clone(),
+            "a1",
+            Frame::Ready { vv: vv.clone() },
+            &prompts,
+        )
+        .await;
         while heard.try_recv().is_ok() {}
         // The listing the screen draws came to rest in the history as well:
         // a row is read from there when it draws.

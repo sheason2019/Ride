@@ -189,13 +189,6 @@ impl Ride {
         let _ = self.changes.send(narrator_id.to_string());
         Ok(id.into())
     }
-
-    /// Nothing is cached to rebuild: the cards are the document. The signal
-    /// is what a client waits on.
-    pub async fn rebuild_cast(&self, narrator_id: &str) -> Result<(), RideError> {
-        let _ = self.changes.send(narrator_id.to_string());
-        Ok(())
-    }
 }
 
 #[cfg(test)]

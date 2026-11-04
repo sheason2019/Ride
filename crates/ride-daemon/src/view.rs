@@ -959,19 +959,6 @@ pub fn prompt_text(record: &prompts::Model) -> String {
 
 /// The first message among `records` a rewind took out: what a composer
 /// starts again with.
-pub fn first_user_text(records: &[prompts::Model]) -> Option<String> {
-    records.iter().find_map(|record| {
-        let ride_runtime::Prompt::Provider(prompt) = &record.prompt else {
-            return None;
-        };
-        if prompt.role != ride_ai::Role::User {
-            return None;
-        }
-        let text = prompt_text(record);
-        (!text.trim().is_empty()).then_some(text)
-    })
-}
-
 /// The media sizes a markdown part places, as the map a screen looks a
 /// reference up in. Only an image's pixels reserve a box; a plain file's
 /// bytes stay with the file part that carries them.

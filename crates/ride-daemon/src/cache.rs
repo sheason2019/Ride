@@ -7,7 +7,6 @@
 //! already has and a daemon that is away still leaves its conversations open.
 
 use crate::RidePaths;
-use crate::http::ApiError;
 use std::io;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -105,32 +104,6 @@ impl Cache {
         owners
     }
 
-    /// Reads what the daemon answers at `path`, keeping it; when the daemon
-    /// is away, answers what was kept. A refusal is the daemon's answer and
-    /// is passed on as it is.
-    pub async fn read_through<T, F>(&self, path: &Path, fetch: F) -> Result<T, ApiError>
-    where
-        T: serde::Serialize + serde::de::DeserializeOwned,
-        F: std::future::Future<Output = Result<T, ApiError>>,
-    {
-        match fetch.await {
-            Ok(value) => {
-                if let Ok(json) = serde_json::to_vec(&value) {
-                    let _ = self.write(path, &json).await;
-                }
-                Ok(value)
-            }
-            Err(err) if err.status().is_none() => match self.read(path).await {
-                Some(bytes) => match serde_json::from_slice(&bytes) {
-                    Ok(kept) => Ok(kept),
-                    Err(_) => Err(err),
-                },
-                None => Err(err),
-            },
-            Err(err) => Err(err),
-        }
-    }
-
     /// What the cache holds at `path`, when it holds anything.
     pub async fn read(&self, path: &Path) -> Option<Vec<u8>> {
         tokio::fs::read(path).await.ok()
@@ -166,22 +139,6 @@ impl Cache {
             .open(path)
             .await?;
         file.write_all(&line).await
-    }
-
-    /// Adds `lines` — whole lines, in the format [`Cache::append`] writes —
-    /// to the end of `path` in one open: a batch of updates shares the one
-    /// write a frame each would have taken.
-    pub async fn append_lines(&self, path: &Path, lines: &[u8]) -> io::Result<()> {
-        use tokio::io::AsyncWriteExt;
-        if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-        let mut file = tokio::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .await?;
-        file.write_all(lines).await
     }
 
     /// The conversation's updates since its snapshot, oldest first. A line

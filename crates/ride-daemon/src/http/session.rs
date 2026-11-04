@@ -30,6 +30,11 @@ use crate::credential::{ACCESS_TTL, TokenIssuer};
 /// after a 401.
 const RENEW_BEFORE: Duration = Duration::from_secs(60);
 
+/// What a body of bare bytes is called on the wire. Everything a client sends
+/// as bytes is either a bundled export or a conversation's ops; both are
+/// opaque here, and neither side inspects the bytes past this header.
+const ZIP: &str = "application/zip";
+
 /// How long a stream stays open before its reopening waits from the shortest
 /// backoff again: one that ends sooner keeps backing off.
 const STEADY: Duration = Duration::from_secs(10);
@@ -119,14 +124,24 @@ impl Session {
             .transport
             .send(method.clone(), path, body, Some(&session))
             .await?;
+        match self.fresher(&resp)? {
+            Some(fresh) => self.transport.send(method, path, body, Some(&fresh)).await,
+            None => Ok(resp),
+        }
+    }
+
+    /// A token to send `resp`'s request again with, when the daemon refused
+    /// the one it carried and this client is the one that signs tokens. None
+    /// says the answer stands: it was accepted, or the token was handed over
+    /// and there is nothing here that could refresh it.
+    fn fresher(&self, resp: &reqwest::Response) -> Result<Option<String>, ApiError> {
         let Credential::Key(paths) = &self.credential else {
-            return Ok(resp);
+            return Ok(None);
         };
         if resp.status() != reqwest::StatusCode::UNAUTHORIZED {
-            return Ok(resp);
+            return Ok(None);
         }
-        let fresh = self.sign(&paths.jwt_key())?;
-        self.transport.send(method, path, body, Some(&fresh)).await
+        Ok(Some(self.sign(&paths.jwt_key())?))
     }
 
     /// POST one binary body to `path` and read its JSON reply.
@@ -135,8 +150,8 @@ impl Session {
         path: &str,
         body: Vec<u8>,
     ) -> Result<T, ApiError> {
-        let resp = self.send_bytes_authorized(Method::POST, path, body).await?;
-        Ok(serde_json::from_value(Self::json_of(resp).await?).map_err(|err| err)?)
+        let resp = self.try_bytes(Method::POST, path, body.clone()).await?;
+        Ok(serde_json::from_value(Self::json_of(resp).await?)?)
     }
 
     /// PUT one binary body to `path` and read its JSON reply: what a client
@@ -146,11 +161,15 @@ impl Session {
         path: &str,
         body: Vec<u8>,
     ) -> Result<T, ApiError> {
-        let resp = self.send_bytes_authorized(Method::PUT, path, body).await?;
+        let resp = self.try_bytes(Method::PUT, path, body).await?;
         Ok(serde_json::from_value(Self::json_of(resp).await?)?)
     }
 
-    async fn send_bytes_authorized(
+    /// `method` with `body` to `path`, signed again once if this client signs
+    /// its own tokens and the one it presented was refused. The bytes are
+    /// kept so the second attempt sends them: a body that is already written
+    /// may be replayed, unlike the live body [`Self::post_stream`] sends.
+    async fn try_bytes(
         &self,
         method: Method,
         path: &str,
@@ -159,18 +178,16 @@ impl Session {
         let session = self.session_token()?;
         let resp = self
             .transport
-            .send_bytes(method.clone(), path, body.clone(), Some(&session))
+            .send_bytes(method.clone(), path, ZIP, body.clone(), Some(&session))
             .await?;
-        let Credential::Key(paths) = &self.credential else {
-            return Ok(resp);
-        };
-        if resp.status() != reqwest::StatusCode::UNAUTHORIZED {
-            return Ok(resp);
+        match self.fresher(&resp)? {
+            Some(fresh) => {
+                self.transport
+                    .send_bytes(method, path, ZIP, body, Some(&fresh))
+                    .await
+            }
+            None => Ok(resp),
         }
-        let fresh = self.sign(&paths.jwt_key())?;
-        self.transport
-            .send_bytes(method, path, body, Some(&fresh))
-            .await
     }
 
     /// GET `path` and read its reply as bytes, for media.

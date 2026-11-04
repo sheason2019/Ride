@@ -1121,6 +1121,14 @@ fn settle(err: RideError) -> ApiError {
     ApiError::Other(err.to_string())
 }
 
+/// Why a copy this client does not hold cannot be read or written: every
+/// command names an agent through a copy, and a copy exists once the
+/// conversation has been opened. There is one such failure, so it is said
+/// once.
+fn unopened() -> ApiError {
+    ApiError::Other("the conversation has not been read yet".into())
+}
+
 fn decode(text: &str) -> Result<Vec<u8>, ApiError> {
     base64::engine::general_purpose::STANDARD
         .decode(text)
@@ -1448,12 +1456,6 @@ impl Prompts {
         Ok(held)
     }
 
-    /// What the copy holds, once a pull with a version this client sent has
-    /// applied: there is one, or the pull would have answered the document.
-    pub fn attach_held(&self, agent_id: &str) -> Result<(Vec<Uuid>, Option<DraftText>), ApiError> {
-        self.held(agent_id)
-    }
-
     /// Takes the conversation of an agent this client has never read 鈥?one
     /// just created, whose first command must ride a copy of it 鈥?from its
     /// stream: asked with no version, it answers the document whole, and ends
@@ -1492,15 +1494,6 @@ impl Prompts {
         let replicas = self.lock();
         let replica = replicas.get(agent_id)?;
         Some((replica.rows.clone(), replica.view.draft_text()))
-    }
-
-    /// What the copy now holds.
-    fn held(&self, agent_id: &str) -> Result<(Vec<Uuid>, Option<DraftText>), ApiError> {
-        let replicas = self.lock();
-        let replica = replicas
-            .get(agent_id)
-            .ok_or_else(|| ApiError::Other("the conversation is gone".into()))?;
-        Ok((replica.rows.clone(), replica.view.draft_text()))
     }
 
     /// The conversation this client kept: what a screen opens on without
@@ -1564,24 +1557,10 @@ impl Prompts {
         if !self.lock().contains_key(agent_id) {
             self.attach(agent_id, &encode(&update)).await?;
         }
-        let (rows, bodies, writing) = {
-            let mut replicas = self.lock();
-            let replica = replicas
-                .get_mut(agent_id)
-                .ok_or_else(|| ApiError::Other("the conversation was not read".into()))?;
-            replica.apply(&update)?
-        };
+        let (rows, bodies, writing) =
+            self.on_copy_mut(agent_id, |replica| replica.apply(&update))?;
         self.keep_update(agent_id);
         Ok((rows, bodies, writing))
-    }
-
-    /// The row the answer being written belongs to, whole: what a screen that
-    /// holds none of it needs.
-    pub fn draft_row(&self, agent_id: &str) -> Option<prompts::Model> {
-        let replicas = self.lock();
-        let replica = replicas.get(agent_id)?;
-        let text = replica.view.draft_text()?;
-        replica.view.record(text.id)
     }
 
     /// Replaces the live state with the daemon's, whole: what a stream
@@ -1592,31 +1571,15 @@ impl Prompts {
         ephemeral: &str,
     ) -> Result<LiveState, ApiError> {
         let update = decode(ephemeral)?;
-        let mut replicas = self.lock();
-        let replica = replicas
-            .get_mut(agent_id)
-            .ok_or_else(|| ApiError::Other("the conversation is gone".into()))?;
-        // A fresh store: what the daemon no longer holds 鈥?an answer that
-        // ended while the stream was closed 鈥?must not survive here.
-        let live = loro::awareness::EphemeralStore::new(i64::MAX / 2);
-        live.apply(&update)
-            .map_err(|err| ApiError::Other(format!("live state: {err}")))?;
-        replica.live = live;
-        Ok(LiveState::read(&replica.live))
-    }
-
-    /// Applies the live state the stream carried, as it now stands.
-    pub async fn apply_live(&self, agent_id: &str, update: &str) -> Result<LiveState, ApiError> {
-        let update = decode(update)?;
-        let mut replicas = self.lock();
-        let replica = replicas
-            .get_mut(agent_id)
-            .ok_or_else(|| ApiError::Other("the conversation is gone".into()))?;
-        replica
-            .live
-            .apply(&update)
-            .map_err(|err| ApiError::Other(format!("live state: {err}")))?;
-        Ok(LiveState::read(&replica.live))
+        self.on_copy_mut(agent_id, |replica| {
+            // A fresh store: what the daemon no longer holds 鈥?an answer that
+            // ended while the stream was closed 鈥?must not survive here.
+            let live = loro::awareness::EphemeralStore::new(i64::MAX / 2);
+            live.apply(&update)
+                .map_err(|err| ApiError::Other(format!("live state: {err}")))?;
+            replica.live = live;
+            Ok(LiveState::read(&replica.live))
+        })
     }
 
     /// At most `limit` records of the agent's history, oldest first: those
@@ -1629,13 +1592,7 @@ impl Prompts {
         limit: u32,
     ) -> Result<HistoryPage, ApiError> {
         self.ensure(agent_id).await?;
-        let records = {
-            let replicas = self.lock();
-            let replica = replicas
-                .get(agent_id)
-                .ok_or_else(|| ApiError::Other("the conversation is gone".into()))?;
-            replica.page(before, limit)?
-        };
+        let records = self.on_copy(agent_id, |replica| replica.page(before, limit))?;
         let assets = self.assets(agent_id, &records).await?;
         Ok(HistoryPage { records, assets })
     }
@@ -1647,11 +1604,7 @@ impl Prompts {
         filter: &ride_runtime::LogFilter,
     ) -> Result<ride_runtime::LogPage, ApiError> {
         self.ensure(narrator_id).await?;
-        let replicas = self.lock();
-        let replica = replicas
-            .get(narrator_id)
-            .ok_or_else(|| ApiError::Other("the conversation is gone".into()))?;
-        Ok(replica.logs(filter))
+        self.on_copy(narrator_id, |replica| Ok(replica.logs(filter)))
     }
 
     /// The character card `character` of the save, from this client's copy.
@@ -1661,13 +1614,11 @@ impl Prompts {
         character: &str,
     ) -> Result<ride_runtime::store::model::characters::Model, ApiError> {
         self.ensure(narrator_id).await?;
-        let replicas = self.lock();
-        let replica = replicas
-            .get(narrator_id)
-            .ok_or_else(|| ApiError::Other("the conversation is gone".into()))?;
-        replica
-            .character(character)
-            .ok_or_else(|| ApiError::Other(format!("unknown character `{character}`")))
+        self.on_copy(narrator_id, |replica| {
+            replica
+                .character(character)
+                .ok_or_else(|| ApiError::Other(format!("unknown character `{character}`")))
+        })
     }
 
     /// What a media file this client keeps came to, read once: the file is
@@ -1852,25 +1803,8 @@ impl Prompts {
         // kept; a reference is one line, and the file behind it is written
         // once because its name is its hash.
         let content = self.keep_images(agent_id, content).await;
-        // The message is the document's, and it joins the queue every send
-        // joins: what a client writes and the daemon reads. The daemon takes
-        // it in from its own copy — the message becomes an entry in the
-        // conversation's inbox, and the agent reads it from there — so there
-        // is nothing to ask and nothing to wait for, and so nothing that can
-        // go unanswered.
-        let entry = ride_runtime::QueuedAction {
-            id: Uuid::new_v4(),
-            action: ride_runtime::ActionRequest::Message { content },
-            sent_at: chrono::Utc::now(),
-        };
-        {
-            let replicas = self.lock();
-            let replica = replicas
-                .get(agent_id)
-                .ok_or_else(|| ApiError::Other("the conversation was not read".into()))?;
-            replica.view.queue_append(&entry).map_err(settle)?;
-        }
-        self.send_doc_update(agent_id);
+        self.enqueue(agent_id, ride_runtime::ActionRequest::Message { content })
+            .await?;
         Ok(())
     }
 
@@ -1925,6 +1859,15 @@ impl Prompts {
     /// the one way anything a client asks for reaches the agent. Nothing is
     /// asked back — what became of it is a fact of the document, and a client
     /// reads that from the copy it holds once the document has moved.
+    /// What every command is: one action appended to the queue the daemon
+    /// reads. The message becomes an entry in the conversation's inbox and
+    /// the agent takes it from there; a control becomes what the agent does
+    /// about it. Nothing is asked and nothing waited for, so nothing can go
+    /// unanswered.
+    ///
+    /// The write lands in this copy first and the daemon hears of it when the
+    /// push follows, so a caller has its answer before the daemon has the
+    /// action.
     async fn enqueue(
         &self,
         agent_id: &str,
@@ -1936,15 +1879,43 @@ impl Prompts {
             action,
             sent_at: chrono::Utc::now(),
         };
-        {
-            let replicas = self.lock();
-            let replica = replicas
-                .get(agent_id)
-                .ok_or_else(|| ApiError::Other("the conversation was not read".into()))?;
-            replica.view.queue_append(&entry).map_err(settle)?;
-        }
+        self.on_copy(agent_id, |replica| {
+            replica
+                .view
+                .queue_append(&entry)
+                .map_err(settle)
+                .map(|_| ())
+        })?;
         self.send_doc_update(agent_id);
         Ok(entry.id)
+    }
+
+    /// Runs `f` on `agent_id`'s copy, holding the lock for the call.
+    ///
+    /// Every read of a held copy goes through here, so the one thing that can
+    /// go wrong — this client has not opened that conversation — is said in
+    /// one place, in one way, and the twelve callers that used to spell it out
+    /// do not.
+    fn on_copy<T>(
+        &self,
+        agent_id: &str,
+        f: impl FnOnce(&Replica) -> Result<T, ApiError>,
+    ) -> Result<T, ApiError> {
+        let replicas = self.lock();
+        let replica = replicas.get(agent_id).ok_or_else(unopened)?;
+        f(replica)
+    }
+
+    /// The same, for a copy this call changes: a command appended, a live
+    /// state applied, a page taken out of the queue.
+    fn on_copy_mut<T>(
+        &self,
+        agent_id: &str,
+        f: impl FnOnce(&mut Replica) -> Result<T, ApiError>,
+    ) -> Result<T, ApiError> {
+        let mut replicas = self.lock();
+        let replica = replicas.get_mut(agent_id).ok_or_else(unopened)?;
+        f(replica)
     }
 
     /// Picks the model `agent_id` runs on from now on.
@@ -2010,25 +1981,23 @@ impl Prompts {
     /// — nothing is asked of any side.
     pub async fn withdraw(&self, agent_id: &str) -> Result<Option<InboxItem>, ApiError> {
         self.ensure(agent_id).await?;
-        let content = {
-            let replicas = self.lock();
-            let replica = replicas
-                .get(agent_id)
-                .ok_or_else(|| ApiError::Other("the conversation was not read".into()))?;
+        let content = self.on_copy(agent_id, |replica| {
             match replica.view.queue_take().map_err(settle)? {
-                Some((entry, _)) => match entry.action {
+                Some((entry, _)) => Ok(Some(match entry.action {
                     ride_runtime::ActionRequest::Message { content } => content,
                     _ => Vec::new(),
-                },
-                None => {
-                    // Nothing in the queue: what the daemon did read waits in
-                    // the inbox until the take-in that removes it.
-                    match replica.view.inbox_take().map_err(settle)? {
-                        Some((entry, _)) => entry.content,
-                        None => return Ok(None),
-                    }
-                }
+                })),
+                // Nothing in the queue: what the daemon did read waits in the
+                // inbox until the take-in that removes it.
+                None => Ok(replica
+                    .view
+                    .inbox_take()
+                    .map_err(settle)?
+                    .map(|(entry, _)| entry.content)),
             }
+        })?;
+        let Some(content) = content else {
+            return Ok(None);
         };
         // The removal travels the way the append came.
         self.send_doc_update(agent_id);
@@ -2317,11 +2286,6 @@ impl History {
     /// recorded: borrowed, for the same reason as [`Self::running`].
     pub fn returned_borrowed(&self) -> &BTreeMap<String, ToolResult> {
         &self.live.returned
-    }
-
-    /// Whether the run waits on a question now.
-    pub fn waiting_now(&self) -> bool {
-        self.live.waiting.is_some()
     }
 
     /// The live state beside the rows, as the ephemeral store has it.

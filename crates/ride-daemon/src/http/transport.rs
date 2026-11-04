@@ -49,9 +49,9 @@ impl Transport {
         ]
     }
 
-    /// Send to `path`. Every request the client makes starts here, and
-    /// `session` travels in the cookie when there is one — nothing else
-    /// decides whether a request is signed.
+    /// Send a JSON body to `path`. Every request the client makes that is not
+    /// a binary one starts here, and `session` travels in the cookie when
+    /// there is one — nothing else decides whether a request is signed.
     pub(super) async fn send(
         &self,
         method: Method,
@@ -67,19 +67,20 @@ impl Transport {
         Ok(signed(req, session).send().await?)
     }
 
-    /// Send one binary body. The bytes are kept so a fresh token can send
-    /// them again.
+    /// Send bytes to `path`, as the media type they are. The bytes are kept
+    /// by the caller, so a fresh token can send them again.
     pub(super) async fn send_bytes(
         &self,
         method: Method,
         path: &str,
+        content_type: &str,
         body: Vec<u8>,
         session: Option<&str>,
     ) -> Result<reqwest::Response, ApiError> {
         let req = self
             .http
             .request(method, self.url(path))
-            .header("content-type", "application/zip")
+            .header("content-type", content_type)
             .body(body);
         Ok(signed(req, session).send().await?)
     }
