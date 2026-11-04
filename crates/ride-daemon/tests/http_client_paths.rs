@@ -165,32 +165,44 @@ async fn an_id_reaches_the_server_intact_through_every_path() {
     };
     assert!(listed.iter().any(|listed| &listed.record.id == id));
 
-    // The conversation itself is the daemon's: a stream opened with no
-    // version held is answered the document whole, in parts after a snapshot
-    // that says how many bytes follow, and one opened with the version it
-    // left is answered only what it lacks.
+    // The conversation itself is the daemon's, and its bytes take a request
+    // of their own: the stream opens with the live state and the version the
+    // document stands at, and a client that holds nothing pulls the document
+    // whole with no version in the query.
     let mut opening = client.prompts.events(id);
     let first = opening
         .next()
         .await
         .expect("a first step")
         .expect("a step that reads");
-    // The document whole, the live state beside it, and the word that the
-    // opening is over — in that order, since the copy the document opens is
-    // where the live state is kept.
-    let Frame::Update { update: document } = first else {
-        panic!("a stream opens with the document: {first:?}");
+    // The live state first: a screen draws what the agent is doing before it
+    // has the history to draw it against.
+    let Frame::Live { update: ephemeral } = first else {
+        panic!("a stream opens with the live state: {first:?}");
     };
+    assert!(!ephemeral.is_empty(), "the live state is carried whole");
     let second = opening
         .next()
         .await
         .expect("the opening continues")
         .expect("a frame that reads");
-    let Frame::Live { update: ephemeral } = second else {
-        panic!("the live state comes beside the document: {second:?}");
+    let Frame::Ready { vv } = second else {
+        panic!("the opening is over with its version: {second:?}");
     };
-    assert!(!ephemeral.is_empty(), "the live state is carried whole");
+    assert!(!vv.is_empty(), "the opening names the version it stands at");
     drop(opening);
+    // No version held: the document comes whole, pulled by its own request,
+    // with a length a screen reads progress against.
+    let document = client
+        .prompts
+        .session()
+        .bytes(&ride_daemon::prompts::doc_path(id, None))
+        .await
+        .expect("the document whole");
+    let document = {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD.encode(document)
+    };
     let (ids, _) = client
         .prompts
         .attach(id, &document)

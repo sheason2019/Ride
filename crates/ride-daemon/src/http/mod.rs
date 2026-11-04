@@ -16,7 +16,8 @@ mod transport;
 
 pub use api_error::{ApiError, Failure};
 pub use serve_error::ServeError;
-pub(crate) use session::{Credential, Session, post_unsigned};
+pub use session::{Credential, Session};
+pub(crate) use session::post_unsigned;
 pub use sse::SseStream;
 
 /// The largest frame a socket carries, either way, on both ends of it. A

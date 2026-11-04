@@ -53,7 +53,7 @@ const QUIET_AFTER: Duration = Duration::from_secs(30);
 
 /// Where a client's access token comes from.
 #[derive(Debug)]
-pub(crate) enum Credential {
+pub enum Credential {
     /// A token handed over: one the daemon issued for its secret.
     Token(String),
     /// The daemon's signing key, in the home this client shares with it.
@@ -66,7 +66,7 @@ pub(crate) enum Credential {
 /// through it. Held behind an `Arc` so that the client and every domain it
 /// assembles share one of these.
 #[derive(Debug)]
-pub(crate) struct Session {
+pub struct Session {
     transport: Transport,
     credential: Credential,
     /// The token this client signed, and when to stop presenting it.
@@ -151,6 +151,17 @@ impl Session {
         body: Vec<u8>,
     ) -> Result<T, ApiError> {
         let resp = self.send_bytes_authorized(Method::POST, path, body).await?;
+        Ok(serde_json::from_value(Self::json_of(resp).await?).map_err(|err| err)?)
+    }
+
+    /// PUT one binary body to `path` and read its JSON reply: what a client
+    /// pushes of the conversation it wrote, bare, with no envelope to peel.
+    pub(crate) async fn put_bytes<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: Vec<u8>,
+    ) -> Result<T, ApiError> {
+        let resp = self.send_bytes_authorized(Method::PUT, path, body).await?;
         Ok(serde_json::from_value(Self::json_of(resp).await?)?)
     }
 
@@ -178,7 +189,7 @@ impl Session {
     }
 
     /// GET `path` and read its reply as bytes, for media.
-    pub(crate) async fn bytes(&self, path: &str) -> Result<Vec<u8>, ApiError> {
+    pub async fn bytes(&self, path: &str) -> Result<Vec<u8>, ApiError> {
         let resp = self.send_authorized(Method::GET, path, None).await?;
         Ok(Self::success(resp).await?.bytes().await?.to_vec())
     }

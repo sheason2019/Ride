@@ -33,7 +33,7 @@ use crate::health::{Health, ResourceSnapshot};
 use crate::http::{ApiError, Credential, Failure, Session, SseStream, post_unsigned};
 use crate::media::Media;
 use crate::narrators::{NarratorChange, NarratorInfo, Narrators};
-use crate::prompts::{Frame, History, HistoryPage, Part, Prompts, Writing};
+use crate::prompts::{Frame, History, HistoryPage, Part, Prompts, VvReply, Writing};
 use crate::stories::{Stories, StoryInfo};
 use crate::{DEFAULT_PORT, Daemon, RidePaths, local_url};
 use ride_runtime::LiveState;
@@ -525,6 +525,16 @@ struct State {
     /// named: what an ending and a silence are checked against, for the
     /// check a frame brings only runs while frames come.
     watched_vv: Mutex<Option<String>>,
+    /// The version the daemon last named: what the syncer aims at. A frame
+    /// only writes it down and wakes the syncer; nothing waits on the stream
+    /// for a pull or a push to finish, so a slow transfer never stalls the
+    /// frames behind it.
+    target: Mutex<Option<String>>,
+    /// Whether a syncer is walking. One runs at a time, and it reads the
+    /// target again after each round, so a version that arrives while it
+    /// works is not lost — and a second one is not started over the first,
+    /// which would fetch the same bytes twice.
+    syncing: AtomicBool,
     /// What this client has read of the daemon, kept as the daemon keeps it:
     /// the read side of the link. None in tests that hold no cache.
     cache: Option<Cache>,
@@ -558,6 +568,8 @@ impl Default for State {
             screens: Mutex::new(None),
             sent: Mutex::new(Sent::default()),
             watched_vv: Mutex::new(None),
+            target: Mutex::new(None),
+            syncing: AtomicBool::new(false),
             cache: None,
         }
     }
@@ -733,8 +745,154 @@ impl State {
     /// `ready` is the only frame that says more than "here are some ops": it
     /// closes the opening, and carries the version the daemon stands at, so
     /// this side can send back what the daemon lacks.
-    async fn apply_step(&self, agent_id: &str, frame: Frame, prompts: &Prompts) {
-        if lock(&self.selected).as_deref() != Some(agent_id) {
+    /// Brings this copy and the daemon's to the same document, by whichever
+    /// side is behind.
+    ///
+    /// The stream names a version and never carries the bytes, so what a
+    /// client does about a named version is its own request: a copy behind
+    /// the daemon pulls the difference, a copy ahead pushes the ops the
+    /// daemon lacks. Both go over HTTP with a length, so a screen shows how
+    /// far along a long conversation is and no frame ceiling turns one away.
+    ///
+    /// One pull and one push are in flight at a time. A streamed answer
+    /// names a version every window, and a pull of a large conversation
+    /// takes far more than a window: without the gate, every version would
+    /// start its own download of the same bytes and a screen would keep
+    /// whichever finished last.
+    /// Names the version the daemon stands at and wakes the syncer, without
+    /// waiting for it: what a frame does is say where the document is, and a
+    /// pull or a push is a request of its own that may take a while. Waiting
+    /// here would hold every frame behind the one transfer.
+    fn aim_at(state: Arc<State>, agent_id: &str, vv: String, prompts: &Prompts) {
+        *lock(&state.target) = Some(vv);
+        if state.syncing.swap(true, Ordering::SeqCst) {
+            // A syncer is already walking; it reads the target again after
+            // its round and picks this up.
+            return;
+        }
+        let agent_id = agent_id.to_string();
+        let prompts = prompts.clone();
+        tokio::spawn(async move {
+            loop {
+                // The target is read into a value of its own: the guard is
+                // dropped before the round awaits, so the walk can be sent
+                // to the executor.
+                let aim = { lock(&state.target).clone() };
+                let Some(target) = aim else { break };
+                if !state.sync_once(&agent_id, &target, &prompts).await {
+                    break;
+                }
+                // Nothing new named while the round ran: the target is what
+                // was just settled, and the walk ends.
+                let still = { lock(&state.target).clone() };
+                if still.as_ref() == Some(&target) {
+                    break;
+                }
+            }
+            state.syncing.store(false, Ordering::SeqCst);
+        });
+    }
+
+    /// One round of pulling and pushing, until this copy and the daemon's
+    /// agree on the version `target` names. False says the round could not
+    /// finish — the syncer stops and the next frame starts it again.
+    async fn sync_once(&self, agent_id: &str, target: &str, prompts: &Prompts) -> bool {
+        // A round is a loop, not a recursion: each turn closes one gap —
+        // a pull while this copy is behind, a push while it is ahead — and
+        // the next turn asks again with what the last one left, until the
+        // two stand at the same version.
+        let mut aim = target.to_string();
+        loop {
+            let Some(local) = prompts.version(agent_id) else {
+                return false;
+            };
+            if local == aim {
+                self.publish_sync_state(agent_id, true, aim, true);
+                return true;
+            }
+            if !prompts.holds(agent_id, &aim) {
+                // Behind: pull what the daemon has and this copy lacks.
+                if !self.pull(agent_id, prompts).await {
+                    return false;
+                }
+                continue;
+            }
+            // Ahead: hand the daemon what this copy wrote and it lacks.
+            let Some(named) = self.push(agent_id, &aim, prompts).await else {
+                return false;
+            };
+            *lock(&self.target) = Some(named.clone());
+            aim = named;
+        }
+    }
+
+    /// Pulls what the daemon holds and this copy lacks: one GET, its bytes
+    /// bare, folded into the copy.
+    async fn pull(&self, agent_id: &str, prompts: &Prompts) -> bool {
+        let Some(local) = prompts.version(agent_id) else {
+            return false;
+        };
+        let Ok(bytes) = prompts
+            .session()
+            .bytes(&crate::prompts::doc_path(agent_id, Some(&local)))
+            .await
+        else {
+            self.request_resync_because("a pull would not read");
+            return false;
+        };
+        if bytes.is_empty() {
+            return true;
+        }
+        let text = Prompts::update_of(&bytes);
+        let Ok((ids, records, writing)) = prompts.apply_update(agent_id, &text).await else {
+            self.request_resync_because("a pull would not apply");
+            return false;
+        };
+        self.land(agent_id, ids, records, writing, prompts);
+        true
+    }
+
+    /// Pushes what this copy wrote and the daemon lacks. Answers the version
+    /// the daemon stands at after taking it.
+    async fn push(&self, agent_id: &str, vv: &str, prompts: &Prompts) -> Option<String> {
+        let update = prompts.ahead_update(agent_id, vv)?;
+        let reply = prompts
+            .session()
+            .put_bytes::<VvReply>(&crate::prompts::doc_path(agent_id, None), update)
+            .await
+            .ok()?;
+        prompts.name_version(agent_id, &reply.vv);
+        Some(reply.vv)
+    }
+
+    /// Folds what a pull applied into the screen's history.
+    fn land(
+        &self,
+        agent_id: &str,
+        ids: Vec<Uuid>,
+        records: Vec<ride_runtime::store::model::prompts::Model>,
+        writing: Writing,
+        prompts: &Prompts,
+    ) {
+        let trim = self.following.load(Ordering::Relaxed);
+        let pending = prompts.inbox_lines(agent_id);
+        let touched = moved_rows(&ids, &writing);
+        let listing = self.history.borrow().ids() != ids.as_slice();
+        self.history.send_modify(|h| {
+            h.append(records);
+            h.set_ids(ids);
+            h.set_draft(Some(writing));
+            h.set_pending(pending);
+            if trim {
+                h.keep_last(KEEP);
+            }
+        });
+        self.publish_moved(agent_id, listing, touched);
+        self.publish_live(agent_id);
+    }
+
+    async fn apply_step(state: Arc<State>, agent_id: &str, frame: Frame, prompts: &Prompts) {
+        if lock(&state.selected).as_deref() != Some(agent_id) {
             return;
         }
         match frame {
@@ -749,66 +907,38 @@ impl State {
                 let live = match prompts.apply_live_snapshot(agent_id, &update).await {
                     Ok(live) => live,
                     Err(err) => {
-                        self.agent_stream_broke(agent_id, err);
-                        self.request_resync_because("the live state would not open");
+                        state.agent_stream_broke(agent_id, err);
+                        state.request_resync_because("the live state would not open");
                         return;
                     }
                 };
-                self.publish_menu(&live.commands);
-                self.history.send_modify(|h| h.set_live(live));
-                self.publish_live(agent_id);
+                state.publish_menu(&live.commands);
+                state.history.send_modify(|h| h.set_live(live));
+                state.publish_live(agent_id);
             }
-            Frame::Update { update } => {
-                let (ids, records, writing) = match prompts.apply_update(agent_id, &update).await {
-                    Ok(applied) => applied,
-                    Err(err) => {
-                        self.agent_stream_broke(agent_id, err);
-                        self.request_resync_because("an update would not apply");
-                        return;
-                    }
-                };
-                let trim = self.following.load(Ordering::Relaxed);
-                let pending = prompts.inbox_lines(agent_id);
-                let touched = moved_rows(&ids, &writing);
-                let listing = self.history.borrow().ids() != ids.as_slice();
-                self.history.send_modify(|h| {
-                    h.append(records);
-                    h.set_ids(ids);
-                    h.set_draft(Some(writing.clone()));
-                    h.set_pending(pending);
-                    if trim {
-                        h.keep_last(KEEP);
-                    }
-                });
-                // The rows this update touched are the ones a screen reads
-                // again: a token names its own row, and nothing else. The
-                // live state is told when it moved, not per token.
-                self.publish_moved(agent_id, listing, touched);
-                self.publish_live(agent_id);
+            Frame::Vv { vv } => {
+                // The daemon named a version; the document itself does not
+                // travel here. What this copy does about it is its own
+                // request: pull what it lacks, or — when it holds more —
+                // push what the daemon lacks. The gate below keeps one of
+                // each in flight, so a burst of versions during a streamed
+                // answer cannot stack up downloads of the same whole.
+                State::aim_at(state.clone(), agent_id, vv, prompts);
+                return;
             }
             Frame::Ready { vv } => {
-                // The opening is over: whatever came before it is all in,
-                // and what the copy holds is what a screen draws — even when
-                // the conversation is empty and no update moved it.
-                *lock(&self.watched_vv) = Some(vv.clone());
-                // The version is worth declaring only once the copy holds it:
-                // one this copy fell short of would tell the daemon to skip
-                // exactly what was missed.
-                if prompts.holds(agent_id, &vv) {
-                    prompts.name_version(agent_id, &vv);
-                } else {
-                    // The opening said it carried what this copy lacked, and
-                    // the copy does not stand where it should: the stream is
-                    // opened again, and the version it declares is the one it
-                    // holds, not the one it was promised.
-                    self.request_resync_because("the opening fell short of its version");
-                }
-                self.set_error(|e| &mut e.agent, None);
-                self.publish_moved(agent_id, true, listing_of(self));
-                self.publish_sync_state(agent_id, prompts.holds(agent_id, &vv), vv.clone(), true);
-                if let Some(update) = prompts.ahead_update(agent_id, &vv) {
-                    prompts.send_doc_update(agent_id, Uuid::new_v4(), update);
-                }
+                // The opening is over: the live state is in, and where the
+                // document stands is named. The document itself did not come
+                // with it — a stream carries the version and never the bytes
+                // — so a copy that stands elsewhere asks for what it lacks,
+                // by the syncer, which is the same pass a `vv` frame wakes.
+                // Nothing reopens the stream on the strength of a version
+                // alone: naming it is what the syncer aims at, and a reopen
+                // that led to another unanswered opening would walk a
+                // circle instead of closing the gap.
+                state.set_error(|e| &mut e.agent, None);
+                state.publish_moved(agent_id, true, listing_of(&state));
+                State::aim_at(state.clone(), agent_id, vv, prompts);
             }
         }
     }
@@ -1200,7 +1330,9 @@ async fn follow(
                     quiet.as_mut().reset(tokio::time::Instant::now() + QUIET);
                 }
                 match step {
-                    Some(Ok(step)) => state.apply_step(&agent_id, step, &prompts).await,
+                    Some(Ok(step)) => {
+                        State::apply_step(state.clone(), &agent_id, step, &prompts).await;
+                    }
                     Some(Err(err)) => state.agent_stream_broke(&agent_id, err),
                     None => {
                         // The stream ended. Opening it again declares the
@@ -1444,7 +1576,7 @@ mod tests {
             )),
             Cache::of(&RidePaths::new(home.path()), "daemon.test"),
         );
-        let state = State::default();
+        let state = Arc::new(State::default());
         let (screens, mut heard) = mpsc::unbounded_channel();
         *lock(&state.screens) = Some(screens);
         state.select(Some("a1"));
@@ -1452,17 +1584,17 @@ mod tests {
 
         // The live state first: a screen draws what the agent is doing before
         // it has the history to draw it against.
-        state
-            .apply_step("a1", Frame::Live { update: ephemeral }, &prompts)
+        State::apply_step(state.clone(), "a1", Frame::Live { update: ephemeral }, &prompts)
             .await;
-        // Then the document whole, as the one update that carries it.
-        state
-            .apply_step("a1", Frame::Update { update: whole }, &prompts)
-            .await;
+        // Then the document whole, applied as the pull's answer delivers it:
+        // a client that stands behind takes the bytes by its own request, and
+        // the copy keeps what they make.
+        prompts
+            .apply_update("a1", &whole)
+            .await
+            .expect("the document applies");
         // And the word that the opening is over, with the version it reached.
-        state
-            .apply_step("a1", Frame::Ready { vv: vv.clone() }, &prompts)
-            .await;
+        State::apply_step(state.clone(), "a1", Frame::Ready { vv: vv.clone() }, &prompts).await;
         while heard.try_recv().is_ok() {}
         // The listing the screen draws came to rest in the history as well:
         // a row is read from there when it draws.

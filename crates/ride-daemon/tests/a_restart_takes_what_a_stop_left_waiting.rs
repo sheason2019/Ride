@@ -112,24 +112,16 @@ async fn daemon_view(
     agent_id: &str,
 ) -> (Vec<(String, bool)>, Vec<String>) {
     let reader = DaemonClient::with_files(RidePaths::new(home.to_path_buf()), url.to_string());
-    let mut opening = reader.prompts.events(agent_id);
-    let document = loop {
-        let frame = opening
-            .next()
-            .await
-            .expect("the opening continues")
-            .expect("a frame that reads");
-        match frame {
-            Frame::Update { update } => break update,
-            Frame::Live { .. } => continue,
-            Frame::Ready { .. } => panic!("the opening carried no conversation"),
-        }
-    };
-    let raw = base64::engine::general_purpose::STANDARD
-        .decode(document)
-        .expect("the document decodes");
+    // The document is pulled by its own request: the stream names a version
+    // and the bytes take a request of their own.
+    let raw = reader
+        .prompts
+        .session()
+        .bytes(&ride_daemon::prompts::doc_path(agent_id, None))
+        .await
+        .expect("the document downloads");
     let view = ConversationView::open(&raw).expect("the document opens");
-    let inbox = view
+    let inbox: Vec<(String, bool)> = view
         .inbox()
         .iter()
         .map(|entry| (entry.id.to_string(), entry.taken.is_some()))
@@ -247,12 +239,17 @@ async fn a_restart_takes_what_a_stop_left_waiting() {
         )
         .await
         .expect("the message is appended");
+    // A message while the run is busy is taken in behind it: its entry is
+    // marked in the document, and the pass that takes it removes it once the
+    // run it waits behind settles. Either state says the consume reached it;
+    // the empty inbox is the settled one, and no window between the mark and
+    // the removal is promised to a reader that asks over its own request.
     wait_for(
         || {
             let held = held(home.path(), &url, &main_id);
             async move {
                 let (inbox, _) = held.await;
-                inbox.len() == 1 && inbox.iter().all(|(_, taken)| *taken)
+                inbox.is_empty() || inbox.iter().all(|(_, taken)| *taken)
             }
         },
         "the message was consumed and marked",

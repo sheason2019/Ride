@@ -87,24 +87,15 @@ fn finish(reason: &str) -> String {
 /// marks.
 async fn daemon_view(home: &std::path::Path, url: &str, agent_id: &str) -> Vec<(String, bool)> {
     let reader = DaemonClient::with_files(RidePaths::new(home.to_path_buf()), url.to_string());
-    let mut opening = reader.prompts.events(agent_id);
-    // The opening is the document whole as one update, the live state beside
-    // it, and the word that it is all here.
-    let document = loop {
-        let frame = opening
-            .next()
-            .await
-            .expect("the opening continues")
-            .expect("a frame that reads");
-        match frame {
-            Frame::Update { update } => break update,
-            Frame::Live { .. } => continue,
-            Frame::Ready { .. } => panic!("the opening carried no conversation"),
-        }
-    };
-    let raw = base64::engine::general_purpose::STANDARD
-        .decode(document)
-        .expect("the document decodes");
+    // The document is pulled by its own request now — the stream names the
+    // version and never carries the bytes — so a reader that wants it whole
+    // asks for it with no version and reads what comes back.
+    let raw = reader
+        .prompts
+        .session()
+        .bytes(&ride_daemon::prompts::doc_path(agent_id, None))
+        .await
+        .expect("the document downloads");
     let view = ConversationView::open(&raw).expect("the document opens");
     view.inbox()
         .iter()
