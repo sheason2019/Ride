@@ -8,7 +8,7 @@
 
 use crate::cache::Cache;
 use crate::http::extract::{BodyJson, SentBy};
-use crate::http::{ApiError, MAX_SOCKET_FRAME_BYTES, ServeError, Session, SseStream};
+use crate::http::{ApiError, ServeError, Session, SseStream};
 use crate::media::{MediaStat as AssetStat, stat as media_stat};
 use axum::Json;
 use axum::Router;
@@ -64,14 +64,6 @@ impl Frame {
     pub fn text(&self) -> Result<String, serde_json::Error> {
         serde_json::to_string(self)
     }
-}
-
-/// The slot of the socket a conversation is taken whole on: its own, beside
-/// the screen's, so an opening never takes the screen's socket away. A new
-/// agent has no stream yet, and a document taken whole has a stream that
-/// ended with it.
-fn whole_slot(agent_id: &str) -> String {
-    format!("{agent_id}#whole")
 }
 
 /// The path the document is pulled from: `vv` is what the client stands at,
@@ -541,9 +533,6 @@ pub struct VvReply {
     pub vv: String,
 }
 
-/// The largest prompt body, attachments and all.
-const MAX_CHAT_BODY_BYTES: usize = 32 * 1024 * 1024;
-
 /// Every `asset:<path>` a record names, in its text, its images and its tool
 /// results.
 pub(crate) fn media_paths(records: &[prompts::Model]) -> Vec<String> {
@@ -707,10 +696,7 @@ async fn socket(
     // read here instead, without opening anything.
     workspace.agent_record(&id).await?;
     let held = held_version(&query.vv);
-    Ok(upgrade
-        .max_message_size(MAX_SOCKET_FRAME_BYTES)
-        .max_frame_size(MAX_SOCKET_FRAME_BYTES)
-        .on_upgrade(move |socket| async move {
+    Ok(upgrade.on_upgrade(move |socket| async move {
             let Ok(agent) = workspace.runtime(&id).await else {
                 eprintln!("warning: stream of {id} did not open");
                 return;
@@ -1553,33 +1539,26 @@ impl Prompts {
     /// stream: asked with no version, it answers the document whole, and ends
     /// once that has arrived.
     pub async fn attach_new(&self, agent_id: &str) -> Result<(), ApiError> {
-        // The wait runs within [`TAKE_WHOLE_WITHIN`]: a stream that owes a
-        // snapshot and never tells one is dropped, socket and all, rather
-        // than followed forever.
-        let taken = match tokio::time::timeout(TAKE_WHOLE_WITHIN, self.take_whole(agent_id)).await {
+        // The document whole, pulled by its own request: a length comes with
+        // it, so a screen reads its progress against that, and a conversation
+        // too big for a socket frame is no longer too big to open. The wait
+        // runs within [`TAKE_WHOLE_WITHIN`], so a daemon that never answers
+        // fails the read rather than holding the caller forever.
+        let taken = tokio::time::timeout(TAKE_WHOLE_WITHIN, async {
+            if self.held_rows(agent_id).is_some() {
+                return Ok(());
+            }
+            let bytes = self.session.bytes(&doc_path(agent_id, None)).await?;
+            self.attach(agent_id, &encode(&bytes)).await.map(|_| ())
+        })
+        .await;
+        match taken {
             Ok(taken) => taken,
             Err(_) => Err(ApiError::Other(format!(
                 "the agent's conversation did not arrive within {}s",
                 TAKE_WHOLE_WITHIN.as_secs()
             ))),
-        };
-        // The socket the document whole rode is done with: none is left open
-        // behind it.
-        self.session.close_socket(&whole_slot(agent_id));
-        taken
-    }
-
-    /// The agent's conversation whole, pulled by its own request.
-    ///
-    /// Not a frame on the stream: the bytes come with a length, so a client
-    /// reads its progress against it, and a conversation too big for a
-    /// socket frame is no longer too big to open.
-    async fn take_whole(&self, agent_id: &str) -> Result<(), ApiError> {
-        if self.held_rows(agent_id).is_some() {
-            return Ok(());
         }
-        let bytes = self.session.bytes(&doc_path(agent_id, None)).await?;
-        self.attach(agent_id, &encode(&bytes)).await.map(|_| ())
     }
 
     /// What this client already holds of the agent's conversation, when it
@@ -2052,12 +2031,6 @@ impl Prompts {
         }
     }
 
-    /// Writes one frame over the agent's command socket, when it is there to
-    /// take it: the socket may still be opening, and the caller retries.
-    fn write_frame(&self, slot: &str, frame: &Frame) -> Result<(), ApiError> {
-        Ok(self.session.write(slot, frame.text()?)?)
-    }
-
     /// The messages waiting in the conversation, as a screen lists them,
     /// oldest first: what no daemon has taken in yet.
     ///
@@ -2225,30 +2198,21 @@ impl Prompts {
     /// The agent's document and its live state, and what moves in either.
     /// Every opening declares the version of this client's copy, so the
     /// daemon answers what is missing and nothing else.
+    /// The agent's stream: the live state and the version the document
+    /// stands at, and `vv` as it moves. The document itself is pulled by its
+    /// own request, so what a stream opening declares is only how far this
+    /// copy got — the daemon answers the live state either way.
     pub fn events(&self, agent_id: &str) -> SseStream<Frame> {
-        self.stream(agent_id, agent_id)
-    }
-
-    /// The same stream, over a socket of its own: what taking a conversation
-    /// whole reads. The screen's socket is never taken for it, so an opening
-    /// never ends the stream the screen watches.
-    fn listen(&self, agent_id: &str) -> SseStream<Frame> {
-        self.stream(agent_id, &whole_slot(agent_id))
-    }
-
-    /// The agent's stream at `slot`.
-    fn stream(&self, agent_id: &str, slot: &str) -> SseStream<Frame> {
         let path = format!("/api/agents/{agent_id}/socket");
         let prompts = self.clone();
         let agent_id = agent_id.to_string();
-        self.session
-            .live_socket(slot, move || match prompts.told_version(&agent_id) {
-                Some(vv) => {
-                    let vv = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(vv.as_bytes());
-                    format!("{path}?vv={vv}")
-                }
-                None => path.clone(),
-            })
+        self.session.live_socket(move || match prompts.told_version(&agent_id) {
+            Some(vv) => {
+                let vv = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(vv.as_bytes());
+                format!("{path}?vv={vv}")
+            }
+            None => path.clone(),
+        })
     }
 
     /// Works from the copy this client holds, opening what it kept on disk

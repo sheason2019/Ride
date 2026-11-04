@@ -24,7 +24,6 @@ use super::sse::{SseStream, events_of};
 use super::transport::Transport;
 use super::{ApiError, Failure};
 use crate::RidePaths;
-use crate::http::MAX_SOCKET_FRAME_BYTES;
 use crate::credential::{ACCESS_TTL, TokenIssuer};
 
 /// How long before a token this client signed expires it is given up for a
@@ -71,10 +70,6 @@ pub struct Session {
     credential: Credential,
     /// The token this client signed, and when to stop presenting it.
     signed: Mutex<Option<(String, Instant)>>,
-    /// Where each agent socket this client holds writes to, by the slot it
-    /// opened: the stream a screen watches and the one a command reads each
-    /// keep their own, so neither takes the other's socket away.
-    egress: Mutex<HashMap<String, tokio::sync::mpsc::Sender<String>>>,
 }
 
 impl Session {
@@ -83,7 +78,6 @@ impl Session {
             transport: Transport::new(base_url),
             credential,
             signed: Mutex::new(None),
-            egress: Mutex::new(HashMap::new()),
         }
     }
 
@@ -280,51 +274,17 @@ impl Session {
     /// `live` is.
     pub(crate) fn live_socket<T: DeserializeOwned + Send + 'static>(
         self: &Arc<Self>,
-        slot: &str,
         path: impl Fn() -> String + Send + Sync + 'static,
     ) -> SseStream<T> {
         let opening = self.clone();
-        let slot = slot.to_string();
         self.retrying(move || {
             let opening = opening.clone();
-            let slot = slot.clone();
             let path = path();
             Box::pin(async move {
-                let (events, egress) = opening.socket::<T>(&path).await?;
-                opening
-                    .egress
-                    .lock()
-                    .expect("egress lock poisoned")
-                    .insert(slot, egress);
+                let (events, _egress) = opening.socket::<T>(&path).await?;
                 Ok(events)
             })
         })
-    }
-
-    /// Writes one frame to the socket at `slot`. None is open when the
-    /// stream is between connections: the frame is dropped, and the state
-    /// it carried is sent when the stream opens again.
-    pub(crate) fn write(&self, slot: &str, text: String) -> Result<(), ApiError> {
-        let egress = self
-            .egress
-            .lock()
-            .expect("egress lock poisoned")
-            .get(slot)
-            .cloned()
-            .ok_or_else(|| ApiError::Other("the agent stream is not open".into()))?;
-        egress
-            .try_send(text)
-            .map_err(|err| ApiError::Other(format!("socket: {err}")))
-    }
-
-    /// Takes the socket at `slot` away, closing it: a stream done with its
-    /// own leaves no connection open behind it. The next stream that opens
-    /// there takes its place.
-    pub(crate) fn close_socket(&self, slot: &str) {
-        self.egress
-            .lock()
-            .expect("egress lock poisoned")
-            .remove(slot);
     }
 
     /// Open the stream at `path` and read it to its end: the same item on an
@@ -351,21 +311,13 @@ impl Session {
         // Nagle is off: the frames this socket carries are small — a token at
         // a time — and coalescing them costs a 40-200ms wait per frame a
         // screen would feel as a stutter.
-        // The frame ceiling is the daemon's own: a conversation's whole
-        // export arrives as one update, and the library's default would
-        // refuse a document past it and drop the link with no word the
-        // stream could mend by.
-        let config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
-            .max_message_size(Some(MAX_SOCKET_FRAME_BYTES))
-            .max_frame_size(Some(MAX_SOCKET_FRAME_BYTES));
-        let (frames, _) = tokio_tungstenite::connect_async_tls_with_config(
-            request,
-            Some(config),
-            true,
-            None,
-        )
-        .await
-        .map_err(|err| {
+        // The frames this socket carries are a version and the live state:
+        // both small, both natively sized. A document never travels here, so
+        // the library's own ceiling is the one that applies.
+        let (frames, _) =
+            tokio_tungstenite::connect_async_tls_with_config(request, None, true, None)
+                .await
+                .map_err(|err| {
                     // A refused upgrade carries the same failure a request would.
                     if let tokio_tungstenite::tungstenite::Error::Http(response) = &err {
                         let status = response.status().as_u16();
