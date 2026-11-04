@@ -121,8 +121,8 @@ fn has_interrupted(records: &[Record]) -> bool {
     })
 }
 
-/// The conversation the daemon holds right now, read whole over its socket
-/// by a client of its own: the entries its inbox lists, with their taken
+/// The conversation the daemon holds right now, read whole by a pull a
+/// client of its own makes: the entries its inbox lists, with their taken
 /// marks, and the words of the user prompts its records hold.
 async fn daemon_view(
     home: &std::path::Path,
@@ -292,9 +292,10 @@ async fn an_interrupt_leaves_no_consumed_message_in_both_segments() {
     )
     .await;
 
-    // The stop, the way a client sends it: over the agent's socket.
-    // Before it, this client's copy holds both messages in its inbox — the
-    // pending segment a screen draws — for their take-ins have not come.
+    // The stop, the way a client sends it: a write to the copy, pushed to the
+    // daemon. Before it, this client's copy holds both messages in its inbox
+    // — the pending segment a screen draws — for their take-ins have not
+    // come.
     {
         let lines = pending(&client, &main_id).await;
         for words in ["first", "second"] {

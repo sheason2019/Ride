@@ -10,7 +10,7 @@
 //! of the whole path can tell: a daemon whose only model is a stub serving
 //! replies this test scripts, a client built the way a real one is (its
 //! dispatch feed served in this process, so the long command is a real
-//! child), and an interrupt written into the agent's store over its socket,
+//! child), and an interrupt written into the agent's store through a pull,
 //! with a second agent's calls placed on the same connection around it.
 
 use std::convert::Infallible;
@@ -590,10 +590,10 @@ async fn an_interrupted_agent_leaves_its_sub_agents_dispatched_call_running() {
     .await;
     let noise_pid = pid_at(&marks.noise_pid).expect("the interfering child pid");
 
-    // The stop, the way a client sends it: over the agent's socket, while the
-    // worker's dispatched call and the interfering one are both running.
-    // The stop, the way a client sends it: an action in the document. That a
-    // run was in flight is what the status says it settled from.
+    // The stop, the way a client sends it: an action written into the copy
+    // and pushed, while the worker's dispatched call and the interfering one
+    // are both running. That a run was in flight is what the status says it
+    // settled from.
     client
         .prompts
         .interrupt(&main_id)

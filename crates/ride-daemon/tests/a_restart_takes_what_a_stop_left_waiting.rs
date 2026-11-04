@@ -101,8 +101,8 @@ fn user_words(records: &[Record]) -> Vec<String> {
         .collect()
 }
 
-/// The conversation the daemon holds right now, read whole over its socket
-/// by a client of its own: the entries its inbox lists, with their taken
+/// The conversation the daemon holds right now, read whole by a pull a
+/// client of its own makes: the entries its inbox lists, with their taken
 /// marks, and the words of the user prompts its records hold.
 async fn daemon_view(
     home: &std::path::Path,

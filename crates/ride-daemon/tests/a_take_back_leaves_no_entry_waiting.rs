@@ -80,8 +80,8 @@ fn finish(reason: &str) -> String {
     json!({ "choices": [{ "index": 0, "delta": json!({}), "finish_reason": reason }] }).to_string()
 }
 
-/// The conversation the daemon holds right now, read whole over its socket
-/// by a client of its own: the entries its inbox lists, with their taken
+/// The conversation the daemon holds right now, read whole by a pull a
+/// client of its own makes: the entries its inbox lists, with their taken
 /// marks.
 async fn daemon_view(home: &std::path::Path, url: &str, agent_id: &str) -> Vec<(String, bool)> {
     let reader = DaemonClient::with_files(RidePaths::new(home.to_path_buf()), url.to_string());
@@ -235,9 +235,10 @@ async fn a_take_back_leaves_no_consumed_message_waiting_in_both_segments() {
     )
     .await;
 
-    // The take-back, the way a client sends it: over the agent's socket.
-    // Before it, this client's copy holds the message in its inbox — the
-    // pending segment a screen draws — for its take-in has not come.
+    // The take-back, the way a client sends it: a write to the copy, pushed
+    // to the daemon. Before it, this client's copy holds the message in its
+    // inbox — the pending segment a screen draws — for its take-in has not
+    // come.
     {
         let lines = pending(&client, &main_id).await;
         assert!(

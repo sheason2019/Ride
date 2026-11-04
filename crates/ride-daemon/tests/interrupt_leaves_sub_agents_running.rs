@@ -9,7 +9,7 @@
 //! provider is a stub serving replies this test scripts, an agent that
 //! delegates real work through the real `sub_agent` tool, both runs held busy
 //! on streams the stub refuses to end, and an interrupt that travels the way a
-//! client's does — written into the agent's store over its socket.
+//! client's does — written into the agent's store and pushed to the daemon.
 
 use std::convert::Infallible;
 use std::net::SocketAddr;

@@ -102,8 +102,8 @@ fn user_words(records: &[Record]) -> Vec<String> {
         .collect()
 }
 
-/// The entries the conversation document's inbox holds, read whole over the
-/// daemon's socket: ids and their taken marks.
+/// The entries the conversation document's inbox holds, read whole by a
+/// pull: ids and their taken marks.
 async fn held_inbox(home: &std::path::Path, url: &str, agent_id: &str) -> Vec<(String, bool)> {
     let reader = DaemonClient::with_files(RidePaths::new(home.to_path_buf()), url.to_string());
     // The document is pulled by its own request now — the stream names the
