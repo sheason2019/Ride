@@ -679,12 +679,18 @@ async fn stream(
         // The live state goes first: a screen draws what the agent is doing
         // before it has the history to draw it against.
         put_commands(&live, &workspace.slash.list());
-        let Ok(opening) = opening_frames(&history, &live).await else {
-            eprintln!("warning: stream of {id} did not open");
-            return;
+        // The live state goes first, whole, and then the version the document
+        // stands at. The document itself does not travel here: the client
+        // pulls what it lacks by its own request.
+        yield Frame::Live {
+            update: encode(&live.encode_all()),
         };
-        for frame in opening {
-            yield frame;
+        match history.version().await {
+            Ok(vv) => yield Frame::Ready { vv },
+            Err(_) => {
+                eprintln!("warning: stream of {id} did not open");
+                return;
+            }
         }
         // What a client wrote while no stream of theirs was open, and what an
         // earlier run of this daemon left waiting: the document holds it, and
@@ -731,30 +737,6 @@ async fn stream(
         drop(live_watch);
     };
     Ok(sse(opened).into_response())
-}
-
-/// What a stream opens with: the live state whole, what the client's version
-/// lacks, and the version this document stands at.
-///
-/// The document goes whole when the client named no version — its first
-/// opening, or one that kept nothing. A version this document never stood at
-/// is no different to `export(updates)`: it answers with everything it has, so
-/// nothing here reads a version to decide whether to resend.
-async fn opening_frames(
-    history: &ride_runtime::History,
-    live: &loro::awareness::EphemeralStore,
-) -> Result<Vec<Frame>, ride_runtime::RideError> {
-    let vv = history.version().await?;
-    // The document does not travel here: the client pulls what it lacks by
-    // its own request, with a length it reads progress against. What the
-    // stream opens with is the small half — the live state, which a screen
-    // draws before it has the history — and where the document stands.
-    Ok(vec![
-        Frame::Live {
-            update: encode(&live.encode_all()),
-        },
-        Frame::Ready { vv },
-    ])
 }
 
 /// An attached image must be base64 that decodes, under a MIME type.

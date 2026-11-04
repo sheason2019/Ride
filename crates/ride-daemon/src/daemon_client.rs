@@ -794,7 +794,7 @@ impl State {
             }
             if !prompts.holds(agent_id, &aim) {
                 // Behind: pull what the daemon has and this copy lacks.
-                if !self.pull(agent_id, prompts).await {
+                if !self.pull(agent_id, &local, prompts).await {
                     return false;
                 }
                 continue;
@@ -803,20 +803,17 @@ impl State {
             let Some(named) = self.push(agent_id, &aim, prompts).await else {
                 return false;
             };
-            *lock(&self.target) = Some(named.clone());
             aim = named;
         }
     }
 
     /// Pulls what the daemon holds and this copy lacks: one GET, its bytes
-    /// bare, folded into the copy.
-    async fn pull(&self, agent_id: &str, prompts: &Prompts) -> bool {
-        let Some(local) = prompts.version(agent_id) else {
-            return false;
-        };
+    /// bare, folded into the copy. `local` is the version the copy stands at,
+    /// which is what the request asks the difference from.
+    async fn pull(&self, agent_id: &str, local: &str, prompts: &Prompts) -> bool {
         let Ok(bytes) = prompts
             .session()
-            .bytes(&crate::prompts::doc_path(agent_id, Some(&local)))
+            .bytes(&crate::prompts::doc_path(agent_id, Some(local)))
             .await
         else {
             self.request_resync_because("a pull would not read");
@@ -835,7 +832,9 @@ impl State {
     }
 
     /// Pushes what this copy wrote and the daemon lacks. Answers the version
-    /// the daemon stands at after taking it.
+    /// the daemon stands at after taking it, which the round goes on from —
+    /// so it is never written back to the target here: the round's own answer
+    /// is what a later frame is compared against.
     async fn push(&self, agent_id: &str, vv: &str, prompts: &Prompts) -> Option<String> {
         let update = prompts.ahead_update(agent_id, vv)?;
         let reply = prompts
@@ -903,26 +902,17 @@ impl State {
                 state.history.send_modify(|h| h.set_live(live));
                 state.publish_live(agent_id);
             }
-            Frame::Vv { vv } => {
-                // The daemon named a version; the document itself does not
-                // travel here. What this copy does about it is its own
-                // request: pull what it lacks, or — when it holds more —
-                // push what the daemon lacks. The gate below keeps one of
-                // each in flight, so a burst of versions during a streamed
-                // answer cannot stack up downloads of the same whole.
-                State::aim_at(state.clone(), agent_id, vv, prompts);
-                return;
-            }
+            // A version is not applied here: the document never travels on
+            // the stream. What this copy does about one is its own request —
+            // pull what it lacks, push what the daemon lacks — and `aim_at`
+            // keeps one of each in flight, so a burst of versions during a
+            // streamed answer cannot stack up downloads of the same whole.
+            Frame::Vv { vv } => State::aim_at(state.clone(), agent_id, vv, prompts),
+            // The opening's last frame names a version like any other, so it
+            // aims the syncer the same way. What it adds is that the opening
+            // arrived whole: the moment to drop a break the last one left on
+            // screen and re-list what the copy now holds.
             Frame::Ready { vv } => {
-                // The opening is over: the live state is in, and where the
-                // document stands is named. The document itself did not come
-                // with it — a stream carries the version and never the bytes
-                // — so a copy that stands elsewhere asks for what it lacks,
-                // by the syncer, which is the same pass a `vv` frame wakes.
-                // Nothing reopens the stream on the strength of a version
-                // alone: naming it is what the syncer aims at, and a reopen
-                // that led to another unanswered opening would walk a
-                // circle instead of closing the gap.
                 state.set_error(|e| &mut e.agent, None);
                 state.publish_moved(agent_id, true, listing_of(&state));
                 State::aim_at(state.clone(), agent_id, vv, prompts);
