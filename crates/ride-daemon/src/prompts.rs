@@ -639,7 +639,7 @@ struct DocQuery {
     vv: Option<String>,
 }
 
-/// The version a stream opened with, as the document takes it.
+/// The version a pull opened with, as the document takes it.
 ///
 /// Not checked against what this document went through: `export(updates)` from
 /// a version this document never stood at is no error — Loro gives what it
@@ -807,8 +807,8 @@ struct Replica {
     /// has it.
     live: loro::awareness::EphemeralStore,
     /// The version the daemon last named: what this copy is known to share
-    /// with it, and so what a stream opening declares. This client's own
-    /// writes are not in it until the daemon has heard of them.
+    /// with it, and so what a pull is asked from. This client's own writes
+    /// are not in it until the daemon has heard of them.
     told: String,
 }
 
@@ -909,7 +909,7 @@ impl Replica {
     /// that moved rather than from the record it belongs to. `show` names the
     /// bodies that joined, for a stream to hold; a catch-up holds none. The
     /// `vv` is the version the daemon says the history leaves it at: the one
-    /// a stream opening names from here on, this copy's own writes being
+    /// a pull and a push are measured from, this copy's own writes being
     /// ahead of it.
     fn apply(
         &mut self,
@@ -976,13 +976,14 @@ impl Replica {
 
     /// What the document holds, as the version vector the daemon's updates
     /// go on from: the daemon's own version, not the one this copy stands at
-    /// 鈥?its writes are its own, and no stream declares them.
+    /// 鈥?its writes are its own, and only a push says them.
     fn vv(&self) -> String {
         self.view.version()
     }
 
     /// The version the daemon last named, which is what this copy is known to
-    /// share with it: the one a stream opening declares.
+    /// share with it: the one a pull is asked from, and a push measured
+    /// against.
     fn told(&self) -> String {
         self.told.clone()
     }
@@ -1307,10 +1308,10 @@ pub struct LiveData {
 #[derive(Debug, Clone)]
 pub struct Prompts {
     session: Arc<Session>,
-    /// What this client already read of each conversation: what a stream
-    /// opening starts from, and what an away daemon still leaves readable.
+    /// What this client already read of each conversation: what a screen
+    /// opens on, and what an away daemon still leaves readable.
     cache: Cache,
-    /// Held behind a std lock: a stream opening reads the version here while
+    /// Held behind a std lock: a sync round reads the version here while
     /// building its request, which is no place to wait.
     replicas: Arc<std::sync::Mutex<HashMap<String, Replica>>>,
     /// Where `keep_update` hands an update over: started when the first one
@@ -1369,20 +1370,20 @@ impl Prompts {
         encode(bytes)
     }
 
-    /// The version this client holds of `agent_id`: what a stream opening
-    /// declares, so the daemon answers only what is missing.
+    /// The version this client holds of `agent_id`: what a pull is asked
+    /// from, so the daemon answers only what is missing.
     pub fn version(&self, agent_id: &str) -> Option<String> {
         self.lock().get(agent_id).map(Replica::vv)
     }
 
     /// The version the daemon last said it stood at, which is the one a
-    /// stream opening declares.
+    /// sync round is aimed at.
     ///
     /// Not what this copy holds: a message this client wrote is in the copy
     /// and not yet in the daemon's document, so a version naming it is one the
     /// daemon never stood at — `export(updates)` from it answers nothing, and
-    /// every message would reopen the stream to be told the whole document.
-    /// A version the daemon named is one it can answer from.
+    /// every message would pull the whole document to be told so. A version
+    /// the daemon named is one it can answer from.
     pub fn told_version(&self, agent_id: &str) -> Option<String> {
         self.lock().get(agent_id).map(Replica::told)
     }
@@ -1395,9 +1396,9 @@ impl Prompts {
             .is_some_and(|replica| replica.holds(vv))
     }
 
-    /// Takes the version the daemon says it stands at: what the next stream
-    /// opening declares, and what tells this copy whether it holds more than
-    /// the daemon does.
+    /// Takes the version the daemon says it stands at: what the next sync
+    /// round is aimed at, and what tells this copy whether it holds more
+    /// than the daemon does.
     pub fn name_version(&self, agent_id: &str, vv: &str) {
         if let Some(replica) = self.lock().get_mut(agent_id) {
             replica.told = vv.to_string();
@@ -1447,8 +1448,8 @@ impl Prompts {
         Ok(held)
     }
 
-    /// What the copy holds, once a stream opened with a version this client
-    /// sent: there is one, or the stream would have answered the document.
+    /// What the copy holds, once a pull with a version this client sent has
+    /// applied: there is one, or the pull would have answered the document.
     pub fn attach_held(&self, agent_id: &str) -> Result<(Vec<Uuid>, Option<DraftText>), ApiError> {
         self.held(agent_id)
     }
@@ -1502,8 +1503,8 @@ impl Prompts {
         Ok((replica.rows.clone(), replica.view.draft_text()))
     }
 
-    /// The conversation this client kept: what a stream opening starts from
-    /// without asking the daemon.
+    /// The conversation this client kept: what a screen opens on without
+    /// asking the daemon.
     async fn open_cached(&self, agent_id: &str) -> Option<Replica> {
         let snapshot = self.cache.read(&self.cache.snapshot(agent_id)).await?;
         let updates = self.cache.updates_since(agent_id).await;
@@ -2206,7 +2207,7 @@ impl History {
         self.generation
     }
 
-    /// The agent as a stream opening shows it: its rows and its live state.
+    /// The agent as a copy shows it: its rows and its live state.
     pub fn attach(&mut self, ids: Vec<Uuid>, live: LiveState) {
         self.has_older = !ids.is_empty();
         self.loading_older = false;

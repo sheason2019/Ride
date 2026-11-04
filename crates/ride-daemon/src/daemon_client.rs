@@ -362,9 +362,10 @@ impl DaemonClient {
     pub fn select(&self, agent_id: &str) {
         self.running.state.select(Some(agent_id));
         // The screen opens on the copy this client keeps, without waiting for
-        // the stream, which then carries what the copy lacks — the version it
-        // holds is what the stream opening declares, so it is opened once the
-        // copy is in hand. A daemon that is away still leaves it readable.
+        // the stream, which then names the versions that carry what the copy
+        // lacks. The stream is opened once the copy is in hand, so a first
+        // frame never lands before there is a copy to aim a round at. A
+        // daemon that is away still leaves it readable.
         let state = self.running.state.clone();
         let prompts = self.prompts.clone();
         let selects = self.running.selects.clone();
@@ -1340,11 +1341,11 @@ async fn follow(
                     }
                     Some(Err(err)) => state.agent_stream_broke(&agent_id, err),
                     None => {
-                        // The stream ended. Opening it again declares the
-                        // version this copy holds, and the daemon answers
-                        // what it lacks — so there is nothing to work out
-                        // here, and nothing that a rewind's having cut the
-                        // document short used to need.
+                        // The stream ended. Opening it again names the
+                        // versions that follow, and each one aims a round at
+                        // what the copy lacks — so there is nothing to work
+                        // out here, and nothing that a rewind's having cut
+                        // the document short used to need.
                         state.publish_offline(&agent_id);
                         watched = None;
                         tokio::time::sleep(REOPEN).await;
