@@ -906,12 +906,13 @@ impl Replica {
         update: &[u8],
     ) -> Result<(Vec<Uuid>, Vec<prompts::Model>, Writing), ApiError> {
         self.view.apply(update).map_err(settle)?;
+        // Whether the copy's own listing still stands in the document, read
+        // against what this copy holds. The answer is one place and one
+        // length, both already here: asking the document for its whole
+        // listing costs a map lookup per record, and a streamed answer asks
+        // this once a frame.
         let held = self.order.len();
-        let listed = self.view.order_len();
-        // What the listing held, it still holds where it stood, and may have
-        // grown at its end. The place is asked for on its own: unfolding the
-        // whole listing to compare one id cost the stream its window.
-        let kept = listed >= held
+        let kept = self.view.order_len() >= held
             && (held == 0 || self.view.id_at(held - 1) == self.order.last().copied());
         if !kept {
             // The conversation lost rows 鈥?a rewind, or a fork written over
