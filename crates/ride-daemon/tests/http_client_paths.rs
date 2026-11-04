@@ -14,7 +14,7 @@ use ride_daemon::RidePaths;
 use ride_daemon::agents::AgentChange;
 use ride_daemon::credential::TokenIssuer;
 use ride_daemon::http::ApiError;
-use ride_daemon::prompts::AgentEvent;
+use ride_daemon::prompts::Frame;
 use uuid::Uuid;
 
 async fn start_daemon(home: &Path) -> (SocketAddr, ride_daemon::Daemon) {
@@ -175,21 +175,21 @@ async fn an_id_reaches_the_server_intact_through_every_path() {
         .await
         .expect("a first step")
         .expect("a step that reads");
-    let AgentEvent::Snapshot {
-        bytes, ephemeral, ..
-    } = first
-    else {
-        panic!("a stream opens with the live state: {first:?}");
+    // The document whole, the live state beside it, and the word that the
+    // opening is over — in that order, since the copy the document opens is
+    // where the live state is kept.
+    let Frame::Update { update: document } = first else {
+        panic!("a stream opens with the document: {first:?}");
+    };
+    let second = opening
+        .next()
+        .await
+        .expect("the opening continues")
+        .expect("a frame that reads");
+    let Frame::Live { update: ephemeral } = second else {
+        panic!("the live state comes beside the document: {second:?}");
     };
     assert!(!ephemeral.is_empty(), "the live state is carried whole");
-    let bytes = bytes.expect("the document's size is announced");
-    let mut document = String::with_capacity(bytes);
-    while document.len() < bytes {
-        let Some(Ok(AgentEvent::Part { data })) = opening.next().await else {
-            panic!("the document stops short at {} of {bytes}", document.len());
-        };
-        document.push_str(&data);
-    }
     drop(opening);
     let (ids, _) = client
         .prompts
@@ -221,16 +221,23 @@ async fn an_id_reaches_the_server_intact_through_every_path() {
             .await
             .is_err()
     );
-    let second = client
-        .prompts
-        .events(id)
+    // The second opening: the live state, no document at all (the version is
+    // one this copy holds), and the word that the opening is over.
+    let mut second = client.prompts.events(id);
+    let live = second
         .next()
         .await
         .expect("a second opening")
         .expect("a step that reads");
+    assert!(matches!(live, Frame::Live { .. }), "{live:?}");
+    let ready = second
+        .next()
+        .await
+        .expect("the second opening ends")
+        .expect("a step that reads");
     assert!(
-        matches!(second, AgentEvent::Snapshot { bytes: None, .. }),
-        "a version the daemon went through needs no document: {second:?}"
+        matches!(ready, Frame::Ready { .. }),
+        "a version the daemon went through needs no document: {ready:?}"
     );
     client.prompts.interrupt(id).await.expect("interrupt");
 

@@ -849,6 +849,20 @@ impl Conversation {
         self.doc.subscribe_root(Arc::new(move |_| wake()))
     }
 
+    /// Tells `wake` only when this side wrote: not when an import landed.
+    ///
+    /// A stream sends what this document wrote. What arrived from the other
+    /// end is already on both sides, and sending it back is an echo that can
+    /// orbit. `triggered_by` is the whole of the test — no sequence number,
+    /// no record of what was sent, nothing to keep in step.
+    pub(crate) fn subscribe_local(&self, wake: impl Fn() + Send + Sync + 'static) -> Subscription {
+        self.doc.subscribe_root(Arc::new(move |event| {
+            if event.triggered_by == loro::EventTriggerKind::Local {
+                wake();
+            }
+        }))
+    }
+
     /// Whether a client holding `from` — the version vector it sent — can be
     /// told what it lacks: every op it names is one this document went
     /// through.

@@ -26,7 +26,7 @@ use axum::routing::post;
 use base64::Engine;
 use futures::{Stream, StreamExt};
 use ride_ai::{ApiType, ContentBlock, ProviderConfig, Role};
-use ride_daemon::prompts::AgentEvent;
+use ride_daemon::prompts::Frame;
 use ride_daemon::{Daemon, DaemonClient, DaemonConfig, RidePaths};
 use ride_runtime::ConversationView;
 use ride_runtime::config::{Model, Provider, RideConfig};
@@ -113,27 +113,18 @@ async fn daemon_view(
 ) -> (Vec<(String, bool)>, Vec<String>) {
     let reader = DaemonClient::with_files(RidePaths::new(home.to_path_buf()), url.to_string());
     let mut opening = reader.prompts.events(agent_id);
-    let AgentEvent::Snapshot { bytes, .. } = opening
-        .next()
-        .await
-        .expect("an opening")
-        .expect("an opening that reads")
-    else {
-        panic!("a stream opens with the live state");
-    };
-    let bytes = bytes.expect("a conversation not held is carried whole");
-    let mut document = String::with_capacity(bytes);
-    while document.len() < bytes {
-        let AgentEvent::Part { data } = opening
+    let document = loop {
+        let frame = opening
             .next()
             .await
-            .expect("the document continues")
-            .expect("a part that reads")
-        else {
-            panic!("the document stops short at {} of {bytes}", document.len());
-        };
-        document.push_str(&data);
-    }
+            .expect("the opening continues")
+            .expect("a frame that reads");
+        match frame {
+            Frame::Update { update } => break update,
+            Frame::Live { .. } => continue,
+            Frame::Ready { .. } => panic!("the opening carried no conversation"),
+        }
+    };
     let raw = base64::engine::general_purpose::STANDARD
         .decode(document)
         .expect("the document decodes");
@@ -153,7 +144,9 @@ where
 {
     let deadline = Instant::now() + within;
     while !check().await {
-        assert!(Instant::now() < deadline, "never {what}");
+        if Instant::now() >= deadline {
+            panic!("never {what}");
+        }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
@@ -314,7 +307,20 @@ async fn a_restart_takes_what_a_stop_left_waiting() {
     )
     .await;
 
-    // And the document the daemon holds agrees: no entry left behind.
-    let (inbox, _) = held(home.path(), &url, &main_id).await;
+    // What a client of its own reads of the daemon's document, at rest.
+    let (inbox, words) = held(home.path(), &url, &main_id).await;
+    let said = user_words(
+        &client
+            .prompts
+            .history(&main_id, None, 100)
+            .await
+            .map(|page| page.records)
+            .unwrap_or_default(),
+    );
+    assert_eq!(
+        said.len(),
+        words.len(),
+        "the copy and the daemon's document hold the same words: copy={said:?} daemon={words:?}"
+    );
     assert!(inbox.is_empty(), "the daemon's inbox still holds {inbox:?}");
 }

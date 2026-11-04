@@ -33,7 +33,7 @@ use crate::health::{Health, ResourceSnapshot};
 use crate::http::{ApiError, Credential, Failure, Session, SseStream, post_unsigned};
 use crate::media::Media;
 use crate::narrators::{NarratorChange, NarratorInfo, Narrators};
-use crate::prompts::{AgentEvent, History, HistoryPage, Part, Prompts, Writing};
+use crate::prompts::{Frame, History, HistoryPage, Part, Prompts, Writing};
 use crate::stories::{Stories, StoryInfo};
 use crate::{DEFAULT_PORT, Daemon, RidePaths, local_url};
 use ride_runtime::LiveState;
@@ -521,8 +521,6 @@ struct State {
     /// Each part as last handed out: one that comes to the same is not
     /// handed out again.
     sent: Mutex<Sent>,
-    /// A conversation the stream announced whole and is still sending.
-    sync: Mutex<Option<Syncing>>,
     /// The version of the selected agent's conversation the stream last
     /// named: what an ending and a silence are checked against, for the
     /// check a frame brings only runs while frames come.
@@ -530,16 +528,6 @@ struct State {
     /// What this client has read of the daemon, kept as the daemon keeps it:
     /// the read side of the link. None in tests that hold no cache.
     cache: Option<Cache>,
-}
-
-/// A conversation the stream is sending whole: what has arrived of it, and
-/// what the snapshot that announced it said.
-#[derive(Debug)]
-struct Syncing {
-    base64: String,
-    bytes: usize,
-    vv: String,
-    ephemeral: String,
 }
 
 /// What a screen was last told, so the same thing is not said twice: a cheap
@@ -569,7 +557,6 @@ impl Default for State {
             following: AtomicBool::new(true),
             screens: Mutex::new(None),
             sent: Mutex::new(Sent::default()),
-            sync: Mutex::new(None),
             watched_vv: Mutex::new(None),
             cache: None,
         }
@@ -582,7 +569,6 @@ impl State {
         *selected = agent_id.map(str::to_string);
         self.history.send_replace(History::default());
         *lock(&self.sent) = Sent::default();
-        *lock(&self.sync) = None;
         self.set_error(|e| &mut e.agent, None);
     }
 
@@ -737,78 +723,51 @@ impl State {
         tokio::spawn(async move { cache.remove(&owner).await });
     }
 
-    /// An event of `agent_id`'s stream; one of an agent no longer selected is
+    /// A frame of `agent_id`'s stream; one of an agent no longer selected is
     /// dropped. What remains is the selected agent's: the conversation is
     /// applied to the copy this client holds, the live state to its ephemeral
     /// store, and the screen is told what those two come to — whether or not
     /// anyone has said yet that it reads either. A screen that misses the
     /// saying of it is sent the whole of it when it listens.
-    async fn apply_step(&self, agent_id: &str, event: AgentEvent, prompts: &Prompts) {
+    ///
+    /// `ready` is the only frame that says more than "here are some ops": it
+    /// closes the opening, and carries the version the daemon stands at, so
+    /// this side can send back what the daemon lacks.
+    async fn apply_step(&self, agent_id: &str, frame: Frame, prompts: &Prompts) {
         if lock(&self.selected).as_deref() != Some(agent_id) {
             return;
         }
-        match event {
-            AgentEvent::Snapshot {
-                bytes,
-                vv,
-                ephemeral,
-            } => {
-                if let Some(bytes) = bytes {
-                    // Sent whole, in the parts that follow: what arrives is
-                    // kept until all of it is here.
-                    *lock(&self.sync) = Some(Syncing {
-                        base64: String::new(),
-                        bytes,
-                        vv,
-                        ephemeral,
-                    });
-                    self.publish_sync(agent_id, 0, bytes);
+        match frame {
+            Frame::Live { update } => {
+                if prompts.held_rows(agent_id).is_none() {
+                    // Nothing held: the opening's document has not been
+                    // applied yet, and there is nothing to keep the state
+                    // beside. It arrives on the next opening, when the copy
+                    // that opening opened is here.
                     return;
                 }
-                self.apply_snapshot(agent_id, None, vv, ephemeral, prompts)
-                    .await;
-            }
-            AgentEvent::Part { data } => {
-                let whole = {
-                    let mut sync = lock(&self.sync);
-                    let Some(syncing) = sync.as_mut() else {
-                        return;
-                    };
-                    syncing.base64.push_str(&data);
-                    if syncing.base64.len() < syncing.bytes {
-                        let (done, total) = (syncing.base64.len(), syncing.bytes);
-                        drop(sync);
-                        self.publish_sync(agent_id, done, total);
+                let live = match prompts.apply_live_snapshot(agent_id, &update).await {
+                    Ok(live) => live,
+                    Err(err) => {
+                        self.agent_stream_broke(agent_id, err);
+                        self.request_resync_because("the live state would not open");
                         return;
                     }
-                    sync.take()
                 };
-                let Some(syncing) = whole else {
-                    return;
-                };
-                self.publish_sync(agent_id, syncing.bytes, syncing.bytes);
-                self.apply_snapshot(
-                    agent_id,
-                    Some(syncing.base64),
-                    syncing.vv,
-                    syncing.ephemeral,
-                    prompts,
-                )
-                .await;
+                self.publish_menu(&live.commands);
+                self.history.send_modify(|h| h.set_live(live));
+                self.publish_live(agent_id);
             }
-            AgentEvent::Conversation { update, vv } => {
-                // The version this update leaves the conversation at: what a
-                // later ending and a later silence check the copy against.
-                *lock(&self.watched_vv) = Some(vv.clone());
-                let (ids, records, writing, landed) =
-                    match prompts.apply_update(agent_id, &update, &vv).await {
-                        Ok(applied) => applied,
-                        Err(err) => {
-                            self.agent_stream_broke(agent_id, err);
-                            self.request_resync_because("update would not apply");
-                            return;
-                        }
-                    };
+            Frame::Update { update } => {
+                self.attach_if_held(agent_id, prompts);
+                let (ids, records, writing) = match prompts.apply_update(agent_id, &update).await {
+                    Ok(applied) => applied,
+                    Err(err) => {
+                        self.agent_stream_broke(agent_id, err);
+                        self.request_resync_because("an update would not apply");
+                        return;
+                    }
+                };
                 let trim = self.following.load(Ordering::Relaxed);
                 let pending = prompts.inbox_lines(agent_id);
                 let touched = moved_rows(&ids, &writing);
@@ -827,106 +786,39 @@ impl State {
                 // live state is told when it moved, not per token.
                 self.publish_moved(agent_id, listing, touched);
                 self.publish_live(agent_id);
-                // The copy did not land where the stream said this update
-                // leaves it: it opens again and declares what it holds now.
-                self.publish_sync_state(agent_id, 0, 0, landed, vv.clone(), true);
-                if !landed {
-                    self.request_resync_because("an update did not land");
-                }
             }
-            AgentEvent::Behind { vv } => {
-                // The daemon stands behind this copy — a restart that dropped
-                // a window of writes, usually. What this copy holds beyond it
-                // goes back as any client's write does, and the stream the
-                // frame came on carries the two to where they meet. Nothing
-                // beyond it is a copy as behind as the daemon: the next
-                // version the stream names says where to stand.
+            Frame::Ready { vv } => {
+                // The opening is over: whatever came before it is all in,
+                // and what the copy holds is what a screen draws — even when
+                // the conversation is empty and no update moved it.
+                *lock(&self.watched_vv) = Some(vv.clone());
+                self.set_error(|e| &mut e.agent, None);
+                self.publish_moved(agent_id, true, listing_of(self));
+                self.publish_sync_state(
+                    agent_id,
+                    0,
+                    0,
+                    prompts.holds(agent_id, &vv),
+                    vv.clone(),
+                    true,
+                );
                 if let Some(update) = prompts.ahead_update(agent_id, &vv) {
                     prompts.send_doc_update(agent_id, Uuid::new_v4(), update);
                 }
             }
-            AgentEvent::Ephemeral { update } => {
-                let live = match prompts.apply_live(agent_id, &update).await {
-                    Ok(live) => live,
-                    Err(err) => {
-                        self.agent_stream_broke(agent_id, err);
-                        self.request_resync_because("live state would not apply");
-                        return;
-                    }
-                };
-                self.publish_menu(&live.commands);
-                self.history.send_modify(|h| h.set_live(live));
-                self.publish_live(agent_id);
-            }
         }
     }
 
-    /// Takes a snapshot of the stream: the conversation as far as it came,
-    /// whole or only what the copy lacked, and the live state beside it.
-    /// Reached only for the agent last selected, so what the screen shows is
-    /// set down here whatever anyone has said it reads.
-    async fn apply_snapshot(
-        &self,
-        agent_id: &str,
-        conversation: Option<String>,
-        vv: String,
-        ephemeral: String,
-        prompts: &Prompts,
-    ) {
-        // The version the stream says the conversation stands at now: what
-        // an ending and a silence check the copy against, in place of the
-        // checks the frames run.
-        *lock(&self.watched_vv) = Some(vv.clone());
-        let whole = conversation.is_some();
-        let held = match &conversation {
-            // The stream could not join the version held: the conversation
-            // whole is the way back, and the stream opens again with it.
-            Some(conversation) => prompts.attach(agent_id, conversation).await,
-            None => prompts.attach_held(agent_id),
-        };
-        let (ids, draft) = match held {
-            Ok(held) => held,
-            Err(err) => {
-                self.agent_stream_broke(agent_id, err);
-                self.request_resync_because("the snapshot would not open");
-                return;
-            }
-        };
-        let live = match prompts.apply_live_snapshot(agent_id, &ephemeral).await {
-            Ok(live) => live,
-            Err(err) => {
-                self.agent_stream_broke(agent_id, err);
-                self.request_resync_because("the live snapshot would not apply");
-                return;
-            }
-        };
-        self.publish_menu(&live.commands);
-        self.publish_sync_state(
-            agent_id,
-            0,
-            0,
-            prompts.holds(agent_id, &vv),
-            vv.clone(),
-            true,
-        );
-        self.set_error(|e| &mut e.agent, None);
-        let writing = Writing {
-            row: prompts.draft_row(agent_id),
-            text: draft.clone(),
-        };
-        let pending = prompts.inbox_lines(agent_id);
-        self.history.send_modify(|h| {
-            h.attach(ids, live);
-            h.set_draft(Some(writing.clone()));
-            h.set_pending(pending);
-        });
-        self.publish_moved(agent_id, true, listing_of(self));
-        self.publish_live(agent_id);
-        // A document taken whole is the one the stream said it stands at; one
-        // that is not opens the stream again with what it has.
-        if whole && !prompts.holds(agent_id, &vv) {
-            self.request_resync_because("a whole snapshot did not reach its version");
+    /// Opens the copy this client keeps for `agent_id`, when the opening's
+    /// live frame came before anything held it: a conversation the stream
+    /// sends whole arrives as one update, and there is nothing to apply it
+    /// to until the copy exists.
+    fn attach_if_held(&self, agent_id: &str, prompts: &Prompts) {
+        if prompts.held_rows(agent_id).is_some() {
+            return;
         }
+        // Nothing held: the update that follows carries the whole document,
+        // and `apply_update` opens the copy from it.
     }
 
     /// The menu the commands a client offers make, when they changed.
@@ -935,12 +827,6 @@ impl State {
         if *self.menu.borrow() != menu {
             self.menu.send_replace(menu);
         }
-    }
-
-    /// Tells a screen how much of the conversation being sent whole has
-    /// arrived. It is not a part of the screen: nothing is held for it.
-    fn publish_sync(&self, agent_id: &str, done: usize, total: usize) {
-        self.publish_sync_state(agent_id, done, total, false, String::new(), true);
     }
 
     /// Tells a screen the stream of `agent_id` is not open: what the copy
@@ -1285,7 +1171,7 @@ async fn follow(
     let mut story_changes = domains.stories.changes();
     let mut model_lists = domains.agents.watch_models();
     let mut snapshots = domains.health.events();
-    let mut watched: Option<(String, SseStream<AgentEvent>)> = None;
+    let mut watched: Option<(String, SseStream<Frame>)> = None;
     let mut resync = state.resync.subscribe();
     let prompts = domains.prompts.clone();
     // The stream's quiet, rearmed by every frame: what runs the version
@@ -1335,27 +1221,12 @@ async fn follow(
                     Some(Ok(step)) => state.apply_step(&agent_id, step, &prompts).await,
                     Some(Err(err)) => state.agent_stream_broke(&agent_id, err),
                     None => {
-                        // The stream ended without saying why. A copy that
-                        // still stands where the stream last named it is not a
-                        // reason to stop following: the conversation goes on,
-                        // and a screen that stopped hearing it shows the rows
-                        // it opened with while everything after them is
-                        // written unseen. Only a selection that moved on ends
-                        // the following — that is read below, against the
-                        // selection as it stands when the wait is over.
-                        let behind = lock(&state.watched_vv)
-                            .as_ref()
-                            .is_some_and(|named| !prompts.holds(&agent_id, named));
+                        // The stream ended. Opening it again declares the
+                        // version this copy holds, and the daemon answers
+                        // what it lacks — so there is nothing to work out
+                        // here, and nothing that a rewind's having cut the
+                        // document short used to need.
                         state.publish_offline(&agent_id);
-                        if std::env::var_os("RIDE_RESYNC_LOG").is_some() {
-                            eprintln!(
-                                "stream ended: agent={agent_id} behind={behind} named={:?}",
-                                lock(&state.watched_vv)
-                            );
-                        }
-                        if behind {
-                            state.request_resync_because("the stream ended short of its version");
-                        }
                         watched = None;
                         tokio::time::sleep(REOPEN).await;
                         if lock(&state.selected).as_deref() == Some(agent_id.as_str()) {
@@ -1408,8 +1279,8 @@ fn read_row<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Option<T>
 /// The watched agent's next step, by the agent's id; never, while none is
 /// watched.
 async fn next_step(
-    watched: &mut Option<(String, SseStream<AgentEvent>)>,
-) -> (String, Option<Result<AgentEvent, ApiError>>) {
+    watched: &mut Option<(String, SseStream<Frame>)>,
+) -> (String, Option<Result<Frame, ApiError>>) {
     match watched {
         Some((agent_id, steps)) => (agent_id.clone(), steps.next().await),
         None => pending().await,
@@ -1596,42 +1467,21 @@ mod tests {
         *lock(&state.screens) = Some(screens);
         state.select(Some("a1"));
         let (whole, vv, ephemeral) = whole_document();
-        let len = whole.len();
 
+        // The live state first: a screen draws what the agent is doing before
+        // it has the history to draw it against.
         state
-            .apply_step(
-                "a1",
-                AgentEvent::Snapshot {
-                    bytes: Some(whole.len()),
-                    vv: vv.clone(),
-                    ephemeral,
-                },
-                &prompts,
-            )
+            .apply_step("a1", Frame::Live { update: ephemeral }, &prompts)
             .await;
-        let Part::Sync { done, total, .. } = heard.try_recv().expect("the start is told") else {
-            panic!("the document whole opens with its progress");
-        };
-        assert_eq!((done, total), (0, len));
-
+        // Then the document whole, as the one update that carries it.
         state
-            .apply_step("a1", AgentEvent::Part { data: whole }, &prompts)
+            .apply_step("a1", Frame::Update { update: whole }, &prompts)
             .await;
-        let Part::Sync {
-            done,
-            total,
-            synced,
-            ..
-        } = heard.try_recv().expect("the end is told")
-        else {
-            panic!("the document whole ends with its progress");
-        };
-        assert_eq!((done, total), (len, len));
-        assert!(!synced, "the parts name only their own arrival");
-        let Part::Sync { synced, .. } = heard.try_recv().expect("the version is told") else {
-            panic!("the snapshot answers whether the copy holds the version");
-        };
-        assert!(synced, "the copy holds the version it was sent for");
+        // And the word that the opening is over, with the version it reached.
+        state
+            .apply_step("a1", Frame::Ready { vv: vv.clone() }, &prompts)
+            .await;
+        while heard.try_recv().is_ok() {}
         // The listing the screen draws came to rest in the history as well:
         // a row is read from there when it draws.
         assert!(

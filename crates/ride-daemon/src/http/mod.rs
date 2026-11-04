@@ -16,5 +16,5 @@ mod transport;
 
 pub use api_error::{ApiError, Failure};
 pub use serve_error::ServeError;
-pub(crate) use session::{BinaryReadable, Credential, Session, post_unsigned};
+pub(crate) use session::{Credential, Session, post_unsigned};
 pub use sse::SseStream;

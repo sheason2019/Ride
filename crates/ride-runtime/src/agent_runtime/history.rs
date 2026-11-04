@@ -108,6 +108,12 @@ impl History {
         self.conversation.subscribe(wake)
     }
 
+    /// Tells `wake` only when this side wrote into the document, not when an
+    /// import landed: what a stream sends.
+    pub fn subscribe_local(&self, wake: impl Fn() + Send + Sync + 'static) -> loro::Subscription {
+        self.conversation.subscribe_local(wake)
+    }
+
     /// The conversation's changes since `from`, the version vector a client
     /// holds: what one that fell behind catches up with.
     pub async fn updates_since(&self, from: &str) -> Result<Vec<u8>, RideError> {

@@ -34,7 +34,7 @@ use axum::routing::post;
 use base64::Engine;
 use futures::{Stream, StreamExt};
 use ride_ai::{ApiType, ContentBlock, ProviderConfig, Role};
-use ride_daemon::prompts::AgentEvent;
+use ride_daemon::prompts::Frame;
 use ride_daemon::{Daemon, DaemonClient, DaemonConfig, RidePaths};
 use ride_runtime::ConversationView;
 use ride_runtime::config::{Model, Provider, RideConfig};
@@ -109,27 +109,20 @@ fn user_words(records: &[Record]) -> Vec<String> {
 async fn held_inbox(home: &std::path::Path, url: &str, agent_id: &str) -> Vec<(String, bool)> {
     let reader = DaemonClient::with_files(RidePaths::new(home.to_path_buf()), url.to_string());
     let mut opening = reader.prompts.events(agent_id);
-    let AgentEvent::Snapshot { bytes, .. } = opening
-        .next()
-        .await
-        .expect("an opening")
-        .expect("an opening that reads")
-    else {
-        panic!("a stream opens with the live state");
-    };
-    let bytes = bytes.expect("a conversation not held is carried whole");
-    let mut document = String::with_capacity(bytes);
-    while document.len() < bytes {
-        let AgentEvent::Part { data } = opening
+    // The opening is the document whole as one update, the live state beside
+    // it, and the word that it is all here.
+    let document = loop {
+        let frame = opening
             .next()
             .await
-            .expect("the document continues")
-            .expect("a part that reads")
-        else {
-            panic!("the document stops short at {} of {bytes}", document.len());
-        };
-        document.push_str(&data);
-    }
+            .expect("the opening continues")
+            .expect("a frame that reads");
+        match frame {
+            Frame::Update { update } => break update,
+            Frame::Live { .. } => continue,
+            Frame::Ready { .. } => panic!("the opening carried no conversation"),
+        }
+    };
     let raw = base64::engine::general_purpose::STANDARD
         .decode(document)
         .expect("the document decodes");

@@ -59,15 +59,6 @@ pub(crate) enum Credential {
     Key(RidePaths),
 }
 
-/// An item a socket's binary frames carry, read back where a text frame's
-/// item would be parsed from JSON: an item the second protocol sends with
-/// its bytes bare. Implemented by the stream's own event, beside the frame
-/// codec that writes it.
-pub(crate) trait BinaryReadable: Sized {
-    /// Reads one binary frame, or says why it will not read.
-    fn read_binary(bytes: &[u8]) -> Result<Self, String>;
-}
-
 /// The daemon, reached: a transport, and the token it is reached with.
 ///
 /// It knows paths, not agents or prompts — each domain's client speaks
@@ -275,7 +266,7 @@ impl Session {
 
     /// The same stream, over a socket: opened again whenever it ends, as
     /// `live` is.
-    pub(crate) fn live_socket<T: DeserializeOwned + BinaryReadable + Send + 'static>(
+    pub(crate) fn live_socket<T: DeserializeOwned + Send + 'static>(
         self: &Arc<Self>,
         slot: &str,
         path: impl Fn() -> String + Send + Sync + 'static,
@@ -327,7 +318,7 @@ impl Session {
     /// Open the stream at `path` and read it to its end: the same item on an
     /// SSE event and on a socket frame. The socket is kept company by a
     /// ping, and one that stays quiet past its answer is given up as dead.
-    pub(crate) async fn socket<T: DeserializeOwned + BinaryReadable + Send + 'static>(
+    pub(crate) async fn socket<T: DeserializeOwned + Send + 'static>(
         &self,
         path: &str,
     ) -> Result<(SseStream<T>, tokio::sync::mpsc::Sender<String>), ApiError> {
@@ -427,19 +418,6 @@ impl Session {
                         // the next open, which the version it left behind
                         // asks for.
                         match serde_json::from_str::<T>(&text) {
-                            Ok(item) => Some(Ok(item)),
-                            Err(err) => {
-                                eprintln!("warning: a socket frame did not read: {err}");
-                                None
-                            }
-                        }
-                    }
-                    // A binary frame carries the second protocol's busy
-                    // stream — read the same way a text frame's item is
-                    // parsed, and skipped the same way when it will not
-                    // read, so a daemon a step ahead cannot end the stream.
-                    Ok(tokio_tungstenite::tungstenite::Message::Binary(bytes)) => {
-                        match T::read_binary(&bytes) {
                             Ok(item) => Some(Ok(item)),
                             Err(err) => {
                                 eprintln!("warning: a socket frame did not read: {err}");

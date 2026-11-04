@@ -8,7 +8,7 @@
 
 use crate::cache::Cache;
 use crate::http::extract::{BodyJson, SentBy};
-use crate::http::{ApiError, BinaryReadable, ServeError, Session, SseStream};
+use crate::http::{ApiError, ServeError, Session, SseStream};
 use crate::media::{MediaStat as AssetStat, stat as media_stat};
 use axum::Json;
 use axum::Router;
@@ -34,62 +34,33 @@ use uuid::Uuid;
 
 // ---- the shapes both ends exchange ----
 
-/// What a client receives from an agent: its conversation as a Loro document,
-/// and the live state beside it as a Loro ephemeral store. Nothing else
-/// moves: the durable half is applied to the copy the client keeps, the live
-/// half to the store it keeps.
+/// A frame either end of a conversation sends: the document's ops, the live
+/// state beside them, and the one word that says the opening is over.
+///
+/// There is nothing else. Both ends write and both ends read, and what one
+/// sends is what the other lacks — `export(updates_since(vv))`, either way
+/// round. A send is never answered: the document moving is the answer, and
+/// both ends hold the same document.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "data", rename_all = "snake_case")]
-pub enum AgentEvent {
-    /// What a stream opens with: the live state whole and the version the
-    /// document stands at. The conversation is either the one the stream's
-    /// vv says the client lacks 鈥?the first `Conversation` below 鈥?or, when
-    /// that version is not one this document went through, the document
-    /// whole, which the client reads and opens the stream again with.
-    Snapshot {
-        /// How many bytes of base64 follow in `Part` events, when the
-        /// conversation is sent whole: what a screen shows its progress
-        /// against.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        bytes: Option<usize>,
-        vv: String,
-        ephemeral: String,
-    },
-    /// One piece of a conversation the `Snapshot` before it announced: the
-    /// whole of it is sent in parts, so a client reads how much arrived.
-    Part { data: String },
-    /// The conversation moved: the Loro history written since the last one,
-    /// as base64, and the version it stands at after it. A client that does
-    /// not land on that version opens the stream again.
-    Conversation { update: String, vv: String },
-    /// The live state moved: ephemeral updates since the last one, as
-    /// base64.
-    Ephemeral { update: String },
-    /// The opening client stands ahead of this document: the version this
-    /// document holds, for the client to hand back what it holds beyond it
-    /// — the daemon restarting with a window of writes unwritten is the
-    /// usual way one gets here — and the stream carries on where the two
-    /// meet, without the document ever traveling whole. A stream speaks it
-    /// only to a client that declared the protocol it belongs to.
-    Behind { vv: String },
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Frame {
+    /// The conversation moved: the Loro history written since the sender last
+    /// sent, as base64.
+    Update { update: String },
+    /// The live state moved: the ephemeral store written whole, as base64.
+    Live { update: String },
+    /// The opening is over: what follows is only what moves. Carries the
+    /// version the sender's document stands at, so the other end can send
+    /// back what this one lacks — a daemon that lost an unwritten window
+    /// gets those ops back the same way it gives the rest.
+    Ready { vv: String },
 }
 
-/// What a client writes on an agent's socket: its own changes to the
-/// ephemeral store, and its own writes to the conversation's document, which
-/// the daemon applies as they arrive.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "data", rename_all = "snake_case")]
-pub enum ClientFrame {
-    Ephemeral {
-        update: String,
-    },
-    /// The history a client wrote into its copy of the conversation 鈥?a
-    /// message appended to the inbox, or the removal a withdraw made. The
-    /// daemon folds it into the one document every side reads, and what the
-    /// document now holds travels as it always has.
-    DocUpdate {
-        update: String,
-    },
+impl Frame {
+    /// The frame as it travels: text, since every frame is JSON.
+    pub fn text(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string(self)
+    }
 }
 
 /// The slot of the socket a conversation is taken whole on: its own, beside
@@ -377,61 +348,7 @@ pub(crate) fn serve_inboxes(workspace: Arc<Ride>) {
     });
 }
 
-/// How long one client's whole-conversation replays share a count: the lines
-/// name what went through within the window, not each replay.
-const WHOLE_REPLAY_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// Notes a conversation that went whole to a client whose version this
-/// document could not join, or that opened without one: once in a while, and
-/// with the count. 反复整档重开是流的增量一直对不上的信号——让它一眼可见，
-/// 而不是一行一行地刷。
-fn note_whole_replay(agent: &str, watcher: &str) {
-    static SEEN: std::sync::OnceLock<std::sync::Mutex<HashMap<String, (u32, std::time::Instant)>>> =
-        std::sync::OnceLock::new();
-    let seen = SEEN.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
-    let mut seen = seen
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let now = std::time::Instant::now();
-    let count = {
-        let entry = seen.entry(watcher.to_string()).or_insert((0, now));
-        if now.duration_since(entry.1) >= WHOLE_REPLAY_WINDOW {
-            *entry = (0, now);
-        }
-        entry.0 += 1;
-        *entry
-    }
-    .0;
-    // The first of a window, then each time the count doubles: a client that
-    // repeats itself shows, and one that does it once or twice does not fill
-    // the log.
-    if count == 1 || count.next_power_of_two() == count {
-        eprintln!(
-            "[obs] whole-replay agent={agent} watcher={watcher} count={count} within={WHOLE_REPLAY_WINDOW:?}"
-        );
-    }
-}
-
-/// Who holds this stream open, as a log names them: a client by its
-/// connection, and whoever else speaks by what they are.
-fn watching(sender: &ride_runtime::SenderInfo) -> String {
-    match &sender.from {
-        ride_runtime::Sender::Client { connect_id } => format!("client:{connect_id}"),
-        ride_runtime::Sender::Agent { name } => format!("agent:{name}"),
-        ride_runtime::Sender::Report { name } => format!("report:{name}"),
-        ride_runtime::Sender::Anonymous => "anonymous".into(),
-        ride_runtime::Sender::Channel { channel, from, .. } => {
-            format!("channel:{channel}/{from}")
-        }
-    }
-}
-
 // ---- the serving end ----
-
-/// How much of a conversation sent whole travels in one event: small enough
-/// that a client's progress moves, large enough that the stream is not all
-/// envelope. Base64 is ASCII, so a cut at any byte is a cut at a character.
-const SYNC_PART: usize = 128 * 1024;
 
 /// How long a stream holds a conversation's writes before one frame carries
 /// them: the first wake opens the window, the wakes a burst of writes sends
@@ -590,66 +507,6 @@ fn encode(bytes: &[u8]) -> String {
 
 /// The frames a socket of the second protocol carries whole — a
 /// conversation's move and the live state's, the two a busy answer sends a
-/// window at a time — with their Loro bytes bare, not folded into base64
-/// inside JSON: a third smaller on the wire, and no encoding and decoding on
-/// either side of it. Every other event stays a text frame, whatever the
-/// protocol: the opening's answer and a document sent whole travel once a
-/// stream, not a window at a time, and the small saving is not worth a
-/// second shape for them.
-///
-/// A frame is a one-byte kind, then each field by its own length: a `u16`
-/// before the version vector's JSON, a `u32` before the Loro bytes. Reads
-/// back with [`read_frame`], which the client's socket reader runs on the
-/// binary frames it receives.
-fn frame(event: &AgentEvent) -> Option<Vec<u8>> {
-    let (kind, vv, update) = match event {
-        AgentEvent::Conversation { update, vv } => (0x01, Some(vv.as_str()), update),
-        AgentEvent::Ephemeral { update } => (0x02, None, update),
-        _ => return None,
-    };
-    let vv = vv.unwrap_or("");
-    let mut out = Vec::with_capacity(3 + vv.len() + 4 + update.len());
-    out.push(kind);
-    out.extend_from_slice(&(vv.len() as u16).to_be_bytes());
-    out.extend_from_slice(vv.as_bytes());
-    // Base64 on the wire would defeat the frame; the update is ASCII either
-    // way, but the bytes are the Loro ones as they are, and the reader
-    // decodes them back where a text frame's reader would have. What the
-    // length names is those bytes — not the base64 that carried them in.
-    let decoded = decode(update).unwrap_or_default();
-    out.extend_from_slice(&(decoded.len() as u32).to_be_bytes());
-    out.extend_from_slice(&decoded);
-    Some(out)
-}
-
-/// Reads a binary frame [`frame`] wrote back into the event it carries.
-fn read_frame(bytes: &[u8]) -> Option<AgentEvent> {
-    let (&kind, rest) = bytes.split_first()?;
-    let (len, rest) = rest.split_at_checked(2)?;
-    let len = u16::from_be_bytes(len.try_into().ok()?) as usize;
-    let (vv, rest) = rest.split_at_checked(len)?;
-    let vv = std::str::from_utf8(vv).ok()?;
-    let (len, rest) = rest.split_at_checked(4)?;
-    let len = u32::from_be_bytes(len.try_into().ok()?) as usize;
-    let update = rest.get(..len)?;
-    match kind {
-        0x01 => Some(AgentEvent::Conversation {
-            update: encode(update),
-            vv: vv.to_string(),
-        }),
-        0x02 => Some(AgentEvent::Ephemeral {
-            update: encode(update),
-        }),
-        _ => None,
-    }
-}
-
-impl BinaryReadable for AgentEvent {
-    fn read_binary(bytes: &[u8]) -> Result<Self, String> {
-        read_frame(bytes).ok_or_else(|| "an unknown binary frame".to_string())
-    }
-}
-
 /// The sizes of the images the records `ids` name, for a client that reads
 /// the records from its own copy of the conversation.
 async fn asset_sizes(
@@ -671,42 +528,34 @@ async fn asset_sizes(
 /// queued before this answers.
 
 /// What a stream opening asks for: the version the client holds, its JSON in
-/// url-safe base64, when it holds one.
+/// url-safe base64, when it holds one. Without one the client holds nothing
+/// and is sent the document whole.
 #[derive(Debug, Deserialize)]
 struct StreamQuery {
     vv: Option<String>,
-    /// The protocol a client speaks: 2 carries the busy stream's frames as
-    /// binary and allows the daemon to stand behind the client's version
-    /// without the document traveling whole. A client that names none —
-    /// one built before the protocol — is spoken to exactly as before.
-    proto: Option<u8>,
 }
 
-/// The vv a stream opened with, when it is one a version vector can be: one
-/// that is not is no version this document could have gone through.
+/// The version a stream opened with, as the document takes it.
+///
+/// Not checked against what this document went through: `export(updates)` from
+/// a version this document never stood at is no error — Loro gives what it
+/// has, which for an unknown version is the whole history. So there is one
+/// path, from nothing at all to everything, and no branch that reads a
+/// version and decides to resend.
 fn held_version(query: &Option<String>) -> Option<String> {
     let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(query.as_deref()?)
         .ok()?;
-    let text = String::from_utf8(raw).ok()?;
-    serde_json::from_str::<loro::VersionVector>(&text)
-        .ok()
-        .map(|_| text)
+    String::from_utf8(raw).ok()
 }
 
-/// The agent's document and its live state, then what moves in either. A
-/// write to the document is told as the Loro history written since the
-/// version the stream last sent, whichever path wrote it 鈥?the first one
-/// being what the client lacked when it opened the stream with its own vv.
-/// A client whose vv this document did not go through reads the document
-/// whole and opens again; one that does not land on the version an update
-/// says it left carries opens again too. The live state is an Loro ephemeral
-/// store the client keeps a copy of. A rewind ends the stream: reopening it
-/// reads what the document now holds.
-
-/// The same stream over a socket: one connection carries the snapshot, the
-/// parts of a conversation sent whole, the updates after it and the
-/// ephemeral store's changes 鈥?and, in time, what the client writes back.
+/// One conversation over one socket, both directions.
+///
+/// The opening: the live state whole, then what the client's version lacks,
+/// then `ready` with the version this document stands at. From there both
+/// ends do the same thing — subscribe to their own document, and send what it
+/// wrote. What the other end wrote arrives as an import, and an import is not
+/// sent back: that one test is the whole of what keeps a write from orbiting.
 async fn socket(
     State(workspace): State<Arc<Ride>>,
     Path(id): Path<String>,
@@ -720,340 +569,155 @@ async fn socket(
     // read here instead, without opening anything.
     workspace.agent_record(&id).await?;
     let held = held_version(&query.vv);
-    let watcher = watching(&sender);
-    let proto = query.proto;
     Ok(upgrade
         .max_message_size(MAX_CHAT_BODY_BYTES * 2)
         .max_frame_size(MAX_CHAT_BODY_BYTES * 2)
         .on_upgrade(move |socket| async move {
-            // The stream opens inside the connection: a run of it that
-            // fails ends the connection, and the reader opens again.
             let Ok(agent) = workspace.runtime(&id).await else {
                 eprintln!("warning: stream of {id} did not open");
                 return;
             };
             let live = agent.live();
-            let Ok(events) = agent_events(
-                workspace.clone(),
-                agent.clone(),
-                held,
-                &watcher,
-                proto == Some(2),
-            )
-            .await
-            else {
+            let history = agent.history();
+            let (mut out, mut input) = socket.split();
+            // What the client lacks, then the word that says the opening is
+            // over. The live state goes first: a screen draws what the agent
+            // is doing before it has the history to draw it against.
+            put_commands(&live, &workspace.slash.list());
+            let Ok(opening) = opening_frames(&history, &live, held.as_deref()).await else {
                 eprintln!("warning: stream of {id} did not open");
                 return;
             };
-            let (mut out, mut input) = socket.split();
-            tokio::pin!(events);
-            // What a client wrote while no stream of theirs was open, and
-            // what an earlier run of this daemon left waiting, is read here:
-            // the inbox the document holds is taken in before anything else.
+            for frame in opening {
+                let Ok(text) = frame.text() else { continue };
+                if out.send(Message::Text(text.into())).await.is_err() {
+                    return;
+                }
+            }
+            // What the client wrote while no stream of theirs was open, and
+            // what an earlier run of this daemon left waiting: the document
+            // holds it, and the pass that takes conversations in reads it.
             consume_inbox(&workspace, &id, &agent, Some(&sender)).await;
+            // Both sides now send what they wrote. A write lands here as a
+            // wake; the window gathers the burst a streamed answer is, so one
+            // token is not one socket write, and `wrote` is read once for the
+            // lot.
+            let (touched, mut writes) = tokio::sync::mpsc::unbounded_channel::<()>();
+            let watched = history.subscribe_local(move || {
+                let _ = touched.send(());
+            });
+            let mut sent = history.version().await.unwrap_or_default();
+            let (live_touched, mut live_changed) = tokio::sync::mpsc::unbounded_channel::<()>();
+            let live_watch = live.subscribe_local_updates(Box::new(move |_| {
+                let _ = live_touched.send(());
+                true
+            }));
             let mut beat = tokio::time::interval(PING_EVERY);
             beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            // What the reader last said it heard. A ping goes out on the beat
-            // and its pong comes back as any frame does; a reader that has not
-            // answered in a whole window is a link that died without a word —
-            // the socket looks open, nothing fails, and the stream goes on
-            // writing into it. The stream ends here so the next one opens on a
-            // link that answers.
+            // A long thought sends no frame for a while, and a link a proxy
+            // has forgotten about looks as open as one that works. The beat
+            // is the protocol's own Ping: it carries nothing, and the pong
+            // that comes back is what says the link is still there.
             let mut heard = std::time::Instant::now();
             loop {
                 tokio::select! {
-                    // The stream's own heartbeat: a reader that goes quiet
-                    // past its window gives the stream up, and a thinking
-                    // answer is quiet for a long while between tokens. What
-                    // goes out keeps the reader's clock fed; its pong comes
-                    // back as any frame does.
                     _ = beat.tick() => {
-                        if reader_gone(heard.elapsed()) {
-                            break;
-                        }
-                        if out
-                            .send(Message::Ping(Vec::new().into()))
-                            .await
-                            .is_err()
+                        if reader_gone(heard.elapsed())
+                            || out.send(Message::Ping(Vec::new().into())).await.is_err()
                         {
                             break;
                         }
                     }
                     frame = input.next() => {
                         let Some(Ok(message)) = frame else { break };
-                        // Anything the reader sent is a byte that crossed:
-                        // what a busy client writes satisfies the beat as
-                        // surely as its pongs do.
+                        // Anything that crossed is life, whatever it said.
                         heard = std::time::Instant::now();
-                        match message {
-                            Message::Text(text) => {
-                                match serde_json::from_str::<ClientFrame>(&text) {
-                                    Ok(ClientFrame::Ephemeral { update }) => {
-                                        if let Ok(bytes) = decode(&update) {
-                                            let _ = live.apply(&bytes);
-                                        }
-                                    }
-                                    Ok(ClientFrame::DocUpdate { update }) => {
-                                        if let Ok(bytes) = decode(&update)
-                                            && agent.history().apply_remote(&bytes).await.is_ok()
-                                        {
-                                            consume_inbox(&workspace, &id, &agent, Some(&sender))
-                                                .await;
-                                        }
-                                    }
-                                    Err(_) => {}
-                                }
-                            }
-                            // A pong, a ping, a close: nothing this stream
-                            // reads, and the byte already counted above.
-                            _ => {}
+                        let Message::Text(text) = message else { continue };
+                        let Ok(Frame::Update { update }) = serde_json::from_str(&text) else {
+                            continue;
+                        };
+                        let Ok(bytes) = decode(&update) else { continue };
+                        if history.apply_remote(&bytes).await.is_ok() {
+                            // What the document now holds is this side's to
+                            // carry on: the import is not echoed, but a write
+                            // it unblocked — a message now readable — is.
+                            consume_inbox(&workspace, &id, &agent, Some(&sender)).await;
                         }
                     }
-                    event = events.next() => match event {
-                        Some(event) => {
-                            // The busy stream's frames go out bare bytes to a
-                            // client that declared the second protocol; every
-                            // other event, and everything a first-protocol
-                            // client reads, stays text.
-                            let message = match (proto, frame(&event)) {
-                                (Some(2), Some(bytes)) => Message::Binary(bytes.into()),
-                                _ => {
-                                    let Ok(text) = serde_json::to_string(&event) else {
-                                        break;
-                                    };
-                                    Message::Text(text.into())
-                                }
-                            };
-                            if out.send(message).await.is_err() {
-                                break;
-                            }
+                    Some(()) = writes.recv() => {
+                        // The burst a streamed answer arrives in gathers for
+                        // one window, then goes as one frame.
+                        tokio::time::sleep(PUSH_WINDOW).await;
+                        let Ok(update) = history.updates_since(&sent).await else { break };
+                        if update.is_empty() {
+                            continue;
                         }
-                        None => break,
-                    },
+                        // What was sent is read *after* the export: a write
+                        // that landed while it ran is in them, and naming the
+                        // version before it would step over that write — the
+                        // other end would wait for an op this side believes it
+                        // already sent.
+                        let Ok(sent_now) = history.version().await else { break };
+                        sent = sent_now;
+                        let frame = Frame::Update { update: encode(&update) };
+                        let Ok(text) = frame.text() else { continue };
+                        if out.send(Message::Text(text.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(()) = live_changed.recv() => {
+                        let frame = Frame::Live { update: encode(&live.encode_all()) };
+                        let Ok(text) = frame.text() else { continue };
+                        if out.send(Message::Text(text.into())).await.is_err() {
+                            break;
+                        }
+                    }
                 }
             }
+            drop(watched);
+            drop(live_watch);
             let _ = out.close().await;
         }))
 }
 
-/// What a stream opens with and then what moves: the agent's document and
-/// its ephemeral store, as one stream either transport carries.
-async fn agent_events(
-    workspace: Arc<Ride>,
-    agent: Arc<ride_runtime::AgentRuntime>,
-    held: Option<String>,
-    watcher: &str,
-    second: bool,
-) -> Result<impl Stream<Item = AgentEvent>, ServeError> {
-    let mut updates = agent.watch().await?;
-    let live = agent.live();
-    // The command catalog is the daemon's; it lives in the same store as the
-    // agent's own state, so a screen reads one thing.
-    put_commands(&live, &workspace.slash.list());
-    let mut reloads = workspace.reloads.subscribe();
-    Ok(async_stream::stream! {
-        let history = agent.history();
-        // Subscribe before anything is read: a write after this point is
-        // carried as an update, and an older one is part of what the opening
-        // sends anyway.
-        let (sender, mut changes) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
-        let subscription = live.subscribe_local_updates(Box::new(move |bytes| {
-            sender.send(bytes.clone()).is_ok()
-        }));
-        let (touched, mut writes) = tokio::sync::mpsc::unbounded_channel::<()>();
-        // Where a wake comes from, for the diagnosis: the count says how many
-        // writes landed between two exports.
-        let wakes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counting = wakes.clone();
-        let watched = history.subscribe(move || {
-            let n = counting.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-            if std::env::var_os("RIDE_STREAM_LOG").is_some() {
-                eprintln!("push: wake #{n}");
-            }
-            let _ = touched.send(());
+/// What a stream opens with: the live state whole, what the client's version
+/// lacks, and the version this document stands at.
+///
+/// The document goes whole when the client named no version — its first
+/// opening, or one that kept nothing. A version this document never stood at
+/// is no different to `export(updates)`: it answers with everything it has, so
+/// nothing here reads a version to decide whether to resend.
+async fn opening_frames(
+    history: &ride_runtime::History,
+    live: &loro::awareness::EphemeralStore,
+    held: Option<&str>,
+) -> Result<Vec<Frame>, ride_runtime::RideError> {
+    let vv = history.version().await?;
+    let update = match held {
+        Some(held) => history.updates_since(held).await?,
+        None => history.snapshot().await?,
+    };
+    // The document first: the copy it opens is what the live state is kept
+    // beside, and there is nowhere to keep it until the conversation exists.
+    // A client with nothing to say of the live state is still given one, so
+    // a screen never has to tell "no state yet" from "no agent".
+    let mut frames = Vec::new();
+    if !update.is_empty() {
+        frames.push(Frame::Update {
+            update: encode(&update),
         });
-        let joined = held.as_deref().is_some_and(|held| history.joins(held));
-        let Ok(mut vv) = history.version().await else {
-            return;
-        };
-        // A version this document did not go through leaves the client the
-        // document itself, and the stream to open again with what it holds —
-        // unless the document is the one standing behind: a restart that
-        // dropped a window of writes is the usual way there, and what the
-        // client holds beyond this document is the way back. The opening
-        // says where this document stands, the client hands its beyond back
-        // as the write any client's is, and the stream carries on where the
-        // two meet. Only to a client of the second protocol: one of the
-        // first reads the document whole as it always has.
-        let behind = !joined
-            && second
-            && held.as_deref().is_some_and(|held| history.stands_behind(held));
-        // A version this document did not go through leaves the client the
-        // document itself, and the stream to open again with what it holds.
-        let conversation = if joined || behind {
-            None
-        } else {
-            match history.snapshot().await {
-                Ok(snapshot) => Some(encode(&snapshot)),
-                Err(_) => return,
-            }
-        };
-        let whole = conversation.is_some();
-        if whole {
-            note_whole_replay(&agent.id(), watcher);
-        }
-        let bytes = conversation.as_ref().map(String::len);
-        yield AgentEvent::Snapshot {
-            bytes,
-            vv: vv.clone(),
-            ephemeral: encode(&live.encode_all()),
-        };
-        if let Some(conversation) = conversation {
-            // A part a write: a screen reads its progress as each arrives.
-            for part in conversation.as_bytes().chunks(SYNC_PART) {
-                let data = String::from_utf8_lossy(part).into_owned();
-                yield AgentEvent::Part { data };
-            }
-        }
-        if whole {
-            drop(watched);
-            drop(subscription);
-            return;
-        }
-        if behind {
-            // The document this daemon holds stands behind the client's:
-            // said, so the client hands back what it holds beyond it. What
-            // the apply writes arrives here as any write does — one frame
-            // the client has already folded, which its next version check
-            // steps over.
-            yield AgentEvent::Behind { vv: vv.clone() };
-        }
-        if let Some(held) = &held {
-            match history.updates_since(held).await {
-                // Waking twice for one write is no second update.
-                Ok(update) if update.is_empty() => {}
-                Ok(update) => {
-                    // The version is read again after the export: a write
-                    // that landed while it ran is in what the export
-                    // carries, and the version to hold from here on 鈥?and
-                    // to name 鈥?is the one the document stands at now, or
-                    // the next frame would send this one's tail again.
-                    let Ok(landed) = history.version().await else {
-                        return;
-                    };
-                    vv = landed;
-                    yield AgentEvent::Conversation {
-                        update: encode(&update),
-                        vv: vv.clone(),
-                    };
-                }
-                Err(_) => return,
-            }
-        }
-        'stream: loop {
-            tokio::select! {
-                // A rewind opens the conversation again, so the stream ends
-                // and the next one reads what the document now holds.
-                update = updates.recv() => match update {
-                    Ok(AgentRuntimeEvent::HeadMoved { .. }) => break,
-                    Ok(_) => {}
-                    // A watcher that fell behind missed some of what the
-                    // agent said. None of it is a frame this stream owes: the
-                    // stream carries the document's moves, which the export
-                    // below reads from the document itself, and the version it
-                    // holds says what a reader lacks. Ending the stream here
-                    // is what left a screen with a conversation that stopped
-                    // moving after a busy answer — a burst of writes is all it
-                    // takes to fall 1024 behind.
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-                },
-                reloaded = reloads.recv() => {
-                    if reloaded.is_ok() {
-                        put_commands(&live, &workspace.slash.list());
-                    }
-                },
-                Some(()) = writes.recv() => {
-                    // One wake stands for however many writes landed with it,
-                    // and a busy answer sends one a token. The window lets
-                    // the burst gather while the rest of the stream stays
-                    // live — a rewind inside it ends the stream all the
-                    // same — and the export below runs once for the lot.
-                    let window = tokio::time::sleep(PUSH_WINDOW);
-                    tokio::pin!(window);
-                    loop {
-                        tokio::select! {
-                            _ = &mut window => break,
-                            update = updates.recv() => match update {
-                                Ok(AgentRuntimeEvent::HeadMoved { .. }) => break 'stream,
-                                Ok(_) => {}
-                                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                                    return;
-                                }
-                            },
-                            reloaded = reloads.recv() => {
-                                if reloaded.is_ok() {
-                                    put_commands(&live, &workspace.slash.list());
-                                }
-                            },
-                            Some(bytes) = changes.recv() => {
-                                yield AgentEvent::Ephemeral { update: encode(&bytes) };
-                            },
-                        }
-                    }
-                    // The wakes the window held are spent: every write they
-                    // stood for is in the document the export reads. A wake
-                    // that lands later, for a write the export caught anyway,
-                    // stays spent — the version check below lets it through
-                    // as no second frame.
-                    while writes.try_recv().is_ok() {}
-                    let Ok(next) = history.version().await else {
-                        return;
-                    };
-                    if next == vv {
-                        continue 'stream;
-                    }
-                    let export_at = std::time::Instant::now();
-                    let wakes_now = wakes.load(std::sync::atomic::Ordering::Relaxed);
-                    let Ok(update) = history.updates_since(&vv).await else {
-                        return;
-                    };
-                    if std::env::var_os("RIDE_STREAM_LOG").is_some() {
-                        eprintln!(
-                            "push: export {} bytes in {:?} ({} wakes since start)",
-                            update.len(),
-                            export_at.elapsed(),
-                            wakes_now
-                        );
-                    }
-                    // Read again after the export: a write that landed while
-                    // it ran is already in what was exported, so the version
-                    // to hold 鈥?and to name 鈥?is the one the document stands
-                    // at now; the pre-export one would have the next frame
-                    // send this one's tail again.
-                    let Ok(landed) = history.version().await else {
-                        return;
-                    };
-                    vv = landed;
-                    yield AgentEvent::Conversation {
-                        update: encode(&update),
-                        vv: vv.clone(),
-                    };
-                }
-                Some(bytes) = changes.recv() => {
-                    yield AgentEvent::Ephemeral { update: encode(&bytes) };
-                },
-            }
-        }
-        drop(watched);
-        drop(subscription);
-    })
+    }
+    frames.push(Frame::Live {
+        update: encode(&live.encode_all()),
+    });
+    frames.push(Frame::Ready { vv });
+    Ok(frames)
 }
 
-/// Whether a reader that last crossed a byte `silent` ago is taken for gone:
-/// one that has not answered a whole window of beats, on a socket that looks
-/// open and fails at nothing. The stream ends so the next one opens afresh.
+/// Whether a reader has left a ping unanswered long enough to be a link that
+/// died without a word: the socket looks open, nothing fails, and the stream
+/// goes on writing into it. The window is where the beat's interval is, so a
+/// reader that answers any one of them is alive.
 fn reader_gone(silent: std::time::Duration) -> bool {
     silent >= QUIET_AFTER
 }
@@ -1085,8 +749,6 @@ fn check_images(content: &[ContentBlock]) -> Result<(), ServeError> {
     Ok(())
 }
 
-// ---- the dialing end ----
-
 /// One agent's conversation as the daemon has it, as this process holds it:
 /// the same Loro document, kept up to date by the history the daemon sends,
 /// and read for the rows a screen shows.
@@ -1109,12 +771,10 @@ struct Replica {
     /// What the agent is doing right now, as the daemon's ephemeral store
     /// has it.
     live: loro::awareness::EphemeralStore,
-    /// The version the daemon's document stands at, as far as this copy was
-    /// told: what a stream opening declares. A message this client appended
-    /// to the inbox puts the copy ahead of it, and a version with this
-    /// client's own writes in it is one the daemon never went through 鈥?
-    /// naming it would hand the document whole for every message.
-    daemon_vv: String,
+    /// The version the daemon last named: what this copy is known to share
+    /// with it, and so what a stream opening declares. This client's own
+    /// writes are not in it until the daemon has heard of them.
+    told: String,
 }
 
 /// What one update left of the answer being written.
@@ -1195,7 +855,9 @@ impl Replica {
 
     fn from_view(view: ConversationView) -> Result<Self, RideError> {
         let (order, rows, results) = index_of(&view);
-        let daemon_vv = view.version();
+        // Opened from a snapshot the daemon sent: what this copy holds is
+        // what the daemon stood at, until a frame says otherwise.
+        let told = view.version();
         Ok(Self {
             draft: view.draft_text(),
             view,
@@ -1203,7 +865,7 @@ impl Replica {
             rows,
             results,
             live: loro::awareness::EphemeralStore::new(i64::MAX / 2),
-            daemon_vv,
+            told,
         })
     }
 
@@ -1217,11 +879,9 @@ impl Replica {
     fn apply(
         &mut self,
         update: &[u8],
-        show: bool,
-        vv: &str,
     ) -> Result<(Vec<Uuid>, Vec<prompts::Model>, Writing), ApiError> {
         self.view.apply(update).map_err(settle)?;
-        self.daemon_vv = vv.to_string();
+        self.told = self.view.version();
         let held = self.order.len();
         let listed = self.view.order_len();
         // What the listing held, it still holds where it stood, and may have
@@ -1255,7 +915,7 @@ impl Replica {
             }
         }
         self.rows.extend(rows);
-        let bodies = if show { records } else { Vec::new() };
+        let bodies = records;
         let writing = self.writing();
         Ok((self.rows.clone(), bodies, writing))
     }
@@ -1284,7 +944,13 @@ impl Replica {
     /// go on from: the daemon's own version, not the one this copy stands at
     /// 鈥?its writes are its own, and no stream declares them.
     fn vv(&self) -> String {
-        self.daemon_vv.clone()
+        self.view.version()
+    }
+
+    /// The version the daemon last named, which is what this copy is known to
+    /// share with it: the one a stream opening declares.
+    fn told(&self) -> String {
+        self.told.clone()
     }
 
     /// Whether the copy holds the version `vv` the stream said the update
@@ -1318,6 +984,8 @@ impl Replica {
     }
 }
 
+/// Writes the commands a client offers into the store the agent's live state
+/// is kept in.
 /// Writes the commands a client offers into the store the agent's live state
 /// is kept in.
 fn put_commands<T: serde::Serialize>(store: &loro::awareness::EphemeralStore, commands: &T) {
@@ -1656,10 +1324,22 @@ impl Prompts {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// The version of the copy this client holds of `agent_id`: what a stream
-    /// opening declares, so the daemon answers only what is missing.
+    /// The version this client holds of `agent_id`: what a stream opening
+    /// declares, so the daemon answers only what is missing.
     pub fn version(&self, agent_id: &str) -> Option<String> {
         self.lock().get(agent_id).map(Replica::vv)
+    }
+
+    /// The version the daemon last said it stood at, which is the one a
+    /// stream opening declares.
+    ///
+    /// Not what this copy holds: a message this client wrote is in the copy
+    /// and not yet in the daemon's document, so a version naming it is one the
+    /// daemon never stood at — `export(updates)` from it answers nothing, and
+    /// every message would reopen the stream to be told the whole document.
+    /// A version the daemon named is one it can answer from.
+    pub fn told_version(&self, agent_id: &str) -> Option<String> {
+        self.lock().get(agent_id).map(Replica::told)
     }
 
     /// Whether the copy holds the version `vv` a stream said it stands at,
@@ -1671,7 +1351,7 @@ impl Prompts {
     }
 
     /// What the copy this client holds of `agent_id` stands beyond the
-    /// version `vv` — the daemon's own, said by a [`AgentEvent::Behind`] when
+    /// version `vv` — the daemon's own, said by a [`Frame::Behind`] when
     /// it stands behind what it once told: handed back, the two converge
     /// where this copy stands and the document never travels whole. None is
     /// a copy with nothing beyond to give.
@@ -1746,29 +1426,28 @@ impl Prompts {
         if self.held_rows(agent_id).is_some() {
             return Ok(());
         }
-        let mut events = self.listen(agent_id);
-        let first = events
-            .next()
-            .await
-            .ok_or_else(|| ApiError::Other("the agent's stream ended unsaid".into()))??;
-        let AgentEvent::Snapshot { bytes, .. } = first else {
-            return Err(ApiError::Other(
-                "the agent's stream did not open with a snapshot".into(),
-            ));
-        };
-        let Some(total) = bytes else {
-            return Err(ApiError::Other(
-                "the agent's stream carried no conversation".into(),
-            ));
-        };
-        let mut document = String::with_capacity(total);
-        while document.len() < total {
-            let Some(Ok(AgentEvent::Part { data })) = events.next().await else {
-                return Err(ApiError::Other("the agent's document stopped short".into()));
-            };
-            document.push_str(&data);
+        // No version is held, so the opening carries the document whole: the
+        // live state, then the document, then the word that it is all here.
+        let mut frames = self.listen(agent_id);
+        let mut document = None;
+        loop {
+            let frame = frames
+                .next()
+                .await
+                .ok_or_else(|| ApiError::Other("the agent's stream ended unsaid".into()))??;
+            match frame {
+                Frame::Live { .. } => {}
+                Frame::Update { update } => document = Some(update),
+                Frame::Ready { .. } => {
+                    let Some(update) = document else {
+                        return Err(ApiError::Other(
+                            "the agent's stream carried no conversation".into(),
+                        ));
+                    };
+                    return self.attach(agent_id, &update).await.map(|_| ());
+                }
+            }
         }
-        self.attach(agent_id, &document).await.map(|_| ())
     }
 
     /// What this client already holds of the agent's conversation, when it
@@ -1841,19 +1520,23 @@ impl Prompts {
         &self,
         agent_id: &str,
         update: &str,
-        vv: &str,
-    ) -> Result<(Vec<Uuid>, Vec<prompts::Model>, Writing, bool), ApiError> {
+    ) -> Result<(Vec<Uuid>, Vec<prompts::Model>, Writing), ApiError> {
         let update = decode(update)?;
-        let (rows, bodies, writing, caught) = {
+        // A copy this client does not hold yet is opened from the update
+        // itself: the first frame a conversation sent whole is the document,
+        // and there is nothing it could be applied to otherwise.
+        if !self.lock().contains_key(agent_id) {
+            self.attach(agent_id, &encode(&update)).await?;
+        }
+        let (rows, bodies, writing) = {
             let mut replicas = self.lock();
             let replica = replicas
                 .get_mut(agent_id)
                 .ok_or_else(|| ApiError::Other("the conversation was not read".into()))?;
-            let (rows, bodies, writing) = replica.apply(&update, true, vv)?;
-            (rows, bodies, writing, replica.holds(vv))
+            replica.apply(&update)?
         };
         self.keep_update(agent_id);
-        Ok((rows, bodies, writing, caught))
+        Ok((rows, bodies, writing))
     }
 
     /// The row the answer being written belongs to, whole: what a screen that
@@ -2188,7 +1871,7 @@ impl Prompts {
         // needs no socket of its own. What is still unsent when there is no
         // stream open waits, and the stream's next opening brings the flush.
         for (id, update) in batch {
-            let frame = ClientFrame::DocUpdate {
+            let frame = Frame::Update {
                 update: encode(&update),
             };
             match self.write_frame(agent_id, &frame) {
@@ -2221,8 +1904,8 @@ impl Prompts {
 
     /// Writes one frame over the agent's command socket, when it is there to
     /// take it: the socket may still be opening, and the caller retries.
-    fn write_frame(&self, slot: &str, frame: &ClientFrame) -> Result<(), ApiError> {
-        Ok(self.session.write(slot, serde_json::to_string(frame)?)?)
+    fn write_frame(&self, slot: &str, frame: &Frame) -> Result<(), ApiError> {
+        Ok(self.session.write(slot, frame.text()?)?)
     }
 
     /// The messages waiting in the conversation, as a screen lists them,
@@ -2391,32 +2074,30 @@ impl Prompts {
 
     /// The agent's document and its live state, and what moves in either.
     /// Every opening declares the version of this client's copy, so the
-    /// daemon answers what is missing and nothing else 鈥?or the document
-    /// whole when it cannot join that version, after which the stream opens
-    /// again with what it now holds.
-    pub fn events(&self, agent_id: &str) -> SseStream<AgentEvent> {
+    /// daemon answers what is missing and nothing else.
+    pub fn events(&self, agent_id: &str) -> SseStream<Frame> {
         self.stream(agent_id, agent_id)
     }
 
     /// The same stream, over a socket of its own: what taking a conversation
     /// whole reads. The screen's socket is never taken for it, so an opening
     /// never ends the stream the screen watches.
-    fn listen(&self, agent_id: &str) -> SseStream<AgentEvent> {
+    fn listen(&self, agent_id: &str) -> SseStream<Frame> {
         self.stream(agent_id, &whole_slot(agent_id))
     }
 
     /// The agent's stream at `slot`.
-    fn stream(&self, agent_id: &str, slot: &str) -> SseStream<AgentEvent> {
+    fn stream(&self, agent_id: &str, slot: &str) -> SseStream<Frame> {
         let path = format!("/api/agents/{agent_id}/socket");
         let prompts = self.clone();
         let agent_id = agent_id.to_string();
         self.session
-            .live_socket(slot, move || match prompts.version(&agent_id) {
+            .live_socket(slot, move || match prompts.told_version(&agent_id) {
                 Some(vv) => {
                     let vv = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(vv.as_bytes());
-                    format!("{path}?vv={vv}&proto=2")
+                    format!("{path}?vv={vv}")
                 }
-                None => format!("{path}?proto=2"),
+                None => path.clone(),
             })
     }
 
@@ -3145,148 +2826,5 @@ mod tests {
             );
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-    }
-
-    /// What the second protocol does instead of sending the document whole:
-    /// a client that stands ahead of a daemon that lost a window of writes
-    /// is told where the daemon stands, hands its beyond back as the write
-    /// any client's is, and the stream carries the two together — no
-    /// `Part`, no reopening, the one stream mends it.
-    #[tokio::test]
-    async fn a_daemon_behind_the_client_is_mended_not_refed() {
-        let provider = ride_runtime::config::Provider {
-            endpoint: ride_ai::ProviderConfig {
-                api_type: ride_ai::ApiType::OpenAiChatComplete,
-                base_url: "http://127.0.0.1:1".into(),
-                api_key: "stub".into(),
-                auth_style: ride_ai::AuthStyle::XApiKey,
-            },
-            models: [(
-                "stub-model".to_string(),
-                ride_runtime::config::Model::default(),
-            )]
-            .into(),
-        };
-        let mut config = ride_runtime::config::RideConfig::default();
-        config.providers.insert("stub".into(), provider);
-        let dir = tempfile::tempdir().unwrap();
-        let offered: ride_runtime::tools::Offered = Arc::new(|_, _| Vec::new());
-        let workspace = ride_runtime::Ride::open(dir.path(), config, |_| offered)
-            .await
-            .unwrap();
-        let made = workspace
-            .create_agent("alice", Some("stub-model"), None, None)
-            .await
-            .unwrap();
-        let alice = workspace.agent(&made.id).await.unwrap();
-
-        // The client's copy: the daemon's document, and a write of its own
-        // the daemon never took — the window a restart drops, standing in
-        // for the daemon that lost it.
-        let entry = ride_runtime::InboxEntry {
-            id: Uuid::now_v7(),
-            content: vec![ContentBlock::Text {
-                text: "the write a restart lost".into(),
-            }],
-            sent_at: Utc::now(),
-            taken: None,
-        };
-        let view = ride_runtime::ConversationView::open(&alice.history().snapshot().await.unwrap())
-            .unwrap();
-        let update = view.inbox_append(&entry).unwrap();
-        let held = view.version();
-
-        // The stream opens with the client ahead: no document travels.
-        let events = agent_events(
-            workspace.clone(),
-            alice.clone(),
-            Some(held.clone()),
-            "test",
-            true,
-        )
-        .await
-        .unwrap();
-        tokio::pin!(events);
-        let first = events.next().await.unwrap();
-        let AgentEvent::Snapshot { bytes, vv, .. } = &first else {
-            panic!("the stream opens with a snapshot");
-        };
-        assert_eq!(*bytes, None, "no document travels to a client ahead");
-        let daemon_stands = vv.clone();
-        let second = events.next().await.unwrap();
-        let AgentEvent::Behind { vv } = &second else {
-            panic!("the daemon says where it stands");
-        };
-        assert_eq!(*vv, daemon_stands);
-
-        // The client hands its beyond back — the write any client's is — and
-        // the one stream carries the two together: the op comes around as a
-        // conversation's move, and the version it names is the client's own.
-        alice.history().apply_remote(&update).await.unwrap();
-        let mended = tokio::time::timeout(std::time::Duration::from_secs(5), events.next())
-            .await
-            .expect("the mending frame in time")
-            .expect("the stream stays open");
-        let AgentEvent::Conversation { vv, .. } = &mended else {
-            panic!("the write comes around as a move");
-        };
-        assert_eq!(*vv, held, "the stream lands where the client stood");
-    }
-
-    /// The busy stream's binary frame carries what a text frame would, and
-    /// reads back to it: the same event, after the wire's round trip.
-    #[test]
-    fn a_rewrite_that_outlasts_its_window_waits_as_long_as_it_took() {
-        use std::time::Duration;
-        // A short write keeps the window: bursts still share one rewrite.
-        assert_eq!(keep_window(Duration::from_millis(5)), KEEP_WINDOW);
-        assert_eq!(keep_window(KEEP_WINDOW), KEEP_WINDOW);
-        // A write inside the window still fits in one: the window is not
-        // shortened to meet it.
-        assert_eq!(keep_window(Duration::from_millis(864)), KEEP_WINDOW);
-        // A write that outlasts the window — a conversation of tens of
-        // megabytes takes the better part of a second to export, and three
-        // cold — is not repeated every second: the wait grows to what it took.
-        assert_eq!(
-            keep_window(Duration::from_millis(1_500)),
-            Duration::from_millis(1_500)
-        );
-        // And one that costs more than the longest window is capped there.
-        assert_eq!(keep_window(Duration::from_secs(90)), KEEP_WINDOW_MOST);
-    }
-
-    #[test]
-    fn a_binary_frame_reads_back_to_its_event() {
-        let update = encode(b"\x00\x01loro-bytes");
-        let event = AgentEvent::Conversation {
-            update: update.clone(),
-            vv: r#"{"1":7}"#.to_string(),
-        };
-        let bytes = frame(&event).expect("a conversation frames");
-        assert_eq!(read_frame(&bytes), Some(event));
-        let event = AgentEvent::Ephemeral {
-            update: encode(b"live"),
-        };
-        let bytes = frame(&event).expect("an ephemeral frames");
-        assert_eq!(read_frame(&bytes), Some(event));
-    }
-
-    /// A frame a second protocol does not define — an opening, a part, a
-    /// behind — stays text: `frame` makes no bytes for it, and what does
-    /// arrive as bytes but reads no event is dropped, not fatal.
-    #[test]
-    fn what_the_second_protocol_does_not_frame_stays_text() {
-        assert!(frame(&AgentEvent::Behind { vv: "1".into() }).is_none());
-        assert!(
-            frame(&AgentEvent::Snapshot {
-                bytes: None,
-                vv: "1".into(),
-                ephemeral: String::new(),
-            })
-            .is_none()
-        );
-        assert!(read_frame(&[]).is_none());
-        assert!(read_frame(&[0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]).is_none());
-        assert!(read_frame(&[0x01, 0xff, 0xff]).is_none());
     }
 }
