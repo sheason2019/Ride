@@ -190,7 +190,8 @@ impl Session {
         }
     }
 
-    /// GET `path` and read its reply as bytes, for media.
+    /// GET `path` and read its reply as bytes: a conversation's document, an
+    /// exported bundle, a media file.
     pub async fn bytes(&self, path: &str) -> Result<Vec<u8>, ApiError> {
         let resp = self.send_authorized(Method::GET, path, None).await?;
         Ok(Self::success(resp).await?.bytes().await?.to_vec())
@@ -260,12 +261,12 @@ impl Session {
     }
 
     /// The event stream at `path()`, opened again whenever it ends: a stream
-    /// ends when its reader falls behind, and each opening states where the
-    /// reader stands — a version vector, say — so reopening is the normal way
-    /// back. A local session also starts this machine's embedded daemon if
-    /// none holds `daemon.lock`, so a client takes over the home after its
-    /// previous holder exited; a remote session never starts one. Only if
-    /// reopening after that still fails does the break come out as an error.
+    /// ends when its reader falls behind, so reopening is the normal way back,
+    /// and what it opens with is a fresh snapshot of where things stand. A
+    /// local session also starts this machine's embedded daemon if none holds
+    /// `daemon.lock`, so a client takes over the home after its previous
+    /// holder exited; a remote session never starts one. Only if reopening
+    /// after that still fails does the break come out as an error.
     pub(crate) fn live<T: DeserializeOwned + Send + 'static>(
         self: &Arc<Self>,
         path: impl Fn() -> String + Send + Sync + 'static,

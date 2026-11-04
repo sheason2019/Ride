@@ -78,13 +78,6 @@ pub fn doc_path(agent_id: &str, vv: Option<&str>) -> String {
     }
 }
 
-/// Does what one queued action asks, once it has reached the daemon.
-///
-/// The action is the client's, and nothing is sent back: what it became is in
-/// the document — the records a rewind left, the agent a fork made, the model
-/// the agent now runs on — and the client reads that from the copy it holds.
-/// Only a failure is said here, and only where a client can still be told:
-/// the queue entry stays, and the next pass tries it again.
 /// Whether `err` says the action can never do anything, however often it is
 /// tried: the question it answers is not one a run waits on, so no pass can
 /// land it. Kept, it would block everything behind it in the queue.
@@ -92,6 +85,13 @@ fn settles_nothing(err: &ServeError) -> bool {
     matches!(err, ServeError::Domain(RideError::UnknownQuestion { .. }))
 }
 
+/// Does what one queued action asks, once it has reached the daemon.
+///
+/// The action is the client's, and nothing is sent back: what it became is in
+/// the document — the records a rewind left, the agent a fork made, the model
+/// the agent now runs on — and the client reads that from the copy it holds.
+/// Only a failure is said here, and only where a client can still be told:
+/// the queue entry stays, and the next pass tries it again.
 async fn act(
     workspace: &Arc<Ride>,
     agent_id: &str,
@@ -131,17 +131,6 @@ async fn act(
     }
 }
 
-/// Takes a conversation's inbox in: each message waiting in the document is
-/// queued with the agent under the entry's own id, and the entry is then
-/// marked taken — it waits only for the take-in, whose write takes it out of
-/// the document and carries the message to every side as the document moved.
-/// The client that appended a message has shown it from the moment it landed
-/// in its own copy; this is where that wait ends. A message that cannot
-/// queue stays where it is, waiting for the next pass.
-///
-/// The mark is the whole of the guard against taking one message in twice:
-/// an entry whose mark a rewind undid is a message the undo brought back, to
-/// be taken in again — the run that answered it was undone with it.
 /// The guards against one message being taken in twice are two, and each
 /// owns one race:
 ///
@@ -192,6 +181,17 @@ fn claim_consuming(agent_id: &str) -> bool {
     true
 }
 
+/// Takes a conversation's inbox in: each message waiting in the document is
+/// queued with the agent under the entry's own id, and the entry is then
+/// marked taken — it waits only for the take-in, whose write takes it out of
+/// the document and carries the message to every side as the document moved.
+/// The client that appended a message has shown it from the moment it landed
+/// in its own copy; this is where that wait ends. A message that cannot
+/// queue stays where it is, waiting for the next pass.
+///
+/// The taken mark is the guard that survives between passes: an entry whose
+/// mark a rewind undid is a message the undo brought back, to be taken in
+/// again — the run that answered it was undone with it.
 async fn consume_inbox(
     workspace: &Arc<Ride>,
     agent_id: &str,
@@ -392,19 +392,17 @@ async fn watch_open(workspace: &Arc<Ride>, watching: &mut HashMap<String, loro::
 
 // ---- the serving end ----
 
-/// How long a stream holds a conversation's writes before one frame carries
-/// them: the first wake opens the window, the wakes a burst of writes sends
-/// behind it wait it out, and one export closes it. A busy answer writes a
-/// token at a time and would push a frame — an export, a serialization, a
-/// send — for each; merged, the most it can push is one frame a window,
-/// about sixty-two a second. The sixteen milliseconds are the disk side's
-/// own `KEEP_NOW_WINDOW` (in the history's conversation): a write waits
-/// there to share an fs write with its neighbours, so the frames a client
-/// reads arrive no faster than the durable writes that carry them, and the
-/// two windows close together. The merged frame loses nothing: updates are
-/// exported since the last frame's version and Loro folds them, so what a
-/// client lands on is what frame-by-frame would have left it, later and at
-/// once.
+/// How long a stream holds a conversation's writes before one `vv` says they
+/// happened: the first wake opens the window, the wakes a burst of writes
+/// sends behind it wait it out, and one version closes it. A busy answer
+/// writes a token at a time; unmerged, each would be a version of its own and
+/// a client would answer every one with a request, sixty-odd a second. The
+/// sixteen milliseconds are the disk side's own `KEEP_NOW_WINDOW` (in the
+/// history's conversation): a write waits there to share an fs write with its
+/// neighbours, so the versions a client reads arrive no faster than the
+/// durable writes behind them, and the two windows close together. Merging
+/// loses nothing: a version names a place in the document, not the ops that
+/// led there, so a client answering the last one has answered them all.
 const PUSH_WINDOW: std::time::Duration = std::time::Duration::from_millis(16);
 
 /// How long the taking of a new agent's conversation whole may wait for the
@@ -609,6 +607,15 @@ pub struct AssetsReply {
 /// `bytes` as a JSON string.
 fn encode(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// [`encode`] backwards: the bytes a body or a live state carried. Both ends
+/// use it — the daemon reading what a client uploaded, a client reading what a
+/// pull answered — so it sits beside the encoding, not with either.
+fn decode(text: &str) -> Result<Vec<u8>, ApiError> {
+    base64::engine::general_purpose::STANDARD
+        .decode(text)
+        .map_err(|err| ApiError::Other(format!("conversation: {err}")))
 }
 
 /// The sizes of the images the records `ids` name, for a client that reads
@@ -1111,22 +1118,7 @@ fn unopened() -> ApiError {
     ApiError::Other("the conversation has not been read yet".into())
 }
 
-fn decode(text: &str) -> Result<Vec<u8>, ApiError> {
-    base64::engine::general_purpose::STANDARD
-        .decode(text)
-        .map_err(|err| ApiError::Other(format!("conversation: {err}")))
-}
-
-/// `update` as the log it joins holds it: base64 and a newline, so no byte
-/// of it can pass for the end of a line and a write cut short is a line that
-/// does not decode.
-/// Writes what [`Prompts::keep_update`] names, away from the stream that
-/// made it: the copy in memory is what moved, and the snapshot on disk
-/// follows at most [`KEEP_WINDOW`] behind — the document whole, rewritten,
-/// never a log replayed. What the window still holds when the client dies is
-/// lost: the snapshot is a cache of what the daemon holds, and the next
-/// stream rebuilds it.
-/// How long a moved copy waits for the snapshot that carries it: frames that
+/// How long a moved copy waits for the snapshot that carries it: updates that
 /// arrive together — a burst of follow-ups — share one rewrite.
 const KEEP_WINDOW: std::time::Duration = std::time::Duration::from_secs(1);
 
@@ -1144,6 +1136,12 @@ fn keep_window(took: std::time::Duration) -> std::time::Duration {
     took.clamp(KEEP_WINDOW, KEEP_WINDOW_MOST)
 }
 
+/// Writes what [`Prompts::keep_update`] names, away from the request that
+/// took it: the copy in memory is what moved, and the snapshot on disk
+/// follows at most [`KEEP_WINDOW`] behind — the document whole, rewritten,
+/// never a log replayed. What the window still holds when the client dies is
+/// lost: the snapshot is a cache of what the daemon holds, and the next pull
+/// rebuilds it.
 async fn keep_updates(
     cache: Cache,
     replicas: Arc<std::sync::Mutex<HashMap<String, Replica>>>,
