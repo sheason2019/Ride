@@ -60,6 +60,18 @@ staging on another task's behalf, no resetting what you did not commit. Clean
 the worktree up when you are done. Every commit must build: `cargo check
 --tests` on the tree you are about to hand over.
 
+## A big change lands on a branch first
+
+A fix lands on `main` as soon as it is made. A change that is not a fix — a
+different library, a different protocol, a different shape of the code — lands
+on a branch, and `main` moves only once the user has looked at it. The
+difference is what the tests cannot answer: a measurement says a renderer got
+four times cheaper and says nothing about whether the page still reads right,
+and only the user can say that.
+
+Say which it is before starting, so the branch exists from the first commit
+rather than being cut out of `main` afterwards.
+
 ## cargo check only
 
 Use `cargo check` to verify compilation. Do not run `cargo build` and do not run
