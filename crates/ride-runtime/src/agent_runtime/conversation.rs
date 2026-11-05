@@ -360,8 +360,8 @@ impl Conversation {
             let dir = dir.clone();
             move || {
                 let (doc, logged) = read_doc(&dir)?;
-                let migrated = migrate_sequence(&doc, &dir)?;
-                let dropped = drop_marks(&doc, &dir)?;
+                let migrated = migrate_sequence(&doc, Some(&dir))?;
+                let dropped = drop_marks(&doc, Some(&dir))?;
                 Ok::<_, RideError>((doc, logged, migrated || dropped))
             }
         })
@@ -539,8 +539,8 @@ impl Conversation {
         // A save imported from an older keeping is in the old shape: it is
         // rewritten here, as an open rewrites one, so the file this leaves is
         // the shape this version writes.
-        migrate_sequence(&doc, &dir)?;
-        drop_marks(&doc, &dir)?;
+        migrate_sequence(&doc, Some(&dir))?;
+        drop_marks(&doc, Some(&dir))?;
         let conversation = Self {
             doc: Arc::new(doc),
             dir,
@@ -1521,7 +1521,7 @@ fn import_log(doc: &LoroDoc, path: &Path) -> Result<(), RideError> {
 ///
 /// The snapshot as it stood is kept beside the new one first, and only when no
 /// Takes the marks a rewind left out of the document: nothing reads them.
-fn drop_marks(doc: &LoroDoc, dir: &Path) -> Result<bool, RideError> {
+fn drop_marks(doc: &LoroDoc, dir: Option<&Path>) -> Result<bool, RideError> {
     let marks = doc.get_list("marks");
     let len = marks.len();
     if len == 0 {
@@ -1534,24 +1534,28 @@ fn drop_marks(doc: &LoroDoc, dir: &Path) -> Result<bool, RideError> {
 }
 
 /// backup is there already, so a second open rewrites nothing.
-fn migrate_sequence(doc: &LoroDoc, dir: &Path) -> Result<bool, RideError> {
+fn migrate_sequence(doc: &LoroDoc, dir: Option<&Path>) -> Result<bool, RideError> {
     // A document of the shape this version writes has records of its own, and
     // nothing to migrate. An older one names them in `order`, in one of three
     // shapes, and that is what is read here.
     let prompts = doc.get_list(PROMPTS);
     let order = if prompts.len() > 0 {
-        prompts
+        prompts.clone()
     } else {
         doc.get_list("order")
     };
     let shape = match order.get(0) {
         Some(loro::ValueOrContainer::Container(Container::Map(entry))) => {
             if entry.get("prompt").is_some() {
-                // The record itself: this is the shape the conversation is
-                // kept in, and nothing is migrated.
-                return Ok(false);
-            }
-            if entry.get(META).is_some() {
+                // This entry carries the record's fields. Whether its content
+                // is here or still in the map an older build kept it in says
+                // which shape this is.
+                if content_is_kept_apart(&entry, doc) {
+                    Shape::Indexed
+                } else {
+                    return migrate_text(doc, dir);
+                }
+            } else if entry.get(META).is_some() {
                 // A record whose fields sit under `meta` and content beside.
                 Shape::Nested
             } else if entry.get(ID).is_some() {
@@ -1611,6 +1615,56 @@ fn migrate_sequence(doc: &LoroDoc, dir: &Path) -> Result<bool, RideError> {
     Ok(true)
 }
 
+/// Whether a record's content is still in the map an older build kept it in:
+/// the entry names the record and holds none of its content.
+fn content_is_kept_apart(entry: &LoroMap, doc: &LoroDoc) -> bool {
+    let empty = match entry.get(BLOCKS) {
+        None => true,
+        Some(loro::ValueOrContainer::Container(Container::List(list))) => list.len() == 0,
+        _ => false,
+    };
+    empty && doc.get_map("records").len() > 0
+}
+
+/// Gives every block's text the container a stream appends into: an older
+/// write kept it as a plain field, and a reader that draws the answer reads
+/// the container. Answers whether anything moved.
+fn migrate_text(doc: &LoroDoc, dir: Option<&Path>) -> Result<bool, RideError> {
+    let prompts = doc.get_list(PROMPTS);
+    let mut moved = false;
+    for at in 0..prompts.len() {
+        let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = prompts.get(at) else {
+            continue;
+        };
+        let Some(loro::ValueOrContainer::Container(Container::List(blocks))) = entry.get(BLOCKS)
+        else {
+            continue;
+        };
+        for index in 0..blocks.len() {
+            let Some(loro::ValueOrContainer::Container(Container::Map(block))) = blocks.get(index)
+            else {
+                continue;
+            };
+            let Some(loro::ValueOrContainer::Value(loro::LoroValue::String(text))) =
+                block.get(TEXT)
+            else {
+                continue;
+            };
+            if !moved {
+                backup_before_results(doc, dir)?;
+            }
+            block.delete(TEXT).map_err(corrupt)?;
+            let held = block.ensure_mergeable_text(TEXT).map_err(corrupt)?;
+            held.insert(0, text.as_str()).map_err(corrupt)?;
+            moved = true;
+        }
+    }
+    if moved {
+        doc.commit();
+    }
+    Ok(moved)
+}
+
 /// Which shape a document's sequence is in, before it is migrated.
 #[allow(dead_code)]
 enum Shape {
@@ -1626,7 +1680,11 @@ enum Shape {
 /// migration that went wrong is a file away, not a conversation lost. A
 /// backup already there is left as it stands — an earlier migration's, and
 /// the version that document was read from.
-fn backup_before_results(doc: &LoroDoc, dir: &Path) -> Result<(), RideError> {
+fn backup_before_results(doc: &LoroDoc, dir: Option<&Path>) -> Result<(), RideError> {
+    // A copy read in memory has no file of its own to keep a backup beside.
+    let Some(dir) = dir else {
+        return Ok(());
+    };
     let backup = dir.join(BACKUP_BEFORE_RESULTS);
     if backup.exists() {
         return Ok(());
@@ -1677,6 +1735,10 @@ impl ConversationView {
     pub fn open(snapshot: &[u8]) -> Result<Self, RideError> {
         let doc = LoroDoc::new();
         doc.import(snapshot).map_err(corrupt)?;
+        // A copy is read by the shape this version writes: what an older
+        // build kept is taken in here, in memory. Nothing on disk is touched —
+        // the file it was read from is not this copy's to write.
+        migrate_sequence(&doc, None)?;
         Ok(Self { doc: Arc::new(doc) })
     }
 
@@ -1687,7 +1749,7 @@ impl ConversationView {
         let doc = LoroDoc::new();
         doc.import(snapshot)
             .map_err(|err| RideError::Corrupt(format!("conversation snapshot: {err}")))?;
-        migrate_sequence(&doc, dir.as_ref())?;
+        migrate_sequence(&doc, Some(dir.as_ref()))?;
         doc.export(ExportMode::Snapshot)
             .map_err(|err| RideError::Corrupt(format!("conversation export: {err}")))
     }
@@ -2474,27 +2536,28 @@ fn state_at(meta: &LoroMap) -> State {
 /// A record as its own map holds it: its fields, then its content. A control
 /// or a notice carries its content in its fields and has none of its own.
 fn record_of(map: &LoroMap) -> Option<prompts::Model> {
-    // A record is one map: its fields and its content sit together, so
-    // nothing is nested under a `meta` of its own and nothing is looked up.
-    // A document written before that shape keeps its fields under `meta`,
-    // and is read the same way from there.
-    let map = &map_at(map, META).unwrap_or_else(|| map.clone());
+    // A record is one map: its fields and its content sit together. A document
+    // written before that shape keeps its fields under `meta` and its content
+    // beside them, on the record — so the fields are read from where they are
+    // and the content from where it is, and neither is looked for twice.
+    let fields = map_at(map, META).unwrap_or_else(|| map.clone());
     let mut model = prompts::Model {
-        id: uuid_at(map, "id")?,
-        parent_id: uuid_at(map, "parent_id"),
-        created_at: time_at(map, "created_at")?,
-        sender: sender_of(map),
-        prompt: prompt_of(map)
-            .or_else(|| prompt_of(&map_at(map, META).unwrap_or_else(|| map.clone())))?,
-        input_tokens: u32_at(map, "input_tokens"),
-        output_tokens: u32_at(map, "output_tokens"),
-        cache_read_tokens: u32_at(map, "cache_read_tokens"),
-        cache_write_tokens: u32_at(map, "cache_write_tokens"),
-        state: state_at(map),
-        thinking_started_at: time_at(map, "thinking_started_at"),
-        thinking_ended_at: time_at(map, "thinking_ended_at"),
+        id: uuid_at(&fields, "id")?,
+        parent_id: uuid_at(&fields, "parent_id"),
+        created_at: time_at(&fields, "created_at")?,
+        sender: sender_of(&fields),
+        prompt: prompt_of(&fields)?,
+        input_tokens: u32_at(&fields, "input_tokens"),
+        output_tokens: u32_at(&fields, "output_tokens"),
+        cache_read_tokens: u32_at(&fields, "cache_read_tokens"),
+        cache_write_tokens: u32_at(&fields, "cache_write_tokens"),
+        state: state_at(&fields),
+        thinking_started_at: time_at(&fields, "thinking_started_at"),
+        thinking_ended_at: time_at(&fields, "thinking_ended_at"),
     };
     if let Some(content) = content_mut(&mut model.prompt) {
+        // The blocks are the record's own, whether the fields sat under `meta`
+        // or on the record itself.
         *content = blocks_of(map);
     }
     Some(model)
@@ -2753,17 +2816,13 @@ fn block_of(value: loro::ValueOrContainer) -> Option<ContentBlock> {
     };
     Some(match string_at(&block, "type")?.as_str() {
         "text" => ContentBlock::Text {
-            text: text_container(&block)
-                .map(|text| text.to_string())
-                .unwrap_or_default(),
+            text: block_text(&block),
         },
         "image" => ContentBlock::Image {
             source: image_source(&block)?,
         },
         "thinking" => ContentBlock::Thinking(Thinking {
-            text: text_container(&block)
-                .map(|text| text.to_string())
-                .unwrap_or_default(),
+            text: block_text(&block),
             signature: string_at(&block, "signature"),
         }),
         "tool_call" | "tool_use" => ContentBlock::ToolCall(ToolCall {
@@ -2852,6 +2911,18 @@ fn blocks_of(map: &LoroMap) -> Vec<ContentBlock> {
 }
 
 /// The text a record is writing, when it has one.
+
+/// What a block says: the container a stream appends into, or the plain field
+/// an older write kept it as. A migration reads the second and writes the
+/// first, so neither shape is read twice.
+fn block_text(map: &LoroMap) -> String {
+    match map.get(TEXT) {
+        Some(loro::ValueOrContainer::Container(Container::Text(text))) => text.to_string(),
+        Some(loro::ValueOrContainer::Value(loro::LoroValue::String(text))) => text.to_string(),
+        _ => String::new(),
+    }
+}
+
 fn text_container(map: &LoroMap) -> Option<LoroText> {
     match map.get(TEXT)? {
         loro::ValueOrContainer::Container(Container::Text(text)) => Some(text),
@@ -3561,10 +3632,13 @@ mod tests {
         );
         let ids: Vec<u128> = reopened.entries().iter().map(|r| r.id.as_u128()).collect();
         assert_eq!(ids, [1, 2, 3, 4, 5], "a second open rewrites nothing");
-        // The backup is the one the first migration took: the old shape.
-        let kept = ConversationView::open(&std::fs::read(backup).unwrap()).unwrap();
+        // The backup is the one the first migration took: the old shape, read
+        // from the bytes themselves rather than through a copy that would take
+        // them in on the way.
+        let raw = LoroDoc::new();
+        raw.import(&std::fs::read(backup).unwrap()).unwrap();
         assert_eq!(
-            raw_order_ids(&kept.doc),
+            raw_order_ids(&raw),
             [1, 2, 3, 4, 5].map(|n: u128| Uuid::from_u128(n).to_string()),
             "the backup still holds the shape the migration found"
         );

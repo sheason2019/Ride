@@ -2106,10 +2106,21 @@ pub fn put_a_record(entry: &loro::LoroMap, record: &prompts::Model) -> Result<()
                 let item = held
                     .push_container(loro::LoroMap::new())
                     .map_err(loro_error)?;
-                if let serde_json::Value::Object(block_fields) = block {
-                    for (key, field) in block_fields {
-                        put_value(&item, key, field)?;
+                let serde_json::Value::Object(block_fields) = block else {
+                    continue;
+                };
+                for (key, field) in block_fields {
+                    // A block's text is a container a stream appends into, not
+                    // a field: written the way a record writes one, so a
+                    // reader finds it where a reader looks.
+                    if key == "text"
+                        && let serde_json::Value::String(text) = field
+                    {
+                        let held = item.ensure_mergeable_text("text").map_err(loro_error)?;
+                        held.insert(0, text).map_err(loro_error)?;
+                        continue;
                     }
+                    put_value(&item, key, field)?;
                 }
             }
         }
