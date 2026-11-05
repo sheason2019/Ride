@@ -1502,15 +1502,6 @@ pub struct DraftText {
 #[derive(Debug, Clone)]
 pub struct ConversationView {
     doc: Arc<LoroDoc>,
-    /// The whole listing, and the version it was read at.
-    ///
-    /// A streamed answer moves the document sixty times a second, and each
-    /// move asks two things of the listing: how long it is, and what stands at
-    /// a place. Reading either by unfolding the sequence costs a map lookup
-    /// per record — a quarter of a second on a conversation of twelve
-    /// thousand — and both are asked once per frame. The sequence only changes
-    /// when the document does, so it is read once per version.
-    listing: Arc<Mutex<Option<(String, Arc<Vec<Uuid>>)>>>,
 }
 
 impl ConversationView {
@@ -1518,10 +1509,7 @@ impl ConversationView {
     pub fn open(snapshot: &[u8]) -> Result<Self, RideError> {
         let doc = LoroDoc::new();
         doc.import(snapshot).map_err(corrupt)?;
-        Ok(Self {
-            doc: Arc::new(doc),
-            listing: Arc::default(),
-        })
+        Ok(Self { doc: Arc::new(doc) })
     }
 
     /// Applies the history the daemon sent since what is held.
@@ -1706,43 +1694,6 @@ impl ConversationView {
             .collect()
     }
 
-    /// The whole listing: every record id depth first, the rows a screen
-    /// lists, and the results each call answered — from one walk over the
-    /// records.
-    ///
-    /// Asking for the three separately walked them three times, and the walk
-    /// is a map lookup per row: on a conversation of twelve thousand that is
-    /// half a second, paid once per open.
-    pub fn listing(
-        &self,
-    ) -> (
-        Vec<Uuid>,
-        Vec<Uuid>,
-        std::collections::HashMap<Uuid, Vec<Uuid>>,
-    ) {
-        let records = self.doc.get_map(RECORDS);
-        let mut walked: Vec<Uuid> = Vec::new();
-        let mut results: std::collections::HashMap<Uuid, Vec<Uuid>> =
-            std::collections::HashMap::new();
-        for id in order_ids_of(&self.doc) {
-            let Ok(call) = Uuid::parse_str(&id) else {
-                continue;
-            };
-            let held = results_under(&records, &id);
-            if !held.is_empty() {
-                results.insert(
-                    call,
-                    held.iter()
-                        .filter_map(|id| Uuid::parse_str(id).ok())
-                        .collect(),
-                );
-            }
-            push_ids_under(&records, &id, &mut walked);
-        }
-        let rows = self.rows();
-        (walked, rows, results)
-    }
-
     /// The tool results each call answered, by the call's own id: what a row
     /// draws inside the card of its call. Read off the calls' own lists, so
     /// nothing is asked of the records themselves.
@@ -1764,56 +1715,6 @@ impl ConversationView {
             );
         }
         results
-    }
-
-    /// What each record is, by id, without reading a single one of them
-    /// whole: the id, whether it is a tool result, and the call it answers.
-    /// The blocks are the bulk of a record, and a conversation a long one
-    /// keeps thousands — reading every one of them to learn which are results
-    /// is what made opening a conversation cost more the longer it had run.
-    /// The role that makes a result, and the call it names, are each one
-    /// field of the record's own map: the rest of it is never built.
-    pub fn index(&self) -> Vec<(Uuid, bool, Option<Uuid>)> {
-        record_ids_of(&self.doc)
-            .iter()
-            .filter_map(|id| {
-                let uuid = Uuid::parse_str(id).ok()?;
-                let map = record_map_of(&self.doc, id)?;
-                let is_result = is_result_id(&self.doc, id);
-                let parent = field_data(&map, "parent_id")
-                    .and_then(|parent| serde_json::from_value::<Option<Uuid>>(parent).ok())
-                    .flatten();
-                Some((uuid, is_result, parent))
-            })
-            .collect()
-    }
-
-    /// The whole listing, read once per version of the document.
-    ///
-    /// A streamed answer moves the document sixty times a second, and each
-    /// move asks the listing how long it is and what stands at a place.
-    /// Unfolding the sequence answers that with a map lookup per record — a
-    /// quarter of a second on a conversation of twelve thousand. The sequence
-    /// changes only when the document does, so it is read once and kept until
-    /// the version moves.
-    fn sequence(&self) -> Arc<Vec<Uuid>> {
-        let version = self.version();
-        if let Ok(held) = self.listing.lock()
-            && let Some((at, ids)) = held.as_ref()
-            && at == &version
-        {
-            return Arc::clone(ids);
-        }
-        let ids = Arc::new(
-            record_ids_of(&self.doc)
-                .iter()
-                .filter_map(|id| Uuid::parse_str(id).ok())
-                .collect::<Vec<Uuid>>(),
-        );
-        if let Ok(mut held) = self.listing.lock() {
-            *held = Some((version, Arc::clone(&ids)));
-        }
-        ids
     }
 
     /// How many records the conversation's sequence holds.
@@ -2077,35 +1978,6 @@ fn raw_order_ids(doc: &LoroDoc) -> Vec<String> {
 /// appended, results included. Reading it is reading one list.
 fn record_ids_of(doc: &LoroDoc) -> Vec<String> {
     order_ids_of(doc)
-}
-
-/// The results `id` lists, read from the records' own map.
-fn results_under(records: &LoroMap, id: &str) -> Vec<String> {
-    let Some(loro::ValueOrContainer::Container(Container::Map(map))) = records.get(id) else {
-        return Vec::new();
-    };
-    match map.get(RESULTS) {
-        Some(loro::ValueOrContainer::Container(Container::List(list))) => (0..list.len())
-            .filter_map(|at| list.get(at))
-            .filter_map(|item| match item {
-                loro::ValueOrContainer::Value(loro::LoroValue::String(id)) => Some(id.to_string()),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
-/// Pushes `id` and, behind it, everything it lists as a result, as uuids: the
-/// same walk as [`push_record_ids`], from a map already in hand.
-fn push_ids_under(records: &LoroMap, id: &str, ids: &mut Vec<Uuid>) {
-    let Ok(parsed) = Uuid::parse_str(id) else {
-        return;
-    };
-    ids.push(parsed);
-    for result in results_under(records, id) {
-        push_ids_under(records, &result, ids);
-    }
 }
 
 /// Pushes `id` and, behind it, every record it lists as a result, depth
