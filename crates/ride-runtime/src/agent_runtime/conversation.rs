@@ -140,9 +140,13 @@ const PERSONA_STATE: &str = "persona";
 const MEMORY_TREE: &str = "memory";
 
 #[derive(Clone)]
-pub(crate) struct Conversation {
+pub struct Conversation {
     doc: Arc<LoroDoc>,
-    dir: PathBuf,
+    /// Where the document is kept, when it is: a copy read from a snapshot the
+    /// daemon sent has none, and nothing on disk is its to write. One type for
+    /// both, since what a copy does — read a place, walk the rows, take its
+    /// inbox — is what the file-backed one does, and only the writing differs.
+    dir: Option<PathBuf>,
     /// One writer at a time: two writes must not interleave.
     writing: Arc<tokio::sync::Mutex<()>>,
     /// The snapshot's own bookkeeping: whether the document holds what the
@@ -157,6 +161,14 @@ pub(crate) struct Conversation {
     /// containers themselves, held rather than looked for. A token goes into
     /// the text it opened, and nothing is found again to write it.
     open: Arc<Mutex<Option<Open>>>,
+}
+
+impl std::fmt::Debug for Conversation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Conversation")
+            .field("dir", &self.dir)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The record being written, and the block of it that is streaming: the
@@ -347,6 +359,28 @@ struct Snap {
 
 impl Conversation {
     /// Opens the conversation kept under `dir`, or a new one if there is none.
+    /// The conversation `snapshot` holds, whole: a copy read from bytes
+    /// rather than from a file, with none of the writing a kept one has. It is
+    /// the same type, because what a copy does — read a place, walk the rows,
+    /// take its inbox — is what the kept one does; only the writing differs,
+    /// and a copy has no directory to write to.
+    pub fn open_snapshot(snapshot: &[u8]) -> Result<Self, RideError> {
+        let doc = LoroDoc::new();
+        doc.import(snapshot).map_err(corrupt)?;
+        // A copy is read by the shape this version writes: what an older build
+        // kept is taken in here, in memory. Nothing on disk is touched — the
+        // file it was read from is not this copy's to write.
+        migrate_sequence(&doc, None)?;
+        Ok(Self {
+            doc: Arc::new(doc),
+            dir: None,
+            writing: Arc::default(),
+            snap: Arc::default(),
+            writer: Writer::start(),
+            open: Arc::default(),
+        })
+    }
+
     pub(crate) async fn open(dir: impl AsRef<Path>) -> Result<Self, RideError> {
         let dir = dir.as_ref().to_path_buf();
         // Reading the snapshot back and applying it is one stretch of
@@ -369,7 +403,7 @@ impl Conversation {
         .map_err(|err| RideError::Io(std::io::Error::other(err.to_string())))??;
         let conversation = Self {
             doc: Arc::new(doc),
-            dir,
+            dir: Some(dir),
             writing: Arc::default(),
             snap: Arc::default(),
             writer: Writer::start(),
@@ -379,7 +413,9 @@ impl Conversation {
         // one file stands for the conversation from here on.
         if logged {
             conversation.write_durable_now().await?;
-            let _ = tokio::fs::remove_file(conversation.dir.join(UPDATES)).await;
+            if let Some(dir) = &conversation.dir {
+                let _ = tokio::fs::remove_file(dir.join(UPDATES)).await;
+            }
         }
         // A migrated document is the shape this version writes, and the file
         // beside it is the old one: written once, now, so the next process
@@ -423,10 +459,8 @@ impl Conversation {
         let at = prompts.len();
         let entry = prompts.push_container(LoroMap::new()).map_err(corrupt)?;
         self.write_record(&entry, record)?;
-        self.doc
-            .get_map(LAST)
-            .insert(LAST, record.id.to_string())
-            .map_err(corrupt)?;
+        // The record written is the last the list holds: a reader wanting the
+        // end reads the last place, not a second copy of its id.
         Ok((at, entry))
     }
 
@@ -543,7 +577,7 @@ impl Conversation {
         drop_marks(&doc, Some(&dir))?;
         let conversation = Self {
             doc: Arc::new(doc),
-            dir,
+            dir: Some(dir),
             writing: Arc::default(),
             snap: Arc::default(),
             writer: Writer::start(),
@@ -553,7 +587,7 @@ impl Conversation {
     }
 
     /// The whole conversation, oldest first.
-    pub(crate) fn entries(&self) -> Vec<prompts::Model> {
+    pub fn entries(&self) -> Vec<prompts::Model> {
         entries_of(&self.doc)
     }
 
@@ -568,7 +602,7 @@ impl Conversation {
     }
 
     /// The persona the document holds.
-    pub(crate) fn persona(&self) -> Option<crate::ride::self_state::PersonaState> {
+    pub fn persona(&self) -> Option<crate::ride::self_state::PersonaState> {
         persona_of(&self.doc)
     }
 
@@ -590,7 +624,7 @@ impl Conversation {
     }
 
     /// The memory tree the document holds, by name.
-    pub(crate) fn memory(&self) -> Vec<crate::ride::self_state::MemoryNode> {
+    pub fn memory(&self) -> Vec<crate::ride::self_state::MemoryNode> {
         memory_of(&self.doc)
     }
 
@@ -602,7 +636,7 @@ impl Conversation {
     }
 
     /// The log entries the document holds, oldest first.
-    pub(crate) fn logs(&self) -> Vec<LogEntry> {
+    pub fn logs(&self) -> Vec<LogEntry> {
         logs_of(&self.doc)
     }
 
@@ -785,7 +819,7 @@ impl Conversation {
 
     /// The answer being written, as it is now.
     #[cfg(test)]
-    pub(crate) fn draft(&self) -> Option<prompts::Model> {
+    pub fn draft(&self) -> Option<prompts::Model> {
         draft_of(&self.doc)
     }
 
@@ -799,13 +833,13 @@ impl Conversation {
     }
 
     /// The record `id`, if it is in the conversation.
-    pub(crate) fn record(&self, id: Uuid) -> Option<prompts::Model> {
+    pub fn record(&self, id: Uuid) -> Option<prompts::Model> {
         record_in(&self.doc, &id.to_string())
     }
 
     /// The whole conversation as a document, history and all: what a client
     /// that holds none reads.
-    pub(crate) fn snapshot(&self) -> Result<Vec<u8>, RideError> {
+    pub fn snapshot(&self) -> Result<Vec<u8>, RideError> {
         self.doc
             .export(ExportMode::Snapshot)
             .map_err(|err| RideError::Corrupt(format!("conversation export: {err}")))
@@ -860,14 +894,14 @@ impl Conversation {
     }
 
     /// What the document holds, as a version vector a client keeps.
-    pub(crate) fn version(&self) -> String {
+    pub fn version(&self) -> String {
         serde_json::to_string(&self.doc.state_vv()).unwrap_or_default()
     }
 
     /// The history since `from`, the version vector a client holds: what one
     /// that fell behind catches up with. Nothing is a client already at the
     /// document's version.
-    pub(crate) fn updates_since(&self, from: &str) -> Result<Vec<u8>, RideError> {
+    pub fn updates_since(&self, from: &str) -> Result<Vec<u8>, RideError> {
         Ok(self.updates_since_version(from)?.0)
     }
 
@@ -917,12 +951,15 @@ impl Conversation {
     /// Appends `entry` to the conversation's inbox: the message waits for
     /// its take-in from here on, and what the append wrote reaches every
     /// side as the document moved.
-    pub(crate) fn inbox_append(&self, entry: &InboxEntry) -> Result<(), RideError> {
+    pub fn inbox_append(&self, entry: &InboxEntry) -> Result<Vec<u8>, RideError> {
+        let before = self.doc.state_vv();
         let text = serde_json::to_string(entry)
             .map_err(|err| RideError::Corrupt(format!("inbox entry: {err}")))?;
         self.doc.get_list(INBOX).push(text).map_err(corrupt)?;
         self.doc.commit();
-        Ok(())
+        self.doc
+            .export(ExportMode::updates(&before))
+            .map_err(|err| RideError::Corrupt(format!("inbox update: {err}")))
     }
 
     /// Takes every entry out of the conversation's inbox: what a rewind
@@ -1151,9 +1188,12 @@ impl Conversation {
     /// note — a revert, a fork's fresh copy — has no note to go by, so the
     /// write is never skipped.
     async fn write_durable_now(&self) -> Result<(), RideError> {
+        let Some(dir) = self.dir.clone() else {
+            return Ok(());
+        };
         let _writer = self.writing.lock().await;
         self.writer
-            .hand_over_and_wait(self.doc.clone(), self.dir.clone())
+            .hand_over_and_wait(self.doc.clone(), dir)
             .await?;
         self.snap.lock().expect("snap lock poisoned").written = Some(Instant::now());
         Ok(())
@@ -1164,7 +1204,10 @@ impl Conversation {
     /// than a hundred milliseconds of CPU and disk work, and doing it here
     /// would hold a runtime worker the stream of tokens also needs.
     async fn write_durable(&self) -> Result<(), RideError> {
-        self.writer.hand_over(self.doc.clone(), self.dir.clone());
+        let Some(dir) = self.dir.clone() else {
+            return Ok(());
+        };
+        self.writer.hand_over(self.doc.clone(), dir);
         self.snap.lock().expect("snap lock poisoned").written = Some(Instant::now());
         Ok(())
     }
@@ -1172,12 +1215,15 @@ impl Conversation {
     /// [`Self::write_durable`], run in place for a test: the same document
     /// to the same file, none of the waiting a window adds.
     fn write_now(&self) -> Result<(), RideError> {
+        let Some(dir) = self.dir.as_ref() else {
+            return Ok(());
+        };
         let bytes = self
             .doc
             .export(ExportMode::Snapshot)
             .map_err(|err| RideError::Corrupt(format!("conversation export: {err}")))?;
-        std::fs::create_dir_all(&self.dir)?;
-        std::fs::write(self.dir.join(SNAPSHOT), bytes)?;
+        std::fs::create_dir_all(dir)?;
+        std::fs::write(dir.join(SNAPSHOT), bytes)?;
         let mut snap = self.snap.lock().expect("snap lock poisoned");
         snap.dirty = false;
         snap.written = Some(Instant::now());
@@ -1305,6 +1351,316 @@ impl Conversation {
     /// Where the message `id` stands in the inbox, when it is there.
     fn inbox_position(&self, id: &str) -> Option<usize> {
         inbox_position_of(&self.doc, id)
+    }
+
+    /// The conversation `snapshot` holds, migrated to the shape this version
+    /// writes: what a document read from an older build needs before it can be
+    /// drawn. Answers the bytes as they now stand.
+    pub fn migrate(snapshot: &[u8], dir: impl AsRef<Path>) -> Result<Vec<u8>, RideError> {
+        let doc = LoroDoc::new();
+        doc.import(snapshot)
+            .map_err(|err| RideError::Corrupt(format!("conversation snapshot: {err}")))?;
+        migrate_sequence(&doc, Some(dir.as_ref()))?;
+        doc.export(ExportMode::Snapshot)
+            .map_err(|err| RideError::Corrupt(format!("conversation export: {err}")))
+    }
+    /// Applies the history the daemon sent since what is held.
+    pub fn apply(&self, update: &[u8]) -> Result<(), RideError> {
+        self.doc.import(update).map_err(corrupt)?;
+        Ok(())
+    }
+    /// Whether this copy holds the version `vv` — a JSON version vector — or
+    /// more: what a stream that said the update leaves it here comes to.
+    pub fn holds(&self, vv: &str) -> bool {
+        serde_json::from_str::<VersionVector>(vv).is_ok_and(|vv| {
+            matches!(
+                self.doc.state_vv().partial_cmp(&vv),
+                Some(std::cmp::Ordering::Equal | std::cmp::Ordering::Greater)
+            )
+        })
+    }
+    /// The messages waiting in the conversation's inbox, oldest first: what
+    /// this copy holds, the daemon's take-ins included as far as they came.
+    pub fn inbox(&self) -> Vec<InboxEntry> {
+        inbox_of(&self.doc)
+    }
+    /// The actions waiting in this copy's queue, oldest first.
+    pub fn queue(&self) -> Vec<QueuedAction> {
+        queue_of(&self.doc)
+    }
+    /// Whether the message `id` still waits in this copy's inbox.
+    pub fn inbox_holds(&self, id: &str) -> bool {
+        inbox_position_of(&self.doc, id).is_some()
+    }
+    /// Puts `action` in the queue for the daemon to take in, naming the
+    /// history the append wrote: what travels to the daemon as the document
+    /// moves, the way a message does.
+    pub fn queue_append(&self, action: &QueuedAction) -> Result<Vec<u8>, RideError> {
+        let before = self.doc.state_vv();
+        let text = serde_json::to_string(action)
+            .map_err(|err| RideError::Corrupt(format!("queued action: {err}")))?;
+        self.doc.get_list(QUEUE).push(text).map_err(corrupt)?;
+        self.doc.commit();
+        self.doc
+            .export(ExportMode::updates(&before))
+            .map_err(|err| RideError::Corrupt(format!("queue update: {err}")))
+    }
+    /// Takes the newest message out of this copy's queue, naming it and the
+    /// history the removal wrote: none when the queue holds no message.
+    ///
+    /// A message still in the queue is one the daemon has not read, so taking
+    /// it back is this copy's own write, and the message's words are the
+    /// queue's to give — nothing has to be asked of any side.
+    pub fn queue_take(&self) -> Result<Option<(QueuedAction, Vec<u8>)>, RideError> {
+        let list = self.doc.get_list(QUEUE);
+        let mut found = None;
+        for at in (0..list.len()).rev() {
+            if let Some(loro::ValueOrContainer::Value(loro::LoroValue::String(text))) = list.get(at)
+                && let Ok(entry) = serde_json::from_str::<QueuedAction>(&text)
+                && matches!(entry.action, ActionRequest::Message { .. })
+            {
+                found = Some((at, entry));
+                break;
+            }
+        }
+        let Some((position, entry)) = found else {
+            return Ok(None);
+        };
+        let before = self.doc.state_vv();
+        list.delete(position, 1).map_err(corrupt)?;
+        self.doc.commit();
+        let update = self
+            .doc
+            .export(ExportMode::updates(&before))
+            .map_err(|err| RideError::Corrupt(format!("queue update: {err}")))?;
+        Ok(Some((entry, update)))
+    }
+    /// Takes the newest message the queue has not taken in out of the inbox,
+    /// naming the entry and the history the removal wrote: none when every
+    /// entry waits only for its take-in, or the inbox holds nothing. An entry
+    /// taken is the queue's to withdraw, not this one's.
+    pub fn inbox_take(&self) -> Result<Option<(InboxEntry, Vec<u8>)>, RideError> {
+        let list = self.doc.get_list(INBOX);
+        let mut entry = None;
+        for at in (0..list.len()).rev() {
+            let read = match list.get(at) {
+                Some(loro::ValueOrContainer::Value(loro::LoroValue::String(text))) => {
+                    serde_json::from_str::<InboxEntry>(&text).ok()
+                }
+                _ => None,
+            };
+            if let Some(waiting) = read.filter(|entry| entry.taken.is_none()) {
+                entry = Some((at, waiting));
+                break;
+            }
+        }
+        let Some((last, entry)) = entry else {
+            return Ok(None);
+        };
+        let before = self.doc.state_vv();
+        list.delete(last, 1).map_err(corrupt)?;
+        self.doc.commit();
+        let update = self
+            .doc
+            .export(ExportMode::updates(&before))
+            .map_err(|err| RideError::Corrupt(format!("inbox update: {err}")))?;
+        Ok(Some((entry, update)))
+    }
+    /// The record ids of the conversation, oldest first, without reading the
+    /// records: each row, and the results its call returned behind it.
+    pub fn ids(&self) -> Vec<Uuid> {
+        record_ids_of(&self.doc)
+            .iter()
+            .filter_map(|id| Uuid::parse_str(id).ok())
+            .collect()
+    }
+    /// Every tool result the conversation holds, by the call it answered:
+    /// read from the records the calls name, so a card finds its output where
+    /// the call says it is.
+    pub fn tool_results(&self) -> std::collections::HashMap<String, ride_ai::ToolResult> {
+        let mut results = std::collections::HashMap::new();
+        let prompts = self.doc.get_list(PROMPTS);
+        for at in 0..prompts.len() {
+            let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = prompts.get(at)
+            else {
+                continue;
+            };
+            for block in blocks_of(&entry) {
+                if let ContentBlock::ToolResult(result) = block {
+                    results.insert(result.tool_use_id.clone(), result);
+                }
+            }
+        }
+        results
+    }
+    /// The places the results of `call` stand at: the call names its result,
+    /// and a place is read from the call in one step.
+    pub fn result_places(&self, call: Uuid) -> Vec<usize> {
+        let order = self.doc.get_list(PROMPTS);
+        let want = call.to_string();
+        for at in 0..order.len() {
+            let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = order.get(at)
+            else {
+                continue;
+            };
+            if string_at(&entry, "id").as_deref() != Some(want.as_str()) {
+                continue;
+            }
+            let Some(loro::ValueOrContainer::Value(loro::LoroValue::I64(result_at))) =
+                entry.get(CALL)
+            else {
+                return Vec::new();
+            };
+            return usize::try_from(result_at).into_iter().collect();
+        }
+        Vec::new()
+    }
+    /// The record standing at `at`, whole.
+    pub fn record_at(&self, at: usize) -> Option<prompts::Model> {
+        record_of(&self.record_map_at(at)?)
+    }
+    /// How many places the conversation holds, tool results among them: what
+    /// a screen walks, and skips the ones it does not draw.
+    pub fn row_count(&self) -> usize {
+        self.doc.get_list(PROMPTS).len()
+    }
+    /// The record at a place, tool result or not: one read of one place, by
+    /// its index.
+    pub fn row(&self, at: usize) -> Option<prompts::Model> {
+        record_of(&self.record_map_at(at)?)
+    }
+    /// The rows of the conversation, oldest first: the records a screen lists,
+    /// which is `order` itself — a tool result is drawn under the call it
+    /// answers and is not one. Reading them costs the list and nothing else.
+    pub fn rows(&self) -> Vec<Uuid> {
+        // The same one read as the sequence: a row is an entry the sequence
+        // marks as one, and no record is asked what it is.
+        sequence_of(&self.doc)
+            .1
+            .iter()
+            .filter_map(|id| Uuid::parse_str(id).ok())
+            .collect()
+    }
+    /// The tool results each call answered, by the call's own id: what a row
+    /// draws inside the card of its call.
+    pub fn results(&self) -> std::collections::HashMap<Uuid, Vec<Uuid>> {
+        // One walk of the sequence, not one per record. A result names the
+        // call it answers in its own `parent_id`, so the whole map is built by
+        // reading that one field of the records the sequence marks as not
+        // rows. Asking per record instead — "which results follow this call" —
+        // walked the sequence again for each of three thousand records and
+        // took eighty seconds of a screen that had not drawn yet.
+        let (ids, rows) = sequence_of(&self.doc);
+        let rows: HashSet<&String> = rows.iter().collect();
+        let mut results: std::collections::HashMap<Uuid, Vec<Uuid>> =
+            std::collections::HashMap::new();
+        for id in ids.iter() {
+            if rows.contains(id) {
+                continue;
+            }
+            let Some(parent) = record_map_of(&self.doc, id)
+                .and_then(|map| field_data(&map, "parent_id"))
+                .and_then(|parent| parent.as_str().map(str::to_string))
+                .and_then(|parent| Uuid::parse_str(&parent).ok())
+            else {
+                continue;
+            };
+            let Ok(result) = Uuid::parse_str(id) else {
+                continue;
+            };
+            results.entry(parent).or_default().push(result);
+        }
+        results
+    }
+    /// How many records the conversation's sequence holds.
+    ///
+    /// One read of the list's length. It used to unfold the sequence into the
+    /// ids of every record, which is a map read per record — a fifth of a
+    /// second on a conversation of twelve thousand — to answer a number the
+    /// list already knows.
+    pub fn order_len(&self) -> usize {
+        self.doc.get_list(PROMPTS).len()
+    }
+    /// The records the conversation holds from `at` on, oldest first: read
+    /// off the places past `at`, one entry each, with no list of the whole
+    /// conversation built to skip through.
+    pub fn order_from(&self, at: usize) -> Vec<prompts::Model> {
+        let prompts = self.doc.get_list(PROMPTS);
+        (at..prompts.len())
+            .filter_map(|place| self.record_map_at(place))
+            .filter_map(|entry| record_of(&entry))
+            .collect()
+    }
+    /// The id `at` places from the start, counted the way [`Self::order_from`]
+    /// counts: the whole conversation, results unfolded behind their calls.
+    ///
+    /// The two must count the same thing — a caller compares a place in one
+    /// against a place in the other to learn whether what it holds still
+    /// stands where it stood. Counting rows here and records there says the
+    /// listing moved on every update, and a listing that moves on every
+    /// update is a copy rebuilt from the whole document per frame: the bodies
+    /// of what arrived are then never handed over, and a screen keeps the
+    /// rows it opened with while the answer runs on unseen.
+    ///
+    /// Reading one place still costs only the walk to it: the rows are read
+    /// first, and only the part of a call's own list the place falls in is
+    /// walked.
+    /// The record at `at` in the sequence, read on its own.
+    ///
+    /// One entry, not the whole sequence: a caller asks what stands at a place
+    /// to learn whether the listing it holds still stands where it stood, and
+    /// a streamed answer asks it once a frame. Unfolding every id to answer
+    /// one place is the whole of the conversation, read for a single entry.
+    /// The map the record standing at `at` is, or none when nothing does.
+    fn record_map_at(&self, at: usize) -> Option<LoroMap> {
+        match self.doc.get_list(PROMPTS).get(at)? {
+            loro::ValueOrContainer::Container(Container::Map(entry)) => Some(entry),
+            _ => None,
+        }
+    }
+    pub fn id_at(&self, at: usize) -> Option<Uuid> {
+        let entry = self.record_map_at(at)?;
+        uuid_at(&entry, "id")
+    }
+    /// Tells `wake` when record `id` changes, and when nothing else does.
+    ///
+    /// Subscribed to the record's own map, not the document: a screen with
+    /// thirty rows open is thirty subscriptions that wake one row each, where
+    /// one subscription on the document wakes all thirty to find out that
+    /// none of them moved. A record the conversation does not hold is not
+    /// watched, and the `None` says so.
+    pub fn watch_record(
+        &self,
+        at: usize,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Option<loro::Subscription> {
+        let map = self.record_map_at(at)?;
+        Some(self.doc.subscribe(&map.id(), Arc::new(move |_| wake())))
+    }
+    /// The records `ids` names, in the order given, unknown ones skipped.
+    pub fn lookup(&self, ids: &[Uuid]) -> Vec<prompts::Model> {
+        ids.iter()
+            .filter_map(|id| record_in(&self.doc, &id.to_string()))
+            .collect()
+    }
+    /// The records `ids` names, with the tool results their calls returned.
+    pub fn records_by_ids(&self, ids: &[Uuid]) -> Vec<prompts::Model> {
+        let want: HashSet<Uuid> = ids.iter().copied().collect();
+        let mut out: Vec<prompts::Model> = record_ids_of(&self.doc)
+            .into_iter()
+            .filter_map(|id| record_in(&self.doc, &id))
+            .filter(|record| {
+                if is_tool_result(record) {
+                    record
+                        .parent_id
+                        .is_some_and(|parent| want.contains(&parent))
+                } else {
+                    want.contains(&record.id)
+                }
+            })
+            .collect();
+        out.sort_by_key(|record| (record.created_at, record.id));
+        out
     }
 }
 
@@ -1604,13 +1960,6 @@ fn migrate_sequence(doc: &LoroDoc, dir: Option<&Path>) -> Result<bool, RideError
         put_blocks(&entry, content_of(record))?;
     }
 
-    match held.last() {
-        Some(last) => doc
-            .get_map(LAST)
-            .insert(LAST, last.id.to_string())
-            .map_err(corrupt)?,
-        None => doc.get_map(LAST).clear().map_err(corrupt)?,
-    }
     doc.commit();
     Ok(true)
 }
@@ -1706,455 +2055,6 @@ fn backup_before_results(doc: &LoroDoc, dir: Option<&Path>) -> Result<(), RideEr
             Ok(())
         }
         Err(err) => Err(err.into()),
-    }
-}
-
-/// A conversation as another process holds it: the same document, read from
-/// a snapshot and kept up to date by the history a daemon sends.
-#[derive(Debug, Clone)]
-pub struct ConversationView {
-    doc: Arc<LoroDoc>,
-}
-
-impl ConversationView {
-    /// The conversation `snapshot` holds, whole.
-    pub fn open(snapshot: &[u8]) -> Result<Self, RideError> {
-        let doc = LoroDoc::new();
-        doc.import(snapshot).map_err(corrupt)?;
-        // A copy is read by the shape this version writes: what an older
-        // build kept is taken in here, in memory. Nothing on disk is touched —
-        // the file it was read from is not this copy's to write.
-        migrate_sequence(&doc, None)?;
-        Ok(Self { doc: Arc::new(doc) })
-    }
-
-    /// The conversation `snapshot` holds, migrated to the shape this version
-    /// writes: what a document read from an older build needs before it can be
-    /// drawn. Answers the bytes as they now stand.
-    pub fn migrate(snapshot: &[u8], dir: impl AsRef<Path>) -> Result<Vec<u8>, RideError> {
-        let doc = LoroDoc::new();
-        doc.import(snapshot)
-            .map_err(|err| RideError::Corrupt(format!("conversation snapshot: {err}")))?;
-        migrate_sequence(&doc, Some(dir.as_ref()))?;
-        doc.export(ExportMode::Snapshot)
-            .map_err(|err| RideError::Corrupt(format!("conversation export: {err}")))
-    }
-
-    /// Applies the history the daemon sent since what is held.
-    pub fn apply(&self, update: &[u8]) -> Result<(), RideError> {
-        self.doc.import(update).map_err(corrupt)?;
-        Ok(())
-    }
-
-    /// What this copy holds beyond the version `from` names — the daemon's
-    /// own, said when it stands behind what it once told: handed back as an
-    /// update, the two converge where this copy already stands, and the
-    /// whole document never has to travel. Nothing is a copy standing there
-    /// already.
-    pub fn updates_since(&self, from: &str) -> Result<Vec<u8>, RideError> {
-        let from: VersionVector = serde_json::from_str(from)
-            .map_err(|err| RideError::Corrupt(format!("conversation version: {err}")))?;
-        if from == self.doc.state_vv() {
-            return Ok(Vec::new());
-        }
-        self.doc
-            .export(ExportMode::updates(&from))
-            .map_err(|err| RideError::Corrupt(format!("conversation updates: {err}")))
-    }
-
-    /// The whole conversation as a document, history and all: what a client
-    /// keeps to start from next time.
-    pub fn snapshot(&self) -> Result<Vec<u8>, RideError> {
-        self.doc
-            .export(ExportMode::Snapshot)
-            .map_err(|err| RideError::Corrupt(format!("conversation export: {err}")))
-    }
-
-    /// What the document holds, as the version vector the next updates go on
-    /// from.
-    pub fn version(&self) -> String {
-        serde_json::to_string(&self.doc.state_vv()).unwrap_or_default()
-    }
-
-    /// Whether this copy holds the version `vv` — a JSON version vector — or
-    /// more: what a stream that said the update leaves it here comes to.
-    pub fn holds(&self, vv: &str) -> bool {
-        serde_json::from_str::<VersionVector>(vv).is_ok_and(|vv| {
-            matches!(
-                self.doc.state_vv().partial_cmp(&vv),
-                Some(std::cmp::Ordering::Equal | std::cmp::Ordering::Greater)
-            )
-        })
-    }
-
-    /// The messages waiting in the conversation's inbox, oldest first: what
-    /// this copy holds, the daemon's take-ins included as far as they came.
-    pub fn inbox(&self) -> Vec<InboxEntry> {
-        inbox_of(&self.doc)
-    }
-
-    /// The actions waiting in this copy's queue, oldest first.
-    pub fn queue(&self) -> Vec<QueuedAction> {
-        queue_of(&self.doc)
-    }
-
-    /// Whether the message `id` still waits in this copy's inbox.
-    pub fn inbox_holds(&self, id: &str) -> bool {
-        inbox_position_of(&self.doc, id).is_some()
-    }
-
-    /// Appends `entry` to the inbox, and names the history the append wrote:
-    /// what the daemon is handed, that it may read the message here. The
-    /// append lands in this copy at once — what a screen shows before the
-    /// daemon has heard of it.
-    pub fn inbox_append(&self, entry: &InboxEntry) -> Result<Vec<u8>, RideError> {
-        let before = self.doc.state_vv();
-        let text = serde_json::to_string(entry)
-            .map_err(|err| RideError::Corrupt(format!("inbox entry: {err}")))?;
-        self.doc.get_list(INBOX).push(text).map_err(corrupt)?;
-        self.doc.commit();
-        self.doc
-            .export(ExportMode::updates(&before))
-            .map_err(|err| RideError::Corrupt(format!("inbox update: {err}")))
-    }
-
-    /// Puts `action` in the queue for the daemon to take in, naming the
-    /// history the append wrote: what travels to the daemon as the document
-    /// moves, the way a message does.
-    pub fn queue_append(&self, action: &QueuedAction) -> Result<Vec<u8>, RideError> {
-        let before = self.doc.state_vv();
-        let text = serde_json::to_string(action)
-            .map_err(|err| RideError::Corrupt(format!("queued action: {err}")))?;
-        self.doc.get_list(QUEUE).push(text).map_err(corrupt)?;
-        self.doc.commit();
-        self.doc
-            .export(ExportMode::updates(&before))
-            .map_err(|err| RideError::Corrupt(format!("queue update: {err}")))
-    }
-
-    /// Takes the newest message out of this copy's queue, naming it and the
-    /// history the removal wrote: none when the queue holds no message.
-    ///
-    /// A message still in the queue is one the daemon has not read, so taking
-    /// it back is this copy's own write, and the message's words are the
-    /// queue's to give — nothing has to be asked of any side.
-    pub fn queue_take(&self) -> Result<Option<(QueuedAction, Vec<u8>)>, RideError> {
-        let list = self.doc.get_list(QUEUE);
-        let mut found = None;
-        for at in (0..list.len()).rev() {
-            if let Some(loro::ValueOrContainer::Value(loro::LoroValue::String(text))) = list.get(at)
-                && let Ok(entry) = serde_json::from_str::<QueuedAction>(&text)
-                && matches!(entry.action, ActionRequest::Message { .. })
-            {
-                found = Some((at, entry));
-                break;
-            }
-        }
-        let Some((position, entry)) = found else {
-            return Ok(None);
-        };
-        let before = self.doc.state_vv();
-        list.delete(position, 1).map_err(corrupt)?;
-        self.doc.commit();
-        let update = self
-            .doc
-            .export(ExportMode::updates(&before))
-            .map_err(|err| RideError::Corrupt(format!("queue update: {err}")))?;
-        Ok(Some((entry, update)))
-    }
-
-    /// Takes the newest message the queue has not taken in out of the inbox,
-    /// naming the entry and the history the removal wrote: none when every
-    /// entry waits only for its take-in, or the inbox holds nothing. An entry
-    /// taken is the queue's to withdraw, not this one's.
-    pub fn inbox_take(&self) -> Result<Option<(InboxEntry, Vec<u8>)>, RideError> {
-        let list = self.doc.get_list(INBOX);
-        let mut entry = None;
-        for at in (0..list.len()).rev() {
-            let read = match list.get(at) {
-                Some(loro::ValueOrContainer::Value(loro::LoroValue::String(text))) => {
-                    serde_json::from_str::<InboxEntry>(&text).ok()
-                }
-                _ => None,
-            };
-            if let Some(waiting) = read.filter(|entry| entry.taken.is_none()) {
-                entry = Some((at, waiting));
-                break;
-            }
-        }
-        let Some((last, entry)) = entry else {
-            return Ok(None);
-        };
-        let before = self.doc.state_vv();
-        list.delete(last, 1).map_err(corrupt)?;
-        self.doc.commit();
-        let update = self
-            .doc
-            .export(ExportMode::updates(&before))
-            .map_err(|err| RideError::Corrupt(format!("inbox update: {err}")))?;
-        Ok(Some((entry, update)))
-    }
-
-    /// The whole conversation, oldest first.
-    pub fn entries(&self) -> Vec<prompts::Model> {
-        entries_of(&self.doc)
-    }
-
-    /// The record ids of the conversation, oldest first, without reading the
-    /// records: each row, and the results its call returned behind it.
-    pub fn ids(&self) -> Vec<Uuid> {
-        record_ids_of(&self.doc)
-            .iter()
-            .filter_map(|id| Uuid::parse_str(id).ok())
-            .collect()
-    }
-
-    /// Every tool result the conversation holds, by the call it answered:
-    /// read from the records the calls name, so a card finds its output where
-    /// the call says it is.
-    pub fn tool_results(&self) -> std::collections::HashMap<String, ride_ai::ToolResult> {
-        let mut results = std::collections::HashMap::new();
-        let prompts = self.doc.get_list(PROMPTS);
-        for at in 0..prompts.len() {
-            let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = prompts.get(at)
-            else {
-                continue;
-            };
-            for block in blocks_of(&entry) {
-                if let ContentBlock::ToolResult(result) = block {
-                    results.insert(result.tool_use_id.clone(), result);
-                }
-            }
-        }
-        results
-    }
-
-    /// The places the results of `call` stand at: the call names its result,
-    /// and a place is read from the call in one step.
-    pub fn result_places(&self, call: Uuid) -> Vec<usize> {
-        let order = self.doc.get_list(PROMPTS);
-        let want = call.to_string();
-        for at in 0..order.len() {
-            let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = order.get(at)
-            else {
-                continue;
-            };
-            if string_at(&entry, "id").as_deref() != Some(want.as_str()) {
-                continue;
-            }
-            let Some(loro::ValueOrContainer::Value(loro::LoroValue::I64(result_at))) =
-                entry.get(CALL)
-            else {
-                return Vec::new();
-            };
-            return usize::try_from(result_at).into_iter().collect();
-        }
-        Vec::new()
-    }
-
-    /// The record standing at `at`, whole.
-    pub fn record_at(&self, at: usize) -> Option<prompts::Model> {
-        record_of(&self.record_map_at(at)?)
-    }
-
-    /// How many places the conversation holds, tool results among them: what
-    /// a screen walks, and skips the ones it does not draw.
-    pub fn row_count(&self) -> usize {
-        self.doc.get_list(PROMPTS).len()
-    }
-
-    /// The record at a place, tool result or not: one read of one place, by
-    /// its index.
-    pub fn row(&self, at: usize) -> Option<prompts::Model> {
-        record_of(&self.record_map_at(at)?)
-    }
-
-    /// The rows of the conversation, oldest first: the records a screen lists,
-    /// which is `order` itself — a tool result is drawn under the call it
-    /// answers and is not one. Reading them costs the list and nothing else.
-    pub fn rows(&self) -> Vec<Uuid> {
-        // The same one read as the sequence: a row is an entry the sequence
-        // marks as one, and no record is asked what it is.
-        sequence_of(&self.doc)
-            .1
-            .iter()
-            .filter_map(|id| Uuid::parse_str(id).ok())
-            .collect()
-    }
-
-    /// The tool results each call answered, by the call's own id: what a row
-    /// draws inside the card of its call.
-    pub fn results(&self) -> std::collections::HashMap<Uuid, Vec<Uuid>> {
-        // One walk of the sequence, not one per record. A result names the
-        // call it answers in its own `parent_id`, so the whole map is built by
-        // reading that one field of the records the sequence marks as not
-        // rows. Asking per record instead — "which results follow this call" —
-        // walked the sequence again for each of three thousand records and
-        // took eighty seconds of a screen that had not drawn yet.
-        let (ids, rows) = sequence_of(&self.doc);
-        let rows: HashSet<&String> = rows.iter().collect();
-        let mut results: std::collections::HashMap<Uuid, Vec<Uuid>> =
-            std::collections::HashMap::new();
-        for id in ids.iter() {
-            if rows.contains(id) {
-                continue;
-            }
-            let Some(parent) = record_map_of(&self.doc, id)
-                .and_then(|map| field_data(&map, "parent_id"))
-                .and_then(|parent| parent.as_str().map(str::to_string))
-                .and_then(|parent| Uuid::parse_str(&parent).ok())
-            else {
-                continue;
-            };
-            let Ok(result) = Uuid::parse_str(id) else {
-                continue;
-            };
-            results.entry(parent).or_default().push(result);
-        }
-        results
-    }
-
-    /// How many records the conversation's sequence holds.
-    ///
-    /// One read of the list's length. It used to unfold the sequence into the
-    /// ids of every record, which is a map read per record — a fifth of a
-    /// second on a conversation of twelve thousand — to answer a number the
-    /// list already knows.
-    pub fn order_len(&self) -> usize {
-        self.doc.get_list(PROMPTS).len()
-    }
-
-    /// The records the conversation holds from `at` on, oldest first: read
-    /// off the places past `at`, one entry each, with no list of the whole
-    /// conversation built to skip through.
-    pub fn order_from(&self, at: usize) -> Vec<prompts::Model> {
-        let prompts = self.doc.get_list(PROMPTS);
-        (at..prompts.len())
-            .filter_map(|place| self.record_map_at(place))
-            .filter_map(|entry| record_of(&entry))
-            .collect()
-    }
-
-    /// The id `at` places from the start, counted the way [`Self::order_from`]
-    /// counts: the whole conversation, results unfolded behind their calls.
-    ///
-    /// The two must count the same thing — a caller compares a place in one
-    /// against a place in the other to learn whether what it holds still
-    /// stands where it stood. Counting rows here and records there says the
-    /// listing moved on every update, and a listing that moves on every
-    /// update is a copy rebuilt from the whole document per frame: the bodies
-    /// of what arrived are then never handed over, and a screen keeps the
-    /// rows it opened with while the answer runs on unseen.
-    ///
-    /// Reading one place still costs only the walk to it: the rows are read
-    /// first, and only the part of a call's own list the place falls in is
-    /// walked.
-    /// The record at `at` in the sequence, read on its own.
-    ///
-    /// One entry, not the whole sequence: a caller asks what stands at a place
-    /// to learn whether the listing it holds still stands where it stood, and
-    /// a streamed answer asks it once a frame. Unfolding every id to answer
-    /// one place is the whole of the conversation, read for a single entry.
-    /// The map the record standing at `at` is, or none when nothing does.
-    fn record_map_at(&self, at: usize) -> Option<LoroMap> {
-        match self.doc.get_list(PROMPTS).get(at)? {
-            loro::ValueOrContainer::Container(Container::Map(entry)) => Some(entry),
-            _ => None,
-        }
-    }
-
-    pub fn id_at(&self, at: usize) -> Option<Uuid> {
-        let entry = self.record_map_at(at)?;
-        uuid_at(&entry, "id")
-    }
-
-    /// The record `id`, if the conversation holds it.
-    /// The record `id` names, when the conversation holds it. Read by walking
-    /// the places it could stand at, from the end: a caller that knows where a
-    /// record stands asks by place, and this is for the few that hold an id
-    /// and nothing else.
-    pub fn record(&self, id: Uuid) -> Option<prompts::Model> {
-        let prompts = self.doc.get_list(PROMPTS);
-        let want = id.to_string();
-        for at in (0..prompts.len()).rev() {
-            let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = prompts.get(at)
-            else {
-                continue;
-            };
-            if string_at(&entry, "id").as_deref() != Some(want.as_str()) {
-                continue;
-            }
-            return record_of(&entry);
-        }
-        None
-    }
-
-    /// Tells `wake` when record `id` changes, and when nothing else does.
-    ///
-    /// Subscribed to the record's own map, not the document: a screen with
-    /// thirty rows open is thirty subscriptions that wake one row each, where
-    /// one subscription on the document wakes all thirty to find out that
-    /// none of them moved. A record the conversation does not hold is not
-    /// watched, and the `None` says so.
-    pub fn watch_record(
-        &self,
-        at: usize,
-        wake: impl Fn() + Send + Sync + 'static,
-    ) -> Option<loro::Subscription> {
-        let map = self.record_map_at(at)?;
-        Some(self.doc.subscribe(&map.id(), Arc::new(move |_| wake())))
-    }
-
-    /// The records `ids` names, in the order given, unknown ones skipped.
-    pub fn lookup(&self, ids: &[Uuid]) -> Vec<prompts::Model> {
-        ids.iter()
-            .filter_map(|id| record_in(&self.doc, &id.to_string()))
-            .collect()
-    }
-
-    /// The records `ids` names, with the tool results their calls returned.
-    pub fn records_by_ids(&self, ids: &[Uuid]) -> Vec<prompts::Model> {
-        let want: HashSet<Uuid> = ids.iter().copied().collect();
-        let mut out: Vec<prompts::Model> = record_ids_of(&self.doc)
-            .into_iter()
-            .filter_map(|id| record_in(&self.doc, &id))
-            .filter(|record| {
-                if is_tool_result(record) {
-                    record
-                        .parent_id
-                        .is_some_and(|parent| want.contains(&parent))
-                } else {
-                    want.contains(&record.id)
-                }
-            })
-            .collect();
-        out.sort_by_key(|record| (record.created_at, record.id));
-        out
-    }
-
-    /// The answer being written, as it is now.
-    pub fn draft(&self) -> Option<prompts::Model> {
-        draft_of(&self.doc)
-    }
-
-    /// The log entries the document holds, oldest first.
-    pub fn logs(&self) -> Vec<LogEntry> {
-        logs_of(&self.doc)
-    }
-
-    /// The persona the document holds.
-    pub fn persona(&self) -> Option<crate::ride::self_state::PersonaState> {
-        persona_of(&self.doc)
-    }
-
-    /// The memory tree the document holds, by name.
-    pub fn memory(&self) -> Vec<crate::ride::self_state::MemoryNode> {
-        memory_of(&self.doc)
-    }
-
-    /// The cast the document holds, in its order.
-    pub fn characters(&self) -> Vec<characters::Model> {
-        characters_of(&self.doc)
     }
 }
 
@@ -3293,7 +3193,7 @@ mod tests {
 
         // The call and its result name each other, by place, and read each
         // other back without a search.
-        let view = ConversationView::open(&conversation.snapshot().unwrap()).unwrap();
+        let view = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
         let places = view.result_places(Uuid::from_u128(2));
         assert_eq!(places.len(), 1, "the call names the result it got");
         assert_eq!(
@@ -3335,10 +3235,11 @@ mod tests {
             conversation.append(&record(n)).await.unwrap();
         }
 
-        // The end is the record appended last, read as one field.
+        // The end is the last place the list holds, read as one place.
         assert_eq!(
-            text_of(&conversation.doc.get_map(LAST), LAST),
-            Some(Uuid::from_u128(199).to_string())
+            conversation.doc.get_list(PROMPTS).len(),
+            199,
+            "every append is one place"
         );
         // Every record is in the one sequence, a result beside the call it
         // answers — which is where the append put it.
@@ -3378,7 +3279,7 @@ mod tests {
         conversation.append(&tool_result(3, 2)).await.unwrap();
         conversation.append(&tool_result(4, 3)).await.unwrap();
         conversation.append(&record(5)).await.unwrap();
-        let view = ConversationView::open(&conversation.snapshot().unwrap()).unwrap();
+        let view = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
 
         let ids = |records: Vec<prompts::Model>| -> Vec<u128> {
             records.iter().map(|record| record.id.as_u128()).collect()
@@ -3423,7 +3324,7 @@ mod tests {
         // The document written once rather than appended a record at a time:
         // what is measured is what a frame asks, and an append persists.
         let held: Vec<prompts::Model> = (1..=2_000u128).map(record).collect();
-        let view = ConversationView::open(&sequence_document(&held)).unwrap();
+        let view = Conversation::open_snapshot(&sequence_document(&held)).unwrap();
         let records = view.order_len();
         assert_eq!(records, 2_000);
 
@@ -3632,7 +3533,7 @@ mod tests {
 
         // The copy a client holds: the same document, read the way a stream
         // opening reads it.
-        let view = ConversationView::open(&conversation.snapshot().unwrap()).unwrap();
+        let view = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
         let listed = view.ids();
         assert_eq!(listed.len(), 5, "every record, results among them");
         for at in 0..listed.len() {
@@ -3668,7 +3569,7 @@ mod tests {
         for at in 1..=6 {
             conversation.append(&record(at)).await.unwrap();
         }
-        let view = ConversationView::open(&conversation.snapshot().unwrap()).unwrap();
+        let view = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
         let before: Vec<u128> = view.ids().iter().map(|id| id.as_u128()).collect();
 
         // More records, with results among them, the way a run appends.
@@ -3676,7 +3577,7 @@ mod tests {
         conversation.append(&tool_result(8, 7)).await.unwrap();
         conversation.append(&record(9)).await.unwrap();
 
-        let after = ConversationView::open(&conversation.snapshot().unwrap()).unwrap();
+        let after = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
         let now: Vec<u128> = after.ids().iter().map(|id| id.as_u128()).collect();
         assert_eq!(
             &now[..before.len()],
@@ -3764,7 +3665,7 @@ mod tests {
             taken: None,
         };
         // What the client's copy appended, as the daemon receives it.
-        let view = ConversationView::open(&conversation.snapshot().unwrap()).unwrap();
+        let view = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
         let update = view.inbox_append(&entry).unwrap();
         conversation.apply_remote(&update).await.unwrap();
         assert_eq!(conversation.inbox_entries(), [entry.clone()]);
@@ -3777,7 +3678,7 @@ mod tests {
 
         // The removal is a write of its own: a copy opening now reads the
         // message as gone, on disk as much as in memory.
-        let reopened = ConversationView::open(&conversation.snapshot().unwrap()).unwrap();
+        let reopened = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
         assert!(reopened.inbox().is_empty());
         assert!(!reopened.inbox_holds(&entry.id.to_string()));
 
@@ -3789,7 +3690,7 @@ mod tests {
     async fn an_append_the_daemon_has_not_heard_of_travels_as_one_update() {
         let dir = tempfile::tempdir().unwrap();
         let base = Conversation::open(dir.path()).await.unwrap();
-        let view = ConversationView::open(&base.snapshot().unwrap()).unwrap();
+        let view = Conversation::open_snapshot(&base.snapshot().unwrap()).unwrap();
         let entry = InboxEntry {
             id: Uuid::now_v7(),
             content: vec![ContentBlock::Text {
@@ -3804,7 +3705,7 @@ mod tests {
 
         // The daemon's take-in is what the copy follows: taking the newest
         // entry names the history the removal wrote.
-        let other = ConversationView::open(&view.snapshot().unwrap()).unwrap();
+        let other = Conversation::open_snapshot(&view.snapshot().unwrap()).unwrap();
         let (taken, removal) = other.inbox_take().unwrap().unwrap();
         assert_eq!(taken.id, entry.id);
         assert!(!removal.is_empty());
@@ -3826,7 +3727,7 @@ mod tests {
             sent_at: Utc::now(),
             taken: None,
         };
-        let view = ConversationView::open(&conversation.snapshot().unwrap()).unwrap();
+        let view = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
         let update = view.inbox_append(&entry).unwrap();
         conversation.apply_remote(&update).await.unwrap();
 
@@ -3848,7 +3749,7 @@ mod tests {
 
         // A take-back takes no marked entry: the queue's withdraw is its to
         // undo, not a removal of the document's.
-        let view = ConversationView::open(&conversation.snapshot().unwrap()).unwrap();
+        let view = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
         assert!(view.inbox_take().unwrap().is_none());
 
         // The take-in takes it out, and the write is kept as its own.
@@ -3864,7 +3765,7 @@ mod tests {
     async fn a_take_back_takes_the_newest_entry_the_queue_has_not_taken() {
         let dir = tempfile::tempdir().unwrap();
         let conversation = Conversation::open(dir.path()).await.unwrap();
-        let view = ConversationView::open(&conversation.snapshot().unwrap()).unwrap();
+        let view = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
         let first = InboxEntry {
             id: Uuid::from_u128(7),
             content: vec![ContentBlock::Text {
@@ -3894,10 +3795,10 @@ mod tests {
             .await
             .unwrap();
 
-        let view = ConversationView::open(&conversation.snapshot().unwrap()).unwrap();
+        let view = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
         let (taken, update) = view.inbox_take().unwrap().unwrap();
         assert_eq!(taken.id, second.id, "the newest still waiting");
-        let other = ConversationView::open(&view.snapshot().unwrap()).unwrap();
+        let other = Conversation::open_snapshot(&view.snapshot().unwrap()).unwrap();
         assert!(other.apply(&update).is_ok());
         assert!(other.inbox_take().unwrap().is_none(), "the marked stays");
     }
@@ -3909,7 +3810,7 @@ mod tests {
     async fn a_message_waits_in_the_queue_until_the_daemon_takes_it_in() {
         let dir = tempfile::tempdir().unwrap();
         let conversation = Conversation::open(dir.path()).await.unwrap();
-        let view = ConversationView::open(&conversation.snapshot().unwrap()).unwrap();
+        let view = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
         let action = QueuedAction {
             id: Uuid::from_u128(7),
             action: ActionRequest::Message {
@@ -3938,7 +3839,7 @@ mod tests {
     async fn an_action_the_daemon_took_is_out_of_the_queue() {
         let dir = tempfile::tempdir().unwrap();
         let conversation = Conversation::open(dir.path()).await.unwrap();
-        let view = ConversationView::open(&conversation.snapshot().unwrap()).unwrap();
+        let view = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
         let first = QueuedAction {
             id: Uuid::from_u128(7),
             action: ActionRequest::Message { content: vec![] },
@@ -3990,7 +3891,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let conversation = Conversation::open(dir.path()).await.unwrap();
         conversation.append(&record(1)).await.unwrap();
-        let view = ConversationView::open(&conversation.snapshot().unwrap()).unwrap();
+        let view = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
         let orphan = InboxEntry {
             id: Uuid::from_u128(7),
             content: vec![ContentBlock::Text {
@@ -4080,7 +3981,7 @@ mod tests {
         // drops is the usual way one gets here. The version the client
         // holds names ops this document does not keep, and it stands behind
         // every one of them.
-        let view = ConversationView::open(&conversation.snapshot().unwrap()).unwrap();
+        let view = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
         view.inbox_append(&InboxEntry {
             id: Uuid::now_v7(),
             content: vec![],
