@@ -181,15 +181,11 @@ mod tests {
         use ride_daemon::prompts::History;
 
         let mut app = test_app();
-        let mut history = History::default();
-        history.absorb(
-            vec![
-                fixtures::user(1, "first message"),
-                fixtures::user(2, "second message"),
-                fixtures::user(3, "third message"),
-            ],
-            Default::default(),
-        );
+        let history = ride_daemon::prompts::history_of(&[
+            fixtures::user(1, "first message"),
+            fixtures::user(2, "second message"),
+            fixtures::user(3, "third message"),
+        ]);
         let (_, rx) = tokio::sync::watch::channel(history);
         app.chat = crate::chat::Chat::new(rx);
         app.chat.set_viewport(2, 80);

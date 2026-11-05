@@ -900,7 +900,7 @@ impl Replica {
     /// `vv` is the version the daemon says the history leaves it at: the one
     /// a pull and a push are measured from, this copy's own writes being
     /// ahead of it.
-    fn apply(&mut self, update: &[u8]) -> Result<(Vec<prompts::Model>, Writing), ApiError> {
+    fn apply(&mut self, update: &[u8]) -> Result<Writing, ApiError> {
         self.view.apply(update).map_err(settle)?;
         // Whether the copy's own listing still stands in the document, read
         // against what this copy holds. The answer is one place and one
@@ -921,19 +921,16 @@ impl Replica {
             let text = self.view.draft_text();
             let row = text.as_ref().and_then(|text| self.view.record(text.id));
             self.draft = text.clone();
-            return Ok((Vec::new(), Writing { text, row }));
+            return Ok(Writing { text, row });
         }
-        let appended = self.view.order_from(held);
+        let records = self.view.order_from(held);
         self.order_len = self.view.order_len();
-        let records = self.view.lookup(&appended);
         for record in records.iter().filter(|record| is_tool_result(record)) {
             if let Some(parent) = record.parent_id {
                 self.results.entry(parent).or_default().push(record.id);
             }
         }
-        let bodies = records;
-        let writing = self.writing();
-        Ok((bodies, writing))
+        Ok(self.writing())
     }
 
     /// What the answer being written came to since the last update.
@@ -1413,12 +1410,15 @@ impl Prompts {
     /// Opens the copy this client kept of `agent_id`, unless one is held, and
     /// answers what it lists: what a screen opens on before the stream says
     /// anything, and what an away daemon still leaves readable.
-    pub async fn load_cached(&self, agent_id: &str) -> Option<Option<DraftText>> {
+    pub async fn load_cached(
+        &self,
+        agent_id: &str,
+    ) -> Option<(ConversationView, Option<DraftText>)> {
         if let Some(held) = self.held_rows(agent_id) {
             return Some(held);
         }
         let replica = self.open_cached(agent_id).await?;
-        let held = replica.view.draft_text();
+        let held = (replica.view.clone(), replica.view.draft_text());
         self.lock().insert(agent_id.to_string(), replica);
         Some(held)
     }
@@ -1473,10 +1473,19 @@ impl Prompts {
 
     /// What this client already holds of the agent's conversation, when it
     /// holds one: what a screen opens on before the stream answers.
-    pub(crate) fn held_rows(&self, agent_id: &str) -> Option<Option<DraftText>> {
+    pub(crate) fn held_rows(
+        &self,
+        agent_id: &str,
+    ) -> Option<(ConversationView, Option<DraftText>)> {
         let replicas = self.lock();
         let replica = replicas.get(agent_id)?;
-        Some(replica.view.draft_text())
+        Some((replica.view.clone(), replica.view.draft_text()))
+    }
+
+    /// The conversation this copy holds, as a screen reads it.
+    pub fn view_of(&self, agent_id: &str) -> Option<ConversationView> {
+        let replicas = self.lock();
+        replicas.get(agent_id).map(|replica| replica.view.clone())
     }
 
     /// The conversation this client kept: what a screen opens on without
@@ -1528,11 +1537,7 @@ impl Prompts {
     /// flag says whether the copy landed on the version the stream said the
     /// update leaves it at, or past it; a copy that did not opens the stream
     /// again.
-    pub async fn apply_update(
-        &self,
-        agent_id: &str,
-        update: &str,
-    ) -> Result<(Vec<prompts::Model>, Writing), ApiError> {
+    pub async fn apply_update(&self, agent_id: &str, update: &str) -> Result<Writing, ApiError> {
         let update = decode(update)?;
         // A copy this client does not hold yet is opened from the update
         // itself: the first frame a conversation sent whole is the document,
@@ -1540,9 +1545,9 @@ impl Prompts {
         if !self.lock().contains_key(agent_id) {
             self.attach(agent_id, &encode(&update)).await?;
         }
-        let (bodies, writing) = self.on_copy_mut(agent_id, |replica| replica.apply(&update))?;
+        let writing = self.on_copy_mut(agent_id, |replica| replica.apply(&update))?;
         self.keep_update(agent_id);
-        Ok((bodies, writing))
+        Ok(writing)
     }
 
     /// Replaces the live state with the daemon's, whole: what a stream
@@ -1723,6 +1728,33 @@ impl Prompts {
         Some(held)
     }
 
+    /// The tool results the calls of `record` answered: read from the
+    /// document by the places those calls name, not searched for.
+    fn tool_results_of(&self, agent_id: &str, calls: &[Uuid]) -> Vec<prompts::Model> {
+        let replicas = self.lock();
+        let Some(replica) = replicas.get(agent_id) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for call in calls {
+            for at in replica.view.result_places(*call) {
+                if let Some(result) = replica.view.record_at(at) {
+                    out.push(result);
+                }
+            }
+        }
+        out
+    }
+
+    /// The record a row draws, and the results its calls answered: what the
+    /// card of a call needs beside the call itself.
+    fn record_with_results(&self, agent_id: &str, record: &prompts::Model) -> Vec<prompts::Model> {
+        let mut held = vec![record.clone()];
+        let results = self.tool_results_of(agent_id, &[record.id]);
+        held.extend(results);
+        held
+    }
+
     /// The row of record `id`, shaped for a screen, from the records this
     /// client holds and the live state beside them.
     ///
@@ -1733,15 +1765,13 @@ impl Prompts {
         &self,
         history: &History,
         agent: &str,
-        id: Uuid,
+        index: usize,
         avatars: &HashMap<String, String>,
     ) -> Option<crate::view::ChatRow> {
-        // The row's place and the listing's length, read off the records this
-        // window holds. Asking the listing for a position meant holding every
-        // id of the conversation beside it, for a number one walk of the
-        // window answers.
-        let (index, len) = history.place_of(id)?;
-        let records = self.record_held(agent, id)?;
+        // The row at the place the screen draws it at: one record read from
+        // the document this copy holds, and the number of rows beside it.
+        let (record, len) = history.row_at(index)?;
+        let records = self.record_with_results(agent, &record);
         let (record, _) = records.split_first()?;
         // A row reads the live state beside it, not a copy of it: this runs
         // once per row drawn, on the screen's own thread, and building the
@@ -2067,14 +2097,113 @@ impl Prompts {
     }
 }
 
+/// Writes `record` into the map an element of the conversation holds: what a
+/// document is made of, and what a test that needs one writes.
+pub fn put_a_record(entry: &loro::LoroMap, record: &prompts::Model) -> Result<(), ApiError> {
+    // The record whole: its fields, then the content as the list of blocks a
+    // written record keeps. What a document holds is what this writes.
+    let value = serde_json::to_value(record).map_err(|err| ApiError::Other(err.to_string()))?;
+    let serde_json::Value::Object(fields) = value else {
+        return Ok(());
+    };
+    for (key, field) in &fields {
+        if key == "prompt" {
+            continue;
+        }
+        put_value(entry, key, field)?;
+    }
+    let prompt = entry.ensure_mergeable_map("prompt").map_err(loro_error)?;
+    let prompt_value =
+        serde_json::to_value(&record.prompt).map_err(|err| ApiError::Other(err.to_string()))?;
+    if let serde_json::Value::Object(prompt_fields) = &prompt_value {
+        for (key, field) in prompt_fields {
+            if key == "content" {
+                continue;
+            }
+            put_value(&prompt, key, field)?;
+        }
+        if let Some(serde_json::Value::Array(blocks)) = prompt_fields.get("content") {
+            let held = entry.ensure_mergeable_list("blocks").map_err(loro_error)?;
+            for block in blocks {
+                let item = held
+                    .push_container(loro::LoroMap::new())
+                    .map_err(loro_error)?;
+                if let serde_json::Value::Object(block_fields) = block {
+                    for (key, field) in block_fields {
+                        put_value(&item, key, field)?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Writes one value where `map` keeps `key`, nesting as far as the value does.
+fn put_value(map: &loro::LoroMap, key: &str, value: &serde_json::Value) -> Result<(), ApiError> {
+    match value {
+        serde_json::Value::Object(fields) => {
+            let held = map.ensure_mergeable_map(key).map_err(loro_error)?;
+            for (k, v) in fields {
+                put_value(&held, k, v)?;
+            }
+            Ok(())
+        }
+        serde_json::Value::Array(items) => {
+            let held = map.ensure_mergeable_list(key).map_err(loro_error)?;
+            for item in items {
+                if let serde_json::Value::Object(fields) = item {
+                    let child = held
+                        .push_container(loro::LoroMap::new())
+                        .map_err(loro_error)?;
+                    for (k, v) in fields {
+                        put_value(&child, k, v)?;
+                    }
+                }
+            }
+            Ok(())
+        }
+        other => map
+            .insert(key, loro::LoroValue::from(other.clone()))
+            .map_err(loro_error),
+    }
+}
+
+fn loro_error(err: loro::LoroError) -> ApiError {
+    ApiError::Other(err.to_string())
+}
+
+/// A screen's history holding `records`, for a test that needs one without a
+/// daemon: the document those records make is what a row is read from.
+#[doc(hidden)]
+pub fn history_of(records: &[prompts::Model]) -> History {
+    let doc = loro::LoroDoc::new();
+    let prompts = doc.get_list("prompts");
+    for record in records {
+        let entry = prompts
+            .push_container(loro::LoroMap::new())
+            .expect("an entry");
+        put_a_record(&entry, record).expect("a record");
+    }
+    doc.commit();
+    let bytes = doc.export(loro::ExportMode::Snapshot).expect("a snapshot");
+    let view = ride_runtime::ConversationView::open(&bytes).expect("a conversation");
+    let mut history = History::default();
+    history.set_view(view);
+    history
+}
+
 /// What a screen shows of one agent: the rows it holds, the live state
 /// beside them, and the sizes of the images they name. The daemon's document
 /// and its ephemeral store are the only inputs: a screen folds neither
 /// events nor deltas.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct History {
-    /// Oldest first: the window of bodies the screen holds.
-    records: Vec<prompts::Model>,
+    /// The conversation itself, as this copy holds it: the document a row is
+    /// read from by its place. A screen draws the rows it can see, so what is
+    /// kept is the document, and a row costs one read of it rather than a
+    /// copy of every record held here.
+    view: Option<ConversationView>,
     /// What the agent is doing right now.
     live: LiveState,
     /// The conversation document's inbox, oldest first, as this client's
@@ -2085,84 +2214,43 @@ pub struct History {
     pending: Vec<crate::view::InboxLine>,
     /// The answer being written, as far as its open block goes.
     draft: Option<DraftText>,
-    /// What the daemon said about each media path, from the pages read so far.
+    /// What the daemon said about each media path a row has asked about.
     assets: HashMap<String, AssetStat>,
-    /// Records come before the first one held.
-    has_older: bool,
-    /// Older records were asked for and have not come.
-    loading_older: bool,
-    /// The newest page still has to be read.
-    needs_latest: bool,
-    /// Which snapshot the held state belongs to. A page read for an older
-    /// one no longer joins.
-    generation: u64,
+    /// Each call's result, by the call's id: read once when the document this
+    /// screen draws is taken in, rather than per row drawn. A result is a
+    /// record the call names the place of, so the read costs the calls there
+    /// are and nothing else.
+    results: HashMap<String, ToolResult>,
 }
 
 impl History {
-    /// Records asked for at once, at the end of the history or before it.
-    pub const PAGE: u32 = 100;
-
-    /// Oldest first. The last may be being written.
-    pub fn records(&self) -> &[prompts::Model] {
-        &self.records
+    /// The conversation as this copy holds it: where a row is read from.
+    pub fn view(&self) -> Option<&ConversationView> {
+        self.view.as_ref()
     }
 
-    /// The rows a screen draws, oldest first: each held record that is a
-    /// row, with its place among the conversation's rows and how many rows
-    /// there are. A window whose chain has not arrived stands as its own
-    /// chain.
-    pub fn rows(&self) -> Vec<(&prompts::Model, usize, usize)> {
-        let total = self.rows_count();
-        self.records
-            .iter()
-            .filter(|record| !is_tool_result(record))
-            .enumerate()
-            .map(|(index, record)| (record, index, total))
-            .collect()
+    /// Holds `view` as the conversation this screen draws, and reads out of
+    /// it what every row needs beside its record: each call's result.
+    pub fn set_view(&mut self, view: ConversationView) {
+        self.results = view.tool_results();
+        self.view = Some(view);
     }
 
-    /// How many rows the held window lists.
-    fn rows_count(&self) -> usize {
-        self.records
-            .iter()
-            .filter(|record| !is_tool_result(record))
-            .count()
+    /// How many rows a screen draws: every record but the tool results, which
+    /// are drawn inside the card of the call they answer.
+    ///
+    /// A record being written is a record like any other, already in the
+    /// document: the draft says which block of it is still streaming, not
+    /// that there is another row.
+    pub fn row_len(&self) -> usize {
+        self.view.as_ref().map(|view| view.row_count()).unwrap_or(0)
     }
 
-    /// The record at place `at` among the rows, and how many rows there are:
-    /// what a screen asks for each row it can see. Read off the window held,
-    /// walking no further than the place asked for, and allocating nothing.
-    pub fn row_at(&self, at: usize) -> Option<(&prompts::Model, usize)> {
-        let mut place = 0;
-        for record in &self.records {
-            if is_tool_result(record) {
-                continue;
-            }
-            if place == at {
-                return Some((record, self.rows_count()));
-            }
-            place += 1;
-        }
-        None
-    }
-
-    /// Where `id` sits among the rows this window holds, and how many rows
-    /// there are: what a row needs to know whether it is the last one. Read
-    /// off the records held, so a screen asking for a row walks the window it
-    /// already has rather than a listing kept beside it.
-    pub fn place_of(&self, id: Uuid) -> Option<(usize, usize)> {
-        let mut place = None;
-        let mut seen = 0;
-        for record in &self.records {
-            if is_tool_result(record) {
-                continue;
-            }
-            if record.id == id {
-                place = Some(seen);
-            }
-            seen += 1;
-        }
-        place.map(|place| (place, self.rows_count()))
+    /// The record at place `at` among the rows, with how many rows there are:
+    /// what a screen asks for each row it can see, one read of the document.
+    pub fn row_at(&self, at: usize) -> Option<(prompts::Model, usize)> {
+        let view = self.view.as_ref()?;
+        Some((view.row(at)?, view.row_count()))
     }
 
     /// What the running tools print, by call id.
@@ -2191,23 +2279,6 @@ impl History {
         self.pending = pending;
     }
 
-    /// Which snapshot the held state belongs to.
-    pub fn generation(&self) -> u64 {
-        self.generation
-    }
-
-    /// The agent as a copy shows it: its rows and its live state.
-    pub fn attach(&mut self, has_older: bool, live: LiveState) {
-        self.has_older = has_older;
-        self.loading_older = false;
-        self.needs_latest = true;
-        self.generation = self.generation.wrapping_add(1);
-        self.records.clear();
-        self.draft = None;
-        self.pending = Vec::new();
-        self.live = live;
-    }
-
     /// The live state the store now holds.
     pub fn set_live(&mut self, live: LiveState) {
         self.live = live;
@@ -2216,38 +2287,10 @@ impl History {
     /// The answer being written, as the document now has it; `None` once it
     /// is a record like any other.
     pub fn set_draft(&mut self, writing: Option<Writing>) {
-        let ended = self.draft.is_some()
-            && writing
-                .as_ref()
-                .is_none_or(|writing| writing.text.is_none());
-        if let Some(row) = writing.as_ref().and_then(|writing| writing.row.as_ref()) {
-            self.merge(vec![row.clone()]);
-        }
+        // The record itself is in the document this copy holds; what is kept
+        // here is only the block being written, which a row reads to draw the
+        // answer as far as it has got.
         self.draft = writing.and_then(|writing| writing.text);
-        if ended {
-            // The answer as it ended is the record's, which no update
-            // carries: the newest page is read for it.
-            self.needs_latest = true;
-        }
-    }
-
-    /// Holds `page`'s records and the sizes of their images: what a page
-    /// read brings, older or newer.
-    pub fn absorb(&mut self, page: Vec<prompts::Model>, assets: HashMap<String, AssetStat>) {
-        self.merge_assets(assets);
-        if page.is_empty() {
-            self.needs_latest = false;
-            self.has_older = false;
-            return;
-        }
-        self.has_older = page.len() >= Self::PAGE as usize;
-        self.merge(page);
-        self.needs_latest = false;
-    }
-
-    /// Takes the rows the stream appended as bodies.
-    pub fn append(&mut self, records: Vec<prompts::Model>) {
-        self.merge(records);
     }
 
     /// The answer being written, as the document has it.
@@ -2266,7 +2309,7 @@ impl History {
             stamp,
             "{}|{}|{}|{}|",
             self.inbox().len(),
-            self.records.len(),
+            self.row_len(),
             self.live.status.is_busy(),
             self.live.waiting.is_some()
         );
@@ -2308,7 +2351,7 @@ impl History {
             inbox: self.inbox(),
             waiting: self.live.waiting.clone(),
             busy: self.live.status.is_busy(),
-            started: !self.records.is_empty(),
+            started: self.row_len() > 0,
             menu: crate::commands::Menu::new(self.live.commands.clone()),
             calls_revision: crate::view::calls_revision(
                 &self.live.returned,
@@ -2322,101 +2365,23 @@ impl History {
         }
     }
 
-    /// Asks for the newest page without a copy to open on: a conversation
-    /// this client has never read has a listing to show and no record at all,
-    /// and the page is where its records come from.
-    pub fn want_latest(&mut self) {
-        self.needs_latest = true;
-    }
-
-    /// Whether the newest page still has to be read for the records to show:
-    /// taken once, so one read is made.
-    pub fn take_latest_request(&mut self) -> Option<u64> {
-        if !std::mem::take(&mut self.needs_latest) {
-            return None;
-        }
-        Some(self.generation)
-    }
-
-    /// The record older records are wanted before. Asked once until they
-    /// come or are abandoned.
-    pub fn take_older_request(&mut self) -> Option<Uuid> {
-        if !self.has_older || self.loading_older {
-            return None;
-        }
-        let first = self.records.first()?.id;
-        self.loading_older = true;
-        Some(first)
-    }
-
-    /// Records from before `before`. A page that no longer joins what is held
-    /// is dropped.
-    pub fn prepend_older(&mut self, before: Uuid, page: Vec<prompts::Model>) {
-        self.loading_older = false;
-        if self.records.first().map(|record| &record.id) != Some(&before) {
-            return;
-        }
-        self.has_older = page.len() == Self::PAGE as usize;
-        self.merge(page);
-    }
-
-    /// The older page could not be read; it may be asked for again.
-    pub fn abandon_older(&mut self) {
-        self.loading_older = false;
-    }
-
-    /// Records kept while the history is shown at its end. Older ones are
-    /// asked for again when scrolled back to.
-    pub fn keep_last(&mut self, n: usize) {
-        if self.records.len() > n {
-            self.records.drain(..self.records.len() - n);
-            self.has_older = true;
-        }
-    }
-
     /// Each tool call's result held, by the call's id: the recorded ones, and
     /// those a running batch has returned but not yet recorded. A call and
-    /// its result are two records; a client shows them as one.
+    /// its result are two records, bound by the place each names of the
+    /// other; a client shows them as one card.
     pub fn tool_results(&self) -> HashMap<&str, &ToolResult> {
+        // A running batch answers before it is recorded: those come from the
+        // live state, and the rest are the ones read when the document was
+        // taken in.
         let mut results: HashMap<&str, &ToolResult> = self
-            .records
+            .results
             .iter()
-            .filter_map(|record| match &record.prompt {
-                Prompt::Provider(ride_ai::Prompt {
-                    role: Role::ToolResult,
-                    content,
-                }) => Some(content),
-                _ => None,
-            })
-            .flatten()
-            .filter_map(|block| match block {
-                ContentBlock::ToolResult(result) => Some((result.tool_use_id.as_str(), result)),
-                _ => None,
-            })
+            .map(|(call, result)| (call.as_str(), result))
             .collect();
         for (call, result) in &self.live.returned {
             results.entry(call.as_str()).or_insert(result);
         }
         results
-    }
-
-    /// Merges `page` in by id: a record replaces the one of its id, and the
-    /// window stays newest last.
-    fn merge(&mut self, page: Vec<prompts::Model>) {
-        if page.is_empty() {
-            return;
-        }
-        let mut held: BTreeMap<Uuid, prompts::Model> = self
-            .records
-            .drain(..)
-            .map(|record| (record.id, record))
-            .collect();
-        for record in page {
-            held.insert(record.id, record);
-        }
-        let mut records: Vec<prompts::Model> = held.into_values().collect();
-        records.sort_by_key(|record| (record.created_at, record.id));
-        self.records = records;
     }
 }
 
@@ -2479,59 +2444,6 @@ mod tests {
         }
     }
 
-    /// What a streamed token costs the copy.
-    ///
-    /// The window is kept whole and merged by id, so the record being written
-    /// replaces its held self and the rest is moved, not copied — the cost is
-    /// a map over the window, and the window is what bounds it. Measured so a
-    /// change that made it per-record work would be caught here rather than
-    /// felt as a slow frame.
-    #[test]
-    fn a_streamed_token_rewrites_the_whole_window() {
-        use std::time::Instant;
-        let mut history = History::default();
-        let body = "a streamed answer, one line of it, about this long. ".repeat(4);
-        let window: Vec<prompts::Model> = (0..KEEP_WINDOW as u128)
-            .map(|n| record(n, Role::Assistant, &body))
-            .collect();
-        history.append(window);
-        // The record being written: it is held, and every token replaces it.
-        let writing = record(KEEP_WINDOW as u128, Role::Assistant, &body);
-        history.append(vec![writing.clone()]);
-
-        let tokens = 200;
-        let start = Instant::now();
-        for _ in 0..tokens {
-            history.append(vec![writing.clone()]);
-        }
-        let elapsed = start.elapsed();
-        let each = elapsed / tokens;
-        eprintln!(
-            "merge: {tokens} tokens over {} records took {:?} ({:?} each)",
-            history.records().len(),
-            elapsed,
-            each
-        );
-        assert_eq!(
-            history.records().len(),
-            KEEP_WINDOW + 1,
-            "the window is what it was"
-        );
-        // A frame is 16ms and a screen can spare a small part of it for this.
-        assert!(
-            each < std::time::Duration::from_micros(500),
-            "a token costs {each:?} of the 16ms a frame has"
-        );
-    }
-
-    fn answers(history: &History) -> Vec<u128> {
-        history
-            .records()
-            .iter()
-            .map(|record| record.id.as_u128())
-            .collect()
-    }
-
     #[test]
     fn the_live_stamp_moves_whenever_the_live_state_does() {
         // Every part of the screen beside the rows is in the stamp: a part
@@ -2541,9 +2453,14 @@ mod tests {
         let settled = history.live_stamp();
         assert_eq!(settled, history.live_stamp(), "an idle stamp is stable");
 
-        // Rows arriving make the conversation started: the listing is what
-        // says so, not the bodies.
-        history.absorb(vec![record(1, Role::User, "one")], Default::default());
+        // Rows arriving make the conversation started: the document the
+        // screen draws is what says so, and its length is in the stamp.
+        history.set_view(
+            history_of(&[record(1, Role::User, "one")])
+                .view()
+                .cloned()
+                .expect("a view"),
+        );
         assert_ne!(history.live_stamp(), settled, "a row arrived");
 
         // A call that started, which the screen draws beside the rows.
@@ -2579,33 +2496,6 @@ mod tests {
     }
 
     #[test]
-    fn a_page_is_absorbed_newest_last_and_once_per_id() {
-        let mut history = History::default();
-        history.absorb(vec![record(1, Role::User, "one")], Default::default());
-        history.absorb(
-            vec![
-                record(2, Role::Assistant, "two"),
-                record(1, Role::User, "one"),
-            ],
-            Default::default(),
-        );
-        assert_eq!(answers(&history), [1, 2]);
-    }
-
-    #[test]
-    fn an_attach_replaces_the_rows_and_the_live_state() {
-        let mut history = History::default();
-        history.absorb(vec![record(1, Role::User, "one")], Default::default());
-        let live = LiveState {
-            status: Status::Answering,
-            ..Default::default()
-        };
-        history.attach(true, live);
-        assert!(history.records().is_empty(), "the page comes next");
-        assert!(history.live_data().busy);
-    }
-
-    #[test]
     fn the_inbox_is_what_the_document_holds_and_nothing_beside() {
         let mut history = History::default();
         assert!(history.inbox().is_empty());
@@ -2632,7 +2522,6 @@ mod tests {
     #[test]
     fn the_answer_being_written_is_held_as_far_as_its_open_block() {
         let mut history = History::default();
-        history.absorb(vec![record(1, Role::User, "one")], Default::default());
         history.set_draft(Some(Writing {
             text: Some(draft(2, "text", "half")),
             row: None,
@@ -2640,11 +2529,6 @@ mod tests {
         let held = history.draft().expect("still writing");
         assert_eq!(held.id, uid(2));
         assert_eq!(held.text, "half");
-        assert_eq!(
-            answers(&history),
-            [1],
-            "the row comes as the window is read, not as the draft moves"
-        );
 
         history.set_draft(None);
         assert_eq!(history.draft(), None);
@@ -2664,26 +2548,6 @@ mod tests {
             &draft(1, "text", "hello"),
             &draft(1, "text", "hel")
         ));
-    }
-
-    #[test]
-    fn an_older_page_joins_only_where_it_ends() {
-        let mut history = History::default();
-        history.absorb(vec![record(5, Role::User, "five")], Default::default());
-        history.prepend_older(
-            uid(5),
-            vec![
-                record(3, Role::User, "three"),
-                record(4, Role::User, "four"),
-            ],
-        );
-        assert_eq!(answers(&history), [3, 4, 5]);
-        history.prepend_older(uid(4), vec![record(9, Role::User, "nine")]);
-        assert_eq!(
-            answers(&history),
-            [3, 4, 5],
-            "a page that does not join is dropped"
-        );
     }
 
     #[test]

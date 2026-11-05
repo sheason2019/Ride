@@ -205,7 +205,12 @@ impl HistoryList {
         // extension when the view has no type: both are screen-side facts.
         let sizes = HashMap::new();
         let kinds = HashMap::new();
-        for (record, index, len) in history.rows() {
+        let total = history.row_len();
+        for index in 0..total {
+            let Some((record, len)) = history.row_at(index) else {
+                continue;
+            };
+            let record = &record;
             let version = record_version(
                 record,
                 &results,
@@ -238,12 +243,11 @@ impl HistoryList {
                 record.id,
                 version,
                 || {
-                    let answers = view::answers(
-                        view::record_calls(record)
-                            .into_iter()
-                            .filter_map(|call| results.get(call).copied()),
-                        &live.returned,
-                    );
+                    let recorded: Vec<&ride_ai::ToolResult> = view::record_calls(record)
+                        .into_iter()
+                        .filter_map(|call| results.get(call).copied())
+                        .collect();
+                    let answers = view::answers(recorded, &live.returned);
                     let row = view::row(
                         record,
                         &answers,
@@ -401,6 +405,17 @@ fn answer_version(
         clock.hash(&mut h);
     }
     for block in content {
+        // What a block says is part of what a row draws, and a block only ever
+        // grows: a length that changed is a block that moved, for the cost of
+        // a number rather than the cost of the whole text.
+        match block {
+            ContentBlock::Text { text } => text.len().hash(&mut h),
+            ContentBlock::Thinking(thinking) => {
+                thinking.text.len().hash(&mut h);
+                thinking.signature.hash(&mut h);
+            }
+            _ => {}
+        }
         if let ContentBlock::ToolCall(ToolCall { id, .. }) = block {
             let answered = answers.contains_key(id.as_str());
             let failed = answers
@@ -820,12 +835,22 @@ mod tests {
     const WRITING: u128 = 99;
 
     fn history(records: &[prompts::Model], answer: &str) -> History {
-        let mut history = History::default();
-        history.absorb(records.to_vec(), Default::default());
-        if !answer.is_empty() {
-            history.set_live(writing_live());
-            history.set_draft(Some(draft(with_answer(assistant(WRITING, vec![]), answer))));
+        if answer.is_empty() {
+            return ride_daemon::prompts::history_of(records);
         }
+        let writing = with_answer(assistant(WRITING, vec![]), answer);
+        history_with(records, &writing)
+    }
+
+    /// The history of `records` with `writing` as the answer being written:
+    /// the record is in the document as it starts, and its draft is what
+    /// streams into it.
+    fn history_with(records: &[prompts::Model], writing: &prompts::Model) -> History {
+        let mut all = records.to_vec();
+        all.push(writing.clone());
+        let mut history = ride_daemon::prompts::history_of(&all);
+        history.set_live(writing_live());
+        history.set_draft(Some(draft(writing.clone())));
         history
     }
 
@@ -1019,10 +1044,13 @@ mod tests {
         );
         let first = buf.total_lines();
 
-        history.set_draft(Some(draft(with_answer(
+        // What streams in is the record's content, so the record the document
+        // holds is what it is written over.
+        let grown = with_answer(
             assistant(WRITING, vec![]),
             "hello more text that wraps across the eighty column viewport width for sure yes it does",
-        ))));
+        );
+        history = history_with(&records, &grown);
         buf.rebuild(
             &Rows {
                 history: &history,
@@ -1160,20 +1188,20 @@ mod tests {
         rebuild(&mut buf, &history);
         assert!(buf.toggle_thinking_at(0));
         rebuild(&mut buf, &history);
-        history.set_draft(Some(draft(assistant(
-            1,
-            vec![thinking("initial continuation")],
-        ))));
+        // The answer joins the document as it starts, and what streams into
+        // it is what the row draws while the draft says it is being written.
+        let streamed = assistant(1, vec![thinking("initial continuation")]);
+        history = history_with(&[], &streamed);
         rebuild(&mut buf, &history);
         assert!(all_text(&buf).contains("initial continuation"));
         assert!(buf.toggle_thinking_at(0));
         rebuild(&mut buf, &history);
         history.set_draft(None);
         history.set_live(LiveState::default());
-        history.absorb(
-            vec![assistant(1, vec![thinking("initial continuation")])],
-            Default::default(),
-        );
+        history = ride_daemon::prompts::history_of(&[assistant(
+            1,
+            vec![thinking("initial continuation")],
+        )]);
         rebuild(&mut buf, &history);
         assert!(!all_text(&buf).contains("initial"));
         assert!(buf.toggle_thinking_at(0));

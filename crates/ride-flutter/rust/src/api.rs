@@ -382,11 +382,16 @@ impl Gui {
     pub fn row(&self, index: u32) -> Option<RowView> {
         let agent = self.inner.selected.lock().ok()?.clone()?;
         let history = self.inner.client.history();
-        let id = *history.borrow().ids().get(index as usize)?;
+        let held = history.borrow();
+        // The row at that place: a screen asks for the rows it can see, one
+        // place at a time, and each is one read of the document.
+        let id = held.row_at(index as usize)?.0.id;
+        drop(held);
         Some(RowView {
             client: self.inner.client.clone(),
             agent,
             id,
+            index: index as usize,
             handle: self.inner.handle.clone(),
         })
     }
@@ -785,7 +790,12 @@ fn inbox_json(item: &ride_runtime::InboxItem) -> Value {
 pub struct RowView {
     client: DaemonClient,
     agent: String,
+    /// The record this row is, named for a watch on it and for anyone asking
+    /// which record a row stands for.
     id: Uuid,
+    /// The place the row is drawn at, which is what it is read by: a row is a
+    /// place in the conversation, and a place is one read of the document.
+    index: usize,
     /// Where a watch on this row runs: the same runtime the streams and the
     /// forwarding tasks already run on.
     handle: Handle,
@@ -803,7 +813,7 @@ impl RowView {
         let held = history.borrow();
         self.client
             .prompts
-            .row_view(&held, &self.agent, self.id, &avatars)
+            .row_view(&held, &self.agent, self.index, &avatars)
     }
 }
 

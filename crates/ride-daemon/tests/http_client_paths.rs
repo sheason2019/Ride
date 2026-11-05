@@ -199,12 +199,11 @@ async fn an_id_reaches_the_server_intact_through_every_path() {
         use base64::Engine;
         base64::engine::general_purpose::STANDARD.encode(document)
     };
-    let (ids, _) = client
+    client
         .prompts
         .attach(id, &document)
         .await
         .expect("the document whole");
-    assert!(ids.is_empty(), "a new conversation is empty");
     // Commands ride the stream this client keeps: select the agent so one is
     // open, as an app does, then let it carry them.
     client.select(id);

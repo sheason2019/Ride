@@ -695,14 +695,14 @@ async fn run_terminal(
             }
             Wake::Models => {
                 models.borrow_and_update();
-                if app.session.is_none() && app.chat.history().records().is_empty() {
+                if app.session.is_none() && app.chat.history().row_len() == 0 {
                     show_help_card(app);
                 }
                 dirty = true;
             }
             Wake::Menu => {
                 app.composer.menu = menu.borrow_and_update().clone();
-                if app.session.is_none() && app.chat.history().records().is_empty() {
+                if app.session.is_none() && app.chat.history().row_len() == 0 {
                     show_help_card(app);
                 }
                 dirty = true;
@@ -718,9 +718,6 @@ async fn run_terminal(
                 // enough to one beat: the collapse lands in this frame
                 // with what arrived, not a jump before it.
                 app.release_held_editor();
-                if let Some(generation) = app.client.take_latest_request() {
-                    app.client.load_latest(generation);
-                }
                 sync_ask(app);
                 dirty = true;
             }
@@ -826,18 +823,9 @@ fn handle_input(app: &mut App, input: InputEvent, bus: &BusHandle) -> bool {
                 }
                 focus::Outcome::PickerDeleteConfirm => handle_picker_delete(app, bus),
                 focus::Outcome::PickerCreateAgent => request_create_agent(app, bus),
-                focus::Outcome::ScrollUp => {
-                    app.page_up();
-                    load_older(app);
-                }
-                focus::Outcome::ScrollDown => {
-                    app.page_down();
-                    load_older(app);
-                }
-                focus::Outcome::ScrollLines(delta) => {
-                    app.scroll_messages_by_lines(delta);
-                    load_older(app);
-                }
+                focus::Outcome::ScrollUp => app.page_up(),
+                focus::Outcome::ScrollDown => app.page_down(),
+                focus::Outcome::ScrollLines(delta) => app.scroll_messages_by_lines(delta),
                 focus::Outcome::ToggleThinking => app.chat.toggle_thinking(),
                 focus::Outcome::ToggleTools => app.chat.toggle_tool(),
                 focus::Outcome::LeavePicker(to) => app.mode = to,
@@ -876,7 +864,6 @@ fn handle_input(app: &mut App, input: InputEvent, bus: &BusHandle) -> bool {
                 focus::Focus::ModelSelector | focus::Focus::Editor | focus::Focus::Ask
             ) {
                 app.handle_mouse(mouse);
-                load_older(app);
             }
         }
         InputEvent::LogicScroll(delta) => {
@@ -885,7 +872,6 @@ fn handle_input(app: &mut App, input: InputEvent, bus: &BusHandle) -> bool {
                 focus::Focus::ModelSelector | focus::Focus::Editor | focus::Focus::Ask
             ) {
                 app.scroll_messages_by_lines(delta);
-                load_older(app);
             }
         }
         InputEvent::Resize(_, _) => {}
@@ -1385,7 +1371,7 @@ fn handle_model_select(app: &mut App, bus: &BusHandle) {
         }
         None => {
             app.pending_model = Some(model);
-            if app.chat.history().records().is_empty() {
+            if app.chat.history().row_len() == 0 {
                 show_help_card(app);
             }
         }
@@ -1467,7 +1453,7 @@ fn dispatch_slash(app: &mut App, bus: &BusHandle) -> bool {
         MenuKind::Models if app.session.is_none() => {
             if let Some(model) = ride_runtime::slash::first_arg(&answer.args) {
                 app.pending_model = Some(model.to_string());
-                if app.chat.history().records().is_empty() {
+                if app.chat.history().row_len() == 0 {
                     show_help_card(app);
                 }
             }
@@ -1547,14 +1533,6 @@ fn switch_to_session(app: &mut App, session: SessionInfo) {
 }
 
 /// Offers the targets the domain says a cut may begin at.
-
-/// Asks for the records before the first one held, once the chat is
-/// scrolled to the top of them.
-fn load_older(app: &App) {
-    if app.chat.at_top() {
-        app.client.load_older();
-    }
-}
 
 #[cfg(test)]
 pub(crate) fn test_app() -> App {

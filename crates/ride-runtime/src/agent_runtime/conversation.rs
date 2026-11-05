@@ -76,23 +76,19 @@ const SNAPSHOT_WINDOW: Duration = Duration::from_secs(1);
 /// the revert at the mark of the one after it — and the marks of what goes
 /// are taken with it, since they come before what they name.
 
-/// The records themselves, by id: each a map of its own.
-const RECORDS: &str = "records";
-/// The record ids a call's own map lists: the tool results that call
-/// returned, in the order they came back. A result is a record of its own
-/// under `records` — its id, its fields and its blocks — but it is not a row
-/// of the conversation: it is drawn under the call it answers, so the call
-/// lists it rather than `order`. Keeping results out of `order` is what lets
-/// `order` be read as the rows of the conversation, without walking every
-/// record to learn which of them are results.
-const RESULTS: &str = "results";
-/// The conversation's one sequence: every record, oldest first.
-const ORDER: &str = "order";
-/// The id an entry of [`ORDER`] names.
+/// The conversation, oldest first: the prompts it is made of, one record to
+/// a place. A place *is* the record — its fields and its content sit together
+/// in the map that holds them — so a screen asks for a place and gets the
+/// record, and nothing is looked up by id.
+const PROMPTS: &str = "prompts";
+/// The place a tool call keeps of its result, and the place that result keeps
+/// of its call: the two are bound to each other by their places, which is what
+/// lets a screen read one from the other at a place rather than by a search.
+const CALL: &str = "call";
+const RESULT: &str = "result";
+/// The name an older sequence gave a record by, and the one an older document
+/// is told apart by before it is migrated. Nothing reads it to find a record.
 const ID: &str = "id";
-/// Whether an entry of [`ORDER`] is a row a screen lists: a tool result is
-/// drawn under the call it answers and is not one.
-const ROW: &str = "row";
 /// The record the conversation was last appended with: the one a record
 /// appended now follows. Kept beside the records instead of being read back
 /// out of them — a result is listed by its call only when the call is the
@@ -113,6 +109,11 @@ const BLOCKS: &str = "blocks";
 const TAIL: &str = "tail";
 const TEXT: &str = "text";
 const SIGNATURE: &str = "signature";
+/// What the requests that wrote the conversation were counted, added up: one
+/// value for the whole conversation, kept as it grows. The document carries
+/// its own history, so a rewind takes the total back with everything else —
+/// nothing is counted again by walking the records.
+const SPENT: &str = "spent";
 /// A save's log entries, oldest first: what the tools wrote, and the choices
 /// the playthrough recorded.
 const LOGS: &str = "logs";
@@ -152,6 +153,10 @@ pub(crate) struct Conversation {
     /// The thread the whole-document write is carried on, out of the
     /// runtime's way.
     writer: Writer,
+    /// The record being written, as the container it is: the map it was
+    /// pushed into the list as. Held rather than looked for — a write goes
+    /// into the thing it opened, and nothing has to be found again.
+    open: Arc<Mutex<Option<LoroMap>>>,
 }
 
 /// A message waiting in the conversation's inbox: what a client appended
@@ -356,6 +361,7 @@ impl Conversation {
             writing: Arc::default(),
             snap: Arc::default(),
             writer: Writer::start(),
+            open: Arc::default(),
         };
         // A log a former keeping left beside the snapshot folds into it now:
         // one file stands for the conversation from here on.
@@ -370,8 +376,11 @@ impl Conversation {
             conversation.write_durable_now().await?;
         }
         // What a process that stopped mid-answer was writing is the record it
-        // was writing into: ending the draft keeps what the document holds.
-        if conversation.draft_end()? {
+        // was writing into: the document keeps what it holds, and no longer
+        // says a write is open — this process holds no handle on it, and the
+        // next answer opens one of its own.
+        if conversation.doc.get_map(WRITING).len() > 0 {
+            conversation.stop_draft()?;
             conversation.persist().await?;
         }
         Ok(conversation)
@@ -381,38 +390,91 @@ impl Conversation {
     /// joins as it starts being written: the rows that stream into it from
     /// here on are its content.
     pub(crate) async fn append(&self, record: &prompts::Model) -> Result<(), RideError> {
-        let id = record.id.to_string();
-        self.store(&id, record)?;
-        self.list(&id, record)?;
+        let entry = self.list(record)?;
+        self.bind_result(record, &entry)?;
+        self.count_spent(record)?;
+        // The record just appended is the one a settle would write over: it
+        // is the end of the conversation until something else joins it.
+        self.hold_open(entry)?;
         if record.state == super::State::Writing {
-            self.draft_start(&id)?;
+            self.mark_writing()?;
         }
         self.doc.commit();
         self.persist().await
     }
 
-    /// Lists `id` at the end of the conversation: the sequence holds every
-    /// record in the order it was appended, and says for each whether it is a
-    /// row a screen lists.
-    ///
-    /// One list, read once. The sequence used to be rows alone, with each
-    /// call's results kept in the call's own map, and reading the conversation
-    /// back put them together again — a map lookup per record, which on a
-    /// conversation of twelve thousand is the better part of a second, paid
-    /// every time anything asked what the conversation holds. What a screen
-    /// needs is the same list filtered, and the mark says which is which
-    /// without asking any record anything.
-    fn list(&self, id: &str, record: &prompts::Model) -> Result<(), RideError> {
+    /// Lists `record` at the end of the conversation: the list holds the
+    /// record itself, its fields and its content together, so the place it
+    /// lands at is the place it is read from.
+    fn list(&self, record: &prompts::Model) -> Result<LoroMap, RideError> {
         let entry = self
             .doc
-            .get_list(ORDER)
+            .get_list(PROMPTS)
             .push_container(LoroMap::new())
             .map_err(corrupt)?;
-        entry.insert(ID, id).map_err(corrupt)?;
-        entry
-            .insert(ROW, !is_tool_result(record))
+        self.write_record(&entry, record)?;
+        self.doc
+            .get_map(LAST)
+            .insert(LAST, record.id.to_string())
             .map_err(corrupt)?;
-        self.doc.get_map(LAST).insert(LAST, id).map_err(corrupt)
+        Ok(entry)
+    }
+
+    /// Binds the tool results of `record` — one round's worth, written as the
+    /// last record — to the calls they answer, by place. A call names the
+    /// place of its result and the result names the place of its call, so
+    /// either is found from the other without a search.
+    ///
+    /// A round's calls are looked for among the records just before, and no
+    /// further back than the previous tool result: what a result answers is
+    /// the round it belongs to.
+    fn bind_result(
+        &self,
+        record: &prompts::Model,
+        result_entry: &LoroMap,
+    ) -> Result<(), RideError> {
+        let super::Prompt::Provider(prompt) = &record.prompt else {
+            return Ok(());
+        };
+        if prompt.role != ride_ai::Role::ToolResult {
+            return Ok(());
+        }
+        let answering: Vec<String> = prompt
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::ToolResult(result) => Some(result.tool_use_id.clone()),
+                _ => None,
+            })
+            .collect();
+        let prompts = self.doc.get_list(PROMPTS);
+        let at = prompts.len() - 1;
+        let mut call_at = None;
+        for back in (0..at).rev() {
+            let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = prompts.get(back)
+            else {
+                continue;
+            };
+            if !row_at(&entry) {
+                // The previous tool result: the round starts after it.
+                break;
+            }
+            let Some(calls) = tool_calls_of(&entry) else {
+                continue;
+            };
+            if calls.iter().any(|id| answering.contains(id)) {
+                call_at = Some(back);
+                break;
+            }
+        }
+        let Some(call) = call_at else {
+            return Ok(());
+        };
+        if let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = prompts.get(call) {
+            entry.insert(CALL, at as i64).map_err(corrupt)?;
+        }
+        result_entry.insert(RESULT, call as i64).map_err(corrupt)?;
+        Ok(())
     }
 
     /// Writes `record` over the one of its id: the answer being written, as
@@ -424,38 +486,33 @@ impl Conversation {
         self.persist().await
     }
 
-    /// Writes `record` over the one of its id within the document, and names
-    /// what it wrote. Kept apart from the writes to disk so that no container
-    /// it holds outlives the call.
+    /// Writes `record` over the record being written, and names what it
+    /// wrote. Kept apart from the writes to disk so that no container it
+    /// holds outlives the call.
+    ///
+    /// A record is settled only where it was appended: the end of the
+    /// conversation. The place is the one the draft opened at, and the record
+    /// the document holds there is the one being written — nothing is looked
+    /// up, because there is nothing to look up.
     fn settle(&self, record: &prompts::Model) -> Result<(), RideError> {
-        let id = record.id.to_string();
-        if self.doc.get_map(RECORDS).get(&id).is_none() {
-            return Err(RideError::Corrupt(format!(
-                "conversation has no record `{id}`"
-            )));
-        }
-        let map = self.record_map(&id)?;
+        // The record being written, by the handle the draft opened it by: a
+        // settle is the last stroke of the same stream, not a second way of
+        // finding the record it streams into.
+        let Some(map) = self.open_map() else {
+            return Ok(());
+        };
         let mut record = record.clone();
         // The place the record holds in the conversation is its own.
         record.parent_id = match field_data(&map, "parent_id") {
             Some(held) => serde_json::from_value(held).unwrap_or_default(),
             None => record.parent_id,
         };
-        let writing = self.draft_id().as_deref() == Some(id.as_str());
-        // What the document already holds of the record is not written a
-        // second time: an answer that streamed into it settles by its fields.
-        // Reading it back is what makes that safe — a document that fell
-        // behind what streamed is written whole, as it always was.
-        if writing && blocks_of(&map) == content_of(&record) {
-            self.put_record(&map, &record)?;
-            self.draft_end()?;
-        } else {
-            self.store(&id, &record)?;
-            if writing {
-                self.stop_draft()?;
-            }
-        }
-        self.doc.commit();
+        // What streamed into the record is already in the document; what the
+        // settle adds is the fields it ended with. Writing the whole record
+        // over its own content is one write, and the content is the same.
+        self.write_record(&map, &record)?;
+        self.draft_end()?;
+        self.count_spent(&record)?;
         self.doc.commit();
         Ok(())
     }
@@ -480,6 +537,7 @@ impl Conversation {
             writing: Arc::default(),
             snap: Arc::default(),
             writer: Writer::start(),
+            open: Arc::default(),
         };
         conversation.write_durable_now().await
     }
@@ -582,15 +640,33 @@ impl Conversation {
 
     /// Opens the draft of record `id`, the row appended as being written:
     /// what the provider sends from here on is that record's content.
-    fn draft_start(&self, id: &str) -> Result<(), RideError> {
-        self.doc.get_map(WRITING).insert("id", id).map_err(corrupt)
+    /// Holds the record just appended: what a settle writes over, and where a
+    /// stream writes when one is open.
+    fn hold_open(&self, entry: LoroMap) -> Result<(), RideError> {
+        if let Some(loro::ValueOrContainer::Value(loro::LoroValue::String(id))) = entry.get("id") {
+            self.doc
+                .get_map(WRITING)
+                .insert("id", id.to_string())
+                .map_err(corrupt)?;
+        }
+        *self.open.lock().unwrap_or_else(|err| err.into_inner()) = Some(entry);
+        Ok(())
+    }
+
+    /// Says the record just appended is being written: what a reader of the
+    /// document looks for, and what a stream writes into.
+    fn mark_writing(&self) -> Result<(), RideError> {
+        self.doc
+            .get_map(WRITING)
+            .insert("writing", true)
+            .map_err(corrupt)
     }
 
     /// Writes one increment of the answer being written: text and thoughts
     /// extend the block before them, a tool call enters whole at its stop.
     /// Answers whether it was written.
     pub(crate) fn draft_apply(&self, delta: &PromptDelta) -> Result<bool, RideError> {
-        if self.draft_id().is_none() {
+        if self.open_map().is_none() {
             return Ok(false);
         }
         match delta {
@@ -619,25 +695,26 @@ impl Conversation {
         started_at: Option<DateTime<Utc>>,
         ended_at: Option<DateTime<Utc>>,
     ) -> Result<bool, RideError> {
-        let Some(id) = self.draft_id() else {
+        let Some(map) = self.open_map() else {
             return Ok(false);
         };
-        let meta = self
-            .record_map(&id)?
-            .ensure_mergeable_map(META)
-            .map_err(corrupt)?;
         let mut written = false;
         for (key, at) in [
             ("thinking_started_at", started_at),
             ("thinking_ended_at", ended_at),
         ] {
-            if let Some(at) = at {
-                let value = serde_json::to_value(at)?;
-                if meta.get(key).map(read_data).as_ref() != Some(&value) {
-                    put_data(&meta, key, &value)?;
-                    written = true;
-                }
+            let Some(at) = at else {
+                continue;
+            };
+            // The field belongs to the record itself: a moment is one value,
+            // and a reader takes it without walking anything.
+            let held = string_at(&map, key);
+            let now = at.to_rfc3339();
+            if held.as_deref() == Some(now.as_str()) {
+                continue;
             }
+            map.insert(key, now.as_str()).map_err(corrupt)?;
+            written = true;
         }
         if !written {
             return Ok(false);
@@ -650,10 +727,9 @@ impl Conversation {
     /// Ends the draft: what it came to is the record itself, and the block it
     /// was writing joins the ones it closed.
     pub(crate) fn draft_end(&self) -> Result<bool, RideError> {
-        let Some(id) = self.draft_id() else {
+        let Some(map) = self.open_map() else {
             return Ok(false);
         };
-        let map = self.record_map(&id)?;
         self.seal_record(&map)?;
         self.stop_draft()?;
         Ok(true)
@@ -957,142 +1033,6 @@ impl Conversation {
         self.persist().await
     }
 
-    /// Where the message `id` stands in the inbox, when it is there.
-    fn inbox_position(&self, id: &str) -> Option<usize> {
-        inbox_position_of(&self.doc, id)
-    }
-
-    /// The map a record is kept in, created when it has none.
-    fn record_map(&self, id: &str) -> Result<LoroMap, RideError> {
-        self.doc
-            .get_map(RECORDS)
-            .ensure_mergeable_map(id)
-            .map_err(corrupt)
-    }
-
-    /// Writes `record` into its map: its fields, and its content as the blocks
-    /// it closed, with nothing left open.
-    fn store(&self, id: &str, record: &prompts::Model) -> Result<(), RideError> {
-        let map = self.record_map(id)?;
-        self.put_record(&map, record)?;
-        self.put_blocks(&map, content_of(record))?;
-        self.clear_open(&map)
-    }
-
-    /// Writes `record`'s fields into its own map, a key each, as the data they
-    /// are: an object a map of its own, so a field that moves is one op.
-    fn put_record(&self, map: &LoroMap, record: &prompts::Model) -> Result<(), RideError> {
-        let meta = map.ensure_mergeable_map(META).map_err(corrupt)?;
-        put_fields(&meta, &row_of(record)?)
-    }
-
-    /// Writes `blocks` over the content the record holds.
-    ///
-    /// An inline image never reaches the document. Its bytes belong in the
-    /// media store, named by a path; bytes kept here are bytes every side
-    /// syncs, every open re-reads and every frame carries, and there is no way
-    /// to take them back out. Whatever put one here — a path that could not
-    /// write the file, a workspace that had gone — the picture is dropped as
-    /// it is written, and the conversation keeps its words.
-    fn put_blocks(&self, map: &LoroMap, blocks: &[ContentBlock]) -> Result<(), RideError> {
-        let content = serde_json::Value::Array(
-            blocks
-                .iter()
-                .filter_map(inline_image_dropped)
-                .map(serde_json::to_value)
-                .collect::<Result<_, _>>()?,
-        );
-        put_data(map, BLOCKS, &content)
-    }
-
-    /// Pushes `block` as the last the record holds.
-    fn push_block(&self, map: &LoroMap, block: &ContentBlock) -> Result<(), RideError> {
-        let blocks = map.ensure_mergeable_list(BLOCKS).map_err(corrupt)?;
-        push_data(&blocks, &serde_json::to_value(block)?)
-    }
-
-    /// The record an answer is being written into, while one is.
-    fn draft_id(&self) -> Option<String> {
-        text_of(&self.doc.get_map(WRITING), "id")
-    }
-
-    /// Writes `more` into the block of `kind` being written, closing the one
-    /// before it when it was of another kind.
-    fn draft_text(&self, kind: &str, more: &str, signature: Option<&str>) -> Result<(), RideError> {
-        let Some(id) = self.draft_id() else {
-            return Ok(());
-        };
-        let map = self.record_map(&id)?;
-        if text_of(&map, TAIL).as_deref() != Some(kind) {
-            self.seal_record(&map)?;
-            map.insert(TAIL, kind).map_err(corrupt)?;
-        }
-        if let Some(signature) = signature
-            && text_of(&map, SIGNATURE).is_none_or(|held| held.is_empty())
-        {
-            map.insert(SIGNATURE, signature).map_err(corrupt)?;
-        }
-        let text = map.ensure_mergeable_text(TEXT).map_err(corrupt)?;
-        let at = text.len_unicode();
-        text.insert(at, more).map_err(corrupt)
-    }
-
-    /// Closes the block being written into the blocks already done.
-    fn draft_seal(&self) -> Result<(), RideError> {
-        let Some(id) = self.draft_id() else {
-            return Ok(());
-        };
-        let map = self.record_map(&id)?;
-        self.seal_record(&map)
-    }
-
-    /// Closes the block `map` is writing, when it is writing one.
-    fn seal_record(&self, map: &LoroMap) -> Result<(), RideError> {
-        let Some(kind) = text_of(map, TAIL) else {
-            return Ok(());
-        };
-        if kind.is_empty() {
-            return Ok(());
-        }
-        let text = text_container(map)
-            .map(|text| text.to_string())
-            .unwrap_or_default();
-        let block = if kind == "text" {
-            ContentBlock::Text { text }
-        } else {
-            ContentBlock::Thinking(Thinking {
-                text,
-                signature: text_of(map, SIGNATURE).filter(|held| !held.is_empty()),
-            })
-        };
-        self.push_block(map, &block)?;
-        self.clear_open(map)
-    }
-
-    /// Writes a block whole into the record being written.
-    fn draft_push(&self, block: &ContentBlock) -> Result<(), RideError> {
-        let Some(id) = self.draft_id() else {
-            return Ok(());
-        };
-        self.push_block(&self.record_map(&id)?, block)
-    }
-
-    /// Empties the block being written, leaving the closed ones.
-    fn clear_open(&self, map: &LoroMap) -> Result<(), RideError> {
-        for key in [TAIL, SIGNATURE] {
-            if map.get(key).is_some() {
-                map.delete(key).map_err(corrupt)?;
-            }
-        }
-        if let Some(text) = text_container(map) {
-            let len = text.len_unicode();
-            if len > 0 {
-                text.delete(0, len).map_err(corrupt)?;
-            }
-        }
-        Ok(())
-    }
-
     /// Keeps what the document took: the snapshot rewritten whole, now, for
     /// the caller to go on with it on disk. A message, a mark, a memory —
     /// what a crash must not lose — waits for the write; the stream of an
@@ -1204,66 +1144,301 @@ impl Conversation {
         Ok(())
     }
 
-    /// The tool results whose call is one of `calls`, read whole: a row that
-    /// lists a call draws what it returned under it. The document keeps the
-    /// index from a call to its results itself — they are the ids the call's
-    /// own map lists, and a result's own results hang under it in turn — so
-    /// the walk follows those lists only, and no other record is read.
+    /// The map the record standing at `at` is, or none when nothing does.
+    fn record_map_at(&self, at: usize) -> Option<LoroMap> {
+        match self.doc.get_list(PROMPTS).get(at)? {
+            loro::ValueOrContainer::Container(Container::Map(entry)) => Some(entry),
+            _ => None,
+        }
+    }
+
+    /// The map the record being written is, while one is.
+    fn open_map(&self) -> Option<LoroMap> {
+        self.open
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone()
+    }
+
+    /// Writes `record` into the element that holds it: its fields and its
+    /// content, in the one map, with nothing left open.
+    fn write_record(&self, entry: &LoroMap, record: &prompts::Model) -> Result<(), RideError> {
+        put_fields(entry, &row_of(record)?)?;
+        put_blocks(entry, content_of(record))
+    }
+
+    /// Pushes `block` as the last the record holds.
+    fn push_block(&self, map: &LoroMap, block: &ContentBlock) -> Result<(), RideError> {
+        let blocks = map.ensure_mergeable_list(BLOCKS).map_err(corrupt)?;
+        let entry = blocks.push_container(LoroMap::new()).map_err(corrupt)?;
+        write_block(&entry, block)
+    }
+
+    /// Closes the block `map` is writing, when it is writing one.
+    fn seal_record(&self, map: &LoroMap) -> Result<(), RideError> {
+        let Some(kind) = text_of(map, TAIL) else {
+            return Ok(());
+        };
+        if kind.is_empty() {
+            return Ok(());
+        }
+        let text = text_container(map)
+            .map(|text| text.to_string())
+            .unwrap_or_default();
+        let block = if kind == "text" {
+            ContentBlock::Text { text }
+        } else {
+            ContentBlock::Thinking(Thinking {
+                text,
+                signature: text_of(map, SIGNATURE).filter(|held| !held.is_empty()),
+            })
+        };
+        self.push_block(map, &block)?;
+        clear_open(map)
+    }
+
+    /// Writes `more` into the block of `kind` being written, closing the one
+    /// before it when it was of another kind.
+    fn draft_text(&self, kind: &str, more: &str, signature: Option<&str>) -> Result<(), RideError> {
+        let Some(map) = self.open_map() else {
+            return Ok(());
+        };
+        if text_of(&map, TAIL).as_deref() != Some(kind) {
+            self.seal_record(&map)?;
+            map.insert(TAIL, kind).map_err(corrupt)?;
+        }
+        if let Some(signature) = signature
+            && text_of(&map, SIGNATURE).is_none_or(|held| held.is_empty())
+        {
+            map.insert(SIGNATURE, signature).map_err(corrupt)?;
+        }
+        let text = map.ensure_mergeable_text(TEXT).map_err(corrupt)?;
+        let at = text.len_unicode();
+        text.insert(at, more).map_err(corrupt)
+    }
+
+    /// Closes the block being written into the blocks already done.
+    fn draft_seal(&self) -> Result<(), RideError> {
+        let Some(map) = self.open_map() else {
+            return Ok(());
+        };
+        self.seal_record(&map)
+    }
+
+    /// Writes a block whole into the record being written.
+    fn draft_push(&self, block: &ContentBlock) -> Result<(), RideError> {
+        let Some(map) = self.open_map() else {
+            return Ok(());
+        };
+        self.push_block(&map, block)
+    }
+
+    /// What the requests that wrote the conversation were counted, added up.
+    ///
+    /// One value, kept beside the conversation and moved as each request is
+    /// counted. The document carries its own history, so a rewind takes the
+    /// total back with the records it counted — nothing is walked to work it
+    /// out, and a listing of agents asking for it costs one map read.
+    pub(crate) fn spent(&self) -> super::Spent {
+        let map = self.doc.get_map(SPENT);
+        let count = |key: &str| match map.get(key) {
+            Some(loro::ValueOrContainer::Value(loro::LoroValue::I64(n))) => u64::try_from(n).ok(),
+            _ => None,
+        };
+        super::Spent {
+            input_tokens: count("input_tokens"),
+            output_tokens: count("output_tokens"),
+            cache_read_tokens: count("cache_read_tokens"),
+            cache_write_tokens: count("cache_write_tokens"),
+        }
+    }
+
+    /// Adds what a record was counted to the conversation's total: once, and
+    /// never for a record still being written — its numbers are the
+    /// provider's report of a request that has not finished.
+    fn count_spent(&self, record: &prompts::Model) -> Result<(), RideError> {
+        if record.state == super::State::Writing {
+            return Ok(());
+        }
+        match record.usage() {
+            Some(usage) => self.add_spent(usage),
+            None => Ok(()),
+        }
+    }
+
+    /// Adds `usage` to the conversation's total, once the request that
+    /// reported it is a record.
+    fn add_spent(&self, usage: ride_ai::Usage) -> Result<(), RideError> {
+        let map = self.doc.get_map(SPENT);
+        fn add(map: &LoroMap, key: &str, count: Option<u32>) -> Result<(), RideError> {
+            let Some(count) = count else {
+                return Ok(());
+            };
+            let held = match map.get(key) {
+                Some(loro::ValueOrContainer::Value(loro::LoroValue::I64(n))) => n,
+                _ => 0,
+            };
+            map.insert(key, held + i64::from(count)).map_err(corrupt)
+        }
+        add(&map, "input_tokens", usage.input_tokens)?;
+        add(&map, "output_tokens", usage.output_tokens)?;
+        add(&map, "cache_read_tokens", usage.cache_read_tokens)?;
+        add(&map, "cache_write_tokens", usage.cache_write_tokens)?;
+        Ok(())
+    }
+
+    /// The tool results the calls in `calls` answered, read whole: a row that
+    /// lists a call draws what it returned under it. Each call names the place
+    /// of its result, so a result costs one read of the list — no walk, and no
+    /// search through the records for the one that answers.
     pub(crate) fn tool_results_of(&self, calls: &[Uuid]) -> Vec<prompts::Model> {
+        let prompts = self.doc.get_list(PROMPTS);
         let mut out = Vec::new();
-        for call in calls {
-            for id in descendants_of(&self.doc, &call.to_string()) {
-                if let Some(record) = record_in(&self.doc, &id) {
-                    out.push(record);
-                }
+        for at in 0..prompts.len() {
+            let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = prompts.get(at)
+            else {
+                continue;
+            };
+            let Some(calls_made) = tool_calls_of(&entry) else {
+                continue;
+            };
+            if !calls_made
+                .iter()
+                .any(|id| calls.iter().any(|call| call.to_string() == *id))
+            {
+                continue;
+            }
+            let Some(loro::ValueOrContainer::Value(loro::LoroValue::I64(result_at))) =
+                entry.get(CALL)
+            else {
+                continue;
+            };
+            let Ok(result_at) = usize::try_from(result_at) else {
+                continue;
+            };
+            let Some(loro::ValueOrContainer::Container(Container::Map(result))) =
+                prompts.get(result_at)
+            else {
+                continue;
+            };
+            if let Some(record) = record_of(&result) {
+                out.push(record);
             }
         }
         out
     }
 
-    /// What each record is, by id, without reading any of them whole: the id,
-    /// whether it is a tool result, and the call it answers. The role that
-    /// makes a result, and the parent every record names, are each one field
-    /// of a record's own map; the blocks — the bulk of it — are never
-    /// touched, and neither is the rest of its fields.
-
-    /// What the conversation was counted, added up, without reading a single
-    /// record's content. The numbers live in each record's own fields; the
-    /// blocks — the bulk of it — are never touched. A conversation of
-    /// thousands of records is summed this way at a fraction of the cost of
-    /// reading it whole, and reading it whole is what a listing of agents
-    /// used to do on every change.
-    pub(crate) fn spent(&self) -> super::Spent {
-        let records = self.doc.get_map(RECORDS);
-        let mut spent = super::Spent::default();
-        for id in record_ids_of(&self.doc) {
-            let Some(loro::ValueOrContainer::Container(Container::Map(map))) = records.get(&id)
-            else {
-                continue;
-            };
-            let Some(fields) = fields_of(&map) else {
-                continue;
-            };
-            // An answer still being written has not been counted yet: its
-            // numbers are the provider's report of a request still running.
-            if fields.get("state").and_then(serde_json::Value::as_str) == Some("writing") {
-                continue;
-            }
-            let count = |key: &str| {
-                fields
-                    .get(key)
-                    .and_then(serde_json::Value::as_u64)
-                    .map(|count| u32::try_from(count).unwrap_or(u32::MAX))
-            };
-            spent.add(ride_ai::Usage {
-                input_tokens: count("input_tokens"),
-                output_tokens: count("output_tokens"),
-                cache_read_tokens: count("cache_read_tokens"),
-                cache_write_tokens: count("cache_write_tokens"),
-            });
-        }
-        spent
+    /// Where the message `id` stands in the inbox, when it is there.
+    fn inbox_position(&self, id: &str) -> Option<usize> {
+        inbox_position_of(&self.doc, id)
     }
+}
+
+/// Empties the block a record is writing, leaving the closed ones.
+fn clear_open(map: &LoroMap) -> Result<(), RideError> {
+    for key in [TAIL, SIGNATURE] {
+        if map.get(key).is_some() {
+            map.delete(key).map_err(corrupt)?;
+        }
+    }
+    if let Some(text) = text_container(map) {
+        let len = text.len_unicode();
+        if len > 0 {
+            text.delete(0, len).map_err(corrupt)?;
+        }
+    }
+    Ok(())
+}
+
+/// One block, written into the map that holds it: its tag and what that
+/// kind keeps. Nothing becomes JSON on the way — each field is the value
+/// it is, so a field that moves is one op.
+fn write_block(entry: &LoroMap, block: &ContentBlock) -> Result<(), RideError> {
+    match block {
+        ContentBlock::Text { text } => {
+            entry.insert("type", "text").map_err(corrupt)?;
+            entry.insert("text", text.as_str()).map_err(corrupt)?;
+        }
+        ContentBlock::Thinking(Thinking { text, signature }) => {
+            entry.insert("type", "thinking").map_err(corrupt)?;
+            entry.insert("text", text.as_str()).map_err(corrupt)?;
+            match signature {
+                Some(signature) => entry.insert("signature", signature.as_str()),
+                None => entry.delete("signature"),
+            }
+            .map_err(corrupt)?;
+        }
+        ContentBlock::Image { source } => {
+            entry.insert("type", "image").map_err(corrupt)?;
+            let held = entry.ensure_mergeable_map("source").map_err(corrupt)?;
+            match source {
+                ImageSource::Url { url } => {
+                    held.insert("type", "url").map_err(corrupt)?;
+                    held.insert("url", url.as_str()).map_err(corrupt)?;
+                }
+                ImageSource::Base64 { media_type, data } => {
+                    held.insert("type", "base64").map_err(corrupt)?;
+                    held.insert("media_type", media_type.as_str())
+                        .map_err(corrupt)?;
+                    held.insert("data", data.as_str()).map_err(corrupt)?;
+                }
+            }
+        }
+        ContentBlock::ToolCall(ToolCall { id, name, input }) => {
+            entry.insert("type", "tool_call").map_err(corrupt)?;
+            entry.insert("id", id.as_str()).map_err(corrupt)?;
+            entry.insert("name", name.as_str()).map_err(corrupt)?;
+            put_data(entry, "input", input)?;
+        }
+        ContentBlock::ToolResult(result) => {
+            entry.insert("type", "tool_result").map_err(corrupt)?;
+            entry
+                .insert("tool_use_id", result.tool_use_id.as_str())
+                .map_err(corrupt)?;
+            entry
+                .insert("name", result.name.as_str())
+                .map_err(corrupt)?;
+            entry.insert("is_error", result.is_error).map_err(corrupt)?;
+            put_blocks(entry, &result.content)?;
+            for (key, at) in [
+                ("started_at", result.started_at),
+                ("ended_at", result.ended_at),
+            ] {
+                match at {
+                    Some(at) => entry.insert(key, at.to_rfc3339()).map_err(corrupt)?,
+                    None => entry.delete(key).map_err(corrupt)?,
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Writes `blocks` over the content a record's map holds: each a map of its
+/// own, written where it stands, so a list that only gained an entry is the
+/// entry it gained. Free of [`Conversation`] so a document being migrated can
+/// be written before there is one.
+fn put_blocks(map: &LoroMap, blocks: &[ContentBlock]) -> Result<(), RideError> {
+    let kept: Vec<ContentBlock> = blocks.iter().filter_map(inline_image_dropped).collect();
+    let content = map.ensure_mergeable_list(BLOCKS).map_err(corrupt)?;
+    for (at, block) in kept.iter().enumerate() {
+        match content.get(at) {
+            Some(loro::ValueOrContainer::Container(Container::Map(held))) => {
+                write_block(&held, block)?
+            }
+            _ => {
+                let entry = content.push_container(LoroMap::new()).map_err(corrupt)?;
+                write_block(&entry, block)?;
+            }
+        }
+    }
+    let held = content.len();
+    if held > kept.len() {
+        content
+            .delete(kept.len(), held - kept.len())
+            .map_err(corrupt)?;
+    }
+    Ok(())
 }
 
 /// Reads the conversation kept under `dir` into a fresh document: its
@@ -1367,91 +1542,91 @@ fn drop_marks(doc: &LoroDoc, dir: &Path) -> Result<bool, RideError> {
 
 /// backup is there already, so a second open rewrites nothing.
 fn migrate_sequence(doc: &LoroDoc, dir: &Path) -> Result<bool, RideError> {
-    let order = doc.get_list(ORDER);
-    let already = order.len() > 0
-        && (0..order.len()).all(|at| {
-            matches!(
-                order.get(at),
-                Some(loro::ValueOrContainer::Container(Container::Map(_)))
-            )
-        });
-    if already {
-        return Ok(false);
-    }
+    // A document of the shape this version writes has records of its own, and
+    // nothing to migrate. An older one names them in `order`, in one of three
+    // shapes, and that is what is read here.
+    let prompts = doc.get_list(PROMPTS);
+    let order = if prompts.len() > 0 {
+        prompts
+    } else {
+        doc.get_list("order")
+    };
+    let shape = match order.get(0) {
+        Some(loro::ValueOrContainer::Container(Container::Map(entry))) => {
+            if entry.get("prompt").is_some() {
+                // The record itself: this is the shape the conversation is
+                // kept in, and nothing is migrated.
+                return Ok(false);
+            }
+            if entry.get(META).is_some() {
+                // A record whose fields sit under `meta` and content beside.
+                Shape::Nested
+            } else if entry.get(ID).is_some() {
+                // A name and a row mark, with the record kept apart.
+                Shape::Indexed
+            } else {
+                return Ok(false);
+            }
+        }
+        Some(loro::ValueOrContainer::Value(loro::LoroValue::String(_))) => Shape::Ids,
+        None => return Ok(false),
+        _ => return Ok(false),
+    };
     let ids = raw_order_ids(doc);
     if ids.is_empty() {
         return Ok(false);
     }
     backup_before_results(doc, dir)?;
 
-    let mut rows: Vec<(String, bool)> = Vec::new();
-    for id in &ids {
-        let is_result = is_result_id(doc, id);
-        rows.push((id.clone(), !is_result));
+    // Every record, in the order the conversation holds them: read the one
+    // way a record is read, whether it was written flat or under `meta`.
+    let held: Vec<prompts::Model> = ids
+        .iter()
+        .filter_map(|id| record_map_of(doc, id))
+        .filter_map(|map| record_of(&map))
+        .collect();
+
+    let _ = shape;
+    // The sequence an older document named its records in, the map it kept
+    // them in, and its marks: none of it has a place in this shape, where a
+    // record is where it stands and nothing names it from outside.
+    for list in ["order", "prompts", "marks"] {
+        let old = doc.get_list(list);
+        let len = old.len();
+        if len > 0 {
+            old.delete(0, len).map_err(corrupt)?;
+        }
     }
-    let mut with_results: Vec<(String, Vec<String>)> = Vec::new();
-    for (id, row) in &rows {
-        if !row {
-            continue;
-        }
-        let Some(map) = record_map_of(doc, id) else {
-            continue;
-        };
-        let mut held = Vec::new();
-        if let Some(loro::ValueOrContainer::Container(Container::List(list))) = map.get(RESULTS) {
-            for at in 0..list.len() {
-                if let Some(loro::ValueOrContainer::Value(loro::LoroValue::String(result))) =
-                    list.get(at)
-                {
-                    held.push(result.to_string());
-                }
-            }
-        }
-        if !held.is_empty() {
-            with_results.push((id.clone(), held));
-        }
+    doc.get_map("records").clear().map_err(corrupt)?;
+
+    // The records as they stood, each written where it now stands.
+    let prompts = doc.get_list(PROMPTS);
+    for record in &held {
+        let entry = prompts.push_container(LoroMap::new()).map_err(corrupt)?;
+        put_fields(&entry, &row_of(record)?)?;
+        put_blocks(&entry, content_of(record))?;
     }
 
-    let mut sequence: Vec<(String, bool)> = Vec::new();
-    let mut placed: HashSet<String> = HashSet::new();
-    for (id, row) in rows {
-        sequence.push((id.clone(), row));
-        placed.insert(id.clone());
-        if let Some((_, held)) = with_results.iter().find(|(call, _)| call == &id) {
-            for result in held {
-                if placed.insert(result.clone()) {
-                    sequence.push((result.clone(), false));
-                }
-            }
-        }
-    }
-
-    let len = order.len();
-    if len > 0 {
-        order.delete(0, len).map_err(corrupt)?;
-    }
-    for (id, row) in sequence {
-        let entry = order.push_container(LoroMap::new()).map_err(corrupt)?;
-        entry.insert(ID, id).map_err(corrupt)?;
-        entry.insert(ROW, row).map_err(corrupt)?;
-    }
-    let records = doc.get_map(RECORDS);
-    let mut calls = Vec::new();
-    records.for_each(|id, _| calls.push(id.to_string()));
-    for call in calls {
-        if let Some(map) = record_map_of(doc, &call)
-            && map.get(RESULTS).is_some()
-        {
-            map.delete(RESULTS).map_err(corrupt)?;
-        }
-    }
-
-    match record_ids_of(doc).pop() {
-        Some(last) => doc.get_map(LAST).insert(LAST, last).map_err(corrupt)?,
+    match held.last() {
+        Some(last) => doc
+            .get_map(LAST)
+            .insert(LAST, last.id.to_string())
+            .map_err(corrupt)?,
         None => doc.get_map(LAST).clear().map_err(corrupt)?,
     }
     doc.commit();
     Ok(true)
+}
+
+/// Which shape a document's sequence is in, before it is migrated.
+#[allow(dead_code)]
+enum Shape {
+    /// A bare id per entry: the oldest shape.
+    Ids,
+    /// A name and a row mark, with the record kept under [`RECORDS`].
+    Indexed,
+    /// A record whose fields sit under [`META`], with its content beside.
+    Nested,
 }
 
 /// Keeps the snapshot `doc` was read from beside it, before a rewrite: a
@@ -1510,6 +1685,18 @@ impl ConversationView {
         let doc = LoroDoc::new();
         doc.import(snapshot).map_err(corrupt)?;
         Ok(Self { doc: Arc::new(doc) })
+    }
+
+    /// The conversation `snapshot` holds, migrated to the shape this version
+    /// writes: what a document read from an older build needs before it can be
+    /// drawn. Answers the bytes as they now stand.
+    pub fn migrate(snapshot: &[u8], dir: impl AsRef<Path>) -> Result<Vec<u8>, RideError> {
+        let doc = LoroDoc::new();
+        doc.import(snapshot)
+            .map_err(|err| RideError::Corrupt(format!("conversation snapshot: {err}")))?;
+        migrate_sequence(&doc, dir.as_ref())?;
+        doc.export(ExportMode::Snapshot)
+            .map_err(|err| RideError::Corrupt(format!("conversation export: {err}")))
     }
 
     /// Applies the history the daemon sent since what is held.
@@ -1681,6 +1868,66 @@ impl ConversationView {
             .collect()
     }
 
+    /// Every tool result the conversation holds, by the call it answered:
+    /// read from the records the calls name, so a card finds its output where
+    /// the call says it is.
+    pub fn tool_results(&self) -> std::collections::HashMap<String, ride_ai::ToolResult> {
+        let mut results = std::collections::HashMap::new();
+        let prompts = self.doc.get_list(PROMPTS);
+        for at in 0..prompts.len() {
+            let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = prompts.get(at)
+            else {
+                continue;
+            };
+            for block in blocks_of(&entry) {
+                if let ContentBlock::ToolResult(result) = block {
+                    results.insert(result.tool_use_id.clone(), result);
+                }
+            }
+        }
+        results
+    }
+
+    /// The places the results of `call` stand at: the call names its result,
+    /// and a place is read from the call in one step.
+    pub fn result_places(&self, call: Uuid) -> Vec<usize> {
+        let order = self.doc.get_list(PROMPTS);
+        let want = call.to_string();
+        for at in 0..order.len() {
+            let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = order.get(at)
+            else {
+                continue;
+            };
+            if string_at(&entry, "id").as_deref() != Some(want.as_str()) {
+                continue;
+            }
+            let Some(loro::ValueOrContainer::Value(loro::LoroValue::I64(result_at))) =
+                entry.get(CALL)
+            else {
+                return Vec::new();
+            };
+            return usize::try_from(result_at).into_iter().collect();
+        }
+        Vec::new()
+    }
+
+    /// The record standing at `at`, whole.
+    pub fn record_at(&self, at: usize) -> Option<prompts::Model> {
+        record_of(&self.record_map_at(at)?)
+    }
+
+    /// How many places the conversation holds, tool results among them: what
+    /// a screen walks, and skips the ones it does not draw.
+    pub fn row_count(&self) -> usize {
+        self.doc.get_list(PROMPTS).len()
+    }
+
+    /// The record at a place, tool result or not: one read of one place, by
+    /// its index.
+    pub fn row(&self, at: usize) -> Option<prompts::Model> {
+        record_of(&self.record_map_at(at)?)
+    }
+
     /// The rows of the conversation, oldest first: the records a screen lists,
     /// which is `order` itself — a tool result is drawn under the call it
     /// answers and is not one. Reading them costs the list and nothing else.
@@ -1733,15 +1980,17 @@ impl ConversationView {
     /// second on a conversation of twelve thousand — to answer a number the
     /// list already knows.
     pub fn order_len(&self) -> usize {
-        self.doc.get_list(ORDER).len()
+        self.doc.get_list(PROMPTS).len()
     }
 
-    /// The record ids the conversation lists from `at` on, oldest first.
-    pub fn order_from(&self, at: usize) -> Vec<Uuid> {
-        let ids = record_ids_of(&self.doc);
-        ids.iter()
-            .skip(at)
-            .filter_map(|id| Uuid::parse_str(id).ok())
+    /// The records the conversation holds from `at` on, oldest first: read
+    /// off the places past `at`, one entry each, with no list of the whole
+    /// conversation built to skip through.
+    pub fn order_from(&self, at: usize) -> Vec<prompts::Model> {
+        let prompts = self.doc.get_list(PROMPTS);
+        (at..prompts.len())
+            .filter_map(|place| self.record_map_at(place))
+            .filter_map(|entry| record_of(&entry))
             .collect()
     }
 
@@ -1765,17 +2014,17 @@ impl ConversationView {
     /// to learn whether the listing it holds still stands where it stood, and
     /// a streamed answer asks it once a frame. Unfolding every id to answer
     /// one place is the whole of the conversation, read for a single entry.
-    pub fn id_at(&self, at: usize) -> Option<Uuid> {
-        let entry = self.doc.get_list(ORDER).get(at)?;
-        let loro::ValueOrContainer::Container(Container::Map(entry)) = entry else {
-            return None;
-        };
-        match entry.get(ID) {
-            Some(loro::ValueOrContainer::Value(loro::LoroValue::String(id))) => {
-                Uuid::parse_str(&id).ok()
-            }
+    /// The map the record standing at `at` is, or none when nothing does.
+    fn record_map_at(&self, at: usize) -> Option<LoroMap> {
+        match self.doc.get_list(PROMPTS).get(at)? {
+            loro::ValueOrContainer::Container(Container::Map(entry)) => Some(entry),
             _ => None,
         }
+    }
+
+    pub fn id_at(&self, at: usize) -> Option<Uuid> {
+        let entry = self.record_map_at(at)?;
+        uuid_at(&entry, "id")
     }
 
     /// The answer being written, as far as its open block goes: the record it
@@ -1796,8 +2045,24 @@ impl ConversationView {
     }
 
     /// The record `id`, if the conversation holds it.
+    /// The record `id` names, when the conversation holds it. Read by walking
+    /// the places it could stand at, from the end: a caller that knows where a
+    /// record stands asks by place, and this is for the few that hold an id
+    /// and nothing else.
     pub fn record(&self, id: Uuid) -> Option<prompts::Model> {
-        record_in(&self.doc, &id.to_string())
+        let prompts = self.doc.get_list(PROMPTS);
+        let want = id.to_string();
+        for at in (0..prompts.len()).rev() {
+            let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = prompts.get(at)
+            else {
+                continue;
+            };
+            if string_at(&entry, "id").as_deref() != Some(want.as_str()) {
+                continue;
+            }
+            return record_of(&entry);
+        }
+        None
     }
 
     /// Tells `wake` when record `id` changes, and when nothing else does.
@@ -1910,29 +2175,61 @@ fn sequence_of(doc: &LoroDoc) -> (Vec<String>, Vec<String>) {
     // second. `get_deep_value` expands the entries but copies the whole
     // subtree. This takes the list once and then the two fields of each entry,
     // which is what the sequence is.
-    let order = doc.get_list(ORDER);
+    let order = doc.get_list(PROMPTS);
     let mut ids = Vec::with_capacity(order.len());
     let mut rows = Vec::new();
     for at in 0..order.len() {
         let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = order.get(at) else {
             continue;
         };
-        // The two fields, read from the entry itself: a map read each, not a
-        // walk of the record.
-        let id = match entry.get(ID) {
-            Some(loro::ValueOrContainer::Value(loro::LoroValue::String(id))) => id.to_string(),
-            _ => continue,
+        // The record's own fields: its id, and the role that says whether a
+        // screen draws it. A tool result is drawn inside its call's card, so
+        // it is not a row — and the role is one field, not a walk of the
+        // record.
+        let Some(loro::ValueOrContainer::Value(loro::LoroValue::String(id))) = entry.get("id")
+        else {
+            continue;
         };
-        let row = !matches!(
-            entry.get(ROW),
-            Some(loro::ValueOrContainer::Value(loro::LoroValue::Bool(false)))
-        );
+        let row = row_at(&entry);
         if row {
-            rows.push(id.clone());
+            rows.push(id.to_string());
         }
-        ids.push(id);
+        ids.push(id.to_string());
     }
     (ids, rows)
+}
+
+/// The ids of the tool calls a record's content makes, when it makes any.
+fn tool_calls_of(entry: &LoroMap) -> Option<Vec<String>> {
+    let blocks = list_at(entry, BLOCKS)?;
+    let mut calls = Vec::new();
+    for at in 0..blocks.len() {
+        let Some(loro::ValueOrContainer::Container(Container::Map(block))) = blocks.get(at) else {
+            continue;
+        };
+        if string_at(&block, "type").as_deref() != Some("tool_call") {
+            continue;
+        }
+        if let Some(id) = string_at(&block, "id") {
+            calls.push(id);
+        }
+    }
+    Some(calls)
+}
+
+/// Whether the record an element holds is one a screen draws. Its role says
+/// it: a tool result is drawn inside the card of the call it answers.
+fn row_at(entry: &LoroMap) -> bool {
+    // The prompt sits on the record, or under `meta` in a document written
+    // before that shape. Its role is what says whether a screen draws it.
+    let prompt = map_at(entry, "prompt").or_else(|| {
+        let meta = map_at(entry, META)?;
+        map_at(&meta, "prompt")
+    });
+    match prompt {
+        Some(prompt) => string_at(&prompt, "role").as_deref() != Some("tool_result"),
+        None => true,
+    }
 }
 
 /// The ids the conversation's sequence holds, oldest first.
@@ -1945,7 +2242,10 @@ fn order_ids_of(doc: &LoroDoc) -> Vec<String> {
 /// before it is migrated still has the older shape, and the migration itself
 /// reads it with this.
 fn raw_order_ids(doc: &LoroDoc) -> Vec<String> {
-    let order = doc.get_list(ORDER);
+    // The sequence an older document keeps its records in. A document of the
+    // shape this version writes has no such list, and its ids are read from
+    // the records themselves.
+    let order = doc.get_list("order");
     let mut ids = Vec::with_capacity(order.len());
     for at in 0..order.len() {
         match order.get(at) {
@@ -1986,7 +2286,13 @@ fn raw_order_ids(doc: &LoroDoc) -> Vec<String> {
 /// The sequence is the conversation: every record, in the order it was
 /// appended, results included. Reading it is reading one list.
 fn record_ids_of(doc: &LoroDoc) -> Vec<String> {
-    order_ids_of(doc)
+    let prompts = doc.get_list(PROMPTS);
+    (0..prompts.len())
+        .filter_map(|at| match prompts.get(at)? {
+            loro::ValueOrContainer::Container(Container::Map(entry)) => string_at(&entry, "id"),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Pushes `id` and, behind it, every record it lists as a result, depth
@@ -2012,72 +2318,52 @@ fn descendants_of(doc: &LoroDoc, id: &str) -> Vec<String> {
 /// The tool results the record `id` returned, in the order they came back:
 /// the ids its own map lists under `results`.
 fn result_ids_of(doc: &LoroDoc, id: &str) -> Vec<String> {
-    // A result follows the record it answers in the sequence, which is where
-    // an append puts it: the answers are the results that name this call.
-    let (ids, rows) = sequence_of(doc);
-    let rows: HashSet<&String> = rows.iter().collect();
-    let mut out = Vec::new();
-    let mut after = false;
-    for at in 0..ids.len() {
-        if ids[at] == id {
-            after = true;
+    // The call names the place of the result it answered, and the result names
+    // the place of its call: the two are read from each other, and no walk of
+    // the conversation is made to find out which answers which.
+    let prompts = doc.get_list(PROMPTS);
+    for at in 0..prompts.len() {
+        let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = prompts.get(at) else {
+            continue;
+        };
+        if string_at(&entry, "id").as_deref() != Some(id) {
             continue;
         }
-        if !after {
-            continue;
-        }
-        // A row ends the run of results that followed this call.
-        if rows.contains(&ids[at]) {
-            break;
-        }
-        // A result names the record it answers.
-        if record_map_of(doc, &ids[at])
-            .and_then(|map| field_data(&map, "parent_id"))
-            .and_then(|parent| parent.as_str().map(str::to_string))
-            .as_deref()
-            == Some(id)
-        {
-            out.push(ids[at].clone());
-        }
+        let Some(loro::ValueOrContainer::Value(loro::LoroValue::I64(result_at))) = entry.get(CALL)
+        else {
+            return Vec::new();
+        };
+        let Ok(result_at) = usize::try_from(result_at) else {
+            return Vec::new();
+        };
+        let Some(loro::ValueOrContainer::Container(Container::Map(result))) =
+            prompts.get(result_at)
+        else {
+            return Vec::new();
+        };
+        return string_at(&result, "id").into_iter().collect();
     }
-    out
-}
-
-/// Whether the record `id` is a tool result: a prompt a provider sent with
-/// the tool-result role. Its own fields say so — the role is kept beside the
-/// content — so the blocks, which are the bulk of a record, are never read
-/// for it.
-fn is_result_id(doc: &LoroDoc, id: &str) -> bool {
-    let Some(map) = record_map_of(doc, id) else {
-        return false;
-    };
-    let Some(loro::ValueOrContainer::Container(Container::Map(meta))) = map.get(META) else {
-        return false;
-    };
-    let Some(loro::ValueOrContainer::Container(Container::Map(prompt))) = meta.get("prompt") else {
-        return false;
-    };
-    text_entry(&prompt, "kind").as_deref() == Some("provider")
-        && text_entry(&prompt, "role").as_deref() == Some("tool_result")
-}
-
-/// The string `map` holds under `key`: a record's role sits in a map of the
-/// prompt's own, read here without building the fields around it.
-fn text_entry(map: &LoroMap, key: &str) -> Option<String> {
-    match map.get(key)? {
-        loro::ValueOrContainer::Value(loro::LoroValue::String(held)) => Some(held.to_string()),
-        _ => None,
-    }
+    Vec::new()
 }
 
 /// The record `id` as the document holds it, without reading the others.
 fn record_in(doc: &LoroDoc, id: &str) -> Option<prompts::Model> {
-    record_of(&record_map_of(doc, id)?)
+    let prompts = doc.get_list(PROMPTS);
+    for at in (0..prompts.len()).rev() {
+        let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = prompts.get(at) else {
+            continue;
+        };
+        if string_at(&entry, "id").as_deref() != Some(id) {
+            continue;
+        }
+        return record_of(&entry);
+    }
+    None
 }
 
 /// The map a record is kept in, when the document holds it.
 fn record_map_of(doc: &LoroDoc, id: &str) -> Option<LoroMap> {
-    match doc.get_map(RECORDS).get(id)? {
+    match doc.get_map("records").get(id)? {
         loro::ValueOrContainer::Container(Container::Map(map)) => Some(map),
         _ => None,
     }
@@ -2204,23 +2490,26 @@ fn state_at(meta: &LoroMap) -> State {
 /// A record as its own map holds it: its fields, then its content. A control
 /// or a notice carries its content in its fields and has none of its own.
 fn record_of(map: &LoroMap) -> Option<prompts::Model> {
-    let meta = map_at(map, META)?;
+    // A record is one map: its fields and its content sit together, so
+    // nothing is nested under a `meta` of its own and nothing is looked up.
+    // A document written before that shape keeps its fields under `meta`,
+    // and is read the same way from there.
+    let map = &map_at(map, META).unwrap_or_else(|| map.clone());
     let mut model = prompts::Model {
-        id: uuid_at(&meta, "id")?,
-        parent_id: uuid_at(&meta, "parent_id"),
-        created_at: time_at(&meta, "created_at")?,
-        sender: sender_of(&meta),
-        prompt: prompt_of(&meta, map)?,
-        input_tokens: u32_at(&meta, "input_tokens"),
-        output_tokens: u32_at(&meta, "output_tokens"),
-        cache_read_tokens: u32_at(&meta, "cache_read_tokens"),
-        cache_write_tokens: u32_at(&meta, "cache_write_tokens"),
-        state: state_at(&meta),
-        thinking_started_at: time_at(&meta, "thinking_started_at"),
-        thinking_ended_at: time_at(&meta, "thinking_ended_at"),
+        id: uuid_at(map, "id")?,
+        parent_id: uuid_at(map, "parent_id"),
+        created_at: time_at(map, "created_at")?,
+        sender: sender_of(map),
+        prompt: prompt_of(map)
+            .or_else(|| prompt_of(&map_at(map, META).unwrap_or_else(|| map.clone())))?,
+        input_tokens: u32_at(map, "input_tokens"),
+        output_tokens: u32_at(map, "output_tokens"),
+        cache_read_tokens: u32_at(map, "cache_read_tokens"),
+        cache_write_tokens: u32_at(map, "cache_write_tokens"),
+        state: state_at(map),
+        thinking_started_at: time_at(map, "thinking_started_at"),
+        thinking_ended_at: time_at(map, "thinking_ended_at"),
     };
-    // The blocks are the record's own list rather than a field of its meta:
-    // the one being written sits beside them as the open text.
     if let Some(content) = content_mut(&mut model.prompt) {
         *content = blocks_of(map);
     }
@@ -2229,8 +2518,8 @@ fn record_of(map: &LoroMap) -> Option<prompts::Model> {
 
 /// The prompt a record holds: which kind it is, from the tag its meta carries,
 /// and what that kind keeps.
-fn prompt_of(meta: &LoroMap, map: &LoroMap) -> Option<super::Prompt> {
-    let prompt = map_at(meta, "prompt")?;
+fn prompt_of(map: &LoroMap) -> Option<super::Prompt> {
+    let prompt = map_at(map, "prompt")?;
     let kind = string_at(&prompt, "kind")?;
     Some(match kind.as_str() {
         "provider" => super::Prompt::Provider(ride_ai::Prompt {
@@ -2594,9 +2883,12 @@ fn text_container(map: &LoroMap) -> Option<LoroText> {
 /// call returned behind it, as `order` and the rows' `results` put it
 /// together.
 fn entries_of(doc: &LoroDoc) -> Vec<prompts::Model> {
-    record_ids_of(doc)
-        .iter()
-        .filter_map(|id| record_in(doc, id))
+    let prompts = doc.get_list(PROMPTS);
+    (0..prompts.len())
+        .filter_map(|at| match prompts.get(at)? {
+            loro::ValueOrContainer::Container(Container::Map(entry)) => record_of(&entry),
+            _ => None,
+        })
         .collect()
 }
 
@@ -2766,6 +3058,43 @@ mod tests {
     }
 
     /// The same record, its prompt a tool result under `parent`.
+    /// An answer that asks for the tool `call`: one tool call in its content.
+    fn a_call(n: u128, call: &str) -> prompts::Model {
+        prompts::Model {
+            id: Uuid::from_u128(n),
+            prompt: Prompt::Provider(ride_ai::Prompt::new(
+                Role::Assistant,
+                vec![ContentBlock::ToolCall(ToolCall {
+                    id: call.into(),
+                    name: "bash".into(),
+                    input: serde_json::json!({ "command": "echo hi" }),
+                })],
+            )),
+            ..record(n)
+        }
+    }
+
+    /// What `call` answered: the result that names it.
+    fn an_answer(n: u128, call: &str) -> prompts::Model {
+        prompts::Model {
+            id: Uuid::from_u128(n),
+            prompt: Prompt::Provider(ride_ai::Prompt::new(
+                Role::ToolResult,
+                vec![ContentBlock::ToolResult(ToolResult {
+                    tool_use_id: call.into(),
+                    name: "bash".into(),
+                    content: vec![ContentBlock::Text {
+                        text: "output".into(),
+                    }],
+                    is_error: false,
+                    started_at: None,
+                    ended_at: None,
+                })],
+            )),
+            ..record(n)
+        }
+    }
+
     fn tool_result(n: u128, parent: u128) -> prompts::Model {
         prompts::Model {
             id: Uuid::from_u128(n),
@@ -2977,54 +3306,44 @@ mod tests {
     /// it did when they were rows of `order`: the same records, in the same
     /// order, each still naming the record it answers.
     #[tokio::test]
-    async fn a_call_and_its_results_read_as_they_did_when_results_were_rows() {
+    async fn a_call_and_its_result_answer_each_other_by_place() {
         let dir = tempfile::tempdir().unwrap();
         let conversation = Conversation::open(dir.path()).await.unwrap();
-        // Records join the end of the conversation and name the record before
-        // them, so the results of one call are a chain: each hangs under the
-        // record it followed.
+        // A round: an answer that asks for a tool, then the result it got.
         conversation.append(&record(1)).await.unwrap();
-        conversation.append(&record(2)).await.unwrap();
-        conversation.append(&tool_result(3, 2)).await.unwrap();
-        conversation.append(&tool_result(4, 3)).await.unwrap();
-        conversation.append(&record(5)).await.unwrap();
+        conversation.append(&a_call(2, "c1")).await.unwrap();
+        conversation.append(&an_answer(3, "c1")).await.unwrap();
+        conversation.append(&record(4)).await.unwrap();
 
-        // What the conversation held when a result was a row of its own: the
-        // order the document used to list, and each record's parent.
+        // Every record is in the one list, in the order it was appended.
+        assert_eq!(conversation.entries().len(), 4);
         let ids: Vec<u128> = conversation
             .entries()
             .iter()
             .map(|record| record.id.as_u128())
             .collect();
-        assert_eq!(ids, [1, 2, 3, 4, 5]);
-        let parents: Vec<Option<u128>> = conversation
-            .entries()
-            .iter()
-            .map(|record| record.parent_id.map(|parent| parent.as_u128()))
-            .collect();
-        assert_eq!(parents, [None, None, Some(2), Some(3), None]);
+        assert_eq!(ids, [1, 2, 3, 4]);
 
-        // The sequence holds every record; a result is marked as one, and the
-        // screen's list leaves it out.
-        assert_eq!(
-            order_ids_of(&conversation.doc),
-            [1, 2, 3, 4, 5].map(|n: u128| Uuid::from_u128(n).to_string()),
-            "every record is in the one sequence"
-        );
+        // The call and its result name each other, by place, and read each
+        // other back without a search.
         assert_eq!(
             result_ids_of(&conversation.doc, &Uuid::from_u128(2).to_string()),
             [Uuid::from_u128(3).to_string()],
-            "the result its call lists, and the one that result lists"
+            "the call names the result it got"
         );
+
+        // A result is drawn inside its call's card, so it is not a row.
+        let (_ids, rows) = sequence_of(&conversation.doc);
         assert_eq!(
-            result_ids_of(&conversation.doc, &Uuid::from_u128(3).to_string()),
-            [Uuid::from_u128(4).to_string()]
+            rows,
+            [1, 2, 4].map(|n: u128| Uuid::from_u128(n).to_string()),
+            "a result is not a row of its own"
         );
 
         // And it reads the same once the file is read back.
         let reopened = Conversation::open(dir.path()).await.unwrap();
         let ids: Vec<u128> = reopened.entries().iter().map(|r| r.id.as_u128()).collect();
-        assert_eq!(ids, [1, 2, 3, 4, 5]);
+        assert_eq!(ids, [1, 2, 3, 4]);
     }
 
     /// What an append reads to place a record is the record the conversation
@@ -3118,7 +3437,7 @@ mod tests {
         assert_eq!(
             view.order_from(3)
                 .iter()
-                .map(|id| id.as_u128())
+                .map(|record| record.id.as_u128())
                 .collect::<Vec<_>>(),
             [4, 5]
         );
@@ -3364,7 +3683,7 @@ mod tests {
         for at in 0..listed.len() {
             let window = view.order_from(at);
             assert_eq!(
-                window.first().copied(),
+                window.first().map(|record| record.id),
                 view.id_at(at),
                 "the window from {at} starts where the place is"
             );
@@ -3413,8 +3732,8 @@ mod tests {
     /// entry naming its record and whether that record is a row.
     fn sequence_document(records: &[prompts::Model]) -> Vec<u8> {
         let doc = LoroDoc::new();
-        let order = doc.get_list(ORDER);
-        let maps = doc.get_map(RECORDS);
+        let order = doc.get_list(PROMPTS);
+        let maps = doc.get_map("records");
         for record in records {
             let id = record.id.to_string();
             let map = maps.ensure_mergeable_map(&id).expect("a record of its own");
@@ -3433,7 +3752,7 @@ mod tests {
             .unwrap();
             let entry = order.push_container(LoroMap::new()).unwrap();
             entry.insert(ID, id).unwrap();
-            entry.insert(ROW, !is_tool_result(record)).unwrap();
+            entry.insert("row", !is_tool_result(record)).unwrap();
         }
         doc.commit();
         doc.export(ExportMode::Snapshot).unwrap()
@@ -3442,7 +3761,7 @@ mod tests {
     fn old_shape_document(records: &[prompts::Model]) -> Vec<u8> {
         let doc = LoroDoc::new();
         let order = doc.get_list("order");
-        let maps = doc.get_map(RECORDS);
+        let maps = doc.get_map("records");
         for record in records {
             let id = record.id.to_string();
             let map = maps.ensure_mergeable_map(&id).expect("a record of its own");

@@ -376,29 +376,26 @@ impl DaemonClient {
                 return;
             }
             let _ = selects.send(Some(id.clone()));
-            let Some(draft) = held else {
-                // No copy of this conversation here at all — a machine
-                // pointed at a daemon for the first time. The rows still have
-                // to be asked for, and the only thing that asks is a screen
-                // told the conversation moved; the pull the stream then makes
-                // fills the ids and nothing reads a record, so a first
-                // opening drew a status line over an empty page.
-                state.history.send_modify(|h| h.want_latest());
-                state.publish_moved(&id, None, None);
-                state.publish_live(&id);
-                return;
+            // The copy this client has — the one it kept, or the one the
+            // stream is about to bring — is what a screen draws from, row by
+            // row. With none, the screen is told the conversation moved and
+            // draws nothing until the pull hands it one.
+            let (view, draft) = match held {
+                Some(held) => (Some(held.0), held.1),
+                None => (None, None),
             };
             let writing = Writing {
-                text: draft.clone(),
+                text: draft,
                 row: None,
             };
             state.history.send_modify(|h| {
-                h.attach(true, LiveState::default());
+                if let Some(view) = view {
+                    h.set_view(view);
+                }
                 h.set_draft(Some(writing.clone()));
             });
-            // The copy a client kept is what a screen opens on: no row came
-            // from the stream, so the screen reads the listing whole.
-            state.publish_moved(&id, Some(listing_len(&state)), None);
+            let rows = state.history.borrow().row_len();
+            state.publish_moved(&id, (rows > 0).then_some(rows), None);
             state.publish_live(&id);
         });
     }
@@ -428,51 +425,10 @@ impl DaemonClient {
             .store(following, Ordering::Relaxed);
     }
 
-    /// Whether a snapshot still waits for its newest page, and which one.
-    /// Taken once, so the caller reads it no more than once.
-    pub fn take_latest_request(&self) -> Option<u64> {
-        let mut latest = None;
-        self.running.state.history.send_if_modified(|h| {
-            latest = h.take_latest_request();
-            false
-        });
-        latest
-    }
-
     /// The selected agent's screen as it moves, for a screen that draws it
     /// itself.
     pub fn take_screens(&self) -> Option<mpsc::UnboundedReceiver<Part>> {
         lock(&self.running.screens).take()
-    }
-
-    /// Reads the page of history before the first record held, unless it
-    /// reaches the start or is being read already.
-    pub fn load_older(&self) {
-        let Some((agent_id, before)) = self.running.state.take_older_request() else {
-            return;
-        };
-        let (prompts, state) = (self.prompts.clone(), self.running.state.clone());
-        tokio::spawn(async move {
-            let page = prompts
-                .history(&agent_id, Some(before), History::PAGE)
-                .await;
-            state.apply_older(&agent_id, before, page);
-        });
-    }
-
-    /// Reads the newest page after a snapshot, which carries ids only, and
-    /// joins it to what the stream has delivered since. A read that fails
-    /// opens the stream again: the snapshot it starts from asks for the page
-    /// anew, so the retry is the same one every break takes.
-    pub fn load_latest(&self, generation: u64) {
-        let Some(agent_id) = lock(&self.running.state.selected).clone() else {
-            return;
-        };
-        let (prompts, state) = (self.prompts.clone(), self.running.state.clone());
-        tokio::spawn(async move {
-            let page = prompts.history(&agent_id, None, History::PAGE).await;
-            state.apply_latest(&agent_id, generation, page);
-        });
     }
 }
 
@@ -866,11 +822,11 @@ impl State {
             return true;
         }
         let text = Prompts::update_of(&bytes);
-        let Ok((records, writing)) = prompts.apply_update(agent_id, &text).await else {
+        let Ok(writing) = prompts.apply_update(agent_id, &text).await else {
             self.request_resync_because("a pull would not apply");
             return false;
         };
-        self.land(agent_id, records, writing, prompts);
+        self.land(agent_id, writing, prompts);
         true
     }
 
@@ -889,29 +845,24 @@ impl State {
         Some(reply.vv)
     }
 
-    /// Folds what a pull applied into the screen's history.
-    fn land(
-        &self,
-        agent_id: &str,
-        records: Vec<ride_runtime::store::model::prompts::Model>,
-        writing: Writing,
-        prompts: &Prompts,
-    ) {
-        let trim = self.following.load(Ordering::Relaxed);
+    /// Folds what a pull applied into the screen's history: the document this
+    /// copy now holds is the rows a screen draws, and nothing is copied out of
+    /// it here.
+    fn land(&self, agent_id: &str, writing: Writing, prompts: &Prompts) {
         let pending = prompts.inbox_lines(agent_id);
         // The record a token moved is the one the document says is being
-        // written; the length is the one this pull brought.
+        // written; the rows are however many the conversation now lists.
         let writing_row = writing.text.as_ref().map(|text| text.id);
-        let before = self.history.borrow().rows().len();
+        let view = prompts.view_of(agent_id);
+        let before = self.history.borrow().row_len();
         self.history.send_modify(|h| {
-            h.append(records);
+            if let Some(view) = view {
+                h.set_view(view);
+            }
             h.set_draft(Some(writing));
             h.set_pending(pending);
-            if trim {
-                h.keep_last(KEEP);
-            }
         });
-        let after = self.history.borrow().rows().len();
+        let after = self.history.borrow().row_len();
         self.publish_moved(agent_id, (before != after).then_some(after), writing_row);
         self.publish_live(agent_id);
     }
@@ -1059,71 +1010,6 @@ impl State {
         delivered
     }
 
-    /// The selected agent, and the record older records are wanted before.
-    /// Asked once until they come or are abandoned.
-    fn take_older_request(&self) -> Option<(String, Uuid)> {
-        let selected = lock(&self.selected);
-        let agent_id = selected.clone()?;
-        let mut before = None;
-        self.history.send_if_modified(|h| {
-            before = h.take_older_request();
-            false
-        });
-        Some((agent_id, before?))
-    }
-
-    /// The page of `agent_id`'s history from before `before`, or why it
-    /// could not be read.
-    fn apply_older(&self, agent_id: &str, before: Uuid, page: Result<HistoryPage, ApiError>) {
-        let selected = lock(&self.selected);
-        if selected.as_deref() != Some(agent_id) {
-            return;
-        }
-        match page {
-            Ok(page) => self.history.send_modify(|h| {
-                h.prepend_older(before, page.records);
-                h.merge_assets(page.assets);
-            }),
-            Err(err) => {
-                self.history.send_if_modified(|h| {
-                    h.abandon_older();
-                    false
-                });
-                self.set_error(|e| &mut e.agent, Some(err.failure()));
-            }
-        }
-    }
-
-    /// The newest page of `agent_id`'s history, joined to what the stream
-    /// delivered since the snapshot it was read for. A page that could not be
-    /// read or joined asks for the stream to open again: its snapshot carries
-    /// the ids and the read starts over, instead of retrying on its own.
-    fn apply_latest(&self, agent_id: &str, generation: u64, page: Result<HistoryPage, ApiError>) {
-        let selected = lock(&self.selected);
-        if selected.as_deref() != Some(agent_id) {
-            return;
-        }
-        let mut current = false;
-        let mut error = None;
-        self.history.send_modify(|h| {
-            if h.generation() != generation {
-                return;
-            }
-            current = true;
-            match page {
-                Ok(page) => h.absorb(page.records, page.assets),
-                Err(err) => error = Some(err),
-            }
-        });
-        if !current {
-            return;
-        }
-        if let Some(err) = error {
-            self.set_error(|e| &mut e.agent, Some(err.failure()));
-            self.request_resync_because("a page would not read");
-        }
-    }
-
     /// A broken stream of `agent_id`'s, which reopens unless the error lasts.
     fn agent_stream_broke(&self, agent_id: &str, err: ApiError) {
         self.publish_offline(agent_id);
@@ -1193,7 +1079,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// How many rows the listing holds: the number a screen draws by, read from
 /// the history that holds it without building the list.
 fn listing_len(state: &State) -> usize {
-    state.history.borrow().rows().len()
+    state.history.borrow().row_len()
 }
 
 /// The rows one update touched: the row it appended, when it appended one,
@@ -1454,16 +1340,30 @@ mod tests {
         }
     }
 
+    /// Gives the screen a conversation of `records`, as a pull would: the
+    /// document they make is what a row is read from.
     fn attach(state: &State, records: Vec<prompts::Model>) {
-        let live = ride_runtime::LiveState::default();
-        state.history.send_modify(|h| h.attach(true, live));
-        state
-            .history
-            .send_modify(|h| h.absorb(records, Default::default()));
+        let view = view_of(&records);
+        state.history.send_modify(|h| h.set_view(view));
+    }
+
+    /// A document holding `records`, as this copy would hold one.
+    fn view_of(records: &[prompts::Model]) -> ride_runtime::ConversationView {
+        let doc = loro::LoroDoc::new();
+        let prompts = doc.get_list("prompts");
+        for record in records {
+            let entry = prompts
+                .push_container(loro::LoroMap::new())
+                .expect("an entry");
+            crate::prompts::put_a_record(&entry, record).expect("a record");
+        }
+        doc.commit();
+        let bytes = doc.export(loro::ExportMode::Snapshot).expect("a snapshot");
+        ride_runtime::ConversationView::open(&bytes).expect("a conversation")
     }
 
     fn held(state: &State) -> usize {
-        state.history.borrow().records().len()
+        state.history.borrow().row_len()
     }
 
     #[test]
@@ -1496,22 +1396,6 @@ mod tests {
         assert_eq!(held(&state), 1);
         state.select(Some("b1"));
         assert_eq!(held(&state), 0);
-    }
-
-    #[test]
-    fn a_page_for_an_agent_no_longer_selected_is_dropped() {
-        let state = State::default();
-        state.select(Some("b1"));
-        attach(&state, vec![user(2)]);
-        state.apply_older(
-            "a1",
-            Uuid::from_u128(2),
-            Ok(HistoryPage {
-                records: vec![user(1)],
-                assets: Default::default(),
-            }),
-        );
-        assert_eq!(held(&state), 1);
     }
 
     #[test]
@@ -1627,7 +1511,7 @@ mod tests {
         // The listing the screen draws came to rest in the history as well:
         // a row is read from there when it draws.
         assert!(
-            state.history.borrow().rows().is_empty(),
+            state.history.borrow().row_len() == 0,
             "a new conversation lists no rows"
         );
         assert!(prompts.holds("a1", &vv));

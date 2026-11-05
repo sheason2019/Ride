@@ -35,13 +35,15 @@ pub fn waiting(history: &History) -> Option<WaitingAsk> {
     let live = history.live_data();
     let id = live.waiting?;
     let results = history.tool_results();
-    let (record, index, len) = history.rows().into_iter().last()?;
-    let answers = view::answers(
-        view::record_calls(record)
-            .into_iter()
-            .filter_map(|call| results.get(call).copied()),
-        &live.returned,
-    );
+    let len = history.row_len();
+    let index = len.checked_sub(1)?;
+    let (record, len) = history.row_at(index)?;
+    let record = &record;
+    let held: Vec<&ride_ai::ToolResult> = view::record_calls(record)
+        .into_iter()
+        .filter_map(|call| results.get(call).copied())
+        .collect();
+    let answers = view::answers(held, &live.returned);
     let running = view::Running {
         started: &live.tool_started,
         output: &live.tool_output,
@@ -797,11 +799,8 @@ mod tests {
                 }]
             }),
         });
-        let mut history = History::default();
-        history.absorb(
-            vec![user(1, "hi"), assistant(2, vec![call])],
-            Default::default(),
-        );
+        let mut history =
+            ride_daemon::prompts::history_of(&[user(1, "hi"), assistant(2, vec![call])]);
         assert!(waiting(&history).is_none(), "nothing waits yet");
         history.set_live(LiveState {
             waiting: Some("q1".into()),

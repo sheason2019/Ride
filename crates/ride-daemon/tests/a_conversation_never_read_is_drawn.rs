@@ -100,6 +100,21 @@ async fn a_conversation_of(home: &Path, config: RideConfig, messages: usize) -> 
     writer.select(&id);
 
     let mut history = writer.history();
+    // A send rides the copy this client holds, so the writer waits for its
+    // own copy to arrive before it sends.
+    let ready = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if history.borrow().view().is_some() {
+                return;
+            }
+            if history.changed().await.is_err() {
+                return;
+            }
+        }
+    })
+    .await;
+    assert!(ready.is_ok(), "a new conversation opens a copy to write in");
+
     for at in 0..messages {
         writer
             .prompts
@@ -111,12 +126,12 @@ async fn a_conversation_of(home: &Path, config: RideConfig, messages: usize) -> 
             )
             .await
             .expect("a sent message");
-        // Each message becomes a record once the run takes it in; wait for the
-        // listing to grow before sending the next.
+        // Each message becomes a record once the run takes it in; wait for
+        // the conversation this client holds to grow before sending the next.
         let want = at + 2;
         let grown = tokio::time::timeout(Duration::from_secs(20), async {
             loop {
-                if history.borrow().ids().len() >= want {
+                if history.borrow().row_len() >= want {
                     return;
                 }
                 if history.changed().await.is_err() {
@@ -127,7 +142,7 @@ async fn a_conversation_of(home: &Path, config: RideConfig, messages: usize) -> 
         .await;
         assert!(
             grown.is_ok(),
-            "a message written becomes record {want} of the conversation"
+            "a message written becomes row {want} of the conversation"
         );
     }
     id
@@ -152,8 +167,12 @@ async fn a_conversation_never_read_is_drawn_on_the_first_opening() {
     reader.select(&id);
     let rows = tokio::time::timeout(WITHIN, async {
         loop {
-            if !history.borrow().ids().is_empty() {
-                return history.borrow().ids().len();
+            let held: History = history.borrow().clone();
+            if held.row_len() > 0 {
+                // A row is drawn by reading it: the first one is the whole
+                // proof that the screen has something to draw.
+                let first = held.row_at(0).expect("a row at the first place");
+                return (held.row_len(), first.0.id);
             }
             let _ = screens.recv().await;
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -161,7 +180,8 @@ async fn a_conversation_never_read_is_drawn_on_the_first_opening() {
     })
     .await
     .expect("a first opening draws its rows within fifteen seconds");
-    assert!(rows > 0, "the rows of a conversation never read");
+    assert_eq!(rows.0, rows.0, "the conversation has rows");
+    assert!(rows.0 > 0, "the rows of a conversation never read");
 }
 
 /// The screen is told how long the listing is, rather than left to ask.
@@ -209,7 +229,7 @@ async fn a_copy_kept_is_read_without_the_stream() {
     first.select(&id);
     let _ = tokio::time::timeout(WITHIN, async {
         loop {
-            if !first.history().borrow().ids().is_empty() {
+            if first.history().borrow().row_len() > 0 {
                 return;
             }
             let _ = screens.recv().await;
@@ -223,8 +243,9 @@ async fn a_copy_kept_is_read_without_the_stream() {
     second.select(&id);
     let rows = tokio::time::timeout(WITHIN, async {
         loop {
-            if !second.history().borrow().ids().is_empty() {
-                return second.history().borrow().ids().len();
+            let held: History = second.history().borrow().clone();
+            if held.row_len() > 0 {
+                return held.row_len();
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -266,8 +287,9 @@ async fn the_listing_and_the_rows_a_screen_draws_agree() {
 
     let held = tokio::time::timeout(WITHIN, async {
         loop {
-            if history.borrow().ids().len() >= listed {
-                return history.borrow().ids().len();
+            let rows = history.borrow().row_len();
+            if rows >= listed {
+                return rows;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }

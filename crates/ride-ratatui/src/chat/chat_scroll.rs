@@ -124,8 +124,7 @@ mod tests {
     }
 
     fn history_of(records: &[prompts::Model], answer: &str) -> History {
-        let mut history = History::default();
-        history.absorb(records.to_vec(), Default::default());
+        let mut history = ride_daemon::prompts::history_of(records);
         if !answer.is_empty() {
             let mut record = fixtures::assistant(99, vec![]);
             if let ride_runtime::Prompt::Provider(prompt) = &mut record.prompt {

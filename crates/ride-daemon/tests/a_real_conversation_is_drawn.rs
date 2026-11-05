@@ -87,50 +87,35 @@ async fn a_real_conversation_draws_its_rows() {
     let client = DaemonClient::with_files(RidePaths::new(home.path()), format!("http://{addr}"));
     client.select(&id);
 
-    // What a screen draws is `rows()`, not `ids()`: a row needs its record,
-    // and a record arrives by a page read. Counting `ids()` says the
-    // conversation's skeleton landed and nothing about whether a single row
-    // can be drawn — which is the difference a screen shows as a status line
-    // with no conversation under it.
-    // A screen reads the page the client asked for; nothing else fills a row.
-    // The read is what a screen does on its own wake, so it is repeated here
-    // the way a screen repeats it: until the page it asks for arrives.
-    let asked = tokio::time::timeout(Duration::from_secs(15), async {
-        loop {
-            if let Some(generation) = client.take_latest_request() {
-                client.load_latest(generation);
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await;
-    assert!(asked.is_ok(), "no page was ever asked for");
-
+    // A screen draws rows: it asks how many the conversation has, and reads
+    // each place it can see. Nothing is copied out of the document for it, so
+    // what it can draw is the whole of what the document holds.
     let opened = Instant::now();
     let drawn = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            let held = client.history().borrow().rows().len();
-            if held > 1 {
-                return held;
+            let rows = client.history().borrow().row_len();
+            if rows > 1 {
+                return rows;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await;
-    let history = client.history();
-    let held = history.borrow();
     match drawn {
-        Ok(rows) => println!(
-            "PROBE drew {rows} rows of {} ids and {} records in {:?}",
-            held.ids().len(),
-            held.records().len(),
-            opened.elapsed()
-        ),
+        Ok(rows) => {
+            // The first and the last row, read the way a screen reads them.
+            let history = client.history();
+            let held = history.borrow();
+            let first = held.row_at(0).expect("a row at the first place").0.id;
+            let last = held.row_at(rows - 1).expect("a row at the last place").0.id;
+            println!(
+                "PROBE drew {rows} rows in {:?} (first {first}, last {last})",
+                opened.elapsed()
+            );
+        }
         Err(_) => panic!(
-            "no row in 15s: {} ids, {} records after {:?}",
-            held.ids().len(),
-            held.records().len(),
+            "no row in 15s: {} rows after {:?}",
+            client.history().borrow().row_len(),
             opened.elapsed()
         ),
     }
