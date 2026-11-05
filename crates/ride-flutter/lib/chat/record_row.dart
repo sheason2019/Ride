@@ -41,10 +41,6 @@ class _RecordRowState extends State<RecordRow> {
   rust.RowView? _handle;
   StreamSubscription<void>? _watch;
 
-  /// Whether this row is the answer being written, which is the one row that
-  /// follows the tokens as they land.
-  bool _listening = false;
-
   /// How many times this row has been told it moved.
   ///
   /// The handle is the same object throughout, so the widget handed down is
@@ -69,28 +65,7 @@ class _RecordRowState extends State<RecordRow> {
     // tell.
     _watch?.cancel();
     _watch = null;
-    _listen(false);
     super.dispose();
-  }
-
-  /// Follows the streamed tokens while this row is the one being written.
-  ///
-  /// The watch on the record says the same thing a moment later, and a token
-  /// is worth drawing now: a frame that shows the answer growing as it is
-  /// written is the point of streaming it.
-  void _listen(bool streaming) {
-    if (streaming == _listening) return;
-    _listening = streaming;
-    if (streaming) {
-      widget.ride.streamed.addListener(_tick);
-    } else {
-      widget.ride.streamed.removeListener(_tick);
-    }
-  }
-
-  /// A token moved the answer: this row reads itself again in this frame.
-  void _tick() {
-    if (mounted) setState(() => _reads++);
   }
 
   /// Takes the handle for this row and starts listening to it.
@@ -107,10 +82,6 @@ class _RecordRowState extends State<RecordRow> {
 
   @override
   Widget build(BuildContext context) {
-    // The record this row is, which is what the stream names when it is the
-    // one being written.
-    final id = _handle?.id();
-    _listen(id != null && widget.ride.streamingId == id);
     // The handle is taken when the row is built if it was not available when
     // the row was made: a list builds its rows as it lays them out, and the
     // copy's listing is what says which record each place holds.

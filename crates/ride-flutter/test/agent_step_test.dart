@@ -82,11 +82,6 @@ void main() {
     });
     expect(ride.rowsForTest, ['r1'], reason: 'the document lists its own rows');
     expect(ride.busyOf('a1'), isTrue);
-    expect(
-      ride.streamingId,
-      'r2',
-      reason: 'the writing row is the one that follows its tokens',
-    );
 
     _state(ride, {
       'ids': ['r1'],

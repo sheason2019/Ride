@@ -85,35 +85,13 @@ void main() {
     );
   });
 
-  testWidgets('no row listens for tokens when nothing is being written', (
-    tester,
-  ) async {
-    final ride = chat(30);
-    await tester.pumpWidget(
-      FluentApp(
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
-        supportedLocales: AppLocalizations.supportedLocales,
-        home: ScaffoldPage(content: ChatView(ride: ride)),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    // A row follows the tokens only while it is the answer being written.
-    // With nothing live, no row listens at all, so a token that arrives while
-    // the conversation is quiet wakes nothing on screen.
-    expect(
-      ride.streamed.hasListeners,
-      isFalse,
-      reason: 'a row listens for tokens though no answer is being written',
-    );
-  });
-
-  testWidgets('the row being written is the one that follows its tokens', (
+  /// A token lands in one record, and the row that holds that record is the
+  /// only one told: it watches the record itself, so the document says which
+  /// row moved and nothing compares ids to find out.
+  testWidgets('a token reaches the row whose record it landed in', (
     tester,
   ) async {
     final ride = chat(8);
-    // The stream says the last row is the answer being written.
-    ride.handleEvent(writing('r7'));
     await tester.pumpWidget(
       FluentApp(
         localizationsDelegates: AppLocalizations.localizationsDelegates,
@@ -123,11 +101,19 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(
-      ride.streamed.hasListeners,
-      isTrue,
-      reason: 'the answer being written does not follow its tokens',
-    );
+    // The answer written into r7, and drawn.
+    ride.draw('r7', plainRow('r7', 'Hello'));
+    ride.handleEvent(token('r7'));
+    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(find.text('Hello'), findsOneWidget);
+
+    // Another token: the same row again, and only it.
+    ride.draw('r7', plainRow('r7', 'Hello there'));
+    ride.handleEvent(token('r7'));
+    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(find.text('Hello there'), findsOneWidget);
   });
 
   testWidgets('news other than a token still rebuilds the conversation', (

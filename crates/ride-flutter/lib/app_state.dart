@@ -8,15 +8,6 @@ import 'chat/attachment.dart';
 import 'daemon_history.dart';
 import 'src/rust/api.dart' as rust;
 
-/// What a streamed answer tells the rows: nothing of the conversation's
-/// frame listens here, so a token costs the row that shows it.
-class StreamedTokens extends ChangeNotifier {
-  /// Announces that an answer moved, from inside this class so the ride can
-  /// announce a frame's worth of tokens without exposing the notification.
-  @override
-  void notifyListeners() => super.notifyListeners();
-}
-
 /// Everything the screens draw: the daemon's streams folded by Rust, the
 /// listings it reports, the commands sent back, and the handles of the rows
 /// as the client's copy shapes them.
@@ -123,11 +114,6 @@ class Ride extends ChangeNotifier {
   /// without a bridge — a test — sets it, and reading it back keeps it.
   Map<String, dynamic>? live;
 
-  /// Where a streamed write is announced: the rows listen here and nowhere
-  /// else, so a token redraws the answer taking it and leaves the frame it
-  /// sits in — the sidebar, the list, the composer — where it is.
-  final StreamedTokens streamed = StreamedTokens();
-
   /// Whether the list shows the conversation's end. While it does not,
   /// updates that would land below the viewport are held: applying them
   /// changes the list's geometry under the reader, and the list compensates
@@ -144,14 +130,6 @@ class Ride extends ChangeNotifier {
   /// How the copy stands against the version the daemon last named: whether
   /// it holds it, the version itself, and whether its stream is open.
   ({bool synced, String version, bool online})? syncState;
-
-  /// The record the live stream is writing: its body is kept even before a
-  /// row asks for it, so its moments and text are complete when one does.
-  String? _liveId;
-
-  /// The record a token is writing, or none: the one row that waits for
-  /// tokens.
-  String? get streamingId => _liveId;
 
   /// The selected agent's status as its own stream last said it. The status
   /// stays off the listing stream so Finished cannot overtake the text that
@@ -581,7 +559,6 @@ class Ride extends ChangeNotifier {
     _rowsForTest = const [];
     _handles.clear();
     inbox = [];
-    _liveId = null;
     _streamBusy = null;
     _openThinking.clear();
     _openTools.clear();
@@ -888,7 +865,6 @@ class Ride extends ChangeNotifier {
       );
     }
     unawaited(events?.cancel());
-    streamed.dispose();
     super.dispose();
   }
 
@@ -904,9 +880,13 @@ class Ride extends ChangeNotifier {
     if (!_rowsOnly(event)) notifyListeners();
   }
 
-  /// Whether [event] moves only rows that were already drawn, and not the
-  /// listing: a token of an answer. The rows it named are told themselves, so
-  /// the conversation's own frame is not rebuilt for it.
+  /// Whether [event] moves only a row that was already drawn, and not the
+  /// listing: a token of an answer.
+  ///
+  /// The row that holds the record is told by its own watch, so this is not
+  /// about telling it — it is about not telling the frame around it. A token
+  /// changes no height the list measures, so the list is not laid out again
+  /// for it.
   static bool _rowsOnly(Map<String, dynamic> event) {
     if (event['type'] != 'step') return false;
     final step = (event['step'] as Map?) ?? const {};
@@ -968,15 +948,6 @@ class Ride extends ChangeNotifier {
     final listing = data['listing'];
     if (listing is int) _rows = listing;
     historyReady = true;
-    final writing = data['writing'];
-    if (writing is String) {
-      _liveId = writing;
-      // A token leaves the state the row reads marked. The row that draws
-      // itself calls setState when it is told, and flutter draws it on the
-      // next frame it was already going to draw — no frame is asked for here,
-      // so a burst of tokens costs one frame rather than one frame each.
-      streamed.notifyListeners();
-    }
   }
 
   /// The rows a test lists, standing in for the copy it has no bridge to.
