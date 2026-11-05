@@ -15,7 +15,6 @@ pub(crate) mod sse;
 
 pub use api_error::{ApiError, Failure};
 pub use serve_error::ServeError;
-pub use session::{Credential, Session};
 pub(crate) use session::post_unsigned;
+pub use session::{Credential, Session};
 pub use sse::SseStream;
-
