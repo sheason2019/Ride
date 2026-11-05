@@ -95,7 +95,6 @@ const ID: &str = "id";
 /// record the conversation ended at before it, and working that out from
 /// `order` and the calls' `results` would unfold the whole conversation on
 /// every append.
-const LAST: &str = "last";
 /// The record being written, by id: what the provider sends from here on is
 /// that record's content.
 const WRITING: &str = "writing";
@@ -817,12 +816,6 @@ impl Conversation {
         Ok(())
     }
 
-    /// The answer being written, as it is now.
-    #[cfg(test)]
-    pub fn draft(&self) -> Option<prompts::Model> {
-        draft_of(&self.doc)
-    }
-
     /// The id of the conversation's last record, where it ends: the last row,
     /// or the last result its call returned, when the results came after it.
     #[cfg(test)]
@@ -1541,37 +1534,6 @@ impl Conversation {
             .filter_map(|id| Uuid::parse_str(id).ok())
             .collect()
     }
-    /// The tool results each call answered, by the call's own id: what a row
-    /// draws inside the card of its call.
-    pub fn results(&self) -> std::collections::HashMap<Uuid, Vec<Uuid>> {
-        // One walk of the sequence, not one per record. A result names the
-        // call it answers in its own `parent_id`, so the whole map is built by
-        // reading that one field of the records the sequence marks as not
-        // rows. Asking per record instead — "which results follow this call" —
-        // walked the sequence again for each of three thousand records and
-        // took eighty seconds of a screen that had not drawn yet.
-        let (ids, rows) = sequence_of(&self.doc);
-        let rows: HashSet<&String> = rows.iter().collect();
-        let mut results: std::collections::HashMap<Uuid, Vec<Uuid>> =
-            std::collections::HashMap::new();
-        for id in ids.iter() {
-            if rows.contains(id) {
-                continue;
-            }
-            let Some(parent) = record_map_of(&self.doc, id)
-                .and_then(|map| field_data(&map, "parent_id"))
-                .and_then(|parent| parent.as_str().map(str::to_string))
-                .and_then(|parent| Uuid::parse_str(&parent).ok())
-            else {
-                continue;
-            };
-            let Ok(result) = Uuid::parse_str(id) else {
-                continue;
-            };
-            results.entry(parent).or_default().push(result);
-        }
-        results
-    }
     /// How many records the conversation's sequence holds.
     ///
     /// One read of the list's length. It used to unfold the sequence into the
@@ -2209,15 +2171,6 @@ fn record_in(doc: &LoroDoc, id: &str) -> Option<prompts::Model> {
     None
 }
 
-/// The map a record is kept in, when the document holds it.
-/// The map the record standing at `at` is, or none when nothing does.
-fn record_map_at_of(doc: &LoroDoc, at: usize) -> Option<LoroMap> {
-    match doc.get_list(PROMPTS).get(at)? {
-        loro::ValueOrContainer::Container(Container::Map(entry)) => Some(entry),
-        _ => None,
-    }
-}
-
 fn record_map_of(doc: &LoroDoc, id: &str) -> Option<LoroMap> {
     match doc.get_map("records").get(id)? {
         loro::ValueOrContainer::Container(Container::Map(map)) => Some(map),
@@ -2811,17 +2764,6 @@ fn characters_of(doc: &LoroDoc) -> Vec<characters::Model> {
     cards
 }
 
-/// The answer being written, as the document has it.
-fn draft_of(doc: &LoroDoc) -> Option<prompts::Model> {
-    let at = match doc.get_map(WRITING).get("at") {
-        Some(loro::ValueOrContainer::Value(loro::LoroValue::I64(at))) => {
-            usize::try_from(at).ok()?
-        }
-        _ => return None,
-    };
-    record_of(&record_map_at_of(doc, at)?)
-}
-
 /// The content a prompt carries, for the row being written into; a control
 /// or a notice never is.
 fn content_mut(prompt: &mut super::Prompt) -> Option<&mut Vec<ContentBlock>> {
@@ -3039,7 +2981,11 @@ mod tests {
         let reopened = Conversation::open(dir.path()).await.unwrap();
         let held = reopened.record(answer.id).expect("the record is there");
         assert_eq!(held.state, State::Writing);
-        assert!(reopened.draft().is_none(), "nothing is being written now");
+        assert_eq!(
+            held.state,
+            State::Writing,
+            "the answer is still what was being written"
+        );
         let Prompt::Provider(prompt) = held.prompt else {
             panic!("an answer is a provider prompt");
         };
@@ -3221,8 +3167,7 @@ mod tests {
     /// unfolded: a conversation of thousands records is appended to as often
     /// as a message is sent, and unfolding it per append would cost the whole
     /// of it every time.
-    /// The end the document keeps is the record appended last, and it is
-    /// read with one field: `LAST` names an id, not a list of them.
+    /// The end the document keeps is the last place the list holds.
     #[tokio::test]
     async fn an_append_places_a_record_from_the_end_alone() {
         let dir = tempfile::tempdir().unwrap();

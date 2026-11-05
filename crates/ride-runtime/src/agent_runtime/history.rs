@@ -314,12 +314,6 @@ impl History {
         self.conversation.draft_end()
     }
 
-    /// The answer being written, as it is now.
-    #[cfg(test)]
-    pub(crate) fn draft(&self) -> Option<prompts::Model> {
-        self.conversation.draft()
-    }
-
     /// Writes the agent's persona into its document.
     pub(crate) async fn set_persona(
         &self,
@@ -696,7 +690,9 @@ mod tests {
             .draft_thinking(None, Some(chrono::Utc::now()))
             .unwrap();
 
-        let draft = history.draft().expect("still writing");
+        let snapshot = history.snapshot().await.unwrap();
+        let view = crate::agent_runtime::Conversation::open_snapshot(&snapshot).unwrap();
+        let draft = view.record(answer.id).expect("the answer is there");
         assert_eq!(draft.id, answer.id);
         assert_eq!(draft.state, super::super::State::Writing);
         assert_eq!(
@@ -724,13 +720,13 @@ mod tests {
         );
         assert!(draft.thinking_ended_at.is_some());
 
-        // A client reads the same draft out of the document it holds.
-        let snapshot = history.snapshot().await.unwrap();
-        let view = crate::agent_runtime::Conversation::open_snapshot(&snapshot).unwrap();
-        assert_eq!(view.draft(), Some(draft));
-
         assert!(history.draft_end().unwrap());
-        assert!(history.draft().is_none());
+        let after = history.snapshot().await.unwrap();
+        let view = crate::agent_runtime::Conversation::open_snapshot(&after).unwrap();
+        assert_eq!(
+            view.record(answer.id).unwrap().state,
+            super::super::State::Done
+        );
     }
 
     #[tokio::test]
