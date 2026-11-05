@@ -134,18 +134,6 @@ abstract class Gui implements RustOpaqueInterface {
   /// own state, where it already lives.
   RowView? row({required int index});
 
-  /// How many rows the selected conversation lists, read from the copy this
-  /// client holds. A virtual list asks this far more often than it asks for
-  /// anything else, so it is answered without building a list.
-  int rowCount();
-
-  /// The id at `at`, or none past the end: one place, read on its own.
-  ///
-  /// A screen that wants to know whether the listing it drew still stands
-  /// asks this rather than the whole list: the list is the conversation, and
-  /// on a long one it is megabytes to answer a question about one place.
-  String? rowIdAt({required int at});
-
   /// Selects `id` for the screen and the streams this bridge holds.
   void select({required String id});
 

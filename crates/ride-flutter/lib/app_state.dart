@@ -158,10 +158,6 @@ class Ride extends ChangeNotifier {
   /// precedes it.
   bool? _streamBusy;
 
-  /// The live facts about the calls that the screen draws, as of the last
-  /// live part: when they change, the row carrying them is read again.
-  String _callState = '';
-
   /// Thinking blocks the user opened, by "row:block".
   final Set<String> _openThinking = {};
 
@@ -587,7 +583,6 @@ class Ride extends ChangeNotifier {
     inbox = [];
     _liveId = null;
     _streamBusy = null;
-    _callState = '';
     _openThinking.clear();
     _openTools.clear();
     _openReports.clear();
@@ -984,39 +979,6 @@ class Ride extends ChangeNotifier {
     }
   }
 
-  /// How many rows the conversation lists, as the copy this client holds has
-  /// them. The rows themselves stay in the document: a screen asks for one by
-  /// its place when it draws it, and never keeps a list of its own that could
-  /// fall out of step with the one the document has.
-  ///
-  /// A screen without a bridge — a test — answers with the list it set.
-  @protected
-  int rowCountFromBridge() {
-    final gui = _gui;
-    if (gui == null) return _rowsForTest.length;
-    try {
-      return gui.rowCount();
-    } catch (_) {
-      return 0;
-    }
-  }
-
-  /// The id at `at`, asked of the copy this client holds: one place, not the
-  /// list.
-  @protected
-  String? rowIdFromBridge(int at) {
-    final gui = _gui;
-    if (gui == null) {
-      final rows = _rowsForTest;
-      return at >= 0 && at < rows.length ? rows[at] : null;
-    }
-    try {
-      return gui.rowIdAt(at: at);
-    } catch (_) {
-      return null;
-    }
-  }
-
   /// The rows a test lists, standing in for the copy it has no bridge to.
   ///
   /// A test that wants the screen to have taken them says so through a move of
@@ -1055,15 +1017,6 @@ class Ride extends ChangeNotifier {
   void _applyLive() {
     final live = liveStateFromBridge();
     if (live == null) return;
-    // The calls a row draws: when one starts, prints, or answers, the row
-    // that carries them — the answer being written — is read again. The
-    // domain says when their picture moved.
-    final calls = '${live['calls_revision'] ?? ''}';
-    if (calls != _callState) {
-      _callState = calls;
-      // The end of the listing this screen last read: no crossing for it.
-      final last = _liveId ?? (rowCount == 0 ? null : rowIdFromBridge(rowCount - 1));
-    }
     inbox = _list(live['inbox']);
     final asked = '${live['waiting'] ?? ''}';
     waiting = asked.isEmpty ? null : asked;
