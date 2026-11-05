@@ -151,6 +151,13 @@ abstract class Gui implements RustOpaqueInterface {
   /// anything else, so it is answered without building a list.
   int rowCount();
 
+  /// The id at `at`, or none past the end: one place, read on its own.
+  ///
+  /// A screen that wants to know whether the listing it drew still stands
+  /// asks this rather than the whole list: the list is the conversation, and
+  /// on a long one it is megabytes to answer a question about one place.
+  String? rowIdAt({required int at});
+
   /// Selects `id` for the screen and the streams this bridge holds.
   void select({required String id});
 

@@ -131,28 +131,9 @@ class Ride extends ChangeNotifier {
   /// without a bridge — a test — sets it, and reading it back keeps it.
   Map<String, dynamic>? live;
 
-  /// The listing as the screen last read it: it moves when rows were added
-  /// or removed, and every row's place may have moved with it.
-  int _listingRevision = 0;
-
-  /// Rows whose view changed since a screen last read it: the stream says
-  /// which row a token or a call moved, and no other row is read again.
-  final Set<String> _moved = {};
-
-  int get listingRevision => _listingRevision;
-
-  @visibleForTesting
-  bool moved(String id) => _moved.contains(id);
-
-  /// Takes the mark a row was given: only the row that reads it consumes it,
-  /// so asking for a row elsewhere leaves its redraw pending.
-  bool takeMoved(String id) => _moved.remove(id);
-
-  /// Where a streamed write is announced. The rows listen here and nowhere
+  /// Where a streamed write is announced: the rows listen here and nowhere
   /// else, so a token redraws the answer taking it and leaves the frame it
   /// sits in — the sidebar, the list, the composer — where it is.
-  /// Where a streamed write is announced: the rows listen here and nowhere
-  /// else.
   final StreamedTokens streamed = StreamedTokens();
 
   /// Whether the list shows the conversation's end. While it does not,
@@ -608,8 +589,6 @@ class Ride extends ChangeNotifier {
   void _clearChat() {
     _rows = 0;
     _rowsForTest = const [];
-    _listingRevision++;
-    _moved.clear();
     _handles.clear();
     inbox = [];
     _liveId = null;
@@ -664,13 +643,16 @@ class Ride extends ChangeNotifier {
   }
 
   /// Whether the listing the copy now holds keeps every row this screen drew,
-  /// in the same places, and only grew at its end. What the screen drew is the
-  /// places it read last; the rows themselves are the document's throughout.
+  /// in the same places, and only grew at its end.
+  ///
+  /// Asked place by place, and only over the places this screen drew: the
+  /// question is about what is on screen, not about the conversation. Asking
+  /// for the whole listing to answer it read the conversation every time a
+  /// reader away from the end was sent anything.
   bool _onlyGrew() {
-    final now = readingFromBridge();
-    if (now.length < _readRows.length) return false;
+    if (rowCountFromBridge() < _readRows.length) return false;
     for (var at = 0; at < _readRows.length; at++) {
-      if (now[at] != _readRows[at]) return false;
+      if (rowIdFromBridge(at) != _readRows[at]) return false;
     }
     return true;
   }
@@ -730,8 +712,12 @@ class Ride extends ChangeNotifier {
 
   /// The question the selected agent waits on, as the view marks it: the
   /// call it is, and what it asked. None when nothing waits.
+  ///
+  /// The live state says whether anything waits at all, and it is already
+  /// here: a screen drawing a frame while nothing waits — which is every
+  /// frame of every answer — does not read the last row to find that out.
   ({String call, List<Map<String, dynamic>> questions})? waitingAsk() {
-    if (rowCount == 0) return null;
+    if (waiting == null || rowCount == 0) return null;
     final view = rowView(rowCount - 1);
     if (view == null) return null;
     for (final part in view.parts()) {
@@ -989,7 +975,6 @@ class Ride extends ChangeNotifier {
     final listed = now.toSet();
     _rows = now.length;
     _readRows = now;
-    _moved.removeWhere((id) => !listed.contains(id));
     _handles.removeWhere((id, _) => !listed.contains(id));
     _openThinking.removeWhere((key) {
       final at = key.indexOf(':');
@@ -1030,9 +1015,7 @@ class Ride extends ChangeNotifier {
     final touched = ((data['rows'] as List?) ?? const []).cast<String>();
     if (data['listing'] == true) {
       _applyTakeListing();
-      _listingRevision++;
     }
-    _moved.addAll(touched);
     historyReady = true;
     _liveId = touched.isEmpty ? _liveId : touched.last;
     // A token leaves the state the row reads marked. The row that draws
@@ -1049,7 +1032,15 @@ class Ride extends ChangeNotifier {
   ///
   /// A screen without a bridge — a test — answers with the list it set.
   @protected
-  int rowCountFromBridge() => readingFromBridge().length;
+  int rowCountFromBridge() {
+    final gui = _gui;
+    if (gui == null) return _rowsForTest.length;
+    try {
+      return gui.rowCount();
+    } catch (_) {
+      return 0;
+    }
+  }
 
   /// The listing whole, in one crossing.
   ///
@@ -1065,6 +1056,22 @@ class Ride extends ChangeNotifier {
       return gui.listing();
     } catch (_) {
       return const [];
+    }
+  }
+
+  /// The id at `at`, asked of the copy this client holds: one place, not the
+  /// list.
+  @protected
+  String? rowIdFromBridge(int at) {
+    final gui = _gui;
+    if (gui == null) {
+      final rows = _rowsForTest;
+      return at >= 0 && at < rows.length ? rows[at] : null;
+    }
+    try {
+      return gui.rowIdAt(at: at);
+    } catch (_) {
+      return null;
     }
   }
 
@@ -1112,7 +1119,6 @@ class Ride extends ChangeNotifier {
       _callState = calls;
       // The end of the listing this screen last read: no crossing for it.
       final last = _liveId ?? (_readRows.isEmpty ? null : _readRows.last);
-      if (last != null) _moved.add(last);
     }
     inbox = _list(live['inbox']);
     final asked = '${live['waiting'] ?? ''}';
@@ -1128,7 +1134,6 @@ class Ride extends ChangeNotifier {
     final key = '$row:$block';
     if (!_openThinking.remove(key)) _openThinking.add(key);
     _foldRevision++;
-    _moved.add(row);
     notifyListeners();
   }
 
@@ -1141,7 +1146,6 @@ class Ride extends ChangeNotifier {
     final key = '$row:$call';
     if (!_openTools.remove(key)) _openTools.add(key);
     _foldRevision++;
-    _moved.add(row);
     notifyListeners();
   }
 
@@ -1151,7 +1155,7 @@ class Ride extends ChangeNotifier {
   /// Opens or closes the report in [row].
   void toggleReport(String row) {
     if (!_openReports.remove(row)) _openReports.add(row);
-    _moved.add(row);
+    _foldRevision++;
     notifyListeners();
   }
 

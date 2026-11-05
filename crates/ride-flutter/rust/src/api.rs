@@ -418,6 +418,18 @@ impl Gui {
         u32::try_from(held.ids().len()).unwrap_or(u32::MAX)
     }
 
+    /// The id at `at`, or none past the end: one place, read on its own.
+    ///
+    /// A screen that wants to know whether the listing it drew still stands
+    /// asks this rather than the whole list: the list is the conversation, and
+    /// on a long one it is megabytes to answer a question about one place.
+    #[frb(sync)]
+    pub fn row_id_at(&self, at: u32) -> Option<String> {
+        let history = self.inner.client.history();
+        let held = history.borrow();
+        held.ids().get(at as usize).map(Uuid::to_string)
+    }
+
     /// The live state beside the selected conversation's rows, as JSON: what
     /// the agent is doing, the inbox, the questions and the running calls. A
     /// screen asks for it when it is told that half moved.
