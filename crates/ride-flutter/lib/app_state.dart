@@ -179,9 +179,11 @@ class Ride extends ChangeNotifier {
   /// The fold state a row was drawn against.
   int get foldRevision => _foldRevision;
 
-  /// The help card at the conversation's end, until a record comes.
+  /// Whether the help card shows at the conversation's end.
+  ///
+  /// Opened by `/help` and closed by the reader: a card that closed itself
+  /// when a record arrived was a card the reader did not ask to lose.
   bool help = false;
-  String? _lastId;
 
   /// Composer drafts by thread id, kept while switching threads or sessions:
   /// the ChatView that holds them is rebuilt when the thread changes.
@@ -627,19 +629,22 @@ class Ride extends ChangeNotifier {
     // under a reader who is not at the end. One that lost or reordered rows is
     // not — a rewind or a fork is its own move, and holding it would leave the
     // reader on rows the conversation no longer has.
-    if (data['listing'] == true && !_onlyGrew()) return false;
+    if (!_onlyGrew(data)) return false;
     // One move is enough: each names every row it touched since the last.
     _held.removeWhere((held) => _kindOf(held) == 'moved');
     _held.add(event);
     return true;
   }
 
-  /// Whether the listing the copy now holds keeps every row this screen drew
+  /// Whether the listing the move carries keeps every row this screen drew
   /// and only grew at its end.
   ///
   /// A length is the whole of the question: the conversation is append only,
   /// so a listing that is not shorter keeps every place it had.
-  bool _onlyGrew() => rowCountFromBridge() >= _rows;
+  bool _onlyGrew(Map<String, dynamic> data) {
+    final listing = data['listing'];
+    return listing is! int || listing >= _rows;
+  }
 
   static String _kindOf(Map<String, dynamic> event) {
     final step = (event['step'] as Map?) ?? const {};
@@ -912,9 +917,7 @@ class Ride extends ChangeNotifier {
     final step = (event['step'] as Map?) ?? const {};
     if ('${step['kind']}' != 'moved') return false;
     final data = (step['data'] as Map?) ?? const {};
-    if (data['listing'] == true) return false;
-    final rows = (data['rows'] as List?) ?? const [];
-    return rows.isNotEmpty;
+    return data['listing'] == null && data['writing'] != null;
   }
 
   static rust.Failure _asFailure(Object error) {
@@ -940,26 +943,6 @@ class Ride extends ChangeNotifier {
     }
   }
 
-  /// Takes the listing as it now stands. What the stream does when it says
-  /// the listing moved, and what a test does when it lists rows.
-  @visibleForTesting
-  @protected
-  void takeListing() => _applyTakeListing();
-
-  /// Takes the listing as it now stands: how long it is.
-  ///
-  /// The conversation is append only — a record joins at the end and no record
-  /// already there moves or goes — so the only thing that can change about the
-  /// listing is its length. What the screen keeps beside the rows is keyed by
-  /// the place it stands at, and a place that held a row still does.
-  void _applyTakeListing() {
-    final count = rowCountFromBridge();
-    _rows = count;
-    final last = count == 0 ? null : rowIdFromBridge(count - 1);
-    if (help && last != _lastId && last != null) help = false;
-    _lastId = last;
-  }
-
   /// Applies one part of the selected agent's stream: the conversation moved
   /// — the rows it lists, and which rows' bodies did — or the live state
   /// beside them. Nothing derived travels either way: what a part says is
@@ -981,22 +964,24 @@ class Ride extends ChangeNotifier {
     }
   }
 
-  /// Takes a move of the conversation. The listing is the document's: when it
-  /// moved, its length is asked of the copy this client holds, and the rows
-  /// it no longer lists lose the state the screen kept beside them. Every row
-  /// the move names is read again when it draws; no other row is.
+  /// Takes a move of the conversation.
+  ///
+  /// `listing` is how long the listing is, said by the side that counted it:
+  /// a screen keys its rows by place, so the length is what it draws, and
+  /// asking again for a number the sender had is a crossing for nothing.
   void _applyMoved(Map<String, dynamic> data) {
-    final touched = ((data['rows'] as List?) ?? const []).cast<String>();
-    if (data['listing'] == true) {
-      _applyTakeListing();
-    }
+    final listing = data['listing'];
+    if (listing is int) _rows = listing;
     historyReady = true;
-    _liveId = touched.isEmpty ? _liveId : touched.last;
-    // A token leaves the state the row reads marked. The row that draws
-    // itself calls setState when it is told, and flutter draws it on the next
-    // frame it was already going to draw — no frame is asked for here, so a
-    // burst of tokens costs one frame rather than one frame each.
-    if (touched.isNotEmpty) streamed.notifyListeners();
+    final writing = data['writing'];
+    if (writing is String) {
+      _liveId = writing;
+      // A token leaves the state the row reads marked. The row that draws
+      // itself calls setState when it is told, and flutter draws it on the
+      // next frame it was already going to draw — no frame is asked for here,
+      // so a burst of tokens costs one frame rather than one frame each.
+      streamed.notifyListeners();
+    }
   }
 
   /// How many rows the conversation lists, as the copy this client holds has
@@ -1033,14 +1018,16 @@ class Ride extends ChangeNotifier {
   }
 
   /// The rows a test lists, standing in for the copy it has no bridge to.
+  ///
+  /// A test that wants the screen to have taken them says so through a move of
+  /// the conversation, which is what the stream does; this only lays the rows
+  /// where the copy would hold them.
   @visibleForTesting
   @protected
   set rowsForTest(List<String> rows) {
-    // What the copy holds. A test that wants the screen to have taken it says
-    // so through `takeListing`, which is what the stream does.
     _rowsForTest = rows;
     if (!chatAtEnd) return;
-    takeListing();
+    _rows = rows.length;
   }
 
   /// The rows a test listed, read back as the screen sees them.

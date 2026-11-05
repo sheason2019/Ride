@@ -36,11 +36,11 @@ FakeRide chat(int messages) {
 /// A token as the client receives it: the conversation moved, and the row
 /// being written is the one it names.
 String token(String row) =>
-    '{"type":"step","step":{"kind":"moved","data":{"listing":false,"rows":["$row"]}}}';
+    '{"type":"step","step":{"kind":"moved","data":{"writing":"$row"}}}';
 
 /// The stream saying which row the answer is being written into.
 String writing(String row) =>
-    '{"type":"step","step":{"kind":"moved","data":{"listing":false,"rows":["$row"]}}}';
+    '{"type":"step","step":{"kind":"moved","data":{"writing":"$row"}}}';
 
 void main() {
   testWidgets('a streamed token does not rebuild the conversation', (

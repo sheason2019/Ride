@@ -389,7 +389,7 @@ impl DaemonClient {
             });
             // The copy a client kept is what a screen opens on: no row came
             // from the stream, so the screen reads the listing whole.
-            state.publish_moved(&id, true, listing_of(&state));
+            state.publish_moved(&id, Some(listing_len(&state)), None);
             state.publish_live(&id);
         });
     }
@@ -400,7 +400,7 @@ impl DaemonClient {
         *lock(&self.running.state.sent) = Sent::default();
         self.running
             .state
-            .publish_moved(agent_id, true, listing_of(&self.running.state));
+            .publish_moved(agent_id, Some(listing_len(&self.running.state)), None);
         self.running.state.publish_live(agent_id);
     }
 
@@ -867,7 +867,10 @@ impl State {
     ) {
         let trim = self.following.load(Ordering::Relaxed);
         let pending = prompts.inbox_lines(agent_id);
-        let touched = moved_rows(&ids, &writing);
+        // The record a token moved is the one the document says is being
+        // written; the length is the one this pull brought.
+        let writing_row = writing.text.as_ref().map(|text| text.id);
+        let count = ids.len();
         let listing = self.history.borrow().ids() != ids.as_slice();
         self.history.send_modify(|h| {
             h.append(records);
@@ -878,7 +881,7 @@ impl State {
                 h.keep_last(KEEP);
             }
         });
-        self.publish_moved(agent_id, listing, touched);
+        self.publish_moved(agent_id, listing.then_some(count), writing_row);
         self.publish_live(agent_id);
     }
 
@@ -924,7 +927,7 @@ impl State {
             // screen and re-list what the copy now holds.
             Frame::Ready { vv } => {
                 state.set_error(|e| &mut e.agent, None);
-                state.publish_moved(agent_id, true, listing_of(&state));
+                state.publish_moved(agent_id, Some(listing_len(&state)), None);
                 State::aim_at(state.clone(), agent_id, vv, prompts);
             }
         }
@@ -969,16 +972,18 @@ impl State {
     /// a screen was last sent: the stream carries one update per move, and a
     /// screen reads a row for a token as readily as for a rewind.
     ///
-    /// `listing` is whether the ids themselves moved — a row joined, a rewind
-    /// took rows out — which a screen cannot work out for itself, since the
-    /// rows it holds say nothing of the ones it never read. The caller
-    /// answers it from the history it just wrote, which is the only thing
-    /// that knows.
-    fn publish_moved(&self, agent_id: &str, listing: bool, rows: Vec<Uuid>) {
+    /// `listing` is how long the listing is, when the ids themselves moved —
+    /// a row joined, a rewind took rows out. It is said only when it changed:
+    /// a screen keys its rows by place, so the length is what it draws, and a
+    /// sender that already counted it says the number rather than saying "it
+    /// moved" and making the screen ask.
+    ///
+    /// `writing` is the record a token moved, when one did.
+    fn publish_moved(&self, agent_id: &str, listing: Option<usize>, writing: Option<Uuid>) {
         if !self.listening(agent_id) {
             return;
         }
-        self.deliver(Part::Moved { listing, rows });
+        self.deliver(Part::Moved { listing, writing });
     }
 
     /// Tells a screen the live state beside the rows moved: what the agent is
@@ -1154,8 +1159,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Every row the history holds, oldest first: what a screen reads again when
 /// it is told the listing moved, or is shown a copy it kept.
-fn listing_of(state: &State) -> Vec<Uuid> {
-    state.history.borrow().ids().to_vec()
+/// How many rows the listing holds: the number a screen draws by, read from
+/// the history that holds it without building the list.
+fn listing_len(state: &State) -> usize {
+    state.history.borrow().ids().len()
 }
 
 /// The rows one update touched: the row it appended, when it appended one,
@@ -1499,12 +1506,16 @@ mod tests {
         *lock(&state.screens) = Some(screens);
         state.select(Some("a1"));
 
-        state.publish_moved("a1", true, Vec::new());
+        state.publish_moved("a1", Some(0), None);
         let part = heard.try_recv().expect("a screen for the selected agent");
         let Part::Moved { listing, .. } = part else {
             panic!("the conversation is what moved");
         };
-        assert!(listing, "an empty listing is a listing to be shown");
+        assert_eq!(
+            listing,
+            Some(0),
+            "an empty listing is a listing to be shown"
+        );
     }
 
     #[test]
@@ -1515,15 +1526,15 @@ mod tests {
         state.select(Some("a1"));
         attach(&state, vec![user(1)]);
 
-        state.publish_moved("a1", true, Vec::new());
+        state.publish_moved("a1", Some(0), None);
         let part = heard.try_recv().expect("a screen for the selected agent");
-        let Part::Moved { listing, rows } = part else {
+        let Part::Moved { listing, writing } = part else {
             panic!("the conversation is what moved");
         };
-        assert!(listing);
-        assert!(rows.is_empty());
+        assert_eq!(listing, Some(0));
+        assert_eq!(writing, None);
 
-        state.publish_moved("b1", true, Vec::new());
+        state.publish_moved("b1", Some(0), None);
         assert!(heard.try_recv().is_err());
     }
 

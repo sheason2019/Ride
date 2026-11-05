@@ -23,7 +23,7 @@ void main() {
         'type': 'step',
         'step': {
           'kind': 'moved',
-          'data': {'listing': true, 'rows': const <String>[]},
+          'data': {'listing': next.length},
         },
       }),
     );

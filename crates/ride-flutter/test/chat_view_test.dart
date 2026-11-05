@@ -213,8 +213,8 @@ void main() {
     };
     final writing = (screen['writing'] as Map?)?['id'];
     part('moved', {
-      'listing': true,
-      'rows': [if (writing != null) '$writing'],
+      'listing': (screen['ids'] as List?)?.length ?? 0,
+      if (writing != null) 'writing': '$writing',
     });
     part('live', const {});
   }
@@ -727,8 +727,7 @@ void main() {
           'step': {
             'kind': 'moved',
             'data': {
-              'listing': false,
-              'rows': ['r1'],
+              'writing': 'r1',
             },
           },
         }),

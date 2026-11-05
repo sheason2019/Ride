@@ -47,7 +47,7 @@ void main() {
     for (final part in [
       {
         'kind': 'moved',
-        'data': {'listing': true, 'rows': const <String>[]},
+        'data': {'listing': ids.length},
       },
       {'kind': 'live'},
     ]) {

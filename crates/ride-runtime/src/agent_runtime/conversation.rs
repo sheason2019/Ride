@@ -3490,6 +3490,41 @@ mod tests {
         }
     }
 
+    /// A record joining the conversation leaves every place it had alone.
+    ///
+    /// A screen keys its rows by place: the handle it holds for a row, the
+    /// widget that draws it, the fold the reader opened on it. All of that
+    /// stands on one thing — that the record at a place stays there — and this
+    /// is that thing, held against the way the conversation is written.
+    #[tokio::test]
+    async fn a_record_joining_leaves_every_place_it_had_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let conversation = Conversation::open(dir.path()).await.unwrap();
+        for at in 1..=6 {
+            conversation.append(&record(at)).await.unwrap();
+        }
+        let view = ConversationView::open(&conversation.snapshot().unwrap()).unwrap();
+        let before: Vec<u128> = view.ids().iter().map(|id| id.as_u128()).collect();
+
+        // More records, with results among them, the way a run appends.
+        conversation.append(&record(7)).await.unwrap();
+        conversation.append(&tool_result(8, 7)).await.unwrap();
+        conversation.append(&record(9)).await.unwrap();
+
+        let after = ConversationView::open(&conversation.snapshot().unwrap()).unwrap();
+        let now: Vec<u128> = after.ids().iter().map(|id| id.as_u128()).collect();
+        assert_eq!(
+            &now[..before.len()],
+            before.as_slice(),
+            "every place the screen drew still holds the record it held"
+        );
+        assert!(now.len() > before.len(), "and the conversation grew");
+        // Read a place at a time — the way a screen asks — and the same holds.
+        for (at, id) in before.iter().enumerate() {
+            assert_eq!(after.id_at(at).map(|held| held.as_u128()), Some(*id));
+        }
+    }
+
     /// The conversation kept in the old shape, as one write of it: every
     /// record a row of `order`, results among them, and none of the calls
     /// listing anything.

@@ -1235,12 +1235,22 @@ async fn maybe_sleep(until: Option<std::time::Instant>) {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum Part {
-    /// The conversation moved: `listing` when the rows a screen lists are not
-    /// the ones it held — a row joined, a rewind took rows out — and the
-    /// `rows` whose bodies moved, oldest first, so a screen reads those and
-    /// leaves the rest where they are. An empty `rows` with no `listing` is
-    /// the answer being written and nothing beside it.
-    Moved { listing: bool, rows: Vec<Uuid> },
+    /// The conversation moved.
+    ///
+    /// `listing` is how long the listing is, when that changed. A screen keys
+    /// its rows by place, so the length is what it draws; the side that
+    /// counted it says the number rather than saying "it moved" and letting
+    /// the screen ask.
+    ///
+    /// `writing` is the record whose body a token moved, when one did. A
+    /// token is the answer being written, and a row that is not that answer
+    /// is not told anything.
+    Moved {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        listing: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        writing: Option<Uuid>,
+    },
     /// The live state beside the rows moved: what the agent is doing, the
     /// inbox, the questions and the running calls. What it comes to is read
     /// from the store that holds it, where the screen asks for it.

@@ -55,8 +55,8 @@ void _state(Ride ride, Map<String, dynamic> screen) {
   // way the stream names it: the listing moved, and this row's body did.
   final writing = (screen['writing'] as Map?)?['id'];
   part('moved', {
-    'listing': true,
-    'rows': [if (writing != null) '$writing'],
+    'listing': (screen['ids'] as List?)?.length ?? 0,
+    if (writing != null) 'writing': '$writing',
   });
   part('live', const {});
 }

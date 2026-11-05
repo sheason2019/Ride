@@ -69,7 +69,9 @@ async fn the_selected_stream_reaches_the_screen_as_the_app_listens() {
     let mut saw_listing = false;
     for _ in 0..32 {
         match next_part(&mut screens).await {
-            Part::Moved { listing: true, .. } => {
+            Part::Moved {
+                listing: Some(_), ..
+            } => {
                 saw_listing = true;
                 break;
             }
