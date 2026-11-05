@@ -21,6 +21,7 @@
 //! The agent hands each record to its journal before the record takes
 //! effect, so what the agent holds is never ahead of what is written.
 
+mod changed;
 mod conversation;
 mod history;
 mod journal;
@@ -32,6 +33,7 @@ mod settings;
 
 pub(crate) use prompts::WORKER_MEDIA;
 
+pub use changed::{Changed, Watcher};
 pub use conversation::{ActionRequest, ConversationView, DraftText, InboxEntry, QueuedAction};
 pub use history::{History, Spent};
 pub use live::{COMMANDS, DelegateTask, LiveState, ToolOutput};
