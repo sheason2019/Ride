@@ -48,7 +48,7 @@ use loro::{
 };
 use ride_ai::{ContentBlock, ImageSource, PromptDelta, Thinking, ToolCall, ToolResult};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
