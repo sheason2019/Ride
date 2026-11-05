@@ -71,6 +71,7 @@ class _RecordRowState extends State<RecordRow> {
   bool _drawnHiding = false;
   String? _drawnSelected;
   String? _drawnWaiting;
+  int _drawnFold = -1;
   Widget? _drawn;
 
   @override
@@ -90,13 +91,15 @@ class _RecordRowState extends State<RecordRow> {
         identical(row, _drawnRow) &&
         widget.hideSender == _drawnHiding &&
         ride.selected == _drawnSelected &&
-        ride.waiting == _drawnWaiting) {
+        ride.waiting == _drawnWaiting &&
+        ride.foldRevision == _drawnFold) {
       return drawn;
     }
     _drawnRow = row;
     _drawnHiding = widget.hideSender;
     _drawnSelected = ride.selected;
     _drawnWaiting = ride.waiting;
+    _drawnFold = ride.foldRevision;
     return _drawn = ChatRow(
       ride: ride,
       row: row,

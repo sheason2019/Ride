@@ -53,7 +53,6 @@ class FakePart implements rust.PartView {
     this.partName,
     this.partAvatar,
     this.partBlock,
-    this.partOpen = false,
     this.partEnded = false,
     this.partStartedAt,
     this.partEndedAt,
@@ -93,7 +92,6 @@ class FakePart implements rust.PartView {
   final String? partName;
   final String? partAvatar;
   final int? partBlock;
-  final bool partOpen;
   final bool partEnded;
   final String? partStartedAt;
   final String? partEndedAt;
@@ -143,7 +141,6 @@ class FakePart implements rust.PartView {
   int? block() => partBlock;
 
   @override
-  bool open() => partOpen;
 
   @override
   bool ended() => partEnded;
@@ -294,7 +291,6 @@ FakePart partOf(Map<String, dynamic> part) {
     partName: part['name'] as String?,
     partAvatar: part['avatar'] as String?,
     partBlock: (part['block'] as num?)?.toInt(),
-    partOpen: part['open'] == true,
     partEnded: part['ended'] == true,
     partStartedAt:
         part['started_at'] as String? ?? part['thinking_started_at'] as String?,

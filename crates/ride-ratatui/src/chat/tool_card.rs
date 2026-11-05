@@ -44,7 +44,6 @@ pub struct ToolView<'a> {
     pub running: bool,
     pub unfinished: bool,
     pub failed: bool,
-    pub open: bool,
 }
 
 impl<'a> From<&'a ChatPart> for ToolView<'a> {
@@ -69,7 +68,6 @@ impl<'a> From<&'a ChatPart> for ToolView<'a> {
             running: part.running,
             unfinished: part.unfinished,
             failed: part.failed,
-            open: part.open,
         }
     }
 }
@@ -109,11 +107,11 @@ impl ToolView<'_> {
     /// The header row: the arrow a disclosure turns on, the call's headline,
     /// its target, and how it stands — its time, its exit, its want of an
     /// answer.
-    fn header_line(&self, width: usize) -> Line<'static> {
+    fn header_line(&self, width: usize, open: bool) -> Line<'static> {
         let state = self.state();
         let lead = if self.running {
             crate::loader::frame_now().to_string()
-        } else if self.open {
+        } else if open {
             "▾".to_string()
         } else {
             "▸".to_string()
@@ -176,7 +174,7 @@ impl ToolView<'_> {
 
     pub fn lines(&self, width: usize, open: bool) -> Vec<Line<'static>> {
         let width = width.max(1);
-        let mut out = vec![self.header_line(width)];
+        let mut out = vec![self.header_line(width, open)];
         // A running call keeps what it last printed under its header, the
         // way it always did — collapsed or not, the reader watches it work.
         // Opened, the same lines are the whole answer's head, so only a
@@ -422,7 +420,6 @@ mod tests {
             running: false,
             unfinished: false,
             failed: false,
-            open: false,
         }
     }
 

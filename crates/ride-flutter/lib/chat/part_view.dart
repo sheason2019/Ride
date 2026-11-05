@@ -158,14 +158,16 @@ class RowPart extends StatelessWidget {
           ],
         );
       case 'thinking':
-        final open = part.open();
+        // Whether it is open is the screen's own: the part carries the whole
+        // thought, and the fold is not part of it.
+        final block = part.block() ?? 0;
+        final open = ride.thinkingOpen(id, block);
         final startedAt = _moment(part.startedAt());
         final endedAt = _moment(part.endedAt());
         final ended = part.ended();
         return Disclosure(
           open: open,
           onToggle: () {
-            final block = part.block() ?? 0;
             final toggle = onToggleThinking;
             if (toggle == null) {
               ride.toggleThinking(id, block);

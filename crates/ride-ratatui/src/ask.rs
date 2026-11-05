@@ -52,7 +52,6 @@ pub fn waiting(history: &History) -> Option<WaitingAsk> {
         &answers,
         index,
         len,
-        &[],
         &running,
         &HashMap::new(),
         &HashMap::new(),

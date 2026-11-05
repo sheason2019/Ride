@@ -21,7 +21,6 @@ fn probe<'a>() -> ToolView<'a> {
         running: false,
         unfinished: false,
         failed: false,
-        open: false,
     }
 }
 

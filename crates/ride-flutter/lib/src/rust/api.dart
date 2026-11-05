@@ -139,9 +139,12 @@ abstract class Gui implements RustOpaqueInterface {
   /// the line is no command line.
   String? resolveSlash({required String line, required int selected});
 
-  /// Row `index` of the selected conversation, shaped for a screen:
-  /// `open` names the thinking blocks the reader has opened.
-  RowView? row({required int index, required List<int> open});
+  /// Row `index` of the selected conversation, shaped for a screen.
+  ///
+  /// Nothing about what is unfolded travels here: the document holds every
+  /// thought whole, and which of them a reader has opened is the screen's
+  /// own state, where it already lives.
+  RowView? row({required int index});
 
   /// How many rows the selected conversation lists, read from the copy this
   /// client holds. A virtual list asks this far more often than it asks for
@@ -213,8 +216,6 @@ abstract class PartView implements RustOpaqueInterface {
   String? name();
 
   String? notice();
-
-  bool open();
 
   String? outcome();
 

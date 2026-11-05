@@ -39,7 +39,7 @@ class _ThinkingRide extends FakeRide {
     for (var at = 0; at < messages; at++) {
       final id = 'r$at';
       rowsForTest = [...rowsForTest, id];
-      views[id] = _view(at, thinkingAt, open: false);
+      views[id] = _view(at, thinkingAt);
     }
   }
 
@@ -50,31 +50,24 @@ class _ThinkingRide extends FakeRide {
     'Thought '.padRight(40, '.'),
   ).join('\n');
 
-  static FakeRow _view(int at, int thinkingAt, {required bool open}) {
+  /// A row whose thought leaves whole, as the document does: what is on show
+  /// is not the row's to say.
+  static FakeRow _view(int at, int thinkingAt) {
     return rowOf({
       'id': 'r$at',
       'role': 'assistant',
       'parts': [
         if (at == thinkingAt)
-          {
-            'kind': 'thinking',
-            'block': 0,
-            'open': open,
-            'text': open ? _thought : null,
-          },
+          {'kind': 'thinking', 'block': 0, 'text': _thought},
         {'kind': 'markdown', 'text': 'Message $at'},
       ],
     });
   }
 
+  /// The fold is the screen's, and the screen is told — this is the state the
+  /// drawing reads, not a field of the row.
   @override
-  void toggleThinking(String row, int block) {
-    final at = int.tryParse(row.substring(1));
-    if (at == null) return;
-    final open = !(views[row]?.parts().first.open() ?? false);
-    draw(row, _view(at, _thinkingAt, open: open));
-    notifyListeners();
-  }
+  void toggleThinking(String row, int block) => super.toggleThinking(row, block);
 }
 
 /// A conversation with one tool call, toggled without the bridge: the list

@@ -373,21 +373,24 @@ impl Gui {
         Some(serde_json::to_string(&answer).expect("an answer is JSON"))
     }
 
-    /// Row `index` of the selected conversation, shaped for a screen:
-    /// `open` names the thinking blocks the reader has opened.
+    /// Row `index` of the selected conversation, shaped for a screen.
+    ///
+    /// Nothing about what is unfolded travels here: the document holds every
+    /// thought whole, and which of them a reader has opened is the screen's
+    /// own state, where it already lives.
     #[frb(sync)]
-    pub fn row(&self, index: u32, open: Vec<u32>) -> Option<RowView> {
+    pub fn row(&self, index: u32) -> Option<RowView> {
         let agent = self.inner.selected.lock().ok()?.clone()?;
         let narrators = self.inner.client.narrator_list();
         let held_narrators = narrators.borrow();
         let avatars = ride_daemon::view::conversation_avatars(&agent, held_narrators.as_deref())?;
         let history = self.inner.client.history();
         let held = history.borrow();
-        let row =
-            self.inner
-                .client
-                .prompts
-                .row_view(&held, &agent, index as usize, &open, &avatars)?;
+        let row = self
+            .inner
+            .client
+            .prompts
+            .row_view(&held, &agent, index as usize, &avatars)?;
         Some(RowView(row))
     }
 
@@ -896,11 +899,6 @@ impl PartView {
     #[frb(sync)]
     pub fn block(&self) -> Option<u32> {
         self.0.block
-    }
-
-    #[frb(sync)]
-    pub fn open(&self) -> bool {
-        self.0.open
     }
 
     #[frb(sync)]

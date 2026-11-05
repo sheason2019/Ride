@@ -1730,7 +1730,6 @@ impl Prompts {
         history: &History,
         agent: &str,
         index: usize,
-        open: &[u32],
         avatars: &HashMap<String, String>,
     ) -> Option<crate::view::ChatRow> {
         let id = *history.ids().get(index)?;
@@ -1761,7 +1760,6 @@ impl Prompts {
             &answers,
             index,
             history.ids().len(),
-            open,
             &running,
             &sizes,
             &kinds,

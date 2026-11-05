@@ -113,7 +113,6 @@ pub struct ChatPart {
     /// A speech whose closing tag has not arrived.
     pub streaming: bool,
     pub block: Option<u32>,
-    pub open: bool,
     pub ended: bool,
     pub started_at: Option<String>,
     pub ended_at: Option<String>,
@@ -353,7 +352,6 @@ pub fn row(
     answers: &HashMap<String, Value>,
     index: usize,
     len: usize,
-    open: &[u32],
     running: &Running<'_>,
     sizes: &std::collections::HashMap<String, MediaStat>,
     kinds: &HashMap<String, &'static str>,
@@ -412,7 +410,6 @@ pub fn row(
             &content,
             answers,
             last,
-            open,
             running,
             sizes,
             kinds,
@@ -425,7 +422,6 @@ pub fn row(
             &content,
             answers,
             last,
-            open,
             running,
             sizes,
             kinds,
@@ -466,7 +462,6 @@ fn answer_parts(
     content: &[Value],
     answers: &HashMap<String, Value>,
     last: bool,
-    open: &[u32],
     running: &Running<'_>,
     sizes: &HashMap<String, MediaStat>,
     kinds: &HashMap<String, &'static str>,
@@ -515,18 +510,18 @@ fn answer_parts(
                 if text.trim().is_empty() {
                     continue;
                 }
-                let opened = open.contains(&(at as u32));
+                // The thought whole, whether or not it is open. What a screen
+                // has unfolded is the screen's own business: asking the row to
+                // be shaped again for it would make a fold a crossing into the
+                // document, and the fold is not in the document.
                 let mut part = ChatPart::of("thinking");
                 part.block = Some(at as u32);
-                part.open = opened;
                 part.ended = at + 1 < content.len() || thinking_ended.is_some();
                 if !thinking_shown {
                     part.started_at = thinking_started.map(str::to_string);
                     part.ended_at = thinking_ended.map(str::to_string);
                 }
-                if opened {
-                    part.text = Some(text.to_string());
-                }
+                part.text = Some(text.to_string());
                 parts.push(part);
                 thinking_shown = true;
             }
@@ -570,11 +565,9 @@ fn answer_parts(
                 let mut part = ChatPart::of("tool");
                 part.name = Some(name.to_string());
                 part.call = Some(call.to_string());
-                // A call folds like a thought: the same open list names the
-                // blocks a screen has unfolded, tool calls and thinking
-                // alike, by their place in the content.
+                // A call folds like a thought, by the same block: the place
+                // is named here and the fold is the screen's.
                 part.block = Some(at as u32);
-                part.open = open.contains(&(at as u32));
                 part.failed = result.is_some_and(|result| result["is_error"] == true);
                 part.unfinished = result.is_none() && !last;
                 tool_semantics(name, input, result, &mut part);
@@ -1320,8 +1313,6 @@ mod tests {
         }
     }
 
-    const EMPTY: &[u32] = &[];
-
     type Answers = HashMap<String, Value>;
 
     fn shape(record: &prompts::Model, results: &[ToolResult], last: bool) -> ChatRow {
@@ -1338,7 +1329,6 @@ mod tests {
             &answers,
             0,
             if last { 1 } else { 2 },
-            EMPTY,
             &running,
             &HashMap::new(),
             &HashMap::new(),
@@ -1434,7 +1424,6 @@ mod tests {
             &none,
             0,
             1,
-            EMPTY,
             &running,
             &HashMap::new(),
             &HashMap::new(),
@@ -1453,7 +1442,6 @@ mod tests {
             &settled,
             0,
             1,
-            EMPTY,
             &running,
             &HashMap::new(),
             &HashMap::new(),
@@ -1482,7 +1470,6 @@ mod tests {
             &none,
             0,
             2,
-            EMPTY,
             &running,
             &HashMap::new(),
             &HashMap::new(),
@@ -1527,7 +1514,6 @@ mod tests {
             &answers,
             0,
             1,
-            EMPTY,
             &running,
             &HashMap::new(),
             &HashMap::new(),
@@ -1635,7 +1621,6 @@ mod tests {
             &answered_map,
             0,
             1,
-            EMPTY,
             &running,
             &sizes,
             &HashMap::new(),
@@ -1795,8 +1780,10 @@ mod tests {
         assert!(thinking[1].started_at.is_none());
     }
 
+    /// A thought leaves whole, folded or not: which of it is on show is the
+    /// screen's own state, and the row is not shaped again for a fold.
     #[test]
-    fn thinking_text_is_sent_only_while_the_block_is_open() {
+    fn a_thought_leaves_whole_whether_or_not_it_is_open() {
         let record = model(
             1,
             Role::Assistant,
@@ -1805,33 +1792,14 @@ mod tests {
                 signature: None,
             })],
         );
-        let closed = shape(&record, &[], true);
-        let part = find_part(&closed, "thinking");
-        assert!(!part.open);
-        assert!(part.text.is_none());
-
-        let started = BTreeMap::new();
-        let output = BTreeMap::new();
-        let running = Running {
-            started: &started,
-            output: &output,
-            waiting: false,
-        };
-        let none = HashMap::new();
-        let opened = row(
-            &record,
-            &none,
-            0,
-            1,
-            &[0],
-            &running,
-            &HashMap::new(),
-            &HashMap::new(),
-            &HashMap::new(),
-        );
-        let part = find_part(&opened, "thinking");
-        assert!(part.open);
+        let shaped = shape(&record, &[], true);
+        let part = find_part(&shaped, "thinking");
         assert_eq!(part.text.as_deref(), Some("weigh it"));
+        assert_eq!(
+            part.block,
+            Some(0),
+            "the part names its place, which is what a fold is keyed on"
+        );
     }
 
     #[test]
@@ -1864,18 +1832,16 @@ mod tests {
             &none,
             0,
             1,
-            &[1],
             &running,
             &HashMap::new(),
             &HashMap::new(),
             &HashMap::new(),
         );
         let part = find_part(&shaped, "tool");
-        assert!(part.open, "the call's block is on the open list");
         assert_eq!(
             part.block,
             Some(1),
-            "the part names its place in the content"
+            "the part names its place in the content, which a fold is keyed on"
         );
     }
 
@@ -1963,7 +1929,6 @@ mod tests {
             &HashMap::new(),
             0,
             1,
-            EMPTY,
             &running,
             &sizes,
             &HashMap::new(),
@@ -2035,7 +2000,6 @@ mod tests {
             &HashMap::new(),
             0,
             1,
-            EMPTY,
             &running,
             &HashMap::new(),
             &kinds,
@@ -2085,7 +2049,6 @@ mod tests {
             &settled,
             0,
             1,
-            EMPTY,
             &running,
             &HashMap::new(),
             &HashMap::new(),

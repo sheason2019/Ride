@@ -198,6 +198,14 @@ class Ride extends ChangeNotifier {
   /// Reports the user opened, by row id.
   final Set<String> _openReports = {};
 
+  /// Moves whenever a fold turns over: what is unfolded is the screen's own
+  /// state, kept here because this is the one place a fold is decided, and a
+  /// row redrawn for a fold has to know it changed.
+  int _foldRevision = 0;
+
+  /// The fold state a row was drawn against.
+  int get foldRevision => _foldRevision;
+
   /// The help card at the conversation's end, until a record comes.
   bool help = false;
   String? _lastId;
@@ -686,14 +694,16 @@ class Ride extends ChangeNotifier {
     if (index < 0 || index >= rowCount) return null;
     final id = rowIdAt(index);
     if (id == null) return null;
-    final open = <int>[
-      for (final key in _openThinking)
-        if (key.startsWith('$id:'))
-          int.tryParse(key.substring(id.length + 1)) ?? -1,
-    ]..removeWhere((block) => block < 0);
     if (gui == null) return _rowForTest(index);
-    return gui.row(index: index, open: open);
+    return gui.row(index: index);
   }
+
+  /// Whether the thinking block [block] of [row] is unfolded.
+  ///
+  /// The fold is the screen's: the document holds the thought whole, and which
+  /// of it is on show is not in the document at all.
+  bool thinkingOpen(String row, int block) =>
+      _openThinking.contains('$row:$block');
 
   /// The row a test draws at `index`: a screen without a bridge shapes none of
   /// its own, so a test supplies the handle it wants drawn.
@@ -1100,6 +1110,7 @@ class Ride extends ChangeNotifier {
   void toggleThinking(String row, int block) {
     final key = '$row:$block';
     if (!_openThinking.remove(key)) _openThinking.add(key);
+    _foldRevision++;
     _moved.add(row);
     notifyListeners();
   }
@@ -1112,6 +1123,7 @@ class Ride extends ChangeNotifier {
   void toggleTool(String row, String call) {
     final key = '$row:$call';
     if (!_openTools.remove(key)) _openTools.add(key);
+    _foldRevision++;
     _moved.add(row);
     notifyListeners();
   }

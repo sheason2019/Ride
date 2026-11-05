@@ -215,36 +215,15 @@ impl HistoryList {
                 index + 1 == len,
                 live.waiting.is_some(),
             );
-            let open: Vec<u32> = match &record.prompt {
-                Prompt::Provider(ride_ai::Prompt {
-                    role: Role::Assistant,
-                    content,
-                }) => content
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, block)| {
-                        // Thoughts and tool calls fold on the same open
-                        // list, each kind keeping its own default and its
-                        // own single headers turned over by hand.
-                        let thinking = matches!(block, ContentBlock::Thinking(_));
-                        let tool = matches!(block, ContentBlock::ToolCall(_));
-                        (thinking || tool)
-                            && (if thinking {
-                                &self.thinking_overrides
-                            } else {
-                                &self.tool_overrides
-                            })
-                            .get(&(record.id, *i))
-                            .copied()
-                            .unwrap_or(if thinking {
-                                self.thinking_open
-                            } else {
-                                self.tool_open
-                            })
-                    })
-                    .map(|(i, _)| i as u32)
-                    .collect(),
-                _ => Vec::new(),
+            // Which blocks are unfolded is this list's own decision, held
+            // here and passed to the drawing. The document says nothing about
+            // it: a fold is the reader's. Taken by value because the drawing
+            // runs inside a closure that also writes to this list.
+            let folds = Folds {
+                thinking: self.thinking_overrides.clone(),
+                tool: self.tool_overrides.clone(),
+                thinking_any: self.thinking_open,
+                tool_any: self.tool_open,
             };
             // What is being written grows between rebuilds.
             if record.state == State::Writing {
@@ -270,7 +249,6 @@ impl HistoryList {
                         &answers,
                         index,
                         len,
-                        &open,
                         &running,
                         &sizes,
                         &kinds,
@@ -283,7 +261,7 @@ impl HistoryList {
                             .collect::<Vec<_>>()
                             .join("\n")
                     });
-                    row_lines(&row, width, is_story, prompt.as_deref())
+                    row_lines(&row, width, is_story, prompt.as_deref(), &folds)
                 },
                 width,
             );
@@ -471,9 +449,38 @@ fn version_of_mcp(mcp: &mcp_card::McpCard) -> u64 {
     hash_version(mcp)
 }
 
+/// Which of a row's blocks are unfolded, as this list decided them.
+///
+/// The document holds every thought whole and says nothing about which are on
+/// show: a fold is the reader's, and where it is kept is the side that draws
+/// it. This is that side.
+pub struct Folds {
+    pub thinking: HashMap<(Uuid, usize), bool>,
+    pub tool: HashMap<(Uuid, usize), bool>,
+    pub thinking_any: bool,
+    pub tool_any: bool,
+}
+
+impl Folds {
+    fn is_open(&self, id: Uuid, block: usize, thinking: bool) -> bool {
+        let (overrides, by_default) = if thinking {
+            (&self.thinking, self.thinking_any)
+        } else {
+            (&self.tool, self.tool_any)
+        };
+        overrides.get(&(id, block)).copied().unwrap_or(by_default)
+    }
+}
+
 /// One row's lines, as the view model shapes it: its text, its thinking, a
 /// card for each tool call, its questions and its notices.
-fn row_lines(row: &ChatRow, width: usize, is_story: bool, user_text: Option<&str>) -> RenderedRow {
+fn row_lines(
+    row: &ChatRow,
+    width: usize,
+    is_story: bool,
+    user_text: Option<&str>,
+    folds: &Folds,
+) -> RenderedRow {
     match row.role.as_str() {
         "compaction" => {
             let text = row
@@ -532,12 +539,12 @@ fn row_lines(row: &ChatRow, width: usize, is_story: bool, user_text: Option<&str
             }
             out
         }
-        _ => answer_lines(row, width, is_story),
+        _ => answer_lines(row, width, is_story, folds),
     }
 }
 
 /// An answer, written or being written: its parts, separated by a blank line.
-fn answer_lines(row: &ChatRow, width: usize, is_story: bool) -> RenderedRow {
+fn answer_lines(row: &ChatRow, width: usize, is_story: bool, folds: &Folds) -> RenderedRow {
     let mut out = RenderedRow::default();
     let mut first = true;
     for part in &row.parts {
@@ -545,10 +552,14 @@ fn answer_lines(row: &ChatRow, width: usize, is_story: bool) -> RenderedRow {
             "markdown" => markdown_lines(part, width, is_story),
             "say" => say_lines(part, row.live, width),
             "thinking" => {
-                let opened = part.open;
+                let opened = folds.is_open(
+                    Uuid::parse_str(&row.id).unwrap_or_default(),
+                    part.block.unwrap_or(0) as usize,
+                    true,
+                );
                 crate::chat::thinking_block::lines(part, width, opened, row.live)
             }
-            "tool" => tool_lines(part, width),
+            "tool" => tool_lines(part, width, row, folds),
             "ask" => ask_lines(part, width),
             "image" => vec![Line::from(Span::styled(
                 " ".repeat(CONTENT_PAD) + "[image]",
@@ -611,8 +622,13 @@ fn say_lines(part: &ChatPart, live: bool, width: usize) -> Vec<Line<'static>> {
 
 /// A tool call, as the view shaped it: what it was, what it said, and what
 /// came back — a header that folds, and the account behind it.
-fn tool_lines(part: &ChatPart, width: usize) -> Vec<Line<'static>> {
-    ToolView::from(part).lines(width, part.open)
+fn tool_lines(part: &ChatPart, width: usize, row: &ChatRow, folds: &Folds) -> Vec<Line<'static>> {
+    let open = folds.is_open(
+        Uuid::parse_str(&row.id).unwrap_or_default(),
+        part.block.unwrap_or(0) as usize,
+        false,
+    );
+    ToolView::from(part).lines(width, open)
 }
 
 /// A call's questions where the call stands. The one the run waits on is
