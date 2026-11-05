@@ -787,12 +787,11 @@ fn check_images(content: &[ContentBlock]) -> Result<(), ServeError> {
 #[derive(Debug)]
 struct Replica {
     view: ConversationView,
-    /// Every record id the conversation held, oldest first, as the document
-    /// last left it.
-    order: Vec<Uuid>,
-    /// The rows a screen lists: the same ids, but for the tool results, which
-    /// a screen shows inside the card of their call.
-    rows: Vec<Uuid>,
+    /// How many records the conversation holds, results included: what an
+    /// update compares against to learn that the listing lost rows. A number,
+    /// not the ids — the document is where they are, and keeping a second
+    /// copy of them is a listing that goes stale the moment anything moves.
+    order_len: usize,
     /// The answer being written, as far as its open block went at the last
     /// update: what tells an append of text from a row that moved.
     draft: Option<DraftText>,
@@ -879,15 +878,15 @@ impl Replica {
         // ids, and each call's own list says which results it answered.
         // Asking every record what it was cost a second on a conversation of
         // seven thousand, on every open.
-        let (order, rows, results) = (view.ids(), view.rows(), view.results());
+        let results = view.results();
         // Opened from a snapshot the daemon sent: what this copy holds is
         // what the daemon stood at, until a frame says otherwise.
         let told = view.version();
+        let order_len = view.order_len();
         Ok(Self {
             draft: view.draft_text(),
             view,
-            order,
-            rows,
+            order_len,
             results,
             live: loro::awareness::EphemeralStore::new(i64::MAX / 2),
             told,
@@ -901,48 +900,40 @@ impl Replica {
     /// `vv` is the version the daemon says the history leaves it at: the one
     /// a pull and a push are measured from, this copy's own writes being
     /// ahead of it.
-    fn apply(
-        &mut self,
-        update: &[u8],
-    ) -> Result<(Vec<Uuid>, Vec<prompts::Model>, Writing), ApiError> {
+    fn apply(&mut self, update: &[u8]) -> Result<(Vec<prompts::Model>, Writing), ApiError> {
         self.view.apply(update).map_err(settle)?;
         // Whether the copy's own listing still stands in the document, read
         // against what this copy holds. The answer is one place and one
         // length, both already here: asking the document for its whole
         // listing costs a map lookup per record, and a streamed answer asks
         // this once a frame.
-        let held = self.order.len();
-        let kept = self.view.order_len() >= held
-            && (held == 0 || self.view.id_at(held - 1) == self.order.last().copied());
+        let held = self.order_len;
+        // A conversation only ever grows — nothing is taken out of the
+        // sequence — so what this copy held still stands, and the records
+        // that joined are the ones past it.
+        let kept = self.view.order_len() >= held;
         if !kept {
-            // The conversation lost rows 鈥?a rewind, or a fork written over
-            // it: the listing is the document's again.
-            let (order, rows, results) = (self.view.ids(), self.view.rows(), self.view.results());
-            self.order = order;
-            self.rows = rows;
-            self.results = results;
+            // Rows went out — written over by a fork, which is the one write
+            // that takes them: the count is the document's again, and no
+            // record joined, so there is nothing to hand a screen.
+            self.order_len = self.view.order_len();
+            self.results = self.view.results();
             let text = self.view.draft_text();
             let row = text.as_ref().and_then(|text| self.view.record(text.id));
             self.draft = text.clone();
-            return Ok((self.rows.clone(), Vec::new(), Writing { text, row }));
+            return Ok((Vec::new(), Writing { text, row }));
         }
         let appended = self.view.order_from(held);
-        self.order.extend(appended.iter().copied());
+        self.order_len = self.view.order_len();
         let records = self.view.lookup(&appended);
-        let rows: Vec<Uuid> = records
-            .iter()
-            .filter(|record| !is_tool_result(record))
-            .map(|record| record.id)
-            .collect();
         for record in records.iter().filter(|record| is_tool_result(record)) {
             if let Some(parent) = record.parent_id {
                 self.results.entry(parent).or_default().push(record.id);
             }
         }
-        self.rows.extend(rows);
         let bodies = records;
         let writing = self.writing();
-        Ok((self.rows.clone(), bodies, writing))
+        Ok((bodies, writing))
     }
 
     /// What the answer being written came to since the last update.
@@ -1422,12 +1413,12 @@ impl Prompts {
     /// Opens the copy this client kept of `agent_id`, unless one is held, and
     /// answers what it lists: what a screen opens on before the stream says
     /// anything, and what an away daemon still leaves readable.
-    pub async fn load_cached(&self, agent_id: &str) -> Option<(Vec<Uuid>, Option<DraftText>)> {
+    pub async fn load_cached(&self, agent_id: &str) -> Option<Option<DraftText>> {
         if let Some(held) = self.held_rows(agent_id) {
             return Some(held);
         }
         let replica = self.open_cached(agent_id).await?;
-        let held = (replica.rows.clone(), replica.view.draft_text());
+        let held = replica.view.draft_text();
         self.lock().insert(agent_id.to_string(), replica);
         Some(held)
     }
@@ -1439,10 +1430,10 @@ impl Prompts {
         &self,
         agent_id: &str,
         conversation: &str,
-    ) -> Result<(Vec<Uuid>, Option<DraftText>), ApiError> {
+    ) -> Result<Option<DraftText>, ApiError> {
         let snapshot = decode(conversation)?;
         let replica = Replica::open(snapshot.clone()).await?;
-        let held = (replica.rows.clone(), replica.view.draft_text());
+        let held = replica.view.draft_text();
         self.lock().insert(agent_id.to_string(), replica);
         self.keep_base(agent_id, &snapshot).await;
         Ok(held)
@@ -1482,10 +1473,10 @@ impl Prompts {
 
     /// What this client already holds of the agent's conversation, when it
     /// holds one: what a screen opens on before the stream answers.
-    pub(crate) fn held_rows(&self, agent_id: &str) -> Option<(Vec<Uuid>, Option<DraftText>)> {
+    pub(crate) fn held_rows(&self, agent_id: &str) -> Option<Option<DraftText>> {
         let replicas = self.lock();
         let replica = replicas.get(agent_id)?;
-        Some((replica.rows.clone(), replica.view.draft_text()))
+        Some(replica.view.draft_text())
     }
 
     /// The conversation this client kept: what a screen opens on without
@@ -1541,7 +1532,7 @@ impl Prompts {
         &self,
         agent_id: &str,
         update: &str,
-    ) -> Result<(Vec<Uuid>, Vec<prompts::Model>, Writing), ApiError> {
+    ) -> Result<(Vec<prompts::Model>, Writing), ApiError> {
         let update = decode(update)?;
         // A copy this client does not hold yet is opened from the update
         // itself: the first frame a conversation sent whole is the document,
@@ -1549,10 +1540,9 @@ impl Prompts {
         if !self.lock().contains_key(agent_id) {
             self.attach(agent_id, &encode(&update)).await?;
         }
-        let (rows, bodies, writing) =
-            self.on_copy_mut(agent_id, |replica| replica.apply(&update))?;
+        let (bodies, writing) = self.on_copy_mut(agent_id, |replica| replica.apply(&update))?;
         self.keep_update(agent_id);
-        Ok((rows, bodies, writing))
+        Ok((bodies, writing))
     }
 
     /// Replaces the live state with the daemon's, whole: what a stream
@@ -1746,7 +1736,11 @@ impl Prompts {
         id: Uuid,
         avatars: &HashMap<String, String>,
     ) -> Option<crate::view::ChatRow> {
-        let index = history.ids().iter().position(|held| *held == id)?;
+        // The row's place and the listing's length, read off the records this
+        // window holds. Asking the listing for a position meant holding every
+        // id of the conversation beside it, for a number one walk of the
+        // window answers.
+        let (index, len) = history.place_of(id)?;
         let records = self.record_held(agent, id)?;
         let (record, _) = records.split_first()?;
         // A row reads the live state beside it, not a copy of it: this runs
@@ -1770,14 +1764,7 @@ impl Prompts {
         }
         let kinds = self.held_kinds(agent, &paths);
         Some(crate::view::row(
-            record,
-            &answers,
-            index,
-            history.ids().len(),
-            &running,
-            &sizes,
-            &kinds,
-            avatars,
+            record, &answers, index, len, &running, &sizes, &kinds, avatars,
         ))
     }
 
@@ -2088,8 +2075,6 @@ impl Prompts {
 pub struct History {
     /// Oldest first: the window of bodies the screen holds.
     records: Vec<prompts::Model>,
-    /// Every row of the conversation, oldest first, but for the tool results.
-    ids: Vec<Uuid>,
     /// What the agent is doing right now.
     live: LiveState,
     /// The conversation document's inbox, oldest first, as this client's
@@ -2122,40 +2107,62 @@ impl History {
         &self.records
     }
 
-    /// Every row of the chain, oldest first, but for the tool results: a
-    /// client shows those inside the card of their call.
-    pub fn ids(&self) -> &[Uuid] {
-        &self.ids
-    }
-
     /// The rows a screen draws, oldest first: each held record that is a
     /// row, with its place among the conversation's rows and how many rows
     /// there are. A window whose chain has not arrived stands as its own
     /// chain.
     pub fn rows(&self) -> Vec<(&prompts::Model, usize, usize)> {
-        let positions: std::collections::HashMap<Uuid, usize> = if self.ids.is_empty() {
-            self.records
-                .iter()
-                .filter(|record| !is_tool_result(record))
-                .enumerate()
-                .map(|(index, record)| (record.id, index))
-                .collect()
-        } else {
-            self.ids
-                .iter()
-                .enumerate()
-                .map(|(index, id)| (*id, index))
-                .collect()
-        };
-        let total = positions.len();
+        let total = self.rows_count();
         self.records
             .iter()
-            .filter_map(|record| {
-                positions
-                    .get(&record.id)
-                    .map(|&index| (record, index, total))
-            })
+            .filter(|record| !is_tool_result(record))
+            .enumerate()
+            .map(|(index, record)| (record, index, total))
             .collect()
+    }
+
+    /// How many rows the held window lists.
+    fn rows_count(&self) -> usize {
+        self.records
+            .iter()
+            .filter(|record| !is_tool_result(record))
+            .count()
+    }
+
+    /// The record at place `at` among the rows, and how many rows there are:
+    /// what a screen asks for each row it can see. Read off the window held,
+    /// walking no further than the place asked for, and allocating nothing.
+    pub fn row_at(&self, at: usize) -> Option<(&prompts::Model, usize)> {
+        let mut place = 0;
+        for record in &self.records {
+            if is_tool_result(record) {
+                continue;
+            }
+            if place == at {
+                return Some((record, self.rows_count()));
+            }
+            place += 1;
+        }
+        None
+    }
+
+    /// Where `id` sits among the rows this window holds, and how many rows
+    /// there are: what a row needs to know whether it is the last one. Read
+    /// off the records held, so a screen asking for a row walks the window it
+    /// already has rather than a listing kept beside it.
+    pub fn place_of(&self, id: Uuid) -> Option<(usize, usize)> {
+        let mut place = None;
+        let mut seen = 0;
+        for record in &self.records {
+            if is_tool_result(record) {
+                continue;
+            }
+            if record.id == id {
+                place = Some(seen);
+            }
+            seen += 1;
+        }
+        place.map(|place| (place, self.rows_count()))
     }
 
     /// What the running tools print, by call id.
@@ -2190,21 +2197,15 @@ impl History {
     }
 
     /// The agent as a copy shows it: its rows and its live state.
-    pub fn attach(&mut self, ids: Vec<Uuid>, live: LiveState) {
-        self.has_older = !ids.is_empty();
+    pub fn attach(&mut self, has_older: bool, live: LiveState) {
+        self.has_older = has_older;
         self.loading_older = false;
         self.needs_latest = true;
         self.generation = self.generation.wrapping_add(1);
         self.records.clear();
         self.draft = None;
-        self.ids = ids;
         self.pending = Vec::new();
         self.live = live;
-    }
-
-    /// The rows the conversation now lists.
-    pub fn set_ids(&mut self, ids: Vec<Uuid>) {
-        self.ids = ids;
     }
 
     /// The live state the store now holds.
@@ -2265,7 +2266,7 @@ impl History {
             stamp,
             "{}|{}|{}|{}|",
             self.inbox().len(),
-            self.ids.len(),
+            self.records.len(),
             self.live.status.is_busy(),
             self.live.waiting.is_some()
         );
@@ -2307,7 +2308,7 @@ impl History {
             inbox: self.inbox(),
             waiting: self.live.waiting.clone(),
             busy: self.live.status.is_busy(),
-            started: !self.ids.is_empty(),
+            started: !self.records.is_empty(),
             menu: crate::commands::Menu::new(self.live.commands.clone()),
             calls_revision: crate::view::calls_revision(
                 &self.live.returned,
@@ -2319,6 +2320,13 @@ impl History {
             tool_output: self.live.tool_output.clone(),
             tasks: self.live.tasks.clone(),
         }
+    }
+
+    /// Asks for the newest page without a copy to open on: a conversation
+    /// this client has never read has a listing to show and no record at all,
+    /// and the page is where its records come from.
+    pub fn want_latest(&mut self) {
+        self.needs_latest = true;
     }
 
     /// Whether the newest page still has to be read for the records to show:
@@ -2536,7 +2544,6 @@ mod tests {
         // Rows arriving make the conversation started: the listing is what
         // says so, not the bodies.
         history.absorb(vec![record(1, Role::User, "one")], Default::default());
-        history.set_ids(vec![uid(1)]);
         assert_ne!(history.live_stamp(), settled, "a row arrived");
 
         // A call that started, which the screen draws beside the rows.
@@ -2593,8 +2600,7 @@ mod tests {
             status: Status::Answering,
             ..Default::default()
         };
-        history.attach(vec![uid(7)], live);
-        assert_eq!(history.ids(), [uid(7)]);
+        history.attach(true, live);
         assert!(history.records().is_empty(), "the page comes next");
         assert!(history.live_data().busy);
     }

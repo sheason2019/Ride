@@ -376,7 +376,16 @@ impl DaemonClient {
                 return;
             }
             let _ = selects.send(Some(id.clone()));
-            let Some((ids, draft)) = held else {
+            let Some(draft) = held else {
+                // No copy of this conversation here at all — a machine
+                // pointed at a daemon for the first time. The rows still have
+                // to be asked for, and the only thing that asks is a screen
+                // told the conversation moved; the pull the stream then makes
+                // fills the ids and nothing reads a record, so a first
+                // opening drew a status line over an empty page.
+                state.history.send_modify(|h| h.want_latest());
+                state.publish_moved(&id, None, None);
+                state.publish_live(&id);
                 return;
             };
             let writing = Writing {
@@ -384,7 +393,7 @@ impl DaemonClient {
                 row: None,
             };
             state.history.send_modify(|h| {
-                h.attach(ids, LiveState::default());
+                h.attach(true, LiveState::default());
                 h.set_draft(Some(writing.clone()));
             });
             // The copy a client kept is what a screen opens on: no row came
@@ -821,23 +830,47 @@ impl State {
     /// which is what the request asks the difference from; none is a copy
     /// that holds nothing, and the answer is the document whole.
     async fn pull(&self, agent_id: &str, local: Option<&str>, prompts: &Prompts) -> bool {
-        let Ok(bytes) = prompts
+        let bytes = match prompts
             .session()
             .bytes(&crate::prompts::doc_path(agent_id, local))
             .await
-        else {
-            self.request_resync_because("a pull would not read");
-            return false;
+        {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                // The question a resync asks is which path failed, and a
+                // reason that names only the shape of the failure answers it
+                // for nobody: a first opening that drew nothing read "a pull
+                // would not read" and said nothing about why. The answer is
+                // printed beside the reason, where the reason is printed.
+                self.request_resync_because("a pull would not read");
+                if std::env::var_os("RIDE_RESYNC_LOG").is_some() {
+                    let f = err.failure();
+                    use std::io::Write;
+                    let path = std::env::var("HOME").unwrap_or_default();
+                    if let Ok(mut file) = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(format!("{path}/pullfail.log"))
+                    {
+                        let _ = writeln!(
+                            file,
+                            "code={} message={} detail={:?}",
+                            f.code, f.message, f.detail
+                        );
+                    }
+                }
+                return false;
+            }
         };
         if bytes.is_empty() {
             return true;
         }
         let text = Prompts::update_of(&bytes);
-        let Ok((ids, records, writing)) = prompts.apply_update(agent_id, &text).await else {
+        let Ok((records, writing)) = prompts.apply_update(agent_id, &text).await else {
             self.request_resync_because("a pull would not apply");
             return false;
         };
-        self.land(agent_id, ids, records, writing, prompts);
+        self.land(agent_id, records, writing, prompts);
         true
     }
 
@@ -860,7 +893,6 @@ impl State {
     fn land(
         &self,
         agent_id: &str,
-        ids: Vec<Uuid>,
         records: Vec<ride_runtime::store::model::prompts::Model>,
         writing: Writing,
         prompts: &Prompts,
@@ -870,18 +902,17 @@ impl State {
         // The record a token moved is the one the document says is being
         // written; the length is the one this pull brought.
         let writing_row = writing.text.as_ref().map(|text| text.id);
-        let count = ids.len();
-        let listing = self.history.borrow().ids() != ids.as_slice();
+        let before = self.history.borrow().rows().len();
         self.history.send_modify(|h| {
             h.append(records);
-            h.set_ids(ids);
             h.set_draft(Some(writing));
             h.set_pending(pending);
             if trim {
                 h.keep_last(KEEP);
             }
         });
-        self.publish_moved(agent_id, listing.then_some(count), writing_row);
+        let after = self.history.borrow().rows().len();
+        self.publish_moved(agent_id, (before != after).then_some(after), writing_row);
         self.publish_live(agent_id);
     }
 
@@ -1162,7 +1193,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// How many rows the listing holds: the number a screen draws by, read from
 /// the history that holds it without building the list.
 fn listing_len(state: &State) -> usize {
-    state.history.borrow().ids().len()
+    state.history.borrow().rows().len()
 }
 
 /// The rows one update touched: the row it appended, when it appended one,
@@ -1424,21 +1455,8 @@ mod tests {
     }
 
     fn attach(state: &State, records: Vec<prompts::Model>) {
-        let ids = records
-            .iter()
-            .filter(|record| {
-                !matches!(
-                    &record.prompt,
-                    Prompt::Provider(ride_ai::Prompt {
-                        role: Role::ToolResult,
-                        ..
-                    })
-                )
-            })
-            .map(|record| record.id)
-            .collect();
         let live = ride_runtime::LiveState::default();
-        state.history.send_modify(|h| h.attach(ids, live));
+        state.history.send_modify(|h| h.attach(true, live));
         state
             .history
             .send_modify(|h| h.absorb(records, Default::default()));
@@ -1609,7 +1627,7 @@ mod tests {
         // The listing the screen draws came to rest in the history as well:
         // a row is read from there when it draws.
         assert!(
-            state.history.borrow().ids().is_empty(),
+            state.history.borrow().rows().is_empty(),
             "a new conversation lists no rows"
         );
         assert!(prompts.holds("a1", &vv));
