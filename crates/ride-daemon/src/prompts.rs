@@ -28,7 +28,7 @@ use ride_ai::{ContentBlock, ImageSource, Role, ToolResult};
 use ride_runtime::ask::AskAnswer;
 use ride_runtime::store::model::prompts;
 use ride_runtime::{
-    ControlAction, ConversationView, InboxItem, LiveState, Prompt, Ride, RideError, ToolOutput,
+    ControlAction, Conversation, InboxItem, LiveState, Prompt, Ride, RideError, ToolOutput,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -775,12 +775,10 @@ fn check_images(content: &[ContentBlock]) -> Result<(), ServeError> {
 /// and read for the rows a screen shows.
 #[derive(Debug)]
 struct Replica {
-    view: ConversationView,
-    /// How many records the conversation holds, results included: what an
-    /// update compares against to learn that the listing lost rows. A number,
-    /// not the ids — the document is where they are, and keeping a second
-    /// copy of them is a listing that goes stale the moment anything moves.
-    order_len: usize,
+    view: Conversation,
+    /// How many places the copy was last read at: a length, read from the
+    /// document — one list read, not a copy of the ids.
+    seen: usize,
     /// The tool results each record's calls returned, by the record they
     /// answer: a row is read with them, so a card is drawn with its output in
     /// the frame the row first appears.
@@ -804,14 +802,14 @@ impl Replica {
     /// which a screen feels as the conversation freezing. So it runs on a
     /// thread of its own, and the caller waits for it there.
     async fn open(snapshot: Vec<u8>) -> Result<Self, ApiError> {
-        Self::off_thread(move || Self::from_view(ConversationView::open(&snapshot)?)).await
+        Self::off_thread(move || Self::from_view(Conversation::open_snapshot(&snapshot)?)).await
     }
 
     /// The conversation `snapshot` holds, with the updates applied after it:
     /// what this client kept of it.
     async fn replay(snapshot: Vec<u8>, updates: Vec<Vec<u8>>) -> Result<Self, ApiError> {
         Self::off_thread(move || {
-            let view = ConversationView::open(&snapshot)?;
+            let view = Conversation::open_snapshot(&snapshot)?;
             for update in &updates {
                 view.apply(update)?;
             }
@@ -837,11 +835,11 @@ impl Replica {
     /// a second, and holding the replicas' lock for it would stop the stream
     /// that keeps it current — and every row a screen reads — for as long as
     /// the disk took.
-    fn document(&self) -> ConversationView {
+    fn document(&self) -> Conversation {
         self.view.clone()
     }
 
-    fn from_view(view: ConversationView) -> Result<Self, RideError> {
+    fn from_view(view: Conversation) -> Result<Self, RideError> {
         // None of it is worked out from the records: the listing is the
         // ids, and each call's own list says which results it answered.
         // Asking every record what it was cost a second on a conversation of
@@ -850,10 +848,9 @@ impl Replica {
         // Opened from a snapshot the daemon sent: what this copy holds is
         // what the daemon stood at, until a frame says otherwise.
         let told = view.version();
-        let order_len = view.order_len();
         Ok(Self {
+            seen: view.order_len(),
             view,
-            order_len,
             results,
             live: loro::awareness::EphemeralStore::new(i64::MAX / 2),
             told,
@@ -874,21 +871,20 @@ impl Replica {
         // length, both already here: asking the document for its whole
         // listing costs a map lookup per record, and a streamed answer asks
         // this once a frame.
-        let held = self.order_len;
-        // A conversation only ever grows — nothing is taken out of the
-        // sequence — so what this copy held still stands, and the records
-        // that joined are the ones past it.
-        let kept = self.view.order_len() >= held;
-        if !kept {
+        // How many places the copy held before the update, and how many it
+        // holds now: a length is one read of the list, so nothing beside the
+        // document keeps a second count that could go stale.
+        let held = self.seen;
+        let now = self.view.order_len();
+        self.seen = now;
+        if now < held {
             // Rows went out — written over by a fork, which is the one write
-            // that takes them: the count is the document's again, and no
-            // record joined, so there is nothing to hand a screen.
-            self.order_len = self.view.order_len();
+            // that takes them: no record joined, so there is nothing to hand
+            // a screen, and the results are read again.
             self.results = self.view.results();
             return Ok(());
         }
         let records = self.view.order_from(held);
-        self.order_len = self.view.order_len();
         for record in records.iter().filter(|record| is_tool_result(record)) {
             if let Some(parent) = record.parent_id {
                 self.results.entry(parent).or_default().push(record.id);
@@ -1343,7 +1339,7 @@ impl Prompts {
     /// Opens the copy this client kept of `agent_id`, unless one is held, and
     /// answers what it lists: what a screen opens on before the stream says
     /// anything, and what an away daemon still leaves readable.
-    pub async fn load_cached(&self, agent_id: &str) -> Option<ConversationView> {
+    pub async fn load_cached(&self, agent_id: &str) -> Option<Conversation> {
         if let Some(held) = self.held_rows(agent_id) {
             return Some(held);
         }
@@ -1398,13 +1394,13 @@ impl Prompts {
 
     /// What this client already holds of the agent's conversation, when it
     /// holds one: what a screen opens on before the stream answers.
-    pub(crate) fn held_rows(&self, agent_id: &str) -> Option<ConversationView> {
+    pub(crate) fn held_rows(&self, agent_id: &str) -> Option<Conversation> {
         let replicas = self.lock();
         replicas.get(agent_id).map(|replica| replica.view.clone())
     }
 
     /// The conversation this copy holds, as a screen reads it.
-    pub fn view_of(&self, agent_id: &str) -> Option<ConversationView> {
+    pub fn view_of(&self, agent_id: &str) -> Option<Conversation> {
         let replicas = self.lock();
         replicas.get(agent_id).map(|replica| replica.view.clone())
     }
@@ -2064,7 +2060,7 @@ pub fn history_of(records: &[prompts::Model]) -> History {
     }
     doc.commit();
     let bytes = doc.export(loro::ExportMode::Snapshot).expect("a snapshot");
-    let view = ride_runtime::ConversationView::open(&bytes).expect("a conversation");
+    let view = ride_runtime::Conversation::open_snapshot(&bytes).expect("a conversation");
     let mut history = History::default();
     history.set_view(view);
     history
@@ -2080,7 +2076,7 @@ pub struct History {
     /// read from by its place. A screen draws the rows it can see, so what is
     /// kept is the document, and a row costs one read of it rather than a
     /// copy of every record held here.
-    view: Option<ConversationView>,
+    view: Option<Conversation>,
     /// What the agent is doing right now.
     live: LiveState,
     /// The conversation document's inbox, oldest first, as this client's
@@ -2100,13 +2096,13 @@ pub struct History {
 
 impl History {
     /// The conversation as this copy holds it: where a row is read from.
-    pub fn view(&self) -> Option<&ConversationView> {
+    pub fn view(&self) -> Option<&Conversation> {
         self.view.as_ref()
     }
 
     /// Holds `view` as the conversation this screen draws, and reads out of
     /// it what every row needs beside its record: each call's result.
-    pub fn set_view(&mut self, view: ConversationView) {
+    pub fn set_view(&mut self, view: Conversation) {
         self.results = view.tool_results();
         self.view = Some(view);
     }
@@ -2457,8 +2453,9 @@ mod tests {
             sent_at: Utc::now(),
             taken: None,
         };
-        let view = ride_runtime::ConversationView::open(&alice.history().snapshot().await.unwrap())
-            .unwrap();
+        let view =
+            ride_runtime::Conversation::open_snapshot(&alice.history().snapshot().await.unwrap())
+                .unwrap();
         let update = view.inbox_append(&entry).unwrap();
         alice.history().apply_remote(&update).await.unwrap();
         assert_eq!(alice.history().inbox_entries().len(), 1);

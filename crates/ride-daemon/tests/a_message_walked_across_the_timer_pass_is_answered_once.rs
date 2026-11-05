@@ -34,7 +34,7 @@ use axum::routing::post;
 use futures::Stream;
 use ride_ai::{ApiType, ContentBlock, ProviderConfig, Role};
 use ride_daemon::{Daemon, DaemonClient, DaemonConfig, RidePaths};
-use ride_runtime::ConversationView;
+use ride_runtime::Conversation;
 use ride_runtime::config::{Model, Provider, RideConfig};
 use ride_runtime::store::model::prompts::Model as Record;
 use serde_json::json;
@@ -115,7 +115,7 @@ async fn held_inbox(home: &std::path::Path, url: &str, agent_id: &str) -> Vec<(S
         .bytes(&ride_daemon::prompts::doc_path(agent_id, None))
         .await
         .expect("the document downloads");
-    let view = ConversationView::open(&raw).expect("the document opens");
+    let view = Conversation::open_snapshot(&raw).expect("the document opens");
     view.inbox()
         .iter()
         .map(|entry| (entry.id.to_string(), entry.taken.is_some()))
@@ -131,7 +131,7 @@ async fn held_records(home: &std::path::Path, url: &str, agent_id: &str) -> Vec<
         .bytes(&ride_daemon::prompts::doc_path(agent_id, None))
         .await
         .expect("the document downloads");
-    ConversationView::open(&raw)
+    Conversation::open_snapshot(&raw)
         .expect("the document opens")
         .entries()
 }

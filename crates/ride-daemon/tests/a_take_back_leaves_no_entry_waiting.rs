@@ -30,7 +30,7 @@ use futures::Stream;
 use ride_ai::{ApiType, ContentBlock, ProviderConfig};
 use ride_daemon::view::InboxLine;
 use ride_daemon::{Daemon, DaemonClient, DaemonConfig, RidePaths};
-use ride_runtime::ConversationView;
+use ride_runtime::Conversation;
 use ride_runtime::config::{Model, Provider, RideConfig};
 use serde_json::json;
 use tokio::sync::watch;
@@ -94,7 +94,7 @@ async fn daemon_view(home: &std::path::Path, url: &str, agent_id: &str) -> Vec<(
         .bytes(&ride_daemon::prompts::doc_path(agent_id, None))
         .await
         .expect("the document downloads");
-    let view = ConversationView::open(&raw).expect("the document opens");
+    let view = Conversation::open_snapshot(&raw).expect("the document opens");
     view.inbox()
         .iter()
         .map(|entry| (entry.id.to_string(), entry.taken.is_some()))

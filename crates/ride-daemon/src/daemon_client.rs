@@ -1330,7 +1330,7 @@ mod tests {
     }
 
     /// A document holding `records`, as this copy would hold one.
-    fn view_of(records: &[prompts::Model]) -> ride_runtime::ConversationView {
+    fn view_of(records: &[prompts::Model]) -> ride_runtime::Conversation {
         let doc = loro::LoroDoc::new();
         let prompts = doc.get_list("prompts");
         for record in records {
@@ -1341,7 +1341,7 @@ mod tests {
         }
         doc.commit();
         let bytes = doc.export(loro::ExportMode::Snapshot).expect("a snapshot");
-        ride_runtime::ConversationView::open(&bytes).expect("a conversation")
+        ride_runtime::Conversation::open_snapshot(&bytes).expect("a conversation")
     }
 
     fn held(state: &State) -> usize {

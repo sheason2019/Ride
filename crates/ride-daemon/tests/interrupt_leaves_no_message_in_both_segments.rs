@@ -31,7 +31,7 @@ use futures::Stream;
 use ride_ai::{ApiType, ContentBlock, ProviderConfig, Role};
 use ride_daemon::view::InboxLine;
 use ride_daemon::{Daemon, DaemonClient, DaemonConfig, RidePaths};
-use ride_runtime::ConversationView;
+use ride_runtime::Conversation;
 use ride_runtime::Status;
 use ride_runtime::config::{Model, Provider, RideConfig};
 use ride_runtime::store::model::prompts::Model as Record;
@@ -139,7 +139,7 @@ async fn daemon_view(
         .bytes(&ride_daemon::prompts::doc_path(agent_id, None))
         .await
         .expect("the document downloads");
-    let view = ConversationView::open(&raw).expect("the document opens");
+    let view = Conversation::open_snapshot(&raw).expect("the document opens");
     let inbox = view
         .inbox()
         .iter()
