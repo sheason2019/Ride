@@ -785,8 +785,17 @@ impl State {
         // two stand at the same version.
         let mut aim = target.to_string();
         loop {
+            // No copy at all is the one case the version cannot describe: a
+            // conversation this client has never read stands behind every
+            // version, and what it lacks is the document whole. The pull asks
+            // with no `vv` and opens the copy, and the round goes on from
+            // there — so a first opening needs nothing but the version the
+            // stream named.
             let Some(local) = prompts.version(agent_id) else {
-                return false;
+                if !self.pull(agent_id, None, prompts).await {
+                    return false;
+                }
+                continue;
             };
             if local == aim {
                 self.publish_sync_state(agent_id, true, aim, true);
@@ -794,7 +803,7 @@ impl State {
             }
             if !prompts.holds(agent_id, &aim) {
                 // Behind: pull what the daemon has and this copy lacks.
-                if !self.pull(agent_id, &local, prompts).await {
+                if !self.pull(agent_id, Some(&local), prompts).await {
                     return false;
                 }
                 continue;
@@ -809,11 +818,12 @@ impl State {
 
     /// Pulls what the daemon holds and this copy lacks: one GET, its bytes
     /// bare, folded into the copy. `local` is the version the copy stands at,
-    /// which is what the request asks the difference from.
-    async fn pull(&self, agent_id: &str, local: &str, prompts: &Prompts) -> bool {
+    /// which is what the request asks the difference from; none is a copy
+    /// that holds nothing, and the answer is the document whole.
+    async fn pull(&self, agent_id: &str, local: Option<&str>, prompts: &Prompts) -> bool {
         let Ok(bytes) = prompts
             .session()
-            .bytes(&crate::prompts::doc_path(agent_id, Some(local)))
+            .bytes(&crate::prompts::doc_path(agent_id, local))
             .await
         else {
             self.request_resync_because("a pull would not read");
