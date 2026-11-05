@@ -29,8 +29,7 @@ class _Hanging extends FakeRide {
 /// A conversation with one expandable thinking block, toggled without the
 /// bridge: the list only has to anchor the row's top.
 class _ThinkingRide extends FakeRide {
-  _ThinkingRide(int messages, {int thinkingAt = 50})
-    : _thinkingAt = thinkingAt {
+  _ThinkingRide(int messages, {int thinkingAt = 50}) {
     agents = [
       {'id': 'a', 'name': 'Agent'},
     ];
@@ -42,8 +41,6 @@ class _ThinkingRide extends FakeRide {
       views[id] = _view(at, thinkingAt);
     }
   }
-
-  final int _thinkingAt;
 
   static final _thought = List.filled(
     40,
@@ -63,11 +60,6 @@ class _ThinkingRide extends FakeRide {
       ],
     });
   }
-
-  /// The fold is the screen's, and the screen is told — this is the state the
-  /// drawing reads, not a field of the row.
-  @override
-  void toggleThinking(String row, int block) => super.toggleThinking(row, block);
 }
 
 /// A conversation with one tool call, toggled without the bridge: the list
