@@ -284,11 +284,6 @@ impl History {
         Ok(entries[..at].last().map(|entry| entry.id))
     }
 
-    /// The record `id`, if it is in the conversation.
-    pub(crate) async fn record_at(&self, id: Uuid) -> Result<prompts::Model, RideError> {
-        self.conversation.record(id).ok_or_else(|| self.unknown(id))
-    }
-
     /// Adds `record` and makes it the conversation's end.
     pub(crate) async fn insert(&self, record: prompts::Model) -> Result<(), RideError> {
         self.conversation.append(&record).await

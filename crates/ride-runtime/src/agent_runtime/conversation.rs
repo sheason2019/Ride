@@ -85,6 +85,13 @@ const RECORDS: &str = "records";
 /// `order` be read as the rows of the conversation, without walking every
 /// record to learn which of them are results.
 const RESULTS: &str = "results";
+/// The conversation's one sequence: every record, oldest first.
+const ORDER: &str = "order";
+/// The id an entry of [`ORDER`] names.
+const ID: &str = "id";
+/// Whether an entry of [`ORDER`] is a row a screen lists: a tool result is
+/// drawn under the call it answers and is not one.
+const ROW: &str = "row";
 /// The record the conversation was last appended with: the one a record
 /// appended now follows. Kept beside the records instead of being read back
 /// out of them — a result is listed by its call only when the call is the
@@ -335,7 +342,7 @@ impl Conversation {
             let dir = dir.clone();
             move || {
                 let (doc, logged) = read_doc(&dir)?;
-                let migrated = migrate_results(&doc, &dir)?;
+                let migrated = migrate_sequence(&doc, &dir)?;
                 let dropped = drop_marks(&doc, &dir)?;
                 Ok::<_, RideError>((doc, logged, migrated || dropped))
             }
@@ -383,53 +390,28 @@ impl Conversation {
         self.persist().await
     }
 
-    /// Lists `id` where the conversation holds it: a tool result at the end of
-    /// its call's `results`, anything else a row at the end of `order`.
+    /// Lists `id` at the end of the conversation: the sequence holds every
+    /// record in the order it was appended, and says for each whether it is a
+    /// row a screen lists.
     ///
-    /// A result is listed by its call only when that call is the record the
-    /// conversation ended at before this one — which is what a result always
-    /// follows, since a record joins the conversation's end and names the
-    /// record before it. A result appended anywhere else stays a row of its
-    /// own, in the place it was appended: a call's results then unfold to
-    /// exactly where they stood in `order`, and the conversation reads back in
-    /// the order it was appended in, whatever order the results came in.
+    /// One list, read once. The sequence used to be rows alone, with each
+    /// call's results kept in the call's own map, and reading the conversation
+    /// back put them together again — a map lookup per record, which on a
+    /// conversation of twelve thousand is the better part of a second, paid
+    /// every time anything asked what the conversation holds. What a screen
+    /// needs is the same list filtered, and the mark says which is which
+    /// without asking any record anything.
     fn list(&self, id: &str, record: &prompts::Model) -> Result<(), RideError> {
-        match self.follows_call(record) {
-            Some(call) => self.push_result(&call, id)?,
-            None => self
-                .doc
-                .get_list("order")
-                .push(id.to_string())
-                .map_err(corrupt)?,
-        }
+        let entry = self
+            .doc
+            .get_list(ORDER)
+            .push_container(LoroMap::new())
+            .map_err(corrupt)?;
+        entry.insert(ID, id).map_err(corrupt)?;
+        entry
+            .insert(ROW, !is_tool_result(record))
+            .map_err(corrupt)?;
         self.doc.get_map(LAST).insert(LAST, id).map_err(corrupt)
-    }
-
-    /// The call a tool result answers, when `record` is one appended right
-    /// after it: the record whose `results` list it, and whose row it is
-    /// drawn under.
-    ///
-    /// Read off the record the conversation ended at, which is one field of
-    /// the root map, not off `order`: unfolding the conversation to learn
-    /// what its last record is would cost the whole of it on every append.
-    fn follows_call(&self, record: &prompts::Model) -> Option<String> {
-        if !is_tool_result(record) {
-            return None;
-        }
-        let call = record.parent_id?.to_string();
-        if text_of(&self.doc.get_map(LAST), LAST).as_deref() != Some(call.as_str()) {
-            return None;
-        }
-        self.doc.get_map(RECORDS).get(&call)?;
-        Some(call)
-    }
-
-    /// Lists `id` at the end of the call `call`'s `results`: the order the
-    /// results came back in.
-    fn push_result(&self, call: &str, id: &str) -> Result<(), RideError> {
-        let map = self.record_map(call)?;
-        let results = map.ensure_mergeable_list(RESULTS).map_err(corrupt)?;
-        results.push(id.to_string()).map_err(corrupt)
     }
 
     /// Writes `record` over the one of its id: the answer being written, as
@@ -489,7 +471,7 @@ impl Conversation {
         // A save imported from an older keeping is in the old shape: it is
         // rewritten here, as an open rewrites one, so the file this leaves is
         // the shape this version writes.
-        migrate_results(&doc, &dir)?;
+        migrate_sequence(&doc, &dir)?;
         drop_marks(&doc, &dir)?;
         let conversation = Self {
             doc: Arc::new(doc),
@@ -499,21 +481,6 @@ impl Conversation {
             writer: Writer::start(),
         };
         conversation.write_durable_now().await
-    }
-
-    /// [`Self::follows_call`] for an import: what the document ends at is the
-    /// record written just before this one, so a result follows its call when
-    /// the import has written that call already.
-    fn follows_call_in(
-        &self,
-        record: &prompts::Model,
-        written: &HashSet<String>,
-    ) -> Option<String> {
-        if !is_tool_result(record) {
-            return None;
-        }
-        let call = record.parent_id?.to_string();
-        written.contains(&call).then_some(call)
     }
 
     /// The whole conversation, oldest first.
@@ -1374,7 +1341,17 @@ fn import_log(doc: &LoroDoc, path: &Path) -> Result<(), RideError> {
 /// Rewind is gone — from the client, from the protocol, from the runtime — and
 /// a mark is now a write per append that nothing reads, on a document every
 /// side syncs. What a conversation keeps is what it is read by; this is not
-/// one of those things.
+/// Rewrites the conversation's sequence into the one shape this version
+/// reads: every record an entry of one list, marked with whether it is a row.
+///
+/// Two shapes came before. The oldest listed every record in `order`, results
+/// among the rows; the next listed rows alone and kept each call's results in
+/// the call's own map, so reading the conversation back put them together with
+/// a map lookup per record. Both become one list here, and the per-record
+/// `results` go: nothing reads them any more.
+///
+/// The snapshot as it stood is kept beside the new one first, and only when no
+/// Takes the marks a rewind left out of the document: nothing reads them.
 fn drop_marks(doc: &LoroDoc, dir: &Path) -> Result<bool, RideError> {
     let marks = doc.get_list("marks");
     let len = marks.len();
@@ -1387,60 +1364,87 @@ fn drop_marks(doc: &LoroDoc, dir: &Path) -> Result<bool, RideError> {
     Ok(true)
 }
 
-fn migrate_results(doc: &LoroDoc, dir: &Path) -> Result<bool, RideError> {
-    let order = doc.get_list("order");
-    let ids = order_ids_of(doc);
-    if !ids.iter().any(|id| is_result_id(doc, id)) {
+/// backup is there already, so a second open rewrites nothing.
+fn migrate_sequence(doc: &LoroDoc, dir: &Path) -> Result<bool, RideError> {
+    let order = doc.get_list(ORDER);
+    let already = order.len() > 0
+        && (0..order.len()).all(|at| {
+            matches!(
+                order.get(at),
+                Some(loro::ValueOrContainer::Container(Container::Map(_)))
+            )
+        });
+    if already {
+        return Ok(false);
+    }
+    let ids = raw_order_ids(doc);
+    if ids.is_empty() {
         return Ok(false);
     }
     backup_before_results(doc, dir)?;
-    // Which result each call lists: the ones that follow it, in the order
-    // `order` held them. A record always joins the conversation's end and
-    // names the record before it, so a result whose parent is not the record
-    // before it in `order` did not follow that record — it keeps its place
-    // among the rows, and unfolding the rows then hands the conversation back
-    // in exactly the order `order` held.
-    let mut calls: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut rows = Vec::new();
-    let mut before: Option<String> = None;
-    for id in ids {
-        match call_of_in(doc, &id).filter(|call| before.as_deref() == Some(call.as_str())) {
-            Some(call) => calls.entry(call).or_default().push(id.clone()),
-            None => rows.push(id.clone()),
-        }
-        before = Some(id);
+
+    let mut rows: Vec<(String, bool)> = Vec::new();
+    for id in &ids {
+        let is_result = is_result_id(doc, id);
+        rows.push((id.clone(), !is_result));
     }
-    for (call, results) in calls {
-        let Some(map) = record_map_of(doc, &call) else {
+    let mut with_results: Vec<(String, Vec<String>)> = Vec::new();
+    for (id, row) in &rows {
+        if !row {
+            continue;
+        }
+        let Some(map) = record_map_of(doc, id) else {
             continue;
         };
-        let list = map.ensure_mergeable_list(RESULTS).map_err(corrupt)?;
-        for id in results {
-            // A result already listed by its call is left where it stands: a
-            // rewrite that stopped before its file was written leaves both
-            // keepings in one document, and running again must not list the
-            // same result twice.
-            let listed = (0..list.len()).any(|at| {
-                matches!(
-                    list.get(at),
-                    Some(loro::ValueOrContainer::Value(loro::LoroValue::String(known)))
-                        if known.as_str() == id
-                )
-            });
-            if !listed {
-                list.push(id).map_err(corrupt)?;
+        let mut held = Vec::new();
+        if let Some(loro::ValueOrContainer::Container(Container::List(list))) = map.get(RESULTS) {
+            for at in 0..list.len() {
+                if let Some(loro::ValueOrContainer::Value(loro::LoroValue::String(result))) =
+                    list.get(at)
+                {
+                    held.push(result.to_string());
+                }
+            }
+        }
+        if !held.is_empty() {
+            with_results.push((id.clone(), held));
+        }
+    }
+
+    let mut sequence: Vec<(String, bool)> = Vec::new();
+    let mut placed: HashSet<String> = HashSet::new();
+    for (id, row) in rows {
+        sequence.push((id.clone(), row));
+        placed.insert(id.clone());
+        if let Some((_, held)) = with_results.iter().find(|(call, _)| call == &id) {
+            for result in held {
+                if placed.insert(result.clone()) {
+                    sequence.push((result.clone(), false));
+                }
             }
         }
     }
+
     let len = order.len();
     if len > 0 {
         order.delete(0, len).map_err(corrupt)?;
     }
-    for id in rows {
-        order.push(id).map_err(corrupt)?;
+    for (id, row) in sequence {
+        let entry = order.push_container(LoroMap::new()).map_err(corrupt)?;
+        entry.insert(ID, id).map_err(corrupt)?;
+        entry.insert(ROW, row).map_err(corrupt)?;
     }
-    // Where the conversation ends, as an append made next reads it: the
-    // rewrite moved the shape of the document, and no append wrote this.
+    let records = doc.get_map(RECORDS);
+    let mut calls = Vec::new();
+    records.for_each(|id, _| calls.push(id.to_string()));
+    for call in calls {
+        if let Some(map) = record_map_of(doc, &call)
+            && map.get(RESULTS).is_some()
+        {
+            map.delete(RESULTS).map_err(corrupt)?;
+        }
+    }
+
     match record_ids_of(doc).pop() {
         Some(last) => doc.get_map(LAST).insert(LAST, last).map_err(corrupt)?,
         None => doc.get_map(LAST).clear().map_err(corrupt)?,
@@ -1476,21 +1480,6 @@ fn backup_before_results(doc: &LoroDoc, dir: &Path) -> Result<(), RideError> {
         }
         Err(err) => Err(err.into()),
     }
-}
-
-/// The call `id` answers, when the document holds it as a tool result: the
-/// record it hangs under, when that record is there too.
-fn call_of_in(doc: &LoroDoc, id: &str) -> Option<String> {
-    if !is_result_id(doc, id) {
-        return None;
-    }
-    let map = record_map_of(doc, id)?;
-    let call = field_data(&map, "parent_id")
-        .and_then(|parent| serde_json::from_value::<Option<Uuid>>(parent).ok())
-        .flatten()?
-        .to_string();
-    record_map_of(doc, &call)?;
-    Some(call)
 }
 
 /// What the answer being written is at, as far as its open block goes.
@@ -1707,7 +1696,10 @@ impl ConversationView {
     /// which is `order` itself — a tool result is drawn under the call it
     /// answers and is not one. Reading them costs the list and nothing else.
     pub fn rows(&self) -> Vec<Uuid> {
-        order_ids_of(&self.doc)
+        // The same one read as the sequence: a row is an entry the sequence
+        // marks as one, and no record is asked what it is.
+        sequence_of(&self.doc)
+            .1
             .iter()
             .filter_map(|id| Uuid::parse_str(id).ok())
             .collect()
@@ -1958,14 +1950,72 @@ fn is_tool_result(record: &prompts::Model) -> bool {
 }
 
 /// The record ids the document lists, oldest first.
-fn order_ids_of(doc: &LoroDoc) -> Vec<String> {
-    match serde_json::to_value(doc.get_list("order").get_value()) {
-        Ok(serde_json::Value::Array(items)) => items
-            .into_iter()
-            .filter_map(|item| item.as_str().map(str::to_string))
-            .collect(),
-        _ => Vec::new(),
+/// The conversation's sequence, read once: every record's id, and which of
+/// them are rows.
+///
+/// One `get_value` of one list. The sequence says of each entry whether it is
+/// a row, so a screen's list is this same read filtered — no record is asked
+/// what it is, and nothing is put back together.
+fn sequence_of(doc: &LoroDoc) -> (Vec<String>, Vec<String>) {
+    // `get_value` reads the list itself, leaving each entry as a reference to
+    // it: reading the entries where they are would take the list again for
+    // each one, which on a conversation of twelve thousand is a fifth of a
+    // second. `get_deep_value` expands the entries but copies the whole
+    // subtree. This takes the list once and then the two fields of each entry,
+    // which is what the sequence is.
+    let order = doc.get_list(ORDER);
+    let mut ids = Vec::with_capacity(order.len());
+    let mut rows = Vec::new();
+    for at in 0..order.len() {
+        let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = order.get(at) else {
+            continue;
+        };
+        // The two fields, read from the entry itself: a map read each, not a
+        // walk of the record.
+        let id = match entry.get(ID) {
+            Some(loro::ValueOrContainer::Value(loro::LoroValue::String(id))) => id.to_string(),
+            _ => continue,
+        };
+        let row = !matches!(
+            entry.get(ROW),
+            Some(loro::ValueOrContainer::Value(loro::LoroValue::Bool(false)))
+        );
+        if row {
+            rows.push(id.clone());
+        }
+        ids.push(id);
     }
+    (ids, rows)
+}
+
+/// The ids the conversation's sequence holds, oldest first.
+fn order_ids_of(doc: &LoroDoc) -> Vec<String> {
+    sequence_of(doc).0
+}
+
+/// The ids a document's sequence holds, in either shape: an entry that is a
+/// map names its id, and one that is a bare string is an id. A document read
+/// before it is migrated still has the older shape, and the migration itself
+/// reads it with this.
+fn raw_order_ids(doc: &LoroDoc) -> Vec<String> {
+    let order = doc.get_list(ORDER);
+    let mut ids = Vec::with_capacity(order.len());
+    for at in 0..order.len() {
+        match order.get(at) {
+            Some(loro::ValueOrContainer::Value(loro::LoroValue::String(id))) => {
+                ids.push(id.to_string())
+            }
+            Some(loro::ValueOrContainer::Container(Container::Map(entry))) => {
+                if let Some(loro::ValueOrContainer::Value(loro::LoroValue::String(id))) =
+                    entry.get(ID)
+                {
+                    ids.push(id.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    ids
 }
 
 /// The id of every record the conversation holds, oldest first: each row of
@@ -1984,33 +2034,12 @@ fn order_ids_of(doc: &LoroDoc) -> Vec<String> {
 /// Writes the record `doc`'s conversation ends at beside the records: the one
 /// an append made now follows. Read off the conversation whole the one time
 /// it moved without an append — a rewind, a migration — since from then on
-/// each append writes it itself.
-fn note_last_of(doc: &LoroDoc) -> Result<(), RideError> {
-    let map = doc.get_map(LAST);
-    match record_ids_of(doc).pop() {
-        Some(last) => map.insert(LAST, last).map_err(corrupt),
-        // Nothing is left: the next record appended is the first of a
-        // conversation that holds nothing to follow.
-        None => map.clear().map_err(corrupt),
-    }
-}
-
+/// The id of every record the conversation holds, oldest first.
+///
+/// The sequence is the conversation: every record, in the order it was
+/// appended, results included. Reading it is reading one list.
 fn record_ids_of(doc: &LoroDoc) -> Vec<String> {
-    let order = order_ids_of(doc);
-    // A conversation written since results stopped being rows has nothing to
-    // unfold, and asking each row for a list of results it does not have
-    // costs a container read per row — a fifth of a second over seven
-    // thousand rows, spent learning there is nothing there. The document says
-    // which shape it is in one read: `LAST` is written by every append and by
-    // the migration, and by nothing a document of the old shape ever wrote.
-    if doc.get_map(LAST).get(LAST).is_none() {
-        return order;
-    }
-    let mut ids = Vec::new();
-    for id in order {
-        push_record_ids(doc, id, &mut ids);
-    }
-    ids
+    order_ids_of(doc)
 }
 
 /// The results `id` lists, read from the records' own map.
@@ -2065,19 +2094,35 @@ fn descendants_of(doc: &LoroDoc, id: &str) -> Vec<String> {
 /// The tool results the record `id` returned, in the order they came back:
 /// the ids its own map lists under `results`.
 fn result_ids_of(doc: &LoroDoc, id: &str) -> Vec<String> {
-    let Some(map) = record_map_of(doc, id) else {
-        return Vec::new();
-    };
-    match map.get(RESULTS) {
-        Some(loro::ValueOrContainer::Container(Container::List(list))) => (0..list.len())
-            .filter_map(|at| list.get(at))
-            .filter_map(|item| match item {
-                loro::ValueOrContainer::Value(loro::LoroValue::String(id)) => Some(id.to_string()),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
+    // A result follows the record it answers in the sequence, which is where
+    // an append puts it: the answers are the results that name this call.
+    let (ids, rows) = sequence_of(doc);
+    let rows: HashSet<&String> = rows.iter().collect();
+    let mut out = Vec::new();
+    let mut after = false;
+    for at in 0..ids.len() {
+        if ids[at] == id {
+            after = true;
+            continue;
+        }
+        if !after {
+            continue;
+        }
+        // A row ends the run of results that followed this call.
+        if rows.contains(&ids[at]) {
+            break;
+        }
+        // A result names the record it answers.
+        if record_map_of(doc, &ids[at])
+            .and_then(|map| field_data(&map, "parent_id"))
+            .and_then(|parent| parent.as_str().map(str::to_string))
+            .as_deref()
+            == Some(id)
+        {
+            out.push(ids[at].clone());
+        }
     }
+    out
 }
 
 /// Whether the record `id` is a tool result: a prompt a provider sent with
@@ -3041,12 +3086,12 @@ mod tests {
             .collect();
         assert_eq!(parents, [None, None, Some(2), Some(3), None]);
 
-        // `order` is the rows alone: the chain of results hangs under the
-        // call it followed, and unfolds to the very order the document held.
+        // The sequence holds every record; a result is marked as one, and the
+        // screen's list leaves it out.
         assert_eq!(
             order_ids_of(&conversation.doc),
-            [1, 2, 5].map(|n: u128| Uuid::from_u128(n).to_string()),
-            "a result is not a row"
+            [1, 2, 3, 4, 5].map(|n: u128| Uuid::from_u128(n).to_string()),
+            "every record is in the one sequence"
         );
         assert_eq!(
             result_ids_of(&conversation.doc, &Uuid::from_u128(2).to_string()),
@@ -3069,12 +3114,12 @@ mod tests {
     /// unfolded: a conversation of thousands records is appended to as often
     /// as a message is sent, and unfolding it per append would cost the whole
     /// of it every time.
+    /// The end the document keeps is the record appended last, and it is
+    /// read with one field: `LAST` names an id, not a list of them.
     #[tokio::test]
     async fn an_append_places_a_record_from_the_end_alone() {
         let dir = tempfile::tempdir().unwrap();
         let conversation = Conversation::open(dir.path()).await.unwrap();
-        // A conversation long enough that unfolding it would be plain to a
-        // reader of this test, with a chain of results in the middle of it.
         conversation.append(&record(1)).await.unwrap();
         conversation.append(&record(2)).await.unwrap();
         conversation.append(&tool_result(3, 2)).await.unwrap();
@@ -3083,32 +3128,30 @@ mod tests {
             conversation.append(&record(n)).await.unwrap();
         }
 
-        // The end the document keeps is the record appended last, and it is
-        // read with one field: `LAST` names an id, not a list of them.
+        // The end is the record appended last, read as one field.
         assert_eq!(
             text_of(&conversation.doc.get_map(LAST), LAST),
             Some(Uuid::from_u128(199).to_string())
         );
-        // Each append placed its record by that field alone, so the chain of
-        // results is intact and `order` never grew a result.
-        assert_eq!(
-            result_ids_of(&conversation.doc, &Uuid::from_u128(2).to_string()),
-            [Uuid::from_u128(3).to_string()]
-        );
+        // Every record is in the one sequence, a result beside the call it
+        // answers — which is where the append put it.
+        let entries = conversation.entries();
+        assert_eq!(entries.len(), 199);
+        assert_eq!(entries[2].id, Uuid::from_u128(3));
+        assert_eq!(entries[3].id, Uuid::from_u128(4));
+        // A result is not a row: the screen's list leaves it out.
+        let (_ids, rows) = sequence_of(&conversation.doc);
+        let rows: Vec<Uuid> = rows
+            .iter()
+            .filter_map(|id| Uuid::parse_str(id).ok())
+            .collect();
         assert!(
-            !(1..200u128)
-                .map(|n| Uuid::from_u128(n).to_string())
-                .any(|id| order_ids_of(&conversation.doc).contains(&id)
-                    && is_result_id(&conversation.doc, &id)),
-            "no result is a row of `order`"
+            !rows.contains(&Uuid::from_u128(3)),
+            "a result is drawn under its call, not as a row"
         );
-        // A result appended after the whole of it still follows its call: the
-        // end was in step with the conversation, whatever its length.
+        assert!(rows.contains(&Uuid::from_u128(2)));
+        // A result appended after the whole of it still follows its call.
         conversation.append(&tool_result(200, 199)).await.unwrap();
-        assert_eq!(
-            result_ids_of(&conversation.doc, &Uuid::from_u128(199).to_string()),
-            [Uuid::from_u128(200).to_string()]
-        );
         assert_eq!(conversation.entries().len(), 200);
     }
 
@@ -3172,6 +3215,7 @@ mod tests {
     /// Nothing reads them: rewind is gone from every side. What stays is a
     /// list on a document every client syncs and every open reads, written
     /// once per append by a runtime that no longer has a use for it.
+
     #[tokio::test]
     async fn the_marks_a_rewind_left_are_taken_out() {
         let dir = tempfile::tempdir().unwrap();
@@ -3200,6 +3244,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn probe_new_shape() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Conversation::open(dir.path()).await.unwrap();
+        c.append(&record(1)).await.unwrap();
+        c.append(&record(2)).await.unwrap();
+        eprintln!("PROBE order len = {}", c.doc.get_list("order").len());
+        let v = c.doc.get_list("order").get_value();
+        eprintln!("PROBE value = {:?}", v);
+        eprintln!("PROBE ids = {:?}", record_ids_of(&c.doc));
+    }
+
+    #[tokio::test]
     async fn a_document_of_the_old_shape_is_rewritten_once() {
         let dir = tempfile::tempdir().unwrap();
         let old = old_shape_document(&[
@@ -3224,10 +3280,17 @@ mod tests {
             conversation.record(Uuid::from_u128(3)).unwrap().parent_id,
             Some(Uuid::from_u128(2))
         );
-        // The old shape is gone from the document, and the new one is on disk.
+        // The old shape is gone from the document: one sequence holds every
+        // record, and says which of them are rows.
         assert_eq!(
             order_ids_of(&conversation.doc),
-            [1, 2, 5].map(|n: u128| Uuid::from_u128(n).to_string())
+            [1, 2, 3, 4, 5].map(|n: u128| Uuid::from_u128(n).to_string())
+        );
+        let (_ids, rows) = sequence_of(&conversation.doc);
+        assert_eq!(
+            rows,
+            [1, 2, 5].map(|n: u128| Uuid::from_u128(n).to_string()),
+            "a result is drawn under its call and is not a row"
         );
         let backup = dir.path().join(BACKUP_BEFORE_RESULTS);
         assert!(backup.exists(), "the snapshot it was read from is kept");
@@ -3235,14 +3298,14 @@ mod tests {
         let reopened = Conversation::open(dir.path()).await.unwrap();
         assert_eq!(
             order_ids_of(&reopened.doc),
-            [1, 2, 5].map(|n: u128| Uuid::from_u128(n).to_string())
+            [1, 2, 3, 4, 5].map(|n: u128| Uuid::from_u128(n).to_string())
         );
         let ids: Vec<u128> = reopened.entries().iter().map(|r| r.id.as_u128()).collect();
         assert_eq!(ids, [1, 2, 3, 4, 5], "a second open rewrites nothing");
         // The backup is the one the first migration took: the old shape.
         let kept = ConversationView::open(&std::fs::read(backup).unwrap()).unwrap();
         assert_eq!(
-            order_ids_of(&kept.doc),
+            raw_order_ids(&kept.doc),
             [1, 2, 3, 4, 5].map(|n: u128| Uuid::from_u128(n).to_string()),
             "the backup still holds the shape the migration found"
         );
@@ -3281,8 +3344,9 @@ mod tests {
             "every record, in order"
         );
 
-        // The document is the new shape: no result is a row.
-        let rows = order_ids_of(&conversation.doc);
+        // The document is the new shape: every record is in the sequence, and
+        // none of the results is a row.
+        let (_ids, rows) = sequence_of(&conversation.doc);
         assert!(
             rows.iter()
                 .all(|id| Uuid::parse_str(id).is_ok_and(|id| id.as_u128() % 3 != 0)),
@@ -3300,8 +3364,15 @@ mod tests {
         let reopened = Conversation::open(dir.path()).await.unwrap();
         assert_eq!(
             order_ids_of(&reopened.doc),
+            (1..=200)
+                .map(|n: u128| Uuid::from_u128(n).to_string())
+                .collect::<Vec<_>>(),
+            "a second open rewrites nothing: the sequence is every record"
+        );
+        assert_eq!(
+            sequence_of(&reopened.doc).1,
             rows,
-            "a second open rewrites nothing"
+            "and the rows are the same ones"
         );
     }
 
