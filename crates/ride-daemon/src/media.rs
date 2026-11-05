@@ -15,10 +15,8 @@ use axum::routing::{get, post};
 use bytes::Bytes;
 use ride_runtime::Ride;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::path::{Path as FsPath, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 /// What the daemon knows about one media file: the pixels of an image, and
@@ -218,39 +216,6 @@ fn io_response(err: std::io::Error) -> Response {
     } else {
         (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response()
     }
-}
-
-/// What the daemon knows about `path` under `context`'s media directory, read
-/// once and kept: its bytes, and an image's pixels beside them. Generated file
-/// names are never reused, so the same answer serves every record that names
-/// it.
-pub(crate) async fn stat(workspace: &Arc<Ride>, context: &str, path: &str) -> Option<MediaStat> {
-    static STATS: OnceLock<Mutex<HashMap<String, Option<MediaStat>>>> = OnceLock::new();
-    let owner = workspace.media_owner(context).await.ok()?;
-    let key = format!("{owner}/{path}");
-    let stats = STATS.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(held) = stats.lock().unwrap().get(&key).copied() {
-        return held;
-    }
-    let file = workspace.media_find(&owner, path).await.ok()?;
-    let bytes = tokio::fs::metadata(&file).await.ok().map(|meta| meta.len());
-    let dims = tokio::time::timeout(
-        Duration::from_secs(3),
-        tokio::task::spawn_blocking(move || image::image_dimensions(file).ok()),
-    )
-    .await
-    .ok()
-    .and_then(Result::ok)
-    .flatten();
-    // A file that is not there has nothing to say; one that is says at least
-    // how many bytes it holds.
-    let stat = bytes.map(|bytes| MediaStat {
-        width: dims.map(|(width, _)| width),
-        height: dims.map(|(_, height)| height),
-        bytes: Some(bytes),
-    });
-    stats.lock().unwrap().insert(key, stat);
-    stat
 }
 
 // ---- the dialing end ----

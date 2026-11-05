@@ -13,18 +13,18 @@
 //! step.
 
 use crate::cache::Cache;
-use crate::http::extract::{BodyJson, SentBy};
+use crate::http::extract::SentBy;
 use crate::http::sse::sse;
 use crate::http::{ApiError, ServeError, Session, SseStream};
-use crate::media::{MediaStat as AssetStat, stat as media_stat};
+use crate::media::MediaStat as AssetStat;
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path, Query, State};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::get;
 use base64::Engine;
 use chrono::{DateTime, Utc};
-use ride_ai::{ContentBlock, ImageSource, Role, ToolResult};
+use ride_ai::{ContentBlock, ImageSource, ToolResult};
 use ride_runtime::ask::AskAnswer;
 use ride_runtime::store::model::prompts;
 use ride_runtime::{
@@ -418,7 +418,6 @@ const TAKE_WHOLE_WITHIN: std::time::Duration = std::time::Duration::from_secs(15
 
 pub(crate) fn routes() -> Router<Arc<Ride>> {
     Router::new()
-        .route("/api/agents/{id}/assets", post(asset_sizes))
         .route("/api/agents/{id}/events", get(stream))
         // One path, both directions: a pull and a push of the same bytes.
         .route("/api/agents/{id}/doc", get(download_doc).put(upload_doc))
@@ -559,46 +558,6 @@ fn collect_media_paths(text: &str, paths: &mut HashSet<String>) {
     }
 }
 
-/// The sizes of the images the page names, read once per file.
-async fn page_assets(
-    workspace: &Arc<Ride>,
-    context: &str,
-    records: &[prompts::Model],
-) -> HashMap<String, AssetStat> {
-    let paths = media_paths(records);
-    if paths.is_empty() {
-        return HashMap::new();
-    }
-    let mut set = tokio::task::JoinSet::new();
-    for path in paths {
-        let workspace = workspace.clone();
-        let context = context.to_string();
-        set.spawn(async move {
-            let stat = media_stat(&workspace, &context, &path).await;
-            (path, stat)
-        });
-    }
-    let mut assets = HashMap::new();
-    while let Some(joined) = set.join_next().await {
-        if let Ok((path, Some(stat))) = joined {
-            assets.insert(path, stat);
-        }
-    }
-    assets
-}
-
-/// An agent's whole conversation as a Loro document, base64: what a client
-/// that holds no copy reads.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AssetsRequest {
-    pub ids: Vec<Uuid>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AssetsReply {
-    pub assets: HashMap<String, AssetStat>,
-}
-
 /// `bytes` as a JSON string.
 fn encode(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
@@ -611,23 +570,6 @@ fn decode(text: &str) -> Result<Vec<u8>, ApiError> {
     base64::engine::general_purpose::STANDARD
         .decode(text)
         .map_err(|err| ApiError::Other(format!("conversation: {err}")))
-}
-
-/// The sizes of the images the records `ids` name, for a client that reads
-/// the records from its own copy of the conversation.
-async fn asset_sizes(
-    State(workspace): State<Arc<Ride>>,
-    Path(id): Path<String>,
-    BodyJson(request): BodyJson<AssetsRequest>,
-) -> Result<Json<AssetsReply>, ServeError> {
-    let records = workspace
-        .runtime(&id)
-        .await?
-        .history()
-        .records_by_ids(&request.ids)
-        .await?;
-    let assets = page_assets(&workspace, &id, &records).await;
-    Ok(Json(AssetsReply { assets }))
 }
 
 /// A prompt to the agent, from the machine whose token came with it. It is
@@ -919,16 +861,6 @@ fn put_commands<T: serde::Serialize>(store: &loro::awareness::EphemeralStore, co
     if let Ok(value) = serde_json::to_value(commands) {
         store.set(ride_runtime::COMMANDS, loro::LoroValue::from(value));
     }
-}
-
-fn is_tool_result(record: &prompts::Model) -> bool {
-    matches!(
-        &record.prompt,
-        Prompt::Provider(ride_ai::Prompt {
-            role: Role::ToolResult,
-            ..
-        })
-    )
 }
 
 /// The line a message waiting in the document's inbox reads as: the same
@@ -1648,16 +1580,9 @@ impl Prompts {
         );
         let running = history.running();
         let paths = media_paths(&records);
-        let mut sizes = self.held_stats(agent, &paths);
-        // What the daemon reported is there even before this client keeps the
-        // file, and each side may know what the other does not: the fields
-        // merge, one at a time.
-        for (path, stat) in history.assets() {
-            let held = sizes.entry(path.clone()).or_insert(*stat);
-            held.width = held.width.or(stat.width);
-            held.height = held.height.or(stat.height);
-            held.bytes = held.bytes.or(stat.bytes);
-        }
+        // The sizes come from the media files this client keeps: a picture's
+        // pixels are the file's, not a field the conversation carries.
+        let sizes = self.held_stats(agent, &paths);
         let kinds = self.held_kinds(agent, &paths);
         Some(crate::view::row(
             record, &answers, index, len, &running, &sizes, &kinds, avatars,
@@ -2070,7 +1995,6 @@ pub struct History {
     /// them.
     pending: Vec<crate::view::InboxLine>,
     /// What the daemon said about each media path a row has asked about.
-    assets: HashMap<String, AssetStat>,
     /// Each call's result, by the call's id: read once when the document this
     /// screen draws is taken in, rather than per row drawn. A result is a
     /// record the call names the place of, so the read costs the calls there
@@ -2111,15 +2035,6 @@ impl History {
     /// What the running tools print, by call id.
     pub fn streamed(&self) -> &BTreeMap<String, ToolOutput> {
         &self.live.tool_output
-    }
-
-    /// What the daemon said about each media path, from the pages read so far.
-    pub fn assets(&self) -> &HashMap<String, AssetStat> {
-        &self.assets
-    }
-
-    pub fn merge_assets(&mut self, assets: HashMap<String, AssetStat>) {
-        self.assets.extend(assets);
     }
 
     /// The inbox as a view shows it: the document holds it, oldest first,

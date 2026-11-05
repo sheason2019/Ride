@@ -48,7 +48,6 @@ use loro::{
 };
 use ride_ai::{ContentBlock, ImageSource, PromptDelta, Thinking, ToolCall, ToolResult};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -1300,47 +1299,6 @@ impl Conversation {
         Ok(())
     }
 
-    /// The tool results the calls in `calls` answered, read whole: a row that
-    /// lists a call draws what it returned under it. Each call names the place
-    /// of its result, so a result costs one read of the list — no walk, and no
-    /// search through the records for the one that answers.
-    pub(crate) fn tool_results_of(&self, calls: &[Uuid]) -> Vec<prompts::Model> {
-        let prompts = self.doc.get_list(PROMPTS);
-        let mut out = Vec::new();
-        for at in 0..prompts.len() {
-            let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = prompts.get(at)
-            else {
-                continue;
-            };
-            let Some(calls_made) = tool_calls_of(&entry) else {
-                continue;
-            };
-            if !calls_made
-                .iter()
-                .any(|id| calls.iter().any(|call| call.to_string() == *id))
-            {
-                continue;
-            }
-            let Some(loro::ValueOrContainer::Value(loro::LoroValue::I64(result_at))) =
-                entry.get(CALL)
-            else {
-                continue;
-            };
-            let Ok(result_at) = usize::try_from(result_at) else {
-                continue;
-            };
-            let Some(loro::ValueOrContainer::Container(Container::Map(result))) =
-                prompts.get(result_at)
-            else {
-                continue;
-            };
-            if let Some(record) = record_of(&result) {
-                out.push(record);
-            }
-        }
-        out
-    }
-
     /// Where the message `id` stands in the inbox, when it is there.
     fn inbox_position(&self, id: &str) -> Option<usize> {
         inbox_position_of(&self.doc, id)
@@ -1598,31 +1556,6 @@ impl Conversation {
     ) -> Option<loro::Subscription> {
         let map = self.record_map_at(at)?;
         Some(self.doc.subscribe(&map.id(), Arc::new(move |_| wake())))
-    }
-    /// The records `ids` names, in the order given, unknown ones skipped.
-    pub fn lookup(&self, ids: &[Uuid]) -> Vec<prompts::Model> {
-        ids.iter()
-            .filter_map(|id| record_in(&self.doc, &id.to_string()))
-            .collect()
-    }
-    /// The records `ids` names, with the tool results their calls returned.
-    pub fn records_by_ids(&self, ids: &[Uuid]) -> Vec<prompts::Model> {
-        let want: HashSet<Uuid> = ids.iter().copied().collect();
-        let mut out: Vec<prompts::Model> = record_ids_of(&self.doc)
-            .into_iter()
-            .filter_map(|id| record_in(&self.doc, &id))
-            .filter(|record| {
-                if is_tool_result(record) {
-                    record
-                        .parent_id
-                        .is_some_and(|parent| want.contains(&parent))
-                } else {
-                    want.contains(&record.id)
-                }
-            })
-            .collect();
-        out.sort_by_key(|record| (record.created_at, record.id));
-        out
     }
 }
 
@@ -2020,6 +1953,7 @@ fn backup_before_results(doc: &LoroDoc, dir: Option<&Path>) -> Result<(), RideEr
     }
 }
 
+#[cfg(test)]
 fn is_tool_result(record: &prompts::Model) -> bool {
     matches!(
         &record.prompt,
@@ -3225,16 +3159,6 @@ mod tests {
         conversation.append(&tool_result(4, 3)).await.unwrap();
         conversation.append(&record(5)).await.unwrap();
         let view = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
-
-        let ids = |records: Vec<prompts::Model>| -> Vec<u128> {
-            records.iter().map(|record| record.id.as_u128()).collect()
-        };
-        // A lookup names what it is given, results or rows alike.
-        assert_eq!(
-            ids(view.lookup(&[Uuid::from_u128(3), Uuid::from_u128(5)])),
-            [3, 5]
-        );
-        assert!(view.lookup(&[Uuid::nil()]).is_empty());
 
         // What a screen lists from a copy is the same as well.
         assert_eq!(

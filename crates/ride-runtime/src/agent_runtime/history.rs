@@ -14,7 +14,6 @@ use crate::error::RideError;
 use crate::store::model::prompts;
 use ride_ai::{Role, Usage};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -252,26 +251,6 @@ impl History {
     /// for them — a listing of agents asks this on every change.
     pub(crate) async fn spent(&self) -> Result<Spent, RideError> {
         Ok(self.conversation.spent())
-    }
-
-    /// The records of `ids`, with the tool results their calls returned:
-    /// what a row needs to draw itself. A record is read by its own id, so a
-    /// page of a long conversation costs the page rather than the whole of
-    /// the conversation it sits in.
-    pub async fn records_by_ids(&self, ids: &[Uuid]) -> Result<Vec<prompts::Model>, RideError> {
-        let want: HashSet<Uuid> = ids.iter().copied().collect();
-        let mut out: Vec<prompts::Model> = Vec::with_capacity(want.len());
-        for id in &want {
-            if let Some(record) = self.conversation.record(*id) {
-                out.push(record);
-            }
-        }
-        // A tool result draws under the call that made it, so the page's
-        // calls bring theirs.
-        let calls: Vec<Uuid> = want.iter().copied().collect();
-        out.extend(self.conversation.tool_results_of(&calls));
-        out.sort_by_key(|record| (record.created_at, record.id));
-        Ok(out)
     }
 
     /// The parent of `record`: the record before it in the conversation.
