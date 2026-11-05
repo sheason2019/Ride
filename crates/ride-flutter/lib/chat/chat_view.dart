@@ -533,11 +533,6 @@ class _ChatViewState extends State<ChatView>
                             delayPopulatingCacheArea: true,
                             padding: const EdgeInsets.symmetric(vertical: 8),
                             itemCount: ride.rowCount + footers.length,
-                            findChildIndexCallback: (key) {
-                              if (key is! ValueKey<String>) return null;
-                              final at = ride.indexOfId(key.value);
-                              return at < 0 ? null : at;
-                            },
                             itemBuilder: (context, index) {
                               final Widget row;
                               // The rows are the document's: a place is asked

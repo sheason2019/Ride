@@ -123,9 +123,6 @@ class Ride extends ChangeNotifier {
   String? rowIdAt(int at) =>
       at >= 0 && at < _readRows.length ? _readRows[at] : null;
 
-  /// Where row `id` stands, or -1 when it is not listed.
-  int indexOfRow(String id) => _readRows.indexOf(id);
-
   /// The listing a test draws, standing in for the copy: a screen without a
   /// bridge has nothing else to read it from.
   List<String> _rowsForTest = const [];
@@ -1128,10 +1125,6 @@ class Ride extends ChangeNotifier {
     _moved.add(row);
     notifyListeners();
   }
-
-  /// Where `id` stands in the timeline, asked of the copy this client holds:
-  /// the list is the document's, so no map of it is built here to go stale.
-  int indexOfId(String id) => indexOfRow(id);
 
   List<Map<String, dynamic>> _list(dynamic raw) {
     if (raw is! List) return [];
