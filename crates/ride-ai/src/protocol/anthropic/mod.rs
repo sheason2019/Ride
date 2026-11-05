@@ -15,10 +15,11 @@ pub(super) fn stream(
     http: &reqwest::Client,
     endpoint: &ProviderConfig,
     model: &ModelConfig,
+    session: &str,
     prompts: &[Prompt],
     tools: &[Tool],
 ) -> BoxStream<'static, Result<PromptDelta, ProviderError>> {
-    sse::<Event>(request(http, endpoint, model, prompts, tools))
+    sse::<Event>(request(http, endpoint, model, session, prompts, tools))
 }
 
 /// The request that asks `endpoint` for `model`'s reply to `prompts` under
@@ -28,17 +29,23 @@ pub(super) fn stream(
 /// (`x-opencode-session`, `x-session-id` — one stable value each), and the
 /// official APIs ignore a session they do not know, so one header serves
 /// them all.
+///
+/// The value is the conversation's own id. A gateway may read this header as
+/// a request id and hold it to a length — GLM answers one shorter than six
+/// characters with `1214`, and `ride` is four — so it is a UUID rather than a
+/// name.
 fn request(
     http: &reqwest::Client,
     endpoint: &ProviderConfig,
     model: &ModelConfig,
+    session: &str,
     prompts: &[Prompt],
     tools: &[Tool],
 ) -> reqwest::RequestBuilder {
     let request = http
         .post(format!("{}/v1/messages", endpoint.base_url))
         .header("anthropic-version", "2023-06-01")
-        .header("x-session-id", "ride")
+        .header("x-session-id", session)
         .json(&Request::new(model, prompts, tools));
     match endpoint.auth_style {
         AuthStyle::XApiKey => request.header("x-api-key", &endpoint.api_key),
@@ -50,6 +57,9 @@ fn request(
 mod tests {
     use super::*;
     use reqwest::header::HeaderMap;
+
+    /// A session id shaped like the ones a run sends.
+    const SESSION: &str = "8f14e45f-ceea-467a-9575-4b0e5a1c2d3e";
 
     fn endpoint(auth_style: AuthStyle) -> ProviderConfig {
         ProviderConfig {
@@ -67,7 +77,7 @@ mod tests {
             max_output_tokens: 16,
             effort: None,
         };
-        request(&http, &endpoint(auth_style), &model, &[], &[])
+        request(&http, &endpoint(auth_style), &model, SESSION, &[], &[])
             .build()
             .expect("the request builds")
             .headers()
@@ -95,6 +105,21 @@ mod tests {
             Some("Bearer the-key"),
         );
         assert_eq!(header(&headers, "x-api-key"), None);
+    }
+
+    /// GLM reads `x-session-id` as its request id and refuses one shorter than
+    /// six characters (`1214`). A fixed name like `ride` is four, so every
+    /// request to it fails; the session a run sends is a UUID, and this is the
+    /// check that keeps it one.
+    #[test]
+    fn the_session_rides_x_session_id_and_is_long_enough_to_be_one() {
+        let headers = headers(AuthStyle::XApiKey);
+        assert_eq!(header(&headers, "x-session-id").as_deref(), Some(SESSION));
+        let length = SESSION.len();
+        assert!(
+            (6..=64).contains(&length),
+            "a session of {length} characters is one a gateway may refuse",
+        );
     }
 
     #[test]

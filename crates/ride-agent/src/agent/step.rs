@@ -46,7 +46,7 @@ pub(super) fn answer<M: 'static>(
         let request = resolve_images(&config, request).await;
         config
             .protocol
-            .stream(&config.model, request, specs.to_vec())
+            .stream(&config.model, &config.session, request, specs.to_vec())
     };
     stream::once(setup)
         .flatten()

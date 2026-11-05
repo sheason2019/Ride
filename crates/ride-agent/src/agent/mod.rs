@@ -29,6 +29,12 @@ use uuid::Uuid;
 pub struct AgentConfig<M> {
     pub protocol: Protocol,
     pub model: ModelConfig,
+    /// Who this run is, as a UUID: the agent's id, or a narrator's. Sent with
+    /// every request as its session, so a gateway that routes by one routes
+    /// by the conversation. It is a UUID because a gateway may read it as a
+    /// request id and hold it to a length — GLM refuses one under six
+    /// characters, and `ride` is four.
+    pub session: String,
     pub system_prompt: Option<String>,
     pub tools: Vec<Box<dyn Tool>>,
     pub compaction: CompactionConfig,

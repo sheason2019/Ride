@@ -81,6 +81,7 @@ fn answering() -> Arc<AgentConfig<()>> {
             api_key: "stub".into(),
             auth_style: ride_ai::AuthStyle::XApiKey,
         }),
+        session: "00000000-0000-0000-0000-000000000001".into(),
         model: ModelConfig {
             id: "stub".into(),
             max_output_tokens: 1,

@@ -796,6 +796,7 @@ impl Configure {
         };
         Ok(Arc::new(AgentConfig {
             protocol: ride_ai::Protocol::new(&provider.endpoint),
+            session: caller.agent_id.clone(),
             model: ride_ai::ModelConfig {
                 effort: row
                     .effort

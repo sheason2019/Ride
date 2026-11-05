@@ -39,9 +39,14 @@ impl Protocol {
 
     /// Stream the reply to `prompts` under `tools`, as increments of the answer
     /// prompt. Failures arrive as items of the stream.
+    /// `session` names the conversation the request belongs to: a gateway that
+    /// routes by a session routes by it, and one that keeps request ids holds
+    /// it to its own length. What it is is the caller's to choose; a UUID
+    /// satisfies both.
     pub fn stream(
         &self,
         model: &ModelConfig,
+        session: &str,
         prompts: Vec<Prompt>,
         tools: Vec<Tool>,
     ) -> BoxStream<'static, Result<PromptDelta, ProviderError>> {
@@ -54,7 +59,7 @@ impl Protocol {
                 responses::stream(&self.http, endpoint, model, &prompts, &tools)
             }
             ApiType::AnthropicMessages => {
-                anthropic::stream(&self.http, endpoint, model, &prompts, &tools)
+                anthropic::stream(&self.http, endpoint, model, session, &prompts, &tools)
             }
         }
     }
