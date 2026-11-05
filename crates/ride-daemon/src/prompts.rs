@@ -900,7 +900,7 @@ impl Replica {
     /// `vv` is the version the daemon says the history leaves it at: the one
     /// a pull and a push are measured from, this copy's own writes being
     /// ahead of it.
-    fn apply(&mut self, update: &[u8]) -> Result<Writing, ApiError> {
+    fn apply(&mut self, update: &[u8]) -> Result<(), ApiError> {
         self.view.apply(update).map_err(settle)?;
         // Whether the copy's own listing still stands in the document, read
         // against what this copy holds. The answer is one place and one
@@ -918,10 +918,7 @@ impl Replica {
             // record joined, so there is nothing to hand a screen.
             self.order_len = self.view.order_len();
             self.results = self.view.results();
-            let text = self.view.draft_text();
-            let row = text.as_ref().and_then(|text| self.view.record(text.id));
-            self.draft = text.clone();
-            return Ok(Writing { text, row });
+            return Ok(());
         }
         let records = self.view.order_from(held);
         self.order_len = self.view.order_len();
@@ -930,27 +927,7 @@ impl Replica {
                 self.results.entry(parent).or_default().push(record.id);
             }
         }
-        Ok(self.writing())
-    }
-
-    /// What the answer being written came to since the last update.
-    fn writing(&mut self) -> Writing {
-        let now = self.view.draft_text();
-        let writing = match (&self.draft, &now) {
-            (None, None) => Writing::default(),
-            (held, Some(text)) if held.as_ref().is_none_or(|held| !extends(held, text)) => {
-                Writing {
-                    row: self.view.record(text.id),
-                    text: Some(text.clone()),
-                }
-            }
-            (_, text) => Writing {
-                text: text.clone(),
-                row: None,
-            },
-        };
-        self.draft = now;
-        writing
+        Ok(())
     }
 
     /// What the document holds, as the version vector the daemon's updates
@@ -1537,7 +1514,7 @@ impl Prompts {
     /// flag says whether the copy landed on the version the stream said the
     /// update leaves it at, or past it; a copy that did not opens the stream
     /// again.
-    pub async fn apply_update(&self, agent_id: &str, update: &str) -> Result<Writing, ApiError> {
+    pub async fn apply_update(&self, agent_id: &str, update: &str) -> Result<(), ApiError> {
         let update = decode(update)?;
         // A copy this client does not hold yet is opened from the update
         // itself: the first frame a conversation sent whole is the document,
@@ -1545,9 +1522,9 @@ impl Prompts {
         if !self.lock().contains_key(agent_id) {
             self.attach(agent_id, &encode(&update)).await?;
         }
-        let writing = self.on_copy_mut(agent_id, |replica| replica.apply(&update))?;
+        self.on_copy_mut(agent_id, |replica| replica.apply(&update))?;
         self.keep_update(agent_id);
-        Ok(writing)
+        Ok(())
     }
 
     /// Replaces the live state with the daemon's, whole: what a stream
@@ -1798,20 +1775,21 @@ impl Prompts {
         ))
     }
 
-    /// Tells `wake` when record `id` of `agent` changes, and nothing else.
+    /// Tells `wake` when the record at `at` of `agent` changes, and nothing
+    /// else.
     ///
     /// A screen with thirty rows open holds thirty of these: each wakes its
     /// own row, where one watch on the conversation would wake all thirty to
     /// find out that none of them moved.
-    pub fn watch_record(
+    pub fn watch_row(
         &self,
         agent_id: &str,
-        id: Uuid,
+        at: usize,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Option<loro::Subscription> {
         let replicas = self.lock();
         let replica = replicas.get(agent_id)?;
-        replica.view.watch_record(id, wake)
+        replica.view.watch_record(at, wake)
     }
 
     /// Sends the message to the conversation: one command, the daemon

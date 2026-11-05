@@ -873,14 +873,14 @@ impl RowView {
         let mut history = self.client.history();
         let rows = self.client.prompts.clone();
         let agent = self.agent.clone();
-        let id = self.id;
+        let index = self.index;
         let notify = sink.clone();
         // Told once as it opens, so a row already drawn is drawn without
         // waiting for the next thing to happen.
         if sink.add(()).is_err() {
             return;
         }
-        let Some(watched) = rows.watch_record(&agent, id, move || {
+        let Some(watched) = rows.watch_row(&agent, index, move || {
             let _ = notify.add(());
         }) else {
             return;

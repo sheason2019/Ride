@@ -153,10 +153,22 @@ pub(crate) struct Conversation {
     /// The thread the whole-document write is carried on, out of the
     /// runtime's way.
     writer: Writer,
-    /// The record being written, as the container it is: the map it was
-    /// pushed into the list as. Held rather than looked for — a write goes
-    /// into the thing it opened, and nothing has to be found again.
-    open: Arc<Mutex<Option<LoroMap>>>,
+    /// The record being written and the block of it that is streaming: the
+    /// containers themselves, held rather than looked for. A token goes into
+    /// the text it opened, and nothing is found again to write it.
+    open: Arc<Mutex<Option<Open>>>,
+}
+
+/// The record being written, and the block of it that is streaming: the
+/// containers themselves. A token is written into `block` without looking
+/// anything up; a change of `kind` opens the next one.
+#[derive(Debug, Clone)]
+struct Open {
+    record: LoroMap,
+    /// The block streaming, when one is; none between blocks.
+    block: Option<LoroText>,
+    /// What the open block is: `text` or `thinking`.
+    kind: String,
 }
 
 /// A message waiting in the conversation's inbox: what a client appended
@@ -390,12 +402,12 @@ impl Conversation {
     /// joins as it starts being written: the rows that stream into it from
     /// here on are its content.
     pub(crate) async fn append(&self, record: &prompts::Model) -> Result<(), RideError> {
-        let entry = self.list(record)?;
+        let (at, entry) = self.list(record)?;
         self.bind_result(record, &entry)?;
         self.count_spent(record)?;
         // The record just appended is the one a settle would write over: it
         // is the end of the conversation until something else joins it.
-        self.hold_open(entry)?;
+        self.hold_open(at, entry)?;
         if record.state == super::State::Writing {
             self.mark_writing()?;
         }
@@ -406,18 +418,16 @@ impl Conversation {
     /// Lists `record` at the end of the conversation: the list holds the
     /// record itself, its fields and its content together, so the place it
     /// lands at is the place it is read from.
-    fn list(&self, record: &prompts::Model) -> Result<LoroMap, RideError> {
-        let entry = self
-            .doc
-            .get_list(PROMPTS)
-            .push_container(LoroMap::new())
-            .map_err(corrupt)?;
+    fn list(&self, record: &prompts::Model) -> Result<(usize, LoroMap), RideError> {
+        let prompts = self.doc.get_list(PROMPTS);
+        let at = prompts.len();
+        let entry = prompts.push_container(LoroMap::new()).map_err(corrupt)?;
         self.write_record(&entry, record)?;
         self.doc
             .get_map(LAST)
             .insert(LAST, record.id.to_string())
             .map_err(corrupt)?;
-        Ok(entry)
+        Ok((at, entry))
     }
 
     /// Binds the tool results of `record` — one round's worth, written as the
@@ -642,14 +652,18 @@ impl Conversation {
     /// what the provider sends from here on is that record's content.
     /// Holds the record just appended: what a settle writes over, and where a
     /// stream writes when one is open.
-    fn hold_open(&self, entry: LoroMap) -> Result<(), RideError> {
-        if let Some(loro::ValueOrContainer::Value(loro::LoroValue::String(id))) = entry.get("id") {
-            self.doc
-                .get_map(WRITING)
-                .insert("id", id.to_string())
-                .map_err(corrupt)?;
-        }
-        *self.open.lock().unwrap_or_else(|err| err.into_inner()) = Some(entry);
+    fn hold_open(&self, at: usize, entry: LoroMap) -> Result<(), RideError> {
+        // The place, not the id: the document says which record is being
+        // written by where it stands, and a place is one read.
+        self.doc
+            .get_map(WRITING)
+            .insert("at", at as i64)
+            .map_err(corrupt)?;
+        *self.open.lock().unwrap_or_else(|err| err.into_inner()) = Some(Open {
+            record: entry,
+            block: None,
+            kind: String::new(),
+        });
         Ok(())
     }
 
@@ -670,13 +684,18 @@ impl Conversation {
             return Ok(false);
         }
         match delta {
-            PromptDelta::Text(more) => self.draft_text("text", more, None)?,
+            PromptDelta::Text(more) => self.stream("text", more, None)?,
             PromptDelta::Thinking(more) => {
-                self.draft_text("thinking", &more.text, more.signature.as_deref())?
+                self.stream("thinking", &more.text, more.signature.as_deref())?
             }
             PromptDelta::ToolCallStop(call) => {
-                self.draft_seal()?;
-                self.draft_push(&ContentBlock::ToolCall(call.clone()))?;
+                // The block the tokens went into ends here, and the call joins
+                // the content whole.
+                self.close_block()?;
+                let Some(map) = self.open_map() else {
+                    return Ok(false);
+                };
+                self.push_block(&map, &ContentBlock::ToolCall(call.clone()))?;
             }
             PromptDelta::ToolCallStart(_)
             | PromptDelta::ToolCallArgument(_)
@@ -686,6 +705,27 @@ impl Conversation {
         self.doc.commit();
         self.note_change();
         Ok(true)
+    }
+
+    /// Writes `more` into the block being streamed, opening one when the kind
+    /// changes. The text container is held from the moment the block opens: a
+    /// token goes into it without finding anything again.
+    fn stream(&self, kind: &str, more: &str, signature: Option<&str>) -> Result<(), RideError> {
+        let mut held = self.open.lock().unwrap_or_else(|err| err.into_inner());
+        let Some(open) = held.as_mut() else {
+            return Ok(());
+        };
+        append_text(open, kind, more, signature)
+    }
+
+    /// Ends the block being streamed, so what follows opens a new one.
+    fn close_block(&self) -> Result<(), RideError> {
+        let mut held = self.open.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(open) = held.as_mut() {
+            open.block = None;
+            open.kind.clear();
+        }
+        Ok(())
     }
 
     /// When the answer began thinking and when it gave way to what follows,
@@ -724,13 +764,13 @@ impl Conversation {
         Ok(true)
     }
 
-    /// Ends the draft: what it came to is the record itself, and the block it
-    /// was writing joins the ones it closed.
+    /// Ends the draft: the block that was streaming is closed where it
+    /// stands, and the record is no longer being written.
     pub(crate) fn draft_end(&self) -> Result<bool, RideError> {
-        let Some(map) = self.open_map() else {
+        if self.open_map().is_none() {
             return Ok(false);
-        };
-        self.seal_record(&map)?;
+        }
+        self.close_block()?;
         self.stop_draft()?;
         Ok(true)
     }
@@ -1144,20 +1184,13 @@ impl Conversation {
         Ok(())
     }
 
-    /// The map the record standing at `at` is, or none when nothing does.
-    fn record_map_at(&self, at: usize) -> Option<LoroMap> {
-        match self.doc.get_list(PROMPTS).get(at)? {
-            loro::ValueOrContainer::Container(Container::Map(entry)) => Some(entry),
-            _ => None,
-        }
-    }
-
     /// The map the record being written is, while one is.
     fn open_map(&self) -> Option<LoroMap> {
         self.open
             .lock()
             .unwrap_or_else(|err| err.into_inner())
-            .clone()
+            .as_ref()
+            .map(|open| open.record.clone())
     }
 
     /// Writes `record` into the element that holds it: its fields and its
@@ -1172,65 +1205,6 @@ impl Conversation {
         let blocks = map.ensure_mergeable_list(BLOCKS).map_err(corrupt)?;
         let entry = blocks.push_container(LoroMap::new()).map_err(corrupt)?;
         write_block(&entry, block)
-    }
-
-    /// Closes the block `map` is writing, when it is writing one.
-    fn seal_record(&self, map: &LoroMap) -> Result<(), RideError> {
-        let Some(kind) = text_of(map, TAIL) else {
-            return Ok(());
-        };
-        if kind.is_empty() {
-            return Ok(());
-        }
-        let text = text_container(map)
-            .map(|text| text.to_string())
-            .unwrap_or_default();
-        let block = if kind == "text" {
-            ContentBlock::Text { text }
-        } else {
-            ContentBlock::Thinking(Thinking {
-                text,
-                signature: text_of(map, SIGNATURE).filter(|held| !held.is_empty()),
-            })
-        };
-        self.push_block(map, &block)?;
-        clear_open(map)
-    }
-
-    /// Writes `more` into the block of `kind` being written, closing the one
-    /// before it when it was of another kind.
-    fn draft_text(&self, kind: &str, more: &str, signature: Option<&str>) -> Result<(), RideError> {
-        let Some(map) = self.open_map() else {
-            return Ok(());
-        };
-        if text_of(&map, TAIL).as_deref() != Some(kind) {
-            self.seal_record(&map)?;
-            map.insert(TAIL, kind).map_err(corrupt)?;
-        }
-        if let Some(signature) = signature
-            && text_of(&map, SIGNATURE).is_none_or(|held| held.is_empty())
-        {
-            map.insert(SIGNATURE, signature).map_err(corrupt)?;
-        }
-        let text = map.ensure_mergeable_text(TEXT).map_err(corrupt)?;
-        let at = text.len_unicode();
-        text.insert(at, more).map_err(corrupt)
-    }
-
-    /// Closes the block being written into the blocks already done.
-    fn draft_seal(&self) -> Result<(), RideError> {
-        let Some(map) = self.open_map() else {
-            return Ok(());
-        };
-        self.seal_record(&map)
-    }
-
-    /// Writes a block whole into the record being written.
-    fn draft_push(&self, block: &ContentBlock) -> Result<(), RideError> {
-        let Some(map) = self.open_map() else {
-            return Ok(());
-        };
-        self.push_block(&map, block)
     }
 
     /// What the requests that wrote the conversation were counted, added up.
@@ -1334,20 +1308,39 @@ impl Conversation {
     }
 }
 
-/// Empties the block a record is writing, leaving the closed ones.
-fn clear_open(map: &LoroMap) -> Result<(), RideError> {
-    for key in [TAIL, SIGNATURE] {
-        if map.get(key).is_some() {
-            map.delete(key).map_err(corrupt)?;
+/// Appends `more` into the block a record is streaming, opening the next one
+/// when the kind changes. The text container is held, not looked for: a token
+/// goes into the thing it opened, and a token is most of what arrives.
+fn append_text(
+    open: &mut Open,
+    kind: &str,
+    more: &str,
+    signature: Option<&str>,
+) -> Result<(), RideError> {
+    if open.kind != kind || open.block.is_none() {
+        let blocks = open.record.ensure_mergeable_list(BLOCKS).map_err(corrupt)?;
+        let entry = blocks.push_container(LoroMap::new()).map_err(corrupt)?;
+        entry.insert("type", kind).map_err(corrupt)?;
+        if let Some(signature) = signature {
+            entry.insert(SIGNATURE, signature).map_err(corrupt)?;
         }
+        open.block = Some(entry.ensure_mergeable_text(TEXT).map_err(corrupt)?);
+        open.kind = kind.to_string();
     }
-    if let Some(text) = text_container(map) {
-        let len = text.len_unicode();
-        if len > 0 {
-            text.delete(0, len).map_err(corrupt)?;
-        }
+    let block = open.block.as_ref().expect("just opened");
+    let at = block.len_unicode();
+    block.insert(at, more).map_err(corrupt)
+}
+
+/// Writes `text` as the block's whole content, in the container that lets a
+/// later write append to it rather than replace it.
+fn put_text(entry: &LoroMap, text: &str) -> Result<(), RideError> {
+    let held = entry.ensure_mergeable_text(TEXT).map_err(corrupt)?;
+    let len = held.len_unicode();
+    if len > 0 {
+        held.delete(0, len).map_err(corrupt)?;
     }
-    Ok(())
+    held.insert(0, text).map_err(corrupt)
 }
 
 /// One block, written into the map that holds it: its tag and what that
@@ -1357,11 +1350,11 @@ fn write_block(entry: &LoroMap, block: &ContentBlock) -> Result<(), RideError> {
     match block {
         ContentBlock::Text { text } => {
             entry.insert("type", "text").map_err(corrupt)?;
-            entry.insert("text", text.as_str()).map_err(corrupt)?;
+            put_text(entry, text)?;
         }
         ContentBlock::Thinking(Thinking { text, signature }) => {
             entry.insert("type", "thinking").map_err(corrupt)?;
-            entry.insert("text", text.as_str()).map_err(corrupt)?;
+            put_text(entry, text)?;
             match signature {
                 Some(signature) => entry.insert("signature", signature.as_str()),
                 None => entry.delete("signature"),
@@ -2032,8 +2025,16 @@ impl ConversationView {
     /// text it holds so far. Reading the one block is what a client does per
     /// token, not the record it belongs to.
     pub fn draft_text(&self) -> Option<DraftText> {
-        let id = Uuid::parse_str(&text_of(&self.doc.get_map(WRITING), "id")?).ok()?;
-        let map = record_map_of(&self.doc, &id.to_string())?;
+        // The record being written, by the place it stands at: the document
+        // says which one it is, and a place is one read.
+        let at = match self.doc.get_map(WRITING).get("at") {
+            Some(loro::ValueOrContainer::Value(loro::LoroValue::I64(at))) => {
+                usize::try_from(at).ok()?
+            }
+            _ => return None,
+        };
+        let map = self.record_map_at(at)?;
+        let id = uuid_at(&map, "id")?;
         Some(DraftText {
             id,
             kind: text_of(&map, TAIL).unwrap_or_default(),
@@ -2074,10 +2075,10 @@ impl ConversationView {
     /// watched, and the `None` says so.
     pub fn watch_record(
         &self,
-        id: Uuid,
+        at: usize,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Option<loro::Subscription> {
-        let map = record_map_of(&self.doc, &id.to_string())?;
+        let map = self.record_map_at(at)?;
         Some(self.doc.subscribe(&map.id(), Arc::new(move |_| wake())))
     }
 
@@ -2232,11 +2233,6 @@ fn row_at(entry: &LoroMap) -> bool {
     }
 }
 
-/// The ids the conversation's sequence holds, oldest first.
-fn order_ids_of(doc: &LoroDoc) -> Vec<String> {
-    sequence_of(doc).0
-}
-
 /// The ids a document's sequence holds, in either shape: an entry that is a
 /// map names its id, and one that is a bare string is an id. A document read
 /// before it is migrated still has the older shape, and the migration itself
@@ -2295,26 +2291,6 @@ fn record_ids_of(doc: &LoroDoc) -> Vec<String> {
         .collect()
 }
 
-/// Pushes `id` and, behind it, every record it lists as a result, depth
-/// first: the order the conversation was appended in.
-fn push_record_ids(doc: &LoroDoc, id: String, ids: &mut Vec<String>) {
-    let results = result_ids_of(doc, &id);
-    ids.push(id);
-    for result in results {
-        push_record_ids(doc, result, ids);
-    }
-}
-
-/// Every record listed under `id`, its results and theirs, depth first: what
-/// a call returned, including what those results returned in turn.
-fn descendants_of(doc: &LoroDoc, id: &str) -> Vec<String> {
-    let mut ids = Vec::new();
-    for result in result_ids_of(doc, id) {
-        push_record_ids(doc, result, &mut ids);
-    }
-    ids
-}
-
 /// The tool results the record `id` returned, in the order they came back:
 /// the ids its own map lists under `results`.
 fn result_ids_of(doc: &LoroDoc, id: &str) -> Vec<String> {
@@ -2362,6 +2338,14 @@ fn record_in(doc: &LoroDoc, id: &str) -> Option<prompts::Model> {
 }
 
 /// The map a record is kept in, when the document holds it.
+/// The map the record standing at `at` is, or none when nothing does.
+fn record_map_at_of(doc: &LoroDoc, at: usize) -> Option<LoroMap> {
+    match doc.get_list(PROMPTS).get(at)? {
+        loro::ValueOrContainer::Container(Container::Map(entry)) => Some(entry),
+        _ => None,
+    }
+}
+
 fn record_map_of(doc: &LoroDoc, id: &str) -> Option<LoroMap> {
     match doc.get_map("records").get(id)? {
         loro::ValueOrContainer::Container(Container::Map(map)) => Some(map),
@@ -2571,14 +2555,6 @@ fn role_at(prompt: &LoroMap) -> Option<ride_ai::Role> {
     })
 }
 
-/// The fields a record's map holds, as the data they were written from.
-fn fields_of(map: &LoroMap) -> Option<serde_json::Value> {
-    match map.get(META)? {
-        loro::ValueOrContainer::Container(Container::Map(meta)) => Some(data_of(&meta)),
-        _ => None,
-    }
-}
-
 /// The field `key` the record `map` holds, when it holds one.
 fn field_data(map: &LoroMap, key: &str) -> Option<serde_json::Value> {
     match map.get(META)? {
@@ -2777,13 +2753,17 @@ fn block_of(value: loro::ValueOrContainer) -> Option<ContentBlock> {
     };
     Some(match string_at(&block, "type")?.as_str() {
         "text" => ContentBlock::Text {
-            text: string_at(&block, "text").unwrap_or_default(),
+            text: text_container(&block)
+                .map(|text| text.to_string())
+                .unwrap_or_default(),
         },
         "image" => ContentBlock::Image {
             source: image_source(&block)?,
         },
         "thinking" => ContentBlock::Thinking(Thinking {
-            text: string_at(&block, "text").unwrap_or_default(),
+            text: text_container(&block)
+                .map(|text| text.to_string())
+                .unwrap_or_default(),
             signature: string_at(&block, "signature"),
         }),
         "tool_call" | "tool_use" => ContentBlock::ToolCall(ToolCall {
@@ -2952,7 +2932,13 @@ fn characters_of(doc: &LoroDoc) -> Vec<characters::Model> {
 
 /// The answer being written, as the document has it.
 fn draft_of(doc: &LoroDoc) -> Option<prompts::Model> {
-    record_in(doc, &text_of(&doc.get_map(WRITING), "id")?)
+    let at = match doc.get_map(WRITING).get("at") {
+        Some(loro::ValueOrContainer::Value(loro::LoroValue::I64(at))) => {
+            usize::try_from(at).ok()?
+        }
+        _ => return None,
+    };
+    record_of(&record_map_at_of(doc, at)?)
 }
 
 /// The content a prompt carries, for the row being written into; a control
@@ -3556,7 +3542,7 @@ mod tests {
         // The old shape is gone from the document: one sequence holds every
         // record, and says which of them are rows.
         assert_eq!(
-            order_ids_of(&conversation.doc),
+            record_ids_of(&conversation.doc),
             [1, 2, 3, 4, 5].map(|n: u128| Uuid::from_u128(n).to_string())
         );
         let (_ids, rows) = sequence_of(&conversation.doc);
@@ -3570,7 +3556,7 @@ mod tests {
 
         let reopened = Conversation::open(dir.path()).await.unwrap();
         assert_eq!(
-            order_ids_of(&reopened.doc),
+            record_ids_of(&reopened.doc),
             [1, 2, 3, 4, 5].map(|n: u128| Uuid::from_u128(n).to_string())
         );
         let ids: Vec<u128> = reopened.entries().iter().map(|r| r.id.as_u128()).collect();
@@ -3636,7 +3622,7 @@ mod tests {
         assert_eq!(conversation.entries().len(), 200);
         let reopened = Conversation::open(dir.path()).await.unwrap();
         assert_eq!(
-            order_ids_of(&reopened.doc),
+            record_ids_of(&reopened.doc),
             (1..=200)
                 .map(|n: u128| Uuid::from_u128(n).to_string())
                 .collect::<Vec<_>>(),

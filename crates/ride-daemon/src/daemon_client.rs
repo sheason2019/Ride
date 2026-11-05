@@ -822,11 +822,11 @@ impl State {
             return true;
         }
         let text = Prompts::update_of(&bytes);
-        let Ok(writing) = prompts.apply_update(agent_id, &text).await else {
+        if prompts.apply_update(agent_id, &text).await.is_err() {
             self.request_resync_because("a pull would not apply");
             return false;
-        };
-        self.land(agent_id, writing, prompts);
+        }
+        self.land(agent_id, prompts);
         true
     }
 
@@ -848,22 +848,18 @@ impl State {
     /// Folds what a pull applied into the screen's history: the document this
     /// copy now holds is the rows a screen draws, and nothing is copied out of
     /// it here.
-    fn land(&self, agent_id: &str, writing: Writing, prompts: &Prompts) {
+    fn land(&self, agent_id: &str, prompts: &Prompts) {
         let pending = prompts.inbox_lines(agent_id);
-        // The record a token moved is the one the document says is being
-        // written; the rows are however many the conversation now lists.
-        let writing_row = writing.text.as_ref().map(|text| text.id);
         let view = prompts.view_of(agent_id);
         let before = self.history.borrow().row_len();
         self.history.send_modify(|h| {
             if let Some(view) = view {
                 h.set_view(view);
             }
-            h.set_draft(Some(writing));
             h.set_pending(pending);
         });
         let after = self.history.borrow().row_len();
-        self.publish_moved(agent_id, (before != after).then_some(after), writing_row);
+        self.publish_moved(agent_id, (before != after).then_some(after), None);
         self.publish_live(agent_id);
     }
 
