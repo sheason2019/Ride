@@ -1815,9 +1815,14 @@ impl ConversationView {
         ids
     }
 
-    /// How many ids the conversation lists, without reading them.
+    /// How many records the conversation's sequence holds.
+    ///
+    /// One read of the list's length. It used to unfold the sequence into the
+    /// ids of every record, which is a map read per record — a fifth of a
+    /// second on a conversation of twelve thousand — to answer a number the
+    /// list already knows.
     pub fn order_len(&self) -> usize {
-        self.sequence().len()
+        self.doc.get_list(ORDER).len()
     }
 
     /// The record ids the conversation lists from `at` on, oldest first.
@@ -1843,8 +1848,23 @@ impl ConversationView {
     /// Reading one place still costs only the walk to it: the rows are read
     /// first, and only the part of a call's own list the place falls in is
     /// walked.
+    /// The record at `at` in the sequence, read on its own.
+    ///
+    /// One entry, not the whole sequence: a caller asks what stands at a place
+    /// to learn whether the listing it holds still stands where it stood, and
+    /// a streamed answer asks it once a frame. Unfolding every id to answer
+    /// one place is the whole of the conversation, read for a single entry.
     pub fn id_at(&self, at: usize) -> Option<Uuid> {
-        self.sequence().get(at).copied()
+        let entry = self.doc.get_list(ORDER).get(at)?;
+        let loro::ValueOrContainer::Container(Container::Map(entry)) = entry else {
+            return None;
+        };
+        match entry.get(ID) {
+            Some(loro::ValueOrContainer::Value(loro::LoroValue::String(id))) => {
+                Uuid::parse_str(&id).ok()
+            }
+            _ => None,
+        }
     }
 
     /// The answer being written, as far as its open block goes: the record it
