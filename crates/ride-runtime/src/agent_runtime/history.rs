@@ -510,8 +510,9 @@ mod tests {
         agent: &AgentRuntime,
         entry: &super::super::InboxEntry,
     ) -> Result<(), crate::error::RideError> {
-        let view = super::super::ConversationView::open(&agent.history().snapshot().await.unwrap())
-            .unwrap();
+        let view =
+            super::super::Conversation::open_snapshot(&agent.history().snapshot().await.unwrap())
+                .unwrap();
         let update = view.inbox_append(entry).unwrap();
         agent.history().apply_remote(&update).await
     }
@@ -725,7 +726,7 @@ mod tests {
 
         // A client reads the same draft out of the document it holds.
         let snapshot = history.snapshot().await.unwrap();
-        let view = crate::agent_runtime::ConversationView::open(&snapshot).unwrap();
+        let view = crate::agent_runtime::Conversation::open_snapshot(&snapshot).unwrap();
         assert_eq!(view.draft(), Some(draft));
 
         assert!(history.draft_end().unwrap());

@@ -779,10 +779,6 @@ struct Replica {
     /// How many places the copy was last read at: a length, read from the
     /// document — one list read, not a copy of the ids.
     seen: usize,
-    /// The tool results each record's calls returned, by the record they
-    /// answer: a row is read with them, so a card is drawn with its output in
-    /// the frame the row first appears.
-    results: HashMap<Uuid, Vec<Uuid>>,
     /// What the agent is doing right now, as the daemon's ephemeral store
     /// has it.
     live: loro::awareness::EphemeralStore,
@@ -840,18 +836,12 @@ impl Replica {
     }
 
     fn from_view(view: Conversation) -> Result<Self, RideError> {
-        // None of it is worked out from the records: the listing is the
-        // ids, and each call's own list says which results it answered.
-        // Asking every record what it was cost a second on a conversation of
-        // seven thousand, on every open.
-        let results = view.results();
         // Opened from a snapshot the daemon sent: what this copy holds is
         // what the daemon stood at, until a frame says otherwise.
         let told = view.version();
         Ok(Self {
             seen: view.order_len(),
             view,
-            results,
             live: loro::awareness::EphemeralStore::new(i64::MAX / 2),
             told,
         })
@@ -880,15 +870,9 @@ impl Replica {
         if now < held {
             // Rows went out — written over by a fork, which is the one write
             // that takes them: no record joined, so there is nothing to hand
-            // a screen, and the results are read again.
-            self.results = self.view.results();
+            // a screen. A row's results are read from the document when the
+            // row is drawn, so nothing here has to be kept in step.
             return Ok(());
-        }
-        let records = self.view.order_from(held);
-        for record in records.iter().filter(|record| is_tool_result(record)) {
-            if let Some(parent) = record.parent_id {
-                self.results.entry(parent).or_default().push(record.id);
-            }
         }
         Ok(())
     }
