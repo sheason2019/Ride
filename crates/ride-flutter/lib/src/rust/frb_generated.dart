@@ -4342,6 +4342,7 @@ class RowViewImpl extends RustOpaque implements RowView {
         RustLib.instance.api.rust_arc_decrement_strong_count_RowViewPtr,
   );
 
+  /// The record this row is, which is what it stands for whoever asks.
   String id() => RustLib.instance.api.crateApiRowViewId(that: this);
 
   List<ImageRef> images() =>

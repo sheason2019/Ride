@@ -381,17 +381,13 @@ impl Gui {
     #[frb(sync)]
     pub fn row(&self, index: u32) -> Option<RowView> {
         let agent = self.inner.selected.lock().ok()?.clone()?;
-        let narrators = self.inner.client.narrator_list();
-        let held_narrators = narrators.borrow();
-        let avatars = ride_daemon::view::conversation_avatars(&agent, held_narrators.as_deref())?;
         let history = self.inner.client.history();
-        let held = history.borrow();
-        let row = self
-            .inner
-            .client
-            .prompts
-            .row_view(&held, &agent, index as usize, &avatars)?;
-        Some(RowView(row))
+        let id = *history.borrow().ids().get(index as usize)?;
+        Some(RowView {
+            client: self.inner.client.clone(),
+            agent,
+            id,
+        })
     }
 
     /// The rows the selected conversation lists, oldest first, as JSON: the
@@ -805,9 +801,34 @@ fn inbox_json(item: &ride_runtime::InboxItem) -> Value {
 
 // ---- the chat as a screen reads it ----
 
-/// A row, as a screen draws it: an opaque value with a getter for each field.
-/// Reading a field is a call; reading the row is one bridge crossing.
-pub struct RowView(ChatRow);
+/// A row, as a screen draws it: a handle on the record, not a copy of it.
+///
+/// It names the conversation and the record, and shapes the row when it is
+/// asked. Holding the record whole instead meant the copy went stale the
+/// moment the document moved: the screen had to know whether its copy still
+/// stood, ask for another one, and keep track of which row each copy
+/// belonged to. A handle cannot go stale — asking it again is the answer.
+pub struct RowView {
+    client: DaemonClient,
+    agent: String,
+    id: Uuid,
+}
+
+impl RowView {
+    /// The row as it stands now, shaped from the copy held at this moment.
+    #[frb(ignore)]
+    fn shaped(&self) -> Option<ChatRow> {
+        let narrators = self.client.narrator_list();
+        let held_narrators = narrators.borrow();
+        let avatars =
+            ride_daemon::view::conversation_avatars(&self.agent, held_narrators.as_deref())?;
+        let history = self.client.history();
+        let held = history.borrow();
+        self.client
+            .prompts
+            .row_view(&held, &self.agent, self.id, &avatars)
+    }
+}
 
 /// One part of a row: text, dialogue, a thought, a call, a question, an
 /// image, a notice or a control.
@@ -820,29 +841,34 @@ pub struct SenderRef(SenderView);
 pub struct ImageRef(ChatImage);
 
 impl RowView {
+    /// The record this row is, which is what it stands for whoever asks.
     #[frb(sync)]
     pub fn id(&self) -> String {
-        self.0.id.clone()
+        self.id.to_string()
     }
 
     #[frb(sync)]
     pub fn role(&self) -> String {
-        self.0.role.clone()
+        self.shaped().map(|row| row.role).unwrap_or_default()
     }
 
     #[frb(sync)]
     pub fn sender(&self) -> Option<SenderRef> {
-        self.0.sender.clone().map(SenderRef)
+        self.shaped().and_then(|row| row.sender).map(SenderRef)
     }
 
     #[frb(sync)]
     pub fn images(&self) -> Vec<ImageRef> {
-        self.0.images.iter().cloned().map(ImageRef).collect()
+        self.shaped()
+            .map(|row| row.images.into_iter().map(ImageRef).collect())
+            .unwrap_or_default()
     }
 
     #[frb(sync)]
     pub fn parts(&self) -> Vec<PartView> {
-        self.0.parts.iter().cloned().map(PartView).collect()
+        self.shaped()
+            .map(|row| row.parts.into_iter().map(PartView).collect())
+            .unwrap_or_default()
     }
 }
 

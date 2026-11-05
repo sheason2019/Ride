@@ -1723,16 +1723,20 @@ impl Prompts {
         Some(held)
     }
 
-    /// Row `index` of `agent`'s conversation, shaped for a screen, from the
-    /// records this client holds and the live state beside them.
+    /// The row of record `id`, shaped for a screen, from the records this
+    /// client holds and the live state beside them.
+    ///
+    /// Addressed by the record, not its place: a row stays the row it is when
+    /// the conversation grows above it, and a handle on it does not have to be
+    /// handed back for the position to be worked out again.
     pub fn row_view(
         &self,
         history: &History,
         agent: &str,
-        index: usize,
+        id: Uuid,
         avatars: &HashMap<String, String>,
     ) -> Option<crate::view::ChatRow> {
-        let id = *history.ids().get(index)?;
+        let index = history.ids().iter().position(|held| *held == id)?;
         let records = self.record_held(agent, id)?;
         let (record, _) = records.split_first()?;
         // A row reads the live state beside it, not a copy of it: this runs
