@@ -3226,16 +3226,61 @@ mod tests {
         );
     }
 
-    /// A document written before results were listed by their call is
-    /// rewritten on the first open, its old snapshot kept beside it, and it is
-    /// not rewritten a second time.
+    // ---- what a frame asks of a long conversation ----
+    //
+    // The shape of the thing that was slow is what this holds: a conversation
+    // of thousands of records, and the two questions a streamed frame asks of
+    // its listing. They were answered by unfolding every id — a map read per
+    // record — and a screen paid it once a frame, which on the conversation
+    // this machine keeps was a fifth of a second each.
+    //
+    // The document here is built rather than read from disk: what is measured
+    // is the shape, not the bytes, and a fixture that has to be shipped is one
+    // that will not be run.
+
+    #[tokio::test]
+    async fn a_frame_does_not_walk_every_record_to_read_the_listing() {
+        use std::time::Instant;
+        // The document written once rather than appended a record at a time:
+        // what is measured is what a frame asks, and an append persists.
+        let held: Vec<prompts::Model> = (1..=2_000u128).map(record).collect();
+        let view = ConversationView::open(&sequence_document(&held)).unwrap();
+        let records = view.order_len();
+        assert_eq!(records, 2_000);
+
+        // The two questions a streamed frame asks, at once.
+        let cold = Instant::now();
+        std::hint::black_box(view.order_len());
+        std::hint::black_box(view.id_at(records - 1));
+        let first = cold.elapsed();
+
+        let turns = 100;
+        let warm = Instant::now();
+        for _ in 0..turns {
+            std::hint::black_box(view.order_len());
+            std::hint::black_box(view.id_at(records - 1));
+        }
+        let each = warm.elapsed() / turns;
+
+        eprintln!(
+            "bench frame queries: first {first:?}, then {each:?} each \
+             over {records} records"
+        );
+        // A frame has 16.7ms. These used to cost a map read per record, which
+        // on this conversation is tens of milliseconds — and a frame cannot
+        // spare that.
+        assert!(
+            each < std::time::Duration::from_millis(1),
+            "a frame's two questions cost {each:?} over {records} records: \
+             the listing is being unfolded again"
+        );
+    }
 
     /// The marks a rewind left are taken out of the document when it opens.
     ///
-    /// Nothing reads them: rewind is gone from every side. What stays is a
+    /// Nothing reads them: rewind is gone from every side. What stayed was a
     /// list on a document every client syncs and every open reads, written
     /// once per append by a runtime that no longer has a use for it.
-
     #[tokio::test]
     async fn the_marks_a_rewind_left_are_taken_out() {
         let dir = tempfile::tempdir().unwrap();
@@ -3263,18 +3308,9 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn probe_new_shape() {
-        let dir = tempfile::tempdir().unwrap();
-        let c = Conversation::open(dir.path()).await.unwrap();
-        c.append(&record(1)).await.unwrap();
-        c.append(&record(2)).await.unwrap();
-        eprintln!("PROBE order len = {}", c.doc.get_list("order").len());
-        let v = c.doc.get_list("order").get_value();
-        eprintln!("PROBE value = {:?}", v);
-        eprintln!("PROBE ids = {:?}", record_ids_of(&c.doc));
-    }
-
+    /// A document written before results were listed by their call is
+    /// rewritten on the first open, its old snapshot kept beside it, and it is
+    /// not rewritten a second time.
     #[tokio::test]
     async fn a_document_of_the_old_shape_is_rewritten_once() {
         let dir = tempfile::tempdir().unwrap();
@@ -3440,6 +3476,36 @@ mod tests {
     /// The conversation kept in the old shape, as one write of it: every
     /// record a row of `order`, results among them, and none of the calls
     /// listing anything.
+    /// A document of the shape the conversation keeps now: one sequence, each
+    /// entry naming its record and whether that record is a row.
+    fn sequence_document(records: &[prompts::Model]) -> Vec<u8> {
+        let doc = LoroDoc::new();
+        let order = doc.get_list(ORDER);
+        let maps = doc.get_map(RECORDS);
+        for record in records {
+            let id = record.id.to_string();
+            let map = maps.ensure_mergeable_map(&id).expect("a record of its own");
+            put_fields(
+                &map.ensure_mergeable_map(META).unwrap(),
+                &row_of(record).unwrap(),
+            )
+            .unwrap();
+            put_list(
+                &map.ensure_mergeable_list(BLOCKS).unwrap(),
+                &content_of(record)
+                    .iter()
+                    .map(|block| serde_json::to_value(block).unwrap())
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+            let entry = order.push_container(LoroMap::new()).unwrap();
+            entry.insert(ID, id).unwrap();
+            entry.insert(ROW, !is_tool_result(record)).unwrap();
+        }
+        doc.commit();
+        doc.export(ExportMode::Snapshot).unwrap()
+    }
+
     fn old_shape_document(records: &[prompts::Model]) -> Vec<u8> {
         let doc = LoroDoc::new();
         let order = doc.get_list("order");
