@@ -24,13 +24,11 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use base64::Engine;
 use chrono::{DateTime, Utc};
-use reqwest::Method;
 use ride_ai::{ContentBlock, ImageSource, Role, ToolResult};
 use ride_runtime::ask::AskAnswer;
 use ride_runtime::store::model::prompts;
 use ride_runtime::{
-    ControlAction, ConversationView, DraftText, InboxItem, LiveState, Prompt, Ride, RideError,
-    ToolOutput,
+    ControlAction, ConversationView, InboxItem, LiveState, Prompt, Ride, RideError, ToolOutput,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -418,15 +416,6 @@ const PUSH_WINDOW: std::time::Duration = std::time::Duration::from_millis(16);
 /// away.
 const TAKE_WHOLE_WITHIN: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// A page of history and the sizes of the images its records name, so a
-/// client reserves those images' boxes from the moment the records arrive.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct HistoryPage {
-    pub records: Vec<prompts::Model>,
-    #[serde(default)]
-    pub assets: HashMap<String, AssetStat>,
-}
-
 pub(crate) fn routes() -> Router<Arc<Ride>> {
     Router::new()
         .route("/api/agents/{id}/assets", post(asset_sizes))
@@ -792,9 +781,6 @@ struct Replica {
     /// not the ids — the document is where they are, and keeping a second
     /// copy of them is a listing that goes stale the moment anything moves.
     order_len: usize,
-    /// The answer being written, as far as its open block went at the last
-    /// update: what tells an append of text from a row that moved.
-    draft: Option<DraftText>,
     /// The tool results each record's calls returned, by the record they
     /// answer: a row is read with them, so a card is drawn with its output in
     /// the frame the row first appears.
@@ -806,24 +792,6 @@ struct Replica {
     /// with it, and so what a pull is asked from. This client's own writes
     /// are not in it until the daemon has heard of them.
     told: String,
-}
-
-/// What one update left of the answer being written.
-#[derive(Debug, Clone, Default)]
-pub struct Writing {
-    /// The open block as it now stands; none when nothing is being written.
-    pub text: Option<DraftText>,
-    /// The row whole, when what moved is not text appended to the block the
-    /// screen was sent.
-    pub row: Option<prompts::Model>,
-}
-
-/// Whether `now` only added text to what `held` said.
-fn extends(held: &DraftText, now: &DraftText) -> bool {
-    held.id == now.id
-        && held.kind == now.kind
-        && held.signature == now.signature
-        && now.text.starts_with(&held.text)
 }
 
 impl Replica {
@@ -884,7 +852,6 @@ impl Replica {
         let told = view.version();
         let order_len = view.order_len();
         Ok(Self {
-            draft: view.draft_text(),
             view,
             order_len,
             results,
@@ -948,17 +915,6 @@ impl Replica {
     /// leaves it at, or more.
     fn holds(&self, vv: &str) -> bool {
         self.view.holds(vv)
-    }
-
-    /// At most `limit` records, oldest first: those just before `before`, or
-    /// the last ones without it.
-    fn page(&self, before: Option<Uuid>, limit: u32) -> Result<Vec<prompts::Model>, ApiError> {
-        self.view.page(before, limit).ok_or_else(|| {
-            before.map_or_else(
-                || ApiError::Other("the conversation is gone".into()),
-                |record| ApiError::Other(format!("the conversation has no `{record}`")),
-            )
-        })
     }
 
     /// One page of the save's log, newest first, from the copy held.
@@ -1387,15 +1343,12 @@ impl Prompts {
     /// Opens the copy this client kept of `agent_id`, unless one is held, and
     /// answers what it lists: what a screen opens on before the stream says
     /// anything, and what an away daemon still leaves readable.
-    pub async fn load_cached(
-        &self,
-        agent_id: &str,
-    ) -> Option<(ConversationView, Option<DraftText>)> {
+    pub async fn load_cached(&self, agent_id: &str) -> Option<ConversationView> {
         if let Some(held) = self.held_rows(agent_id) {
             return Some(held);
         }
         let replica = self.open_cached(agent_id).await?;
-        let held = (replica.view.clone(), replica.view.draft_text());
+        let held = replica.view.clone();
         self.lock().insert(agent_id.to_string(), replica);
         Some(held)
     }
@@ -1403,17 +1356,12 @@ impl Prompts {
     /// Takes `conversation` 鈥?the document whole, base64 鈥?as what this
     /// client holds of `agent_id`, and keeps it as the copy's base: what a
     /// stream that could not join the version held answered.
-    pub async fn attach(
-        &self,
-        agent_id: &str,
-        conversation: &str,
-    ) -> Result<Option<DraftText>, ApiError> {
+    pub async fn attach(&self, agent_id: &str, conversation: &str) -> Result<(), ApiError> {
         let snapshot = decode(conversation)?;
         let replica = Replica::open(snapshot.clone()).await?;
-        let held = replica.view.draft_text();
         self.lock().insert(agent_id.to_string(), replica);
         self.keep_base(agent_id, &snapshot).await;
-        Ok(held)
+        Ok(())
     }
 
     /// Takes the conversation of an agent this client has never read 鈥?one
@@ -1450,13 +1398,9 @@ impl Prompts {
 
     /// What this client already holds of the agent's conversation, when it
     /// holds one: what a screen opens on before the stream answers.
-    pub(crate) fn held_rows(
-        &self,
-        agent_id: &str,
-    ) -> Option<(ConversationView, Option<DraftText>)> {
+    pub(crate) fn held_rows(&self, agent_id: &str) -> Option<ConversationView> {
         let replicas = self.lock();
-        let replica = replicas.get(agent_id)?;
-        Some((replica.view.clone(), replica.view.draft_text()))
+        replicas.get(agent_id).map(|replica| replica.view.clone())
     }
 
     /// The conversation this copy holds, as a screen reads it.
@@ -1544,21 +1488,6 @@ impl Prompts {
             replica.live = live;
             Ok(LiveState::read(&replica.live))
         })
-    }
-
-    /// At most `limit` records of the agent's history, oldest first: those
-    /// just before `before`, or the last ones without it. A page shorter than
-    /// `limit` reaches the start.
-    pub async fn history(
-        &self,
-        agent_id: &str,
-        before: Option<Uuid>,
-        limit: u32,
-    ) -> Result<HistoryPage, ApiError> {
-        self.ensure(agent_id).await?;
-        let records = self.on_copy(agent_id, |replica| replica.page(before, limit))?;
-        let assets = self.assets(agent_id, &records).await?;
-        Ok(HistoryPage { records, assets })
     }
 
     /// One page of the save's log, newest first, read from this client's copy.
@@ -1683,26 +1612,6 @@ impl Prompts {
     pub fn held_size(&self, agent_id: &str, path: &str) -> Option<(u32, u32)> {
         let stat = self.held_stat(agent_id, path)?;
         Some((stat.width?, stat.height?))
-    }
-
-    /// The body of `id` as this client's copy holds it right now, with the
-    /// results its calls returned: no stream, no disk, nothing to wait for.
-    /// A row is drawn from this on its first frame, so it enters the list at
-    /// the height it will keep, its cards complete.
-    ///
-    /// Read by its own map, not by filtering the conversation: a screen asks
-    /// this once per row, and the whole conversation is not the answer.
-    pub(crate) fn record_held(&self, agent_id: &str, id: Uuid) -> Option<Vec<prompts::Model>> {
-        let replicas = self.lock();
-        let replica = replicas.get(agent_id)?;
-        let record = replica.view.record(id)?;
-        let mut held = vec![record];
-        for result in replica.results.get(&id).into_iter().flatten() {
-            if let Some(result) = replica.view.record(*result) {
-                held.push(result);
-            }
-        }
-        Some(held)
     }
 
     /// The tool results the calls of `record` answered: read from the
@@ -2052,27 +1961,6 @@ impl Prompts {
         }
         self.pull(agent_id).await
     }
-
-    /// The sizes of the images the page's records name, if it names any.
-    async fn assets(
-        &self,
-        agent_id: &str,
-        records: &[prompts::Model],
-    ) -> Result<HashMap<String, AssetStat>, ApiError> {
-        if media_paths(records).is_empty() {
-            return Ok(HashMap::new());
-        }
-        let ids: Vec<Uuid> = records.iter().map(|record| record.id).collect();
-        let reply: AssetsReply = self
-            .session
-            .send(
-                Method::POST,
-                &format!("/api/agents/{agent_id}/assets"),
-                &AssetsRequest { ids },
-            )
-            .await?;
-        Ok(reply.assets)
-    }
 }
 
 /// Writes `record` into the map an element of the conversation holds: what a
@@ -2201,8 +2089,6 @@ pub struct History {
     /// truth — so what a screen lists is these lines, and nothing beside
     /// them.
     pending: Vec<crate::view::InboxLine>,
-    /// The answer being written, as far as its open block goes.
-    draft: Option<DraftText>,
     /// What the daemon said about each media path a row has asked about.
     assets: HashMap<String, AssetStat>,
     /// Each call's result, by the call's id: read once when the document this
@@ -2271,20 +2157,6 @@ impl History {
     /// The live state the store now holds.
     pub fn set_live(&mut self, live: LiveState) {
         self.live = live;
-    }
-
-    /// The answer being written, as the document now has it; `None` once it
-    /// is a record like any other.
-    pub fn set_draft(&mut self, writing: Option<Writing>) {
-        // The record itself is in the document this copy holds; what is kept
-        // here is only the block being written, which a row reads to draw the
-        // answer as far as it has got.
-        self.draft = writing.and_then(|writing| writing.text);
-    }
-
-    /// The answer being written, as the document has it.
-    pub fn draft(&self) -> Option<&DraftText> {
-        self.draft.as_ref()
     }
 
     /// A cheap stamp of the live state: everything that would make
@@ -2383,9 +2255,6 @@ mod tests {
     use ride_runtime::Prompt;
     use std::convert::Infallible;
 
-    /// Records a client keeps while the conversation is shown at its end.
-    const KEEP_WINDOW: usize = 300;
-
     /// An answer naming a question no run waits on can never land: kept, it
     /// would be tried on every pass and hold the queue behind it still. What
     /// can still happen waits for the next pass, as it always has.
@@ -2421,15 +2290,6 @@ mod tests {
             state: Default::default(),
             thinking_started_at: None,
             thinking_ended_at: None,
-        }
-    }
-
-    fn draft(n: u128, kind: &str, text: &str) -> DraftText {
-        DraftText {
-            id: uid(n),
-            kind: kind.to_string(),
-            signature: None,
-            text: text.to_string(),
         }
     }
 
@@ -2470,18 +2330,6 @@ mod tests {
             },
         );
         assert_ne!(history.live_stamp(), with_call, "a call printed");
-
-        // The answer being written does not move it: it is the row's own.
-        let with_output = history.live_stamp();
-        history.set_draft(Some(Writing {
-            text: Some(draft(1, "text", "partial")),
-            row: None,
-        }));
-        assert_eq!(
-            history.live_stamp(),
-            with_output,
-            "a streamed token is not news for the live state"
-        );
     }
 
     #[test]
@@ -2506,37 +2354,6 @@ mod tests {
         history.set_pending(waiting.clone());
         assert_eq!(history.inbox(), waiting);
         assert_eq!(history.live_data().inbox, history.inbox());
-    }
-
-    #[test]
-    fn the_answer_being_written_is_held_as_far_as_its_open_block() {
-        let mut history = History::default();
-        history.set_draft(Some(Writing {
-            text: Some(draft(2, "text", "half")),
-            row: None,
-        }));
-        let held = history.draft().expect("still writing");
-        assert_eq!(held.id, uid(2));
-        assert_eq!(held.text, "half");
-
-        history.set_draft(None);
-        assert_eq!(history.draft(), None);
-    }
-
-    #[test]
-    fn text_appended_to_the_block_read_is_told_from_a_row_that_moved() {
-        let held = draft(1, "text", "hel");
-        assert!(extends(&held, &draft(1, "text", "hello")));
-        // An empty append is no move at all.
-        assert!(extends(&held, &draft(1, "text", "hel")));
-        // Another row, another block, another thought, or text that did not
-        // grow, is the row whole.
-        assert!(!extends(&held, &draft(2, "text", "hello")));
-        assert!(!extends(&held, &draft(1, "thinking", "hello")));
-        assert!(!extends(
-            &draft(1, "text", "hello"),
-            &draft(1, "text", "hel")
-        ));
     }
 
     #[test]

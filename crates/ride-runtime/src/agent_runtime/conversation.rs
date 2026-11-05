@@ -1709,20 +1709,6 @@ fn backup_before_results(doc: &LoroDoc, dir: Option<&Path>) -> Result<(), RideEr
     }
 }
 
-/// What the answer being written is at, as far as its open block goes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DraftText {
-    /// The record it belongs to.
-    pub id: Uuid,
-    /// The kind of block it is in (`text` or `thinking`), empty when none is
-    /// open.
-    pub kind: String,
-    /// A thought's signature, when the block is one.
-    pub signature: Option<String>,
-    /// What the block holds so far.
-    pub text: String,
-}
-
 /// A conversation as another process holds it: the same document, read from
 /// a snapshot and kept up to date by the history a daemon sends.
 #[derive(Debug, Clone)]
@@ -2082,31 +2068,6 @@ impl ConversationView {
         uuid_at(&entry, "id")
     }
 
-    /// The answer being written, as far as its open block goes: the record it
-    /// belongs to, the kind of block it is in, a thought's signature, and the
-    /// text it holds so far. Reading the one block is what a client does per
-    /// token, not the record it belongs to.
-    pub fn draft_text(&self) -> Option<DraftText> {
-        // The record being written, by the place it stands at: the document
-        // says which one it is, and a place is one read.
-        let at = match self.doc.get_map(WRITING).get("at") {
-            Some(loro::ValueOrContainer::Value(loro::LoroValue::I64(at))) => {
-                usize::try_from(at).ok()?
-            }
-            _ => return None,
-        };
-        let map = self.record_map_at(at)?;
-        let id = uuid_at(&map, "id")?;
-        Some(DraftText {
-            id,
-            kind: text_of(&map, TAIL).unwrap_or_default(),
-            signature: text_of(&map, SIGNATURE).filter(|held| !held.is_empty()),
-            text: text_container(&map)
-                .map(|text| text.to_string())
-                .unwrap_or_default(),
-        })
-    }
-
     /// The record `id`, if the conversation holds it.
     /// The record `id` names, when the conversation holds it. Read by walking
     /// the places it could stand at, from the end: a caller that knows where a
@@ -2142,26 +2103,6 @@ impl ConversationView {
     ) -> Option<loro::Subscription> {
         let map = self.record_map_at(at)?;
         Some(self.doc.subscribe(&map.id(), Arc::new(move |_| wake())))
-    }
-
-    /// At most `limit` records, oldest first: those just before `before`, or
-    /// the last ones without it. None when `before` is not in the
-    /// conversation.
-    pub fn page(&self, before: Option<Uuid>, limit: u32) -> Option<Vec<prompts::Model>> {
-        let order = record_ids_of(&self.doc);
-        let end = match before {
-            Some(record) => order
-                .iter()
-                .position(|id| Uuid::parse_str(id).ok() == Some(record))?,
-            None => order.len(),
-        };
-        let start = end.saturating_sub(limit as usize);
-        Some(
-            order[start..end]
-                .iter()
-                .filter_map(|id| record_in(&self.doc, id))
-                .collect(),
-        )
     }
 
     /// The records `ids` names, in the order given, unknown ones skipped.
@@ -2351,37 +2292,6 @@ fn record_ids_of(doc: &LoroDoc) -> Vec<String> {
             _ => None,
         })
         .collect()
-}
-
-/// The tool results the record `id` returned, in the order they came back:
-/// the ids its own map lists under `results`.
-fn result_ids_of(doc: &LoroDoc, id: &str) -> Vec<String> {
-    // The call names the place of the result it answered, and the result names
-    // the place of its call: the two are read from each other, and no walk of
-    // the conversation is made to find out which answers which.
-    let prompts = doc.get_list(PROMPTS);
-    for at in 0..prompts.len() {
-        let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = prompts.get(at) else {
-            continue;
-        };
-        if string_at(&entry, "id").as_deref() != Some(id) {
-            continue;
-        }
-        let Some(loro::ValueOrContainer::Value(loro::LoroValue::I64(result_at))) = entry.get(CALL)
-        else {
-            return Vec::new();
-        };
-        let Ok(result_at) = usize::try_from(result_at) else {
-            return Vec::new();
-        };
-        let Some(loro::ValueOrContainer::Container(Container::Map(result))) =
-            prompts.get(result_at)
-        else {
-            return Vec::new();
-        };
-        return string_at(&result, "id").into_iter().collect();
-    }
-    Vec::new()
 }
 
 /// The record `id` as the document holds it, without reading the others.
@@ -3383,10 +3293,13 @@ mod tests {
 
         // The call and its result name each other, by place, and read each
         // other back without a search.
+        let view = ConversationView::open(&conversation.snapshot().unwrap()).unwrap();
+        let places = view.result_places(Uuid::from_u128(2));
+        assert_eq!(places.len(), 1, "the call names the result it got");
         assert_eq!(
-            result_ids_of(&conversation.doc, &Uuid::from_u128(2).to_string()),
-            [Uuid::from_u128(3).to_string()],
-            "the call names the result it got"
+            view.record_at(places[0]).map(|record| record.id),
+            Some(Uuid::from_u128(3)),
+            "the place it names is the result's own"
         );
 
         // A result is drawn inside its call's card, so it is not a row.
@@ -3453,11 +3366,11 @@ mod tests {
     /// by every write that moves its end: an append, an import, and a rewind
     /// that takes the end away.
 
-    /// A page and a lookup over a window that holds results answer what they
-    /// answered when the results were rows: the same records, in the same
-    /// order, unknown ids still skipped.
+    /// A lookup over a window that holds results answers what it answered when
+    /// the results were rows: the same records, in the same order, unknown ids
+    /// still skipped.
     #[tokio::test]
-    async fn a_page_and_a_lookup_read_through_the_results_of_a_row() {
+    async fn a_lookup_reads_through_the_results_of_a_row() {
         let dir = tempfile::tempdir().unwrap();
         let conversation = Conversation::open(dir.path()).await.unwrap();
         conversation.append(&record(1)).await.unwrap();
@@ -3470,14 +3383,6 @@ mod tests {
         let ids = |records: Vec<prompts::Model>| -> Vec<u128> {
             records.iter().map(|record| record.id.as_u128()).collect()
         };
-        assert_eq!(ids(view.page(None, 3).unwrap()), [3, 4, 5]);
-        assert_eq!(
-            ids(view.page(Some(Uuid::from_u128(5)), 3).unwrap()),
-            [2, 3, 4]
-        );
-        assert_eq!(ids(view.page(None, 10).unwrap()), [1, 2, 3, 4, 5]);
-        assert!(view.page(Some(Uuid::nil()), 3).is_none());
-
         // A lookup names what it is given, results or rows alike.
         assert_eq!(
             ids(view.lookup(&[Uuid::from_u128(3), Uuid::from_u128(5)])),

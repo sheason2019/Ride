@@ -122,6 +122,20 @@ async fn held_inbox(home: &std::path::Path, url: &str, agent_id: &str) -> Vec<(S
         .collect()
 }
 
+/// The records the conversation document holds, read whole by a pull.
+async fn held_records(home: &std::path::Path, url: &str, agent_id: &str) -> Vec<Record> {
+    let reader = DaemonClient::with_files(RidePaths::new(home.to_path_buf()), url.to_string());
+    let raw = reader
+        .prompts
+        .session()
+        .bytes(&ride_daemon::prompts::doc_path(agent_id, None))
+        .await
+        .expect("the document downloads");
+    ConversationView::open(&raw)
+        .expect("the document opens")
+        .entries()
+}
+
 async fn wait_for<F, Fut>(mut check: F, what: &str, within: Duration)
 where
     F: FnMut() -> Fut,
@@ -208,17 +222,11 @@ async fn a_message_walked_across_the_timer_pass_is_answered_once() {
     }
 
     // The words the records of the client's copy hold.
-    let records = |client: &DaemonClient, main: &str| {
-        let client = client.clone();
+    let records = |home: &std::path::Path, url: &str, main: &str| {
+        let home = home.to_path_buf();
+        let url = url.to_string();
         let main = main.to_string();
-        async move {
-            client
-                .prompts
-                .history(&main, None, 200)
-                .await
-                .map(|page| page.records)
-                .unwrap_or_default()
-        }
+        async move { held_records(&home, &url, &main).await }
     };
 
     // The walk: one message every so often, so the sends and the timer's
@@ -245,7 +253,7 @@ async fn a_message_walked_across_the_timer_pass_is_answered_once() {
     // one, and the inbox the daemon holds has emptied.
     wait_for(
         || {
-            let records = records(&client, &main_id);
+            let records = records(home.path(), &url, &main_id);
             let url = url.clone();
             let home = home.path().to_path_buf();
             let main_id = main_id.clone();
@@ -266,7 +274,7 @@ async fn a_message_walked_across_the_timer_pass_is_answered_once() {
 
     // The verdict: each message stands once among the records. One read
     // twice is one a screen draws two of.
-    let said = user_words(&records(&client, &main_id).await);
+    let said = user_words(&records(home.path(), &url, &main_id).await);
     let mut doubles: Vec<(String, usize)> = Vec::new();
     for one in &sent {
         let count = said.iter().filter(|held| held.contains(one)).count();
@@ -281,7 +289,7 @@ async fn a_message_walked_across_the_timer_pass_is_answered_once() {
 
     // And the side agents never took any of this in.
     for side in &sides {
-        let held = records(&client, side).await;
+        let held = records(home.path(), &url, side).await;
         assert!(
             user_words(&held).is_empty(),
             "a side agent took a message of main's in: {}",
@@ -345,17 +353,11 @@ async fn a_message_sent_alone_is_answered_once() {
         .expect("the agent is read");
     client.select(&main_id);
 
-    let records = |client: &DaemonClient, main: &str| {
-        let client = client.clone();
+    let records = |home: &std::path::Path, url: &str, main: &str| {
+        let home = home.to_path_buf();
+        let url = url.to_string();
         let main = main.to_string();
-        async move {
-            client
-                .prompts
-                .history(&main, None, 200)
-                .await
-                .map(|page| page.records)
-                .unwrap_or_default()
-        }
+        async move { held_records(&home, &url, &main).await }
     };
 
     // The sends: one at a time, each waited out whole before the next —
@@ -370,7 +372,7 @@ async fn a_message_sent_alone_is_answered_once() {
             .expect("the message is appended");
         wait_for(
             || {
-                let landing = records(&client, &main_id);
+                let landing = records(home.path(), &url, &main_id);
                 let word = word.clone();
                 async move {
                     user_words(&landing.await)
@@ -382,7 +384,7 @@ async fn a_message_sent_alone_is_answered_once() {
             WAIT,
         )
         .await;
-        let said = user_words(&records(&client, &main_id).await);
+        let said = user_words(&records(home.path(), &url, &main_id).await);
         let count = said.iter().filter(|held| held.contains(&word)).count();
         if count != 1 {
             doubles.push((word, count));

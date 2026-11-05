@@ -15,7 +15,6 @@ use ride_daemon::agents::AgentChange;
 use ride_daemon::credential::TokenIssuer;
 use ride_daemon::http::ApiError;
 use ride_daemon::prompts::Frame;
-use uuid::Uuid;
 
 async fn start_daemon(home: &Path) -> (SocketAddr, ride_daemon::Daemon) {
     let daemon = ride_daemon::Daemon::new(ride_daemon::DaemonConfig {
@@ -209,25 +208,10 @@ async fn an_id_reaches_the_server_intact_through_every_path() {
     client.select(id);
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
 
-    // History is read from the copy this client now holds, so an empty
-    // conversation is an empty page without another request; a cursor that
-    // is not in it is refused here, not by the server.
-    assert!(
-        client
-            .prompts
-            .history(id, None, 50)
-            .await
-            .expect("history")
-            .records
-            .is_empty()
-    );
-    assert!(
-        client
-            .prompts
-            .history(id, Some(Uuid::from_u128(1)), 50)
-            .await
-            .is_err()
-    );
+    // Rows are read from the copy this client now holds, so an empty
+    // conversation is no rows without another request.
+    let held = client.prompts.view_of(id).expect("the copy is held");
+    assert_eq!(held.row_count(), 0);
     // The second opening: the live state, no document at all (the version is
     // one this copy holds), and the word that the opening is over.
     let mut second = client.prompts.events(id);

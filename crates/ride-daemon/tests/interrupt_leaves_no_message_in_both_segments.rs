@@ -225,18 +225,11 @@ async fn an_interrupt_leaves_no_consumed_message_in_both_segments() {
     client.select(&main_id);
     tokio::time::sleep(Duration::from_millis(300)).await;
 
-    // The records the client's copy holds.
+    // The records the client's copy holds, read from the document it stands
+    // on.
     let records = |client: &DaemonClient, main: &str| {
-        let client = client.clone();
-        let main = main.to_string();
-        async move {
-            client
-                .prompts
-                .history(&main, None, 100)
-                .await
-                .map(|page| page.records)
-                .unwrap_or_default()
-        }
+        let view = client.prompts.view_of(main);
+        async move { view.map(|view| view.entries()).unwrap_or_default() }
     };
     // The words the client's copy of the inbox lists.
     let pending = |client: &DaemonClient, main: &str| {

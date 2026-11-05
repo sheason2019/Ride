@@ -287,17 +287,17 @@ async fn a_restart_takes_what_a_stop_left_waiting() {
         )
         .await
         .expect("the message is appended");
+    // The rows this copy holds, read from the document it stands on.
+    let copy_words = |client: &DaemonClient, id: &str| {
+        let view = client.prompts.view_of(id);
+        user_words(&view.map(|view| view.entries()).unwrap_or_default())
+    };
     let settled = tokio::time::timeout(WAIT, async {
         loop {
-            let page = client
-                .prompts
-                .history(&main_id, None, 100)
-                .await
-                .map(|page| page.records)
-                .unwrap_or_default();
+            let page = copy_words(&client, &main_id);
             if ["kick off", "first", "second"]
                 .iter()
-                .all(|one| user_words(&page).iter().any(|said| said.contains(one)))
+                .all(|one| page.iter().any(|said| said.contains(one)))
             {
                 return;
             }
@@ -306,31 +306,18 @@ async fn a_restart_takes_what_a_stop_left_waiting() {
     })
     .await;
     if settled.is_err() {
-        let page = client
-            .prompts
-            .history(&main_id, None, 100)
-            .await
-            .map(|page| page.records)
-            .unwrap_or_default();
+        let page = copy_words(&client, &main_id);
         let (inbox, words) = held(home.path(), &url, &main_id).await;
         let copy_vv = client.prompts.version(&main_id);
         let told_vv = client.prompts.told_version(&main_id);
         panic!(
-            "copy={:?}\n copy-vv={copy_vv:?}\n told-vv={told_vv:?}\n daemon-inbox={inbox:?}\n daemon={words:?}",
-            user_words(&page)
+            "copy={page:?}\n copy-vv={copy_vv:?}\n told-vv={told_vv:?}\n daemon-inbox={inbox:?}\n daemon={words:?}"
         );
     }
 
     // What a client of its own reads of the daemon's document, at rest.
     let (inbox, words) = held(home.path(), &url, &main_id).await;
-    let said = user_words(
-        &client
-            .prompts
-            .history(&main_id, None, 100)
-            .await
-            .map(|page| page.records)
-            .unwrap_or_default(),
-    );
+    let said = copy_words(&client, &main_id);
     assert_eq!(
         said.len(),
         words.len(),

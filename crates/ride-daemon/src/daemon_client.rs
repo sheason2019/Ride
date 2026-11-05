@@ -33,10 +33,9 @@ use crate::health::{Health, ResourceSnapshot};
 use crate::http::{ApiError, Credential, Failure, Session, SseStream, post_unsigned};
 use crate::media::Media;
 use crate::narrators::{NarratorChange, NarratorInfo, Narrators};
-use crate::prompts::{Frame, History, HistoryPage, Part, Prompts, VvReply, Writing};
+use crate::prompts::{Frame, History, Part, Prompts, VvReply};
 use crate::stories::{Stories, StoryInfo};
 use crate::{DEFAULT_PORT, Daemon, RidePaths, local_url};
-use ride_runtime::LiveState;
 
 /// How long a dispatch feed that ended waits to open again.
 const REOPEN: Duration = Duration::from_millis(500);
@@ -52,10 +51,6 @@ const QUIET: Duration = Duration::from_secs(5);
 
 /// How long [`DaemonClient::probe`] waits for a daemon to answer.
 const PROBE_WAIT: Duration = Duration::from_secs(5);
-
-/// Records kept while the history is shown at its end. Older ones are asked
-/// for again when scrolled back to.
-const KEEP: usize = 300;
 
 /// The daemon, as this process holds it.
 ///
@@ -380,19 +375,10 @@ impl DaemonClient {
             // stream is about to bring — is what a screen draws from, row by
             // row. With none, the screen is told the conversation moved and
             // draws nothing until the pull hands it one.
-            let (view, draft) = match held {
-                Some(held) => (Some(held.0), held.1),
-                None => (None, None),
-            };
-            let writing = Writing {
-                text: draft,
-                row: None,
-            };
             state.history.send_modify(|h| {
-                if let Some(view) = view {
+                if let Some(view) = held {
                     h.set_view(view);
                 }
-                h.set_draft(Some(writing.clone()));
             });
             let rows = state.history.borrow().row_len();
             state.publish_moved(&id, (rows > 0).then_some(rows), None);
