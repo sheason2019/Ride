@@ -49,6 +49,10 @@ const WORKER_MARK: &str = "hold a real dispatch call";
 const NOISE_BEFORE_MARK: &str = "noise before";
 const NOISE_AFTER_MARK: &str = "noise after";
 
+/// The anchor the worker sets and every dispatched call in the test names.
+/// A call says where it runs by naming one, so the run has to set one first.
+const ANCHOR: &str = "work";
+
 /// What the stub has been asked, and what the runs told it their tools did.
 #[derive(Default)]
 struct Seen {
@@ -56,9 +60,6 @@ struct Seen {
     worker: usize,
     noise_before: usize,
     noise_after: usize,
-    /// The machine the daemon's `connections` tool named, learned from the
-    /// worker's round that asked for it.
-    machine: Option<String>,
     /// The `bash` outcomes the runs reported: the BashOutcome JSON each call
     /// answers with, kept for the test to read.
     worker_bash: Option<String>,
@@ -77,6 +78,9 @@ struct Stub {
     long: String,
     noise_before: String,
     noise_after: String,
+    /// The directory the anchor is set on: one that exists, so the probe the
+    /// anchor is checked by passes.
+    anchor_path: String,
 }
 
 /// What one request is answered with.
@@ -240,39 +244,44 @@ fn route(stub: &Stub, seen: &mut Seen, mark: &str, tools: Vec<String>) -> Reply 
     if mark.contains(WORKER_MARK) {
         seen.worker += 1;
         return match seen.worker {
-            // Ask where the calls can run: the answer names this test's
-            // connection, by the machine it serves.
+            // Ask where the calls can run: the answer names the daemon's own
+            // machine, which is one an anchor can be set on.
             1 => Reply::Call {
                 id: "call_connections",
                 name: "connections".into(),
                 arguments: json!({}),
             },
-            // The dispatched call itself: the long command, on that machine.
+            // Set the anchor: a call names where it runs, so the run has to
+            // write one down before it can dispatch anything.
             2 => {
                 let machine = tools
                     .iter()
                     .filter_map(|raw| serde_json::from_str::<Value>(raw).ok())
                     .find(|value| value.get("connections").is_some())
-                    .and_then(|listed| {
-                        let connection = &listed["connections"][0];
-                        connection["machine"]
-                            .as_str()
-                            .filter(|machine| !machine.is_empty())
-                            .or_else(|| connection["connect_id"].as_str())
-                            .map(str::to_string)
-                    })
-                    .expect("the connections answer names this test's machine");
-                seen.machine = Some(machine.clone());
+                    .and_then(|listed| listed["server"]["machine"].as_str().map(str::to_string))
+                    .filter(|machine| !machine.is_empty())
+                    .expect("the connections answer names the daemon's machine");
                 Reply::Call {
-                    id: "call_bash",
-                    name: "bash".into(),
+                    id: "call_anchors",
+                    name: "dispatch_anchors".into(),
                     arguments: json!({
-                        "command": stub.long,
-                        "timeout_ms": 60_000,
-                        "connect_id": machine,
+                        "action": "set",
+                        "name": ANCHOR,
+                        "machine": machine,
+                        "path": stub.anchor_path,
                     }),
                 }
             }
+            // The dispatched call itself: the long command, through the anchor.
+            3 => Reply::Call {
+                id: "call_bash",
+                name: "bash".into(),
+                arguments: json!({
+                    "command": stub.long,
+                    "timeout_ms": 60_000,
+                    "dispatch_anchor": ANCHOR,
+                }),
+            },
             // The dispatched call has come back — its outcome was noted with
             // the others — and the round is held.
             _ => Reply::Held,
@@ -287,7 +296,7 @@ fn route(stub: &Stub, seen: &mut Seen, mark: &str, tools: Vec<String>) -> Reply 
                 arguments: json!({
                     "command": stub.noise_before,
                     "timeout_ms": 60_000,
-                    "connect_id": seen.machine.clone().expect("the machine is known by now"),
+                    "dispatch_anchor": ANCHOR,
                 }),
             },
             _ => Reply::Done,
@@ -302,7 +311,7 @@ fn route(stub: &Stub, seen: &mut Seen, mark: &str, tools: Vec<String>) -> Reply 
                 arguments: json!({
                     "command": stub.noise_after,
                     "timeout_ms": 60_000,
-                    "connect_id": seen.machine.clone().expect("the machine is known by now"),
+                    "dispatch_anchor": ANCHOR,
                 }),
             },
             _ => Reply::Done,
@@ -455,6 +464,9 @@ async fn an_interrupted_agent_leaves_its_sub_agents_dispatched_call_running() {
         long,
         noise_before,
         noise_after,
+        // The run writes its marks into this directory, so an anchor is set
+        // on it and the commands find the paths they write.
+        anchor_path: run.path().display().to_string(),
     };
     let app = Router::new()
         .route("/chat/completions", post(completions))
