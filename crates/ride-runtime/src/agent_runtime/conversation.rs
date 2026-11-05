@@ -1695,24 +1695,33 @@ impl ConversationView {
     }
 
     /// The tool results each call answered, by the call's own id: what a row
-    /// draws inside the card of its call. Read off the calls' own lists, so
-    /// nothing is asked of the records themselves.
+    /// draws inside the card of its call.
     pub fn results(&self) -> std::collections::HashMap<Uuid, Vec<Uuid>> {
-        let mut results = std::collections::HashMap::new();
-        for id in order_ids_of(&self.doc) {
-            let held = result_ids_of(&self.doc, &id);
-            if held.is_empty() {
+        // One walk of the sequence, not one per record. A result names the
+        // call it answers in its own `parent_id`, so the whole map is built by
+        // reading that one field of the records the sequence marks as not
+        // rows. Asking per record instead — "which results follow this call" —
+        // walked the sequence again for each of three thousand records and
+        // took eighty seconds of a screen that had not drawn yet.
+        let (ids, rows) = sequence_of(&self.doc);
+        let rows: HashSet<&String> = rows.iter().collect();
+        let mut results: std::collections::HashMap<Uuid, Vec<Uuid>> =
+            std::collections::HashMap::new();
+        for id in ids.iter() {
+            if rows.contains(id) {
                 continue;
             }
-            let Ok(call) = Uuid::parse_str(&id) else {
+            let Some(parent) = record_map_of(&self.doc, id)
+                .and_then(|map| field_data(&map, "parent_id"))
+                .and_then(|parent| parent.as_str().map(str::to_string))
+                .and_then(|parent| Uuid::parse_str(&parent).ok())
+            else {
                 continue;
             };
-            results.insert(
-                call,
-                held.iter()
-                    .filter_map(|id| Uuid::parse_str(id).ok())
-                    .collect(),
-            );
+            let Ok(result) = Uuid::parse_str(id) else {
+                continue;
+            };
+            results.entry(parent).or_default().push(result);
         }
         results
     }
