@@ -2049,10 +2049,13 @@ impl Prompts {
         if self.held_rows(agent_id).is_some() {
             return Ok(());
         }
-        self.load_cached(agent_id)
-            .await
-            .map(|_| ())
-            .ok_or_else(|| ApiError::Other("the conversation has not been read yet".into()))
+        // A copy this client kept is read from disk; one it never had is
+        // pulled whole. A conversation the daemon serves is never "not read
+        // yet" — that is a client that did not ask.
+        if self.load_cached(agent_id).await.is_some() {
+            return Ok(());
+        }
+        self.pull(agent_id).await
     }
 
     /// The sizes of the images the page's records name, if it names any.
