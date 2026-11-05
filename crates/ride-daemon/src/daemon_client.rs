@@ -1162,19 +1162,6 @@ fn listing_of(state: &State) -> Vec<Uuid> {
 /// and the row being written, which is the one a token moves. What a rewind
 /// or a fork took out is not a body that moved — the listing says that — so
 /// no row is named for it.
-fn moved_rows(ids: &[Uuid], writing: &Writing) -> Vec<Uuid> {
-    let mut rows = Vec::new();
-    if let Some(last) = ids.last() {
-        rows.push(*last);
-    }
-    if let Some(text) = &writing.text
-        && !rows.contains(&text.id)
-    {
-        rows.push(text.id);
-    }
-    rows
-}
-
 /// This process's connection to the server `session` reaches, running the
 /// dispatch tools in this process's working directory: the feed kept open,
 /// reopened after each one ends, and each call's frames posted back on a

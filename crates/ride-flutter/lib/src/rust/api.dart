@@ -93,18 +93,6 @@ abstract class Gui implements RustOpaqueInterface {
   /// Imports a bundle's bytes; what it brought, as JSON.
   Future<String> importBundle({required List<int> bytes});
 
-  /// The rows the selected conversation lists, oldest first, as JSON: the
-  /// ids a screen builds its list from. The ids come from the copy this
-  /// client holds, so reading them costs the listing and no row body.
-  ///
-  /// The list itself, not a place at a time: a screen that asks how many
-  /// rows, then the id at each place, then where an id stands pays a
-  /// crossing and a lock per question — and `indexOf`, walking the whole
-  /// listing and allocating an id at every step, turns keeping three
-  /// hundred rows into ninety thousand questions a frame. What the screen
-  /// wants is the list, so it is given the list.
-  List<String> listing();
-
   /// The live state beside the selected conversation's rows, as JSON: what
   /// the agent is doing, the inbox, the questions and the running calls. A
   /// screen asks for it when it is told that half moved.

@@ -966,24 +966,42 @@ class Ride extends ChangeNotifier {
   @protected
   void takeListing() => _applyTakeListing();
 
-  /// Takes the listing as it now stands: how many rows it holds, and the id
-  /// of its end. What the screen keeps beside the rows — the blocks the reader
-  /// opened, the row being written — is dropped for rows that are no longer
-  /// listed, which the copy is asked about, one id at a time.
+  /// Takes the listing as it now stands: how long it is, and the id of its
+  /// end.
+  ///
+  /// What the screen keeps beside the rows — the handles it holds, the blocks
+  /// the reader opened, the row being written — is dropped for rows the copy
+  /// no longer lists. Each of those is asked about by the place it stands at,
+  /// and asked once: the questions are about what this screen is holding, and
+  /// a screen holds a page of rows, not a conversation.
+  ///
+  /// Reading the listing would answer all of them in one crossing, which is
+  /// why it was asked that way — and it would also send every id in the
+  /// conversation to learn the places of thirty.
   void _applyTakeListing() {
-    final now = readingFromBridge();
-    final listed = now.toSet();
-    _rows = now.length;
-    _readRows = now;
-    _handles.removeWhere((id, _) => !listed.contains(id));
+    final count = rowCountFromBridge();
+    _rows = count;
+    _readRows = [
+      for (var at = 0; at < count; at++) rowIdFromBridge(at) ?? '',
+    ];
+    // Only what this screen kept is asked about: a handle per row on screen,
+    // a fold per block the reader opened. Asking about those costs their
+    // number, where reading the listing costs the conversation.
+    final places = <String, int>{};
+    for (var at = 0; at < count; at++) {
+      final id = _readRows[at];
+      if (id.isNotEmpty) places[id] = at;
+    }
+    final listed = places.containsKey;
+    _handles.removeWhere((id, _) => !listed(id));
     _openThinking.removeWhere((key) {
       final at = key.indexOf(':');
-      return at < 0 || !listed.contains(key.substring(0, at));
+      return at < 0 || !listed(key.substring(0, at));
     });
-    final last = now.isEmpty ? null : now.last;
+    final last = count == 0 ? null : _readRows[count - 1];
     if (help && last != _lastId && last != null) help = false;
     _lastId = last;
-    if (_liveId != null && !listed.contains(_liveId)) _liveId = null;
+    if (_liveId != null && !listed(_liveId!)) _liveId = null;
   }
 
   /// Applies one part of the selected agent's stream: the conversation moved
@@ -1039,23 +1057,6 @@ class Ride extends ChangeNotifier {
       return gui.rowCount();
     } catch (_) {
       return 0;
-    }
-  }
-
-  /// The listing whole, in one crossing.
-  ///
-  /// Asked place by place it costs a crossing and a lock per question, and a
-  /// frame that compares three hundred rows to the ones it drew asked
-  /// thousands — each answer a walk of the listing, each walk allocating an
-  /// id. The screen wants the list, so it asks for the list.
-  @protected
-  List<String> readingFromBridge() {
-    final gui = _gui;
-    if (gui == null) return List<String>.of(_rowsForTest);
-    try {
-      return gui.listing();
-    } catch (_) {
-      return const [];
     }
   }
 

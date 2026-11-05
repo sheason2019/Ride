@@ -391,23 +391,6 @@ impl Gui {
         })
     }
 
-    /// The rows the selected conversation lists, oldest first, as JSON: the
-    /// ids a screen builds its list from. The ids come from the copy this
-    /// client holds, so reading them costs the listing and no row body.
-    ///
-    /// The list itself, not a place at a time: a screen that asks how many
-    /// rows, then the id at each place, then where an id stands pays a
-    /// crossing and a lock per question — and `indexOf`, walking the whole
-    /// listing and allocating an id at every step, turns keeping three
-    /// hundred rows into ninety thousand questions a frame. What the screen
-    /// wants is the list, so it is given the list.
-    #[frb(sync)]
-    pub fn listing(&self) -> Vec<String> {
-        let history = self.inner.client.history();
-        let held = history.borrow();
-        held.ids().iter().map(Uuid::to_string).collect()
-    }
-
     /// How many rows the selected conversation lists, read from the copy this
     /// client holds. A virtual list asks this far more often than it asks for
     /// anything else, so it is answered without building a list.
