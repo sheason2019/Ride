@@ -266,6 +266,16 @@ abstract class RowView implements RustOpaqueInterface {
   String role();
 
   SenderRef? sender();
+
+  /// Announces this row whenever its record moves.
+  ///
+  /// What is watched is the record's own map, so an answer taking sixty
+  /// writes a second wakes that answer and no other row: the document is
+  /// never asked who moved, because only the row that did is listening.
+  ///
+  /// The stream ends when the sink is dropped — when the row holding it is
+  /// gone — and the watch ends with it.
+  Stream<void> watch();
 }
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<SenderRef>>

@@ -51,12 +51,13 @@ class CountingRow extends FakeRow {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  Widget page(FakeRide ride, rust.RowView row) => FluentApp(
+  Widget page(FakeRide ride, rust.RowView row, {int read = 0}) => FluentApp(
     theme: FluentThemeData.light(),
     home: ScaffoldPage(
       content: ChatRow(
         ride: ride,
         row: row,
+        read: read,
         onToggleThinking: (_, _) {},
         onToggleTool: (_, _) {},
         onToggleReport: (_) {},
@@ -107,23 +108,23 @@ void main() {
     );
   });
 
-  testWidgets('a new handle is read', (tester) async {
+  /// The handle is the record and never changes: what says a row was read
+  /// again is the row being told it moved.
+  testWidgets('a row told it moved is read again', (tester) async {
     final ride = FakeRide()
       ..agents = [
         {'id': 'a', 'name': 'Agent'},
       ]
       ..selected = 'a'
       ..ready = true;
-    final first = CountingRow(rowId: 'r1');
-    final second = CountingRow(rowId: 'r2');
+    final row = CountingRow(rowId: 'r1');
 
-    await tester.pumpWidget(page(ride, first));
+    await tester.pumpWidget(page(ride, row));
     await tester.pumpAndSettle();
-    expect(first.ids, 1);
+    expect(row.ids, 1);
 
-    await tester.pumpWidget(page(ride, second));
+    await tester.pumpWidget(page(ride, row, read: 1));
     await tester.pumpAndSettle();
-    expect(second.ids, 1, reason: 'the row that moved is read');
-    expect(first.ids, 1, reason: 'and the one it replaced is not asked again');
+    expect(row.ids, 2, reason: 'the row that moved is read');
   });
 }

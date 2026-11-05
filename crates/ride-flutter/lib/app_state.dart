@@ -610,6 +610,7 @@ class Ride extends ChangeNotifier {
     _rowsForTest = const [];
     _listingRevision++;
     _moved.clear();
+    _handles.clear();
     inbox = [];
     _liveId = null;
     _streamBusy = null;
@@ -687,15 +688,30 @@ class Ride extends ChangeNotifier {
   @visibleForTesting
   void handleEvent(String line) => _event(line);
 
-  /// The row at `index`, as the client's copy shapes it: the screen reads
-  /// this and draws it, and keeps no row of its own.
+  /// The handles this screen holds, by row id.
+  ///
+  /// Kept so a row keeps its handle across rebuilds: a handle asked for again
+  /// is a new watch and a row that has to read itself from nothing. A row the
+  /// listing no longer has loses its handle with it.
+  final Map<String, rust.RowView> _handles = {};
+
+  /// The handle on the row at `index`, as the client's copy shapes it.
+  ///
+  /// The handle is the record, not a copy of it: it reads the row when asked,
+  /// and says when it moved. Asking twice for the same place gives the same
+  /// handle, so a widget rebuilt for any reason is still watching the row it
+  /// was already watching.
   rust.RowView? rowView(int index) {
     final gui = _gui;
     if (index < 0 || index >= rowCount) return null;
     final id = rowIdAt(index);
     if (id == null) return null;
+    final held = _handles[id];
+    if (held != null) return held;
     if (gui == null) return _rowForTest(index);
-    return gui.row(index: index);
+    final opened = gui.row(index: index);
+    if (opened == null) return null;
+    return _handles[id] = opened;
   }
 
   /// Whether the thinking block [block] of [row] is unfolded.
@@ -974,6 +990,7 @@ class Ride extends ChangeNotifier {
     _rows = now.length;
     _readRows = now;
     _moved.removeWhere((id) => !listed.contains(id));
+    _handles.removeWhere((id, _) => !listed.contains(id));
     _openThinking.removeWhere((key) {
       final at = key.indexOf(':');
       return at < 0 || !listed.contains(key.substring(0, at));

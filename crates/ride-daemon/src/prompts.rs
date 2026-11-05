@@ -1771,6 +1771,22 @@ impl Prompts {
         ))
     }
 
+    /// Tells `wake` when record `id` of `agent` changes, and nothing else.
+    ///
+    /// A screen with thirty rows open holds thirty of these: each wakes its
+    /// own row, where one watch on the conversation would wake all thirty to
+    /// find out that none of them moved.
+    pub fn watch_record(
+        &self,
+        agent_id: &str,
+        id: Uuid,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Option<loro::Subscription> {
+        let replicas = self.lock();
+        let replica = replicas.get(agent_id)?;
+        replica.view.watch_record(id, wake)
+    }
+
     /// Sends the message to the conversation: one command, the daemon
     /// appends it to the inbox and takes it in — the message shows in the
     /// chat stream as the conversation's own event says it did, and the

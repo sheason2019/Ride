@@ -40,7 +40,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1662891435;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 32691044;
 
 // Section: executor
 
@@ -3326,6 +3326,61 @@ fn wire__crate__api__RowView_sender_impl(
         },
     )
 }
+fn wire__crate__api__RowView_watch_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "RowView_watch",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<RowView>,
+            >>::sse_decode(&mut deserializer);
+            let api_sink =
+                <StreamSink<(), flutter_rust_bridge::for_generated::SseCodec>>::sse_decode(
+                    &mut deserializer,
+                );
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let mut api_that_guard = None;
+                    let decode_indices_ =
+                        flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                            flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                                &api_that, 0, false,
+                            ),
+                        ]);
+                    for i in decode_indices_ {
+                        match i {
+                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                            _ => unreachable!(),
+                        }
+                    }
+                    let api_that_guard = api_that_guard.unwrap();
+                    let output_ok = Ok::<_, ()>({
+                        crate::api::RowView::watch(&*api_that_guard, api_sink);
+                    })?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__SenderRef_label_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -3879,6 +3934,14 @@ impl SseDecode for StreamSink<String, flutter_rust_bridge::for_generated::SseCod
     }
 }
 
+impl SseDecode for StreamSink<(), flutter_rust_bridge::for_generated::SseCodec> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <String>::sse_decode(deserializer);
+        return StreamSink::deserialize(inner);
+    }
+}
+
 impl SseDecode for String {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -4151,9 +4214,10 @@ fn pde_ffi_dispatcher_primary_impl(
         16 => wire__crate__api__Gui_open_sub_agent_impl(port, ptr, rust_vec_len, data_len),
         22 => wire__crate__api__Gui_send_impl(port, ptr, rust_vec_len, data_len),
         24 => wire__crate__api__Gui_url_impl(port, ptr, rust_vec_len, data_len),
-        77 => wire__crate__api__login_impl(port, ptr, rust_vec_len, data_len),
-        78 => wire__crate__api__probe_impl(port, ptr, rust_vec_len, data_len),
-        81 => wire__crate__api__start_impl(port, ptr, rust_vec_len, data_len),
+        70 => wire__crate__api__RowView_watch_impl(port, ptr, rust_vec_len, data_len),
+        78 => wire__crate__api__login_impl(port, ptr, rust_vec_len, data_len),
+        79 => wire__crate__api__probe_impl(port, ptr, rust_vec_len, data_len),
+        82 => wire__crate__api__start_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -4227,15 +4291,15 @@ fn pde_ffi_dispatcher_sync_impl(
         67 => wire__crate__api__RowView_parts_impl(ptr, rust_vec_len, data_len),
         68 => wire__crate__api__RowView_role_impl(ptr, rust_vec_len, data_len),
         69 => wire__crate__api__RowView_sender_impl(ptr, rust_vec_len, data_len),
-        70 => wire__crate__api__SenderRef_label_impl(ptr, rust_vec_len, data_len),
-        71 => wire__crate__api__SenderRef_sent_at_impl(ptr, rust_vec_len, data_len),
-        72 => wire__crate__api__daemon_is_loopback_impl(ptr, rust_vec_len, data_len),
-        73 => wire__crate__api__daemon_token_impl(ptr, rust_vec_len, data_len),
-        74 => wire__crate__api__daemon_url_impl(ptr, rust_vec_len, data_len),
-        75 => wire__crate__api__forget_daemon_impl(ptr, rust_vec_len, data_len),
-        76 => wire__crate__api__load_prefs_impl(ptr, rust_vec_len, data_len),
-        79 => wire__crate__api__remember_daemon_impl(ptr, rust_vec_len, data_len),
-        80 => wire__crate__api__save_pref_impl(ptr, rust_vec_len, data_len),
+        71 => wire__crate__api__SenderRef_label_impl(ptr, rust_vec_len, data_len),
+        72 => wire__crate__api__SenderRef_sent_at_impl(ptr, rust_vec_len, data_len),
+        73 => wire__crate__api__daemon_is_loopback_impl(ptr, rust_vec_len, data_len),
+        74 => wire__crate__api__daemon_token_impl(ptr, rust_vec_len, data_len),
+        75 => wire__crate__api__daemon_url_impl(ptr, rust_vec_len, data_len),
+        76 => wire__crate__api__forget_daemon_impl(ptr, rust_vec_len, data_len),
+        77 => wire__crate__api__load_prefs_impl(ptr, rust_vec_len, data_len),
+        80 => wire__crate__api__remember_daemon_impl(ptr, rust_vec_len, data_len),
+        81 => wire__crate__api__save_pref_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -4443,6 +4507,13 @@ impl SseEncode for serde_json::Value {
 }
 
 impl SseEncode for StreamSink<String, flutter_rust_bridge::for_generated::SseCodec> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        unimplemented!("")
+    }
+}
+
+impl SseEncode for StreamSink<(), flutter_rust_bridge::for_generated::SseCodec> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         unimplemented!("")

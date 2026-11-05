@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:ride_gui/app_state.dart';
 import 'package:ride_gui/src/rust/api.dart' as rust;
 
@@ -280,6 +282,12 @@ class FakeRow implements rust.RowView {
 
   @override
   bool get isDisposed => false;
+
+  /// A row a test draws is not watched: nothing writes its document here, and
+  /// what replaces its view is what marks it changed. The stream opens, says
+  /// nothing, and closes when the row does.
+  @override
+  Stream<void> watch() => const Stream<void>.empty();
 }
 
 /// A part as a test writes it, in the keys the row model used to carry.
@@ -374,30 +382,77 @@ FakeRow rowOf(Map<String, dynamic> row) {
 class FakeRide extends Ride {
   final Map<String, FakeRow> views = {};
 
-  /// The rows whose view changed and has not been read yet.
-  final Set<String> _changed = {};
-
-  /// A view written here is a row that changed: the screen is told, and the
-  /// frame after it reads the row again.
+  /// A view written here is a row that moved: the row watching it is told, as
+  /// the document tells the one row whose record it wrote.
   void draw(String id, FakeRow view) {
     views[id] = view;
-    _changed.add(id);
+    _watchers[id]?.add(null);
   }
 
-  /// Replaces a row's view without saying it changed — what a test does when
-  /// it wants the screen to keep what it drew.
+  /// Replaces a row's view without telling anyone — what a test does when it
+  /// wants the screen to keep what it drew.
   void hold(String id, FakeRow view) => views[id] = view;
 
-  @override
-  bool moved(String id) => _changed.contains(id);
+  /// The rows being watched, by id: one row each, as the document has.
+  final Map<String, StreamController<void>> _watchers = {};
 
-  @override
-  bool takeMoved(String id) => _changed.remove(id);
+  /// The handles handed out, by row id: the screen keeps the one it was
+  /// given, so a second one here would be a second watch on the same row.
+  final Map<String, _WatchedRow> _handles = {};
 
   @override
   rust.RowView? rowView(int index) {
     final id = rowIdAt(index);
     if (id == null) return null;
-    return views[id];
+    if (views[id] == null) return null;
+    return _handles.putIfAbsent(
+      id,
+      () => _WatchedRow(id, this, _controllerFor(id)),
+    );
   }
+
+  StreamController<void> _controllerFor(String id) {
+    return _watchers.putIfAbsent(
+      id,
+      () => StreamController<void>.broadcast(
+        onCancel: () => _watchers.remove(id),
+      ),
+    );
+  }
+}
+
+/// A row a test writes, watched: the stream is the row's own, and what is
+/// drawn is whatever the test last wrote under that id.
+class _WatchedRow implements rust.RowView {
+  _WatchedRow(this._id, this._ride, this._wakes);
+
+  final String _id;
+  final FakeRide _ride;
+  final StreamController<void> _wakes;
+
+  FakeRow get _held => _ride.views[_id]!;
+
+  @override
+  String id() => _id;
+
+  @override
+  List<rust.ImageRef> images() => _held.images();
+
+  @override
+  List<rust.PartView> parts() => _held.parts();
+
+  @override
+  String role() => _held.role();
+
+  @override
+  rust.SenderRef? sender() => _held.sender();
+
+  @override
+  Stream<void> watch() => _wakes.stream;
+
+  @override
+  void dispose() {}
+
+  @override
+  bool get isDisposed => false;
 }

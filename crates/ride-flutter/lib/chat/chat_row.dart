@@ -18,6 +18,7 @@ class ChatRow extends StatefulWidget {
     super.key,
     required this.ride,
     required this.row,
+    this.read = 0,
     this.hideSender = false,
     this.onToggleThinking,
     this.onToggleTool,
@@ -27,6 +28,10 @@ class ChatRow extends StatefulWidget {
   final Ride ride;
   final rust.RowView row;
   final bool hideSender;
+
+  /// How many times the row was told it moved. The handle is the record and
+  /// does not change, so this is what says the row was read again.
+  final int read;
 
   /// Opens or closes a thinking block; the list anchors the row around it.
   final void Function(String row, int block)? onToggleThinking;
@@ -67,9 +72,9 @@ class _ChatRowState extends State<ChatRow> {
   @override
   void didUpdateWidget(ChatRow old) {
     super.didUpdateWidget(old);
-    // The handle is a new value whenever the row moved; an equal one is the
-    // row this state already read.
-    if (!identical(widget.row, old.row)) _readHandle();
+    // The handle is the record and does not change between reads; what it
+    // holds does, and this is what says the row was told so.
+    if (old.read != widget.read) _readHandle();
   }
 
   void _readHandle() {

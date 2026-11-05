@@ -83,19 +83,16 @@ class _ToolRide extends FakeRide {
     for (var at = 0; at < messages; at++) {
       final id = 'r$at';
       rowsForTest = [...rowsForTest, id];
-      views[id] = _view(at, _toolAt, output, open: false);
+      views[id] = _view(at, _toolAt, output);
     }
   }
 
   final int _toolAt;
   late final String output;
 
-  static FakeRow _view(
-    int at,
-    int toolAt,
-    String output, {
-    required bool open,
-  }) {
+  /// A row whose call carries its answer whether or not it is unfolded: the
+  /// document holds it, and the fold is the screen's.
+  static FakeRow _view(int at, int toolAt, String output) {
     return rowOf({
       'id': 'r$at',
       'role': 'assistant',
@@ -109,7 +106,7 @@ class _ToolRide extends FakeRide {
             'target': 'ls',
             'arguments': 'ls',
             'call': 'c$at',
-            'output': open ? output : null,
+            'output': output,
           },
         {'kind': 'markdown', 'text': 'Message $at'},
       ],
@@ -127,7 +124,7 @@ class _ToolRide extends FakeRide {
     if (at == null) return;
     final open = !_open.remove(row);
     if (open) _open.add(row);
-    draw(row, _view(at, _toolAt, output, open: open));
+    draw(row, _view(at, _toolAt, output));
     notifyListeners();
   }
 }
@@ -796,20 +793,25 @@ void main() {
     await tester.pumpWidget(app(ride));
     await tester.pumpAndSettle();
 
-    Map<String, Widget> drawn() => {
+    Map<String, String> drawn() => {
       for (final element in find.byType(ChatRow).evaluate())
-        (element.widget as ChatRow).row.id(): element.widget,
+        (element.widget as ChatRow).row.id(): (element.widget as ChatRow).row
+            .parts()
+            .map((part) => part.text() ?? '')
+            .join(''),
     };
     final before = drawn();
 
     ride.draw('r3', plainRow('r3', 'changed'));
-    ride.notifyListeners();
     await tester.pump();
+    await tester.pumpAndSettle();
 
     final after = drawn();
-    expect(identical(before['r0'], after['r0']), isTrue);
-    expect(identical(before['r1'], after['r1']), isTrue);
-    expect(identical(before['r3'], after['r3']), isFalse);
+    // The row that moved says what it now holds; the ones that did not are
+    // what they were.
+    expect(after['r3'], contains('changed'));
+    expect(after['r0'], before['r0']);
+    expect(after['r1'], before['r1']);
   });
 
   testWidgets('a rewind shows while the reader is away', (tester) async {

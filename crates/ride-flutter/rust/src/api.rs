@@ -387,6 +387,7 @@ impl Gui {
             client: self.inner.client.clone(),
             agent,
             id,
+            handle: self.inner.handle.clone(),
         })
     }
 
@@ -812,6 +813,9 @@ pub struct RowView {
     client: DaemonClient,
     agent: String,
     id: Uuid,
+    /// Where a watch on this row runs: the same runtime the streams and the
+    /// forwarding tasks already run on.
+    handle: Handle,
 }
 
 impl RowView {
@@ -869,6 +873,46 @@ impl RowView {
         self.shaped()
             .map(|row| row.parts.into_iter().map(PartView).collect())
             .unwrap_or_default()
+    }
+
+    /// Announces this row whenever its record moves.
+    ///
+    /// What is watched is the record's own map, so an answer taking sixty
+    /// writes a second wakes that answer and no other row: the document is
+    /// never asked who moved, because only the row that did is listening.
+    ///
+    /// The stream ends when the sink is dropped — when the row holding it is
+    /// gone — and the watch ends with it.
+    pub fn watch(&self, sink: StreamSink<()>) {
+        // A row is the record and the live state beside it: what its answer
+        // came to, and whether it is the one being written. Both live beside
+        // the record, so both are watched.
+        let mut history = self.client.history();
+        let rows = self.client.prompts.clone();
+        let agent = self.agent.clone();
+        let id = self.id;
+        let notify = sink.clone();
+        // Told once as it opens, so a row already drawn is drawn without
+        // waiting for the next thing to happen.
+        if sink.add(()).is_err() {
+            return;
+        }
+        let Some(watched) = rows.watch_record(&agent, id, move || {
+            let _ = notify.add(());
+        }) else {
+            return;
+        };
+        self.handle.spawn(async move {
+            // The live state moves without the record moving — an answer that
+            // stopped, a call that started — and a row draws it, so it is told
+            // too. A token moves neither, and a token is most of what arrives.
+            while history.changed().await.is_ok() {
+                if sink.add(()).is_err() {
+                    break;
+                }
+            }
+            drop(watched);
+        });
     }
 }
 

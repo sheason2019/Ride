@@ -43,7 +43,8 @@ use crate::store::model::{characters, prompts};
 use base64::Engine;
 use chrono::{DateTime, Utc};
 use loro::{
-    Container, ExportMode, LoroDoc, LoroList, LoroMap, LoroText, Subscription, VersionVector,
+    Container, ContainerTrait, ExportMode, LoroDoc, LoroList, LoroMap, LoroText, Subscription,
+    VersionVector,
 };
 use ride_ai::{ContentBlock, ImageSource, PromptDelta, Thinking, ToolCall, ToolResult};
 use serde::{Deserialize, Serialize};
@@ -1887,6 +1888,22 @@ impl ConversationView {
     /// The record `id`, if the conversation holds it.
     pub fn record(&self, id: Uuid) -> Option<prompts::Model> {
         record_in(&self.doc, &id.to_string())
+    }
+
+    /// Tells `wake` when record `id` changes, and when nothing else does.
+    ///
+    /// Subscribed to the record's own map, not the document: a screen with
+    /// thirty rows open is thirty subscriptions that wake one row each, where
+    /// one subscription on the document wakes all thirty to find out that
+    /// none of them moved. A record the conversation does not hold is not
+    /// watched, and the `None` says so.
+    pub fn watch_record(
+        &self,
+        id: Uuid,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Option<loro::Subscription> {
+        let map = record_map_of(&self.doc, &id.to_string())?;
+        Some(self.doc.subscribe(&map.id(), Arc::new(move |_| wake())))
     }
 
     /// At most `limit` records, oldest first: those just before `before`, or
