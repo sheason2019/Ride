@@ -39,16 +39,11 @@ impl Store<()> for Memory {
     fn record<'a>(&'a mut self, change: Change<'a, ()>) -> BoxFuture<'a, Result<(), String>> {
         let ended = match &change {
             Change::Appended { entry, .. } | Change::Rewritten(entry) => entry.thinking_ended_at,
-            Change::Reset(_) => None,
         };
         self.thinking_ends.lock().unwrap().push(ended);
         let kept = match change {
             Change::Appended { entry, after } => Kept::Appended(entry.body.clone(), after),
             Change::Rewritten(entry) => Kept::Rewritten(entry.id, entry.state),
-            Change::Reset(_) if self.refuses_resets => {
-                return Box::pin(async { Err("refused".to_string()) });
-            }
-            Change::Reset(entries) => Kept::Reset(entries.iter().map(|entry| entry.id).collect()),
         };
         self.kept.lock().unwrap().push(kept);
         Box::pin(async { Ok(()) })
@@ -231,77 +226,6 @@ async fn the_newest_of_the_inbox_is_taken_back_first() {
 }
 
 #[tokio::test]
-async fn a_reset_waits_for_no_run_and_leaves_nothing_queued() {
-    let store = Memory::default();
-    let agent = Agent::spawn(vec![], stuck, store.clone(), ())
-        .await
-        .unwrap();
-    agent.send(prompt("hi")).await.unwrap();
-    assert!(matches!(agent.reset(vec![]).await, Err(AgentError::Busy)));
-
-    agent.interrupt().await;
-    let seed = vec![Entry::new(Body::Notice(Notice::Interrupted), None)];
-    let head = seed[0].id;
-    agent.reset(seed).await.unwrap();
-    assert_eq!(agent.status(), Status::Idle);
-    assert_eq!(queued(&agent).await, 0);
-    assert_eq!(
-        agent.inspect(|agent| agent.head()).await.unwrap(),
-        Some(head)
-    );
-    assert_eq!(store.kept().last(), Some(&Kept::Reset(vec![head])));
-}
-
-#[tokio::test]
-async fn the_context_is_the_last_answer_counted_and_none_past_a_compaction() {
-    let usage = Usage {
-        input_tokens: Some(10),
-        output_tokens: Some(5),
-        cache_read_tokens: None,
-        cache_write_tokens: Some(0),
-    };
-    let text = |text: &str| vec![ContentBlock::Text { text: text.into() }];
-    let mut answer = Entry::new(
-        Body::Provider(Prompt::new(Role::Assistant, text("hi"))),
-        None,
-    );
-    answer.usage = Some(usage);
-    let after = Entry::new(Body::Provider(Prompt::new(Role::User, text("more"))), None);
-    let (events, mut heard) = broadcast::channel(64);
-    let agent = Agent::spawn(vec![answer.clone(), after], stuck, (), events)
-        .await
-        .unwrap();
-    assert_eq!(agent.context(), Some(usage));
-
-    let mut summary = Entry::new(Body::Compaction(Compaction { content: text("s") }), None);
-    summary.usage = Some(usage);
-    agent.reset(vec![answer, summary]).await.unwrap();
-    assert_eq!(agent.context(), None);
-    let mut told = Vec::new();
-    while let Ok(event) = heard.try_recv() {
-        if let Event::Context(context) = event {
-            told.push(context);
-        }
-    }
-    assert_eq!(told, [None]);
-}
-
-#[tokio::test]
-async fn a_change_the_store_refuses_is_left_unmade() {
-    let store = Memory {
-        refuses_resets: true,
-        ..Memory::default()
-    };
-    let agent = Agent::spawn(vec![], stuck, store, ()).await.unwrap();
-    let seed = vec![Entry::new(Body::Notice(Notice::Interrupted), None)];
-    assert!(matches!(
-        agent.reset(seed).await,
-        Err(AgentError::Unrecorded(_))
-    ));
-    assert!(bodies(&agent).await.is_empty());
-}
-
-#[tokio::test]
 async fn a_history_that_owes_tool_results_is_answered_first() {
     let call = ContentBlock::ToolCall(ToolCall {
         id: "c1".into(),
@@ -416,5 +340,4 @@ async fn a_closed_agent_takes_nothing_more() {
         agent.send(prompt("late")).await,
         Err(AgentError::Closed)
     ));
-    assert!(matches!(agent.reset(vec![]).await, Err(AgentError::Closed)));
 }

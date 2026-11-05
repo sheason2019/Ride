@@ -224,16 +224,5 @@ mod tests {
         .unwrap();
         let cast = ride.narrator_characters(&narrator.id).await.unwrap();
         assert_eq!(cast[0].persona.as_deref(), Some("Bold"));
-
-        // What a rewind leaves is what the document holds: a save whose
-        // document goes back to before the change reads the earlier card.
-        let agent = ride.narrator(&narrator.id).await.unwrap();
-        agent.history().truncate(None).await.unwrap();
-        assert!(
-            ride.narrator_characters(&narrator.id)
-                .await
-                .unwrap()
-                .is_empty()
-        );
     }
 }

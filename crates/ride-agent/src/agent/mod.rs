@@ -151,11 +151,6 @@ enum Command<M> {
     ),
     Interrupt(oneshot::Sender<bool>),
     Withdraw(oneshot::Sender<Option<Ask<M>>>),
-    Reset(
-        Vec<Entry<M>>,
-        Option<String>,
-        oneshot::Sender<Result<(), AgentError>>,
-    ),
     Resume(Vec<ToolResult>, oneshot::Sender<Result<(), AgentError>>),
     /// A record to append without starting a run: a cue the agent reads on
     /// its next turn.
@@ -258,27 +253,6 @@ impl<M: Clone + Send + Sync + 'static> Agent<M> {
         self.inspect(|view| view.queue.iter().map(|queued| queued.id).collect())
             .await
             .unwrap_or_default()
-    }
-
-    /// Replaces the history with `entries`, already kept up to their last,
-    /// with nothing queued; the tool calls it leaves unanswered are answered.
-    /// Refused while a run is in flight.
-    pub async fn reset(&self, entries: Vec<Entry<M>>) -> Result<(), AgentError> {
-        let reset = self.ask(|reply| Command::Reset(entries, None, reply)).await;
-        reset.unwrap_or(Err(AgentError::Closed))
-    }
-
-    /// Like [`Agent::reset`], but leaves the tool call `waiting` for
-    /// [`Agent::resume`]: what a question rolled back to is answered again.
-    pub async fn reset_waiting(
-        &self,
-        entries: Vec<Entry<M>>,
-        waiting: &str,
-    ) -> Result<(), AgentError> {
-        let reset = self
-            .ask(|reply| Command::Reset(entries, Some(waiting.to_string()), reply))
-            .await;
-        reset.unwrap_or(Err(AgentError::Closed))
     }
 
     /// Gives `result` to the tool call it answers, answers the calls the

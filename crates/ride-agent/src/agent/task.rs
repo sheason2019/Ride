@@ -253,9 +253,6 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
                 }
                 let _ = reply.send(withdrawn.map(|(_, ask)| ask));
             }
-            Command::Reset(entries, waiting, reply) => {
-                let _ = reply.send(self.reset(entries, waiting.as_deref()).await);
-            }
             Command::Resume(results, reply) => {
                 let _ = reply.send(self.resume(results).await);
             }
@@ -311,30 +308,6 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
             self.set_status(Status::Idle);
         }
         Ok(id)
-    }
-
-    async fn reset(
-        &mut self,
-        entries: Vec<Entry<M>>,
-        waiting: Option<&str>,
-    ) -> Result<(), AgentError> {
-        if self.closed {
-            return Err(AgentError::Closed);
-        }
-        if self.run.is_some() {
-            return Err(AgentError::Busy);
-        }
-        let change = Change::Reset(&entries);
-        self.store
-            .record(change)
-            .await
-            .map_err(AgentError::Unrecorded)?;
-        self.history = entries;
-        self.queue.clear();
-        self.observer.observe(&Event::Reset { head: self.head() });
-        self.set_context(entry::context(&self.history));
-        self.set_status(Status::Idle);
-        self.recover(waiting).await
     }
 
     fn start(&mut self) {

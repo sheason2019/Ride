@@ -387,14 +387,6 @@ impl History {
         self.conversation.characters()
     }
 
-    /// Ends the conversation at `at`, or at nothing: what a rewind leaves.
-    pub(crate) async fn truncate(&self, at: Option<Uuid>) -> Result<(), RideError> {
-        if let Some(at) = at {
-            self.record_at(at).await?;
-        }
-        self.conversation.truncate(at).await
-    }
-
     /// Adds the record `id`, sent by `sender`, after the end, and makes it
     /// the end.
     #[cfg(test)]
@@ -743,23 +735,6 @@ mod tests {
 
         assert!(history.draft_end().unwrap());
         assert!(history.draft().is_none());
-    }
-
-    #[tokio::test]
-    async fn the_chain_follows_the_head_back_through_parents() {
-        let ride = Ride::bare().await;
-        let alice = agent(&ride, "alice").await;
-        let first = push(&alice, "one").await;
-        let second = push(&alice, "two").await;
-        assert_eq!(second.parent_id, Some(first.id));
-        assert_eq!(chain(&alice).await, [first.clone(), second]);
-
-        alice.history().truncate(Some(first.id)).await.unwrap();
-        let branch = push(&alice, "branch").await;
-        assert_eq!(chain(&alice).await, [first, branch]);
-
-        alice.history().truncate(None).await.unwrap();
-        assert!(chain(&alice).await.is_empty());
     }
 
     #[tokio::test]

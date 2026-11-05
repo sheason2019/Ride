@@ -30,10 +30,6 @@ impl Store<SenderInfo> for Journal {
                     self.history.insert(prompt::record(entry, after)).await
                 }
                 Change::Rewritten(entry) => self.history.rewrite(prompt::record(entry, None)).await,
-                Change::Reset(entries) => {
-                    let end = entries.last().map(|entry| entry.id);
-                    self.history.truncate(end).await
-                }
             };
             kept.map_err(|err| {
                 let agent_id = &self.agent_id;

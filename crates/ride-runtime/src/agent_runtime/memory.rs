@@ -91,16 +91,6 @@ mod tests {
             )
             .await
             .unwrap();
-        let abandoned = a
-            .history()
-            .append(
-                Uuid::now_v7(),
-                None,
-                Prompt::Provider(ride_ai::Prompt::new(Role::User, text("abandoned"))),
-            )
-            .await
-            .unwrap();
-        a.history().truncate(Some(original.id)).await.unwrap();
         let summary = a
             .history()
             .append(
@@ -132,9 +122,12 @@ mod tests {
             serde_json::from_str::<Prompt>(&content).unwrap(),
             original.prompt
         );
+        // A record the summary does not name is not on the chain the summary
+        // reads through: what it holds is still there, but not from here.
+        // A record the conversation never held cannot be reviewed.
         assert!(
             a.history()
-                .memory_read(abandoned.id, 0, 4000)
+                .memory_read(Uuid::now_v7(), 0, 4000)
                 .await
                 .is_err()
         );

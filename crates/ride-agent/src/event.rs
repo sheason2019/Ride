@@ -84,6 +84,4 @@ pub enum Change<'a, M> {
     /// The head, an answer or a summary being written, ended as `entry`: it
     /// joins the history whole.
     Rewritten(&'a Entry<M>),
-    /// The history was replaced by these entries; the last is the head.
-    Reset(&'a [Entry<M>]),
 }

@@ -74,33 +74,6 @@ const SNAPSHOT_WINDOW: Duration = Duration::from_secs(1);
 /// oldest first, naming it and the version before it. Keeping a record stops
 /// the revert at the mark of the one after it — and the marks of what goes
 /// are taken with it, since they come before what they name.
-const MARKS: &str = "marks";
-/// The version a rewind that keeps `at` and drops what came after it stops
-/// at: the version just before the record that follows `at`. None when
-/// nothing follows it.
-///
-/// What follows is read in the conversation's own order — each row, with the
-/// results its call returned behind it — and not from `order`, which is the
-/// rows alone: a tool result is still a record a rewind may stop at, and the
-/// record after it is the one whose mark the revert begins at.
-fn stop_of(doc: &LoroDoc, at: Uuid) -> Result<Option<VersionVector>, RideError> {
-    let order = record_ids_of(doc);
-    let at = at.to_string();
-    let end = order
-        .iter()
-        .position(|id| *id == at)
-        .ok_or_else(|| RideError::Corrupt(format!("conversation has no record `{at}`")))?;
-    let marks = marks_of(doc);
-    if let Some(next) = order.get(end + 1) {
-        let mark = marks.get(next).ok_or_else(|| {
-            RideError::Corrupt(format!("conversation has no mark for record `{next}`"))
-        })?;
-        return Ok(Some(mark.from.clone()));
-    }
-    // Nothing came after it as a record: what follows is whatever was
-    // written after its own write ended.
-    Ok(marks.get(&at).and_then(|mark| mark.to.clone()))
-}
 
 /// The records themselves, by id: each a map of its own.
 const RECORDS: &str = "records";
@@ -363,7 +336,8 @@ impl Conversation {
             move || {
                 let (doc, logged) = read_doc(&dir)?;
                 let migrated = migrate_results(&doc, &dir)?;
-                Ok::<_, RideError>((doc, logged, migrated))
+                let dropped = drop_marks(&doc, &dir)?;
+                Ok::<_, RideError>((doc, logged, migrated || dropped))
             }
         })
         .await
@@ -397,18 +371,14 @@ impl Conversation {
 
     /// Appends `record` to the conversation's end. An answer or a summary
     /// joins as it starts being written: the rows that stream into it from
-    /// here on are its content. A message a person sent is marked first: the
-    /// version before it is where a rewind to it goes back to.
+    /// here on are its content.
     pub(crate) async fn append(&self, record: &prompts::Model) -> Result<(), RideError> {
         let id = record.id.to_string();
-        self.mark(&id)?;
         self.store(&id, record)?;
         self.list(&id, record)?;
         if record.state == super::State::Writing {
             self.draft_start(&id)?;
         }
-        self.doc.commit();
-        self.close_mark(&id)?;
         self.doc.commit();
         self.persist().await
     }
@@ -503,39 +473,8 @@ impl Conversation {
             }
         }
         self.doc.commit();
-        // The answer's own write ends here: a rewind to it keeps it whole,
-        // however much streamed into it after it was appended.
-        self.close_mark(&id)?;
         self.doc.commit();
         Ok(())
-    }
-
-    /// Ends the conversation at `at`, or clears it: a rewind. What came after
-    /// stays in the document's history, undone, as a Loro revert leaves it.
-    pub(crate) async fn truncate(&self, at: Option<Uuid>) -> Result<(), RideError> {
-        let Some(at) = at else {
-            // Nothing is left of the conversation or of what it wrote.
-            return self.replace(&[]).await;
-        };
-        // What follows `at` begins at the next record's mark: reverting to it
-        // keeps `at` whole, side effects and all.
-        let Some(vv) = self.after(at)? else {
-            return Ok(());
-        };
-        if self.doc.state_vv() == vv {
-            return Ok(());
-        }
-        self.doc
-            .revert_to(&self.doc.vv_to_frontiers(&vv))
-            .map_err(corrupt)?;
-        self.doc.commit();
-        // What the revert took may have been the record the conversation ended
-        // at: the end is read off what is left, once, here — a rewind is not a
-        // write of a record, and an append after it must still see where the
-        // conversation stands.
-        note_last_of(&self.doc)?;
-        self.doc.commit();
-        self.write_durable_now().await
     }
 
     /// Writes `snapshot` as the whole conversation kept under `dir`: a save
@@ -551,6 +490,7 @@ impl Conversation {
         // rewritten here, as an open rewrites one, so the file this leaves is
         // the shape this version writes.
         migrate_results(&doc, &dir)?;
+        drop_marks(&doc, &dir)?;
         let conversation = Self {
             doc: Arc::new(doc),
             dir,
@@ -559,63 +499,6 @@ impl Conversation {
             writer: Writer::start(),
         };
         conversation.write_durable_now().await
-    }
-
-    /// Replaces the whole conversation with `records`, oldest first: what an
-    /// import leaves.
-    pub(crate) async fn replace(&self, records: &[prompts::Model]) -> Result<(), RideError> {
-        self.doc.get_map(WRITING).clear().map_err(corrupt)?;
-        // Nothing of what the conversation wrote is left: its log, its cast,
-        // the self it kept and where its messages began go with the records.
-        self.doc.get_list(LOGS).clear().map_err(corrupt)?;
-        self.doc.get_list(MARKS).clear().map_err(corrupt)?;
-        for key in [CAST, MEMORY_TREE, PERSONA_STATE] {
-            self.doc.get_map(key).clear().map_err(corrupt)?;
-        }
-        let order = self.doc.get_list("order");
-        let len = order.len();
-        if len > 0 {
-            order.delete(0, len).map_err(corrupt)?;
-        }
-        let map = self.doc.get_map(RECORDS);
-        let mut held = Vec::new();
-        map.for_each(|id, _| held.push(id.to_string()));
-        for id in held {
-            map.delete(&id).map_err(corrupt)?;
-        }
-        // What the import has written so far, which is what tells a result
-        // following its call from one that does not: a record always joins
-        // the conversation's end and names the record before it, so a result
-        // whose call the import wrote just before it follows that call.
-        let mut written: HashSet<String> = HashSet::new();
-        for record in records {
-            let id = record.id.to_string();
-            self.mark(&id)?;
-            self.store(&id, record)?;
-            // A result is listed by its call only when the call is the record
-            // the import wrote just before it, since a result always follows
-            // its call: one that names a record written later keeps its place
-            // among the rows instead.
-            match self.follows_call_in(record, &written) {
-                Some(call) => self.push_result(&call, &id)?,
-                None => order.push(id.clone()).map_err(corrupt)?,
-            }
-            self.doc
-                .get_map(LAST)
-                .insert(LAST, id.as_str())
-                .map_err(corrupt)?;
-            written.insert(id.clone());
-            self.doc.commit();
-            self.close_mark(&id)?;
-            self.doc.commit();
-        }
-        // The conversation ends at the last record the import brought, and
-        // at nothing when it brought none.
-        if records.is_empty() {
-            self.doc.get_map(LAST).clear().map_err(corrupt)?;
-            self.doc.commit();
-        }
-        self.write_durable_now().await
     }
 
     /// [`Self::follows_call`] for an import: what the document ends at is the
@@ -1242,58 +1125,6 @@ impl Conversation {
         Ok(())
     }
 
-    /// Marks where `id` begins: the version before it, so a rewind that keeps
-    /// the record before it stops exactly there.
-    fn mark(&self, id: &str) -> Result<(), RideError> {
-        let Some(vv) = self.doc.frontiers_to_vv(&self.doc.state_frontiers()) else {
-            return Ok(());
-        };
-        let marks = self.doc.get_list(MARKS);
-        let entry = marks.push_container(LoroMap::new()).map_err(corrupt)?;
-        entry.insert("record", id).map_err(corrupt)?;
-        let from = entry.ensure_mergeable_map("from").map_err(corrupt)?;
-        put_version(&from, &vv)
-    }
-
-    /// Marks where `id`'s own write ends: the version a rewind to it stops at
-    /// when nothing came after it as a record.
-    fn close_mark(&self, id: &str) -> Result<(), RideError> {
-        let Some(vv) = self.doc.frontiers_to_vv(&self.doc.state_frontiers()) else {
-            return Ok(());
-        };
-        let marks = self.doc.get_list(MARKS);
-        for at in 0..marks.len() {
-            let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = marks.get(at)
-            else {
-                continue;
-            };
-            let Some(loro::ValueOrContainer::Value(loro::LoroValue::String(record))) =
-                entry.get("record")
-            else {
-                continue;
-            };
-            if record.as_str() != id {
-                continue;
-            }
-            let to = entry.ensure_mergeable_map("to").map_err(corrupt)?;
-            return put_version(&to, &vv);
-        }
-        Ok(())
-    }
-
-    /// The version just before what follows `at`: where a revert that keeps
-    /// `at` and drops the rest stops. None when nothing follows it.
-    ///
-    /// What follows is read in the conversation's own order — each row, with
-    /// the results its call returned behind it — and not from `order`, which
-    /// is the rows alone: a tool result is still a record a rewind may stop
-    /// at, and the record after it is the one whose mark the revert begins
-    /// at. That is the same answer `order` gave when the results were listed
-    /// there, which is what a rewind to a result kept relying on.
-    fn after(&self, at: Uuid) -> Result<Option<VersionVector>, RideError> {
-        stop_of(&self.doc, at)
-    }
-
     /// Keeps what the document took: the snapshot rewritten whole, now, for
     /// the caller to go on with it on disk. A message, a mark, a memory —
     /// what a crash must not lose — waits for the write; the stream of an
@@ -1537,6 +1368,25 @@ fn import_log(doc: &LoroDoc, path: &Path) -> Result<(), RideError> {
 /// The snapshot as it stood is kept beside the new one first — a migration
 /// that went wrong is then a file away, not a conversation lost — and only
 /// when no backup is there already, so a second open rewrites nothing.
+/// Takes the marks a rewind left out of the document: nothing reads them.
+///
+/// A mark recorded where each message began, so a rewind could go back to it.
+/// Rewind is gone — from the client, from the protocol, from the runtime — and
+/// a mark is now a write per append that nothing reads, on a document every
+/// side syncs. What a conversation keeps is what it is read by; this is not
+/// one of those things.
+fn drop_marks(doc: &LoroDoc, dir: &Path) -> Result<bool, RideError> {
+    let marks = doc.get_list("marks");
+    let len = marks.len();
+    if len == 0 {
+        return Ok(false);
+    }
+    backup_before_results(doc, dir)?;
+    marks.delete(0, len).map_err(corrupt)?;
+    doc.commit();
+    Ok(true)
+}
+
 fn migrate_results(doc: &LoroDoc, dir: &Path) -> Result<bool, RideError> {
     let order = doc.get_list("order");
     let ids = order_ids_of(doc);
@@ -1641,71 +1491,6 @@ fn call_of_in(doc: &LoroDoc, id: &str) -> Option<String> {
         .to_string();
     record_map_of(doc, &call)?;
     Some(call)
-}
-
-/// A peer to a count, written into the mark `map` holds.
-fn put_version(map: &LoroMap, vv: &VersionVector) -> Result<(), RideError> {
-    for (peer, count) in vv.iter() {
-        map.insert(&peer.to_string(), loro::LoroValue::I64(i64::from(*count)))
-            .map_err(corrupt)?;
-    }
-    Ok(())
-}
-
-/// The mark `map` holds: a peer to a count.
-fn mark_of(map: &LoroMap) -> VersionVector {
-    let mut vv = VersionVector::default();
-    map.for_each(|peer, count| {
-        let loro::ValueOrContainer::Value(loro::LoroValue::I64(count)) = count else {
-            return;
-        };
-        if let Ok(peer) = peer.parse::<u64>() {
-            vv.insert(peer, count as i32);
-        }
-    });
-    vv
-}
-
-/// Where a record begins and where its own write ends.
-struct Mark {
-    /// The version before the record: what a rewind to the one before it
-    /// stops at.
-    from: VersionVector,
-    /// The version its own write ended at, once it has: what a rewind to it
-    /// stops at when nothing came after it as a record.
-    to: Option<VersionVector>,
-}
-
-/// Where each message begins, by record id, as the marks' list holds it.
-fn marks_of(doc: &LoroDoc) -> BTreeMap<String, Mark> {
-    let mut marks = BTreeMap::new();
-    let list = doc.get_list(MARKS);
-    for at in 0..list.len() {
-        let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = list.get(at) else {
-            continue;
-        };
-        let Some(loro::ValueOrContainer::Value(loro::LoroValue::String(record))) =
-            entry.get("record")
-        else {
-            continue;
-        };
-        let Some(loro::ValueOrContainer::Container(Container::Map(from))) = entry.get("from")
-        else {
-            continue;
-        };
-        let to = match entry.get("to") {
-            Some(loro::ValueOrContainer::Container(Container::Map(to))) => Some(mark_of(&to)),
-            _ => None,
-        };
-        marks.insert(
-            record.to_string(),
-            Mark {
-                from: mark_of(&from),
-                to,
-            },
-        );
-    }
-    marks
 }
 
 /// What the answer being written is at, as far as its open block goes.
@@ -3225,24 +3010,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_rewind_leaves_a_snapshot_that_does_not_replay_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let conversation = Conversation::open(dir.path()).await.unwrap();
-        conversation.append(&record(1)).await.unwrap();
-        conversation.append(&record(2)).await.unwrap();
-        conversation
-            .truncate(Some(Uuid::from_u128(1)))
-            .await
-            .unwrap();
-        // The revert cannot be told apart from the log it undoes.
-        assert!(!dir.path().join(UPDATES).exists());
-
-        let reopened = Conversation::open(dir.path()).await.unwrap();
-        let ids: Vec<Uuid> = reopened.entries().iter().map(|r| r.id).collect();
-        assert_eq!(ids, [Uuid::from_u128(1)]);
-    }
-
     /// A conversation whose results are listed by their call reads exactly as
     /// it did when they were rows of `order`: the same records, in the same
     /// order, each still naming the record it answers.
@@ -3348,48 +3115,6 @@ mod tests {
     /// The record the document ends at is kept in step with the conversation
     /// by every write that moves its end: an append, an import, and a rewind
     /// that takes the end away.
-    #[tokio::test]
-    async fn the_end_the_document_keeps_follows_every_move_of_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let conversation = Conversation::open(dir.path()).await.unwrap();
-        let last = |conversation: &Conversation| text_of(&conversation.doc.get_map(LAST), LAST);
-
-        conversation.append(&record(1)).await.unwrap();
-        conversation.append(&record(2)).await.unwrap();
-        conversation.append(&tool_result(3, 2)).await.unwrap();
-        assert_eq!(last(&conversation), Some(Uuid::from_u128(3).to_string()));
-
-        // A rewind past the result leaves the conversation ending at its call.
-        conversation
-            .truncate(Some(Uuid::from_u128(2)))
-            .await
-            .unwrap();
-        assert_eq!(last(&conversation), Some(Uuid::from_u128(2).to_string()));
-        // So the next record appended is placed against what is left.
-        conversation.append(&record(4)).await.unwrap();
-        assert_eq!(last(&conversation), Some(Uuid::from_u128(4).to_string()));
-
-        // A rewind to nothing empties it, and the end goes with it.
-        conversation.truncate(None).await.unwrap();
-        assert_eq!(last(&conversation), None);
-        assert!(conversation.entries().is_empty());
-        conversation.append(&record(5)).await.unwrap();
-        assert_eq!(last(&conversation), Some(Uuid::from_u128(5).to_string()));
-
-        // An import ends at the last record it brought.
-        conversation.truncate(None).await.unwrap();
-        conversation
-            .replace(&[record(6), record(7), tool_result(8, 7)])
-            .await
-            .unwrap();
-        assert_eq!(last(&conversation), Some(Uuid::from_u128(8).to_string()));
-        let ids: Vec<u128> = conversation
-            .entries()
-            .iter()
-            .map(|record| record.id.as_u128())
-            .collect();
-        assert_eq!(ids, [6, 7, 8]);
-    }
 
     /// A page and a lookup over a window that holds results answer what they
     /// answered when the results were rows: the same records, in the same
@@ -3441,6 +3166,39 @@ mod tests {
     /// A document written before results were listed by their call is
     /// rewritten on the first open, its old snapshot kept beside it, and it is
     /// not rewritten a second time.
+
+    /// The marks a rewind left are taken out of the document when it opens.
+    ///
+    /// Nothing reads them: rewind is gone from every side. What stays is a
+    /// list on a document every client syncs and every open reads, written
+    /// once per append by a runtime that no longer has a use for it.
+    #[tokio::test]
+    async fn the_marks_a_rewind_left_are_taken_out() {
+        let dir = tempfile::tempdir().unwrap();
+        // A document of the shape before this change: records, order, and a
+        // mark for every message.
+        let doc = LoroDoc::new();
+        let marks = doc.get_list("marks");
+        for at in 0..3 {
+            let entry = marks.push_container(LoroMap::new()).unwrap();
+            entry.insert("record", format!("r{at}")).unwrap();
+        }
+        doc.commit();
+        std::fs::write(
+            dir.path().join(SNAPSHOT),
+            doc.export(ExportMode::Snapshot).unwrap(),
+        )
+        .unwrap();
+
+        let conversation = Conversation::open(dir.path()).await.unwrap();
+        assert_eq!(
+            conversation.doc.get_list("marks").len(),
+            0,
+            "the marks are still there: nothing reads them and every append \
+             wrote one"
+        );
+    }
+
     #[tokio::test]
     async fn a_document_of_the_old_shape_is_rewritten_once() {
         let dir = tempfile::tempdir().unwrap();
@@ -3586,42 +3344,6 @@ mod tests {
                 "the window from {at} starts where the place is"
             );
         }
-    }
-
-    #[tokio::test]
-    async fn a_rewind_to_a_result_keeps_it_and_drops_what_followed() {
-        let dir = tempfile::tempdir().unwrap();
-        let conversation = Conversation::open(dir.path()).await.unwrap();
-        conversation.append(&record(1)).await.unwrap();
-        conversation.append(&record(2)).await.unwrap();
-        conversation.append(&tool_result(3, 2)).await.unwrap();
-        conversation.append(&tool_result(4, 3)).await.unwrap();
-        conversation.append(&record(5)).await.unwrap();
-
-        conversation
-            .truncate(Some(Uuid::from_u128(3)))
-            .await
-            .unwrap();
-        let ids: Vec<u128> = conversation
-            .entries()
-            .iter()
-            .map(|record| record.id.as_u128())
-            .collect();
-        assert_eq!(
-            ids,
-            [1, 2, 3],
-            "the result kept, the rest of the chain gone"
-        );
-
-        // The same, read back from the file.
-        let reopened = Conversation::open(dir.path()).await.unwrap();
-        let ids: Vec<u128> = reopened.entries().iter().map(|r| r.id.as_u128()).collect();
-        assert_eq!(ids, [1, 2, 3]);
-        // A result whose sibling went is still listed by its call.
-        assert_eq!(
-            result_ids_of(&reopened.doc, &Uuid::from_u128(2).to_string()),
-            [Uuid::from_u128(3).to_string()]
-        );
     }
 
     /// The conversation kept in the old shape, as one write of it: every
@@ -3885,49 +3607,6 @@ mod tests {
     /// but not the queue's mark — the mark sits older — so the mark is
     /// released, and the message goes out again: the run that was to answer
     /// it went with the records.
-    #[tokio::test]
-    async fn a_rewind_brings_a_taken_entry_back_to_be_sent() {
-        let dir = tempfile::tempdir().unwrap();
-        let conversation = Conversation::open(dir.path()).await.unwrap();
-        conversation.append(&record(1)).await.unwrap();
-        let entry = InboxEntry {
-            id: Uuid::from_u128(7),
-            content: vec![ContentBlock::Text {
-                text: "hello".into(),
-            }],
-            sent_at: Utc::now(),
-            taken: None,
-        };
-        let view = ConversationView::open(&conversation.snapshot().unwrap()).unwrap();
-        conversation
-            .apply_remote(&view.inbox_append(&entry).unwrap())
-            .await
-            .unwrap();
-        conversation
-            .inbox_mark_taken(&entry.id.to_string(), Utc::now())
-            .await
-            .unwrap();
-        // The queue took the message in: it became this record, and the
-        // take-in then took the entry out.
-        let message = record(2);
-        conversation.append(&message).await.unwrap();
-        conversation.inbox_take_out(&entry.id.to_string()).unwrap();
-
-        // The rewind to the message's own record: what its write took in is
-        // gone again, the take-in's removal with it — the entry comes back.
-        conversation.truncate(Some(message.id)).await.unwrap();
-        let held = conversation.inbox_entries();
-        assert_eq!(held.len(), 1, "the entry the undo brought back");
-        assert_eq!(held[0].id, entry.id);
-        assert!(held[0].taken.is_some(), "the mark sits older than it");
-
-        // The mark kept the message from being queued twice; the run it
-        // named is gone, so it goes back to be sent.
-        conversation.inbox_release_taken().await.unwrap();
-        let held = conversation.inbox_entries();
-        assert_eq!(held.len(), 1);
-        assert_eq!(held[0].taken, None, "waiting to be sent again");
-    }
 
     /// A restart opens an inbox whose marks wait on a queue that is gone:
     /// those go back to be sent, while the marks the queue of this pass
