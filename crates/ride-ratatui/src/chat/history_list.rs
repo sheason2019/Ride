@@ -799,28 +799,6 @@ pub(crate) mod fixtures {
         record.state = State::Writing;
         record
     }
-
-    /// What a screen is sent while `record` is written: its open block, and
-    /// the row whole.
-    pub fn draft(record: prompts::Model) -> ride_daemon::prompts::Writing {
-        let text = match &record.prompt {
-            Prompt::Provider(prompt) => match prompt.content.last() {
-                Some(ContentBlock::Text { text }) => text.clone(),
-                _ => String::new(),
-            },
-            _ => String::new(),
-        };
-        let text = ride_runtime::DraftText {
-            id: record.id,
-            kind: "text".into(),
-            signature: None,
-            text,
-        };
-        ride_daemon::prompts::Writing {
-            text: Some(text),
-            row: Some(writing(record)),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -850,7 +828,6 @@ mod tests {
         all.push(writing.clone());
         let mut history = ride_daemon::prompts::history_of(&all);
         history.set_live(writing_live());
-        history.set_draft(Some(draft(writing.clone())));
         history
     }
 
@@ -1196,7 +1173,6 @@ mod tests {
         assert!(all_text(&buf).contains("initial continuation"));
         assert!(buf.toggle_thinking_at(0));
         rebuild(&mut buf, &history);
-        history.set_draft(None);
         history.set_live(LiveState::default());
         history = ride_daemon::prompts::history_of(&[assistant(
             1,

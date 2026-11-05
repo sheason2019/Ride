@@ -32,7 +32,7 @@ mod settings;
 
 pub(crate) use prompts::WORKER_MEDIA;
 
-pub use conversation::{ActionRequest, ConversationView, DraftText, InboxEntry, QueuedAction};
+pub use conversation::{ActionRequest, ConversationView, InboxEntry, QueuedAction};
 pub use history::{History, Spent};
 pub use live::{COMMANDS, DelegateTask, LiveState, ToolOutput};
 pub use memory::MemoryRead;

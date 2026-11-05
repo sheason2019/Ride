@@ -247,7 +247,6 @@ mod tests {
                 let record = writing_body(body);
                 *h = ride_daemon::prompts::history_of(&[user(1, "hi"), record.clone()]);
                 h.set_live(writing_live());
-                h.set_draft(Some(draft(record)));
             });
         }
         view.rebuild_buffer();
@@ -255,7 +254,6 @@ mod tests {
 
         history.send_modify(|h| {
             h.set_live(LiveState::default());
-            h.set_draft(None);
             *h = ride_daemon::prompts::history_of(&[user(1, "hi"), assistant(2, text("hello"))]);
         });
         view.rebuild_buffer();

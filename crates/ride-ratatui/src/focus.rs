@@ -178,7 +178,6 @@ mod tests {
     /// An app whose chat holds more lines than its viewport shows.
     fn scrollable_app() -> App {
         use crate::chat::history_list::fixtures;
-        use ride_daemon::prompts::History;
 
         let mut app = test_app();
         let history = ride_daemon::prompts::history_of(&[

@@ -137,7 +137,6 @@ mod tests {
                 status: ride_runtime::Status::Answering,
                 ..Default::default()
             });
-            history.set_draft(Some(fixtures::draft(record)));
         }
         history
     }
