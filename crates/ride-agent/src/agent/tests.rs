@@ -13,7 +13,6 @@ use tokio::sync::broadcast;
 enum Kept {
     Appended(Body, Option<Uuid>),
     Rewritten(Uuid, State),
-    Reset(Vec<Uuid>),
 }
 
 #[derive(Clone, Default)]
@@ -21,8 +20,6 @@ struct Memory {
     kept: Arc<Mutex<Vec<Kept>>>,
     /// The moments the thoughts it kept ended, in the order they were kept.
     thinking_ends: Arc<Mutex<Vec<Option<DateTime<Utc>>>>>,
-    /// Refuses every reset.
-    refuses_resets: bool,
 }
 
 impl Memory {
