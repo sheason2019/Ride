@@ -368,16 +368,35 @@ FakeRow rowOf(Map<String, dynamic> row) {
 }
 
 /// A screen whose rows are the fakes a test writes, read without a bridge.
-/// Every build reads its row again, so a test that replaces a view and
-/// notifies sees it drawn.
+///
+/// A row is read again when the test says it changed, which is what the client
+/// does: writing a view into [views] marks that row, and the one row that
+/// reads the mark takes it. Nothing else marks anything, so a frame that
+/// changes no row reads none — the same as the screen it stands in for. A fake
+/// that answered "moved" to everything made every frame read every row, and a
+/// test measuring what a frame costs then measured the fake.
 class FakeRide extends Ride {
   final Map<String, FakeRow> views = {};
 
-  @override
-  bool moved(String id) => true;
+  /// The rows whose view changed and has not been read yet.
+  final Set<String> _changed = {};
+
+  /// A view written here is a row that changed: the screen is told, and the
+  /// frame after it reads the row again.
+  void draw(String id, FakeRow view) {
+    views[id] = view;
+    _changed.add(id);
+  }
+
+  /// Replaces a row's view without saying it changed — what a test does when
+  /// it wants the screen to keep what it drew.
+  void hold(String id, FakeRow view) => views[id] = view;
 
   @override
-  bool takeMoved(String id) => true;
+  bool moved(String id) => _changed.contains(id);
+
+  @override
+  bool takeMoved(String id) => _changed.remove(id);
 
   @override
   rust.RowView? rowView(int index) {

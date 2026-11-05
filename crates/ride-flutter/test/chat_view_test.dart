@@ -72,7 +72,7 @@ class _ThinkingRide extends FakeRide {
     final at = int.tryParse(row.substring(1));
     if (at == null) return;
     final open = !(views[row]?.parts().first.open() ?? false);
-    views[row] = _view(at, _thinkingAt, open: open);
+    draw(row, _view(at, _thinkingAt, open: open));
     notifyListeners();
   }
 }
@@ -134,7 +134,7 @@ class _ToolRide extends FakeRide {
     if (at == null) return;
     final open = !_open.remove(row);
     if (open) _open.add(row);
-    views[row] = _view(at, _toolAt, output, open: open);
+    draw(row, _view(at, _toolAt, output, open: open));
     notifyListeners();
   }
 }
@@ -192,7 +192,7 @@ class _ShiftRide extends FakeRide {
     open = !open;
     for (var at = 0; at < rowCount; at++) {
       final id = rowIdAt(at);
-      if (id != null) views[id] = _row(at, open: open);
+      if (id != null) draw(id, _row(at, open: open));
     }
     notifyListeners();
   }
@@ -572,7 +572,7 @@ void main() {
     final reading = position.pixels;
     expect(position.extentAfter, greaterThan(400));
 
-    ride.views['r59'] = plainRow('r59', 'Message 59\n${'more words ' * 12}');
+    ride.draw('r59', plainRow('r59', 'Message 59\n${'more words ' * 12}'));
     ride.notifyListeners();
     await tester.pumpAndSettle();
 
@@ -598,7 +598,7 @@ void main() {
     await tester.pumpWidget(app(ride));
     await tester.pumpAndSettle();
 
-    ride.views['r59'] = plainRow('r59', 'Message 59\n${'more words ' * 12}');
+    ride.draw('r59', plainRow('r59', 'Message 59\n${'more words ' * 12}'));
     ride.notifyListeners();
     await tester.pumpAndSettle();
 
@@ -730,7 +730,7 @@ void main() {
     var written = 'He';
     void token(String text) {
       written += text;
-      ride.views['r1'] = plainRow('r1', written);
+      ride.draw('r1', plainRow('r1', written));
       ride.handleEvent(
         jsonEncode({
           'type': 'step',
@@ -809,7 +809,7 @@ void main() {
     };
     final before = drawn();
 
-    ride.views['r3'] = plainRow('r3', 'changed');
+    ride.draw('r3', plainRow('r3', 'changed'));
     ride.notifyListeners();
     await tester.pump();
 
