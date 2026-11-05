@@ -190,9 +190,9 @@ void main() {
       
     });
     expect(ride.rowCount, 1, reason: 'a rewind is taken whatever the reader does');
-    expect(ride.rowIdAt(0), 'r0', reason: 'the row that is left is the one listed');
+    expect(ride.rowsForTest, ['r0'], reason: 'the row that is left is the one listed');
 
     ride.setChatAtEnd(true);
-    expect(ride.rowIdAt(0), 'r0', reason: 'the held state was dropped with it');
+    expect(ride.rowsForTest, ['r0'], reason: 'the held state was dropped with it');
   });
 }

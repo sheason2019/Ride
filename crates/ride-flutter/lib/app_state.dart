@@ -115,14 +115,6 @@ class Ride extends ChangeNotifier {
   /// How many rows the conversation lists.
   int get rowCount => _rows;
 
-  /// The id of row `at`, or null past the end.
-  ///
-  /// Read off the listing this screen took last, which is the document's as
-  /// of the last move: asking the bridge per place is a crossing and a lock
-  /// for something the screen already holds.
-  String? rowIdAt(int at) =>
-      at >= 0 && at < _readRows.length ? _readRows[at] : null;
-
   /// The listing a test draws, standing in for the copy: a screen without a
   /// bridge has nothing else to read it from.
   List<String> _rowsForTest = const [];
@@ -642,25 +634,12 @@ class Ride extends ChangeNotifier {
     return true;
   }
 
-  /// Whether the listing the copy now holds keeps every row this screen drew,
-  /// in the same places, and only grew at its end.
+  /// Whether the listing the copy now holds keeps every row this screen drew
+  /// and only grew at its end.
   ///
-  /// Asked place by place, and only over the places this screen drew: the
-  /// question is about what is on screen, not about the conversation. Asking
-  /// for the whole listing to answer it read the conversation every time a
-  /// reader away from the end was sent anything.
-  bool _onlyGrew() {
-    if (rowCountFromBridge() < _readRows.length) return false;
-    for (var at = 0; at < _readRows.length; at++) {
-      if (rowIdFromBridge(at) != _readRows[at]) return false;
-    }
-    return true;
-  }
-
-  /// The ids this screen last read, by place: kept only to tell a listing that
-  /// grew from one that was rewritten. The list a screen draws is not this —
-  /// it is whatever the copy holds, asked for by place as each row is drawn.
-  List<String> _readRows = const [];
+  /// A length is the whole of the question: the conversation is append only,
+  /// so a listing that is not shorter keeps every place it had.
+  bool _onlyGrew() => rowCountFromBridge() >= _rows;
 
   static String _kindOf(Map<String, dynamic> event) {
     final step = (event['step'] as Map?) ?? const {};
@@ -670,12 +649,15 @@ class Ride extends ChangeNotifier {
   @visibleForTesting
   void handleEvent(String line) => _event(line);
 
-  /// The handles this screen holds, by row id.
+  /// The handles this screen holds, by place.
   ///
   /// Kept so a row keeps its handle across rebuilds: a handle asked for again
-  /// is a new watch and a row that has to read itself from nothing. A row the
-  /// listing no longer has loses its handle with it.
-  final Map<String, rust.RowView> _handles = {};
+  /// is a new watch and a row that has to read itself from nothing.
+  ///
+  /// Keyed by place because the conversation is append only: a record joins at
+  /// the end, nothing already there moves, so the row at a place stays the row
+  /// at that place for as long as the place exists.
+  final Map<int, rust.RowView> _handles = {};
 
   /// The handle on the row at `index`, as the client's copy shapes it.
   ///
@@ -686,14 +668,12 @@ class Ride extends ChangeNotifier {
   rust.RowView? rowView(int index) {
     final gui = _gui;
     if (index < 0 || index >= rowCount) return null;
-    final id = rowIdAt(index);
-    if (id == null) return null;
-    final held = _handles[id];
+    final held = _handles[index];
     if (held != null) return held;
     if (gui == null) return _rowForTest(index);
     final opened = gui.row(index: index);
     if (opened == null) return null;
-    return _handles[id] = opened;
+    return _handles[index] = opened;
   }
 
   /// Whether the thinking block [block] of [row] is unfolded.
@@ -966,42 +946,18 @@ class Ride extends ChangeNotifier {
   @protected
   void takeListing() => _applyTakeListing();
 
-  /// Takes the listing as it now stands: how long it is, and the id of its
-  /// end.
+  /// Takes the listing as it now stands: how long it is.
   ///
-  /// What the screen keeps beside the rows — the handles it holds, the blocks
-  /// the reader opened, the row being written — is dropped for rows the copy
-  /// no longer lists. Each of those is asked about by the place it stands at,
-  /// and asked once: the questions are about what this screen is holding, and
-  /// a screen holds a page of rows, not a conversation.
-  ///
-  /// Reading the listing would answer all of them in one crossing, which is
-  /// why it was asked that way — and it would also send every id in the
-  /// conversation to learn the places of thirty.
+  /// The conversation is append only — a record joins at the end and no record
+  /// already there moves or goes — so the only thing that can change about the
+  /// listing is its length. What the screen keeps beside the rows is keyed by
+  /// the place it stands at, and a place that held a row still does.
   void _applyTakeListing() {
     final count = rowCountFromBridge();
     _rows = count;
-    _readRows = [
-      for (var at = 0; at < count; at++) rowIdFromBridge(at) ?? '',
-    ];
-    // Only what this screen kept is asked about: a handle per row on screen,
-    // a fold per block the reader opened. Asking about those costs their
-    // number, where reading the listing costs the conversation.
-    final places = <String, int>{};
-    for (var at = 0; at < count; at++) {
-      final id = _readRows[at];
-      if (id.isNotEmpty) places[id] = at;
-    }
-    final listed = places.containsKey;
-    _handles.removeWhere((id, _) => !listed(id));
-    _openThinking.removeWhere((key) {
-      final at = key.indexOf(':');
-      return at < 0 || !listed(key.substring(0, at));
-    });
-    final last = count == 0 ? null : _readRows[count - 1];
+    final last = count == 0 ? null : rowIdFromBridge(count - 1);
     if (help && last != _lastId && last != null) help = false;
     _lastId = last;
-    if (_liveId != null && !listed(_liveId!)) _liveId = null;
   }
 
   /// Applies one part of the selected agent's stream: the conversation moved
@@ -1119,7 +1075,7 @@ class Ride extends ChangeNotifier {
     if (calls != _callState) {
       _callState = calls;
       // The end of the listing this screen last read: no crossing for it.
-      final last = _liveId ?? (_readRows.isEmpty ? null : _readRows.last);
+      final last = _liveId ?? (rowCount == 0 ? null : rowIdFromBridge(rowCount - 1));
     }
     inbox = _list(live['inbox']);
     final asked = '${live['waiting'] ?? ''}';

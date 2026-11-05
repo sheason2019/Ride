@@ -18,7 +18,6 @@ class RecordRow extends StatefulWidget {
   const RecordRow({
     super.key,
     required this.ride,
-    required this.id,
     required this.index,
     required this.hideSender,
     required this.onToggleThinking,
@@ -27,7 +26,6 @@ class RecordRow extends StatefulWidget {
   });
 
   final Ride ride;
-  final String id;
   final int index;
   final bool hideSender;
   final void Function(String row, int block) onToggleThinking;
@@ -95,13 +93,6 @@ class _RecordRowState extends State<RecordRow> {
     if (mounted) setState(() => _reads++);
   }
 
-  @override
-  void didUpdateWidget(RecordRow old) {
-    super.didUpdateWidget(old);
-    // A row that is now a different record is a different handle.
-    if (old.id != widget.id) _open();
-  }
-
   /// Takes the handle for this row and starts listening to it.
   void _open() {
     _watch?.cancel();
@@ -116,7 +107,10 @@ class _RecordRowState extends State<RecordRow> {
 
   @override
   Widget build(BuildContext context) {
-    _listen(widget.ride.streamingId == widget.id);
+    // The record this row is, which is what the stream names when it is the
+    // one being written.
+    final id = _handle?.id();
+    _listen(id != null && widget.ride.streamingId == id);
     // The handle is taken when the row is built if it was not available when
     // the row was made: a list builds its rows as it lays them out, and the
     // copy's listing is what says which record each place holds.

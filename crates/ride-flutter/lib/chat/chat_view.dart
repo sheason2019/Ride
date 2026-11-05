@@ -535,17 +535,14 @@ class _ChatViewState extends State<ChatView>
                             itemCount: ride.rowCount + footers.length,
                             itemBuilder: (context, index) {
                               final Widget row;
-                              // The rows are the document's: a place is asked
-                              // for its id as it is drawn, and the copy is
-                              // asked what that place holds when it draws it.
-                              final id = index < ride.rowCount
-                                  ? ride.rowIdAt(index)
-                                  : null;
-                              if (id != null) {
+                              // The rows are the document's, and a place is
+                              // the row: the conversation is append only, so
+                              // the record at a place stays there.
+                              final listed = index < ride.rowCount;
+                              if (listed) {
                                 row = RecordRow(
-                                  key: ValueKey(id),
+                                  key: ValueKey(index),
                                   ride: ride,
-                                  id: id,
                                   index: index,
                                   hideSender: narrator,
                                   onToggleThinking: _toggleThinking,

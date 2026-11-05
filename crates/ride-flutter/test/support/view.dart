@@ -400,6 +400,12 @@ class FakeRide extends Ride {
   /// given, so a second one here would be a second watch on the same row.
   final Map<String, _WatchedRow> _handles = {};
 
+  /// The id at `at`, as a test laid the rows out.
+  String? rowIdAt(int at) {
+    final rows = rowsForTest;
+    return at >= 0 && at < rows.length ? rows[at] : null;
+  }
+
   @override
   rust.RowView? rowView(int index) {
     final id = rowIdAt(index);
