@@ -871,22 +871,22 @@ class Ride extends ChangeNotifier {
   void _event(String line) {
     final event = (jsonDecode(line) as Map).cast<String, dynamic>();
     if (historyReady && !chatAtEnd && _hold(event)) return;
-    // What a move says is state the rows read: applying it leaves the marks
-    // they check. A move that touched no row is news for the conversation —
-    // a listing that changed, a rewind — and the frame that draws it is told
-    // here; a move that named rows told them already, and asking again would
-    // rebuild the conversation for every token of an answer.
+    // A move that changed the listing is news for the whole screen, and it is
+    // told here. A token told the row it landed in already, and there is
+    // nothing else in it: the frame is not rebuilt for one.
     _apply(event);
     if (!_rowsOnly(event)) notifyListeners();
   }
 
-  /// Whether [event] moves only a row that was already drawn, and not the
-  /// listing: a token of an answer.
+  /// Whether [event] has a channel of its own, and the frame around the rows
+  /// does not need to hear it: a token of an answer.
   ///
-  /// The row that holds the record is told by its own watch, so this is not
-  /// about telling it — it is about not telling the frame around it. A token
-  /// changes no height the list measures, so the list is not laid out again
-  /// for it.
+  /// The row that holds the record is told by its own watch, and its content
+  /// is drawn from that. Nothing else is waiting on the news — the count of
+  /// rows did not change — so rebuilding the frame for it is work with no
+  /// reader. Every listener of this ride is the whole screen, and one rebuild
+  /// of it measured 30ms: a token a frame at that price is a second of stall
+  /// in an answer of thirty.
   static bool _rowsOnly(Map<String, dynamic> event) {
     if (event['type'] != 'step') return false;
     final step = (event['step'] as Map?) ?? const {};
