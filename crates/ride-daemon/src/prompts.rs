@@ -224,6 +224,12 @@ async fn take_in(
     match agent.send_as(content, None, entry.id).await {
         // Taken in: the entry waited only for this, and the write that takes
         // it out carries the take-in to every side as the document moved.
+        //
+        // The agent's own `TookIn` event writes the same removal, and both
+        // are needed: a take-in the run answers later is heard there, and one
+        // that settles as it lands — a control, an answer — is heard here,
+        // where the entry would otherwise wait for a pass that never comes.
+        // The second write finds nothing to remove and says so.
         Ok(_) => {
             agent.history().inbox_taken(&id);
             true
