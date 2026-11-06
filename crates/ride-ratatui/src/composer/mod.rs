@@ -256,8 +256,6 @@ impl Composer {
 
             KeyCode::PageUp => Outcome::ScrollUp,
             KeyCode::PageDown => Outcome::ScrollDown,
-            KeyCode::Char('t') if key.modifiers == KeyModifiers::CONTROL => Outcome::ToggleThinking,
-            KeyCode::Char('o') if key.modifiers == KeyModifiers::CONTROL => Outcome::ToggleTools,
 
             // Alt+arrows recall history too: a scrollable chat claims
             // the bare arrows outright (see focus), so recall keeps a
@@ -769,10 +767,14 @@ mod regression_tests {
     fn slash_menu_height_tracks_the_matching_rows() {
         let mut e = Composer::default();
         e.insert("/");
+        // Every command matches a bare slash, and the count rides under them.
+        let offered = ride_runtime::slash::commands()
+            .len()
+            .min(SLASH_MAX_ROWS as usize);
         assert_eq!(
-            e.slash_menu_height(),
-            4,
-            "help, reload, exit, and the count"
+            e.slash_menu_height() as usize,
+            offered + 1,
+            "the commands, and the count"
         );
         e.insert("help ");
         assert_eq!(e.slash_menu_height(), 0, "a space closes it");
@@ -891,9 +893,12 @@ mod key_tests {
         KeyEvent::new(code, KeyModifiers::NONE)
     }
 
+    /// Marks the session busy the way the listing does: `busy` is what a
+    /// badge reads, and it is the status' own shape said as one flag.
     fn mark_busy(app: &mut crate::app::App) {
         if let Some(crate::session::SessionInfo::Agent(agent)) = app.session.as_mut() {
             agent.status = ride_runtime::Status::Answering;
+            agent.busy = true;
         }
     }
 
@@ -912,7 +917,7 @@ mod key_tests {
                 KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL),
                 true,
             ),
-            Outcome::ToggleThinking
+            Outcome::Continue
         );
         assert_eq!(composer.core.input, "draft");
         assert_eq!(composer.core.cursor, cursor);
@@ -923,8 +928,10 @@ mod key_tests {
     #[test]
     fn ctrl_p_and_ctrl_n_move_between_a_multiline_drafts_rows() {
         let mut composer = Composer::default();
+        // "one\ntwo": a cursor is a character index, so 4 is the first of the
+        // second row and 3 is the newline that ends the first.
         composer.set_text("one\ntwo".into());
-        composer.core.cursor = 3; // start of the second row
+        composer.core.cursor = 4;
 
         composer.handle_key(
             KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
@@ -936,7 +943,7 @@ mod key_tests {
             KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL),
             false,
         );
-        assert_eq!(composer.core.cursor, 3, "Ctrl+N steps back down a row");
+        assert_eq!(composer.core.cursor, 4, "Ctrl+N steps back down a row");
     }
 
     #[tokio::test]

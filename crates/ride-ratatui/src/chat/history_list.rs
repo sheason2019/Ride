@@ -67,10 +67,11 @@ pub struct HistoryList {
     rows: HashMap<Uuid, (u64, RenderedRow)>,
     gap: usize,
     is_story: bool,
-    thinking_open: bool,
+    /// Which thoughts the reader unfolded, by the row and block they stand at.
+    /// A fold is the reader's: the document says nothing about it.
     thinking_overrides: HashMap<(Uuid, usize), bool>,
     thinking_headers: Vec<(usize, Uuid, usize)>,
-    tool_open: bool,
+    /// The same for the cards of tool calls.
     tool_overrides: HashMap<(Uuid, usize), bool>,
     tool_headers: Vec<(usize, Uuid, usize)>,
 }
@@ -85,10 +86,8 @@ impl Default for HistoryList {
             rows: HashMap::new(),
             gap: MSG_GAP,
             is_story: false,
-            thinking_open: false,
             thinking_overrides: HashMap::new(),
             thinking_headers: Vec::new(),
-            tool_open: false,
             tool_overrides: HashMap::new(),
             tool_headers: Vec::new(),
         }
@@ -105,30 +104,12 @@ impl HistoryList {
         }
     }
 
-    pub fn toggle_thinking(&mut self) {
-        self.thinking_open = !self.thinking_open;
-        self.thinking_overrides.clear();
-        self.rows.clear();
-        self.dirty = true;
-    }
-
-    /// Every tool card folds or unfolds together, a single key's command.
-    pub fn toggle_tool(&mut self) {
-        self.tool_open = !self.tool_open;
-        self.tool_overrides.clear();
-        self.rows.clear();
-        self.dirty = true;
-    }
-
     /// One tool card's header, clicked: it alone turns over.
     pub fn toggle_tool_at(&mut self, line: usize) -> bool {
         let Some(&(_, id, block)) = self.tool_headers.iter().find(|(at, _, _)| *at == line) else {
             return false;
         };
-        let open = self
-            .tool_overrides
-            .entry((id, block))
-            .or_insert(self.tool_open);
+        let open = self.tool_overrides.entry((id, block)).or_insert(false);
         *open = !*open;
         self.rows.remove(&id);
         self.dirty = true;
@@ -140,10 +121,7 @@ impl HistoryList {
         else {
             return false;
         };
-        let open = self
-            .thinking_overrides
-            .entry((id, block))
-            .or_insert(self.thinking_open);
+        let open = self.thinking_overrides.entry((id, block)).or_insert(false);
         *open = !*open;
         self.rows.remove(&id);
         self.dirty = true;
@@ -239,8 +217,6 @@ impl HistoryList {
             let folds = Folds {
                 thinking: self.thinking_overrides.clone(),
                 tool: self.tool_overrides.clone(),
-                thinking_any: self.thinking_open,
-                tool_any: self.tool_open,
             };
             // What is being written grows between rebuilds.
             if record.state == State::Writing {
@@ -468,18 +444,14 @@ fn version_of_mcp(mcp: &mcp_card::McpCard) -> u64 {
 pub struct Folds {
     pub thinking: HashMap<(Uuid, usize), bool>,
     pub tool: HashMap<(Uuid, usize), bool>,
-    pub thinking_any: bool,
-    pub tool_any: bool,
 }
 
 impl Folds {
+    /// Whether the block at `id`/`block` is unfolded: a block nobody turned
+    /// over is folded, and each one is turned on its own.
     fn is_open(&self, id: Uuid, block: usize, thinking: bool) -> bool {
-        let (overrides, by_default) = if thinking {
-            (&self.thinking, self.thinking_any)
-        } else {
-            (&self.tool, self.tool_any)
-        };
-        overrides.get(&(id, block)).copied().unwrap_or(by_default)
+        let overrides = if thinking { &self.thinking } else { &self.tool };
+        overrides.get(&(id, block)).copied().unwrap_or(false)
     }
 }
 
@@ -1014,12 +986,14 @@ mod tests {
         );
         assert!(opened.contains("hi"), "the answer opens: {opened}");
 
-        // The whole-chat toggle folds it back, and a rebuild keeps the fold.
-        buf.toggle_tool();
+        // The same card's header folds it back, and a rebuild keeps the fold:
+        // a fold is each card's own, and nothing folds them together.
+        let header = buf.tool_headers[0].0;
+        assert!(buf.toggle_tool_at(header));
         buf.rebuild(&rows, 80);
         assert!(
             !all_text(&buf).contains("tool:bash"),
-            "the global toggle folds every card"
+            "the card folds by its own header"
         );
     }
 
@@ -1159,13 +1133,30 @@ mod tests {
         assert!(buf.toggle_thinking_at(second));
         buf.rebuild(&rows, 40);
         assert!(all_text(&buf).contains("second thought"));
-        buf.toggle_thinking();
-        buf.rebuild(&rows, 40);
+        // The first stayed as it was: one block turning over says nothing of
+        // the other, which is the whole of what a fold being each block's own
+        // means.
         assert!(all_text(&buf).contains("first thought"));
-        assert!(all_text(&buf).contains("second thought"));
-        buf.toggle_thinking();
+
+        // Each closes by its own header, and only itself.
+        let first = buf
+            .thinking_headers
+            .iter()
+            .find(|(_, _, block)| *block == 0)
+            .unwrap()
+            .0;
+        assert!(buf.toggle_thinking_at(first));
         buf.rebuild(&rows, 40);
         assert!(!all_text(&buf).contains("first thought"));
+        assert!(all_text(&buf).contains("second thought"));
+        let second = buf
+            .thinking_headers
+            .iter()
+            .find(|(_, _, block)| *block == 1)
+            .unwrap()
+            .0;
+        assert!(buf.toggle_thinking_at(second));
+        buf.rebuild(&rows, 40);
         assert!(!all_text(&buf).contains("second thought"));
     }
 

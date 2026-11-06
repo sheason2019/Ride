@@ -826,8 +826,6 @@ fn handle_input(app: &mut App, input: InputEvent, bus: &BusHandle) -> bool {
                 focus::Outcome::ScrollUp => app.page_up(),
                 focus::Outcome::ScrollDown => app.page_down(),
                 focus::Outcome::ScrollLines(delta) => app.scroll_messages_by_lines(delta),
-                focus::Outcome::ToggleThinking => app.chat.toggle_thinking(),
-                focus::Outcome::ToggleTools => app.chat.toggle_tool(),
                 focus::Outcome::LeavePicker(to) => app.mode = to,
                 focus::Outcome::ModelSelect => handle_model_select(app, bus),
                 focus::Outcome::SubmitAnswer => submit_answer(app, bus),
@@ -1634,6 +1632,9 @@ mod tests {
             panic!("expected agent")
         };
         agent.status = Status::Answering;
+        // A listing's `busy` is its status' shape as one flag, as the daemon
+        // sends it.
+        agent.busy = true;
         assert!(app.is_agent_busy());
 
         app.composer.core.input = "follow-up while working".into();
@@ -1681,8 +1682,10 @@ mod tests {
         assert_eq!(app.busy_label(), Some("answering"));
     }
 
-    #[test]
-    fn a_submit_holds_the_editor_height_one_beat() {
+    // The app holds a client, and a client spawns its streams: one cannot be
+    // made outside a runtime.
+    #[tokio::test]
+    async fn a_submit_holds_the_editor_height_one_beat() {
         let mut app = test_app();
         app.update_layout(ratatui::layout::Size::new(80, 40));
         app.composer.set_text("one\ntwo\nthree".into());
@@ -1954,6 +1957,9 @@ mod tests {
         let mut renamed = narrator("c1");
         renamed.record.name = "Sophy".into();
         renamed.status = Status::Answering;
+        // A listing's `busy` is its status' shape as one flag, as the daemon
+        // sends it.
+        renamed.busy = true;
         show_narrators(&mut app, vec![renamed]);
         assert_eq!(app.session.as_ref().unwrap().name(), "Sophy");
         assert!(app.is_agent_busy());

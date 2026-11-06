@@ -48,11 +48,6 @@ pub enum Outcome {
     /// Scroll the chat list by whole lines: positive is up.
     ScrollLines(i32),
 
-    ToggleThinking,
-
-    /// Fold or unfold every tool card in the chat.
-    ToggleTools,
-
     LeavePicker(AppMode),
 
     ModelSelect,

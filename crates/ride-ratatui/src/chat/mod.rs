@@ -125,19 +125,6 @@ impl Chat {
         self.scroll_by_lines(-delta);
     }
 
-    pub fn toggle_thinking(&mut self) {
-        self.chat_scroll
-            .anchor_line(self.chat_scroll.top_line(), &self.history_list);
-        self.history_list.toggle_thinking();
-    }
-
-    /// Every tool card folds or unfolds, as one command.
-    pub fn toggle_tool(&mut self) {
-        self.chat_scroll
-            .anchor_line(self.chat_scroll.top_line(), &self.history_list);
-        self.history_list.toggle_tool();
-    }
-
     pub fn click_thinking(&mut self, column: usize, row: usize) -> bool {
         if column >= self.viewport_width || row >= self.viewport_height {
             return false;
