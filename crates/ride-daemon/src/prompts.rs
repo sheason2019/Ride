@@ -152,7 +152,7 @@ async fn act(
 /// Why skip rather than wait: a waiting pass would hold a stream's frame on
 /// a walk the timer owns, and the pass it waits for marks what it read — the
 /// next round takes the rest.
-static CONSUMING: std::sync::OnceLock<std::sync::Mutex<HashMap<String, ()>>> =
+static CONSUMING: std::sync::OnceLock<std::sync::Mutex<HashSet<String>>> =
     std::sync::OnceLock::new();
 
 /// Lets go of the agent a pass was walking when the pass ends, however it
@@ -174,15 +174,11 @@ impl Drop for Consuming {
 /// now, and tells whether it went in. The lock is held for the check alone:
 /// the walk below runs with the sentinel set, not with the lock.
 fn claim_consuming(agent_id: &str) -> bool {
-    let consuming = CONSUMING.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
-    let mut busy = consuming
+    let consuming = CONSUMING.get_or_init(|| std::sync::Mutex::new(HashSet::new()));
+    consuming
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if busy.contains_key(agent_id) {
-        return false;
-    }
-    busy.insert(agent_id.to_string(), ());
-    true
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(agent_id.to_string())
 }
 
 /// Takes a conversation's inbox in: each message waiting in the document is
@@ -223,7 +219,9 @@ async fn consume_inbox(
     // the order its sender wrote it in; a control becomes what the agent does
     // about it. Both leave the queue as they land, so a pass that stops
     // halfway leaves the queue holding only what it has not read.
-    let held: Vec<Uuid> = agent
+    // What the inbox already carries, so a message a pass before this left
+    // behind needs no second copy.
+    let held: HashSet<Uuid> = agent
         .history()
         .inbox_entries()
         .into_iter()
@@ -821,7 +819,7 @@ impl Replica {
 
     /// What the document holds, as the version vector the daemon's updates
     /// go on from: the daemon's own version, not the one this copy stands at
-    /// 鈥?its writes are its own, and only a push says them.
+    /// — its writes are its own, and only a push says them.
     fn vv(&self) -> String {
         self.view.version()
     }
@@ -1256,7 +1254,7 @@ impl Prompts {
     /// answers what it lists: what a screen opens on before the stream says
     /// anything, and what an away daemon still leaves readable.
     pub async fn load_cached(&self, agent_id: &str) -> Option<Conversation> {
-        if let Some(held) = self.held_rows(agent_id) {
+        if let Some(held) = self.view_of(agent_id) {
             return Some(held);
         }
         let replica = self.open_cached(agent_id).await?;
@@ -1265,7 +1263,7 @@ impl Prompts {
         Some(held)
     }
 
-    /// Takes `conversation` 鈥?the document whole, base64 鈥?as what this
+    /// Takes `conversation` — the document whole, base64 — as what this
     /// client holds of `agent_id`, and keeps it as the copy's base: what a
     /// stream that could not join the version held answered.
     pub async fn attach(&self, agent_id: &str, conversation: &str) -> Result<(), ApiError> {
@@ -1276,10 +1274,6 @@ impl Prompts {
         Ok(())
     }
 
-    /// Takes the conversation of an agent this client has never read 鈥?one
-    /// just created, whose first command must ride a copy of it 鈥?from its
-    /// stream: asked with no version, it answers the document whole, and ends
-    /// once that has arrived.
     /// Pulls the conversation `agent_id` names, until this client holds it.
     ///
     /// One thing with one name: a copy holds a version or it does not, and
@@ -1308,17 +1302,12 @@ impl Prompts {
         }
     }
 
-    /// What this client already holds of the agent's conversation, when it
-    /// holds one: what a screen opens on before the stream answers.
-    pub(crate) fn held_rows(&self, agent_id: &str) -> Option<Conversation> {
-        let replicas = self.lock();
-        replicas.get(agent_id).map(|replica| replica.view.clone())
-    }
-
-    /// The conversation this copy holds, as a screen reads it.
+    /// The conversation this copy holds, as a screen reads it: what a screen
+    /// opens on before the stream answers, and what a pull already has.
     pub fn view_of(&self, agent_id: &str) -> Option<Conversation> {
-        let replicas = self.lock();
-        replicas.get(agent_id).map(|replica| replica.view.clone())
+        self.lock()
+            .get(agent_id)
+            .map(|replica| replica.view.clone())
     }
 
     /// The conversation this client kept: what a screen opens on without
@@ -1392,8 +1381,8 @@ impl Prompts {
     ) -> Result<LiveState, ApiError> {
         let update = decode(ephemeral)?;
         self.on_copy_mut(agent_id, |replica| {
-            // A fresh store: what the daemon no longer holds 鈥?an answer that
-            // ended while the stream was closed 鈥?must not survive here.
+            // A fresh store: what the daemon no longer holds — an answer that
+            // ended while the stream was closed — must not survive here.
             let live = loro::awareness::EphemeralStore::new(i64::MAX / 2);
             live.apply(&update)
                 .map_err(|err| ApiError::Other(format!("live state: {err}")))?;
@@ -1855,7 +1844,7 @@ impl Prompts {
     /// when none is held: a page read never asks the daemon for the
     /// conversation.
     async fn ensure(&self, agent_id: &str) -> Result<(), ApiError> {
-        if self.held_rows(agent_id).is_some() {
+        if self.view_of(agent_id).is_some() {
             return Ok(());
         }
         // A copy this client kept is read from disk; one it never had is

@@ -860,7 +860,7 @@ impl State {
         }
         match frame {
             Frame::Live { update } => {
-                if prompts.held_rows(agent_id).is_none() {
+                if prompts.view_of(agent_id).is_none() {
                     // Nothing held: the opening's document has not been
                     // applied yet, and there is nothing to keep the state
                     // beside. It arrives on the next opening, when the copy
