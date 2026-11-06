@@ -737,13 +737,15 @@ impl State {
         });
     }
 
-    /// Reads the document whole and hands over what this copy holds, whole.
+    /// Hands over what this copy holds, then folds in what the daemon holds.
     /// Neither asks what the other has: the merge is the answer.
+    ///
+    /// The push comes first: a pull applies the daemon's removals to a copy
+    /// that still has those entries, and the push that follows would carry
+    /// what the pull had just taken away.
     async fn pull_and_push(&self, agent_id: &str, prompts: &Prompts) {
-        if !self.pull(agent_id, prompts).await {
-            return;
-        }
         self.push(agent_id, prompts).await;
+        self.pull(agent_id, prompts).await;
     }
 
     /// Reads the document the daemon holds, whole, and folds it in: one GET,
