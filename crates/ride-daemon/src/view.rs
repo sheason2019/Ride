@@ -62,12 +62,23 @@ fn blocks_text(blocks: &[ContentBlock]) -> String {
 /// words, a compaction as the command that asks for one, a control as the
 /// move it names. The inbox a screen lists is the document's alone — this is
 /// only where a taken-back message returns to the composer from.
+///
+/// A prompt's images are not in its words: they come back as attachments,
+/// which is where the composer stages a picture. Writing a `[image]` here as
+/// well would put a second one in the draft, one the sender never wrote and
+/// the stage would not take out.
 pub fn take_back_line(item: &ride_runtime::InboxItem) -> InboxLine {
     match item {
         ride_runtime::InboxItem::Prompt(content) => InboxLine {
             kind: "prompt".into(),
             action: None,
-            text: blocks_text(content),
+            text: blocks_text(
+                &content
+                    .iter()
+                    .filter(|block| matches!(block, ContentBlock::Text { .. }))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            ),
         },
         ride_runtime::InboxItem::Control(action) => InboxLine {
             kind: "control".into(),
