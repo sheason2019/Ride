@@ -698,6 +698,24 @@ impl State {
     /// and a pull of a large conversation takes far more than a window;
     /// without the gate every version would start its own download of the
     /// same bytes and a screen would keep whichever finished last.
+    /// Hands the daemon this copy's live store, whole: the wish a client just
+    /// wrote is what the daemon reads off it as an import. Nothing is waited
+    /// on and nothing is answered — the store has no version, so there is no
+    /// round to settle, and what the daemon makes of it comes back the way a
+    /// state always does, on the stream.
+    fn push_live(state: Arc<State>, agent_id: &str, prompts: &Prompts) {
+        let Some(bytes) = prompts.live_update(agent_id) else {
+            return;
+        };
+        let path = crate::prompts::live_path(agent_id);
+        let session = prompts.session().clone();
+        tokio::spawn(async move {
+            if let Err(err) = session.put_live(&path, bytes).await {
+                state.set_error(|e| &mut e.agent, Some(err.failure()));
+            }
+        });
+    }
+
     fn aim_at(state: Arc<State>, agent_id: &str, vv: String, prompts: &Prompts) {
         *lock(&state.target) = Some(vv);
         if state.syncing.swap(true, Ordering::SeqCst) {
@@ -1273,12 +1291,21 @@ async fn follow(
                 }
             }
             Some(written) = writes.recv() => {
-                // The copy holds a write the daemon has not heard of. The
-                // syncer is aimed at what the daemon was last known to
-                // stand at — the copy holds that, so the round takes the
-                // push side — and a push answers the version the daemon
-                // reached, which the round then settles against.
+                // The copy holds a write the daemon has not heard of. Two
+                // things travel, and they travel apart: the document has a
+                // version, so what this copy holds beyond the daemon is
+                // pushed against it; the live store has none, so the whole
+                // of it goes to its own path. The document's round is aimed
+                // at what the daemon was last known to stand at — the copy
+                // holds that, so the round takes the push side — and a push
+                // answers the version the daemon reached, which the round
+                // then settles against.
+                State::push_live(state.clone(), &written, &prompts);
                 let Some(known) = prompts.told_version(&written) else { continue };
+                if std::env::var_os("RIDE_DEBUG_SYNC").is_some() {
+                    eprintln!("[sync] wake {written}: told={known:?} local={:?} holds={}",
+                        prompts.version(&written), prompts.holds(&written, &known));
+                }
                 State::aim_at(state.clone(), &written, known, &prompts);
             }
             _ = resync.changed() => {

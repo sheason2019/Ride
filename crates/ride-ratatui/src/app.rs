@@ -1333,15 +1333,50 @@ fn request_take_back(app: &App, bus: &BusHandle) {
     );
 }
 
-/// Runs `line` as a command on the current agent.
+/// Runs `line` as a command on the current agent, here: a slash line names
+/// what a client does to its agent, so the client is what runs it. The
+/// commands ride the live state — a menu is read from it — and what each one
+/// asks is the agent's own, reached by its own request.
 fn send_slash(app: &App, line: String, bus: &BusHandle) {
     let Some(session) = &app.session else {
         return;
     };
     let client = app.client.clone();
     let agent_id = session.id().to_string();
+    let Some((name, args)) = ride_runtime::slash::parse(&line) else {
+        return;
+    };
+    let args = args.to_string();
+    let model = session.model().map(str::to_string);
     bus.push_action(async move {
-        let result = client.prompts.slash(&agent_id, &line).await;
+        let result = match name.as_str() {
+            // A summary is a turn the agent takes in, so it waits in the
+            // inbox the way a message does.
+            "compact" => client.prompts.compact(&agent_id).await,
+            "models" => match ride_runtime::slash::first_arg(&args) {
+                Some(model) => client.prompts.set_model(&agent_id, model).await,
+                None => Ok(()),
+            },
+            "effort" => {
+                let effort = ride_runtime::slash::first_arg(&args);
+                let effort = match effort {
+                    Some("default") | None => None,
+                    other => other,
+                };
+                client.prompts.set_effort(&agent_id, effort).await
+            }
+            // A new agent is a request of its own, and the listing changes
+            // as the daemon writes it down.
+            "new" => {
+                let name = ride_runtime::slash::first_arg(&args);
+                client
+                    .agents
+                    .create(name.unwrap_or("agent"), model.as_deref(), None)
+                    .await
+                    .map(|_| ())
+            }
+            _ => Ok(()),
+        };
         ActionResult::Slashed {
             session_id: agent_id,
             result,

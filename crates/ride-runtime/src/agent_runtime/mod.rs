@@ -32,9 +32,9 @@ mod settings;
 
 pub(crate) use prompts::WORKER_MEDIA;
 
-pub use conversation::{ActionRequest, Conversation, InboxEntry, QueuedAction, version_text};
+pub use conversation::{Conversation, InboxEntry, version_text};
 pub use history::{History, Spent};
-pub use live::{COMMANDS, DelegateTask, LiveState, ToolOutput};
+pub use live::{COMMANDS, DelegateTask, EFFORT, LiveState, MODEL, STATUS, ToolOutput};
 pub use memory::MemoryRead;
 pub use prompt::prompt_blocks;
 pub use prompt::{
@@ -149,6 +149,9 @@ pub enum InboxItem {
     /// A control the host sends, apart from any user's words.
     Control(ControlAction),
     Compaction,
+    /// The answer to a question the run waits on: the tool result its call
+    /// names, handed to the run rather than recorded as something said.
+    Answered(ToolResult),
 }
 
 impl From<Ask<SenderInfo>> for InboxItem {
@@ -160,7 +163,6 @@ impl From<Ask<SenderInfo>> for InboxItem {
         }
     }
 }
-
 pub struct AgentRuntime {
     id: String,
     narrator: bool,
@@ -271,6 +273,9 @@ impl AgentRuntime {
             events: events.clone(),
             pending: Arc::new(StdMutex::new(pending)),
         };
+        // What reads a client's wish is held by the projector, which lives as
+        // long as the runtime's events do: the store writes wishes to nobody
+        // once it is dropped.
         runtime.project(ephemeral);
         Ok(runtime)
     }
@@ -309,7 +314,11 @@ impl AgentRuntime {
         // heard, which is what the lag took.
         let agent = self.agent.clone();
         let pending = self.pending.clone();
+        // What reads a client's wish lives as long as the projector does, so
+        // it is taken here and let go with the task below.
+        let wanted = self.want(&store);
         tokio::spawn(async move {
+            let _wanted = wanted;
             loop {
                 match updates.recv().await {
                     Ok(event) => live.apply(&event, &store),
@@ -326,6 +335,43 @@ impl AgentRuntime {
                 }
             }
         });
+    }
+
+    /// What a client asked of the agent arrives on the store too, and the
+    /// status is where it says so: a client that writes `interrupted` wants
+    /// the run stopped, and one that writes `compacting` wants the context
+    /// summarised. Local writes are the projector's own and are left alone;
+    /// an import is somebody else's word, and this is where it is read.
+    ///
+    /// No timestamp and no second field: the status a client writes is what
+    /// it wants, the status the agent reaches is what it is, and the two are
+    /// one value because the agent settles the wish it was given.
+    fn want(&self, store: &loro::awareness::EphemeralStore) -> loro::Subscription {
+        let agent = self.agent.clone();
+        let live = store.clone();
+        store.subscribe(Box::new(move |event| {
+            if event.by != loro::awareness::EphemeralEventTrigger::Import {
+                return true;
+            }
+            let Some(status) = live::wanted(&live) else {
+                return true;
+            };
+            let agent = agent.clone();
+            tokio::spawn(async move {
+                match status {
+                    Status::Interrupted => {
+                        agent.interrupt().await;
+                    }
+                    // A summary is a turn like any other: it waits its turn in
+                    // the inbox, and the run that writes it says so.
+                    Status::Compacting => {
+                        let _ = agent.send(ride_agent::Ask::Compaction).await;
+                    }
+                    _ => {}
+                }
+            });
+            true
+        }))
     }
 
     /// Starts a delegate task in what the agent is doing now.
@@ -461,6 +507,18 @@ impl AgentRuntime {
                 };
                 Ask::Control(narrator_control(action))
             }
+            // An answer is the run's, not the queue's: it settles the question
+            // the run waits on and goes, where a prompt would wait its turn.
+            InboxItem::Answered(result) => {
+                let call = result.tool_use_id.clone();
+                // What the client chose, read here: the questions are the
+                // record's, and `answer_question` renders them.
+                let answers = crate::ask::answers_of(&result);
+                return self
+                    .answer_question(&call, answers)
+                    .await
+                    .map(|()| as_id.to_string());
+            }
             InboxItem::Compaction => Ask::Compaction,
         };
         self.agent
@@ -475,12 +533,6 @@ impl AgentRuntime {
     pub async fn withdraw(&self) -> Result<Option<InboxItem>, RideError> {
         let withdrawn = self.agent.withdraw().await;
         Ok(withdrawn.map_err(|err| self.refused(err))?.map(Into::into))
-    }
-
-    /// The ids of what this agent's queue holds, oldest first: what tells a
-    /// mark its take-in is still to come from one whose queue is gone.
-    pub async fn queued_ids(&self) -> Vec<Uuid> {
-        self.agent.queued_ids().await
     }
 
     /// Stops the agent's run, and waits until it has settled: what it did is

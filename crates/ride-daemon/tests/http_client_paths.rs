@@ -250,30 +250,27 @@ async fn an_id_reaches_the_server_intact_through_every_path() {
     );
     assert!(queued[0].text.contains("hi"), "{queued:?}");
 
-    // A built-in that makes something is a fact of the listing: /new makes an
-    // agent, and the change the daemon pushes names it. Nothing is answered
-    // back — the new agent is the one the listing grows with.
+    // A new agent is a fact of the listing, and the change the daemon pushes
+    // names it. Nothing is answered back — the new agent is the one the
+    // listing grows with.
     let mut changes = client.agents.changes();
-    client.prompts.slash(id, "/new bob").await.expect("/new");
-    let created = loop {
+    let created = client
+        .agents
+        .create("bob", None, None)
+        .await
+        .expect("create bob")
+        .record
+        .id;
+    loop {
         let Some(Ok(change)) = changes.next().await else {
             panic!("the agents' stream broke off");
         };
         if let AgentChange::Changed(made) = change
             && made.record.name == "bob"
         {
-            break made.record.id;
+            break;
         }
-    };
-    // The commands ride the agent's live state: the menu is read from it.
-    assert!(
-        client
-            .menu()
-            .borrow()
-            .items
-            .iter()
-            .any(|command| command.name == "new")
-    );
+    }
 
     assert_eq!(
         client.agents.delete(&created).await.expect("delete"),

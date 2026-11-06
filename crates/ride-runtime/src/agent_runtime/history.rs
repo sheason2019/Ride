@@ -137,11 +137,6 @@ impl History {
         self.conversation.inbox_entries()
     }
 
-    /// The actions waiting in the conversation's queue, oldest first.
-    pub fn queue_entries(&self) -> Vec<super::QueuedAction> {
-        self.conversation.queue_entries()
-    }
-
     /// Takes the message `id` out of the conversation's inbox, and keeps what
     /// the document took: nothing left when there was no such message.
     pub async fn inbox_remove(&self, id: &str) -> Result<bool, RideError> {
@@ -171,29 +166,17 @@ impl History {
         self.conversation.inbox_mark_taken(id, at).await
     }
 
-    /// Takes the action `id` out of the conversation's queue: the daemon has
-    /// taken it in.
-    pub async fn queue_take_out(&self, id: &str) -> Result<bool, RideError> {
-        self.conversation.queue_take_out(id).await
-    }
-
     /// Puts every taken entry back to be sent: what a rewind and a fork ask
     /// for, whose undo and copy bring the marks back with the entries.
     pub async fn inbox_release_taken(&self) -> Result<(), RideError> {
         self.conversation.inbox_release_taken().await
     }
 
-    /// Puts the taken entries whose ids `held` does not name back to be sent:
-    /// what a restart asks for, whose marks wait on a queue that is gone.
-    pub async fn inbox_release_orphans(&self, held: &[Uuid]) -> Result<(), RideError> {
-        self.conversation.inbox_release_orphans(held).await
-    }
-
     /// Takes the message `id` out of the conversation's inbox, without
     /// waiting: what the queue's take-in of it brings. The take-in cannot
     /// wait on a disk write, so the write is kept the way a streaming
     /// increment is; nothing taken out when there was no such entry.
-    pub(crate) fn inbox_taken(&self, id: &str) {
+    pub fn inbox_taken(&self, id: &str) {
         if let Err(err) = self.conversation.inbox_take_out(id) {
             eprintln!(
                 "warning: agent {} could not take an inbox entry out: {err}",

@@ -224,6 +224,13 @@ impl Session {
         Ok(serde_json::from_value(Self::json_of(resp).await?)?)
     }
 
+    /// PUT the live store's bytes to `path`: nothing comes back but the
+    /// daemon's word that it took them.
+    pub(crate) async fn put_live(&self, path: &str, body: Vec<u8>) -> Result<(), ApiError> {
+        self.try_bytes(Method::PUT, path, body).await?;
+        Ok(())
+    }
+
     /// `method` with `body` to `path`, signed again once if this client signs
     /// its own tokens and the one it presented was refused. The bytes are
     /// kept so the second attempt sends them: a body that is already written

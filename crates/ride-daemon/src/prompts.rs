@@ -20,8 +20,9 @@ use crate::media::MediaStat as AssetStat;
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, put};
 use base64::Engine;
 use chrono::{DateTime, Utc};
 use ride_ai::{ContentBlock, ImageSource, ToolResult};
@@ -82,57 +83,12 @@ pub fn doc_path(agent_id: &str, vv: Option<&str>) -> String {
     }
 }
 
-/// Whether `err` says the action can never do anything, however often it is
-/// tried: the question it answers is not one a run waits on, so no pass can
-/// land it. Kept, it would block everything behind it in the queue.
-fn settles_nothing(err: &ServeError) -> bool {
-    matches!(err, ServeError::Domain(RideError::UnknownQuestion { .. }))
-}
-
-/// Does what one queued action asks, once it has reached the daemon.
-///
-/// The action is the client's, and nothing is sent back: what it became is in
-/// the document — the records a rewind left, the agent a fork made, the model
-/// the agent now runs on — and the client reads that from the copy it holds.
-/// Only a failure is said here, and only where a client can still be told:
-/// the queue entry stays, and the next pass tries it again.
-async fn act(
-    workspace: &Arc<Ride>,
-    agent_id: &str,
-    agent: &Arc<ride_runtime::AgentRuntime>,
-    action: ride_runtime::ActionRequest,
-    sender: Option<&ride_runtime::SenderInfo>,
-) -> Result<(), ServeError> {
-    match action {
-        // A message and a control were taken in above, where each becomes the
-        // thing it is; they never reach here.
-        ride_runtime::ActionRequest::Message { .. } | ride_runtime::ActionRequest::Control(_) => {
-            Ok(())
-        }
-        ride_runtime::ActionRequest::Interrupt => {
-            agent.interrupt().await;
-            Ok(())
-        }
-        ride_runtime::ActionRequest::Answer { question, answers } => {
-            agent.answer_question(&question, answers).await?;
-            Ok(())
-        }
-        ride_runtime::ActionRequest::SetModel { model } => {
-            agent.set_model(&model).await?;
-            Ok(())
-        }
-        ride_runtime::ActionRequest::SetEffort { effort } => {
-            agent.set_effort(effort.as_deref()).await?;
-            Ok(())
-        }
-        ride_runtime::ActionRequest::Slash { line } => {
-            workspace
-                .slash
-                .run(workspace, agent_id, &line, sender.cloned())
-                .await?;
-            Ok(())
-        }
-    }
+/// Where a client hands the daemon its live store: the store's own bytes,
+/// bare, the way a document update goes to its path. The store is not part of
+/// the document — Loro keeps it out of every export — so it takes a request
+/// of its own.
+pub fn live_path(agent_id: &str) -> String {
+    format!("/api/agents/{agent_id}/live")
 }
 
 /// The guards against one message being taken in twice are two, and each
@@ -203,91 +159,8 @@ async fn consume_inbox(
     }
     let _consumed = Consuming(agent_id.to_string());
 
-    // What a stop left marked, with no queue to take it in, waits for a
-    // take-in that will never come: a restart reads each inbox as it stands,
-    // and what the stop left waiting is taken in then. The marks the queue
-    // this agent holds stay on — their take-ins are the writes that take
-    // them out, and releasing those would have them answered twice — the
-    // rest go back to be sent, and the pass below takes them in afresh.
-    let queued = agent.queued_ids().await;
-    if let Err(err) = agent.history().inbox_release_orphans(&queued).await {
-        eprintln!("warning: inbox marks of {agent_id} did not release: {err}");
-    }
-    // The queue is what a client writes: every send arrives here first, and
-    // what the daemon takes in becomes what the thing itself is. A message
-    // becomes an entry in the inbox, appended where the inbox ends so it keeps
-    // the order its sender wrote it in; a control becomes what the agent does
-    // about it. Both leave the queue as they land, so a pass that stops
-    // halfway leaves the queue holding only what it has not read.
-    // What the inbox already carries, so a message a pass before this left
-    // behind needs no second copy.
-    let held: HashSet<Uuid> = agent
-        .history()
-        .inbox_entries()
-        .into_iter()
-        .map(|entry| entry.id)
-        .collect();
-    for entry in agent.history().queue_entries() {
-        let id = entry.id.to_string();
-        match entry.action {
-            ride_runtime::ActionRequest::Message { content } => {
-                // A message the inbox already carries is one a pass before
-                // this left behind: it needs no second copy.
-                if !held.contains(&entry.id) {
-                    let held = ride_runtime::InboxEntry {
-                        id: entry.id,
-                        role: ride_ai::Role::User,
-                        control: None,
-                        content,
-                        sent_at: entry.sent_at,
-                        taken: None,
-                    };
-                    if let Err(err) = agent.history().inbox_append(&held).await {
-                        eprintln!("warning: queued message {id} of {agent_id} did not land: {err}");
-                        return;
-                    }
-                }
-                let _ = agent.history().queue_take_out(&id).await;
-            }
-            ride_runtime::ActionRequest::Control(action) => {
-                if let Err(err) = agent
-                    .send_as(
-                        ride_runtime::InboxItem::Control(action),
-                        sender.cloned(),
-                        entry.id,
-                    )
-                    .await
-                {
-                    eprintln!("warning: queued control {id} of {agent_id} did not queue: {err}");
-                    return;
-                }
-                let _ = agent.history().queue_take_out(&id).await;
-            }
-            // Everything else the agent does about it, in the order it was
-            // written: the queue keeps that order for everything a client
-            // sends, so a turn and the action it carries arrive together.
-            action => {
-                if let Err(err) = act(workspace, agent_id, agent, action, sender).await {
-                    // An action the queue can never do again is taken out, not
-                    // kept: an answer naming a question no run waits on — a
-                    // card a client still holds after the run that asked it
-                    // ended — would otherwise be retried on every pass, and
-                    // the queue would never move past it. What can still
-                    // happen waits for the next pass, as it always has.
-                    if settles_nothing(&err) {
-                        eprintln!("warning: queued action {id} of {agent_id} is dropped: {err}");
-                        let _ = agent.history().queue_take_out(&id).await;
-                        continue;
-                    }
-                    eprintln!("warning: queued action {id} of {agent_id} did not run: {err}");
-                    return;
-                }
-                let _ = agent.history().queue_take_out(&id).await;
-            }
-        }
-    }
-    // Every message the inbox holds now: the queue's own, the ones a client
-    // wrote before the queue was the way in, and what a stop left waiting.
+    // Every message the inbox holds: each is one turn the agent has not read
+    // yet, and the role it carries says what that turn is.
     for entry in agent.history().inbox_entries() {
         let id = entry.id.to_string();
         if entry.taken.is_some() {
@@ -306,6 +179,12 @@ async fn consume_inbox(
 /// the document holds it by, so the take-in and the entry tell of one
 /// message. False when it could not be taken in, and the pass stops where it
 /// stands — the entry stays in the document, and the next pass tries again.
+///
+/// What the entry is decides what the agent is handed: a user's words as a
+/// prompt, a control as the control it names, an answer as the tool result
+/// the run is waiting on. The role is the whole of the distinction, and the
+/// document keeps one list for all of it because all of it is one thing — a
+/// turn the agent has not read yet.
 async fn take_in(
     workspace: &Arc<Ride>,
     agent_id: &str,
@@ -319,18 +198,42 @@ async fn take_in(
         let _ = agent.history().inbox_remove(&id).await;
         return true;
     }
-    let content = workspace
-        .externalize_images(agent_id, entry.content.clone())
-        .await;
-    match agent
-        .send_as(
-            ride_runtime::InboxItem::Prompt(content),
-            sender.cloned(),
-            entry.id,
-        )
-        .await
-    {
-        Ok(_) => true,
+    let item = match entry.role {
+        // A control is not a message: it says what the host asks, and its
+        // blocks are the words the model reads in place of a user's.
+        ride_ai::Role::User => match entry.control {
+            Some(action) => ride_runtime::InboxItem::Control(action),
+            None => ride_runtime::InboxItem::Prompt(entry.content.clone()),
+        },
+        // An answer is a tool result, and reaches the run waiting on it as
+        // the result its call names — not as something the user said.
+        ride_ai::Role::ToolResult => match entry.answered() {
+            Some(result) => ride_runtime::InboxItem::Answered(result),
+            None => {
+                eprintln!("warning: inbox entry {id} of {agent_id} names no answer");
+                let _ = agent.history().inbox_remove(&id).await;
+                return true;
+            }
+        },
+        role => {
+            eprintln!("warning: inbox entry {id} of {agent_id} asks as {role:?}");
+            let _ = agent.history().inbox_remove(&id).await;
+            return true;
+        }
+    };
+    let content = match item {
+        ride_runtime::InboxItem::Prompt(content) => {
+            ride_runtime::InboxItem::Prompt(workspace.externalize_images(agent_id, content).await)
+        }
+        other => other,
+    };
+    match agent.send_as(content, sender.cloned(), entry.id).await {
+        // Taken in: the entry waited only for this, and the write that takes
+        // it out carries the take-in to every side as the document moved.
+        Ok(_) => {
+            agent.history().inbox_taken(&id);
+            true
+        }
         Err(err) => {
             eprintln!("warning: inbox entry {id} of {agent_id} did not queue: {err}");
             false
@@ -421,6 +324,10 @@ pub(crate) fn routes() -> Router<Arc<Ride>> {
         .route("/api/agents/{id}/events", get(stream))
         // One path, both directions: a pull and a push of the same bytes.
         .route("/api/agents/{id}/doc", get(download_doc).put(upload_doc))
+        // The live state's own push. The ephemeral store is not part of the
+        // document — Loro keeps it out of every export — so what a client
+        // wants said of the agent cannot ride the document's path.
+        .route("/api/agents/{id}/live", put(upload_live))
 }
 
 /// What a client pulls: the document it lacks, as raw bytes.
@@ -496,6 +403,30 @@ async fn upload_doc(
     Ok(Json(VvReply {
         vv: agent.history().version().await?,
     }))
+}
+
+/// What a client pushes of the live state: the store's own bytes, bare, the
+/// way a document update goes.
+///
+/// The store is not part of the document, and this is why it has a request of
+/// its own: Loro keeps it out of every export, so a wish a client writes —
+/// the run stopped, the context summarised, a model picked — is a write the
+/// document's path would never carry. The daemon reads it as an import, which
+/// is the whole of how it tells its own writing from a client's.
+async fn upload_live(
+    State(workspace): State<Arc<Ride>>,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Result<StatusCode, ServeError> {
+    if body.is_empty() {
+        return Err(ServeError::InvalidRequest("an empty live update".into()));
+    }
+    let agent = workspace.runtime(&id).await?;
+    agent
+        .live()
+        .apply(&body)
+        .map_err(|err| ServeError::InvalidRequest(format!("live state: {err}")))?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// The version a document stands at, as a client is told it.
@@ -816,6 +747,27 @@ impl Replica {
         self.state = state;
     }
 
+    /// Writes `status` into the copy's live store as this client's wish: what
+    /// the daemon reads as an import and settles.
+    fn want(&self, status: ride_agent::Status) {
+        if let Ok(value) = serde_json::to_value(&status) {
+            self.live
+                .set(ride_runtime::STATUS, loro::LoroValue::from(value));
+        }
+    }
+
+    /// Writes one field of the copy's live store: what the client wants the
+    /// agent's row to say.
+    fn set(&self, key: &str, value: &str) {
+        self.live.set(key, loro::LoroValue::from(value));
+    }
+
+    /// Takes one field of the copy's live store away: what a client that
+    /// picks the model's own default asks for.
+    fn clear(&self, key: &str) {
+        self.live.delete(key);
+    }
+
     /// A cheap stamp of the state: everything that would make
     /// [`Self::live_data`] differ, written small. Counting and joining what
     /// it holds keeps a streamed token — which moves no part of it — from
@@ -874,25 +826,10 @@ impl Replica {
         }
     }
 
-    /// The inbox as a screen lists it: the queue's messages, oldest first,
-    /// then the entries the document holds. Read off the copy, so a screen
-    /// asks and is answered — nothing beside the document keeps them.
+    /// The inbox as a screen lists it, oldest first: what no pass has taken
+    /// in yet, read off the copy — nothing beside the document keeps them.
     pub fn inbox(&self) -> Vec<crate::view::InboxLine> {
-        let mut lines = Vec::new();
-        for action in self.view.queue() {
-            if let ride_runtime::ActionRequest::Message { content } = action.action {
-                lines.push(doc_inbox_line(&ride_runtime::InboxEntry {
-                    id: action.id,
-                    role: ride_ai::Role::User,
-                    control: None,
-                    content,
-                    sent_at: action.sent_at,
-                    taken: None,
-                }));
-            }
-        }
-        lines.extend(self.view.inbox().iter().map(doc_inbox_line));
-        lines
+        self.view.inbox().iter().map(doc_inbox_line).collect()
     }
 
     /// How many rows a screen draws: one read of the list's length.
@@ -1706,8 +1643,8 @@ impl Prompts {
         // kept; a reference is one line, and the file behind it is written
         // once because its name is its hash.
         let content = self.keep_images(agent_id, content).await;
-        self.enqueue(agent_id, ride_runtime::ActionRequest::Message { content })
-            .await?;
+        let entry = self.entry(ride_ai::Role::User, content);
+        self.append(agent_id, entry).await?;
         Ok(())
     }
 
@@ -1723,6 +1660,26 @@ impl Prompts {
         }
     }
 
+    /// The same wake for a write to the live store: what a client wants said
+    /// of the agent travels the way a document write does, and the syncer
+    /// pushes both.
+    fn send_live_update(&self, agent_id: &str) {
+        self.send_doc_update(agent_id);
+    }
+
+    /// What this copy's live store holds, whole, for the daemon to be told:
+    /// the store's own bytes. Nothing says which of them are new — it has no
+    /// version to ask from — so the whole of it goes, which is small: a
+    /// status, a model, the calls printing now.
+    ///
+    /// The write is this client's, and the daemon reads it as an import: that
+    /// is the whole of how it tells its own writing from a client's.
+    pub fn live_update(&self, agent_id: &str) -> Option<Vec<u8>> {
+        let replicas = self.lock();
+        let replica = replicas.get(agent_id)?;
+        Some(replica.live.encode_all())
+    }
+
     /// Where a write of this client's own says so: a channel whose reader
     /// wakes the syncer for the agent named. Set when the client that owns
     /// this copy starts, and only once.
@@ -1731,68 +1688,50 @@ impl Prompts {
     }
 
     /// The messages waiting in the conversation, as a screen lists them,
-    /// oldest first: what no daemon has taken in yet.
-    ///
-    /// Two lists hold one: the queue a client writes, which carries a message
-    /// until the daemon has read it, and the inbox the daemon writes, which
-    /// carries it from then until the take-in that removes it. A message is
-    /// named by one id in both, so the moment it is in both shows it once.
+    /// oldest first: what no pass has taken in yet.
     pub fn inbox_lines(&self, agent_id: &str) -> Vec<crate::view::InboxLine> {
         let replicas = self.lock();
         let Some(replica) = replicas.get(agent_id) else {
             return Vec::new();
         };
-        let held = replica.view.inbox();
-        let mut lines = Vec::new();
-        for action in replica.view.queue() {
-            if let ride_runtime::ActionRequest::Message { content } = action.action {
-                lines.push(doc_inbox_line(&ride_runtime::InboxEntry {
-                    id: action.id,
-                    role: ride_ai::Role::User,
-                    control: None,
-                    content,
-                    sent_at: action.sent_at,
-                    taken: None,
-                }));
-            }
-        }
-        lines.extend(held.iter().map(doc_inbox_line));
-        lines
+        replica.view.inbox().iter().map(doc_inbox_line).collect()
     }
 
-    /// Puts `action` in the conversation's queue, where the daemon reads it:
-    /// the one way anything a client asks for reaches the agent. Nothing is
-    /// asked back — what became of it is a fact of the document, and a client
-    /// reads that from the copy it holds once the document has moved.
-    /// What every command is: one action appended to the queue the daemon
-    /// reads. The message becomes an entry in the conversation's inbox and
-    /// the agent takes it from there; a control becomes what the agent does
-    /// about it. Nothing is asked and nothing waited for, so nothing can go
-    /// unanswered.
+    /// Appends `entry` to `agent_id`'s inbox on this client's copy, and wakes
+    /// the syncer: the daemon reads it there and takes it in, which is what
+    /// turns it into the record or the control it is.
     ///
-    /// The write lands in this copy first and the daemon hears of it when the
-    /// push follows, so a caller has its answer before the daemon has the
-    /// action.
-    async fn enqueue(
+    /// One write, one list: the document is every side's, so a message does
+    /// not wait in one place to be moved to another. A client that wrote it
+    /// shows it from the moment it landed in its own copy.
+    async fn append(
         &self,
         agent_id: &str,
-        action: ride_runtime::ActionRequest,
+        entry: ride_runtime::InboxEntry,
     ) -> Result<Uuid, ApiError> {
         self.ensure(agent_id).await?;
-        let entry = ride_runtime::QueuedAction {
-            id: Uuid::new_v4(),
-            action,
-            sent_at: chrono::Utc::now(),
-        };
         self.on_copy(agent_id, |replica| {
             replica
                 .view
-                .queue_append(&entry)
+                .inbox_append(&entry)
                 .map_err(settle)
                 .map(|_| ())
         })?;
         self.send_doc_update(agent_id);
         Ok(entry.id)
+    }
+
+    /// The entry a client writes of what it asks the agent: one shape, from
+    /// the role it says and whatever that role carries.
+    fn entry(&self, role: ride_ai::Role, content: Vec<ContentBlock>) -> ride_runtime::InboxEntry {
+        ride_runtime::InboxEntry {
+            id: Uuid::new_v4(),
+            role,
+            control: None,
+            content,
+            sent_at: chrono::Utc::now(),
+            taken: None,
+        }
     }
 
     /// Runs `f` on `agent_id`'s copy, holding the lock for the call.
@@ -1823,83 +1762,94 @@ impl Prompts {
         f(replica)
     }
 
-    /// Picks the model `agent_id` runs on from now on.
+    /// Picks the model `agent_id` runs on from now on: written where the
+    /// agent's row is read from, which is the one place both sides say it.
     pub async fn set_model(&self, agent_id: &str, model: &str) -> Result<(), ApiError> {
-        self.enqueue(
-            agent_id,
-            ride_runtime::ActionRequest::SetModel {
-                model: model.to_string(),
-            },
-        )
-        .await?;
-        Ok(())
+        self.set_field(agent_id, ride_runtime::MODEL, model).await
     }
 
     /// Picks `agent_id`'s thinking effort; none is the model's own default.
     pub async fn set_effort(&self, agent_id: &str, effort: Option<&str>) -> Result<(), ApiError> {
-        self.enqueue(
-            agent_id,
-            ride_runtime::ActionRequest::SetEffort {
-                effort: effort.map(str::to_string),
-            },
-        )
-        .await?;
-        Ok(())
+        match effort {
+            Some(effort) => self.set_field(agent_id, ride_runtime::EFFORT, effort).await,
+            None => {
+                self.ensure(agent_id).await?;
+                self.on_copy_mut(agent_id, |replica| {
+                    replica.clear(ride_runtime::EFFORT);
+                    Ok(())
+                })?;
+                self.send_live_update(agent_id);
+                Ok(())
+            }
+        }
     }
 
-    /// Runs the slash command `line` names.
-    pub async fn slash(&self, agent_id: &str, line: &str) -> Result<(), ApiError> {
-        self.enqueue(
-            agent_id,
-            ride_runtime::ActionRequest::Slash {
-                line: line.to_string(),
-            },
-        )
-        .await?;
-        Ok(())
-    }
-
-    /// Stops the agent's run once it has closed. Whether a run was in flight
-    /// is what the live state said, and says again.
+    /// Stops the agent's run: written as the status the client wants, which
+    /// is the one field both sides say a state in. The daemon reads it off
+    /// the store as somebody else's write, settles the run, and the status
+    /// it writes next is what the agent is.
     pub async fn interrupt(&self, agent_id: &str) -> Result<(), ApiError> {
-        self.enqueue(agent_id, ride_runtime::ActionRequest::Interrupt)
-            .await?;
+        self.want(agent_id, ride_agent::Status::Interrupted).await
+    }
+
+    /// Asks the agent to summarise its context, the same way: the status a
+    /// client writes is what it wants, and `compacting` is the move.
+    pub async fn compact(&self, agent_id: &str) -> Result<(), ApiError> {
+        self.want(agent_id, ride_agent::Status::Compacting).await
+    }
+
+    /// Writes `status` as the client's wish on the live store it holds, and
+    /// wakes the syncer: the daemon reads it as an import, which is the whole
+    /// of how it tells its own writing from a client's.
+    /// Writes `value` under `key` of the copy's live store, and wakes the
+    /// syncer: the daemon reads it as an import and makes the row say it.
+    async fn set_field(&self, agent_id: &str, key: &str, value: &str) -> Result<(), ApiError> {
+        self.ensure(agent_id).await?;
+        self.on_copy_mut(agent_id, |replica| {
+            replica.set(key, value);
+            Ok(())
+        })?;
+        self.send_live_update(agent_id);
         Ok(())
     }
 
-    /// A control to the agent, put in the queue this client holds.
+    async fn want(&self, agent_id: &str, status: ride_agent::Status) -> Result<(), ApiError> {
+        self.ensure(agent_id).await?;
+        self.on_copy_mut(agent_id, |replica| {
+            replica.want(status.clone());
+            Ok(())
+        })?;
+        self.send_live_update(agent_id);
+        Ok(())
+    }
+
+    /// A control to the agent: the words the model reads in place of a
+    /// user's, and the move a screen shows. It is a turn like any other, so
+    /// it waits in the inbox the way a message does.
     pub async fn control(&self, agent_id: &str, action: ControlAction) -> Result<(), ApiError> {
-        self.enqueue(agent_id, ride_runtime::ActionRequest::Control(action))
-            .await?;
+        let mut entry = self.entry(
+            ride_ai::Role::User,
+            ride_runtime::narrator_control(action).content,
+        );
+        entry.control = Some(action);
+        self.append(agent_id, entry).await?;
         Ok(())
     }
 
     /// Takes back the newest message the daemon has not read yet, answering
     /// what it took: none once there is nothing to take.
     ///
-    /// The message waits in one of two lists of the document, and both are
-    /// this client's to read: the queue, from the send that wrote it to the
-    /// moment the daemon read it, and the inbox, from that moment until the
-    /// take-in that gives it to the agent. The queue goes first, for what the
-    /// daemon has not read is what it has not acted on. What was taken leaves
-    /// the document by this client's own write, and the words are the entry's
-    /// — nothing is asked of any side.
+    /// The message waits in the inbox until the take-in that gives it to the
+    /// agent. What was taken leaves the document by this client's own write,
+    /// and the words are the entry's — nothing is asked of any side.
     pub async fn withdraw(&self, agent_id: &str) -> Result<Option<InboxItem>, ApiError> {
         self.ensure(agent_id).await?;
         let content = self.on_copy(agent_id, |replica| {
-            match replica.view.queue_take().map_err(settle)? {
-                Some((entry, _)) => Ok(Some(match entry.action {
-                    ride_runtime::ActionRequest::Message { content } => content,
-                    _ => Vec::new(),
-                })),
-                // Nothing in the queue: what the daemon did read waits in the
-                // inbox until the take-in that removes it.
-                None => Ok(replica
-                    .view
-                    .inbox_take()
-                    .map_err(settle)?
-                    .map(|(entry, _)| entry.content)),
-            }
+            Ok(replica
+                .view
+                .inbox_take()
+                .map_err(settle)?
+                .map(|(entry, _)| entry.content))
         })?;
         let Some(content) = content else {
             return Ok(None);
@@ -1917,14 +1867,21 @@ impl Prompts {
         question_id: &str,
         answers: &[AskAnswer],
     ) -> Result<(), ApiError> {
-        self.enqueue(
-            agent_id,
-            ride_runtime::ActionRequest::Answer {
-                question: question_id.to_string(),
-                answers: answers.to_vec(),
-            },
-        )
-        .await?;
+        let result = ride_ai::ToolResult {
+            tool_use_id: question_id.to_string(),
+            name: "ask_user".into(),
+            // Which the user chose, not what was asked: the record that made
+            // the call holds the questions, and the daemon renders them
+            // there. An empty list skips the question.
+            content: ride_runtime::ask::choices_content(answers.to_vec()),
+            is_error: false,
+            ..Default::default()
+        };
+        let entry = self.entry(
+            ride_ai::Role::ToolResult,
+            vec![ContentBlock::ToolResult(result)],
+        );
+        self.append(agent_id, entry).await?;
         Ok(())
     }
 
@@ -2067,20 +2024,6 @@ mod tests {
     use ride_ai::{ContentBlock, Role};
     use ride_runtime::Prompt;
     use std::convert::Infallible;
-
-    /// An answer naming a question no run waits on can never land: kept, it
-    /// would be tried on every pass and hold the queue behind it still. What
-    /// can still happen waits for the next pass, as it always has.
-    #[test]
-    fn an_answer_to_a_question_nobody_waits_on_is_settled_by_being_dropped() {
-        let unknowable = ServeError::Domain(RideError::UnknownQuestion { id: "gone".into() });
-        assert!(settles_nothing(&unknowable));
-        // Every other refusal is one the next pass may get past.
-        let closed = ServeError::Domain(RideError::Closed);
-        assert!(!settles_nothing(&closed));
-        let never = ServeError::InvalidRequest("a request no handler reads".into());
-        assert!(!settles_nothing(&never));
-    }
 
     fn uid(n: u128) -> Uuid {
         Uuid::from_u128(n)

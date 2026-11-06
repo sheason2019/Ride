@@ -246,15 +246,6 @@ impl<M: Clone + Send + Sync + 'static> Agent<M> {
         self.ask(Command::Withdraw).await.ok_or(AgentError::Closed)
     }
 
-    /// The ids of what is queued, oldest first: what a host that keeps each
-    /// message elsewhere under an id of its own reads, to tell the ones its
-    /// queue will still take in from the ones it already has.
-    pub async fn queued_ids(&self) -> Vec<Uuid> {
-        self.inspect(|view| view.queue.iter().map(|queued| queued.id).collect())
-            .await
-            .unwrap_or_default()
-    }
-
     /// Gives `result` to the tool call it answers, answers the calls the
     /// history leaves out as interrupted, and goes on answering. Refused
     /// while a run is in flight.

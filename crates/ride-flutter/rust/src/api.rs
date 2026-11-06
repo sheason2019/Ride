@@ -541,7 +541,35 @@ impl Gui {
             "slash" => {
                 let id = self.agent()?;
                 let line = required(&command, "line")?;
-                inner.client.prompts.slash(&id, line).await?;
+                // A slash line names what a client does to its agent, so the
+                // client is what runs it: each command is the request it
+                // stands for, never a line sent to the daemon to read.
+                if let Some((name, args)) = ride_runtime::slash::parse(line) {
+                    let first = ride_runtime::slash::first_arg(args);
+                    match name.as_str() {
+                        // A summary is a turn the agent takes in.
+                        "compact" => inner.client.prompts.compact(&id).await?,
+                        "models" => match first {
+                            Some(model) => inner.client.prompts.set_model(&id, model).await?,
+                            None => {}
+                        },
+                        "effort" => {
+                            let effort = match first {
+                                Some("default") | None => None,
+                                other => other,
+                            };
+                            inner.client.prompts.set_effort(&id, effort).await?;
+                        }
+                        "new" => {
+                            inner
+                                .client
+                                .agents
+                                .create(first.unwrap_or("agent"), None, None)
+                                .await?;
+                        }
+                        _ => {}
+                    }
+                }
                 Ok("{}".into())
             }
             "interrupt" => {

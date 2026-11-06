@@ -120,15 +120,6 @@ const LOGS: &str = "logs";
 /// the list only ever grows at its end and loses from the middle — a client
 /// and the daemon never rewrite what the other wrote.
 const INBOX: &str = "inbox";
-/// The actions waiting to be taken in, oldest first: what a client asked the
-/// agent to do rather than what it said to it.
-///
-/// An inbox entry is a message — text and pictures, with the shapes a message
-/// has. An action is none of those: a Story started, a run interrupted, a model
-/// chosen. Kept in one list, an action had to be spelled as content, which is a
-/// message the agent would read. Two lists say which is which, and each side
-/// reads only the one it knows what to do with.
-const QUEUE: &str = "queue";
 /// A save's cast, by character id.
 const CAST: &str = "cast";
 /// An agent's self: the persona it wrote for itself, and the memory tree it
@@ -215,55 +206,16 @@ pub struct InboxEntry {
     pub taken: Option<DateTime<Utc>>,
 }
 
-/// An action waiting in the conversation's queue: what a client asked the
-/// agent to do, which is not something the agent reads as words.
-///
-/// It stands beside [`InboxEntry`] and is kept apart from it, so a message
-/// stays a message and an action stays a thing to do. A client appends one and
-/// the daemon takes it in the same way, marking it taken when it has.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct QueuedAction {
-    /// The id the action is known by, along every side: what a take-back names.
-    pub id: Uuid,
-    /// The request itself.
-    pub action: ActionRequest,
-    /// When its sender asked for it.
-    pub sent_at: DateTime<Utc>,
-}
-
-/// What a client sends the agent: everything it sends arrives here first.
-///
-/// The queue is the one list a client writes and the daemon reads. What the
-/// daemon takes in becomes what the thing itself is — a message turns into an
-/// [`InboxEntry`] and waits for the agent, everything else the agent does
-/// about it — so there is one place that says what arrived, and one place
-/// that says what was taken.
-///
-/// Nothing here answers. What a client needs to know of an action it took —
-/// what a rewind left in the editor, the id a fork made — is a fact of the
-/// document, and it reads that from the copy it holds once the document has
-/// moved. A reply would be a second answer beside the document's, and the two
-/// can disagree.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "data", rename_all = "snake_case")]
-pub enum ActionRequest {
-    /// Something a person said, with the blocks it carries.
-    Message { content: Vec<ContentBlock> },
-    /// A control the host sends the agent.
-    Control(ride_agent::ControlAction),
-    /// Stops the run in flight, if one is.
-    Interrupt,
-    /// Answers the question `question` a run waits on; an empty list skips it.
-    Answer {
-        question: String,
-        answers: Vec<crate::ask::AskAnswer>,
-    },
-    /// Runs the slash command `line`.
-    Slash { line: String },
-    /// Picks the model the agent runs on from now on.
-    SetModel { model: String },
-    /// Picks the thinking effort; none is the model's own default.
-    SetEffort { effort: Option<String> },
+/// The tool result an entry carries, when it is an answer.
+impl InboxEntry {
+    /// The result this entry is, when the agent is handed an answer rather
+    /// than something said: the run settles the question its call names.
+    pub fn answered(&self) -> Option<ToolResult> {
+        self.content.iter().find_map(|block| match block {
+            ContentBlock::ToolResult(result) => Some(result.clone()),
+            _ => None,
+        })
+    }
 }
 
 /// A write waiting for the thread that carries it: the document as it stands
@@ -921,11 +873,6 @@ impl Conversation {
         inbox_of(&self.doc)
     }
 
-    /// The actions waiting in the conversation's queue, oldest first.
-    pub(crate) fn queue_entries(&self) -> Vec<QueuedAction> {
-        queue_of(&self.doc)
-    }
-
     /// Takes the message `id` out of the conversation's inbox, and keeps what
     /// the document took: nothing left when there was no such message. What
     /// the removal wrote reaches every side as the document moved.
@@ -1000,38 +947,12 @@ impl Conversation {
         Ok(true)
     }
 
-    /// Takes the action `id` out of the conversation's queue: the daemon has
-    /// taken it in, and what became of it stands elsewhere — the message in
-    /// the inbox, the control with the agent. Nothing left for the queue to
-    /// hold, and nothing left for a second pass to take in. False when the
-    /// queue holds no such action: what a rewind undid, or one already taken.
-    pub(crate) async fn queue_take_out(&self, id: &str) -> Result<bool, RideError> {
-        let list = self.doc.get_list(QUEUE);
-        let mut found = None;
-        for at in 0..list.len() {
-            if let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = list.get(at)
-                && queue_at(&entry).is_some_and(|held| held.id.to_string() == id)
-            {
-                found = Some(at);
-                break;
-            }
-        }
-        let Some(position) = found else {
-            return Ok(false);
-        };
-        list.delete(position, 1).map_err(corrupt)?;
-        self.doc.commit();
-        self.persist().await?;
-        Ok(true)
-    }
-
     /// Takes the message `id` out of the conversation's inbox, without
-    /// waiting: what the queue's take-in of it brings, written on the same
-    /// document the record it joins lands in. The write reaches the log the
-    /// way a streaming increment does — kept at once, carried out within its
-    /// window — for the take-in cannot wait on a disk write. Nothing taken
-    /// out when there was no such entry: what a rewind undid, or a message
-    /// the queue holds that no client ever appended.
+    /// waiting: what the take-in of it brings, written on the same document
+    /// the record it joins lands in. The write reaches the log the way a
+    /// streaming increment does — kept at once, carried out within its window
+    /// — for the take-in cannot wait on a disk write. Nothing taken out when
+    /// there was no such entry.
     pub(crate) fn inbox_take_out(&self, id: &str) -> Result<bool, RideError> {
         let Some(at) = self.inbox_position(id) else {
             return Ok(false);
@@ -1049,28 +970,14 @@ impl Conversation {
     /// the entry back with it still on. The take-ins that removed their
     /// entries left nothing to release; the rest go back to the next pass.
     pub(crate) async fn inbox_release_taken(&self) -> Result<(), RideError> {
-        self.inbox_release_orphans(&[]).await
-    }
-
-    /// Puts the taken entries whose ids `held` does not name back to be sent:
-    /// what a restart asks for. A stop leaves entries marked that its queue
-    /// was to take in; opened again, no queue of this agent holds them, so
-    /// their take-ins — the writes that take an entry out — will never come,
-    /// and the marks would keep them waiting for good. The ones `held` names
-    /// stay marked: their queue is here still, and releasing those would
-    /// have them answered twice.
-    pub(crate) async fn inbox_release_orphans(&self, held: &[Uuid]) -> Result<(), RideError> {
         let list = self.doc.get_list(INBOX);
         let mut released = false;
-        for at in (0..list.len()).rev() {
+        for at in 0..list.len() {
             let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = list.get(at)
             else {
                 continue;
             };
-            let Some(read) = inbox_at(&entry) else {
-                continue;
-            };
-            if read.taken.is_none() || held.contains(&read.id) {
+            if time_at(&entry, "taken").is_none() {
                 continue;
             }
             // The mark is one field: dropping it leaves the entry where it
@@ -1329,59 +1236,9 @@ impl Conversation {
     pub fn inbox(&self) -> Vec<InboxEntry> {
         inbox_of(&self.doc)
     }
-    /// The actions waiting in this copy's queue, oldest first.
-    pub fn queue(&self) -> Vec<QueuedAction> {
-        queue_of(&self.doc)
-    }
     /// Whether the message `id` still waits in this copy's inbox.
     pub fn inbox_holds(&self, id: &str) -> bool {
         inbox_position_of(&self.doc, id).is_some()
-    }
-    /// Puts `action` in the queue for the daemon to take in, naming the
-    /// history the append wrote: what travels to the daemon as the document
-    /// moves, the way a message does.
-    pub fn queue_append(&self, action: &QueuedAction) -> Result<Vec<u8>, RideError> {
-        let before = self.doc.state_vv();
-        let map = self
-            .doc
-            .get_list(QUEUE)
-            .push_container(LoroMap::new())
-            .map_err(corrupt)?;
-        write_queue(&map, action)?;
-        self.doc.commit();
-        self.doc
-            .export(ExportMode::updates(&before))
-            .map_err(|err| RideError::Corrupt(format!("queue update: {err}")))
-    }
-    /// Takes the newest message out of this copy's queue, naming it and the
-    /// history the removal wrote: none when the queue holds no message.
-    ///
-    /// A message still in the queue is one the daemon has not read, so taking
-    /// it back is this copy's own write, and the message's words are the
-    /// queue's to give — nothing has to be asked of any side.
-    pub fn queue_take(&self) -> Result<Option<(QueuedAction, Vec<u8>)>, RideError> {
-        let list = self.doc.get_list(QUEUE);
-        let mut found = None;
-        for at in (0..list.len()).rev() {
-            if let Some(loro::ValueOrContainer::Container(Container::Map(map))) = list.get(at)
-                && let Some(entry) = queue_at(&map)
-                && matches!(entry.action, ActionRequest::Message { .. })
-            {
-                found = Some((at, entry));
-                break;
-            }
-        }
-        let Some((position, entry)) = found else {
-            return Ok(None);
-        };
-        let before = self.doc.state_vv();
-        list.delete(position, 1).map_err(corrupt)?;
-        self.doc.commit();
-        let update = self
-            .doc
-            .export(ExportMode::updates(&before))
-            .map_err(|err| RideError::Corrupt(format!("queue update: {err}")))?;
-        Ok(Some((entry, update)))
     }
     /// Takes the newest message the queue has not taken in out of the inbox,
     /// naming the entry and the history the removal wrote: none when every
@@ -2606,150 +2463,6 @@ fn control_named(name: &str) -> Option<ride_agent::ControlAction> {
     })
 }
 
-/// The inbox `doc` holds, oldest first: each entry one JSON line, read back
-/// by the id it names. A line that does not read is not the inbox's — it is
-/// left where it stands.
-/// One queued action written into `map`, a field each: what it asked for is
-/// the tag it carries and what that tag keeps.
-fn write_queue(map: &LoroMap, action: &QueuedAction) -> Result<(), RideError> {
-    map.insert("id", action.id.to_string().as_str())
-        .map_err(corrupt)?;
-    map.insert("sent_at", action.sent_at.to_rfc3339())
-        .map_err(corrupt)?;
-    let held = map.ensure_mergeable_map("action").map_err(corrupt)?;
-    write_action(&held, &action.action)
-}
-
-/// One queued action read from the map that holds it, a field each.
-fn queue_at(map: &LoroMap) -> Option<QueuedAction> {
-    Some(QueuedAction {
-        id: uuid_at(map, "id")?,
-        action: action_at(&map_at(map, "action")?)?,
-        sent_at: time_at(map, "sent_at")?,
-    })
-}
-
-/// What a queued action asked for, as the tag it carries.
-fn write_action(map: &LoroMap, action: &ActionRequest) -> Result<(), RideError> {
-    let tag = match action {
-        ActionRequest::Message { .. } => "message",
-        ActionRequest::Control(_) => "control",
-        ActionRequest::Interrupt => "interrupt",
-        ActionRequest::Answer { .. } => "answer",
-        ActionRequest::Slash { .. } => "slash",
-        ActionRequest::SetModel { .. } => "set_model",
-        ActionRequest::SetEffort { .. } => "set_effort",
-    };
-    map.insert("kind", tag).map_err(corrupt)?;
-    match action {
-        ActionRequest::Message { content } => put_blocks(map, content),
-        ActionRequest::Control(action) => map.insert("action", action.name()).map_err(corrupt),
-        ActionRequest::Interrupt => Ok(()),
-        ActionRequest::Answer { question, answers } => {
-            map.insert("question", question.as_str()).map_err(corrupt)?;
-            let list = map.ensure_mergeable_list("answers").map_err(corrupt)?;
-            for (at, answer) in answers.iter().enumerate() {
-                while list.len() <= at {
-                    list.push_container(LoroMap::new()).map_err(corrupt)?;
-                }
-                let Some(loro::ValueOrContainer::Container(Container::Map(held))) = list.get(at)
-                else {
-                    continue;
-                };
-                held.insert("question", i64::try_from(answer.question).unwrap_or(0))
-                    .map_err(corrupt)?;
-                let values = held.ensure_mergeable_list("values").map_err(corrupt)?;
-                let kept = values.len();
-                for (which, value) in answer.values.iter().enumerate() {
-                    if which < kept {
-                        values.delete(which, 1).map_err(corrupt)?;
-                    }
-                    values.insert(which, value.as_str()).map_err(corrupt)?;
-                }
-                let now = values.len();
-                if now > answer.values.len() {
-                    values
-                        .delete(answer.values.len(), now - answer.values.len())
-                        .map_err(corrupt)?;
-                }
-            }
-            let now = list.len();
-            if now > answers.len() {
-                list.delete(answers.len(), now - answers.len())
-                    .map_err(corrupt)?;
-            }
-            Ok(())
-        }
-        ActionRequest::Slash { line } => map.insert("line", line.as_str()).map_err(corrupt),
-        ActionRequest::SetModel { model } => map.insert("model", model.as_str()).map_err(corrupt),
-        ActionRequest::SetEffort { effort } => match effort {
-            Some(effort) => map.insert("effort", effort.as_str()).map_err(corrupt),
-            None => map.delete("effort").map_err(corrupt),
-        },
-    }
-}
-
-/// What a queued action asked for, read from the tag it carries.
-fn action_at(map: &LoroMap) -> Option<ActionRequest> {
-    Some(match string_at(map, "kind")?.as_str() {
-        "message" => ActionRequest::Message {
-            content: blocks_of(map),
-        },
-        "control" => ActionRequest::Control(control_of(&string_at(map, "action")?)?),
-        "interrupt" => ActionRequest::Interrupt,
-        "answer" => ActionRequest::Answer {
-            question: string_at(map, "question")?,
-            answers: list_at(map, "answers")
-                .map(|list| {
-                    (0..list.len())
-                        .filter_map(|at| match list.get(at)? {
-                            loro::ValueOrContainer::Container(Container::Map(held)) => {
-                                Some(crate::ask::AskAnswer {
-                                    question: u32_at(&held, "question")? as usize,
-                                    values: list_at(&held, "values")
-                                        .map(|values| {
-                                            (0..values.len())
-                                                .filter_map(|which| match values.get(which)? {
-                                                    loro::ValueOrContainer::Value(
-                                                        loro::LoroValue::String(value),
-                                                    ) => Some(value.to_string()),
-                                                    _ => None,
-                                                })
-                                                .collect()
-                                        })
-                                        .unwrap_or_default(),
-                                })
-                            }
-                            _ => None,
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-        },
-        "slash" => ActionRequest::Slash {
-            line: string_at(map, "line")?,
-        },
-        "set_model" => ActionRequest::SetModel {
-            model: string_at(map, "model")?,
-        },
-        "set_effort" => ActionRequest::SetEffort {
-            effort: string_at(map, "effort"),
-        },
-        _ => return None,
-    })
-}
-
-/// The control action a wire name names.
-fn control_of(name: &str) -> Option<ride_agent::ControlAction> {
-    Some(match name {
-        "story_start" => ride_agent::ControlAction::StoryStart,
-        "story_continue" => ride_agent::ControlAction::StoryContinue,
-        "story_advance" => ride_agent::ControlAction::StoryAdvance,
-        "script_updated" => ride_agent::ControlAction::ScriptUpdated,
-        _ => return None,
-    })
-}
-
 /// A version vector as the string a client keeps: Loro's own bytes, base64,
 /// so nothing is parsed into a shape and back.
 pub fn version_text(vv: &VersionVector) -> String {
@@ -2764,22 +2477,12 @@ pub fn version_of(text: &str) -> Option<VersionVector> {
     VersionVector::decode(&bytes).ok()
 }
 
+/// The inbox `doc` holds, oldest first.
 fn inbox_of(doc: &LoroDoc) -> Vec<InboxEntry> {
     let list = doc.get_list(INBOX);
     (0..list.len())
         .filter_map(|at| match list.get(at) {
             Some(loro::ValueOrContainer::Container(Container::Map(map))) => inbox_at(&map),
-            _ => None,
-        })
-        .collect()
-}
-
-/// The actions waiting in `doc`'s queue, oldest first.
-fn queue_of(doc: &LoroDoc) -> Vec<QueuedAction> {
-    let list = doc.get_list(QUEUE);
-    (0..list.len())
-        .filter_map(|at| match list.get(at) {
-            Some(loro::ValueOrContainer::Container(Container::Map(map))) => queue_at(&map),
             _ => None,
         })
         .collect()
@@ -3603,10 +3306,10 @@ mod tests {
         assert!(view.inbox().is_empty());
     }
 
-    /// The queue's mark keeps the entry where it stands: a take-back no
-    /// longer reaches it, and the take-in is the write that removes it.
+    /// The taken mark keeps the entry where it stands: a take-back no longer
+    /// reaches it, and the take-in is the write that removes it.
     #[tokio::test]
-    async fn an_entry_the_queue_took_stands_until_its_take_in() {
+    async fn a_taken_entry_stands_until_its_take_in() {
         let dir = tempfile::tempdir().unwrap();
         let conversation = Conversation::open(dir.path()).await.unwrap();
         let entry = InboxEntry {
@@ -3651,10 +3354,10 @@ mod tests {
         assert!(reopened.inbox_entries().is_empty());
     }
 
-    /// The newest entry the queue has not taken is the one a take-back
-    /// takes; one the queue holds waits for its take-in behind it.
+    /// The newest entry not yet taken is the one a take-back takes; one taken
+    /// already waits for its take-in behind it.
     #[tokio::test]
-    async fn a_take_back_takes_the_newest_entry_the_queue_has_not_taken() {
+    async fn a_take_back_takes_the_newest_entry_not_yet_taken() {
         let dir = tempfile::tempdir().unwrap();
         let conversation = Conversation::open(dir.path()).await.unwrap();
         let view = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
@@ -3699,143 +3402,53 @@ mod tests {
         assert!(other.inbox_take().unwrap().is_none(), "the marked stays");
     }
 
-    /// A message a client sends waits in the queue, not in the inbox: the
-    /// list the client writes carries what it asked for, and what a message
-    /// becomes is the daemon's write, not its own.
+    /// A rewind puts every taken entry back to be sent: the run that was to
+    /// answer each one went with the records, so a mark left on would wait
+    /// for a take-in that is never coming.
     #[tokio::test]
-    async fn a_message_waits_in_the_queue_until_the_daemon_takes_it_in() {
-        let dir = tempfile::tempdir().unwrap();
-        let conversation = Conversation::open(dir.path()).await.unwrap();
-        let view = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
-        let action = QueuedAction {
-            id: Uuid::from_u128(7),
-            action: ActionRequest::Message {
-                content: vec![ContentBlock::Text {
-                    text: "hello".into(),
-                }],
-            },
-            sent_at: Utc::now(),
-        };
-        let update = view.queue_append(&action).unwrap();
-        assert!(!update.is_empty(), "the append travels as a write");
-        assert_eq!(view.queue(), [action.clone()]);
-        assert!(view.inbox().is_empty(), "a message is not in the inbox yet");
-
-        conversation.apply_remote(&update).await.unwrap();
-        assert_eq!(conversation.queue_entries(), [action.clone()]);
-        assert!(conversation.inbox_entries().is_empty());
-
-        let reopened = Conversation::open(dir.path()).await.unwrap();
-        assert_eq!(reopened.queue_entries(), [action]);
-    }
-
-    /// What the daemon takes in leaves the queue: a taken action is not one
-    /// a second pass finds again, and the queue holds only what was not read.
-    #[tokio::test]
-    async fn an_action_the_daemon_took_is_out_of_the_queue() {
-        let dir = tempfile::tempdir().unwrap();
-        let conversation = Conversation::open(dir.path()).await.unwrap();
-        let view = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
-        let first = QueuedAction {
-            id: Uuid::from_u128(7),
-            action: ActionRequest::Message { content: vec![] },
-            sent_at: Utc::now(),
-        };
-        let second = QueuedAction {
-            id: Uuid::from_u128(8),
-            action: ActionRequest::Control(ride_agent::ControlAction::StoryStart),
-            sent_at: Utc::now(),
-        };
-        conversation
-            .apply_remote(&view.queue_append(&first).unwrap())
-            .await
-            .unwrap();
-        conversation
-            .apply_remote(&view.queue_append(&second).unwrap())
-            .await
-            .unwrap();
-
-        assert!(
-            conversation
-                .queue_take_out(&first.id.to_string())
-                .await
-                .unwrap()
-        );
-        assert_eq!(conversation.queue_entries(), [second.clone()]);
-        assert!(
-            !conversation
-                .queue_take_out(&first.id.to_string())
-                .await
-                .unwrap(),
-            "an action taken once is not taken again"
-        );
-
-        let reopened = Conversation::open(dir.path()).await.unwrap();
-        assert_eq!(reopened.queue_entries(), [second]);
-    }
-
-    /// A rewind to the record the message became undoes the take-in's write
-    /// but not the queue's mark — the mark sits older — so the mark is
-    /// released, and the message goes out again: the run that was to answer
-    /// it went with the records.
-
-    /// A restart opens an inbox whose marks wait on a queue that is gone:
-    /// those go back to be sent, while the marks the queue of this pass
-    /// holds — the take-ins still to come — stay on.
-    #[tokio::test]
-    async fn a_release_takes_the_orphans_back_and_leaves_the_queue_held() {
+    async fn a_release_takes_every_mark_back() {
         let dir = tempfile::tempdir().unwrap();
         let conversation = Conversation::open(dir.path()).await.unwrap();
         conversation.append(&record(1)).await.unwrap();
         let view = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
-        let orphan = InboxEntry {
+        let first = InboxEntry {
             id: Uuid::from_u128(7),
             role: Role::User,
             control: None,
             content: vec![ContentBlock::Text {
-                text: "orphan".into(),
+                text: "first".into(),
             }],
             sent_at: Utc::now(),
             taken: None,
         };
-        let held_entry = InboxEntry {
+        let second = InboxEntry {
             id: Uuid::from_u128(8),
             role: Role::User,
             control: None,
             content: vec![ContentBlock::Text {
-                text: "held".into(),
+                text: "second".into(),
             }],
             sent_at: Utc::now(),
             taken: None,
         };
-        conversation
-            .apply_remote(&view.inbox_append(&orphan).unwrap())
-            .await
-            .unwrap();
-        conversation
-            .apply_remote(&view.inbox_append(&held_entry).unwrap())
-            .await
-            .unwrap();
-        conversation
-            .inbox_mark_taken(&orphan.id.to_string(), Utc::now())
-            .await
-            .unwrap();
-        conversation
-            .inbox_mark_taken(&held_entry.id.to_string(), Utc::now())
-            .await
-            .unwrap();
+        for entry in [&first, &second] {
+            conversation
+                .apply_remote(&view.inbox_append(entry).unwrap())
+                .await
+                .unwrap();
+            conversation
+                .inbox_mark_taken(&entry.id.to_string(), Utc::now())
+                .await
+                .unwrap();
+        }
 
-        // The queue this pass holds names the one it will still take in.
-        conversation
-            .inbox_release_orphans(&[held_entry.id])
-            .await
-            .unwrap();
+        conversation.inbox_release_taken().await.unwrap();
         let held = conversation.inbox_entries();
         assert_eq!(held.len(), 2, "neither entry left the inbox");
-        let released = held.iter().find(|entry| entry.id == orphan.id).unwrap();
-        assert_eq!(released.taken, None, "the orphan waits to be sent");
-        let kept = held.iter().find(|entry| entry.id == held_entry.id).unwrap();
-        assert!(kept.taken.is_some(), "the queue's mark stays on");
+        assert!(
+            held.iter().all(|entry| entry.taken.is_none()),
+            "both wait to be sent: {held:?}"
+        );
     }
 
     /// A document stands behind a version that holds ops it lost — and the

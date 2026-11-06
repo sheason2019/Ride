@@ -16,9 +16,9 @@ pub mod store;
 pub mod tools;
 
 pub use agent_runtime::{
-    ActionRequest, AgentRuntime, AgentRuntimeEvent, COMMANDS, Compaction, Control, ControlAction,
-    Conversation, DelegateTask, History, InboxEntry, InboxItem, LiveState, MemoryRead, Notice,
-    Prompt, QueuedAction, Sender, SenderInfo, Settings, Spent, State, ToolOutput, narrator_control,
+    AgentRuntime, AgentRuntimeEvent, COMMANDS, Compaction, Control, ControlAction, Conversation,
+    DelegateTask, EFFORT, History, InboxEntry, InboxItem, LiveState, MODEL, MemoryRead, Notice,
+    Prompt, STATUS, Sender, SenderInfo, Settings, Spent, State, ToolOutput, narrator_control,
     prompt_blocks, version_text,
 };
 pub use config::{RideConfig, RideConfigPatch};

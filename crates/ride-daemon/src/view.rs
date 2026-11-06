@@ -80,6 +80,13 @@ pub fn take_back_line(item: &ride_runtime::InboxItem) -> InboxLine {
             action: None,
             text: "/compact".into(),
         },
+        // An answer settles a question the run waits on, so it is taken in as
+        // it lands: there is never one to take back.
+        ride_runtime::InboxItem::Answered(_) => InboxLine {
+            kind: "answer".into(),
+            action: None,
+            text: String::new(),
+        },
     }
 }
 

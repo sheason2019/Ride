@@ -22,8 +22,14 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-/// The status as it is now.
+/// The status as it is now: the one field both sides say a state in. A
+/// client writes the move it wants (`interrupted`, `compacting`); the agent
+/// writes the state it is in.
 pub const STATUS: &str = "status";
+/// The model the agent runs on, as a client wants the row to say it.
+pub const MODEL: &str = "model";
+/// How hard that model thinks, as a client wants the row to say it.
+pub const EFFORT: &str = "effort";
 /// The question the run waits on, when one does: its id.
 pub const WAITING: &str = "waiting";
 /// The commands a client offers, written by the daemon: the agent's live
@@ -339,6 +345,17 @@ fn set<T: Serialize>(store: &EphemeralStore, key: &str, value: &T) {
 
 fn parse<T: DeserializeOwned>(store: &EphemeralStore, key: &str) -> Option<T> {
     serde_json::from_value(serde_json::Value::from(store.get(key)?)).ok()
+}
+
+/// The status a client wrote, when it names a move rather than a state: what
+/// the store says the agent should be doing. The daemon's own projector
+/// writes states, and a state is not a move — reading one back as a wish
+/// would have the agent answer its own writing.
+pub(crate) fn wanted(store: &EphemeralStore) -> Option<Status> {
+    match parse(store, STATUS)? {
+        status @ (Status::Interrupted | Status::Compacting) => Some(status),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

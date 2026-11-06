@@ -7,18 +7,16 @@ use serde::{Deserialize, Serialize};
 /// One answer as the model reads it, paired with its question.
 #[derive(Serialize)]
 struct AnswerRow {
-    index: usize,
-    header: String,
-    question: String,
-    answers: Vec<String>,
+    pub index: usize,
+    pub header: String,
+    pub question: String,
+    pub answers: Vec<String>,
 }
 
 /// What the model reads of `answers` to `questions`: the rows answered, or
-/// that the user skipped them.
-pub(crate) fn answer_content(
-    questions: &[AskQuestion],
-    answers: Vec<AskAnswer>,
-) -> Vec<ContentBlock> {
+/// that the user skipped them. The questions are the record's — what the
+/// client sends is which it chose, never what was asked.
+pub fn answer_content(questions: &[AskQuestion], answers: Vec<AskAnswer>) -> Vec<ContentBlock> {
     let outcome = if answers.is_empty() {
         serde_json::json!({"skipped": true})
     } else {
@@ -38,6 +36,65 @@ pub(crate) fn answer_content(
     };
     vec![ContentBlock::Text {
         text: outcome.to_string(),
+    }]
+}
+
+/// The answers [`answer_content`] wrote, read back: the other half of the one
+/// encoding, since a client that answers writes the record the model reads.
+///
+/// A client writes what it chose — `choices`, without the questions — and the
+/// record that made the call holds what was asked. Both shapes are read here,
+/// since a record written whole is one and an answer on its way is the other.
+pub fn answers_of(result: &ride_ai::ToolResult) -> Vec<AskAnswer> {
+    let mut answers = Vec::new();
+    for block in &result.content {
+        let ContentBlock::Text { text } = block else {
+            continue;
+        };
+        let Ok(outcome) = serde_json::from_str::<serde_json::Value>(text) else {
+            continue;
+        };
+        let rows = outcome
+            .get("choices")
+            .or_else(|| outcome.get("answers"))
+            .and_then(|rows| rows.as_array());
+        let Some(rows) = rows else {
+            continue;
+        };
+        for row in rows {
+            let (Some(index), Some(values)) = (
+                row.get("index").and_then(serde_json::Value::as_u64),
+                row.get("answers").and_then(|values| values.as_array()),
+            ) else {
+                continue;
+            };
+            answers.push(AskAnswer {
+                question: usize::try_from(index).unwrap_or_default(),
+                values: values
+                    .iter()
+                    .filter_map(|value| value.as_str().map(str::to_string))
+                    .collect(),
+            });
+        }
+    }
+    answers
+}
+
+/// Which of the questions the user chose, written without the questions: a
+/// client that answers holds what it picked, not what was asked — the record
+/// that made the call holds that, and it is the one place it is written.
+pub fn choices_content(answers: Vec<AskAnswer>) -> Vec<ContentBlock> {
+    let choices: Vec<serde_json::Value> = answers
+        .into_iter()
+        .map(|answer| {
+            serde_json::json!({
+                "index": answer.question,
+                "answers": answer.values,
+            })
+        })
+        .collect();
+    vec![ContentBlock::Text {
+        text: serde_json::json!({"choices": choices}).to_string(),
     }]
 }
 
