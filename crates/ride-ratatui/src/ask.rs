@@ -277,12 +277,6 @@ impl AskPanel {
         match key.code {
             KeyCode::PageUp => return Outcome::ScrollUp,
             KeyCode::PageDown => return Outcome::ScrollDown,
-            KeyCode::Char('t') if key.modifiers == KeyModifiers::CONTROL => {
-                return Outcome::ToggleThinking;
-            }
-            KeyCode::Char('o') if key.modifiers == KeyModifiers::CONTROL => {
-                return Outcome::ToggleTools;
-            }
             _ => {}
         }
         if self.typing {
@@ -677,15 +671,17 @@ mod tests {
     #[test]
     fn a_single_pick_replaces_the_last_one() {
         let mut panel = panel(false, true);
-        panel.handle_key(key(KeyCode::Char('1')));
-        panel.handle_key(key(KeyCode::Char('2')));
+        panel.handle_key(key(KeyCode::Char(' ')));
+        assert_eq!(panel.answers()[0].values, ["North"]);
+        panel.handle_key(key(KeyCode::Down));
+        panel.handle_key(key(KeyCode::Char(' ')));
         assert_eq!(panel.answers()[0].values, ["South"]);
     }
 
     #[test]
     fn a_written_answer_takes_over_from_the_pick() {
         let mut panel = panel(false, true);
-        panel.handle_key(key(KeyCode::Char('1')));
+        panel.handle_key(key(KeyCode::Char(' ')));
         panel.handle_key(key(KeyCode::Tab));
         panel.handle_key(key(KeyCode::Char('h')));
         panel.handle_key(key(KeyCode::Char('i')));
@@ -695,9 +691,9 @@ mod tests {
     #[test]
     fn a_multi_pick_keeps_every_choice_beside_the_written_one() {
         let mut panel = panel(true, true);
-        panel.handle_key(key(KeyCode::Char('1')));
         panel.handle_key(key(KeyCode::Char(' ')));
-        panel.handle_key(key(KeyCode::Char('2')));
+        panel.handle_key(key(KeyCode::Down));
+        panel.handle_key(key(KeyCode::Char(' ')));
         panel.handle_key(key(KeyCode::Tab));
         panel.handle_key(key(KeyCode::Char('!')));
         assert_eq!(panel.answers()[0].values, ["North", "South", "!"]);
@@ -715,7 +711,7 @@ mod tests {
             Outcome::Continue
         ));
         assert!(panel.note.is_some(), "the empty page holds the panel");
-        panel.handle_key(key(KeyCode::Char('1')));
+        panel.handle_key(key(KeyCode::Char(' ')));
         assert!(
             matches!(panel.handle_key(key(KeyCode::Enter)), Outcome::Continue),
             "the first page only advances"
@@ -725,7 +721,7 @@ mod tests {
             matches!(panel.handle_key(key(KeyCode::Enter)), Outcome::Continue),
             "the second page is unanswered"
         );
-        panel.handle_key(key(KeyCode::Char('2')));
+        panel.handle_key(key(KeyCode::Char(' ')));
         assert!(matches!(
             panel.handle_key(key(KeyCode::Enter)),
             Outcome::SubmitAnswer
@@ -735,7 +731,7 @@ mod tests {
     #[test]
     fn the_same_question_keeps_its_answers_a_new_one_opens_fresh() {
         let mut panel = panel(false, false);
-        panel.handle_key(key(KeyCode::Char('1')));
+        panel.handle_key(key(KeyCode::Char(' ')));
         panel.sync(Some(WaitingAsk {
             id: "q1".into(),
             questions: vec![question(false, false)],
