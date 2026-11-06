@@ -184,6 +184,26 @@ pub(crate) fn last_prompt<M>(history: &[Entry<M>]) -> Option<&Prompt> {
 /// The result a tool call gets when its run ends before the call returns.
 const UNANSWERED: &str = "tool call did not return: the loop ended before it finished";
 
+/// The result of the call `entry` stands for, as a run that ended before the
+/// call returned leaves it: the place keeps what it was, and says why nothing
+/// more came.
+pub(crate) fn interrupted<M>(entry: &Entry<M>) -> ToolResult {
+    let mut result = match &entry.body {
+        Body::Provider(Prompt { content, .. }) => content.iter().find_map(|block| match block {
+            ContentBlock::ToolResult(result) => Some(result.clone()),
+            _ => None,
+        }),
+        _ => None,
+    }
+    .unwrap_or_default();
+    result.content = vec![ContentBlock::Text {
+        text: UNANSWERED.into(),
+    }];
+    result.is_error = true;
+    result.ended_at = Some(Utc::now());
+    result
+}
+
 /// The tool results `last` is owed, when it is an answer that makes tool
 /// calls: `results` in the order of their calls, then each call they leave
 /// out, answered as interrupted. `None` when nothing is owed; a request that

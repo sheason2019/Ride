@@ -18,7 +18,6 @@ use futures::future::{BoxFuture, pending};
 use futures::{FutureExt, StreamExt};
 use ride_ai::{ContentBlock, Prompt, PromptDelta, Role, ToolCall, ToolResult, Usage};
 use std::collections::VecDeque;
-use std::mem::take;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -61,8 +60,9 @@ struct Run<M> {
     answer: Vec<ContentBlock>,
     /// Where it is kept, once anything of it came.
     open: Option<Open>,
-    /// The results so far of the tool calls of the last answer.
-    results: Vec<ToolResult>,
+    /// The record the running call opened for its result: appended as the
+    /// call started, and written over as it answered.
+    result: Option<Entry<M>>,
     /// What the provider has reported so far of the last request.
     usage: Usage,
     /// Whether the history awaits an answer: to a prompt taken in, or to tool
@@ -270,13 +270,11 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
             Command::Inspect(inspect) => {
                 let status = self.status.borrow().clone();
                 let writing = (self.run.as_ref()).and_then(|run| run.written(State::Writing));
-                let results = (self.run.as_ref()).map_or(&[][..], |run| run.results.as_slice());
                 inspect(&View {
                     history: &self.history,
                     writing: writing.as_ref(),
                     queue: &self.queue,
                     status: &status,
-                    results,
                 });
             }
             Command::Close(reply) => {
@@ -328,7 +326,7 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
             step: step::configure((self.configure)()),
             answer: Vec::new(),
             open: None,
-            results: Vec::new(),
+            result: None,
             usage: Usage::default(),
             answer_due,
         });
@@ -360,6 +358,25 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
                 at,
                 call,
             } => {
+                // The call's result joins the history as the call starts, at
+                // its own place: what it prints is written into that place
+                // while it runs, so a screen draws a call that has not
+                // answered yet from the conversation itself. The entry is
+                // kept here, for the settle that ends it.
+                let mut opened = Entry::new(
+                    Body::Provider(Prompt::tool_results(vec![ToolResult {
+                        tool_use_id: call.id.clone(),
+                        name: call.name.clone(),
+                        content: Vec::new(),
+                        is_error: false,
+                        started_at: Some(at),
+                        ended_at: None,
+                    }])),
+                    None,
+                );
+                opened.state = State::Writing;
+                self.record(opened.clone()).await?;
+                self.run().result = Some(opened);
                 self.observer.observe(&Event::ToolStarted {
                     tool_use_id,
                     at,
@@ -367,8 +384,15 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
                 });
             }
             Made::ToolDone(result) => {
+                // The record the call opened is settled with what the call
+                // answered: the place it stands at is the whole of it, and
+                // the call's result is that place from here on.
+                if let Some(mut open) = self.run().result.take() {
+                    open.body = Body::Provider(Prompt::tool_results(vec![result.clone()]));
+                    open.state = State::Done;
+                    self.settle(open).await?;
+                }
                 self.observer.observe(&Event::ToolDone(result.clone()));
-                self.run().results.push(result);
             }
         }
         Ok(())
@@ -485,9 +509,9 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
                 Ok(())
             }
             Kind::Tools => {
-                let results = take(&mut run.results);
-                let results = Prompt::tool_results(results);
-                self.append(Body::Provider(results), None).await?;
+                // Every result of the round is a record of its own by now: a
+                // call's result is appended and written into as the call
+                // runs, so the round that ends here appends nothing.
                 self.run().answer_due = true;
                 self.after_round().await
             }
@@ -611,13 +635,20 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
             open.thinking_ended_at = Some(Utc::now());
         }
         let cut = run.written(State::Cut);
-        let Run { step, results, .. } = run;
+        let Run { step, result, .. } = run;
         drop(step);
         let kept = match cut {
             Some(cut) => self.settle(cut).await.is_ok(),
             None => true,
         };
-        if kept && let Some(owed) = entry::owed(entry::last_prompt(&self.history), results) {
+        // The call that was running when the stop came never answered: its
+        // record is settled as interrupted, where it stands.
+        if let Some(mut result) = result {
+            result.body = Body::Provider(Prompt::tool_results(vec![entry::interrupted(&result)]));
+            result.state = State::Done;
+            let _ = self.settle(result).await;
+        }
+        if kept && let Some(owed) = entry::owed(entry::last_prompt(&self.history), Vec::new()) {
             let _ = self.append(Body::Provider(owed), None).await;
         }
         let notice = match &status {

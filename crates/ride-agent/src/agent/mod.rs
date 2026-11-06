@@ -121,9 +121,6 @@ pub struct View<'a, M> {
     /// Oldest first, each with the id its send gave it.
     pub queue: &'a VecDeque<Queued<M>>,
     pub status: &'a Status,
-    /// The results of the last answer's tool calls that returned, before
-    /// their batch is recorded.
-    pub results: &'a [ToolResult],
 }
 
 impl<M> View<'_, M> {

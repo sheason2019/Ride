@@ -671,83 +671,35 @@ impl Conversation {
             .get_map(WRITING)
             .insert("at", at as i64)
             .map_err(corrupt)?;
+        // A tool result is opened the way an answer is, and one thing more:
+        // what the call prints streams into the result block the record
+        // carries, so the text container and the call it belongs to are taken
+        // here, once, and no chunk looks either up.
+        let mut block = None;
+        let mut kind = String::new();
+        let mut call = None;
+        // Only a result that is still being written streams anything into it:
+        // one that is done is the answer it came to.
+        if let Some(super::Prompt::Provider(prompt)) = prompt_of(&entry)
+            && state_at(&entry) == super::State::Writing
+            && let Some(ContentBlock::ToolResult(result)) = prompt.content.first()
+        {
+            let held = entry.ensure_mergeable_list(BLOCKS).map_err(corrupt)?;
+            if let Some(loro::ValueOrContainer::Container(Container::Map(inner))) = held.get(0) {
+                let blocks = inner.ensure_mergeable_list(BLOCKS).map_err(corrupt)?;
+                let block_entry = blocks.push_container(LoroMap::new()).map_err(corrupt)?;
+                block_entry.insert("type", "text").map_err(corrupt)?;
+                block = Some(block_entry.ensure_mergeable_text(TEXT).map_err(corrupt)?);
+                kind = "text".to_string();
+                call = Some(result.tool_use_id.clone());
+            }
+        }
         *self.open.lock().unwrap_or_else(|err| err.into_inner()) = Some(Open {
             record: entry,
-            block: None,
-            kind: String::new(),
-            call: None,
+            block,
+            kind,
+            call,
         });
-        Ok(())
-    }
-
-    /// Appends the result of the tool call `tool_use_id` — a record of its
-    /// own, at its own place in the conversation — and holds it open: what
-    /// the call prints from here on is written into the record where it
-    /// stands, so a screen draws the call from the document while it runs.
-    ///
-    /// The record is stated as being written, as an answer is: a place that
-    /// is not done is a place a process that stopped was cut off in.
-    pub(crate) async fn open_result(
-        &self,
-        tool_use_id: &str,
-        name: &str,
-        at: DateTime<Utc>,
-    ) -> Result<(), RideError> {
-        let record = prompts::Model {
-            id: Uuid::now_v7(),
-            parent_id: None,
-            created_at: Utc::now(),
-            sender: None,
-            prompt: super::Prompt::Provider(ride_ai::Prompt::new(
-                ride_ai::Role::ToolResult,
-                vec![ContentBlock::ToolResult(ToolResult {
-                    tool_use_id: tool_use_id.to_string(),
-                    name: name.to_string(),
-                    content: Vec::new(),
-                    is_error: false,
-                    started_at: Some(at),
-                    ended_at: None,
-                })],
-            )),
-            input_tokens: None,
-            output_tokens: None,
-            cache_read_tokens: None,
-            cache_write_tokens: None,
-            state: super::State::Writing,
-            thinking_started_at: None,
-            thinking_ended_at: None,
-        };
-        let (place, entry) = self.list(&record)?;
-        self.bind_result(&record, &entry)?;
-        self.hold_open(place, entry)?;
-        self.mark_writing()?;
-        // What the call prints is the result's own content, inside the result
-        // block the record carries — where a result's answer stands once it
-        // is recorded. The block is opened with the record, so the first
-        // chunk appends to a container already held.
-        let Some(map) = self.open_map() else {
-            return Ok(());
-        };
-        let held = map.ensure_mergeable_list(BLOCKS).map_err(corrupt)?;
-        let Some(loro::ValueOrContainer::Container(Container::Map(result))) = held.get(0) else {
-            return Ok(());
-        };
-        let blocks = result.ensure_mergeable_list(BLOCKS).map_err(corrupt)?;
-        let block = blocks.push_container(LoroMap::new()).map_err(corrupt)?;
-        block.insert("type", "text").map_err(corrupt)?;
-        let text = block.ensure_mergeable_text(TEXT).map_err(corrupt)?;
-        if let Some(open) = self
-            .open
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .as_mut()
-        {
-            open.block = Some(text);
-            open.kind = "text".to_string();
-            open.call = Some(tool_use_id.to_string());
-        }
-        self.doc.commit();
-        self.note_change();
         Ok(())
     }
 
@@ -769,14 +721,6 @@ impl Conversation {
         self.doc.commit();
         self.note_change();
         Ok(true)
-    }
-
-    /// Writes `record` over the result record being written, and stops
-    /// holding it: the call has answered, and what it printed is the record
-    /// it stands at from here on.
-    pub(crate) async fn settle_result(&self, record: &prompts::Model) -> Result<(), RideError> {
-        self.settle(record)?;
-        self.persist().await
     }
 
     /// Says the record just appended is being written: what a reader of the
@@ -2702,6 +2646,29 @@ mod tests {
         }
     }
 
+    /// The result of the call `tool_use_id`, as the run appends it while the
+    /// call is still going.
+    fn writing_result(
+        tool_use_id: &str,
+        name: &str,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> prompts::Model {
+        let mut record = record(3);
+        record.prompt = Prompt::Provider(ride_ai::Prompt::new(
+            Role::ToolResult,
+            vec![ContentBlock::ToolResult(ride_ai::ToolResult {
+                tool_use_id: tool_use_id.into(),
+                name: name.into(),
+                content: Vec::new(),
+                is_error: false,
+                started_at: Some(at),
+                ended_at: None,
+            })],
+        ));
+        record.state = State::Writing;
+        record
+    }
+
     fn tool_result(n: u128, parent: u128) -> prompts::Model {
         prompts::Model {
             id: Uuid::from_u128(n),
@@ -2736,7 +2703,10 @@ mod tests {
         ));
         conversation.append(&answer).await.unwrap();
         let at = chrono::Utc::now();
-        conversation.open_result("c1", "bash", at).await.unwrap();
+        conversation
+            .append(&writing_result("c1", "bash", at))
+            .await
+            .unwrap();
         assert!(
             conversation.draft_output("c1", "one ").unwrap(),
             "the open record takes what its call printed"

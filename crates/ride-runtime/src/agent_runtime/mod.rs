@@ -359,10 +359,10 @@ impl AgentRuntime {
             loop {
                 match updates.recv().await {
                     Ok(event) => {
-                        if let AgentRuntimeEvent::Status(status) = &event
-                            && let Err(err) = history.set_state(status).await
-                        {
-                            eprintln!("warning: the agent's state was not kept: {err}");
+                        // What the document keeps of the event, then what the
+                        // store does: the two are told apart by what lasts.
+                        if let Err(err) = keep(&history, &event).await {
+                            eprintln!("warning: what the agent did was not kept: {err}");
                         }
                         live.apply(&event, &store);
                     }
@@ -883,6 +883,30 @@ impl AgentRuntime {
         {
             eprintln!("warning: agent {} config was not kept: {err}", self.id);
         }
+    }
+}
+
+/// Writes what lasts of one event into the document: the state a run
+/// reaches, and what a running tool printed — a chunk goes into the record
+/// the call's result stands at, so the document is where a screen reads a
+/// call that has not answered yet.
+///
+/// What a call's result *is* — the record it stands at, appended as the call
+/// starts and settled as it answers — is the agent's to write, through its
+/// own store. What arrives between the two is this one's: nobody else holds
+/// the document when a command prints.
+async fn keep(history: &History, event: &AgentRuntimeEvent) -> Result<(), RideError> {
+    match event {
+        AgentRuntimeEvent::Status(status) => history.set_state(status).await,
+        AgentRuntimeEvent::ToolOutputDelta { tool_use_id, delta } => {
+            let more = match delta {
+                crate::tools::ToolOutputDelta::Stdout(chunk) => chunk,
+                crate::tools::ToolOutputDelta::Stderr(chunk) => chunk,
+            };
+            history.draft_output(tool_use_id, more)?;
+            Ok(())
+        }
+        _ => Ok(()),
     }
 }
 
