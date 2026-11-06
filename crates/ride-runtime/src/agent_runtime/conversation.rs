@@ -45,6 +45,7 @@ use chrono::{DateTime, Utc};
 use loro::{
     Container, ContainerTrait, ExportMode, LoroDoc, LoroList, LoroMap, LoroText, Subscription,
 };
+use ride_agent::Status;
 use ride_ai::{ContentBlock, ImageSource, PromptDelta, Role, Thinking, ToolCall, ToolResult};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -126,6 +127,12 @@ const CAST: &str = "cast";
 /// discarded answer wrote and a fork carries what it can reach.
 const PERSONA_STATE: &str = "persona";
 const MEMORY_TREE: &str = "memory";
+/// What the agent is doing, and what a client wants it to do: one field both
+/// sides say a state in. A draft — `Answering`, `Compacting` — is the
+/// daemon's, written as the run moves; a client writes `Interrupted` for a
+/// run it wants stopped. A draft found on a document this process just
+/// opened is a run whose process is gone, and is read as interrupted.
+const STATE: &str = "state";
 
 #[derive(Clone)]
 pub struct Conversation {
@@ -1135,6 +1142,40 @@ impl Conversation {
         add(&map, "cache_read_tokens", usage.cache_read_tokens)?;
         add(&map, "cache_write_tokens", usage.cache_write_tokens)?;
         Ok(())
+    }
+
+    /// What the document says the agent is doing.
+    pub fn state(&self) -> Option<Status> {
+        let held = string_at(&self.doc.get_map(STATE), "run")?;
+        Some(match held.as_str() {
+            "idle" => Status::Idle,
+            "answering" => Status::Answering,
+            "compacting" => Status::Compacting,
+            "interrupted" => Status::Interrupted,
+            _ => return None,
+        })
+    }
+
+    /// Writes what the agent is doing, keeping it: a state is a fact of the
+    /// conversation, and a process that stops mid-run leaves the last one it
+    /// reached for the next process to read.
+    pub async fn set_state(&self, status: &Status) -> Result<(), RideError> {
+        let name = match status {
+            Status::Idle => "idle",
+            Status::Answering => "answering",
+            Status::Compacting => "compacting",
+            Status::Interrupted => "interrupted",
+            // A failure names a reason, which is a record's to carry: what the
+            // state says is that the run is not going on.
+            Status::Failed(_) => "interrupted",
+        };
+        let held = self.doc.get_map(STATE);
+        if string_at(&held, "run").as_deref() == Some(name) {
+            return Ok(());
+        }
+        held.insert("run", name).map_err(corrupt)?;
+        self.doc.commit();
+        self.persist().await
     }
 
     /// Where the message `id` stands in the inbox, when it is there.
@@ -3002,6 +3043,27 @@ mod tests {
     /// as it did when the result was a row of `order`.
     /// A document of the real size: the shape a client is handed, migrated
     /// once, and read the way a screen reads it after.
+    /// The state a run reaches is the document's, and a document that says a
+    /// run was going on when its process stopped says so to the next reader.
+    #[tokio::test]
+    async fn the_state_a_run_reaches_is_the_documents() {
+        let dir = tempfile::tempdir().unwrap();
+        let conversation = Conversation::open(dir.path()).await.unwrap();
+        assert_eq!(conversation.state(), None, "a document says nothing yet");
+        conversation.set_state(&Status::Answering).await.unwrap();
+        assert_eq!(conversation.state(), Some(Status::Answering));
+
+        // Read back from the file: the state a process left is what the next
+        // one opens on, which is the whole reason it is kept.
+        let reopened = Conversation::open(dir.path()).await.unwrap();
+        assert_eq!(reopened.state(), Some(Status::Answering));
+
+        // A run that ended leaves the state it ended in.
+        reopened.set_state(&Status::Idle).await.unwrap();
+        let reopened = Conversation::open(dir.path()).await.unwrap();
+        assert_eq!(reopened.state(), Some(Status::Idle));
+    }
+
     #[tokio::test]
     async fn a_long_conversation_migrates_once_and_reads_as_it_did() {
         let dir = tempfile::tempdir().unwrap();

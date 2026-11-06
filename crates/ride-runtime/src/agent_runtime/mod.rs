@@ -34,7 +34,7 @@ pub(crate) use prompts::WORKER_MEDIA;
 
 pub use conversation::{Conversation, InboxEntry};
 pub use history::{History, Spent};
-pub use live::{EFFORT, LiveState, MODEL, STATUS, ToolOutput};
+pub use live::{EFFORT, LiveState, MODEL, ToolOutput};
 pub use memory::MemoryRead;
 pub use prompt::prompt_blocks;
 pub use prompt::{
@@ -200,6 +200,15 @@ impl AgentRuntime {
         let row = record_at(&store, &home).await?;
         let narrator = row.is_narrator();
         let history = History::open(&home, id).await?;
+        // A run this process never saw the end of is one the process before
+        // it was cut off in: the document still says what it was doing, and
+        // nothing is doing it now. Said before anything reads the state, so
+        // the first reader is told the truth.
+        if history.state().is_some_and(|state| state.is_busy())
+            && let Err(err) = history.set_state(&Status::Interrupted).await
+        {
+            eprintln!("warning: agent {id} was cut off and its state was not kept: {err}");
+        }
         let context = history.context().await?;
         let events = broadcast::channel(UPDATES).0;
         let ephemeral = loro::awareness::EphemeralStore::new(i64::MAX / 2);
@@ -297,7 +306,6 @@ impl AgentRuntime {
     /// dropped.
     fn project(&self, store: loro::awareness::EphemeralStore, row: agents::Model) {
         let mut live = live::Live::new(LiveState {
-            status: self.agent.status(),
             waiting: self.questions().first().map(|question| question.id.clone()),
             // What the agent runs on is the row's, and the store says it so a
             // client connecting now reads it beside everything else without
@@ -315,14 +323,27 @@ impl AgentRuntime {
         // heard, which is what the lag took.
         let agent = self.agent.clone();
         let pending = self.pending.clone();
+        // The state a run reaches is written into the document as it moves:
+        // it is what the next process reads to know a run was cut off, and
+        // what every side reads without asking this one.
+        let history = self.history.clone();
         // What reads a client's wish lives as long as the projector does, so
         // it is taken here and let go with the task below.
         let wanted = self.want(&store);
+        let watching = self.wanted();
         tokio::spawn(async move {
             let _wanted = wanted;
+            let _watching = watching;
             loop {
                 match updates.recv().await {
-                    Ok(event) => live.apply(&event, &store),
+                    Ok(event) => {
+                        if let AgentRuntimeEvent::Status(status) = &event
+                            && let Err(err) = history.set_state(status).await
+                        {
+                            eprintln!("warning: the agent's state was not kept: {err}");
+                        }
+                        live.apply(&event, &store);
+                    }
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         let status = agent.status();
                         let waiting = pending
@@ -338,18 +359,15 @@ impl AgentRuntime {
         });
     }
 
-    /// What a client asked of the agent arrives on the store too, and the
-    /// store is where it says so: a client that writes `interrupted` wants
-    /// the run stopped, one that writes `compacting` wants the context
-    /// summarised, and one that writes a model or an effort wants the agent's
-    /// row to say so. Local writes are the projector's own and are left
-    /// alone; an import is somebody else's word, and this is where it is read.
+    /// What a client asked of the agent arrives on the store, and the store is
+    /// where a model or an effort is asked for: a client that picks one wants
+    /// the agent's row to say so, and this is where it is read. Local writes
+    /// are the projector's own and are left alone; an import is somebody
+    /// else's word.
     ///
-    /// No timestamp and no second field: what a client writes is what it
-    /// wants, what the agent reaches is what it is, and the two are one value
-    /// because the agent settles the wish it was given.
+    /// The state is not here: it is the document's, and [`Self::wanted`] reads
+    /// it where it is written.
     fn want(&self, store: &loro::awareness::EphemeralStore) -> loro::Subscription {
-        let agent = self.agent.clone();
         let live = store.clone();
         let row = Row {
             id: self.id.clone(),
@@ -362,31 +380,47 @@ impl AgentRuntime {
             if event.by != loro::awareness::EphemeralEventTrigger::Import {
                 return true;
             }
-            let agent = agent.clone();
             let row = row.clone();
             let asked = live::Asked::read(&live);
             tokio::spawn(async move {
-                if let Some(status) = asked.status.clone() {
-                    match status {
-                        Status::Interrupted => {
-                            agent.interrupt().await;
-                        }
-                        // A summary is a turn like any other: it waits its turn
-                        // in the inbox, and the run that writes it says so.
-                        Status::Compacting => {
-                            let _ = agent.send(ride_agent::Ask::Compaction).await;
-                        }
-                        _ => {}
-                    }
-                }
-                // The row, from the same store: a model or an effort a client
-                // picked is what the agent's `agent.json` says from now on.
                 if let Err(err) = row.settle(&asked).await {
                     eprintln!("warning: agent row of {} did not settle: {err}", row.id);
                 }
             });
             true
         }))
+    }
+
+    /// What a client asked of the run, read where the document keeps it: a
+    /// state written by somebody else is a move it wants, and one this side
+    /// wrote is the state it reached.
+    ///
+    /// A run that is going on never writes `Interrupted` or `Compacting` as a
+    /// state, so a write naming one of them is a client's — that is the whole
+    /// of how the two are told apart, and why they are one value.
+    fn wanted(&self) -> loro::Subscription {
+        let agent = self.agent.clone();
+        let history = self.history.clone();
+        self.history.subscribe(move || {
+            let agent = agent.clone();
+            let history = history.clone();
+            tokio::spawn(async move {
+                let Some(state) = history.state() else {
+                    return;
+                };
+                match state {
+                    Status::Interrupted => {
+                        agent.interrupt().await;
+                    }
+                    // A summary is a turn like any other: it waits its turn in
+                    // the inbox, and the run that writes it says so.
+                    Status::Compacting => {
+                        let _ = agent.send(ride_agent::Ask::Compaction).await;
+                    }
+                    _ => {}
+                }
+            });
+        })
     }
 
     /// What is written about the agent now.

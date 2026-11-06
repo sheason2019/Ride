@@ -657,16 +657,11 @@ impl Replica {
         self.state = state;
     }
 
-    /// Writes `status` into the copy's live store as this client's wish: what
-    /// the daemon reads as an import and settles. The state a screen reads is
-    /// read again from the store, so what the client just asked for is what
-    /// the screen shows — the wait is the daemon's, not a stale copy's.
-    fn want(&mut self, status: ride_agent::Status) {
-        if let Ok(value) = serde_json::to_value(&status) {
-            self.live
-                .set(ride_runtime::STATUS, loro::LoroValue::from(value));
-            self.state.status = status;
-        }
+    /// What the document says the agent is doing, and what this client last
+    /// asked for when that is newer: a wish is written into the document too,
+    /// so the two are one value and this reads the one that stands.
+    fn status(&self) -> ride_agent::Status {
+        self.view.state().unwrap_or(ride_agent::Status::Idle)
     }
 
     /// Writes one field of the copy's live store: what the client wants the
@@ -693,7 +688,7 @@ impl Replica {
             "{}|{}|{}|{}|",
             self.view.inbox_count(),
             self.row_len(),
-            self.state.status.is_busy(),
+            self.status().is_busy(),
             self.state.waiting.is_some()
         );
         let _ = write!(
@@ -714,7 +709,7 @@ impl Replica {
         LiveData {
             inbox: self.inbox(),
             waiting: self.state.waiting.clone(),
-            busy: self.state.status.is_busy(),
+            busy: self.status().is_busy(),
             started: self.row_len() > 0,
             menu: crate::commands::Menu::new(ride_runtime::slash::commands()),
             calls_revision: crate::view::calls_revision(
@@ -1653,11 +1648,11 @@ impl Prompts {
 
     async fn want(&self, agent_id: &str, status: ride_agent::Status) -> Result<(), ApiError> {
         self.ensure(agent_id).await?;
-        self.on_copy_mut(agent_id, |replica| {
-            replica.want(status.clone());
-            Ok(())
-        })?;
-        self.send_live_update(agent_id);
+        let view = self.on_copy(agent_id, |replica| Ok(replica.view.clone()))?;
+        view.set_state(&status).await.map_err(settle)?;
+        // The document carries it: a wish is a write like any other, and what
+        // the daemon makes of it comes back the way a state always does.
+        self.send_doc_update(agent_id);
         Ok(())
     }
 
@@ -1934,7 +1929,6 @@ mod tests {
     fn a_screen_carries_the_live_state_as_it_is() {
         let mut history = history_of(&[]);
         let mut live = LiveState {
-            status: Status::Answering,
             waiting: Some("q1".into()),
             ..Default::default()
         };

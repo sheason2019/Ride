@@ -852,7 +852,6 @@ mod tests {
 
     fn writing_live() -> LiveState {
         LiveState {
-            status: Status::Answering,
             ..Default::default()
         }
     }

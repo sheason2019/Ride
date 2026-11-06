@@ -134,7 +134,6 @@ mod tests {
             }
             record.state = ride_runtime::State::Writing;
             history.set_state(ride_runtime::LiveState {
-                status: ride_runtime::Status::Answering,
                 ..Default::default()
             });
         }

@@ -82,6 +82,16 @@ impl History {
         self.conversation.snapshot()
     }
 
+    /// What the document says the agent is doing.
+    pub fn state(&self) -> Option<ride_agent::Status> {
+        self.conversation.state()
+    }
+
+    /// Writes what the agent is doing, keeping it.
+    pub async fn set_state(&self, status: &ride_agent::Status) -> Result<(), RideError> {
+        self.conversation.set_state(status).await
+    }
+
     /// Tells `wake` whenever the conversation's document changes, however it
     /// was written. Dropping the subscription stops it.
     pub fn subscribe(&self, wake: impl Fn() + Send + Sync + 'static) -> loro::Subscription {

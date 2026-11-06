@@ -21,10 +21,6 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-/// The status as it is now: the one field both sides say a state in. A
-/// client writes the move it wants (`interrupted`, `compacting`); the agent
-/// writes the state it is in.
-pub const STATUS: &str = "status";
 /// The model the agent runs on, as a client wants the row to say it.
 pub const MODEL: &str = "model";
 /// How hard that model thinks, as a client wants the row to say it.
@@ -52,7 +48,6 @@ pub struct ToolOutput {
 /// The live state of one agent: what its ephemeral store holds.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LiveState {
-    pub status: Status,
     /// The model the agent's row names. The daemon writes it so a client
     /// connecting now sees what the agent runs on without asking the row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -71,7 +66,6 @@ pub struct LiveState {
 impl Default for LiveState {
     fn default() -> Self {
         Self {
-            status: Status::Idle,
             model: None,
             effort: None,
             waiting: None,
@@ -86,9 +80,6 @@ impl LiveState {
     /// The state held by `store`, as a client reads it.
     pub fn read(store: &EphemeralStore) -> Self {
         let mut state = Self::default();
-        if let Some(status) = parse(store, STATUS) {
-            state.status = status;
-        }
         if let Some(model) = parse(store, MODEL) {
             state.model = Some(model);
         }
@@ -115,7 +106,6 @@ impl LiveState {
 
     /// Writes the whole state into `store`.
     pub fn publish(&self, store: &EphemeralStore) {
-        set(store, STATUS, &self.status);
         set(store, MODEL, &self.model);
         set(store, EFFORT, &self.effort);
         set(store, WAITING, &self.waiting);
@@ -187,8 +177,8 @@ impl Live {
                 self.flush_tools(store, true);
             }
             AgentRuntimeEvent::Status(status) => {
-                self.state.status = status.clone();
-                set(store, STATUS, &self.state.status);
+                // The state itself is the document's now. What is left here is
+                // what the store alone holds, and a run that stopped clears it.
                 if !status.is_busy() {
                     self.flush_tools(store, true);
                     self.state.returned.clear();
@@ -267,8 +257,6 @@ impl Live {
         self.tool_dirty.clear();
         // An end the store never heard would have cleared these with it.
         let busy = status.is_busy();
-        self.state.status = status;
-        set(store, STATUS, &self.state.status);
         if !busy {
             self.state.returned.clear();
             self.state.tool_started.clear();
@@ -324,10 +312,7 @@ impl Asked {
     /// What `store` says a client asked for, read once.
     pub(crate) fn read(store: &EphemeralStore) -> Self {
         Self {
-            status: match parse(store, STATUS) {
-                Some(status @ (Status::Interrupted | Status::Compacting)) => Some(status),
-                _ => None,
-            },
+            status: None,
             model: parse(store, MODEL),
             effort: parse(store, EFFORT),
         }
@@ -355,7 +340,8 @@ mod tests {
             &store,
         );
         let read = LiveState::read(&store);
-        assert_eq!(read.status, Status::Answering);
+        // The state is the document's, so the store says nothing of it; what
+        // it holds is what only it holds.
         assert_eq!(read.waiting, None);
     }
 

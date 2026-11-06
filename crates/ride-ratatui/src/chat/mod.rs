@@ -238,7 +238,6 @@ mod tests {
     /// A live state while an answer is being written.
     fn writing_live() -> LiveState {
         LiveState {
-            status: Status::Answering,
             ..Default::default()
         }
     }
