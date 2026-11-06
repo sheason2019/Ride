@@ -263,8 +263,11 @@ async fn an_interrupt_leaves_no_consumed_message_in_both_segments() {
     )
     .await;
 
-    // Two messages while the run is busy. Each is consumed: handed to the
-    // agent under its own id, its entry marked taken in the document.
+    // Two messages while the run is busy. Each is consumed: the run holds
+    // both, and neither waits in the document's inbox any more — a take-in
+    // that lands as it goes is taken out where it lands, so no entry stays
+    // behind carrying a taken mark. What the test watches is what that
+    // leaves: a client's copy converging on the same thing.
     for words in ["first", "second"] {
         client
             .prompts
@@ -277,27 +280,14 @@ async fn an_interrupt_leaves_no_consumed_message_in_both_segments() {
             let held = held(home.path(), &url, &main_id);
             async move {
                 let (inbox, _) = held.await;
-                inbox.len() == 2 && inbox.iter().all(|(_, taken)| *taken)
+                inbox.is_empty()
             }
         },
-        "both messages were consumed and marked",
+        "both messages were taken out of the inbox",
         WAIT,
     )
     .await;
 
-    // The stop, the way a client sends it: a write to the copy, pushed to the
-    // daemon. Before it, this client's copy holds both messages in its inbox
-    // — the pending segment a screen draws — for their take-ins have not
-    // come.
-    {
-        let lines = pending(&client, &main_id).await;
-        for words in ["first", "second"] {
-            assert!(
-                lines.iter().any(|said| said.contains(words)),
-                "the client's inbox lost {words} before the interrupt: {lines:?}"
-            );
-        }
-    }
     // The stop, the way a client sends it: an action in the document. That a
     // run was in flight is what the status says it settled from.
     client

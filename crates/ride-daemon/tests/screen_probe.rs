@@ -140,23 +140,18 @@ async fn the_selected_stream_moves_the_history_a_reader_reads() {
     history.borrow_and_update();
 
     // A message sent comes back as a frame of the stream: the watch moves
-    // with it, and the copy this client holds comes to hold the turn.
-    let rows_before = client
-        .prompts
-        .view_of(&id)
-        .map(|view| view.row_count())
-        .unwrap_or(0);
+    // with it, and the copy this client holds comes to hold the turn. A
+    // turn is the document's inbox at first — this agent has no model to run
+    // on, so nothing takes it in and it stays where it landed — and what the
+    // stream has to carry is that arrival.
+    let before = client.prompts.view_of(&id).map(|view| view.inbox_count());
     let text = [ride_ai::ContentBlock::Text { text: "hi".into() }];
     client.prompts.chat(&id, &text).await.expect("the send");
 
     until_history_moves(&history).await;
-    let rows_after = client
-        .prompts
-        .view_of(&id)
-        .map(|view| view.row_count())
-        .unwrap_or(0);
+    let after = client.prompts.view_of(&id).map(|view| view.inbox_count());
     assert!(
-        rows_after > rows_before,
-        "the write the daemon heard moved the copy it answered: {rows_before} then {rows_after}"
+        after.is_some_and(|after| after > before.unwrap_or(0)),
+        "the write the daemon heard moved the copy it answered: {before:?} then {after:?}"
     );
 }

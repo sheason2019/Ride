@@ -261,13 +261,19 @@ async fn an_id_reaches_the_server_intact_through_every_path() {
         .expect("create bob")
         .record
         .id;
+    // The stream a fresh reader opens carries the listing whole, and the
+    // agents after that one at a time: "bob" arrives as either, and the one
+    // thing that matters is that it is there.
     loop {
         let Some(Ok(change)) = changes.next().await else {
             panic!("the agents' stream broke off");
         };
-        if let AgentChange::Changed(made) = change
-            && made.record.name == "bob"
-        {
+        let found = match &change {
+            AgentChange::Snapshot(listed) => listed.iter().any(|one| one.record.name == "bob"),
+            AgentChange::Changed(made) => made.record.name == "bob",
+            _ => false,
+        };
+        if found {
             break;
         }
     }

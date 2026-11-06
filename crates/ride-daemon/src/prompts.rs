@@ -1809,7 +1809,7 @@ mod tests {
 
         // Rows arriving make the conversation started: the document the
         // screen draws is what says so, and its length is in the stamp.
-        let mut history = history_of(&[record(1, Role::User, "one")]);
+        let history = history_of(&[record(1, Role::User, "one")]);
         assert_ne!(history.live_stamp(), settled, "a row arrived");
 
         // A call that started, and what it printed: the result is a record

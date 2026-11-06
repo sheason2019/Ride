@@ -4,15 +4,17 @@
 //! twice — or, a message taken in but still waiting on a screen, the
 //! pending line that never goes away.
 //!
-//! The flow this test runs is the one behind it: an agent busy on a reply
-//! that never ends, one message appended and consumed while it is busy
-//! (handed over under its own id, its entry marked taken), and the take-back
-//! the client sends then. The take-back pops the entry; the take-in that
-//! would have removed the entry from the document will never come for it —
-//! so the removal is the write the observer of the take-back makes, and it
-//! rides the stream the screen watches. What this test watches is the
-//! client's copy — its inbox and the daemon's document — after the take-back
-//! has settled.
+//! The flow this test runs is the one behind it: a message a client appends
+//! and then thinks better of, taken back before the agent reached it. What
+//! the take-back takes is the entry waiting in the document's inbox — the
+//! one message a composer gets back — and the take-in that would have
+//! removed it never comes, so the removal is the write the take-back makes,
+//! riding the stream a screen watches. What this test watches is that copy:
+//! the message is gone from the inbox it lists, and gone from the document
+//! the daemon holds.
+//!
+//! A message the agent has already been handed is not this: it is a record
+//! from then on, and there is nothing left in the inbox to take back.
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -210,8 +212,8 @@ async fn a_take_back_leaves_no_consumed_message_waiting_in_both_segments() {
     )
     .await;
 
-    // One message while the run is busy. It is consumed: handed to the
-    // agent under its own id, its entry marked taken in the document.
+    // A message appended and thought better of at once: the entry waits in
+    // the document's inbox, and nothing has reached the agent yet.
     client
         .prompts
         .chat(
@@ -222,49 +224,37 @@ async fn a_take_back_leaves_no_consumed_message_waiting_in_both_segments() {
         )
         .await
         .expect("the message is appended");
-    wait_for(
-        || {
-            let held = held(home.path(), &url, &main_id);
-            async move {
-                let inbox = held.await;
-                inbox.len() == 1 && inbox.iter().all(|(_, taken)| *taken)
-            }
-        },
-        "the message was consumed and marked",
-        WAIT,
-    )
-    .await;
-
-    // The take-back, the way a client sends it: a write to the copy, pushed
-    // to the daemon. Before it, this client's copy holds the message in its
-    // inbox — the pending segment a screen draws — for its take-in has not
-    // come.
     {
         let lines = pending(&client, &main_id).await;
         assert!(
             lines.iter().any(|said| said.contains("first")),
-            "the client's inbox lost \"first\" before the take-back: {lines:?}"
+            "the message waits in the inbox it was appended to: {lines:?}"
         );
     }
-    // A message the daemon has read is one the agent already holds: taking it
-    // back is the inbox's own, not the agent's, and this client answers
-    // nothing rather than pretending it took it. What it must not do is leave
-    // the message waiting in two places — the entry it holds and the entry the
-    // document keeps — for a screen would draw it twice and wait for it
-    // forever.
+
+    // The take-back: the entry is the composer's again, and it leaves the
+    // inbox it was waiting in. The take-in that would have removed it will
+    // never come for it, so the removal is this write's own.
     let taken_back = client
         .prompts
         .withdraw(&main_id)
         .await
         .expect("the take-back is served");
-    assert!(
-        taken_back.is_none(),
-        "a message the daemon read is not this client's to take: {taken_back:?}"
-    );
+    let taken_back = taken_back.expect("a message still waiting is the composer's");
+    let said: String = match &taken_back {
+        ride_runtime::InboxItem::Prompt(content) => content
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect(),
+        other => panic!("a prompt came back: {other:?}"),
+    };
+    assert_eq!(said, "first", "the words come back to the draft");
 
-    // The run the message went to is let go: it settles, the message becomes
-    // its record, and nothing is left waiting in either segment.
-    let _ = stub.released.send(true);
+    // Nothing waits in either segment: not the copy the screen lists, and
+    // not the document the daemon holds.
     let deadline = Instant::now() + SETTLE;
     loop {
         let lines = pending(&client, &main_id).await;
