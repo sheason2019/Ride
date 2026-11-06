@@ -1464,7 +1464,7 @@ mod tests {
         let encode = |bytes: Vec<u8>| base64::engine::general_purpose::STANDARD.encode(bytes);
         (
             encode(doc.export(loro::ExportMode::Snapshot).expect("a snapshot")),
-            serde_json::to_string(&doc.state_vv()).expect("a version"),
+            ride_runtime::version_text(&doc.state_vv()),
             encode(loro::awareness::EphemeralStore::new(i64::MAX / 2).encode_all()),
         )
     }

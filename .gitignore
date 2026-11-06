@@ -6,3 +6,7 @@
 .workbuddy/
 .DS_Store
 .temp/
+
+# The knowledge graph this repo is read through: built locally, never committed.
+graphify-out/
+.graphify_*

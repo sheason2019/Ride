@@ -19,7 +19,7 @@ pub use agent_runtime::{
     ActionRequest, AgentRuntime, AgentRuntimeEvent, COMMANDS, Compaction, Control, ControlAction,
     Conversation, DelegateTask, History, InboxEntry, InboxItem, LiveState, MemoryRead, Notice,
     Prompt, QueuedAction, Sender, SenderInfo, Settings, Spent, State, ToolOutput, narrator_control,
-    prompt_blocks,
+    prompt_blocks, version_text,
 };
 pub use config::{RideConfig, RideConfigPatch};
 pub use error::RideError;

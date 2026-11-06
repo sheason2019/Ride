@@ -848,7 +848,7 @@ impl Conversation {
     /// told what it lacks: every op it names is one this document went
     /// through.
     pub(crate) fn joins(&self, from: &str) -> bool {
-        serde_json::from_str::<VersionVector>(from).is_ok_and(|from| {
+        version_of(from).is_some_and(|from| {
             matches!(
                 from.partial_cmp(&self.doc.state_vv()),
                 Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
@@ -864,7 +864,7 @@ impl Conversation {
     /// two converge where the client already stands, and no whole document
     /// has to travel.
     pub(crate) fn stands_behind(&self, from: &str) -> bool {
-        serde_json::from_str::<VersionVector>(from).is_ok_and(|from| {
+        version_of(from).is_some_and(|from| {
             matches!(
                 self.doc.state_vv().partial_cmp(&from),
                 Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
@@ -874,7 +874,7 @@ impl Conversation {
 
     /// What the document holds, as a version vector a client keeps.
     pub fn version(&self) -> String {
-        serde_json::to_string(&self.doc.state_vv()).unwrap_or_default()
+        version_text(&self.doc.state_vv())
     }
 
     /// The history since `from`, the version vector a client holds: what one
@@ -891,8 +891,8 @@ impl Conversation {
     /// named the version it read after the export would step over it — the
     /// other end would wait for an op this side believes it already sent.
     pub(crate) fn updates_since_version(&self, from: &str) -> Result<(Vec<u8>, String), RideError> {
-        let from: VersionVector = serde_json::from_str(from)
-            .map_err(|err| RideError::Corrupt(format!("conversation version: {err}")))?;
+        let from = version_of(from)
+            .ok_or_else(|| RideError::Corrupt("conversation version".to_string()))?;
         let at = self.doc.state_vv();
         if from == at {
             return Ok((Vec::new(), self.version()));
@@ -932,9 +932,12 @@ impl Conversation {
     /// side as the document moved.
     pub fn inbox_append(&self, entry: &InboxEntry) -> Result<Vec<u8>, RideError> {
         let before = self.doc.state_vv();
-        let text = serde_json::to_string(entry)
-            .map_err(|err| RideError::Corrupt(format!("inbox entry: {err}")))?;
-        self.doc.get_list(INBOX).push(text).map_err(corrupt)?;
+        let map = self
+            .doc
+            .get_list(INBOX)
+            .push_container(LoroMap::new())
+            .map_err(corrupt)?;
+        write_inbox(&map, entry)?;
         self.doc.commit();
         self.doc
             .export(ExportMode::updates(&before))
@@ -969,23 +972,17 @@ impl Conversation {
         let Some(position) = self.inbox_position(id) else {
             return Ok(false);
         };
-        let text = match self.doc.get_list(INBOX).get(position) {
-            Some(loro::ValueOrContainer::Value(loro::LoroValue::String(text))) => text,
-            _ => return Ok(false),
+        let list = self.doc.get_list(INBOX);
+        let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = list.get(position)
+        else {
+            return Ok(false);
         };
-        let mut entry: InboxEntry = serde_json::from_str(&text)
-            .map_err(|err| RideError::Corrupt(format!("inbox entry: {err}")))?;
-        if entry.taken.is_some() {
+        if inbox_at(&entry).is_none_or(|entry| entry.taken.is_some()) {
             return Ok(false);
         }
-        entry.taken = Some(at);
-        let marked = serde_json::to_string(&entry)
-            .map_err(|err| RideError::Corrupt(format!("inbox entry: {err}")))?;
-        // A list's element is not rewritten in place: the new line takes the
-        // old one's place, in one commit, so no side reads a list without it.
-        let list = self.doc.get_list(INBOX);
-        list.delete(position, 1).map_err(corrupt)?;
-        list.insert(position, marked).map_err(corrupt)?;
+        // The mark is one field of the entry, written where the entry stands:
+        // nothing is replaced, so a reader keeps seeing the message it saw.
+        entry.insert("taken", at.to_rfc3339()).map_err(corrupt)?;
         self.doc.commit();
         self.persist().await?;
         Ok(true)
@@ -1000,9 +997,8 @@ impl Conversation {
         let list = self.doc.get_list(QUEUE);
         let mut found = None;
         for at in 0..list.len() {
-            if let Some(loro::ValueOrContainer::Value(loro::LoroValue::String(text))) = list.get(at)
-                && let Ok(entry) = serde_json::from_str::<QueuedAction>(&text)
-                && entry.id.to_string() == id
+            if let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = list.get(at)
+                && queue_at(&entry).is_some_and(|held| held.id.to_string() == id)
             {
                 found = Some(at);
                 break;
@@ -1055,22 +1051,19 @@ impl Conversation {
         let list = self.doc.get_list(INBOX);
         let mut released = false;
         for at in (0..list.len()).rev() {
-            let read = match list.get(at) {
-                Some(loro::ValueOrContainer::Value(loro::LoroValue::String(text))) => {
-                    serde_json::from_str::<InboxEntry>(&text).ok()
-                }
-                _ => None,
-            };
-            let Some(mut entry) =
-                read.filter(|entry| entry.taken.is_some() && !held.contains(&entry.id))
+            let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = list.get(at)
             else {
                 continue;
             };
-            entry.taken = None;
-            let text = serde_json::to_string(&entry)
-                .map_err(|err| RideError::Corrupt(format!("inbox entry: {err}")))?;
-            list.delete(at, 1).map_err(corrupt)?;
-            list.insert(at, text).map_err(corrupt)?;
+            let Some(read) = inbox_at(&entry) else {
+                continue;
+            };
+            if read.taken.is_none() || held.contains(&read.id) {
+                continue;
+            }
+            // The mark is one field: dropping it leaves the entry where it
+            // stands, so nothing is replaced and no reader loses the message.
+            entry.delete("taken").map_err(corrupt)?;
             released = true;
         }
         if !released {
@@ -1312,7 +1305,7 @@ impl Conversation {
     /// Whether this copy holds the version `vv` — a JSON version vector — or
     /// more: what a stream that said the update leaves it here comes to.
     pub fn holds(&self, vv: &str) -> bool {
-        serde_json::from_str::<VersionVector>(vv).is_ok_and(|vv| {
+        version_of(vv).is_some_and(|vv| {
             matches!(
                 self.doc.state_vv().partial_cmp(&vv),
                 Some(std::cmp::Ordering::Equal | std::cmp::Ordering::Greater)
@@ -1337,9 +1330,12 @@ impl Conversation {
     /// moves, the way a message does.
     pub fn queue_append(&self, action: &QueuedAction) -> Result<Vec<u8>, RideError> {
         let before = self.doc.state_vv();
-        let text = serde_json::to_string(action)
-            .map_err(|err| RideError::Corrupt(format!("queued action: {err}")))?;
-        self.doc.get_list(QUEUE).push(text).map_err(corrupt)?;
+        let map = self
+            .doc
+            .get_list(QUEUE)
+            .push_container(LoroMap::new())
+            .map_err(corrupt)?;
+        write_queue(&map, action)?;
         self.doc.commit();
         self.doc
             .export(ExportMode::updates(&before))
@@ -1355,8 +1351,8 @@ impl Conversation {
         let list = self.doc.get_list(QUEUE);
         let mut found = None;
         for at in (0..list.len()).rev() {
-            if let Some(loro::ValueOrContainer::Value(loro::LoroValue::String(text))) = list.get(at)
-                && let Ok(entry) = serde_json::from_str::<QueuedAction>(&text)
+            if let Some(loro::ValueOrContainer::Container(Container::Map(map))) = list.get(at)
+                && let Some(entry) = queue_at(&map)
                 && matches!(entry.action, ActionRequest::Message { .. })
             {
                 found = Some((at, entry));
@@ -1384,9 +1380,7 @@ impl Conversation {
         let mut entry = None;
         for at in (0..list.len()).rev() {
             let read = match list.get(at) {
-                Some(loro::ValueOrContainer::Value(loro::LoroValue::String(text))) => {
-                    serde_json::from_str::<InboxEntry>(&text).ok()
-                }
+                Some(loro::ValueOrContainer::Container(Container::Map(map))) => inbox_at(&map),
                 _ => None,
             };
             if let Some(waiting) = read.filter(|entry| entry.taken.is_none()) {
@@ -2555,16 +2549,195 @@ fn text_of(map: &loro::LoroMap, key: &str) -> Option<String> {
     }
 }
 
+/// One inbox entry written into `map`, a field each: the content is the
+/// blocks it carries, written by the same walk that writes a record's.
+fn write_inbox(map: &LoroMap, entry: &InboxEntry) -> Result<(), RideError> {
+    map.insert("id", entry.id.to_string().as_str())
+        .map_err(corrupt)?;
+    map.insert("sent_at", entry.sent_at.to_rfc3339())
+        .map_err(corrupt)?;
+    match entry.taken {
+        Some(at) => map.insert("taken", at.to_rfc3339()).map_err(corrupt)?,
+        None => {
+            map.delete("taken").map_err(corrupt)?;
+        }
+    };
+    put_blocks(map, &entry.content)
+}
+
+/// One inbox entry read from the map that holds it, a field each.
+fn inbox_at(map: &LoroMap) -> Option<InboxEntry> {
+    Some(InboxEntry {
+        id: uuid_at(map, "id")?,
+        content: blocks_of(map),
+        sent_at: time_at(map, "sent_at")?,
+        taken: time_at(map, "taken"),
+    })
+}
+
 /// The inbox `doc` holds, oldest first: each entry one JSON line, read back
 /// by the id it names. A line that does not read is not the inbox's — it is
 /// left where it stands.
+/// One queued action written into `map`, a field each: what it asked for is
+/// the tag it carries and what that tag keeps.
+fn write_queue(map: &LoroMap, action: &QueuedAction) -> Result<(), RideError> {
+    map.insert("id", action.id.to_string().as_str())
+        .map_err(corrupt)?;
+    map.insert("sent_at", action.sent_at.to_rfc3339())
+        .map_err(corrupt)?;
+    let held = map.ensure_mergeable_map("action").map_err(corrupt)?;
+    write_action(&held, &action.action)
+}
+
+/// One queued action read from the map that holds it, a field each.
+fn queue_at(map: &LoroMap) -> Option<QueuedAction> {
+    Some(QueuedAction {
+        id: uuid_at(map, "id")?,
+        action: action_at(&map_at(map, "action")?)?,
+        sent_at: time_at(map, "sent_at")?,
+    })
+}
+
+/// What a queued action asked for, as the tag it carries.
+fn write_action(map: &LoroMap, action: &ActionRequest) -> Result<(), RideError> {
+    let tag = match action {
+        ActionRequest::Message { .. } => "message",
+        ActionRequest::Control(_) => "control",
+        ActionRequest::Interrupt => "interrupt",
+        ActionRequest::Answer { .. } => "answer",
+        ActionRequest::Slash { .. } => "slash",
+        ActionRequest::SetModel { .. } => "set_model",
+        ActionRequest::SetEffort { .. } => "set_effort",
+    };
+    map.insert("kind", tag).map_err(corrupt)?;
+    match action {
+        ActionRequest::Message { content } => put_blocks(map, content),
+        ActionRequest::Control(action) => map.insert("action", action.name()).map_err(corrupt),
+        ActionRequest::Interrupt => Ok(()),
+        ActionRequest::Answer { question, answers } => {
+            map.insert("question", question.as_str()).map_err(corrupt)?;
+            let list = map.ensure_mergeable_list("answers").map_err(corrupt)?;
+            for (at, answer) in answers.iter().enumerate() {
+                while list.len() <= at {
+                    list.push_container(LoroMap::new()).map_err(corrupt)?;
+                }
+                let Some(loro::ValueOrContainer::Container(Container::Map(held))) = list.get(at)
+                else {
+                    continue;
+                };
+                held.insert("question", i64::try_from(answer.question).unwrap_or(0))
+                    .map_err(corrupt)?;
+                let values = held.ensure_mergeable_list("values").map_err(corrupt)?;
+                let kept = values.len();
+                for (which, value) in answer.values.iter().enumerate() {
+                    if which < kept {
+                        values.delete(which, 1).map_err(corrupt)?;
+                    }
+                    values.insert(which, value.as_str()).map_err(corrupt)?;
+                }
+                let now = values.len();
+                if now > answer.values.len() {
+                    values
+                        .delete(answer.values.len(), now - answer.values.len())
+                        .map_err(corrupt)?;
+                }
+            }
+            let now = list.len();
+            if now > answers.len() {
+                list.delete(answers.len(), now - answers.len())
+                    .map_err(corrupt)?;
+            }
+            Ok(())
+        }
+        ActionRequest::Slash { line } => map.insert("line", line.as_str()).map_err(corrupt),
+        ActionRequest::SetModel { model } => map.insert("model", model.as_str()).map_err(corrupt),
+        ActionRequest::SetEffort { effort } => match effort {
+            Some(effort) => map.insert("effort", effort.as_str()).map_err(corrupt),
+            None => map.delete("effort").map_err(corrupt),
+        },
+    }
+}
+
+/// What a queued action asked for, read from the tag it carries.
+fn action_at(map: &LoroMap) -> Option<ActionRequest> {
+    Some(match string_at(map, "kind")?.as_str() {
+        "message" => ActionRequest::Message {
+            content: blocks_of(map),
+        },
+        "control" => ActionRequest::Control(control_of(&string_at(map, "action")?)?),
+        "interrupt" => ActionRequest::Interrupt,
+        "answer" => ActionRequest::Answer {
+            question: string_at(map, "question")?,
+            answers: list_at(map, "answers")
+                .map(|list| {
+                    (0..list.len())
+                        .filter_map(|at| match list.get(at)? {
+                            loro::ValueOrContainer::Container(Container::Map(held)) => {
+                                Some(crate::ask::AskAnswer {
+                                    question: u32_at(&held, "question")? as usize,
+                                    values: list_at(&held, "values")
+                                        .map(|values| {
+                                            (0..values.len())
+                                                .filter_map(|which| match values.get(which)? {
+                                                    loro::ValueOrContainer::Value(
+                                                        loro::LoroValue::String(value),
+                                                    ) => Some(value.to_string()),
+                                                    _ => None,
+                                                })
+                                                .collect()
+                                        })
+                                        .unwrap_or_default(),
+                                })
+                            }
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        },
+        "slash" => ActionRequest::Slash {
+            line: string_at(map, "line")?,
+        },
+        "set_model" => ActionRequest::SetModel {
+            model: string_at(map, "model")?,
+        },
+        "set_effort" => ActionRequest::SetEffort {
+            effort: string_at(map, "effort"),
+        },
+        _ => return None,
+    })
+}
+
+/// The control action a wire name names.
+fn control_of(name: &str) -> Option<ride_agent::ControlAction> {
+    Some(match name {
+        "story_start" => ride_agent::ControlAction::StoryStart,
+        "story_continue" => ride_agent::ControlAction::StoryContinue,
+        "story_advance" => ride_agent::ControlAction::StoryAdvance,
+        "script_updated" => ride_agent::ControlAction::ScriptUpdated,
+        _ => return None,
+    })
+}
+
+/// A version vector as the string a client keeps: Loro's own bytes, base64,
+/// so nothing is parsed into a shape and back.
+pub fn version_text(vv: &VersionVector) -> String {
+    base64::engine::general_purpose::STANDARD.encode(vv.encode())
+}
+
+/// The version vector `text` names, when it names one.
+pub fn version_of(text: &str) -> Option<VersionVector> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(text)
+        .ok()?;
+    VersionVector::decode(&bytes).ok()
+}
+
 fn inbox_of(doc: &LoroDoc) -> Vec<InboxEntry> {
     let list = doc.get_list(INBOX);
     (0..list.len())
         .filter_map(|at| match list.get(at) {
-            Some(loro::ValueOrContainer::Value(loro::LoroValue::String(text))) => {
-                serde_json::from_str(&text).ok()
-            }
+            Some(loro::ValueOrContainer::Container(Container::Map(map))) => inbox_at(&map),
             _ => None,
         })
         .collect()
@@ -2575,9 +2748,7 @@ fn queue_of(doc: &LoroDoc) -> Vec<QueuedAction> {
     let list = doc.get_list(QUEUE);
     (0..list.len())
         .filter_map(|at| match list.get(at) {
-            Some(loro::ValueOrContainer::Value(loro::LoroValue::String(text))) => {
-                serde_json::from_str(&text).ok()
-            }
+            Some(loro::ValueOrContainer::Container(Container::Map(map))) => queue_at(&map),
             _ => None,
         })
         .collect()
@@ -2589,10 +2760,8 @@ fn inbox_position_of(doc: &LoroDoc, id: &str) -> Option<usize> {
     (0..list.len()).position(|at| {
         matches!(
             list.get(at),
-            Some(loro::ValueOrContainer::Value(loro::LoroValue::String(text)))
-                if serde_json::from_str::<InboxEntry>(&text)
-                    .ok()
-                    .is_some_and(|entry| entry.id.to_string() == id)
+            Some(loro::ValueOrContainer::Container(Container::Map(map)))
+                if inbox_at(&map).is_some_and(|entry| entry.id.to_string() == id)
         )
     })
 }
@@ -3640,7 +3809,7 @@ mod tests {
         );
         // A version the document went past: the client holding it is behind,
         // not ahead.
-        let empty = serde_json::to_string(&loro::VersionVector::new()).unwrap();
+        let empty = version_text(&loro::VersionVector::new());
         assert!(conversation.joins(&empty));
         assert!(
             !conversation.stands_behind(&empty),
@@ -3655,7 +3824,7 @@ mod tests {
             .insert(0, "an op of its own")
             .unwrap();
         forked.commit();
-        let fork = serde_json::to_string(&forked.state_vv()).unwrap();
+        let fork = version_text(&forked.state_vv());
         assert!(!conversation.joins(&fork));
         assert!(
             !conversation.stands_behind(&fork),
