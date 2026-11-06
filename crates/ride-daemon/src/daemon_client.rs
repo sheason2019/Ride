@@ -1161,7 +1161,8 @@ async fn follow(
     // the copy holds beyond the daemon, and the push happens without the
     // caller waiting for it.
     let (written, mut writes) = mpsc::unbounded_channel::<String>();
-    prompts.watch_writes(written);
+    let (wished, mut wishes) = mpsc::unbounded_channel::<String>();
+    prompts.watch_writes(written, wished);
     loop {
         tokio::select! {
             Some(agent_id) = selected.recv() => {
@@ -1216,17 +1217,16 @@ async fn follow(
                 }
             }
             Some(written) = writes.recv() => {
-                // The copy holds a write the daemon has not heard of. Two
-                // things travel, and they travel apart: the document has a
-                // version, so what this copy holds beyond the daemon is
-                // pushed against it; the live store has none, so the whole
-                // of it goes to its own path. The document's round is aimed
-                // at what the daemon was last known to stand at — the copy
-                // holds that, so the round takes the push side — and a push
-                // answers the version the daemon reached, which the round
-                // then settles against.
-                State::push_live(state.clone(), &written, &prompts);
+                // The copy holds a write the daemon has not heard of: one
+                // round of reads and writes brings the two together, and the
+                // merge decides what of it the daemon did not have.
                 State::bring_together(state.clone(), &written, &prompts);
+            }
+            Some(wished) = wishes.recv() => {
+                // A wish about the agent, which is not a write to the
+                // conversation: the store goes whole to its own path, and the
+                // document is not asked for.
+                State::push_live(state.clone(), &wished, &prompts);
             }
             _ = resync.changed() => {
                 // The stream is opened again at once: unlike a stream that

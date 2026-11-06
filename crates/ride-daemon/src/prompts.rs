@@ -1073,6 +1073,11 @@ pub struct Prompts {
     /// agent wakes and pushes what the copy holds and the daemon lacks. Set
     /// once, when a client that has a syncer is built.
     wake: Arc<std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<String>>>,
+    /// The same for the live store: what a client wants said of the agent is
+    /// not a write to the document, and a document written is not a wish. One
+    /// channel for both would have every message carry the store and every
+    /// wish carry the document, and neither of them changed.
+    live_wake: Arc<std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<String>>>,
     /// What each kept media file came to — its bytes, its pixels, its type —
     /// by the owner and the path it was kept under. A row asks for this as it
     /// draws, and reading it means opening the file; the same picture is drawn
@@ -1098,6 +1103,7 @@ impl Prompts {
             replicas: Arc::default(),
             disk: Arc::default(),
             wake: Arc::default(),
+            live_wake: Arc::default(),
             media: Arc::default(),
         }
     }
@@ -1487,11 +1493,13 @@ impl Prompts {
         }
     }
 
-    /// The same wake for a write to the live store: what a client wants said
-    /// of the agent travels the way a document write does, and the syncer
-    /// pushes both.
+    /// The wake for a write to the live store. Its own channel, because what
+    /// it carries is its own: a wish about the agent is not a write to the
+    /// conversation, and neither side should have to send what did not move.
     fn send_live_update(&self, agent_id: &str) {
-        self.send_doc_update(agent_id);
+        if let Some(wake) = self.live_wake.get() {
+            let _ = wake.send(agent_id.to_string());
+        }
     }
 
     /// What this copy's live store holds, whole, for the daemon to be told:
@@ -1510,8 +1518,13 @@ impl Prompts {
     /// Where a write of this client's own says so: a channel whose reader
     /// wakes the syncer for the agent named. Set when the client that owns
     /// this copy starts, and only once.
-    pub(crate) fn watch_writes(&self, to: tokio::sync::mpsc::UnboundedSender<String>) {
-        let _ = self.wake.set(to);
+    pub(crate) fn watch_writes(
+        &self,
+        documents: tokio::sync::mpsc::UnboundedSender<String>,
+        live: tokio::sync::mpsc::UnboundedSender<String>,
+    ) {
+        let _ = self.wake.set(documents);
+        let _ = self.live_wake.set(live);
     }
 
     /// The messages waiting in the conversation, as a screen lists them,
