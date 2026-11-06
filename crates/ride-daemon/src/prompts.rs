@@ -782,7 +782,7 @@ impl Replica {
         // what the daemon stood at, until a frame says otherwise.
         let told = view.version();
         Ok(Self {
-            seen: view.order_len(),
+            seen: view.row_count(),
             view,
             live: loro::awareness::EphemeralStore::new(i64::MAX / 2),
             told,
@@ -807,7 +807,7 @@ impl Replica {
         // holds now: a length is one read of the list, so nothing beside the
         // document keeps a second count that could go stale.
         let held = self.seen;
-        let now = self.view.order_len();
+        let now = self.view.row_count();
         self.seen = now;
         if now < held {
             // Rows went out — written over by a fork, which is the one write
@@ -2029,7 +2029,7 @@ impl History {
     /// what a screen asks for each row it can see, one read of the document.
     pub fn row_at(&self, at: usize) -> Option<(prompts::Model, usize)> {
         let view = self.view.as_ref()?;
-        Some((view.row(at)?, view.row_count()))
+        Some((view.record_at(at)?, view.row_count()))
     }
 
     /// What the running tools print, by call id.

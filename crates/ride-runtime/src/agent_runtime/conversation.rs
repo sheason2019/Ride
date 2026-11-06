@@ -1466,76 +1466,17 @@ impl Conversation {
         record_of(&self.record_map_at(at)?)
     }
     /// How many places the conversation holds, tool results among them: what
-    /// a screen walks, and skips the ones it does not draw.
+    /// a screen walks, and skips the ones it does not draw. One read of the
+    /// list's length — the document already knows it.
     pub fn row_count(&self) -> usize {
         self.doc.get_list(PROMPTS).len()
     }
-    /// The record at a place, tool result or not: one read of one place, by
-    /// its index.
-    pub fn row(&self, at: usize) -> Option<prompts::Model> {
-        record_of(&self.record_map_at(at)?)
-    }
-    /// The rows of the conversation, oldest first: the records a screen lists,
-    /// which is `order` itself — a tool result is drawn under the call it
-    /// answers and is not one. Reading them costs the list and nothing else.
-    pub fn rows(&self) -> Vec<Uuid> {
-        // The same one read as the sequence: a row is an entry the sequence
-        // marks as one, and no record is asked what it is.
-        sequence_of(&self.doc)
-            .1
-            .iter()
-            .filter_map(|id| Uuid::parse_str(id).ok())
-            .collect()
-    }
-    /// How many records the conversation's sequence holds.
-    ///
-    /// One read of the list's length. It used to unfold the sequence into the
-    /// ids of every record, which is a map read per record — a fifth of a
-    /// second on a conversation of twelve thousand — to answer a number the
-    /// list already knows.
-    pub fn order_len(&self) -> usize {
-        self.doc.get_list(PROMPTS).len()
-    }
-    /// The records the conversation holds from `at` on, oldest first: read
-    /// off the places past `at`, one entry each, with no list of the whole
-    /// conversation built to skip through.
-    pub fn order_from(&self, at: usize) -> Vec<prompts::Model> {
-        let prompts = self.doc.get_list(PROMPTS);
-        (at..prompts.len())
-            .filter_map(|place| self.record_map_at(place))
-            .filter_map(|entry| record_of(&entry))
-            .collect()
-    }
-    /// The id `at` places from the start, counted the way [`Self::order_from`]
-    /// counts: the whole conversation, results unfolded behind their calls.
-    ///
-    /// The two must count the same thing — a caller compares a place in one
-    /// against a place in the other to learn whether what it holds still
-    /// stands where it stood. Counting rows here and records there says the
-    /// listing moved on every update, and a listing that moves on every
-    /// update is a copy rebuilt from the whole document per frame: the bodies
-    /// of what arrived are then never handed over, and a screen keeps the
-    /// rows it opened with while the answer runs on unseen.
-    ///
-    /// Reading one place still costs only the walk to it: the rows are read
-    /// first, and only the part of a call's own list the place falls in is
-    /// walked.
-    /// The record at `at` in the sequence, read on its own.
-    ///
-    /// One entry, not the whole sequence: a caller asks what stands at a place
-    /// to learn whether the listing it holds still stands where it stood, and
-    /// a streamed answer asks it once a frame. Unfolding every id to answer
-    /// one place is the whole of the conversation, read for a single entry.
     /// The map the record standing at `at` is, or none when nothing does.
     fn record_map_at(&self, at: usize) -> Option<LoroMap> {
         match self.doc.get_list(PROMPTS).get(at)? {
             loro::ValueOrContainer::Container(Container::Map(entry)) => Some(entry),
             _ => None,
         }
-    }
-    pub fn id_at(&self, at: usize) -> Option<Uuid> {
-        let entry = self.record_map_at(at)?;
-        uuid_at(&entry, "id")
     }
     /// Tells `wake` when record `id` changes, and when nothing else does.
     ///
@@ -3147,10 +3088,10 @@ mod tests {
             view.ids().iter().map(|id| id.as_u128()).collect::<Vec<_>>(),
             [1, 2, 3, 4, 5]
         );
-        assert_eq!(view.order_len(), 5);
+        assert_eq!(view.row_count(), 5);
         assert_eq!(
-            view.order_from(3)
-                .iter()
+            (3..view.row_count())
+                .filter_map(|at| view.record_at(at))
                 .map(|record| record.id.as_u128())
                 .collect::<Vec<_>>(),
             [4, 5]
@@ -3176,20 +3117,20 @@ mod tests {
         // what is measured is what a frame asks, and an append persists.
         let held: Vec<prompts::Model> = (1..=2_000u128).map(record).collect();
         let view = Conversation::open_snapshot(&sequence_document(&held)).unwrap();
-        let records = view.order_len();
+        let records = view.row_count();
         assert_eq!(records, 2_000);
 
         // The two questions a streamed frame asks, at once.
         let cold = Instant::now();
-        std::hint::black_box(view.order_len());
-        std::hint::black_box(view.id_at(records - 1));
+        std::hint::black_box(view.row_count());
+        std::hint::black_box(view.record_at(records - 1));
         let first = cold.elapsed();
 
         let turns = 100;
         let warm = Instant::now();
         for _ in 0..turns {
-            std::hint::black_box(view.order_len());
-            std::hint::black_box(view.id_at(records - 1));
+            std::hint::black_box(view.row_count());
+            std::hint::black_box(view.record_at(records - 1));
         }
         let each = warm.elapsed() / turns;
 
@@ -3366,47 +3307,6 @@ mod tests {
         );
     }
 
-    /// A place in the listing says the same thing whether it is asked for as
-    /// a window or as one id: a client compares one against the other to
-    /// learn whether what it holds still stands, and two countings of the
-    /// same sequence would say the listing moved on every update.
-    #[tokio::test]
-    async fn a_place_in_the_listing_reads_the_same_one_at_a_time() {
-        let dir = tempfile::tempdir().unwrap();
-        let conversation = Conversation::open(dir.path()).await.unwrap();
-        // A call, the results it answered, and rows after them: the entries
-        // that are not rows are what the two countings could disagree on.
-        conversation.append(&record(1)).await.unwrap();
-        conversation.append(&record(2)).await.unwrap();
-        conversation.append(&tool_result(3, 2)).await.unwrap();
-        conversation.append(&tool_result(4, 3)).await.unwrap();
-        conversation.append(&record(5)).await.unwrap();
-
-        // The copy a client holds: the same document, read the way a stream
-        // opening reads it.
-        let view = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
-        let listed = view.ids();
-        assert_eq!(listed.len(), 5, "every record, results among them");
-        for at in 0..listed.len() {
-            assert_eq!(
-                view.id_at(at),
-                Some(listed[at]),
-                "place {at} reads the same either way"
-            );
-        }
-        assert_eq!(view.id_at(listed.len()), None, "past the end is none");
-
-        // And the window the stream asks for agrees with it, place for place.
-        for at in 0..listed.len() {
-            let window = view.order_from(at);
-            assert_eq!(
-                window.first().map(|record| record.id),
-                view.id_at(at),
-                "the window from {at} starts where the place is"
-            );
-        }
-    }
-
     /// A record joining the conversation leaves every place it had alone.
     ///
     /// A screen keys its rows by place: the handle it holds for a row, the
@@ -3438,7 +3338,7 @@ mod tests {
         assert!(now.len() > before.len(), "and the conversation grew");
         // Read a place at a time — the way a screen asks — and the same holds.
         for (at, id) in before.iter().enumerate() {
-            assert_eq!(after.id_at(at).map(|held| held.as_u128()), Some(*id));
+            assert_eq!(after.record_at(at).map(|held| held.id.as_u128()), Some(*id));
         }
     }
 
