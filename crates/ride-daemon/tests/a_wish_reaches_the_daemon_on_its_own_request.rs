@@ -20,7 +20,7 @@ use axum::extract::State;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
-use ride_ai::{ApiType, ProviderConfig, Role};
+use ride_ai::{ApiType, ProviderConfig};
 use ride_daemon::{Daemon, DaemonClient, DaemonConfig, RidePaths};
 use ride_runtime::config::{Model, Provider, RideConfig};
 use ride_runtime::store::model::prompts::Model as Record;

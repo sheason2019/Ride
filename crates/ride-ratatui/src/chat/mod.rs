@@ -232,8 +232,8 @@ impl Chat {
 mod tests {
     use super::*;
     use crate::chat::history_list::fixtures::*;
+    use ride_runtime::LiveState;
     use ride_runtime::store::model::prompts;
-    use ride_runtime::{LiveState, Status};
 
     /// A live state while an answer is being written.
     fn writing_live() -> LiveState {

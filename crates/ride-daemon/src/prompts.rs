@@ -1789,7 +1789,6 @@ pub fn history_of(records: &[prompts::Model]) -> Replica {
 mod tests {
     use super::*;
     use axum::response::sse::{Event, Sse};
-    use ride_agent::Status;
     use ride_ai::{ContentBlock, Role};
     use ride_runtime::Prompt;
     use std::convert::Infallible;

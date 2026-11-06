@@ -816,7 +816,7 @@ mod tests {
     use super::*;
     use ride_ai::ToolCall;
     use ride_runtime::store::model::prompts;
-    use ride_runtime::{LiveState, Notice, Sender, SenderInfo, Status};
+    use ride_runtime::{LiveState, Notice, Sender, SenderInfo};
 
     /// The id of the answer being written.
     const WRITING: u128 = 99;
