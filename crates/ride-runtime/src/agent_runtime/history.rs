@@ -474,6 +474,8 @@ mod tests {
     fn inbox_entry(n: u128, body: &str) -> super::super::InboxEntry {
         super::super::InboxEntry {
             id: Uuid::from_u128(n),
+            role: ride_ai::Role::User,
+            control: None,
             content: text(body),
             sent_at: chrono::Utc::now(),
             taken: None,

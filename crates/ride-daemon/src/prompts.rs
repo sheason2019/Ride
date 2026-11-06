@@ -236,6 +236,8 @@ async fn consume_inbox(
                 if !held.contains(&entry.id) {
                     let held = ride_runtime::InboxEntry {
                         id: entry.id,
+                        role: ride_ai::Role::User,
+                        control: None,
                         content,
                         sent_at: entry.sent_at,
                         taken: None,
@@ -881,6 +883,8 @@ impl Replica {
             if let ride_runtime::ActionRequest::Message { content } = action.action {
                 lines.push(doc_inbox_line(&ride_runtime::InboxEntry {
                     id: action.id,
+                    role: ride_ai::Role::User,
+                    control: None,
                     content,
                     sent_at: action.sent_at,
                     taken: None,
@@ -1744,6 +1748,8 @@ impl Prompts {
             if let ride_runtime::ActionRequest::Message { content } = action.action {
                 lines.push(doc_inbox_line(&ride_runtime::InboxEntry {
                     id: action.id,
+                    role: ride_ai::Role::User,
+                    control: None,
                     content,
                     sent_at: action.sent_at,
                     taken: None,
@@ -2238,6 +2244,8 @@ mod tests {
         // gone by the time the daemon reads it.
         let entry = ride_runtime::InboxEntry {
             id: Uuid::now_v7(),
+            role: ride_ai::Role::User,
+            control: None,
             content: vec![ContentBlock::Text {
                 text: "hello".into(),
             }],

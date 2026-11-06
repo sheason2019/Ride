@@ -46,7 +46,7 @@ use loro::{
     Container, ContainerTrait, ExportMode, LoroDoc, LoroList, LoroMap, LoroText, Subscription,
     VersionVector,
 };
-use ride_ai::{ContentBlock, ImageSource, PromptDelta, Thinking, ToolCall, ToolResult};
+use ride_ai::{ContentBlock, ImageSource, PromptDelta, Role, Thinking, ToolCall, ToolResult};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -186,13 +186,25 @@ struct Open {
 /// there and the agent has yet to take in. Once the daemon has queued it,
 /// the entry is marked taken; once the agent takes it in, the entry leaves
 /// the list and the message is a record like any other.
+///
+/// What a client asks of the agent arrives here, and the role says what it
+/// is: a user's words wait as a prompt, a host's control and a tool's answer
+/// as the entries the agent already knows how to take in. One list, since all
+/// of it is one thing — a turn the agent has not read yet.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InboxEntry {
     /// The id the entry is known by, along every side: the id the queue's
     /// take-in names, and the one a take-back removes.
     pub id: Uuid,
-    /// The message, as the blocks it carries.
+    /// What the entry is to the agent, and what it carries. The role is the
+    /// whole of the distinction: a control is not a second shape of entry,
+    /// it is a user prompt the host wrote.
+    pub role: Role,
+    /// The blocks it carries.
     pub content: Vec<ContentBlock>,
+    /// The control it names, when it is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control: Option<ride_agent::ControlAction>,
     /// When it left its sender.
     pub sent_at: DateTime<Utc>,
     /// When the daemon queued the message with the agent, if it has: an
@@ -2532,8 +2544,13 @@ fn text_of(map: &loro::LoroMap, key: &str) -> Option<String> {
 fn write_inbox(map: &LoroMap, entry: &InboxEntry) -> Result<(), RideError> {
     map.insert("id", entry.id.to_string().as_str())
         .map_err(corrupt)?;
+    map.insert("role", role_name(entry.role)).map_err(corrupt)?;
     map.insert("sent_at", entry.sent_at.to_rfc3339())
         .map_err(corrupt)?;
+    match entry.control {
+        Some(action) => map.insert("control", action.name()).map_err(corrupt)?,
+        None => map.delete("control").map_err(corrupt)?,
+    };
     match entry.taken {
         Some(at) => map.insert("taken", at.to_rfc3339()).map_err(corrupt)?,
         None => {
@@ -2543,13 +2560,49 @@ fn write_inbox(map: &LoroMap, entry: &InboxEntry) -> Result<(), RideError> {
     put_blocks(map, &entry.content)
 }
 
+/// The name a role travels under, in a record and in an inbox entry alike.
+fn role_name(role: Role) -> &'static str {
+    match role {
+        Role::System => "system",
+        Role::User => "user",
+        Role::Assistant => "assistant",
+        Role::ToolResult => "tool_result",
+    }
+}
+
+/// The role a name stands for; an entry written before roles were kept is a
+/// user's message, which is what the inbox held then.
+fn role_of(map: &LoroMap) -> Option<Role> {
+    match string_at(map, "role")?.as_str() {
+        "user" => Some(Role::User),
+        "tool_result" => Some(Role::ToolResult),
+        "assistant" => Some(Role::Assistant),
+        "system" => Some(Role::System),
+        _ => None,
+    }
+}
+
 /// One inbox entry read from the map that holds it, a field each.
 fn inbox_at(map: &LoroMap) -> Option<InboxEntry> {
     Some(InboxEntry {
         id: uuid_at(map, "id")?,
+        // An entry written before the field was kept is a user's message.
+        role: role_of(map).unwrap_or(Role::User),
+        control: string_at(map, "control").and_then(|name| control_named(&name)),
         content: blocks_of(map),
         sent_at: time_at(map, "sent_at")?,
         taken: time_at(map, "taken"),
+    })
+}
+
+/// The control a name stands for.
+fn control_named(name: &str) -> Option<ride_agent::ControlAction> {
+    Some(match name {
+        "story_start" => ride_agent::ControlAction::StoryStart,
+        "story_continue" => ride_agent::ControlAction::StoryContinue,
+        "story_advance" => ride_agent::ControlAction::StoryAdvance,
+        "script_updated" => ride_agent::ControlAction::ScriptUpdated,
+        _ => return None,
     })
 }
 
@@ -3491,6 +3544,8 @@ mod tests {
         let conversation = Conversation::open(dir.path()).await.unwrap();
         let entry = InboxEntry {
             id: Uuid::from_u128(7),
+            role: Role::User,
+            control: None,
             content: vec![ContentBlock::Text {
                 text: "hello".into(),
             }],
@@ -3526,6 +3581,8 @@ mod tests {
         let view = Conversation::open_snapshot(&base.snapshot().unwrap()).unwrap();
         let entry = InboxEntry {
             id: Uuid::now_v7(),
+            role: Role::User,
+            control: None,
             content: vec![ContentBlock::Text {
                 text: "off it goes".into(),
             }],
@@ -3554,6 +3611,8 @@ mod tests {
         let conversation = Conversation::open(dir.path()).await.unwrap();
         let entry = InboxEntry {
             id: Uuid::from_u128(7),
+            role: Role::User,
+            control: None,
             content: vec![ContentBlock::Text {
                 text: "hello".into(),
             }],
@@ -3601,6 +3660,8 @@ mod tests {
         let view = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
         let first = InboxEntry {
             id: Uuid::from_u128(7),
+            role: Role::User,
+            control: None,
             content: vec![ContentBlock::Text {
                 text: "first".into(),
             }],
@@ -3609,6 +3670,8 @@ mod tests {
         };
         let second = InboxEntry {
             id: Uuid::from_u128(8),
+            role: Role::User,
+            control: None,
             content: vec![ContentBlock::Text {
                 text: "second".into(),
             }],
@@ -3727,6 +3790,8 @@ mod tests {
         let view = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
         let orphan = InboxEntry {
             id: Uuid::from_u128(7),
+            role: Role::User,
+            control: None,
             content: vec![ContentBlock::Text {
                 text: "orphan".into(),
             }],
@@ -3735,6 +3800,8 @@ mod tests {
         };
         let held_entry = InboxEntry {
             id: Uuid::from_u128(8),
+            role: Role::User,
+            control: None,
             content: vec![ContentBlock::Text {
                 text: "held".into(),
             }],
@@ -3817,6 +3884,8 @@ mod tests {
         let view = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
         view.inbox_append(&InboxEntry {
             id: Uuid::now_v7(),
+            role: Role::User,
+            control: None,
             content: vec![],
             sent_at: DateTime::<Utc>::from_timestamp_millis(1).unwrap(),
             taken: None,
