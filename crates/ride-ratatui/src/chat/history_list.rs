@@ -203,13 +203,8 @@ impl HistoryList {
                 .map(|result| (result.tool_use_id.as_str(), result))
                 .collect();
             let row_answers = view::answers(recorded.iter(), []);
-            let version = record_version(
-                record,
-                &answers,
-                &live.running,
-                index + 1 == len,
-                live.waiting.is_some(),
-            );
+            let version =
+                record_version(record, &answers, index + 1 == len, live.waiting.is_some());
             // Which blocks are unfolded is this list's own decision, held
             // here and passed to the drawing. The document says nothing about
             // it: a fold is the reader's. Taken by value because the drawing
@@ -223,7 +218,6 @@ impl HistoryList {
                 self.rows.remove(&record.id);
             }
             let running = Running {
-                calls: live.running.clone(),
                 waiting: live.waiting.is_some(),
             };
             self.push_row(
@@ -325,13 +319,7 @@ impl HistoryList {
 /// only while it is written and as it ends; past that, only a call's answer,
 /// its start or its output growing changes the picture, and so does the
 /// record ceasing to be the last one.
-fn record_version(
-    record: &prompts::Model,
-    answers: &Answers,
-    running_calls: &BTreeMap<String, ride_runtime::RunningCall>,
-    last: bool,
-    waiting: bool,
-) -> u64 {
+fn record_version(record: &prompts::Model, answers: &Answers, last: bool, waiting: bool) -> u64 {
     let tools = match &record.prompt {
         Prompt::Provider(ride_ai::Prompt {
             role: Role::Assistant,
@@ -339,7 +327,6 @@ fn record_version(
         }) => answer_version(
             content,
             answers,
-            running_calls,
             record.thinking_started_at.map(|started| {
                 (
                     started,
@@ -359,7 +346,6 @@ fn record_version(
 fn answer_version(
     content: &[ContentBlock],
     answers: &Answers,
-    running_calls: &BTreeMap<String, ride_runtime::RunningCall>,
     thinking: Option<(
         chrono::DateTime<chrono::Utc>,
         Option<chrono::DateTime<chrono::Utc>>,
@@ -397,16 +383,16 @@ fn answer_version(
             let failed = answers
                 .get(id.as_str())
                 .is_some_and(|result| result.is_error);
-            // A call still running is one whose result has not answered: what
-            // it printed, and when it began, are its own record's.
-            let s = running_calls.get(id);
-            let running = !answered && s.is_some();
+            // A call still running is one whose result has not answered yet:
+            // its own record says when it began, and what it printed is that
+            // record's content, which a row reads whether it answered or not.
+            let result = answers.get(id.as_str());
+            let running = !answered || result.is_some_and(|result| result.ended_at.is_none());
             (
                 answered,
                 failed,
-                s.map(|s| s.stdout.len()),
-                s.map(|s| s.stderr.len()),
-                s.and_then(|s| s.started_at),
+                result.map(|result| result.content.len()),
+                result.and_then(|result| result.started_at),
                 running.then_some(clock),
             )
                 .hash(&mut h);
@@ -1077,9 +1063,8 @@ mod tests {
             record.state = state;
             record
         };
-        let version = |record: &prompts::Model| {
-            record_version(record, &HashMap::new(), &BTreeMap::new(), true, false)
-        };
+        let version =
+            |record: &prompts::Model| record_version(record, &HashMap::new(), true, false);
         // A record the run has left reads no clock, whether it kept when its
         // thought gave way or not: both versions hold still, and equal.
         assert_eq!(

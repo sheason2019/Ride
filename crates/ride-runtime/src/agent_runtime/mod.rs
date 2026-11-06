@@ -34,7 +34,7 @@ pub(crate) use prompts::WORKER_MEDIA;
 
 pub use conversation::{Conversation, InboxEntry};
 pub use history::{History, Spent};
-pub use live::{LiveState, RunningCall};
+pub use live::LiveState;
 pub use memory::MemoryRead;
 pub use prompt::prompt_blocks;
 pub use prompt::{

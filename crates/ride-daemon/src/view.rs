@@ -4,7 +4,7 @@
 //! for every client. The GUI and the TUI read these values and only lay them
 //! out.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -204,16 +204,10 @@ impl ChatPart {
     }
 }
 
-/// What the live state says about the calls beside the rows: those still
-/// running, what they print, and what they already answered before their
-/// turn was recorded.
+/// What the live state says about the calls beside the rows: whether the run
+/// waits on a question now.
 #[derive(Debug)]
 pub struct Running {
-    /// The calls the document says are still running, by call id: a result
-    /// that has not answered, with what it has printed so far. A screen draws
-    /// a card that has not answered yet from this, and the settled record
-    /// once it has — both are the conversation's.
-    pub calls: BTreeMap<String, ride_runtime::RunningCall>,
     /// Whether the run waits on a question now: the ask it belongs to is the
     /// one a screen shows as pending.
     pub waiting: bool,
@@ -336,27 +330,6 @@ fn ask_answers(answer: &Value) -> Vec<AskAnswerView> {
         })
         .filter(|answer| !answer.answers.is_empty())
         .collect()
-}
-
-/// What a row drawing the running calls depends on: which calls answered,
-/// when each began and how much each printed. It moves exactly when that
-/// picture does, so a screen reads the row again only then.
-pub fn calls_revision(calls: &BTreeMap<String, ride_runtime::RunningCall>) -> String {
-    use std::fmt::Write as _;
-    let mut revision = String::new();
-    for (call, running) in calls {
-        let _ = write!(
-            revision,
-            "{call}@{}+{}:{};",
-            running
-                .started_at
-                .map(|at| at.to_rfc3339())
-                .unwrap_or_default(),
-            running.stdout.len(),
-            running.stderr.len()
-        );
-    }
-    revision
 }
 
 /// Shapes one row: `record` and the results its calls returned, as the
@@ -598,19 +571,7 @@ fn answer_parts(
                         part.output = Some(answer);
                     }
                 }
-                timed(&mut part, call, result, running, last);
-                // A call that has not answered is drawn from what its own
-                // record says it printed so far.
-                if result.is_none()
-                    && let Some(printed) = running.calls.get(call)
-                {
-                    if !printed.stdout.is_empty() {
-                        part.output = Some(printed.stdout.clone());
-                    }
-                    if !printed.stderr.is_empty() {
-                        part.stderr = Some(printed.stderr.clone());
-                    }
-                }
+                timed(&mut part, result, last);
                 parts.push(part);
                 if name != "sub_agent" {
                     parts.extend(result_media(result, sizes, kinds));
@@ -658,32 +619,32 @@ fn result_media(
     parts
 }
 
-/// Adds to `part` how long its call took: a result carries its own moments;
-/// a call still running is counted only in the last row.
-fn timed(part: &mut ChatPart, call: &str, result: Option<&Value>, running: &Running, last: bool) {
+/// Adds to `part` how long its call took. The moments are the call's result
+/// record's, whether it answered or is still being written: a call with no
+/// record yet has nothing to count from.
+fn timed(part: &mut ChatPart, result: Option<&Value>, last: bool) {
     let started = result
         .and_then(|result| result["started_at"].as_str())
         .and_then(|value| DateTime::parse_from_rfc3339(value).ok());
+    let Some(started) = started else {
+        return;
+    };
     let ended = result
         .and_then(|result| result["ended_at"].as_str())
         .and_then(|value| DateTime::parse_from_rfc3339(value).ok());
-    if let (Some(started), Some(ended)) = (started, ended) {
+    if let Some(ended) = ended {
         let ms = ended.signed_duration_since(started).num_milliseconds();
         if ms >= 0 {
             part.elapsed_ms = Some(ms);
         }
         return;
     }
-    if result.is_some() {
-        return;
-    }
-    let Some(since) = running.calls.get(call).and_then(|call| call.started_at) else {
-        return;
-    };
-    let ms = Utc::now().signed_duration_since(since).num_milliseconds();
+    // No end yet: the call is still being written, and only the last row
+    // draws a clock for it.
+    let ms = Utc::now().signed_duration_since(started).num_milliseconds();
     if last {
         part.running = true;
-        part.since = Some(since.to_rfc3339());
+        part.since = Some(started.to_rfc3339());
     }
     if ms > 0 {
         part.elapsed_ms = Some(ms);
@@ -1326,10 +1287,7 @@ mod tests {
     type Answers = HashMap<String, Value>;
 
     fn shape(record: &prompts::Model, results: &[ToolResult], last: bool) -> ChatRow {
-        let running = Running {
-            calls: BTreeMap::new(),
-            waiting: false,
-        };
+        let running = Running { waiting: false };
         let answers: Answers = answers(results.iter(), &[]);
         row(
             record,
@@ -1417,21 +1375,16 @@ mod tests {
     #[test]
     fn a_call_carries_how_long_it_took_and_when_a_running_one_began() {
         let record = model(1, Role::Assistant, vec![call("c1", "bash", json!({}))]);
+        // A call still being written: its own record began and has not ended.
         let since: DateTime<Utc> = "2026-10-23T09:00:00Z".parse().unwrap();
-        let running = Running {
-            calls: BTreeMap::from([(
-                "c1".to_string(),
-                ride_runtime::RunningCall {
-                    started_at: Some(since),
-                    ..Default::default()
-                },
-            )]),
-            waiting: false,
-        };
-        let none = HashMap::new();
+        let mut going = answered("c1", vec![]);
+        going.started_at = Some(since);
+        let live_results = [going];
+        let live_answers: Answers = answers(live_results.iter(), &[]);
+        let running = Running { waiting: false };
         let live = row(
             &record,
-            &none,
+            &live_answers,
             0,
             1,
             &running,
@@ -1466,17 +1419,7 @@ mod tests {
     #[test]
     fn a_call_in_an_older_row_does_not_keep_ticking() {
         let record = model(1, Role::Assistant, vec![call("c1", "bash", json!({}))]);
-        let since: DateTime<Utc> = "2026-10-23T09:00:00Z".parse().unwrap();
-        let running = Running {
-            calls: BTreeMap::from([(
-                "c1".to_string(),
-                ride_runtime::RunningCall {
-                    started_at: Some(since),
-                    ..Default::default()
-                },
-            )]),
-            waiting: false,
-        };
+        let running = Running { waiting: false };
         let none = HashMap::new();
         let old = row(
             &record,
@@ -1513,10 +1456,7 @@ mod tests {
     #[test]
     fn a_result_the_live_store_holds_answers_its_call() {
         let record = model(1, Role::Assistant, vec![call("c1", "bash", json!({}))]);
-        let running = Running {
-            calls: BTreeMap::new(),
-            waiting: false,
-        };
+        let running = Running { waiting: false };
         let returned = [answered("c1", vec![])];
         let answers: Answers = answers(std::iter::empty(), &returned);
         let shaped = row(
@@ -1618,10 +1558,7 @@ mod tests {
                 bytes: Some(8000),
             },
         )]);
-        let running = Running {
-            calls: BTreeMap::new(),
-            waiting: false,
-        };
+        let running = Running { waiting: false };
         let answered_map: Answers = answers(results.iter(), &[]);
         let shaped = row(
             &record,
@@ -1826,10 +1763,7 @@ mod tests {
                 }),
             ],
         );
-        let running = Running {
-            calls: BTreeMap::new(),
-            waiting: false,
-        };
+        let running = Running { waiting: false };
         let none: Answers = HashMap::new();
         let shaped = row(
             &record,
@@ -1921,10 +1855,7 @@ mod tests {
                 bytes: Some(1200),
             },
         )]);
-        let running = Running {
-            calls: BTreeMap::new(),
-            waiting: false,
-        };
+        let running = Running { waiting: false };
         let shaped = row(
             &record,
             &HashMap::new(),
@@ -1989,10 +1920,7 @@ mod tests {
     fn a_sniffed_video_is_a_video_whatever_its_name() {
         let record = model(1, Role::Assistant, vec![text("![clip](asset:clips/a.bin)")]);
         let kinds = HashMap::from([("clips/a.bin".to_string(), "video/mp4")]);
-        let running = Running {
-            calls: BTreeMap::new(),
-            waiting: false,
-        };
+        let running = Running { waiting: false };
         let shaped = row(
             &record,
             &HashMap::new(),
@@ -2032,17 +1960,7 @@ mod tests {
     #[test]
     fn a_result_without_moments_never_leaves_a_ticker_behind() {
         let record = model(1, Role::Assistant, vec![call("c1", "log", json!({}))]);
-        let since: DateTime<Utc> = "2026-10-23T09:00:00Z".parse().unwrap();
-        let running = Running {
-            calls: BTreeMap::from([(
-                "c1".to_string(),
-                ride_runtime::RunningCall {
-                    started_at: Some(since),
-                    ..Default::default()
-                },
-            )]),
-            waiting: false,
-        };
+        let running = Running { waiting: false };
         let results = [answered("c1", vec![])];
         let settled: Answers = answers(results.iter(), &[]);
         let done = row(

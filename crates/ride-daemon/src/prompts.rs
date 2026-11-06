@@ -28,7 +28,7 @@ use ride_runtime::ask::AskAnswer;
 use ride_runtime::store::model::prompts;
 use ride_runtime::{ControlAction, Conversation, InboxItem, LiveState, Prompt, Ride, RideError};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -312,13 +312,6 @@ async fn watch_open(workspace: &Arc<Ride>, watching: &mut HashMap<String, loro::
 /// loses nothing: a version names a place in the document, not the ops that
 /// led there, so a client answering the last one has answered them all.
 const PUSH_WINDOW: std::time::Duration = std::time::Duration::from_millis(16);
-
-/// How long the taking of a new agent's conversation whole may wait for the
-/// pull to answer it. A start that hangs here is one whose daemon cannot be
-/// reached, and holding the creation open forever serves nobody: past this
-/// the error goes back up, and the caller rolls the fresh agent or save
-/// away.
-const TAKE_WHOLE_WITHIN: std::time::Duration = std::time::Duration::from_secs(15);
 
 pub(crate) fn routes() -> Router<Arc<Ride>> {
     Router::new()
@@ -663,11 +656,6 @@ impl Replica {
             self.status().is_busy(),
             self.state.waiting.is_some()
         );
-        let _ = write!(
-            stamp,
-            "{}|",
-            crate::view::calls_revision(&self.running_calls())
-        );
         let _ = write!(stamp, "{}|", self.view.inbox_count());
         stamp
     }
@@ -680,20 +668,12 @@ impl Replica {
             busy: self.status().is_busy(),
             started: self.row_len() > 0,
             menu: crate::commands::Menu::new(ride_runtime::slash::commands()),
-            calls_revision: crate::view::calls_revision(&self.running_calls()),
-            running: self.running_calls(),
         }
     }
 
-    /// The calls the document says are still running, by call id.
-    fn running_calls(&self) -> std::collections::BTreeMap<String, ride_runtime::RunningCall> {
-        self.view.running_calls()
-    }
-
-    /// What a row draws of the running calls beside it.
+    /// What a row draws of the live state beside it.
     pub fn running(&self) -> crate::view::Running {
         crate::view::Running {
-            calls: self.running_calls(),
             waiting: self.state.waiting.is_some(),
         }
     }
@@ -990,14 +970,6 @@ pub struct LiveData {
     pub started: bool,
     /// The slash catalog a screen offers, as one menu.
     pub menu: crate::commands::Menu,
-    /// What a row drawing the running calls depends on: a screen reads that
-    /// row again when this moves.
-    pub calls_revision: String,
-    /// The calls still running: a result that has not answered yet, with
-    /// what it has printed. It is the document's, so a screen draws a card
-    /// that has not answered from the conversation itself.
-    #[serde(skip)]
-    pub running: BTreeMap<String, ride_runtime::RunningCall>,
 }
 
 /// The prompts of a daemon's agents. Built by the client and held as one of
@@ -1110,22 +1082,19 @@ impl Prompts {
     /// merges it, so a copy that held nothing and one that held most of it are
     /// the same call. There is no second way to open a conversation, and
     /// nothing for a caller to choose between.
+    ///
+    /// No deadline of its own. A conversation of hundreds of megabytes takes
+    /// however long the link takes, and a whole-request deadline turns a slow
+    /// one into a failed one — a phone's first opening of a large
+    /// conversation would never finish. What bounds the wait is the request
+    /// itself: a daemon that is there answers, and one that is not fails the
+    /// connection.
     pub async fn pull(&self, agent_id: &str) -> Result<(), ApiError> {
-        let pulled = tokio::time::timeout(TAKE_WHOLE_WITHIN, async {
-            let bytes = self.session.bytes(&doc_path(agent_id)).await?;
-            if bytes.is_empty() {
-                return Ok(());
-            }
-            self.attach(agent_id, &encode(&bytes)).await.map(|_| ())
-        })
-        .await;
-        match pulled {
-            Ok(pulled) => pulled,
-            Err(_) => Err(ApiError::Other(format!(
-                "the agent's conversation did not arrive within {}s",
-                TAKE_WHOLE_WITHIN.as_secs()
-            ))),
+        let bytes = self.session.bytes(&doc_path(agent_id)).await?;
+        if bytes.is_empty() {
+            return Ok(());
         }
+        self.attach(agent_id, &encode(&bytes)).await.map(|_| ())
     }
 
     /// The conversation this copy holds, as a screen reads it: what a screen
@@ -1826,11 +1795,6 @@ mod tests {
         let with_row = history.live_stamp();
         let running = history_of(&[record(1, Role::User, "one"), printing("c1", "hi")]);
         assert_ne!(running.live_stamp(), with_row, "a call a screen draws");
-        assert_eq!(
-            running.running().calls.keys().collect::<Vec<_>>(),
-            ["c1"],
-            "the running call is read off the document"
-        );
     }
 
     /// The result of the call `tool_use_id`, as the run appends it while the
@@ -1873,10 +1837,6 @@ mod tests {
         });
         let live = history.live_data();
         assert_eq!(live.waiting.as_deref(), Some("q1"));
-        assert!(
-            live.running.is_empty(),
-            "nothing runs in a conversation whose calls all answered"
-        );
     }
 
     /// One reply, counted: a text increment and a finish, as an endpoint

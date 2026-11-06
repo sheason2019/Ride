@@ -17,17 +17,6 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 /// The question the run waits on, when one does: its id.
 pub const WAITING: &str = "waiting";
 
-/// A tool call running now, as the document keeps it: the result record that
-/// has not answered yet, with what it has printed. A screen draws the card of
-/// a call that has not answered from this, and the settled record once it
-/// has — both are the conversation's.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RunningCall {
-    pub started_at: Option<chrono::DateTime<chrono::Utc>>,
-    pub stdout: String,
-    pub stderr: String,
-}
-
 /// The live state of one agent: what its ephemeral store holds.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct LiveState {

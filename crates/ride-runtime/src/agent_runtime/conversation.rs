@@ -1358,42 +1358,6 @@ impl Conversation {
             .collect()
     }
 
-    /// The calls still running, by call id: the results that have not
-    /// answered, with what each printed so far. A result is a record of its
-    /// own from the moment its call starts, so this is a walk of what the
-    /// document already holds — nothing beside it says what is running.
-    pub fn running_calls(&self) -> std::collections::BTreeMap<String, super::RunningCall> {
-        let mut calls = std::collections::BTreeMap::new();
-        for record in self.entries() {
-            if record.state != super::State::Writing {
-                continue;
-            }
-            let super::Prompt::Provider(prompt) = &record.prompt else {
-                continue;
-            };
-            let Some(ContentBlock::ToolResult(result)) = prompt.content.first() else {
-                continue;
-            };
-            let printed = result
-                .content
-                .iter()
-                .filter_map(|block| match block {
-                    ContentBlock::Text { text } => Some(text.as_str()),
-                    _ => None,
-                })
-                .collect::<String>();
-            calls.insert(
-                result.tool_use_id.clone(),
-                super::RunningCall {
-                    started_at: result.started_at,
-                    stdout: printed,
-                    stderr: String::new(),
-                },
-            );
-        }
-        calls
-    }
-
     /// The record standing at `at`, whole.
     pub fn record_at(&self, at: usize) -> Option<prompts::Model> {
         record_of(&self.record_map_at(at)?)
