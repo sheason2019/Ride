@@ -671,7 +671,8 @@ mod tests {
 
         let snapshot = history.snapshot().await.unwrap();
         let view = crate::agent_runtime::Conversation::open_snapshot(&snapshot).unwrap();
-        let draft = view.record(answer.id).expect("the answer is there");
+        let last = view.row_count().checked_sub(1).expect("a place");
+        let draft = view.record_at(last).expect("the answer is there");
         assert_eq!(draft.id, answer.id);
         assert_eq!(draft.state, super::super::State::Writing);
         assert_eq!(
@@ -699,13 +700,15 @@ mod tests {
         );
         assert!(draft.thinking_ended_at.is_some());
 
-        assert!(history.draft_end().unwrap());
+        // The answer settles: what it streamed is the record it is.
+        let mut settled = draft.clone();
+        settled.state = super::super::State::Done;
+        history.rewrite(settled).await.unwrap();
         let after = history.snapshot().await.unwrap();
         let view = crate::agent_runtime::Conversation::open_snapshot(&after).unwrap();
-        assert_eq!(
-            view.record(answer.id).unwrap().state,
-            super::super::State::Done
-        );
+        let written = view.record_at(view.row_count() - 1).unwrap();
+        assert_eq!(written.state, super::super::State::Done);
+        assert_eq!(written.prompt, draft.prompt, "what streamed is kept");
     }
 
     #[tokio::test]

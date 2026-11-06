@@ -824,11 +824,6 @@ impl Conversation {
             .and_then(|id| Uuid::parse_str(id).ok())
     }
 
-    /// The record `id`, if it is in the conversation.
-    pub fn record(&self, id: Uuid) -> Option<prompts::Model> {
-        record_in(&self.doc, &id.to_string())
-    }
-
     /// The whole conversation as a document, history and all: what a client
     /// that holds none reads.
     pub fn snapshot(&self) -> Result<Vec<u8>, RideError> {
@@ -2090,21 +2085,6 @@ fn record_ids_of(doc: &LoroDoc) -> Vec<String> {
         .collect()
 }
 
-/// The record `id` as the document holds it, without reading the others.
-fn record_in(doc: &LoroDoc, id: &str) -> Option<prompts::Model> {
-    let prompts = doc.get_list(PROMPTS);
-    for at in (0..prompts.len()).rev() {
-        let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = prompts.get(at) else {
-            continue;
-        };
-        if string_at(&entry, "id").as_deref() != Some(id) {
-            continue;
-        }
-        return record_of(&entry);
-    }
-    None
-}
-
 fn record_map_of(doc: &LoroDoc, id: &str) -> Option<LoroMap> {
     match doc.get_map("records").get(id)? {
         loro::ValueOrContainer::Container(Container::Map(map)) => Some(map),
@@ -2913,7 +2893,8 @@ mod tests {
 
         // The next process reads the answer as far as the document had it.
         let reopened = Conversation::open(dir.path()).await.unwrap();
-        let held = reopened.record(answer.id).expect("the record is there");
+        let last = reopened.row_count().checked_sub(1).expect("a place");
+        let held = reopened.record_at(last).expect("the record is there");
         assert_eq!(held.state, State::Writing);
         assert_eq!(
             held.state,
@@ -2956,7 +2937,8 @@ mod tests {
         // disk is what a client was already told.
         conversation.flush_on_stop().await.unwrap();
         let reopened = Conversation::open(dir.path()).await.unwrap();
-        let held = reopened.record(answer.id).expect("the record is there");
+        let last = reopened.row_count().checked_sub(1).expect("a place");
+        let held = reopened.record_at(last).expect("the record is there");
         let Prompt::Provider(prompt) = held.prompt else {
             panic!("an answer is a provider prompt");
         };
@@ -3024,7 +3006,7 @@ mod tests {
             .await
             .unwrap();
 
-        let back = conversation.record(Uuid::from_u128(1)).expect("read back");
+        let back = conversation.record_at(0).expect("read back");
         let content = match &back.prompt {
             RuntimePrompt::Provider(prompt) => &prompt.content,
             _ => panic!("a provider prompt"),
@@ -3282,7 +3264,7 @@ mod tests {
             .collect();
         assert_eq!(ids, [1, 2, 3, 4, 5]);
         assert_eq!(
-            conversation.record(Uuid::from_u128(3)).unwrap().parent_id,
+            conversation.record_at(2).unwrap().parent_id,
             Some(Uuid::from_u128(2))
         );
         // The old shape is gone from the document: one sequence holds every
