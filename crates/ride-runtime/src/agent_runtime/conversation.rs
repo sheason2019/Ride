@@ -815,15 +815,6 @@ impl Conversation {
         Ok(())
     }
 
-    /// The id of the conversation's last record, where it ends: the last row,
-    /// or the last result its call returned, when the results came after it.
-    #[cfg(test)]
-    pub(crate) fn last_id(&self) -> Option<Uuid> {
-        record_ids_of(&self.doc)
-            .last()
-            .and_then(|id| Uuid::parse_str(id).ok())
-    }
-
     /// The whole conversation as a document, history and all: what a client
     /// that holds none reads.
     pub fn snapshot(&self) -> Result<Vec<u8>, RideError> {
@@ -1412,33 +1403,6 @@ impl Conversation {
             .map_err(|err| RideError::Corrupt(format!("inbox update: {err}")))?;
         Ok(Some((entry, update)))
     }
-    /// The record ids of the conversation, oldest first, without reading the
-    /// records: each row, and the results its call returned behind it.
-    pub fn ids(&self) -> Vec<Uuid> {
-        record_ids_of(&self.doc)
-            .iter()
-            .filter_map(|id| Uuid::parse_str(id).ok())
-            .collect()
-    }
-    /// Every tool result the conversation holds, by the call it answered:
-    /// read from the records the calls name, so a card finds its output where
-    /// the call says it is.
-    pub fn tool_results(&self) -> std::collections::HashMap<String, ride_ai::ToolResult> {
-        let mut results = std::collections::HashMap::new();
-        let prompts = self.doc.get_list(PROMPTS);
-        for at in 0..prompts.len() {
-            let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = prompts.get(at)
-            else {
-                continue;
-            };
-            for block in blocks_of(&entry) {
-                if let ContentBlock::ToolResult(result) = block {
-                    results.insert(result.tool_use_id.clone(), result);
-                }
-            }
-        }
-        results
-    }
     /// The places the results of `call` stand at: the call names its result,
     /// and a place is read from the call in one step.
     pub fn result_places(&self, call: Uuid) -> Vec<usize> {
@@ -1461,6 +1425,25 @@ impl Conversation {
         }
         Vec::new()
     }
+    /// The tool results the record standing at `at` asked for, read by the
+    /// places its calls name: the call and its result point at each other in
+    /// the document, so a row's results cost the calls it made and nothing
+    /// else — no walk of the conversation, and no index beside it.
+    pub fn results_of(&self, at: usize) -> Vec<prompts::Model> {
+        let Some(entry) = self.record_map_at(at) else {
+            return Vec::new();
+        };
+        let Some(loro::ValueOrContainer::Value(loro::LoroValue::I64(result_at))) = entry.get(CALL)
+        else {
+            return Vec::new();
+        };
+        usize::try_from(result_at)
+            .ok()
+            .and_then(|result_at| self.record_at(result_at))
+            .into_iter()
+            .collect()
+    }
+
     /// The record standing at `at`, whole.
     pub fn record_at(&self, at: usize) -> Option<prompts::Model> {
         record_of(&self.record_map_at(at)?)
@@ -1897,44 +1880,6 @@ fn is_tool_result(record: &prompts::Model) -> bool {
     )
 }
 
-/// The record ids the document lists, oldest first.
-/// The conversation's sequence, read once: every record's id, and which of
-/// them are rows.
-///
-/// One `get_value` of one list. The sequence says of each entry whether it is
-/// a row, so a screen's list is this same read filtered — no record is asked
-/// what it is, and nothing is put back together.
-fn sequence_of(doc: &LoroDoc) -> (Vec<String>, Vec<String>) {
-    // `get_value` reads the list itself, leaving each entry as a reference to
-    // it: reading the entries where they are would take the list again for
-    // each one, which on a conversation of twelve thousand is a fifth of a
-    // second. `get_deep_value` expands the entries but copies the whole
-    // subtree. This takes the list once and then the two fields of each entry,
-    // which is what the sequence is.
-    let order = doc.get_list(PROMPTS);
-    let mut ids = Vec::with_capacity(order.len());
-    let mut rows = Vec::new();
-    for at in 0..order.len() {
-        let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = order.get(at) else {
-            continue;
-        };
-        // The record's own fields: its id, and the role that says whether a
-        // screen draws it. A tool result is drawn inside its call's card, so
-        // it is not a row — and the role is one field, not a walk of the
-        // record.
-        let Some(loro::ValueOrContainer::Value(loro::LoroValue::String(id))) = entry.get("id")
-        else {
-            continue;
-        };
-        let row = row_at(&entry);
-        if row {
-            rows.push(id.to_string());
-        }
-        ids.push(id.to_string());
-    }
-    (ids, rows)
-}
-
 /// The ids of the tool calls a record's content makes, when it makes any.
 fn tool_calls_of(entry: &LoroMap) -> Option<Vec<String>> {
     let blocks = list_at(entry, BLOCKS)?;
@@ -1994,36 +1939,6 @@ fn raw_order_ids(doc: &LoroDoc) -> Vec<String> {
         }
     }
     ids
-}
-
-/// The id of every record the conversation holds, oldest first: each row of
-/// `order`, with the tool results that row's call returned behind it, in the
-/// order they came back. This is the reading a conversation has always been
-/// read by — a result sits beside the call it answers — and it is what the
-/// document, as kept, puts back together from `order` and each row's
-/// `results`. A reader of this document sees no difference; what differs is
-/// that reading it needs no walk over every record to learn which are
-/// results.
-///
-/// A result is a record of the chain like any other, so a result's own
-/// results hang under it in turn: a row's results are unfolded depth first,
-/// which is the order they were appended in — each was appended after the
-/// record before it, and so it is that record's result.
-/// Writes the record `doc`'s conversation ends at beside the records: the one
-/// an append made now follows. Read off the conversation whole the one time
-/// it moved without an append — a rewind, a migration — since from then on
-/// The id of every record the conversation holds, oldest first.
-///
-/// The sequence is the conversation: every record, in the order it was
-/// appended, results included. Reading it is reading one list.
-fn record_ids_of(doc: &LoroDoc) -> Vec<String> {
-    let prompts = doc.get_list(PROMPTS);
-    (0..prompts.len())
-        .filter_map(|at| match prompts.get(at)? {
-            loro::ValueOrContainer::Container(Container::Map(entry)) => string_at(&entry, "id"),
-            _ => None,
-        })
-        .collect()
 }
 
 fn record_map_of(doc: &LoroDoc, id: &str) -> Option<LoroMap> {
@@ -2689,6 +2604,33 @@ mod tests {
     use crate::agent_runtime::{Prompt, State};
     use ride_ai::{ContentBlock, Role};
 
+    /// The rows `doc` lists, by the tag each record carries: a tool result is
+    /// drawn inside its call's card and is not one.
+    fn rows_of(doc: &LoroDoc) -> Vec<u128> {
+        let order = doc.get_list(PROMPTS);
+        (0..order.len())
+            .filter_map(|at| match order.get(at)? {
+                loro::ValueOrContainer::Container(Container::Map(entry)) if row_at(&entry) => {
+                    uuid_at(&entry, "id").map(|id| id.as_u128())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Every record id `doc` lists, oldest first.
+    fn ids_of(doc: &LoroDoc) -> Vec<u128> {
+        let order = doc.get_list(PROMPTS);
+        (0..order.len())
+            .filter_map(|at| match order.get(at)? {
+                loro::ValueOrContainer::Container(Container::Map(entry)) => {
+                    uuid_at(&entry, "id").map(|id| id.as_u128())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     fn record(n: u128) -> prompts::Model {
         prompts::Model {
             id: Uuid::from_u128(n),
@@ -2809,7 +2751,7 @@ mod tests {
         let reopened = Conversation::open(dir.path()).await.unwrap();
         let ids: Vec<Uuid> = reopened.entries().iter().map(|r| r.id).collect();
         assert_eq!(ids, [Uuid::from_u128(1), Uuid::from_u128(2)]);
-        assert!(reopened.last_id().is_some());
+        assert!(reopened.row_count() > 0);
     }
 
     #[tokio::test]
@@ -3006,12 +2948,8 @@ mod tests {
         );
 
         // A result is drawn inside its call's card, so it is not a row.
-        let (_ids, rows) = sequence_of(&conversation.doc);
-        assert_eq!(
-            rows,
-            [1, 2, 4].map(|n: u128| Uuid::from_u128(n).to_string()),
-            "a result is not a row of its own"
-        );
+        let rows = rows_of(&conversation.doc);
+        assert_eq!(rows, [1, 2, 4], "a result is not a row of its own");
 
         // And it reads the same once the file is read back.
         let reopened = Conversation::open(dir.path()).await.unwrap();
@@ -3050,16 +2988,12 @@ mod tests {
         assert_eq!(entries[2].id, Uuid::from_u128(3));
         assert_eq!(entries[3].id, Uuid::from_u128(4));
         // A result is not a row: the screen's list leaves it out.
-        let (_ids, rows) = sequence_of(&conversation.doc);
-        let rows: Vec<Uuid> = rows
-            .iter()
-            .filter_map(|id| Uuid::parse_str(id).ok())
-            .collect();
+        let rows = rows_of(&conversation.doc);
         assert!(
-            !rows.contains(&Uuid::from_u128(3)),
+            !rows.contains(&3),
             "a result is drawn under its call, not as a row"
         );
-        assert!(rows.contains(&Uuid::from_u128(2)));
+        assert!(rows.contains(&2));
         // A result appended after the whole of it still follows its call.
         conversation.append(&tool_result(200, 199)).await.unwrap();
         assert_eq!(conversation.entries().len(), 200);
@@ -3085,7 +3019,10 @@ mod tests {
 
         // What a screen lists from a copy is the same as well.
         assert_eq!(
-            view.ids().iter().map(|id| id.as_u128()).collect::<Vec<_>>(),
+            (0..view.row_count())
+                .filter_map(|at| view.record_at(at))
+                .map(|record| record.id.as_u128())
+                .collect::<Vec<_>>(),
             [1, 2, 3, 4, 5]
         );
         assert_eq!(view.row_count(), 5);
@@ -3210,24 +3147,18 @@ mod tests {
         );
         // The old shape is gone from the document: one sequence holds every
         // record, and says which of them are rows.
-        assert_eq!(
-            record_ids_of(&conversation.doc),
-            [1, 2, 3, 4, 5].map(|n: u128| Uuid::from_u128(n).to_string())
-        );
-        let (_ids, rows) = sequence_of(&conversation.doc);
+        assert_eq!(ids_of(&conversation.doc), [1, 2, 3, 4, 5]);
+        let rows = rows_of(&conversation.doc);
         assert_eq!(
             rows,
-            [1, 2, 5].map(|n: u128| Uuid::from_u128(n).to_string()),
+            [1, 2, 5],
             "a result is drawn under its call and is not a row"
         );
         let backup = dir.path().join(BACKUP_BEFORE_RESULTS);
         assert!(backup.exists(), "the snapshot it was read from is kept");
 
         let reopened = Conversation::open(dir.path()).await.unwrap();
-        assert_eq!(
-            record_ids_of(&reopened.doc),
-            [1, 2, 3, 4, 5].map(|n: u128| Uuid::from_u128(n).to_string())
-        );
+        assert_eq!(ids_of(&reopened.doc), [1, 2, 3, 4, 5]);
         let ids: Vec<u128> = reopened.entries().iter().map(|r| r.id.as_u128()).collect();
         assert_eq!(ids, [1, 2, 3, 4, 5], "a second open rewrites nothing");
         // The backup is the one the first migration took: the old shape, read
@@ -3277,12 +3208,8 @@ mod tests {
 
         // The document is the new shape: every record is in the sequence, and
         // none of the results is a row.
-        let (_ids, rows) = sequence_of(&conversation.doc);
-        assert!(
-            rows.iter()
-                .all(|id| Uuid::parse_str(id).is_ok_and(|id| id.as_u128() % 3 != 0)),
-            "no tool result is a row"
-        );
+        let rows = rows_of(&conversation.doc);
+        assert!(rows.iter().all(|id| id % 3 != 0), "no tool result is a row");
         assert_eq!(
             rows.len(),
             134,
@@ -3294,14 +3221,12 @@ mod tests {
         assert_eq!(conversation.entries().len(), 200);
         let reopened = Conversation::open(dir.path()).await.unwrap();
         assert_eq!(
-            record_ids_of(&reopened.doc),
-            (1..=200)
-                .map(|n: u128| Uuid::from_u128(n).to_string())
-                .collect::<Vec<_>>(),
+            ids_of(&reopened.doc),
+            (1..=200u128).collect::<Vec<_>>(),
             "a second open rewrites nothing: the sequence is every record"
         );
         assert_eq!(
-            sequence_of(&reopened.doc).1,
+            rows_of(&reopened.doc),
             rows,
             "and the rows are the same ones"
         );
@@ -3321,7 +3246,10 @@ mod tests {
             conversation.append(&record(at)).await.unwrap();
         }
         let view = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
-        let before: Vec<u128> = view.ids().iter().map(|id| id.as_u128()).collect();
+        let before: Vec<u128> = (0..view.row_count())
+            .filter_map(|at| view.record_at(at))
+            .map(|record| record.id.as_u128())
+            .collect();
 
         // More records, with results among them, the way a run appends.
         conversation.append(&record(7)).await.unwrap();
@@ -3329,7 +3257,10 @@ mod tests {
         conversation.append(&record(9)).await.unwrap();
 
         let after = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
-        let now: Vec<u128> = after.ids().iter().map(|id| id.as_u128()).collect();
+        let now: Vec<u128> = (0..after.row_count())
+            .filter_map(|at| after.record_at(at))
+            .map(|record| record.id.as_u128())
+            .collect();
         assert_eq!(
             &now[..before.len()],
             before.as_slice(),

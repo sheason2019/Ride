@@ -34,10 +34,16 @@ pub struct WaitingAsk {
 pub fn waiting(history: &History) -> Option<WaitingAsk> {
     let live = history.live_data();
     let id = live.waiting?;
-    let results = history.tool_results();
     let len = history.row_len();
     let index = len.checked_sub(1)?;
     let (record, len) = history.row_at(index)?;
+    // The last row's own results, read by the places its calls name.
+    let (recorded, other) = history.results_at(index);
+    let results: std::collections::HashMap<&str, &ride_ai::ToolResult> = recorded
+        .iter()
+        .chain(other.iter().copied())
+        .map(|result| (result.tool_use_id.as_str(), result))
+        .collect();
     let record = &record;
     let held: Vec<&ride_ai::ToolResult> = view::record_calls(record)
         .into_iter()

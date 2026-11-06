@@ -385,7 +385,10 @@ impl History {
     /// The record the conversation ends at.
     #[cfg(test)]
     pub(crate) async fn head(&self) -> Result<Option<Uuid>, RideError> {
-        Ok(self.conversation.last_id())
+        let last = self.conversation.row_count().checked_sub(1);
+        Ok(last
+            .and_then(|at| self.conversation.record_at(at))
+            .map(|record| record.id))
     }
 
     pub(super) fn unknown(&self, record: Uuid) -> RideError {

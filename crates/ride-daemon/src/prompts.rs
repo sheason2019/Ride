@@ -1994,12 +1994,6 @@ pub struct History {
     /// truth — so what a screen lists is these lines, and nothing beside
     /// them.
     pending: Vec<crate::view::InboxLine>,
-    /// What the daemon said about each media path a row has asked about.
-    /// Each call's result, by the call's id: read once when the document this
-    /// screen draws is taken in, rather than per row drawn. A result is a
-    /// record the call names the place of, so the read costs the calls there
-    /// are and nothing else.
-    results: HashMap<String, ToolResult>,
 }
 
 impl History {
@@ -2011,7 +2005,6 @@ impl History {
     /// Holds `view` as the conversation this screen draws, and reads out of
     /// it what every row needs beside its record: each call's result.
     pub fn set_view(&mut self, view: Conversation) {
-        self.results = view.tool_results();
         self.view = Some(view);
     }
 
@@ -2121,23 +2114,30 @@ impl History {
         }
     }
 
-    /// Each tool call's result held, by the call's id: the recorded ones, and
-    /// those a running batch has returned but not yet recorded. A call and
-    /// its result are two records, bound by the place each names of the
-    /// other; a client shows them as one card.
-    pub fn tool_results(&self) -> HashMap<&str, &ToolResult> {
-        // A running batch answers before it is recorded: those come from the
-        // live state, and the rest are the ones read when the document was
-        // taken in.
-        let mut results: HashMap<&str, &ToolResult> = self
-            .results
-            .iter()
-            .map(|(call, result)| (call.as_str(), result))
+    /// The results the calls of the row at `at` answered, and those a running
+    /// batch has returned but not yet recorded. Read by the places the calls
+    /// name, so a row costs its own calls and nothing else.
+    pub fn results_at(&self, at: usize) -> (Vec<ToolResult>, Vec<&ToolResult>) {
+        let recorded: Vec<ToolResult> = self
+            .view
+            .as_ref()
+            .map(|view| view.results_of(at))
+            .unwrap_or_default()
+            .into_iter()
+            .flat_map(|record| match record.prompt {
+                Prompt::Provider(prompt) => prompt
+                    .content
+                    .into_iter()
+                    .filter_map(|block| match block {
+                        ContentBlock::ToolResult(result) => Some(result),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>(),
+                _ => Vec::new(),
+            })
             .collect();
-        for (call, result) in &self.live.returned {
-            results.entry(call.as_str()).or_insert(result);
-        }
-        results
+        let running: Vec<&ToolResult> = self.live.returned.values().collect();
+        (recorded, running)
     }
 }
 

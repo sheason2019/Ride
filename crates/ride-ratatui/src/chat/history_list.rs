@@ -200,7 +200,6 @@ impl HistoryList {
         let history = rows.history;
         let is_story = self.is_story;
         let live = history.live_data();
-        let results = history.tool_results();
         // A terminal reserves no picture box, and names a media file by its
         // extension when the view has no type: both are screen-side facts.
         let sizes = HashMap::new();
@@ -211,9 +210,19 @@ impl HistoryList {
                 continue;
             };
             let record = &record;
+            // The row's own results, read by the places its calls name: a
+            // row costs its own calls, not a walk of the whole conversation.
+            let (recorded, running_now) = history.results_at(index);
+            // What the row's own calls answered: the recorded results, and
+            // those a running batch returned before its turn is written.
+            let mut answers: Answers = Answers::new();
+            for result in recorded.iter().chain(running_now.iter().copied()) {
+                answers.entry(result.tool_use_id.as_str()).or_insert(result);
+            }
+            let row_answers = view::answers(recorded.iter(), running_now);
             let version = record_version(
                 record,
-                &results,
+                &answers,
                 history.streamed(),
                 &live.tool_started,
                 &live.returned,
@@ -243,14 +252,9 @@ impl HistoryList {
                 record.id,
                 version,
                 || {
-                    let recorded: Vec<&ride_ai::ToolResult> = view::record_calls(record)
-                        .into_iter()
-                        .filter_map(|call| results.get(call).copied())
-                        .collect();
-                    let answers = view::answers(recorded, &live.returned);
                     let row = view::row(
                         record,
-                        &answers,
+                        &row_answers,
                         index,
                         len,
                         &running,
