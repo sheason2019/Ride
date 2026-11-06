@@ -381,20 +381,6 @@ impl AgentRuntime {
                             .expect("questions lock poisoned")
                             .first()
                             .map(|pending| pending.question.id.clone());
-                        // The events this side fell behind on are gone, and the
-                        // state a run reached is one of them: the end of a run
-                        // is written by `keep` and by nothing else, so a lost
-                        // `Idle` is a run that never looks finished — the
-                        // document keeps saying `answering` and every screen
-                        // draws a clock that does not stop. It is asked of the
-                        // agent itself and written again, the way the waiting
-                        // question is: the agent is the authority the lost
-                        // event only told of.
-                        if let Err(err) =
-                            keep(&history, &AgentRuntimeEvent::Status(status.clone())).await
-                        {
-                            eprintln!("warning: what the agent did was not kept: {err}");
-                        }
                         live.lost(&store, status, waiting);
                     }
                     Err(_) => break,
@@ -608,8 +594,20 @@ impl AgentRuntime {
         interrupted
     }
 
+    /// What the agent is doing.
+    ///
+    /// The conversation's own document says it, and that is the only source:
+    /// a client writes `Answering` when it asks for a run, this side writes
+    /// the end, and every screen reads the same field. The run in this process
+    /// keeps a status of its own, but it is the loop's — it says what the loop
+    /// is doing now, which is not what the conversation is doing: a second
+    /// answer here would be a second truth, and the two disagree the moment
+    /// one write lands and the other has not.
+    ///
+    /// A document written before a state was kept says nothing, and the run's
+    /// own is answered then: nothing has been recorded to disagree with.
     pub fn status(&self) -> Status {
-        self.agent.status()
+        self.history.state().unwrap_or_else(|| self.agent.status())
     }
 
     /// The questions the run waits on, oldest first: what the ephemeral
