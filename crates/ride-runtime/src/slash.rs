@@ -8,7 +8,6 @@
 //! picked.
 
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Command {
@@ -55,8 +54,10 @@ const BUILTINS: [(Builtin, &str, &str, &str); 4] = [
     ),
 ];
 
-/// The built-in commands, in the order they are offered.
-fn commands() -> Vec<Command> {
+/// The built-in commands, in the order they are offered. There is no state
+/// behind them: nothing on disk changes the list, so every reader makes it
+/// for itself rather than being told it over a store.
+pub fn commands() -> Vec<Command> {
     BUILTINS
         .map(|(builtin, name, usage, description)| Command {
             name: name.to_string(),
@@ -79,26 +80,6 @@ pub fn parse(line: &str) -> Option<(String, &str)> {
 /// The first word of a command's arguments, when it names something.
 pub fn first_arg(args: &str) -> Option<&str> {
     args.split_whitespace().next()
-}
-
-/// The commands there are: ride's own, made once, since nothing on disk
-/// changes them.
-pub struct Slash {
-    commands: Arc<Vec<Command>>,
-}
-
-impl Default for Slash {
-    fn default() -> Self {
-        Self {
-            commands: Arc::new(commands()),
-        }
-    }
-}
-
-impl Slash {
-    pub fn list(&self) -> Arc<Vec<Command>> {
-        self.commands.clone()
-    }
 }
 
 #[cfg(test)]

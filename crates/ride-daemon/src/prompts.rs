@@ -13,7 +13,6 @@
 //! step.
 
 use crate::cache::Cache;
-use crate::http::extract::SentBy;
 use crate::http::sse::sse;
 use crate::http::{ApiError, ServeError, Session, SseStream};
 use crate::media::MediaStat as AssetStat;
@@ -152,7 +151,6 @@ async fn consume_inbox(
     workspace: &Arc<Ride>,
     agent_id: &str,
     agent: &Arc<ride_runtime::AgentRuntime>,
-    sender: Option<&ride_runtime::SenderInfo>,
 ) {
     if !claim_consuming(agent_id) {
         return;
@@ -168,7 +166,7 @@ async fn consume_inbox(
             // removes it. Queuing it again would answer it twice.
             continue;
         }
-        if !take_in(workspace, agent_id, agent, &entry, sender).await {
+        if !take_in(workspace, agent_id, agent, &entry).await {
             return;
         }
         let _ = agent.history().inbox_mark_taken(&id, Utc::now()).await;
@@ -190,7 +188,6 @@ async fn take_in(
     agent_id: &str,
     agent: &Arc<ride_runtime::AgentRuntime>,
     entry: &ride_runtime::InboxEntry,
-    sender: Option<&ride_runtime::SenderInfo>,
 ) -> bool {
     let id = entry.id.to_string();
     if let Err(err) = check_images(&entry.content) {
@@ -227,7 +224,7 @@ async fn take_in(
         }
         other => other,
     };
-    match agent.send_as(content, sender.cloned(), entry.id).await {
+    match agent.send_as(content, None, entry.id).await {
         // Taken in: the entry waited only for this, and the write that takes
         // it out carries the take-in to every side as the document moved.
         Ok(_) => {
@@ -280,7 +277,7 @@ async fn watch_open(workspace: &Arc<Ride>, watching: &mut HashMap<String, loro::
         // over a document a client wrote to, an agent opened with an inbox
         // its last run left — is not a wake a subscription can hear, since
         // its write is older than the subscription.
-        consume_inbox(workspace, &id, &agent, None).await;
+        consume_inbox(workspace, &id, &agent).await;
         let (wake, mut woken) = tokio::sync::mpsc::unbounded_channel::<()>();
         let subscription = agent.history().subscribe(move || {
             let _ = wake.send(());
@@ -290,7 +287,7 @@ async fn watch_open(workspace: &Arc<Ride>, watching: &mut HashMap<String, loro::
         tokio::spawn(async move {
             while woken.recv().await.is_some() {
                 if let Ok(found) = workspace.runtime(&id).await {
-                    consume_inbox(&workspace, &id, &found, None).await;
+                    consume_inbox(&workspace, &id, &found).await;
                 }
             }
         });
@@ -389,7 +386,6 @@ async fn download_doc(
 async fn upload_doc(
     State(workspace): State<Arc<Ride>>,
     Path(id): Path<String>,
-    SentBy(sender): SentBy,
     body: axum::body::Bytes,
 ) -> Result<Json<VvReply>, ServeError> {
     if body.is_empty() {
@@ -397,9 +393,8 @@ async fn upload_doc(
     }
     let agent = workspace.runtime(&id).await?;
     agent.history().apply_remote(&body).await?;
-    // What the document now holds: a message now readable is taken in here,
-    // so an upload settles into the runtime before its reply goes back.
-    consume_inbox(&workspace, &id, &agent, Some(&sender)).await;
+    // Nothing is taken in here: a document that moved wakes the pass that
+    // watches it, which takes whatever the inbox now holds.
     Ok(Json(VvReply {
         vv: agent.history().version().await?,
     }))
@@ -548,9 +543,6 @@ async fn stream(
         };
         let live = agent.live();
         let history = agent.history();
-        // The live state goes first: a screen draws what the agent is doing
-        // before it has the history to draw it against.
-        put_commands(&live, &workspace.slash.list());
         // The live state goes first, whole, and then the version the document
         // stands at. The document itself does not travel here: the client
         // pulls what it lacks by its own request.
@@ -564,10 +556,6 @@ async fn stream(
                 return;
             }
         }
-        // What a client wrote while no stream of theirs was open, and what an
-        // earlier run of this daemon left waiting: the document holds it, and
-        // the pass that takes conversations in reads it.
-        consume_inbox(&workspace, &id, &agent, None).await;
         // Both halves say when they moved: the document names its version, and
         // the live state goes whole. The window gathers a burst — a streamed
         // answer writes a token at a time — so one token is not one event.
@@ -783,7 +771,6 @@ impl Replica {
             self.state.status.is_busy(),
             self.state.waiting.is_some()
         );
-        let _ = write!(stamp, "{}|", self.state.commands.len());
         let _ = write!(
             stamp,
             "{}|",
@@ -804,7 +791,7 @@ impl Replica {
             waiting: self.state.waiting.clone(),
             busy: self.state.status.is_busy(),
             started: self.row_len() > 0,
-            menu: crate::commands::Menu::new(self.state.commands.clone()),
+            menu: crate::commands::Menu::new(ride_runtime::slash::commands()),
             calls_revision: crate::view::calls_revision(
                 &self.state.returned,
                 &self.state.tool_started,
@@ -896,16 +883,6 @@ impl Replica {
             .characters()
             .into_iter()
             .find(|card| card.id == id)
-    }
-}
-
-/// Writes the commands a client offers into the store the agent's live state
-/// is kept in.
-/// Writes the commands a client offers into the store the agent's live state
-/// is kept in.
-fn put_commands<T: serde::Serialize>(store: &loro::awareness::EphemeralStore, commands: &T) {
-    if let Ok(value) = serde_json::to_value(commands) {
-        store.set(ride_runtime::COMMANDS, loro::LoroValue::from(value));
     }
 }
 

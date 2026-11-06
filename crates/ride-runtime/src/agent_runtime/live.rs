@@ -12,7 +12,6 @@
 //! a chunk rewrites that one call rather than all of them.
 
 use super::AgentRuntimeEvent;
-use crate::slash::Command;
 use crate::tools::ToolOutputDelta;
 use chrono::{DateTime, Utc};
 use loro::awareness::EphemeralStore;
@@ -32,9 +31,6 @@ pub const MODEL: &str = "model";
 pub const EFFORT: &str = "effort";
 /// The question the run waits on, when one does: its id.
 pub const WAITING: &str = "waiting";
-/// The commands a client offers, written by the daemon: the agent's live
-/// state and what can be done to it travel together.
-pub const COMMANDS: &str = "commands";
 /// What the running batch's calls returned, by call id.
 pub const RETURNED: &str = "returned";
 /// When the calls now running began, by call id.
@@ -85,10 +81,6 @@ pub struct LiveState {
     /// The question the run waits on, when one does. What it asked is in
     /// the row that made the call; only the id is live.
     pub waiting: Option<String>,
-    /// The commands a client offers. The daemon writes them; the runtime
-    /// only reads them back.
-    #[serde(default)]
-    pub commands: Vec<Command>,
     pub returned: BTreeMap<String, ToolResult>,
     pub tool_started: BTreeMap<String, DateTime<Utc>>,
     pub tool_output: BTreeMap<String, ToolOutput>,
@@ -102,7 +94,6 @@ impl Default for LiveState {
             model: None,
             effort: None,
             waiting: None,
-            commands: Vec::new(),
             returned: BTreeMap::new(),
             tool_started: BTreeMap::new(),
             tool_output: BTreeMap::new(),
@@ -126,9 +117,6 @@ impl LiveState {
         }
         if let Some(waiting) = parse(store, WAITING) {
             state.waiting = Some(waiting);
-        }
-        if let Some(commands) = parse(store, COMMANDS) {
-            state.commands = commands;
         }
         if let Some(returned) = parse(store, RETURNED) {
             state.returned = returned;

@@ -34,7 +34,7 @@ pub(crate) use prompts::WORKER_MEDIA;
 
 pub use conversation::{Conversation, InboxEntry, version_text};
 pub use history::{History, Spent};
-pub use live::{COMMANDS, DelegateTask, EFFORT, LiveState, MODEL, STATUS, ToolOutput};
+pub use live::{DelegateTask, EFFORT, LiveState, MODEL, STATUS, ToolOutput};
 pub use memory::MemoryRead;
 pub use prompt::prompt_blocks;
 pub use prompt::{

@@ -22,7 +22,6 @@ use crate::agent_runtime::{AgentRuntime, Settings};
 use crate::config::RideConfig;
 use crate::connectors::{Connectors, McpTool};
 use crate::error::RideError;
-use crate::slash::Slash;
 use crate::store::Store;
 use crate::tools::{self, Offered};
 use std::collections::HashMap;
@@ -36,7 +35,6 @@ const CHANGES: usize = 1024;
 pub struct Ride {
     pub root: PathBuf,
     pub settings: Arc<Settings>,
-    pub slash: Slash,
     /// Which agent changed: what is written about it, or what it is doing. A
     /// record joining its history is told to its own watchers only.
     pub changes: broadcast::Sender<String>,
@@ -92,7 +90,6 @@ impl Ride {
             let host = offered(me.clone());
             Self {
                 settings: Arc::new(Settings::load(config)),
-                slash: Slash::default(),
                 changes: broadcast::channel(CHANGES).0,
                 story_changes: broadcast::channel(CHANGES).0,
                 reloads: broadcast::channel(1).0,

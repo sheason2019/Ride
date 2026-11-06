@@ -42,6 +42,12 @@ impl Ride {
             .lock()
             .await
             .insert(id.to_string(), runtime.clone());
+        // An agent that just opened is one the pass that takes conversations
+        // in has to watch: what a client wrote before its runtime stood —
+        // the daemon restarting over a document, a first message to a cold
+        // agent — is waiting in its inbox, and no subscription could have
+        // heard a write older than itself.
+        let _ = self.changes.send(id.to_string());
         Ok(runtime)
     }
 

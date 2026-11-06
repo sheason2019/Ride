@@ -363,7 +363,11 @@ impl DaemonClient {
         let selects = self.running.selects.clone();
         let id = agent_id.to_string();
         tokio::spawn(async move {
-            let held = prompts.load_cached(&id).await;
+            // The copy this client kept is opened here, before the stream is
+            // asked for: a first frame never lands before there is a copy to
+            // aim a round at. What it opened is read off the prompts below,
+            // where the watch is written.
+            prompts.load_cached(&id).await;
             if lock(&state.selected).as_deref() != Some(id.as_str()) {
                 return;
             }
@@ -893,15 +897,15 @@ impl State {
                     // that opening opened is here.
                     return;
                 }
-                let live = match prompts.apply_live_snapshot(agent_id, &update).await {
-                    Ok(live) => live,
-                    Err(err) => {
-                        state.agent_stream_broke(agent_id, err);
-                        state.request_resync_because("the live state would not open");
-                        return;
-                    }
-                };
-                state.publish_menu(&live.commands);
+                if let Err(err) = prompts.apply_live_snapshot(agent_id, &update).await {
+                    state.agent_stream_broke(agent_id, err);
+                    state.request_resync_because("the live state would not open");
+                    return;
+                }
+                // The commands a client offers are ride's own, made here:
+                // nothing on disk changes them, so nothing about them is told
+                // over a store that belongs to an agent.
+                state.publish_menu(&ride_runtime::slash::commands());
                 let copy = prompts.replica_of(agent_id);
                 state.history.send_modify(|h| *h = copy);
                 state.publish_live(agent_id);

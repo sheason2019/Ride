@@ -16,7 +16,7 @@ pub mod store;
 pub mod tools;
 
 pub use agent_runtime::{
-    AgentRuntime, AgentRuntimeEvent, COMMANDS, Compaction, Control, ControlAction, Conversation,
+    AgentRuntime, AgentRuntimeEvent, Compaction, Control, ControlAction, Conversation,
     DelegateTask, EFFORT, History, InboxEntry, InboxItem, LiveState, MODEL, MemoryRead, Notice,
     Prompt, STATUS, Sender, SenderInfo, Settings, Spent, State, ToolOutput, narrator_control,
     prompt_blocks, version_text,
