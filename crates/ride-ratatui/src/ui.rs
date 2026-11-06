@@ -56,7 +56,7 @@ fn draw_chat(frame: &mut Frame, app: &App) {
 
     frame.render_widget(Paragraph::new("").style(Style::default().bg(BG)), area);
 
-    let queue_h = inbox::height(&app.chat.history().inbox());
+    let queue_h = inbox::height(&app.chat.inbox());
 
     let editor_h = if app.model_selector.is_open() {
         app.model_selector.height()
@@ -78,7 +78,7 @@ fn draw_chat(frame: &mut Frame, app: &App) {
 
     draw_messages(frame, chunks[0], app);
     if queue_h > 0 {
-        inbox::render(&app.chat.history().inbox(), frame, chunks[1]);
+        inbox::render(&app.chat.inbox(), frame, chunks[1]);
     }
 
     let editor_area = chunks[2];

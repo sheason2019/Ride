@@ -385,7 +385,7 @@ impl Gui {
         let held = history.borrow();
         // The row at that place: a screen asks for the rows it can see, one
         // place at a time, and each is one read of the document.
-        let id = held.row_at(index as usize)?.0.id;
+        let id = held.as_ref()?.row_at(index as usize)?.0.id;
         drop(held);
         Some(RowView {
             client: self.inner.client.clone(),
@@ -403,7 +403,13 @@ impl Gui {
     pub fn live_state(&self) -> String {
         let history = self.inner.client.history();
         let held = history.borrow();
-        serde_json::to_string(&held.live_data()).expect("the live state is JSON")
+        serde_json::to_string(
+            &held
+                .as_ref()
+                .map(|replica| replica.live_data())
+                .unwrap_or_default(),
+        )
+        .expect("the live state is JSON")
     }
 
     /// Story `id`'s bundle, as the daemon exports it: the client writes the
@@ -813,7 +819,7 @@ impl RowView {
         let held = history.borrow();
         self.client
             .prompts
-            .row_view(&held, &self.agent, self.index, &avatars)
+            .row_view(held.as_ref()?, &self.agent, self.index, &avatars)
     }
 }
 

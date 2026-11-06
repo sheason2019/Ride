@@ -93,7 +93,12 @@ async fn a_real_conversation_draws_its_rows() {
     let opened = Instant::now();
     let drawn = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            let rows = client.history().borrow().row_len();
+            let rows = client
+                .history()
+                .borrow()
+                .as_ref()
+                .map(|replica| replica.row_len())
+                .unwrap_or(0);
             if rows > 1 {
                 return rows;
             }
@@ -106,6 +111,7 @@ async fn a_real_conversation_draws_its_rows() {
             // The first and the last row, read the way a screen reads them.
             let history = client.history();
             let held = history.borrow();
+            let held = held.as_ref().expect("a copy");
             let first = held.row_at(0).expect("a row at the first place").0.id;
             let last = held.row_at(rows - 1).expect("a row at the last place").0.id;
             println!(
@@ -115,7 +121,12 @@ async fn a_real_conversation_draws_its_rows() {
         }
         Err(_) => panic!(
             "no row in 15s: {} rows after {:?}",
-            client.history().borrow().row_len(),
+            client
+                .history()
+                .borrow()
+                .as_ref()
+                .map(|replica| replica.row_len())
+                .unwrap_or(0),
             opened.elapsed()
         ),
     }

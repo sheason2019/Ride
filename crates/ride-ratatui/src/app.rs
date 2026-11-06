@@ -220,7 +220,7 @@ impl App {
                 .as_ref()
                 .is_some_and(|s| s.kind() == SessionKind::Narrator),
         );
-        let queue_h = inbox::height(&self.chat.history().inbox());
+        let queue_h = inbox::height(&self.chat.inbox());
         self.layout.msg_view_width = size.width.max(1) as usize;
 
         // A waiting question is answered where the composer stands: the
@@ -292,7 +292,7 @@ impl App {
     /// Freezes the composer's height where it stands, for one beat: see
     /// [`App::held_editor`].
     fn hold_editor_height(&mut self, now: std::time::Instant) {
-        let queue_h = inbox::height(&self.chat.history().inbox());
+        let queue_h = inbox::height(&self.chat.inbox());
         let height =
             self.composer
                 .total_height(self.term_size.width, self.term_size.height, queue_h);
@@ -695,14 +695,14 @@ async fn run_terminal(
             }
             Wake::Models => {
                 models.borrow_and_update();
-                if app.session.is_none() && app.chat.history().row_len() == 0 {
+                if app.session.is_none() && app.chat.row_len() == 0 {
                     show_help_card(app);
                 }
                 dirty = true;
             }
             Wake::Menu => {
                 app.composer.menu = menu.borrow_and_update().clone();
-                if app.session.is_none() && app.chat.history().row_len() == 0 {
+                if app.session.is_none() && app.chat.row_len() == 0 {
                     show_help_card(app);
                 }
                 dirty = true;
@@ -1305,8 +1305,8 @@ fn submit_answer(app: &mut App, bus: &BusHandle) {
 /// one and the row that asked it has arrived, keeps its place while the same
 /// one waits, and closes when it is answered, skipped or gone.
 fn sync_ask(app: &mut App) {
-    let history = app.chat.history();
-    let waiting = crate::ask::waiting(&history);
+    let replica = app.chat.replica();
+    let waiting = crate::ask::waiting(replica.as_ref());
     app.ask.sync(waiting);
 }
 
@@ -1371,7 +1371,7 @@ fn handle_model_select(app: &mut App, bus: &BusHandle) {
         }
         None => {
             app.pending_model = Some(model);
-            if app.chat.history().row_len() == 0 {
+            if app.chat.row_len() == 0 {
                 show_help_card(app);
             }
         }
@@ -1453,7 +1453,7 @@ fn dispatch_slash(app: &mut App, bus: &BusHandle) -> bool {
         MenuKind::Models if app.session.is_none() => {
             if let Some(model) = ride_runtime::slash::first_arg(&answer.args) {
                 app.pending_model = Some(model.to_string());
-                if app.chat.history().row_len() == 0 {
+                if app.chat.row_len() == 0 {
                     show_help_card(app);
                 }
             }

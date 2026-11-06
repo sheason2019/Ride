@@ -13,7 +13,7 @@ use crate::chat::help_card::HelpCard;
 use crate::chat::history_list::Rows;
 use crate::chat::mcp_card::McpCard;
 use crate::chat::{chat_scroll::ChatScroll, history_list::HistoryList};
-use ride_daemon::prompts::History;
+use ride_daemon::prompts::Replica;
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -21,14 +21,14 @@ use uuid::Uuid;
 /// help card, and how far back it is scrolled.
 /// The id of the row at the end of the conversation: what a screen names as
 /// the row it is watching grow.
-fn last_row_id(history: &History) -> Option<Uuid> {
-    let len = history.row_len();
-    let at = len.checked_sub(1)?;
-    history.row_at(at).map(|(record, _)| record.id)
+fn last_row_id(replica: &Option<Replica>) -> Option<Uuid> {
+    let replica = replica.as_ref()?;
+    let at = replica.row_len().checked_sub(1)?;
+    replica.row_at(at).map(|(record, _)| record.id)
 }
 
 pub struct Chat {
-    history: watch::Receiver<History>,
+    history: watch::Receiver<Option<Replica>>,
     /// The help card, and the last record when it was shown: the next
     /// record hides it.
     help: Option<(HelpCard, Option<Uuid>)>,
@@ -41,7 +41,7 @@ pub struct Chat {
 }
 
 impl Chat {
-    pub fn new(history: watch::Receiver<History>) -> Self {
+    pub fn new(history: watch::Receiver<Option<Replica>>) -> Self {
         Self {
             history,
             help: None,
@@ -57,8 +57,27 @@ impl Chat {
         *self = Self::new(self.history.clone());
     }
 
-    pub fn history(&self) -> watch::Ref<'_, History> {
+    /// The copy a screen draws from, when one is held: the document, what the
+    /// agent is doing, and the inbox — all of it read off the one value.
+    pub fn replica(&self) -> watch::Ref<'_, Option<Replica>> {
         self.history.borrow()
+    }
+    /// The inbox as a screen lists it, empty when nothing is held.
+    pub fn inbox(&self) -> Vec<ride_daemon::view::InboxLine> {
+        self.history
+            .borrow()
+            .as_ref()
+            .map(|replica| replica.inbox())
+            .unwrap_or_default()
+    }
+
+    /// How many rows the screen draws, none when nothing is held.
+    pub fn row_len(&self) -> usize {
+        self.history
+            .borrow()
+            .as_ref()
+            .map(|replica| replica.row_len())
+            .unwrap_or(0)
     }
 
     pub fn history_list(&self) -> &HistoryList {
@@ -163,7 +182,7 @@ impl Chat {
                 self.mcp = None;
             }
             let rows = Rows {
-                history: &history,
+                replica: history.as_ref(),
                 help: self.help.as_ref().map(|(help, _)| help),
                 mcp: self.mcp.as_ref().map(|(mcp, _)| mcp),
             };
@@ -234,9 +253,9 @@ mod tests {
 
     #[test]
     fn the_answer_being_written_has_its_own_row() {
-        let (history, rx) = watch::channel(History::default());
+        let (history, rx) = watch::channel(None);
         history.send_modify(|h| {
-            *h = ride_daemon::prompts::history_of(&[user(1, "hi")]);
+            *h = Some(ride_daemon::prompts::history_of(&[user(1, "hi")]));
         });
         let mut view = Chat::new(rx);
         view.set_viewport(10, 80);
@@ -245,16 +264,26 @@ mod tests {
                 // The answer joins the document as it starts, and what
                 // streams into it is what the row draws.
                 let record = writing_body(body);
-                *h = ride_daemon::prompts::history_of(&[user(1, "hi"), record.clone()]);
-                h.set_live(writing_live());
+                *h = Some(ride_daemon::prompts::history_of(&[
+                    user(1, "hi"),
+                    record.clone(),
+                ]));
+                if let Some(h) = h.as_mut() {
+                    h.set_state(writing_live())
+                };
             });
         }
         view.rebuild_buffer();
         assert_eq!(view.history_list().row_ids(), vec![uid(1), uid(2)]);
 
         history.send_modify(|h| {
-            h.set_live(LiveState::default());
-            *h = ride_daemon::prompts::history_of(&[user(1, "hi"), assistant(2, text("hello"))]);
+            if let Some(h) = h.as_mut() {
+                h.set_state(LiveState::default())
+            };
+            *h = Some(ride_daemon::prompts::history_of(&[
+                user(1, "hi"),
+                assistant(2, text("hello")),
+            ]));
         });
         view.rebuild_buffer();
         assert_eq!(view.history_list().row_ids(), vec![uid(1), uid(2)]);
@@ -262,11 +291,11 @@ mod tests {
 
     #[test]
     fn a_following_view_keeps_its_bottom_when_only_its_height_changes() {
-        let (history, rx) = watch::channel(History::default());
+        let (history, rx) = watch::channel(None);
         let mut view = Chat::new(rx);
         history.send_modify(|h| {
             let records: Vec<_> = (1..=20).map(|n| user(n, "line")).collect();
-            *h = ride_daemon::prompts::history_of(&records);
+            *h = Some(ride_daemon::prompts::history_of(&records));
         });
         view.set_viewport(10, 80);
         view.rebuild_buffer();
@@ -280,7 +309,7 @@ mod tests {
 
     #[test]
     fn opening_thinking_holds_the_view_and_ignores_clicks_in_the_composer() {
-        let (history, rx) = watch::channel(History::default());
+        let (history, rx) = watch::channel(None);
         let mut records: Vec<_> = (1..=10).map(|id| user(id, "message")).collect();
         records.push(assistant(
             11,
@@ -295,7 +324,7 @@ mod tests {
             ],
         ));
         history.send_modify(|h| {
-            *h = ride_daemon::prompts::history_of(&records);
+            *h = Some(ride_daemon::prompts::history_of(&records));
         });
         let mut chat = Chat::new(rx);
         chat.set_viewport(8, 80);

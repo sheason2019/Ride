@@ -102,7 +102,7 @@ mod tests {
     use super::*;
     use crate::chat::history_list::HistoryList;
     use crate::chat::history_list::{Rows, fixtures};
-    use ride_daemon::prompts::History;
+    use ride_daemon::prompts::Replica;
     use ride_runtime::store::model::prompts;
 
     fn msg(id: u128, text: &str) -> prompts::Model {
@@ -114,7 +114,7 @@ mod tests {
         let mut buf = HistoryList::default();
         buf.rebuild(
             &Rows {
-                history: &history,
+                replica: Some(&history),
                 help: None,
                 mcp: None,
             },
@@ -123,7 +123,7 @@ mod tests {
         buf
     }
 
-    fn history_of(records: &[prompts::Model], answer: &str) -> History {
+    fn history_of(records: &[prompts::Model], answer: &str) -> Replica {
         let mut history = ride_daemon::prompts::history_of(records);
         if !answer.is_empty() {
             let mut record = fixtures::assistant(99, vec![]);
@@ -133,7 +133,7 @@ mod tests {
                 });
             }
             record.state = ride_runtime::State::Writing;
-            history.set_live(ride_runtime::LiveState {
+            history.set_state(ride_runtime::LiveState {
                 status: ride_runtime::Status::Answering,
                 ..Default::default()
             });
@@ -214,7 +214,7 @@ mod tests {
         let mut buf = HistoryList::default();
         buf.rebuild(
             &Rows {
-                history: &history0,
+                replica: Some(&history0),
                 help: None,
                 mcp: None,
             },
@@ -232,7 +232,7 @@ mod tests {
         );
         buf.rebuild(
             &Rows {
-                history: &history1,
+                replica: Some(&history1),
                 help: None,
                 mcp: None,
             },
@@ -269,7 +269,7 @@ mod tests {
             let history = history_of(&records, &answer);
             buf.rebuild(
                 &Rows {
-                    history: &history,
+                    replica: Some(&history),
                     help: None,
                     mcp: None,
                 },

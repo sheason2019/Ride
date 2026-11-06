@@ -22,7 +22,7 @@ use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
 use ride_ai::{ApiType, ContentBlock, ProviderConfig};
-use ride_daemon::prompts::{History, Part};
+use ride_daemon::prompts::{Part, Replica};
 use ride_daemon::{Daemon, DaemonClient, DaemonConfig, RidePaths};
 use ride_runtime::config::{Model, Provider, RideConfig};
 use serde_json::json;
@@ -104,7 +104,7 @@ async fn a_conversation_of(home: &Path, config: RideConfig, messages: usize) -> 
     // own copy to arrive before it sends.
     let ready = tokio::time::timeout(Duration::from_secs(20), async {
         loop {
-            if history.borrow().view().is_some() {
+            if history.borrow().is_some() {
                 return;
             }
             if history.changed().await.is_err() {
@@ -131,7 +131,13 @@ async fn a_conversation_of(home: &Path, config: RideConfig, messages: usize) -> 
         let want = at + 2;
         let grown = tokio::time::timeout(Duration::from_secs(20), async {
             loop {
-                if history.borrow().row_len() >= want {
+                if history
+                    .borrow()
+                    .as_ref()
+                    .map(|replica| replica.row_len())
+                    .unwrap_or(0)
+                    >= want
+                {
                     return;
                 }
                 if history.changed().await.is_err() {
@@ -167,12 +173,20 @@ async fn a_conversation_never_read_is_drawn_on_the_first_opening() {
     reader.select(&id);
     let rows = tokio::time::timeout(WITHIN, async {
         loop {
-            let held: History = history.borrow().clone();
-            if held.row_len() > 0 {
+            // The guard is dropped before anything waits: a `watch::Ref`
+            // held across an `await` blocks every other reader of the watch,
+            // and this loop is one of several.
+            let drawn = {
+                let held = history.borrow();
+                held.as_ref().and_then(|replica| {
+                    let first = replica.row_at(0)?;
+                    Some((replica.row_len(), first.0.id))
+                })
+            };
+            if let Some(drawn) = drawn {
                 // A row is drawn by reading it: the first one is the whole
                 // proof that the screen has something to draw.
-                let first = held.row_at(0).expect("a row at the first place");
-                return (held.row_len(), first.0.id);
+                return drawn;
             }
             let _ = screens.recv().await;
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -229,7 +243,14 @@ async fn a_copy_kept_is_read_without_the_stream() {
     first.select(&id);
     let _ = tokio::time::timeout(WITHIN, async {
         loop {
-            if first.history().borrow().row_len() > 0 {
+            if first
+                .history()
+                .borrow()
+                .as_ref()
+                .map(|replica| replica.row_len())
+                .unwrap_or(0)
+                > 0
+            {
                 return;
             }
             let _ = screens.recv().await;
@@ -243,9 +264,16 @@ async fn a_copy_kept_is_read_without_the_stream() {
     second.select(&id);
     let rows = tokio::time::timeout(WITHIN, async {
         loop {
-            let held: History = second.history().borrow().clone();
-            if held.row_len() > 0 {
-                return held.row_len();
+            // Dropped before the sleep: a `watch::Ref` held across an
+            // `await` blocks every other reader of the same watch.
+            let rows = second
+                .history()
+                .borrow()
+                .as_ref()
+                .map(|replica| replica.row_len())
+                .unwrap_or(0);
+            if rows > 0 {
+                return rows;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -267,7 +295,7 @@ async fn the_listing_and_the_rows_a_screen_draws_agree() {
     let (addr, _daemon) = start(home.path(), config).await;
     let reader = DaemonClient::with_files(RidePaths::new(home.path()), format!("http://{addr}"));
     let mut screens = reader.take_screens().expect("the screen's feed");
-    let history: tokio::sync::watch::Receiver<History> = reader.history();
+    let history: tokio::sync::watch::Receiver<Option<Replica>> = reader.history();
     reader.select(&id);
 
     let listed = tokio::time::timeout(WITHIN, async {
@@ -287,7 +315,11 @@ async fn the_listing_and_the_rows_a_screen_draws_agree() {
 
     let held = tokio::time::timeout(WITHIN, async {
         loop {
-            let rows = history.borrow().row_len();
+            let rows = history
+                .borrow()
+                .as_ref()
+                .map(|replica| replica.row_len())
+                .unwrap_or(0);
             if rows >= listed {
                 return rows;
             }

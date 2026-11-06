@@ -33,7 +33,7 @@ use crate::health::{Health, ResourceSnapshot};
 use crate::http::{ApiError, Credential, Failure, Session, SseStream, post_unsigned};
 use crate::media::Media;
 use crate::narrators::{NarratorChange, NarratorInfo, Narrators};
-use crate::prompts::{Frame, History, Part, Prompts, VvReply};
+use crate::prompts::{Frame, Part, Prompts, Replica, VvReply};
 use crate::stories::{Stories, StoryInfo};
 use crate::{DEFAULT_PORT, Daemon, RidePaths, local_url};
 
@@ -330,7 +330,7 @@ impl DaemonClient {
     }
 
     /// The history of the agent last [selected](Self::select).
-    pub fn history(&self) -> watch::Receiver<History> {
+    pub fn history(&self) -> watch::Receiver<Option<Replica>> {
         self.running.state.history.subscribe()
     }
 
@@ -344,11 +344,8 @@ impl DaemonClient {
     /// just took out, read from this client's own copy of the document. What
     /// the daemon answers settles it further, as the document moves.
     pub fn refresh_pending(&self, agent_id: &str) {
-        let pending = self.prompts.inbox_lines(agent_id);
-        self.running
-            .state
-            .history
-            .send_modify(|h| h.set_pending(pending));
+        // The inbox is read off the copy when a screen asks for it, so what
+        // a send appended is already there: the screen is only told to look.
         self.running.state.publish_live(agent_id);
     }
 
@@ -375,12 +372,17 @@ impl DaemonClient {
             // stream is about to bring — is what a screen draws from, row by
             // row. With none, the screen is told the conversation moved and
             // draws nothing until the pull hands it one.
-            state.history.send_modify(|h| {
-                if let Some(view) = held {
-                    h.set_view(view);
-                }
-            });
-            let rows = state.history.borrow().row_len();
+            // The copy is taken before the watch is written: a lock held
+            // inside `send_modify` waits on every reader of the watch, and a
+            // reader that waits on this one is a deadlock.
+            let copy = prompts.replica_of(&id);
+            state.history.send_modify(|h| *h = copy);
+            let rows = state
+                .history
+                .borrow()
+                .as_ref()
+                .map(|replica| replica.row_len())
+                .unwrap_or(0);
             state.publish_moved(&id, (rows > 0).then_some(rows), None);
             state.publish_live(&id);
         });
@@ -458,7 +460,7 @@ struct State {
     models: watch::Sender<Option<Vec<ModelEntry>>>,
     menu: watch::Sender<Menu>,
     resources: watch::Sender<Option<ResourceSnapshot>>,
-    history: watch::Sender<History>,
+    history: watch::Sender<Option<Replica>>,
     errors: watch::Sender<StreamErrors>,
     /// Bumped when a history page could not be read: the agent's stream is
     /// opened again, and its snapshot asks for the page anew.
@@ -512,7 +514,7 @@ impl Default for State {
             models: watch::channel(None).0,
             menu: watch::channel(Menu::default()).0,
             resources: watch::channel(None).0,
-            history: watch::channel(History::default()).0,
+            history: watch::channel(None).0,
             errors: watch::channel(StreamErrors::default()).0,
             resync: watch::channel(0).0,
             selected: Mutex::new(None),
@@ -531,7 +533,7 @@ impl State {
     fn select(&self, agent_id: Option<&str>) {
         let mut selected = lock(&self.selected);
         *selected = agent_id.map(str::to_string);
-        self.history.send_replace(History::default());
+        self.history.send_replace(None);
         *lock(&self.sent) = Sent::default();
         self.set_error(|e| &mut e.agent, None);
     }
@@ -835,18 +837,24 @@ impl State {
     /// copy now holds is the rows a screen draws, and nothing is copied out of
     /// it here.
     fn land(&self, agent_id: &str, prompts: &Prompts) {
-        let pending = prompts.inbox_lines(agent_id);
-        let view = prompts.view_of(agent_id);
-        let before = self.history.borrow().row_len();
-        self.history.send_modify(|h| {
-            if let Some(view) = view {
-                h.set_view(view);
-            }
-            h.set_pending(pending);
-        });
-        let after = self.history.borrow().row_len();
+        let before = self.rows_held();
+        // The copy is the screen's: the document it draws, what the agent is
+        // doing, and the inbox it lists all come from it. Nothing is copied
+        // out of it here.
+        let held = prompts.replica_of(agent_id);
+        self.history.send_modify(|h| *h = held);
+        let after = self.rows_held();
         self.publish_moved(agent_id, (before != after).then_some(after), None);
         self.publish_live(agent_id);
+    }
+
+    /// How many rows the held copy draws, or none when it holds nothing.
+    fn rows_held(&self) -> usize {
+        self.history
+            .borrow()
+            .as_ref()
+            .map(|replica| replica.row_len())
+            .unwrap_or(0)
     }
 
     /// One frame of `agent_id`'s stream; one of an agent no longer selected is
@@ -876,7 +884,8 @@ impl State {
                     }
                 };
                 state.publish_menu(&live.commands);
-                state.history.send_modify(|h| h.set_live(live));
+                let copy = prompts.replica_of(agent_id);
+                state.history.send_modify(|h| *h = copy);
                 state.publish_live(agent_id);
             }
             // A version is not applied here: the document never travels on
@@ -962,7 +971,12 @@ impl State {
         // Building the state clones the inbox, the calls and their output, and
         // a token moves none of it: whether anything moved is answered by a
         // string first.
-        let stamp = self.history.borrow().live_stamp();
+        let stamp = self
+            .history
+            .borrow()
+            .as_ref()
+            .map(|replica| replica.live_stamp())
+            .unwrap_or_default();
         {
             let mut sent = lock(&self.sent);
             if sent.live_stamp.as_deref() == Some(stamp.as_str()) {
@@ -1061,7 +1075,12 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// How many rows the listing holds: the number a screen draws by, read from
 /// the history that holds it without building the list.
 fn listing_len(state: &State) -> usize {
-    state.history.borrow().row_len()
+    state
+        .history
+        .borrow()
+        .as_ref()
+        .map(|replica| replica.row_len())
+        .unwrap_or(0)
 }
 
 /// The rows one update touched: the row it appended, when it appended one,
@@ -1326,7 +1345,8 @@ mod tests {
     /// document they make is what a row is read from.
     fn attach(state: &State, records: Vec<prompts::Model>) {
         let view = view_of(&records);
-        state.history.send_modify(|h| h.set_view(view));
+        let replica = Replica::from_view(view).expect("a copy");
+        state.history.send_modify(|h| *h = Some(replica));
     }
 
     /// A document holding `records`, as this copy would hold one.
@@ -1345,7 +1365,12 @@ mod tests {
     }
 
     fn held(state: &State) -> usize {
-        state.history.borrow().row_len()
+        state
+            .history
+            .borrow()
+            .as_ref()
+            .map(|replica| replica.row_len())
+            .unwrap_or(0)
     }
 
     #[test]
@@ -1493,7 +1518,13 @@ mod tests {
         // The listing the screen draws came to rest in the history as well:
         // a row is read from there when it draws.
         assert!(
-            state.history.borrow().row_len() == 0,
+            state
+                .history
+                .borrow()
+                .as_ref()
+                .map(|replica| replica.row_len())
+                .unwrap_or(0)
+                == 0,
             "a new conversation lists no rows"
         );
         assert!(prompts.holds("a1", &vv));

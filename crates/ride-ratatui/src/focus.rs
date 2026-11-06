@@ -120,7 +120,13 @@ pub fn route(app: &mut App, key: KeyEvent) -> Outcome {
             if key.code == KeyCode::Up
                 && key.modifiers.is_empty()
                 && app.composer.core.input.is_empty()
-                && !app.chat.history().inbox().is_empty() =>
+                && !app
+                    .chat
+                    .replica()
+                    .as_ref()
+                    .map(|r| r.inbox())
+                    .unwrap_or_default()
+                    .is_empty() =>
         {
             Outcome::TakeBack
         }
@@ -185,7 +191,7 @@ mod tests {
             fixtures::user(2, "second message"),
             fixtures::user(3, "third message"),
         ]);
-        let (_, rx) = tokio::sync::watch::channel(history);
+        let (_, rx) = tokio::sync::watch::channel(Some(history));
         app.chat = crate::chat::Chat::new(rx);
         app.chat.set_viewport(2, 80);
         app.chat.rebuild_buffer();

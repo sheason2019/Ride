@@ -10,7 +10,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use ride_daemon::DaemonClient;
-use ride_daemon::prompts::{History, Part};
+use ride_daemon::prompts::{Part, Replica};
 
 async fn start_daemon(home: &Path) -> (SocketAddr, ride_daemon::Daemon) {
     let daemon = ride_daemon::Daemon::new(ride_daemon::DaemonConfig {
@@ -30,7 +30,7 @@ async fn next_part(screens: &mut tokio::sync::mpsc::UnboundedReceiver<Part>) -> 
         .expect("the feed is open")
 }
 
-async fn until_history_moves(history: &tokio::sync::watch::Receiver<History>) {
+async fn until_history_moves(history: &tokio::sync::watch::Receiver<Option<Replica>>) {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if history.has_changed().unwrap_or(false) {

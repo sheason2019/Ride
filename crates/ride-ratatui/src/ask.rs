@@ -12,7 +12,7 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use ride_daemon::prompts::History;
+use ride_daemon::prompts::Replica;
 use ride_daemon::view::{self, AskQuestionView};
 use ride_runtime::ask::AskAnswer;
 use unicode_width::UnicodeWidthStr;
@@ -31,7 +31,8 @@ pub struct WaitingAsk {
 /// The waiting question as the history holds it, or none when nothing waits.
 /// A question whose row has not arrived yet reads as none here; the next
 /// history change brings it, and the panel opens then.
-pub fn waiting(history: &History) -> Option<WaitingAsk> {
+pub fn waiting(replica: Option<&Replica>) -> Option<WaitingAsk> {
+    let history = replica?;
     let live = history.live_data();
     let id = live.waiting?;
     let len = history.row_len();
@@ -807,12 +808,12 @@ mod tests {
         });
         let mut history =
             ride_daemon::prompts::history_of(&[user(1, "hi"), assistant(2, vec![call])]);
-        assert!(waiting(&history).is_none(), "nothing waits yet");
-        history.set_live(LiveState {
+        assert!(waiting(Some(&history)).is_none(), "nothing waits yet");
+        history.set_state(LiveState {
             waiting: Some("q1".into()),
             ..Default::default()
         });
-        let found = waiting(&history).expect("the pending ask is found");
+        let found = waiting(Some(&history)).expect("the pending ask is found");
         assert_eq!(found.id, "q1");
         assert_eq!(found.questions.len(), 1);
         assert_eq!(found.questions[0].options.len(), 2);

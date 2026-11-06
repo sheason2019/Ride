@@ -713,12 +713,16 @@ fn check_images(content: &[ContentBlock]) -> Result<(), ServeError> {
 /// One agent's conversation as the daemon has it, as this process holds it:
 /// the same Loro document, kept up to date by the versions the stream names,
 /// and read for the rows a screen shows.
-#[derive(Debug)]
-struct Replica {
+#[derive(Debug, Clone)]
+pub struct Replica {
     view: Conversation,
     /// What the agent is doing right now, as the daemon's ephemeral store
     /// has it.
     live: loro::awareness::EphemeralStore,
+    /// The same state, read once per update rather than per row: a screen
+    /// asks for it on every frame, and parsing the store each time is the
+    /// whole screen's worth for each one of them.
+    state: ride_runtime::LiveState,
     /// The version the daemon last named: what this copy is known to share
     /// with it, and so what a pull is asked from. This client's own writes
     /// are not in it until the daemon has heard of them.
@@ -772,13 +776,14 @@ impl Replica {
         self.view.clone()
     }
 
-    fn from_view(view: Conversation) -> Result<Self, RideError> {
+    pub(crate) fn from_view(view: Conversation) -> Result<Self, RideError> {
         // Opened from a snapshot the daemon sent: what this copy holds is
         // what the daemon stood at, until a frame says otherwise.
         let told = view.version();
         Ok(Self {
             view,
             live: loro::awareness::EphemeralStore::new(i64::MAX / 2),
+            state: ride_runtime::LiveState::default(),
             told,
         })
     }
@@ -792,6 +797,131 @@ impl Replica {
     /// ahead of it.
     fn apply(&mut self, update: &[u8]) -> Result<(), ApiError> {
         self.view.apply(update).map_err(settle)
+    }
+
+    /// The conversation a row is read from, by its place.
+    pub fn view(&self) -> &Conversation {
+        &self.view
+    }
+
+    /// What the agent is doing right now, as the store was last read.
+    pub fn state(&self) -> &ride_runtime::LiveState {
+        &self.state
+    }
+    /// Says what the agent is doing, for a caller that reads the copy without
+    /// a daemon to tell it.
+    pub fn set_state(&mut self, state: ride_runtime::LiveState) {
+        self.state = state;
+    }
+
+    /// A cheap stamp of the state: everything that would make
+    /// [`Self::live_data`] differ, written small. Counting and joining what
+    /// it holds keeps a streamed token — which moves no part of it — from
+    /// building the state whole on every event.
+    pub fn live_stamp(&self) -> String {
+        use std::fmt::Write as _;
+        let mut stamp = String::new();
+        let _ = write!(
+            stamp,
+            "{}|{}|{}|{}|",
+            self.inbox().len(),
+            self.row_len(),
+            self.state.status.is_busy(),
+            self.state.waiting.is_some()
+        );
+        let _ = write!(stamp, "{}|", self.state.commands.len());
+        let _ = write!(
+            stamp,
+            "{}|",
+            crate::view::calls_revision(
+                &self.state.returned,
+                &self.state.tool_started,
+                &self.state.tool_output,
+            )
+        );
+        let _ = write!(stamp, "{}|{}|", self.state.tasks.len(), self.inbox().len());
+        stamp
+    }
+
+    /// The live state a screen draws beside its rows, built once per frame.
+    pub fn live_data(&self) -> LiveData {
+        LiveData {
+            inbox: self.inbox(),
+            waiting: self.state.waiting.clone(),
+            busy: self.state.status.is_busy(),
+            started: self.row_len() > 0,
+            menu: crate::commands::Menu::new(self.state.commands.clone()),
+            calls_revision: crate::view::calls_revision(
+                &self.state.returned,
+                &self.state.tool_started,
+                &self.state.tool_output,
+            ),
+            returned: self.state.returned.values().cloned().collect(),
+            tool_started: self.state.tool_started.clone(),
+            tool_output: self.state.tool_output.clone(),
+            tasks: self.state.tasks.clone(),
+        }
+    }
+
+    /// What a row draws of the live state beside it, borrowed.
+    pub fn running(&self) -> crate::view::Running<'_> {
+        crate::view::Running {
+            started: &self.state.tool_started,
+            output: &self.state.tool_output,
+            waiting: self.state.waiting.is_some(),
+        }
+    }
+
+    /// The inbox as a screen lists it: the queue's messages, oldest first,
+    /// then the entries the document holds. Read off the copy, so a screen
+    /// asks and is answered — nothing beside the document keeps them.
+    pub fn inbox(&self) -> Vec<crate::view::InboxLine> {
+        let mut lines = Vec::new();
+        for action in self.view.queue() {
+            if let ride_runtime::ActionRequest::Message { content } = action.action {
+                lines.push(doc_inbox_line(&ride_runtime::InboxEntry {
+                    id: action.id,
+                    content,
+                    sent_at: action.sent_at,
+                    taken: None,
+                }));
+            }
+        }
+        lines.extend(self.view.inbox().iter().map(doc_inbox_line));
+        lines
+    }
+
+    /// How many rows a screen draws: one read of the list's length.
+    pub fn row_len(&self) -> usize {
+        self.view.row_count()
+    }
+
+    /// The record at place `at`, with how many places there are.
+    pub fn row_at(&self, at: usize) -> Option<(prompts::Model, usize)> {
+        Some((self.view.record_at(at)?, self.view.row_count()))
+    }
+
+    /// The results the calls of the row at `at` answered, and those a running
+    /// batch has returned but not yet recorded.
+    pub fn results_at(&self, at: usize) -> (Vec<ToolResult>, Vec<&ToolResult>) {
+        let recorded: Vec<ToolResult> = self
+            .view
+            .results_of(at)
+            .into_iter()
+            .flat_map(|record| match record.prompt {
+                Prompt::Provider(prompt) => prompt
+                    .content
+                    .into_iter()
+                    .filter_map(|block| match block {
+                        ContentBlock::ToolResult(result) => Some(result),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>(),
+                _ => Vec::new(),
+            })
+            .collect();
+        let running = self.state.returned.values().collect();
+        (recorded, running)
     }
 
     /// What the document holds, as the version vector the daemon's updates
@@ -1076,7 +1206,7 @@ pub enum Part {
 
 /// The live half of a screen: what the agent is doing, as the ephemeral
 /// store has it.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct LiveData {
     /// The inbox as a screen lists it: without the prompts an idle agent is
     /// already taking in.
@@ -1281,6 +1411,12 @@ impl Prompts {
 
     /// The conversation this copy holds, as a screen reads it: what a screen
     /// opens on before the stream answers, and what a pull already has.
+    /// The copy itself, as a screen reads it: the document, what the agent
+    /// is doing, and the version the daemon named — one value, cloned.
+    pub fn replica_of(&self, agent_id: &str) -> Option<Replica> {
+        self.lock().get(agent_id).cloned()
+    }
+
     pub fn view_of(&self, agent_id: &str) -> Option<Conversation> {
         self.lock()
             .get(agent_id)
@@ -1364,7 +1500,8 @@ impl Prompts {
             live.apply(&update)
                 .map_err(|err| ApiError::Other(format!("live state: {err}")))?;
             replica.live = live;
-            Ok(LiveState::read(&replica.live))
+            replica.state = LiveState::read(&replica.live);
+            Ok(replica.state.clone())
         })
     }
 
@@ -1527,14 +1664,14 @@ impl Prompts {
     /// handed back for the position to be worked out again.
     pub fn row_view(
         &self,
-        history: &History,
+        replica: &Replica,
         agent: &str,
         index: usize,
         avatars: &HashMap<String, String>,
     ) -> Option<crate::view::ChatRow> {
         // The row at the place the screen draws it at: one record read from
         // the document this copy holds, and the number of rows beside it.
-        let (record, len) = history.row_at(index)?;
+        let (record, len) = replica.row_at(index)?;
         let records = self.record_with_results(agent, &record);
         let (record, _) = records.split_first()?;
         // A row reads the live state beside it, not a copy of it: this runs
@@ -1542,9 +1679,9 @@ impl Prompts {
         // state whole would clone every tool's output for every row.
         let answers = crate::view::answers(
             crate::view::record_results(&records),
-            history.returned_borrowed().values(),
+            replica.state().returned.values(),
         );
-        let running = history.running();
+        let running = replica.running();
         let paths = media_paths(&records);
         // The sizes come from the media files this client keeps: a picture's
         // pixels are the file's, not a field the conversation carries.
@@ -1924,7 +2061,7 @@ fn loro_error(err: loro::LoroError) -> ApiError {
 /// A screen's history holding `records`, for a test that needs one without a
 /// daemon: the document those records make is what a row is read from.
 #[doc(hidden)]
-pub fn history_of(records: &[prompts::Model]) -> History {
+pub fn history_of(records: &[prompts::Model]) -> Replica {
     let doc = loro::LoroDoc::new();
     let prompts = doc.get_list("prompts");
     for record in records {
@@ -1936,175 +2073,7 @@ pub fn history_of(records: &[prompts::Model]) -> History {
     doc.commit();
     let bytes = doc.export(loro::ExportMode::Snapshot).expect("a snapshot");
     let view = ride_runtime::Conversation::open_snapshot(&bytes).expect("a conversation");
-    let mut history = History::default();
-    history.set_view(view);
-    history
-}
-
-/// What a screen shows of one agent: the rows it holds, the live state
-/// beside them, and the sizes of the images they name. The daemon's document
-/// and its ephemeral store are the only inputs: a screen folds neither
-/// events nor deltas.
-#[derive(Debug, Default, Clone)]
-pub struct History {
-    /// The conversation itself, as this copy holds it: the document a row is
-    /// read from by its place. A screen draws the rows it can see, so what is
-    /// kept is the document, and a row costs one read of it rather than a
-    /// copy of every record held here.
-    view: Option<Conversation>,
-    /// What the agent is doing right now.
-    live: LiveState,
-    /// The conversation document's inbox, oldest first, as this client's
-    /// copy holds it: what sends appended, and what a take-in has yet to
-    /// take out. The document is the inbox's single carrier — one list, one
-    /// truth — so what a screen lists is these lines, and nothing beside
-    /// them.
-    pending: Vec<crate::view::InboxLine>,
-}
-
-impl History {
-    /// The conversation as this copy holds it: where a row is read from.
-    pub fn view(&self) -> Option<&Conversation> {
-        self.view.as_ref()
-    }
-
-    /// Holds `view` as the conversation this screen draws, and reads out of
-    /// it what every row needs beside its record: each call's result.
-    pub fn set_view(&mut self, view: Conversation) {
-        self.view = Some(view);
-    }
-
-    /// How many rows a screen draws: every record but the tool results, which
-    /// are drawn inside the card of the call they answer.
-    ///
-    /// A record being written is a record like any other, already in the
-    /// document: the draft says which block of it is still streaming, not
-    /// that there is another row.
-    pub fn row_len(&self) -> usize {
-        self.view.as_ref().map(|view| view.row_count()).unwrap_or(0)
-    }
-
-    /// The record at place `at` among the rows, with how many rows there are:
-    /// what a screen asks for each row it can see, one read of the document.
-    pub fn row_at(&self, at: usize) -> Option<(prompts::Model, usize)> {
-        let view = self.view.as_ref()?;
-        Some((view.record_at(at)?, view.row_count()))
-    }
-
-    /// What the running tools print, by call id.
-    pub fn streamed(&self) -> &BTreeMap<String, ToolOutput> {
-        &self.live.tool_output
-    }
-
-    /// The inbox as a view shows it: the document holds it, oldest first,
-    /// each message one line from its append to the take-in that removes it.
-    pub fn inbox(&self) -> Vec<crate::view::InboxLine> {
-        self.pending.clone()
-    }
-
-    /// The messages the conversation document's inbox holds, as they read
-    /// now: what a send appended, and what a take-in has yet to take out.
-    pub fn set_pending(&mut self, pending: Vec<crate::view::InboxLine>) {
-        self.pending = pending;
-    }
-
-    /// The live state the store now holds.
-    pub fn set_live(&mut self, live: LiveState) {
-        self.live = live;
-    }
-
-    /// A cheap stamp of the live state: everything that would make
-    /// [`Self::live_data`] differ, written small. Counting and joining what
-    /// it holds keeps a streamed token — which moves no part of it — from
-    /// building the state whole on every event.
-    pub fn live_stamp(&self) -> String {
-        use std::fmt::Write as _;
-        let mut stamp = String::new();
-        let _ = write!(
-            stamp,
-            "{}|{}|{}|{}|",
-            self.inbox().len(),
-            self.row_len(),
-            self.live.status.is_busy(),
-            self.live.waiting.is_some()
-        );
-        let _ = write!(stamp, "{}|", self.live.commands.len());
-        let _ = write!(
-            stamp,
-            "{}|",
-            crate::view::calls_revision(
-                &self.live.returned,
-                &self.live.tool_started,
-                &self.live.tool_output,
-            )
-        );
-        let _ = write!(stamp, "{}|{}|", self.live.tasks.len(), self.inbox().len());
-        stamp
-    }
-
-    /// What a row draws of the live state beside it, borrowed rather than
-    /// built: a screen asks this once per row it draws, and building the state
-    /// whole — cloning the inbox, every tool's output and every task — costs
-    /// the whole screen's worth for each one of them.
-    pub fn running(&self) -> crate::view::Running<'_> {
-        crate::view::Running {
-            started: &self.live.tool_started,
-            output: &self.live.tool_output,
-            waiting: self.live.waiting.is_some(),
-        }
-    }
-
-    /// What the running tools already returned, before their turn is
-    /// recorded: borrowed, for the same reason as [`Self::running`].
-    pub fn returned_borrowed(&self) -> &BTreeMap<String, ToolResult> {
-        &self.live.returned
-    }
-
-    /// The live state beside the rows, as the ephemeral store has it.
-    pub fn live_data(&self) -> LiveData {
-        LiveData {
-            inbox: self.inbox(),
-            waiting: self.live.waiting.clone(),
-            busy: self.live.status.is_busy(),
-            started: self.row_len() > 0,
-            menu: crate::commands::Menu::new(self.live.commands.clone()),
-            calls_revision: crate::view::calls_revision(
-                &self.live.returned,
-                &self.live.tool_started,
-                &self.live.tool_output,
-            ),
-            returned: self.live.returned.values().cloned().collect(),
-            tool_started: self.live.tool_started.clone(),
-            tool_output: self.live.tool_output.clone(),
-            tasks: self.live.tasks.clone(),
-        }
-    }
-
-    /// The results the calls of the row at `at` answered, and those a running
-    /// batch has returned but not yet recorded. Read by the places the calls
-    /// name, so a row costs its own calls and nothing else.
-    pub fn results_at(&self, at: usize) -> (Vec<ToolResult>, Vec<&ToolResult>) {
-        let recorded: Vec<ToolResult> = self
-            .view
-            .as_ref()
-            .map(|view| view.results_of(at))
-            .unwrap_or_default()
-            .into_iter()
-            .flat_map(|record| match record.prompt {
-                Prompt::Provider(prompt) => prompt
-                    .content
-                    .into_iter()
-                    .filter_map(|block| match block {
-                        ContentBlock::ToolResult(result) => Some(result),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>(),
-                _ => Vec::new(),
-            })
-            .collect();
-        let running: Vec<&ToolResult> = self.live.returned.values().collect();
-        (recorded, running)
-    }
+    Replica::from_view(view).expect("a copy")
 }
 
 #[cfg(test)]
@@ -2159,23 +2128,18 @@ mod tests {
         // Every part of the screen beside the rows is in the stamp: a part
         // that moved without it moving would be a part the screen is never
         // told about.
-        let mut history = History::default();
-        let settled = history.live_stamp();
-        assert_eq!(settled, history.live_stamp(), "an idle stamp is stable");
+        let empty = history_of(&[]);
+        let settled = empty.live_stamp();
+        assert_eq!(settled, empty.live_stamp(), "an idle stamp is stable");
 
         // Rows arriving make the conversation started: the document the
         // screen draws is what says so, and its length is in the stamp.
-        history.set_view(
-            history_of(&[record(1, Role::User, "one")])
-                .view()
-                .cloned()
-                .expect("a view"),
-        );
+        let mut history = history_of(&[record(1, Role::User, "one")]);
         assert_ne!(history.live_stamp(), settled, "a row arrived");
 
         // A call that started, which the screen draws beside the rows.
         let with_row = history.live_stamp();
-        history.live.tool_started.insert(
+        history.state.tool_started.insert(
             "c1".into(),
             chrono::DateTime::<Utc>::from_timestamp_millis(1).unwrap(),
         );
@@ -2183,7 +2147,7 @@ mod tests {
 
         // What that call printed.
         let with_call = history.live_stamp();
-        history.live.tool_output.insert(
+        history.state.tool_output.insert(
             "c1".into(),
             ToolOutput {
                 stdout: "hi".into(),
@@ -2195,31 +2159,16 @@ mod tests {
 
     #[test]
     fn the_inbox_is_what_the_document_holds_and_nothing_beside() {
-        let mut history = History::default();
+        let history = history_of(&[]);
+        // The document is the inbox's single carrier: what a screen lists is
+        // what the copy holds, and nothing beside it keeps a second list.
         assert!(history.inbox().is_empty());
-        // The document is the inbox's single carrier: the lines a screen
-        // lists are the ones the copy holds, from the append to the take-in
-        // that removes the entry — there is no second list beside them.
-        let waiting = vec![
-            crate::view::InboxLine {
-                kind: "prompt".into(),
-                action: None,
-                text: "hello".into(),
-            },
-            crate::view::InboxLine {
-                kind: "prompt".into(),
-                action: None,
-                text: "still to send".into(),
-            },
-        ];
-        history.set_pending(waiting.clone());
-        assert_eq!(history.inbox(), waiting);
         assert_eq!(history.live_data().inbox, history.inbox());
     }
 
     #[test]
     fn a_screen_carries_the_live_state_as_it_is() {
-        let mut history = History::default();
+        let mut history = history_of(&[]);
         let mut live = LiveState {
             status: Status::Answering,
             waiting: Some("q1".into()),
@@ -2237,7 +2186,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        history.set_live(live);
+        history.set_state(live);
         let live = history.live_data();
         assert_eq!(live.waiting.as_deref(), Some("q1"));
         assert_eq!(live.tool_started.len(), 1);

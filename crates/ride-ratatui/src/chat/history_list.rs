@@ -9,7 +9,7 @@ use crate::chat::user_prompt;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ride_ai::{ContentBlock, Role, ToolCall, ToolResult};
-use ride_daemon::prompts::History;
+use ride_daemon::prompts::Replica;
 use ride_daemon::view::{self, ChatPart, ChatRow, Running};
 use ride_runtime::store::model::prompts;
 use ride_runtime::{Prompt, State, ToolOutput};
@@ -29,7 +29,7 @@ pub(crate) const MCP_ID: Uuid = Uuid::from_u128(u128::MAX - 2);
 /// What the chat shows, in order: the history, the answer being written as
 /// its last record, then the help card.
 pub struct Rows<'a> {
-    pub history: &'a History,
+    pub replica: Option<&'a Replica>,
     pub help: Option<&'a HelpCard>,
     pub mcp: Option<&'a mcp_card::McpCard>,
 }
@@ -197,22 +197,27 @@ impl HistoryList {
         self.spans.clear();
         self.thinking_headers.clear();
         self.tool_headers.clear();
-        let history = rows.history;
+        let replica = rows.replica;
         let is_story = self.is_story;
-        let live = history.live_data();
+        let live = replica
+            .map(|replica| replica.live_data())
+            .unwrap_or_default();
         // A terminal reserves no picture box, and names a media file by its
         // extension when the view has no type: both are screen-side facts.
         let sizes = HashMap::new();
         let kinds = HashMap::new();
-        let total = history.row_len();
+        let total = replica.map(|replica| replica.row_len()).unwrap_or(0);
         for index in 0..total {
-            let Some((record, len)) = history.row_at(index) else {
+            let Some(replica) = replica else {
+                continue;
+            };
+            let Some((record, len)) = replica.row_at(index) else {
                 continue;
             };
             let record = &record;
             // The row's own results, read by the places its calls name: a
             // row costs its own calls, not a walk of the whole conversation.
-            let (recorded, running_now) = history.results_at(index);
+            let (recorded, running_now) = replica.results_at(index);
             // What the row's own calls answered: the recorded results, and
             // those a running batch returned before its turn is written.
             let mut answers: Answers = Answers::new();
@@ -223,7 +228,7 @@ impl HistoryList {
             let version = record_version(
                 record,
                 &answers,
-                history.streamed(),
+                &replica.state().tool_output,
                 &live.tool_started,
                 &live.returned,
                 index + 1 == len,
@@ -816,7 +821,7 @@ mod tests {
     /// The id of the answer being written.
     const WRITING: u128 = 99;
 
-    fn history(records: &[prompts::Model], answer: &str) -> History {
+    fn history(records: &[prompts::Model], answer: &str) -> Replica {
         if answer.is_empty() {
             return ride_daemon::prompts::history_of(records);
         }
@@ -827,11 +832,11 @@ mod tests {
     /// The history of `records` with `writing` as the answer being written:
     /// the record is in the document as it starts, and its draft is what
     /// streams into it.
-    fn history_with(records: &[prompts::Model], writing: &prompts::Model) -> History {
+    fn history_with(records: &[prompts::Model], writing: &prompts::Model) -> Replica {
         let mut all = records.to_vec();
         all.push(writing.clone());
         let mut history = ride_daemon::prompts::history_of(&all);
-        history.set_live(writing_live());
+        history.set_state(writing_live());
         history
     }
 
@@ -856,7 +861,7 @@ mod tests {
         let mut buf = HistoryList::default();
         buf.rebuild(
             &Rows {
-                history: &history(records, answer),
+                replica: Some(&history(records, answer)),
                 help: None,
                 mcp: None,
             },
@@ -967,7 +972,7 @@ mod tests {
         let records = [call, result];
         let history = history(&records, "");
         let rows = Rows {
-            history: &history,
+            replica: Some(&history),
             help: None,
             mcp: None,
         };
@@ -1017,7 +1022,7 @@ mod tests {
         let mut buf = HistoryList::default();
         buf.rebuild(
             &Rows {
-                history: &history,
+                replica: Some(&history),
                 help: None,
                 mcp: None,
             },
@@ -1034,7 +1039,7 @@ mod tests {
         history = history_with(&records, &grown);
         buf.rebuild(
             &Rows {
-                history: &history,
+                replica: Some(&history),
                 help: None,
                 mcp: None,
             },
@@ -1053,7 +1058,7 @@ mod tests {
         let before = buf.cached_ids();
         buf.rebuild(
             &Rows {
-                history: &history(&records, ""),
+                replica: Some(&history(&records, "")),
                 help: None,
                 mcp: None,
             },
@@ -1114,7 +1119,7 @@ mod tests {
         )];
         let history = history(&records, "");
         let rows = Rows {
-            history: &history,
+            replica: Some(&history),
             help: None,
             mcp: None,
         };
@@ -1156,10 +1161,10 @@ mod tests {
     fn streaming_and_completion_keep_the_chosen_thinking_state() {
         let mut history = history(&[writing(assistant(1, vec![thinking("initial")]))], "");
         let mut buf = HistoryList::default();
-        let rebuild = |buf: &mut HistoryList, history: &History| {
+        let rebuild = |buf: &mut HistoryList, history: &Replica| {
             buf.rebuild(
                 &Rows {
-                    history,
+                    replica: Some(history),
                     help: None,
                     mcp: None,
                 },
@@ -1177,7 +1182,7 @@ mod tests {
         assert!(all_text(&buf).contains("initial continuation"));
         assert!(buf.toggle_thinking_at(0));
         rebuild(&mut buf, &history);
-        history.set_live(LiveState::default());
+        history.set_state(LiveState::default());
         history = ride_daemon::prompts::history_of(&[assistant(
             1,
             vec![thinking("initial continuation")],
@@ -1200,7 +1205,7 @@ mod tests {
         assert!(all_text(&buf).contains("sender123"));
         let history = history(&records, "");
         let rows = Rows {
-            history: &history,
+            replica: Some(&history),
             help: None,
             mcp: None,
         };
