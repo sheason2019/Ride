@@ -255,6 +255,28 @@ impl History {
         self.conversation.draft_apply(delta)
     }
 
+    /// Appends the result of the tool call `tool_use_id` and holds it open:
+    /// what the call prints is written into the record from here on.
+    pub(crate) async fn open_result(
+        &self,
+        tool_use_id: &str,
+        name: &str,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(), RideError> {
+        self.conversation.open_result(tool_use_id, name, at).await
+    }
+
+    /// Writes what the tool call `tool_use_id` printed into the record its
+    /// result is.
+    pub(crate) fn draft_output(&self, tool_use_id: &str, more: &str) -> Result<bool, RideError> {
+        self.conversation.draft_output(tool_use_id, more)
+    }
+
+    /// Settles the result record being written: the call has answered.
+    pub(crate) async fn settle_result(&self, record: &prompts::Model) -> Result<(), RideError> {
+        self.conversation.settle_result(record).await
+    }
+
     /// The moments the answer being written thought in.
     pub(crate) fn draft_thinking(
         &self,

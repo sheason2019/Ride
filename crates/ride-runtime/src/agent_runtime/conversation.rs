@@ -182,6 +182,10 @@ struct Open {
     block: Option<LoroText>,
     /// What the open block is: `text` or `thinking`.
     kind: String,
+    /// The tool call whose result the open record is, when it is one: a
+    /// chunk of output is addressed to the call it names, and a chunk of any
+    /// other call is not this record's to take.
+    call: Option<String>,
 }
 
 /// A turn waiting in the conversation's inbox: what a client appended there
@@ -671,8 +675,108 @@ impl Conversation {
             record: entry,
             block: None,
             kind: String::new(),
+            call: None,
         });
         Ok(())
+    }
+
+    /// Appends the result of the tool call `tool_use_id` — a record of its
+    /// own, at its own place in the conversation — and holds it open: what
+    /// the call prints from here on is written into the record where it
+    /// stands, so a screen draws the call from the document while it runs.
+    ///
+    /// The record is stated as being written, as an answer is: a place that
+    /// is not done is a place a process that stopped was cut off in.
+    pub(crate) async fn open_result(
+        &self,
+        tool_use_id: &str,
+        name: &str,
+        at: DateTime<Utc>,
+    ) -> Result<(), RideError> {
+        let record = prompts::Model {
+            id: Uuid::now_v7(),
+            parent_id: None,
+            created_at: Utc::now(),
+            sender: None,
+            prompt: super::Prompt::Provider(ride_ai::Prompt::new(
+                ride_ai::Role::ToolResult,
+                vec![ContentBlock::ToolResult(ToolResult {
+                    tool_use_id: tool_use_id.to_string(),
+                    name: name.to_string(),
+                    content: Vec::new(),
+                    is_error: false,
+                    started_at: Some(at),
+                    ended_at: None,
+                })],
+            )),
+            input_tokens: None,
+            output_tokens: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            state: super::State::Writing,
+            thinking_started_at: None,
+            thinking_ended_at: None,
+        };
+        let (place, entry) = self.list(&record)?;
+        self.bind_result(&record, &entry)?;
+        self.hold_open(place, entry)?;
+        self.mark_writing()?;
+        // What the call prints is the result's own content, inside the result
+        // block the record carries — where a result's answer stands once it
+        // is recorded. The block is opened with the record, so the first
+        // chunk appends to a container already held.
+        let Some(map) = self.open_map() else {
+            return Ok(());
+        };
+        let held = map.ensure_mergeable_list(BLOCKS).map_err(corrupt)?;
+        let Some(loro::ValueOrContainer::Container(Container::Map(result))) = held.get(0) else {
+            return Ok(());
+        };
+        let blocks = result.ensure_mergeable_list(BLOCKS).map_err(corrupt)?;
+        let block = blocks.push_container(LoroMap::new()).map_err(corrupt)?;
+        block.insert("type", "text").map_err(corrupt)?;
+        let text = block.ensure_mergeable_text(TEXT).map_err(corrupt)?;
+        if let Some(open) = self
+            .open
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .as_mut()
+        {
+            open.block = Some(text);
+            open.kind = "text".to_string();
+            open.call = Some(tool_use_id.to_string());
+        }
+        self.doc.commit();
+        self.note_change();
+        Ok(())
+    }
+
+    /// Writes what the tool call `tool_use_id` printed, appended to the
+    /// record that call's result is. Answers whether it was written: a call
+    /// whose record is not the one open has nothing of this record's.
+    pub(crate) fn draft_output(&self, tool_use_id: &str, more: &str) -> Result<bool, RideError> {
+        if more.is_empty() {
+            return Ok(false);
+        }
+        {
+            let held = self.open.lock().unwrap_or_else(|err| err.into_inner());
+            match held.as_ref().and_then(|open| open.call.as_deref()) {
+                Some(call) if call == tool_use_id => {}
+                _ => return Ok(false),
+            }
+        }
+        self.stream("text", more, None)?;
+        self.doc.commit();
+        self.note_change();
+        Ok(true)
+    }
+
+    /// Writes `record` over the result record being written, and stops
+    /// holding it: the call has answered, and what it printed is the record
+    /// it stands at from here on.
+    pub(crate) async fn settle_result(&self, record: &prompts::Model) -> Result<(), RideError> {
+        self.settle(record)?;
+        self.persist().await
     }
 
     /// Says the record just appended is being written: what a reader of the
@@ -2610,6 +2714,58 @@ mod tests {
             )),
             ..record(n)
         }
+    }
+
+    /// A tool call's result is a record of its own, at its own place, from
+    /// the moment the call starts: what it prints is written there as it
+    /// comes, so a screen draws the call that has not answered yet from the
+    /// conversation itself.
+    #[tokio::test]
+    async fn a_running_call_keeps_what_it_prints_where_its_result_stands() {
+        let dir = tempfile::tempdir().unwrap();
+        let conversation = Conversation::open(dir.path()).await.unwrap();
+        conversation.append(&record(1)).await.unwrap();
+        let mut answer = record(2);
+        answer.prompt = Prompt::Provider(ride_ai::Prompt::new(
+            Role::Assistant,
+            vec![ContentBlock::ToolCall(ride_ai::ToolCall {
+                id: "c1".into(),
+                name: "bash".into(),
+                input: serde_json::json!({}),
+            })],
+        ));
+        conversation.append(&answer).await.unwrap();
+        let at = chrono::Utc::now();
+        conversation.open_result("c1", "bash", at).await.unwrap();
+        assert!(
+            conversation.draft_output("c1", "one ").unwrap(),
+            "the open record takes what its call printed"
+        );
+        assert!(
+            !conversation.draft_output("c2", "not mine").unwrap(),
+            "a chunk of another call is not this record's"
+        );
+        conversation.draft_output("c1", "two").unwrap();
+
+        // The place the call names holds the result, and it already carries
+        // what the call printed while it runs.
+        let view = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
+        let results = view.results_of(1);
+        assert_eq!(results.len(), 1, "the call names the result it is getting");
+        let Prompt::Provider(prompt) = &results[0].prompt else {
+            panic!("a result is a provider prompt");
+        };
+        let [ContentBlock::ToolResult(result)] = &prompt.content[..] else {
+            panic!("what it holds is the result: {:?}", prompt.content);
+        };
+        assert_eq!(
+            result.content,
+            vec![ContentBlock::Text {
+                text: "one two".into()
+            }],
+            "what the call printed is what its record says, as it comes"
+        );
+        assert_eq!(results[0].state, State::Writing, "the call is still going");
     }
 
     /// A tool result's blocks are written by the same walk that writes a
