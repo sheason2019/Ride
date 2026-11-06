@@ -235,6 +235,14 @@ impl AgentRuntime {
         {
             eprintln!("warning: agent {id} was cut off and its state was not kept: {err}");
         }
+        // A turn the process before this one had taken in and not yet turned
+        // into a record is one nothing is doing: the mark it carries is that
+        // process's, and a pass that skips a marked entry would skip it for
+        // good. Released here it waits for the pass again — the same reason
+        // the state above is read as a run nobody is running.
+        if let Err(err) = history.inbox_release_taken().await {
+            eprintln!("warning: agent {id} could not release its taken turns: {err}");
+        }
         let context = history.context().await?;
         let events = broadcast::channel(UPDATES).0;
         let ephemeral = loro::awareness::EphemeralStore::new(i64::MAX / 2);
