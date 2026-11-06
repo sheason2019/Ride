@@ -381,13 +381,13 @@ impl AgentRuntime {
         });
     }
 
-    /// What a client asked of the run, read where the document keeps it: a
-    /// state written by somebody else is a move it wants, and one this side
-    /// wrote is the state it reached.
+    /// What a client asked of the run, read where the document keeps it.
     ///
-    /// A run that is going on never writes `Interrupted` or `Compacting` as a
-    /// state, so a write naming one of them is a client's — that is the whole
-    /// of how the two are told apart, and why they are one value.
+    /// The two that are asks name a move this side has to make: `Interrupted`
+    /// stops the run, and `Compacting` sends the summary in. `Answering` is
+    /// the client's word for a run it has just started and needs nothing
+    /// here; `Idle` and the two ends are this side's own and are read back as
+    /// what happened.
     ///
     /// What the agent runs on is not read here: a pick is settled when the
     /// agent is opened and when a pick is made, not on every write the
@@ -897,6 +897,13 @@ impl AgentRuntime {
 /// the document when a command prints.
 async fn keep(history: &History, event: &AgentRuntimeEvent) -> Result<(), RideError> {
     match event {
+        // A run in flight is a state the client wrote when it asked for the
+        // run, and this side writing it again would be a second write of the
+        // same fact — one that can land after the stop the client writes next
+        // and take the stop's place. What is kept here is the end, which no
+        // client can know: `Idle`, or `Interrupted` and `Failed` for a run
+        // that stopped early.
+        AgentRuntimeEvent::Status(status) if status.is_busy() => Ok(()),
         AgentRuntimeEvent::Status(status) => history.set_state(status).await,
         AgentRuntimeEvent::ToolOutputDelta { tool_use_id, delta } => {
             let more = match delta {
