@@ -1400,28 +1400,6 @@ impl Conversation {
             .map_err(|err| RideError::Corrupt(format!("inbox update: {err}")))?;
         Ok(Some((entry, update)))
     }
-    /// The places the results of `call` stand at: the call names its result,
-    /// and a place is read from the call in one step.
-    pub fn result_places(&self, call: Uuid) -> Vec<usize> {
-        let order = self.doc.get_list(PROMPTS);
-        let want = call.to_string();
-        for at in 0..order.len() {
-            let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = order.get(at)
-            else {
-                continue;
-            };
-            if string_at(&entry, "id").as_deref() != Some(want.as_str()) {
-                continue;
-            }
-            let Some(loro::ValueOrContainer::Value(loro::LoroValue::I64(result_at))) =
-                entry.get(CALL)
-            else {
-                return Vec::new();
-            };
-            return usize::try_from(result_at).into_iter().collect();
-        }
-        Vec::new()
-    }
     /// The tool results the record standing at `at` asked for, read by the
     /// places its calls name: the call and its result point at each other in
     /// the document, so a row's results cost the calls it made and nothing
@@ -3108,14 +3086,15 @@ mod tests {
             .collect();
         assert_eq!(ids, [1, 2, 3, 4]);
 
-        // The call and its result name each other, by place, and read each
-        // other back without a search.
+        // The call names the place of its result, and a row reads it there
+        // without a search: the second place holds the call, the third the
+        // result it answered.
         let view = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
-        let places = view.result_places(Uuid::from_u128(2));
-        assert_eq!(places.len(), 1, "the call names the result it got");
+        let results = view.results_of(1);
+        assert_eq!(results.len(), 1, "the call names the result it got");
         assert_eq!(
-            view.record_at(places[0]).map(|record| record.id),
-            Some(Uuid::from_u128(3)),
+            results[0].id,
+            Uuid::from_u128(3),
             "the place it names is the result's own"
         );
 

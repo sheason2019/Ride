@@ -1629,33 +1629,6 @@ impl Prompts {
         Some((stat.width?, stat.height?))
     }
 
-    /// The tool results the calls of `record` answered: read from the
-    /// document by the places those calls name, not searched for.
-    fn tool_results_of(&self, agent_id: &str, calls: &[Uuid]) -> Vec<prompts::Model> {
-        let replicas = self.lock();
-        let Some(replica) = replicas.get(agent_id) else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        for call in calls {
-            for at in replica.view.result_places(*call) {
-                if let Some(result) = replica.view.record_at(at) {
-                    out.push(result);
-                }
-            }
-        }
-        out
-    }
-
-    /// The record a row draws, and the results its calls answered: what the
-    /// card of a call needs beside the call itself.
-    fn record_with_results(&self, agent_id: &str, record: &prompts::Model) -> Vec<prompts::Model> {
-        let mut held = vec![record.clone()];
-        let results = self.tool_results_of(agent_id, &[record.id]);
-        held.extend(results);
-        held
-    }
-
     /// The row of record `id`, shaped for a screen, from the records this
     /// client holds and the live state beside them.
     ///
@@ -1672,8 +1645,11 @@ impl Prompts {
         // The row at the place the screen draws it at: one record read from
         // the document this copy holds, and the number of rows beside it.
         let (record, len) = replica.row_at(index)?;
-        let records = self.record_with_results(agent, &record);
-        let (record, _) = records.split_first()?;
+        // The row and the results its calls answered, read by the places
+        // those calls name: the place the screen asks for is the place the
+        // record stands at, so nothing is looked up by id.
+        let mut records = vec![record];
+        records.extend(replica.view().results_of(index));
         // A row reads the live state beside it, not a copy of it: this runs
         // once per row drawn, on the screen's own thread, and building the
         // state whole would clone every tool's output for every row.
@@ -1687,6 +1663,7 @@ impl Prompts {
         // pixels are the file's, not a field the conversation carries.
         let sizes = self.held_stats(agent, &paths);
         let kinds = self.held_kinds(agent, &paths);
+        let (record, _) = records.split_first()?;
         Some(crate::view::row(
             record, &answers, index, len, &running, &sizes, &kinds, avatars,
         ))
