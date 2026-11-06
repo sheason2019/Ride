@@ -554,6 +554,7 @@ class Ride extends ChangeNotifier {
     _rows = 0;
     _rowsForTest = const [];
     _handles.clear();
+    _idAt.clear();
     inbox = [];
     _streamBusy = null;
     _openThinking.clear();
@@ -630,7 +631,22 @@ class Ride extends ChangeNotifier {
   /// Keyed by place because the conversation is append only: a record joins at
   /// the end, nothing already there moves, so the row at a place stays the row
   /// at that place for as long as the place exists.
-  final Map<int, rust.RowView> _handles = {};
+  /// The handle on each row, by the record's own id.
+  ///
+  /// Keyed by id, not by place: a place is where a row is drawn, and a key
+  /// that names it is a key that goes to whichever row lands there after the
+  /// conversation moves under it. Two rows that swapped places would swap
+  /// their state, and a row drawn at a place it does not belong to keeps the
+  /// scroll, the folds and the clock of the one it displaced.
+  final Map<String, rust.RowView> _handles = {};
+
+  /// The handle on each row, by the place it is drawn at, as a place is what
+  /// the list asks by.
+  ///
+  /// This is an index built from [_handles] rather than a second cache: the
+  /// document is append only, so a place keeps the row it had, and a place
+  /// that answers a different id is a place whose handle is made again.
+  final Map<int, String> _idAt = {};
 
   /// The handle on the row at `index`, as the client's copy shapes it.
   ///
@@ -641,12 +657,25 @@ class Ride extends ChangeNotifier {
   rust.RowView? rowView(int index) {
     final gui = _gui;
     if (index < 0 || index >= rowCount) return null;
-    final held = _handles[index];
-    if (held != null) return held;
+    final known = _idAt[index];
+    if (known != null) {
+      final held = _handles[known];
+      if (held != null) return held;
+    }
     if (gui == null) return _rowForTest(index);
     final opened = gui.row(index: index);
     if (opened == null) return null;
-    return _handles[index] = opened;
+    final id = opened.id();
+    _idAt[index] = id;
+    return _handles[id] = opened;
+  }
+
+  /// The id of the row at `index`, which is what a list keys a row by.
+  ///
+  /// One read of the document: the record at a place says its own id.
+  String? rowId(int index) {
+    if (index < 0 || index >= rowCount) return null;
+    return _idAt[index] ?? rowView(index)?.id();
   }
 
   /// Whether the thinking block [block] of [row] is unfolded.

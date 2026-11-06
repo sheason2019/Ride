@@ -381,6 +381,20 @@ impl AgentRuntime {
                             .expect("questions lock poisoned")
                             .first()
                             .map(|pending| pending.question.id.clone());
+                        // The events this side fell behind on are gone, and the
+                        // state a run reached is one of them: the end of a run
+                        // is written by `keep` and by nothing else, so a lost
+                        // `Idle` is a run that never looks finished — the
+                        // document keeps saying `answering` and every screen
+                        // draws a clock that does not stop. It is asked of the
+                        // agent itself and written again, the way the waiting
+                        // question is: the agent is the authority the lost
+                        // event only told of.
+                        if let Err(err) =
+                            keep(&history, &AgentRuntimeEvent::Status(status.clone())).await
+                        {
+                            eprintln!("warning: what the agent did was not kept: {err}");
+                        }
                         live.lost(&store, status, waiting);
                     }
                     Err(_) => break,

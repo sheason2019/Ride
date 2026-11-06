@@ -540,8 +540,16 @@ class _ChatViewState extends State<ChatView>
                               // the record at a place stays there.
                               final listed = index < ride.rowCount;
                               if (listed) {
+                                // Keyed by the record, not by the place. A
+                                // place is where a row is drawn; a key that
+                                // names it is one that goes to whatever lands
+                                // there after the conversation moves under it,
+                                // and the state a row keeps — its folds, its
+                                // clock, the scroll it anchored — would be
+                                // handed to a record that never had it.
+                                final id = ride.rowId(index);
                                 row = RecordRow(
-                                  key: ValueKey(index),
+                                  key: ValueKey(id ?? index),
                                   ride: ride,
                                   index: index,
                                   hideSender: narrator,

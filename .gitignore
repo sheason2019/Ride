@@ -10,3 +10,6 @@
 # The knowledge graph this repo is read through: built locally, never committed.
 graphify-out/
 .graphify_*
+
+# Android build output: the APK is delivered, not committed.
+crates/ride-flutter/android/build/
