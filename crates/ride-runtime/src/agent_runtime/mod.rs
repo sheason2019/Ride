@@ -405,9 +405,18 @@ impl AgentRuntime {
         let agent = self.agent.clone();
         let history = self.history.clone();
         self.history.subscribe(move || {
+            // The wake runs on whichever thread moved the document, and that
+            // is not always one of the runtime's: a snapshot written on the
+            // write thread reads the document, and a subscription it sets off
+            // has no executor to hand the work to. Nothing is lost by that —
+            // the move the write thread makes is one the runtime made too,
+            // and its own wake carries the same state.
+            let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+                return;
+            };
             let agent = agent.clone();
             let history = history.clone();
-            tokio::spawn(async move {
+            runtime.spawn(async move {
                 let Some(state) = history.state() else {
                     return;
                 };
