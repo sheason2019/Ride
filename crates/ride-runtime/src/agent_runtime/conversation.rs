@@ -2242,14 +2242,9 @@ fn tool_result_of(block: &LoroMap) -> Option<ToolResult> {
     Some(ToolResult {
         tool_use_id: string_at(block, "tool_use_id")?,
         name: string_at(block, "name")?,
-        content: list_at(block, "content")
-            .map(|list| {
-                (0..list.len())
-                    .filter_map(|at| list.get(at))
-                    .filter_map(block_of)
-                    .collect()
-            })
-            .unwrap_or_default(),
+        // A result's blocks are kept where every record keeps its content:
+        // written by the same walk, read by the same key.
+        content: blocks_of(block),
         is_error: matches!(
             block.get("is_error"),
             Some(loro::ValueOrContainer::Value(loro::LoroValue::Bool(true)))
@@ -2615,6 +2610,57 @@ mod tests {
             )),
             ..record(n)
         }
+    }
+
+    /// A tool result's blocks are written by the same walk that writes a
+    /// record's, and read back by the same key: the answer a call gave is
+    /// what its result holds, once the document is read again.
+    #[tokio::test]
+    async fn a_result_keeps_what_it_answered() {
+        let dir = tempfile::tempdir().unwrap();
+        let conversation = Conversation::open(dir.path()).await.unwrap();
+        conversation.append(&record(1)).await.unwrap();
+        let mut answer = record(2);
+        answer.prompt = Prompt::Provider(ride_ai::Prompt::new(
+            Role::Assistant,
+            vec![ContentBlock::ToolCall(ride_ai::ToolCall {
+                id: "c1".into(),
+                name: "bash".into(),
+                input: serde_json::json!({}),
+            })],
+        ));
+        conversation.append(&answer).await.unwrap();
+        let mut result = tool_result(3, 2);
+        result.prompt = Prompt::Provider(ride_ai::Prompt::new(
+            Role::ToolResult,
+            vec![ContentBlock::ToolResult(ride_ai::ToolResult {
+                tool_use_id: "c1".into(),
+                name: "bash".into(),
+                content: vec![ContentBlock::Text {
+                    text: "the output".into(),
+                }],
+                is_error: false,
+                started_at: None,
+                ended_at: None,
+            })],
+        ));
+        conversation.append(&result).await.unwrap();
+
+        let view = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
+        let held = view.record_at(2).expect("the result record");
+        let Prompt::Provider(prompt) = &held.prompt else {
+            panic!("a result is a provider prompt");
+        };
+        let [ContentBlock::ToolResult(result)] = &prompt.content[..] else {
+            panic!("what the record holds is the result: {:?}", prompt.content);
+        };
+        assert_eq!(
+            result.content,
+            vec![ContentBlock::Text {
+                text: "the output".into()
+            }],
+            "a result read back carries what it answered"
+        );
     }
 
     #[tokio::test]
