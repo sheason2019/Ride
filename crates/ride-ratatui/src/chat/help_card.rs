@@ -22,6 +22,14 @@ fn card_inner_width(rows: &[String]) -> usize {
         .clamp(40, 72)
 }
 
+/// What the composer's keys are, said once. A key that stops being handled
+/// stops being named here with it: the card is read by someone trying to make
+/// the client do something, and a key that does nothing is worse than no key.
+pub const SHORTCUTS: [&str; 2] = [
+    "9. Click a THINKING or tool header to open just that block, and click",
+    "   it again to fold it: each one turns over on its own.",
+];
+
 pub fn lines(data: &HelpCard) -> Vec<Line<'static>> {
     let border = Style::new().fg(RIDE_ORANGE).bg(BG);
     let dim = Style::new().fg(RIDE_ORANGE_DIM).bg(BG);
@@ -97,9 +105,35 @@ pub fn lines(data: &HelpCard) -> Vec<Line<'static>> {
     out.push(tip(
         "8. ← (empty input) — open the agent picker; Esc — leave.",
     ));
-    out.push(tip(
-        "9. Ctrl+T — expand / collapse thinking; Ctrl+O — tool calls; click a",
-    ));
-    out.push(tip("   THINKING or tool header to toggle just that block."));
+    for line in SHORTCUTS {
+        out.push(tip(line));
+    }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A key the card names is a key the composer answers: `Ctrl+T` and
+    /// `Ctrl+O` folded every thought and every card until they were taken
+    /// out, and the card went on naming them, so a reader pressed them and
+    /// nothing happened.
+    #[test]
+    fn the_card_names_no_key_that_is_no_longer_handled() {
+        let named = SHORTCUTS.join(" ");
+        for gone in ["Ctrl+T", "Ctrl+O"] {
+            assert!(
+                !named.contains(gone),
+                "the card still names {gone}, which the composer no longer handles"
+            );
+        }
+    }
+
+    /// What the card does say is the way in that is left: a header, clicked.
+    #[test]
+    fn the_card_says_a_header_is_what_opens_a_block() {
+        let named = SHORTCUTS.join(" ");
+        assert!(named.contains("Click a THINKING or tool header"), "{named}");
+    }
 }
