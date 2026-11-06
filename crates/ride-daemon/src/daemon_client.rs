@@ -33,7 +33,7 @@ use crate::health::{Health, ResourceSnapshot};
 use crate::http::{ApiError, Credential, Failure, Session, SseStream, post_unsigned};
 use crate::media::Media;
 use crate::narrators::{NarratorChange, NarratorInfo, Narrators};
-use crate::prompts::{Frame, Part, Prompts, Replica, VvReply};
+use crate::prompts::{Frame, Part, Prompts, Replica};
 use crate::stories::{Stories, StoryInfo};
 use crate::{DEFAULT_PORT, Daemon, RidePaths, local_url};
 
@@ -720,85 +720,67 @@ impl State {
         });
     }
 
-    fn aim_at(state: Arc<State>, agent_id: &str, vv: String, prompts: &Prompts) {
-        *lock(&state.target) = Some(vv);
+    /// Takes what the document holds now, and hands over what this copy holds:
+    /// one round, both ways, and neither waits on the other.
+    ///
+    /// A document is a thing two sides merge, not a sequence one hands the
+    /// other a piece of: Loro keeps what it did not have and merges away what
+    /// it already did, so the same bytes twice change nothing. That is why
+    /// nothing here is measured against a version — there is no "ahead" or
+    /// "behind" for a merge to be, and asking would cost a round trip to
+    /// learn what the merge would have answered by doing it.
+    ///
+    /// One round at a time: a streamed answer says the document moved every
+    /// window and a pull of a large conversation takes far more than one; a
+    /// second round over the first would fetch the same bytes twice and a
+    /// screen would keep whichever finished last.
+    fn bring_together(state: Arc<State>, agent_id: &str, prompts: &Prompts) {
         if state.syncing.swap(true, Ordering::SeqCst) {
-            // A syncer is already walking; it reads the target again after
-            // its round and picks this up.
+            // A round is already walking; it reads the flag again after it
+            // returns, so a move that lands while it works is not lost.
+            *lock(&state.target) = Some(agent_id.to_string());
             return;
         }
+        *lock(&state.target) = Some(agent_id.to_string());
         let agent_id = agent_id.to_string();
         let prompts = prompts.clone();
         tokio::spawn(async move {
             loop {
-                // The target is read into a value of its own: the guard is
-                // dropped before the round awaits, so the walk can be sent
-                // to the executor.
-                let aim = { lock(&state.target).clone() };
-                let Some(target) = aim else { break };
-                if !state.sync_once(&agent_id, &target, &prompts).await {
-                    break;
-                }
-                // Nothing new named while the round ran: the target is what
-                // was just settled, and the walk ends.
-                let still = { lock(&state.target).clone() };
-                if still.as_ref() == Some(&target) {
+                // The name is taken before the round: a move that lands while
+                // it runs writes the name again, and the walk goes round once
+                // more.
+                *lock(&state.target) = None;
+                state.pull_and_push(&agent_id, &prompts).await;
+                if lock(&state.target).is_none() {
                     break;
                 }
             }
             state.syncing.store(false, Ordering::SeqCst);
+            // A move that landed between the check above and the flag being
+            // cleared would have found the flag set and named nothing new to
+            // walk for; it wakes the walk itself instead of being lost.
+            if lock(&state.target).is_some() {
+                State::bring_together(state.clone(), &agent_id, &prompts);
+            }
         });
     }
 
-    /// One round of pulling and pushing, until this copy and the daemon's
-    /// agree on the version `target` names. False says the round could not
-    /// finish — the syncer stops and the next frame starts it again.
-    async fn sync_once(&self, agent_id: &str, target: &str, prompts: &Prompts) -> bool {
-        // A round is a loop, not a recursion: each turn closes one gap —
-        // a pull while this copy is behind, a push while it is ahead — and
-        // the next turn asks again with what the last one left, until the
-        // two stand at the same version.
-        let mut aim = target.to_string();
-        loop {
-            // No copy at all is the one case the version cannot describe: a
-            // conversation this client has never read stands behind every
-            // version, and what it lacks is the document whole. The pull asks
-            // with no `vv` and opens the copy, and the round goes on from
-            // there — so a first opening needs nothing but the version the
-            // stream named.
-            let Some(local) = prompts.version(agent_id) else {
-                if !self.pull(agent_id, None, prompts).await {
-                    return false;
-                }
-                continue;
-            };
-            if local == aim {
-                self.publish_sync_state(agent_id, true, aim, true);
-                return true;
-            }
-            if !prompts.holds(agent_id, &aim) {
-                // Behind: pull what the daemon has and this copy lacks.
-                if !self.pull(agent_id, Some(&local), prompts).await {
-                    return false;
-                }
-                continue;
-            }
-            // Ahead: hand the daemon what this copy wrote and it lacks.
-            let Some(named) = self.push(agent_id, &aim, prompts).await else {
-                return false;
-            };
-            aim = named;
+    /// Reads the document whole and hands over what this copy holds, whole.
+    /// Neither asks what the other has: the merge is the answer.
+    async fn pull_and_push(&self, agent_id: &str, prompts: &Prompts) {
+        if !self.pull(agent_id, prompts).await {
+            return;
         }
+        self.push(agent_id, prompts).await;
     }
 
-    /// Pulls what the daemon holds and this copy lacks: one GET, its bytes
-    /// bare, folded into the copy. `local` is the version the copy stands at,
-    /// which is what the request asks the difference from; none is a copy
-    /// that holds nothing, and the answer is the document whole.
-    async fn pull(&self, agent_id: &str, local: Option<&str>, prompts: &Prompts) -> bool {
+    /// Reads the document the daemon holds, whole, and folds it in: one GET,
+    /// its bytes bare. What this copy already has of it is merged away by
+    /// Loro, which is why nothing says what is missing.
+    async fn pull(&self, agent_id: &str, prompts: &Prompts) -> bool {
         let bytes = match prompts
             .session()
-            .bytes(&crate::prompts::doc_path(agent_id, local))
+            .bytes(&crate::prompts::doc_path(agent_id))
             .await
         {
             Ok(bytes) => bytes,
@@ -840,19 +822,19 @@ impl State {
         true
     }
 
-    /// Pushes what this copy wrote and the daemon lacks. Answers the version
-    /// the daemon stands at after taking it, which the round goes on from —
-    /// so it is never written back to the target here: the round's own answer
-    /// is what a later frame is compared against.
-    async fn push(&self, agent_id: &str, vv: &str, prompts: &Prompts) -> Option<String> {
-        let update = prompts.ahead_update(agent_id, vv)?;
-        let reply = prompts
-            .session()
-            .put_bytes::<VvReply>(&crate::prompts::doc_path(agent_id, None), update)
-            .await
-            .ok()?;
-        prompts.name_version(agent_id, &reply.vv);
-        Some(reply.vv)
+    /// Hands the daemon the document this copy holds, whole. What the daemon
+    /// already has is merged away by Loro at the other end, and nothing comes
+    /// back: the write is one side's, and the document every side reads is
+    /// the answer.
+    async fn push(&self, agent_id: &str, prompts: &Prompts) {
+        let Some(bytes) = prompts.whole_document(agent_id) else {
+            return;
+        };
+        let path = crate::prompts::doc_path(agent_id);
+        if let Err(err) = prompts.session().put_whole(&path, bytes).await {
+            self.request_resync_because("a push would not read");
+            self.set_error(|e| &mut e.agent, Some(err.failure()));
+        }
     }
 
     /// Folds what a pull applied into the screen's history: the document this
@@ -910,20 +892,18 @@ impl State {
                 state.history.send_modify(|h| *h = copy);
                 state.publish_live(agent_id);
             }
-            // A version is not applied here: the document never travels on
-            // the stream. What this copy does about one is its own request —
-            // pull what it lacks, push what the daemon lacks — and `aim_at`
-            // keeps one of each in flight, so a burst of versions during a
-            // streamed answer cannot stack up downloads of the same whole.
-            Frame::Vv { vv } => State::aim_at(state.clone(), agent_id, vv, prompts),
-            // The opening's last frame names a version like any other, so it
-            // aims the syncer the same way. What it adds is that the opening
-            // arrived whole: the moment to drop a break the last one left on
-            // screen and re-list what the copy now holds.
-            Frame::Ready { vv } => {
+            // The document never travels on the stream: what this copy does
+            // about a move is its own request, and one round is kept in
+            // flight so a burst of them during a streamed answer cannot stack
+            // up reads of the same whole.
+            Frame::Moved => State::bring_together(state.clone(), agent_id, prompts),
+            // The opening arrived whole: the moment to drop a break the last
+            // one left on screen, re-list what the copy now holds, and take
+            // what the daemon has of it.
+            Frame::Ready => {
                 state.set_error(|e| &mut e.agent, None);
                 state.publish_moved(agent_id, Some(listing_len(&state)), None);
-                State::aim_at(state.clone(), agent_id, vv, prompts);
+                State::bring_together(state.clone(), agent_id, prompts);
             }
         }
     }
@@ -1278,22 +1258,6 @@ async fn follow(
                     }
                 }
             }
-            _ = &mut quiet => {
-                quiet.as_mut().reset(tokio::time::Instant::now() + QUIET);
-                // A stream that keeps quiet runs no frame's check, and the
-                // version it named may be one the copy never reached: a frame
-                // missed while it stood silent is a take-in's removal the copy
-                // never hears of. The check runs on the version last named,
-                // and the stream the copy falls short of opens again.
-                if let Some((agent_id, _)) = watched.as_ref() {
-                    let behind = lock(&state.watched_vv)
-                        .as_ref()
-                        .is_some_and(|named| !prompts.holds(agent_id, named));
-                    if behind {
-                        state.request_resync_because("the stream went quiet short of its version");
-                    }
-                }
-            }
             Some(written) = writes.recv() => {
                 // The copy holds a write the daemon has not heard of. Two
                 // things travel, and they travel apart: the document has a
@@ -1305,12 +1269,7 @@ async fn follow(
                 // answers the version the daemon reached, which the round
                 // then settles against.
                 State::push_live(state.clone(), &written, &prompts);
-                let Some(known) = prompts.told_version(&written) else { continue };
-                if std::env::var_os("RIDE_DEBUG_SYNC").is_some() {
-                    eprintln!("[sync] wake {written}: told={known:?} local={:?} holds={}",
-                        prompts.version(&written), prompts.holds(&written, &known));
-                }
-                State::aim_at(state.clone(), &written, known, &prompts);
+                State::bring_together(state.clone(), &written, &prompts);
             }
             _ = resync.changed() => {
                 // The stream is opened again at once: unlike a stream that
@@ -1488,14 +1447,13 @@ mod tests {
 
     /// What a stream opens with when it owes the document whole, as the
     /// daemon sends it: the snapshot that names the size, then the parts.
-    fn whole_document() -> (String, String, String) {
+    fn whole_document() -> (String, String) {
         use base64::Engine;
         let doc = loro::LoroDoc::new();
         doc.commit();
         let encode = |bytes: Vec<u8>| base64::engine::general_purpose::STANDARD.encode(bytes);
         (
             encode(doc.export(loro::ExportMode::Snapshot).expect("a snapshot")),
-            ride_runtime::version_text(&doc.state_vv()),
             encode(loro::awareness::EphemeralStore::new(i64::MAX / 2).encode_all()),
         )
     }
@@ -1519,7 +1477,7 @@ mod tests {
         let (screens, mut heard) = mpsc::unbounded_channel();
         *lock(&state.screens) = Some(screens);
         state.select(Some("a1"));
-        let (whole, vv, ephemeral) = whole_document();
+        let (whole, ephemeral) = whole_document();
 
         // The live state first: a screen draws what the agent is doing before
         // it has the history to draw it against.
@@ -1537,14 +1495,8 @@ mod tests {
             .apply_update("a1", &whole)
             .await
             .expect("the document applies");
-        // And the word that the opening is over, with the version it reached.
-        State::apply_step(
-            state.clone(),
-            "a1",
-            Frame::Ready { vv: vv.clone() },
-            &prompts,
-        )
-        .await;
+        // And the word that the opening is over.
+        State::apply_step(state.clone(), "a1", Frame::Ready, &prompts).await;
         while heard.try_recv().is_ok() {}
         // The listing the screen draws came to rest in the history as well:
         // a row is read from there when it draws.
@@ -1558,6 +1510,5 @@ mod tests {
                 == 0,
             "a new conversation lists no rows"
         );
-        assert!(prompts.holds("a1", &vv));
     }
 }

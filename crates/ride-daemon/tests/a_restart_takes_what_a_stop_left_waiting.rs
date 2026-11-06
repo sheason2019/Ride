@@ -116,7 +116,7 @@ async fn daemon_view(
     let raw = reader
         .prompts
         .session()
-        .bytes(&ride_daemon::prompts::doc_path(agent_id, None))
+        .bytes(&ride_daemon::prompts::doc_path(agent_id))
         .await
         .expect("the document downloads");
     let view = Conversation::open_snapshot(&raw).expect("the document opens");
@@ -309,11 +309,7 @@ async fn a_restart_takes_what_a_stop_left_waiting() {
     if settled.is_err() {
         let page = copy_words(&client, &main_id);
         let (inbox, words) = held(home.path(), &url, &main_id).await;
-        let copy_vv = client.prompts.version(&main_id);
-        let told_vv = client.prompts.told_version(&main_id);
-        panic!(
-            "copy={page:?}\n copy-vv={copy_vv:?}\n told-vv={told_vv:?}\n daemon-inbox={inbox:?}\n daemon={words:?}"
-        );
+        panic!("copy={page:?}\n daemon-inbox={inbox:?}\n daemon={words:?}");
     }
 
     // What a client of its own reads of the daemon's document, at rest.

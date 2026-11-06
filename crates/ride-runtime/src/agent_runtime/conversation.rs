@@ -808,66 +808,6 @@ impl Conversation {
         }))
     }
 
-    /// Whether a client holding `from` — the version vector it sent — can be
-    /// told what it lacks: every op it names is one this document went
-    /// through.
-    pub(crate) fn joins(&self, from: &str) -> bool {
-        version_of(from).is_some_and(|from| {
-            matches!(
-                from.partial_cmp(&self.doc.state_vv()),
-                Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
-            )
-        })
-    }
-
-    /// Whether this document stands at or behind the version `from` names:
-    /// every op `from` holds is one this document lost — a restart that
-    /// dropped a window of writes is the usual way — rather than a fork the
-    /// document never went through. What the client holding `from` has
-    /// beyond this document is the way back: handed over as an update, the
-    /// two converge where the client already stands, and no whole document
-    /// has to travel.
-    pub(crate) fn stands_behind(&self, from: &str) -> bool {
-        version_of(from).is_some_and(|from| {
-            matches!(
-                self.doc.state_vv().partial_cmp(&from),
-                Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
-            )
-        })
-    }
-
-    /// What the document holds, as a version vector a client keeps.
-    pub fn version(&self) -> String {
-        version_text(&self.doc.state_vv())
-    }
-
-    /// The history since `from`, the version vector a client holds: what one
-    /// that fell behind catches up with. Nothing is a client already at the
-    /// document's version.
-    pub fn updates_since(&self, from: &str) -> Result<Vec<u8>, RideError> {
-        Ok(self.updates_since_version(from)?.0)
-    }
-
-    /// What `from` lacks, and the version those bytes stand at.
-    ///
-    /// Both are read from the document as it is at one moment: a write that
-    /// lands after the export belongs to the next frame, and a sender that
-    /// named the version it read after the export would step over it — the
-    /// other end would wait for an op this side believes it already sent.
-    pub(crate) fn updates_since_version(&self, from: &str) -> Result<(Vec<u8>, String), RideError> {
-        let from = version_of(from)
-            .ok_or_else(|| RideError::Corrupt("conversation version".to_string()))?;
-        let at = self.doc.state_vv();
-        if from == at {
-            return Ok((Vec::new(), self.version()));
-        }
-        let update = self
-            .doc
-            .export(ExportMode::updates(&from))
-            .map_err(|err| RideError::Corrupt(format!("conversation updates: {err}")))?;
-        Ok((update, self.version()))
-    }
-
     /// The messages waiting in the conversation's inbox, oldest first.
     pub(crate) fn inbox_entries(&self) -> Vec<InboxEntry> {
         inbox_of(&self.doc)
@@ -1218,16 +1158,6 @@ impl Conversation {
     pub fn apply(&self, update: &[u8]) -> Result<(), RideError> {
         self.doc.import(update).map_err(corrupt)?;
         Ok(())
-    }
-    /// Whether this copy holds the version `vv` — a JSON version vector — or
-    /// more: what a stream that said the update leaves it here comes to.
-    pub fn holds(&self, vv: &str) -> bool {
-        version_of(vv).is_some_and(|vv| {
-            matches!(
-                self.doc.state_vv().partial_cmp(&vv),
-                Some(std::cmp::Ordering::Equal | std::cmp::Ordering::Greater)
-            )
-        })
     }
     /// The messages waiting in the conversation's inbox, oldest first: what
     /// this copy holds, the daemon's take-ins included as far as they came.
@@ -3446,70 +3376,6 @@ mod tests {
         assert!(
             held.iter().all(|entry| entry.taken.is_none()),
             "both wait to be sent: {held:?}"
-        );
-    }
-
-    /// A document stands behind a version that holds ops it lost — and the
-    /// version it stands at itself, and one it never went through either
-    /// way, does not.
-    #[tokio::test]
-    async fn a_document_behind_a_version_is_named() {
-        let dir = tempfile::tempdir().unwrap();
-        let conversation = Conversation::open(dir.path()).await.unwrap();
-        conversation.append(&record(1)).await.unwrap();
-        let ahead = conversation.version();
-        // The same version: neither ahead nor behind, a join.
-        assert!(conversation.joins(&ahead));
-        assert!(
-            conversation.stands_behind(&ahead),
-            "a document stands behind the version it is at"
-        );
-        // A version the document went past: the client holding it is behind,
-        // not ahead.
-        let empty = version_text(&loro::VersionVector::new());
-        assert!(conversation.joins(&empty));
-        assert!(
-            !conversation.stands_behind(&empty),
-            "an empty version is behind the document, not ahead"
-        );
-        // A fork — an op this document never saw from a replica it does not
-        // know: neither holds the other, and only the document whole mends
-        // it.
-        let forked = LoroDoc::new();
-        forked
-            .get_text("fork")
-            .insert(0, "an op of its own")
-            .unwrap();
-        forked.commit();
-        let fork = version_text(&forked.state_vv());
-        assert!(!conversation.joins(&fork));
-        assert!(
-            !conversation.stands_behind(&fork),
-            "a fork is not a document standing behind"
-        );
-        // A document behind a client ahead: the client's copy of this very
-        // document, written past what it was told — the write a restart
-        // drops is the usual way one gets here. The version the client
-        // holds names ops this document does not keep, and it stands behind
-        // every one of them.
-        let view = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
-        view.inbox_append(&InboxEntry {
-            id: Uuid::now_v7(),
-            role: Role::User,
-            control: None,
-            content: vec![],
-            sent_at: DateTime::<Utc>::from_timestamp_millis(1).unwrap(),
-            taken: None,
-        })
-        .unwrap();
-        let ahead = view.version();
-        assert!(
-            !conversation.joins(&ahead),
-            "a client ahead cannot be told what it lacks"
-        );
-        assert!(
-            conversation.stands_behind(&ahead),
-            "the document stands behind the client's write"
         );
     }
 }

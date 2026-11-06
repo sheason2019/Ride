@@ -181,17 +181,17 @@ async fn an_id_reaches_the_server_intact_through_every_path() {
         .await
         .expect("the opening continues")
         .expect("a frame that reads");
-    let Frame::Ready { vv } = second else {
-        panic!("the opening is over with its version: {second:?}");
-    };
-    assert!(!vv.is_empty(), "the opening names the version it stands at");
+    assert!(
+        matches!(second, Frame::Ready),
+        "the opening is over: {second:?}"
+    );
     drop(opening);
-    // No version held: the document comes whole, pulled by its own request,
-    // with a length a screen reads progress against.
+    // The document comes whole, read by its own request, with a length a
+    // screen reads progress against.
     let document = client
         .prompts
         .session()
-        .bytes(&ride_daemon::prompts::doc_path(id, None))
+        .bytes(&ride_daemon::prompts::doc_path(id))
         .await
         .expect("the document whole");
     let document = {

@@ -136,7 +136,7 @@ async fn daemon_view(
     let raw = reader
         .prompts
         .session()
-        .bytes(&ride_daemon::prompts::doc_path(agent_id, None))
+        .bytes(&ride_daemon::prompts::doc_path(agent_id))
         .await
         .expect("the document downloads");
     let view = Conversation::open_snapshot(&raw).expect("the document opens");

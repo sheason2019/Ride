@@ -82,25 +82,6 @@ impl History {
         self.conversation.snapshot()
     }
 
-    /// What the conversation holds, as a version vector a client keeps.
-    pub async fn version(&self) -> Result<String, RideError> {
-        Ok(self.conversation.version())
-    }
-
-    /// Whether a client holding `from` — the version vector it sent — can be
-    /// told what it lacks: every op it names is one this conversation went
-    /// through.
-    pub fn joins(&self, from: &str) -> bool {
-        self.conversation.joins(from)
-    }
-
-    /// Whether this conversation stands at or behind the version `from`
-    /// names: the client holding it is ahead, and what it holds beyond here
-    /// is the way back — no whole document has to travel.
-    pub fn stands_behind(&self, from: &str) -> bool {
-        self.conversation.stands_behind(from)
-    }
-
     /// Tells `wake` whenever the conversation's document changes, however it
     /// was written. Dropping the subscription stops it.
     pub fn subscribe(&self, wake: impl Fn() + Send + Sync + 'static) -> loro::Subscription {
@@ -111,18 +92,6 @@ impl History {
     /// import landed: what a stream sends.
     pub fn subscribe_local(&self, wake: impl Fn() + Send + Sync + 'static) -> loro::Subscription {
         self.conversation.subscribe_local(wake)
-    }
-
-    /// The conversation's changes since `from`, the version vector a client
-    /// holds: what one that fell behind catches up with.
-    pub async fn updates_since(&self, from: &str) -> Result<Vec<u8>, RideError> {
-        self.conversation.updates_since(from)
-    }
-
-    /// What `from` lacks and the version those bytes stand at, read in one
-    /// moment: what a stream names after it sends.
-    pub async fn updates_since_version(&self, from: &str) -> Result<(Vec<u8>, String), RideError> {
-        self.conversation.updates_since_version(from)
     }
 
     /// Writes what a stop would otherwise leave in the conversation's line

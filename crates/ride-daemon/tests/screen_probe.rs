@@ -124,13 +124,12 @@ async fn the_selected_stream_moves_the_history_a_reader_reads() {
     let mut history = client.history();
     client.select(&id);
 
-    // The stream opens, and the snapshot rests the copy it names: what a row
-    // reads, and the version the stream's next opening declares. The watch
+    // The stream opens, and the copy it rests is one a row reads. The watch
     // moved once already — the selection starts the history over — so what
     // this waits for is the copy, not the news.
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if client.prompts.version(&id).is_some() {
+            if client.prompts.view_of(&id).is_some() {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -141,16 +140,23 @@ async fn the_selected_stream_moves_the_history_a_reader_reads() {
     history.borrow_and_update();
 
     // A message sent comes back as a frame of the stream: the watch moves
-    // with it, and the copy this client holds lands on the version the
-    // stream named.
-    let before = client.prompts.version(&id);
+    // with it, and the copy this client holds comes to hold the turn.
+    let rows_before = client
+        .prompts
+        .view_of(&id)
+        .map(|view| view.row_count())
+        .unwrap_or(0);
     let text = [ride_ai::ContentBlock::Text { text: "hi".into() }];
     client.prompts.chat(&id, &text).await.expect("the send");
 
     until_history_moves(&history).await;
-    let after = client.prompts.version(&id);
-    assert_ne!(
-        before, after,
-        "the write the daemon heard moved the copy it answered"
+    let rows_after = client
+        .prompts
+        .view_of(&id)
+        .map(|view| view.row_count())
+        .unwrap_or(0);
+    assert!(
+        rows_after > rows_before,
+        "the write the daemon heard moved the copy it answered: {rows_before} then {rows_after}"
     );
 }

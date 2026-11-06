@@ -215,13 +215,11 @@ impl Session {
 
     /// PUT one binary body to `path` and read its JSON reply: what a client
     /// pushes of the conversation it wrote, bare, with no envelope to peel.
-    pub(crate) async fn put_bytes<T: DeserializeOwned>(
-        &self,
-        path: &str,
-        body: Vec<u8>,
-    ) -> Result<T, ApiError> {
-        let resp = self.try_bytes(Method::PUT, path, body).await?;
-        Ok(serde_json::from_value(Self::json_of(resp).await?)?)
+    /// PUT a document's bytes to `path`: nothing comes back, since the write
+    /// is one side's and the document every side reads is the answer.
+    pub(crate) async fn put_whole(&self, path: &str, body: Vec<u8>) -> Result<(), ApiError> {
+        self.try_bytes(Method::PUT, path, body).await?;
+        Ok(())
     }
 
     /// PUT the live store's bytes to `path`: nothing comes back but the
