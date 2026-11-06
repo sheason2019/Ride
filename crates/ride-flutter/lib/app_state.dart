@@ -84,9 +84,6 @@ class Ride extends ChangeNotifier {
   List<Map<String, dynamic>> menu = [];
   List<Map<String, dynamic>> inbox = [];
 
-  /// The work the selected agent handed off and has not seen end.
-  List<Map<String, dynamic>> tasks = [];
-
   /// The id of the question the selected agent waits on, when one does: what
   /// it asked is drawn from the row that made the call.
   String? waiting;
@@ -403,7 +400,6 @@ class Ride extends ChangeNotifier {
     modelsReady = false;
     menu = [];
     inbox = [];
-    tasks = [];
     waiting = null;
     started = false;
     _selectedForTest = null;
@@ -993,7 +989,6 @@ class Ride extends ChangeNotifier {
     waiting = asked.isEmpty ? null : asked;
     started = live['started'] == true;
     menu = _list(((live['menu'] as Map?)?['items']));
-    tasks = _list(live['tasks']);
     _streamBusy = live['busy'] == true;
   }
 

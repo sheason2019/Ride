@@ -4,10 +4,9 @@
 //! takes the task behind the one it is doing.
 
 use crate::agent_runtime::{
-    AgentRuntime, AgentRuntimeEvent, DelegateTask, InboxItem, Sender, SenderInfo, WORKER_MEDIA,
+    AgentRuntime, AgentRuntimeEvent, InboxItem, Sender, SenderInfo, WORKER_MEDIA,
 };
 use crate::tools::{Context, ToolEvent, TypedTool, json, once};
-use chrono::Utc;
 use futures::stream::BoxStream;
 use ride_agent::{Answer, Status};
 use ride_ai::{ContentBlock, PromptDelta};
@@ -87,7 +86,6 @@ async fn run_sub_agent(context: Arc<Context>, input: SubAgentInput) -> Answer {
     // back — the id its take-in is told by — so another task's take-in, or
     // the idle the run before it ended in, does not end this task's watch.
     let updates = subagent.watch().await?;
-    let parent = context.runtime().await?;
     let prompt = if context.narrator {
         let root = match context.owner().await {
             Ok(owner) => match ride.media_dir(&owner).await {
@@ -115,21 +113,9 @@ async fn run_sub_agent(context: Arc<Context>, input: SubAgentInput) -> Answer {
         .await?;
 
     let task_id = Uuid::new_v4().to_string();
-    parent.start_task(DelegateTask {
-        id: task_id.clone(),
-        kind: "sub_agent".into(),
-        label: requested.clone(),
-        since: Utc::now(),
-        agent: Some(record.id),
-    });
     let task = task_id.clone();
-    let parent = Arc::downgrade(&parent);
     tokio::spawn(async move {
-        let outcome = wait_for_sub_agent(subagent, updates, item).await;
-        if let Some(parent) = parent.upgrade() {
-            parent.end_task(&task);
-        }
-        if let Err(error) = outcome {
+        if let Err(error) = wait_for_sub_agent(subagent, updates, item).await {
             eprintln!("warning: sub-agent task `{task}` ended: {error}");
         }
     });

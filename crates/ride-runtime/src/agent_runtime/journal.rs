@@ -2,7 +2,6 @@
 //! its [`History`], and its [`Watchers`] hear what it does — writing what the
 //! answer streams into its draft as it goes, before anyone is told of it.
 
-use super::live::DelegateTask;
 use super::prompt::{self, SenderInfo};
 use super::{AgentRuntimeEvent, History};
 use crate::error::RideError;
@@ -118,41 +117,15 @@ impl Observer<SenderInfo> for Watchers {
                 ended_at: *ended_at,
             }),
             Event::ToolStarted {
-                tool_use_id,
-                at,
-                call,
-            } => {
-                if call.name == "bash" {
-                    let label = call
-                        .input
-                        .get("command")
-                        .and_then(|command| command.as_str())
-                        .unwrap_or_default()
-                        .to_string();
-                    let _ = self
-                        .events
-                        .send(AgentRuntimeEvent::TaskStarted(DelegateTask {
-                            id: tool_use_id.clone(),
-                            kind: "bash".into(),
-                            label,
-                            since: *at,
-                            agent: None,
-                        }));
-                }
-                Some(AgentRuntimeEvent::ToolStarted {
-                    tool_use_id: tool_use_id.clone(),
-                    at: *at,
-                })
-            }
+                tool_use_id, at, ..
+            } => Some(AgentRuntimeEvent::ToolStarted {
+                tool_use_id: tool_use_id.clone(),
+                at: *at,
+            }),
             Event::Recorded { entry, after } => {
                 Some(AgentRuntimeEvent::Recorded(prompt::record(entry, *after)))
             }
-            Event::ToolDone(result) => {
-                let _ = self.events.send(AgentRuntimeEvent::TaskEnded {
-                    id: result.tool_use_id.clone(),
-                });
-                Some(AgentRuntimeEvent::ToolDone(result.clone()))
-            }
+            Event::ToolDone(result) => Some(AgentRuntimeEvent::ToolDone(result.clone())),
             Event::Status(status) => Some(AgentRuntimeEvent::Status(status.clone())),
             // How much context the agent takes is read off its listing.
             Event::Context(_) => None,

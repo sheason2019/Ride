@@ -705,12 +705,7 @@ impl Replica {
                 &self.state.tool_output,
             )
         );
-        let _ = write!(
-            stamp,
-            "{}|{}|",
-            self.state.tasks.len(),
-            self.view.inbox_count()
-        );
+        let _ = write!(stamp, "{}|", self.view.inbox_count());
         stamp
     }
 
@@ -730,7 +725,6 @@ impl Replica {
             returned: self.state.returned.values().cloned().collect(),
             tool_started: self.state.tool_started.clone(),
             tool_output: self.state.tool_output.clone(),
-            tasks: self.state.tasks.clone(),
         }
     }
 
@@ -1051,8 +1045,6 @@ pub struct LiveData {
     /// What the running tools print, by call id.
     #[serde(skip)]
     pub tool_output: BTreeMap<String, ToolOutput>,
-    /// The work this agent handed off and has not seen end.
-    pub tasks: Vec<ride_runtime::DelegateTask>,
 }
 
 /// The prompts of a daemon's agents. Built by the client and held as one of

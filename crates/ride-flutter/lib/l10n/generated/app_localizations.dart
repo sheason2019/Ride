@@ -2384,24 +2384,6 @@ abstract class AppLocalizations {
   /// **'The media flow is at most {max} characters'**
   String mediaFlowTooLong(int max);
 
-  /// No description provided for @backgroundTasks.
-  ///
-  /// In en, this message translates to:
-  /// **'Background tasks {count}'**
-  String backgroundTasks(int count);
-
-  /// No description provided for @backgroundTasksTitle.
-  ///
-  /// In en, this message translates to:
-  /// **'Background tasks'**
-  String get backgroundTasksTitle;
-
-  /// No description provided for @backgroundTasksEmpty.
-  ///
-  /// In en, this message translates to:
-  /// **'No background tasks are running.'**
-  String get backgroundTasksEmpty;
-
   /// No description provided for @backToParentAgent.
   ///
   /// In en, this message translates to:

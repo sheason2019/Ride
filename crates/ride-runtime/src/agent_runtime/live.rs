@@ -37,8 +37,6 @@ pub const RETURNED: &str = "returned";
 pub const TOOL_STARTED: &str = "tool_started";
 /// The calls printing now, by call id: each one's output is a key of its own.
 pub const TOOL_OUTPUT: &str = "tool_output";
-/// The work the agent handed off and has not seen end, oldest first.
-pub const TASKS: &str = "tasks";
 
 /// How often what a running tool prints goes out: often enough to read,
 /// rarely enough that the whole of it is not sent per chunk.
@@ -49,22 +47,6 @@ const STREAM: Duration = Duration::from_millis(80);
 pub struct ToolOutput {
     pub stdout: String,
     pub stderr: String,
-}
-
-/// Work the agent delegated to something that runs on its own: a command or
-/// a sub-agent. The task lives in the live store for as long as it runs; its
-/// result is the record its call leaves in the conversation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DelegateTask {
-    pub id: String,
-    /// `bash` or `sub_agent`.
-    pub kind: String,
-    /// The command, or the sub-agent's name.
-    pub label: String,
-    pub since: DateTime<Utc>,
-    /// The sub-agent, when the task runs on one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent: Option<String>,
 }
 
 /// The live state of one agent: what its ephemeral store holds.
@@ -84,7 +66,6 @@ pub struct LiveState {
     pub returned: BTreeMap<String, ToolResult>,
     pub tool_started: BTreeMap<String, DateTime<Utc>>,
     pub tool_output: BTreeMap<String, ToolOutput>,
-    pub tasks: Vec<DelegateTask>,
 }
 
 impl Default for LiveState {
@@ -97,7 +78,6 @@ impl Default for LiveState {
             returned: BTreeMap::new(),
             tool_started: BTreeMap::new(),
             tool_output: BTreeMap::new(),
-            tasks: Vec::new(),
         }
     }
 }
@@ -124,9 +104,6 @@ impl LiveState {
         if let Some(tool_started) = parse(store, TOOL_STARTED) {
             state.tool_started = tool_started;
         }
-        if let Some(tasks) = parse(store, TASKS) {
-            state.tasks = tasks;
-        }
         let printing: Vec<String> = parse(store, TOOL_OUTPUT).unwrap_or_default();
         for tool_use_id in printing {
             if let Some(output) = parse(store, &output_key(&tool_use_id)) {
@@ -145,7 +122,6 @@ impl LiveState {
         set(store, RETURNED, &self.returned);
         set(store, TOOL_STARTED, &self.tool_started);
         set(store, TOOL_OUTPUT, &printing(&self.tool_output));
-        set(store, TASKS, &self.tasks);
         for (tool_use_id, output) in &self.tool_output {
             set(store, &output_key(tool_use_id), output);
         }
@@ -218,7 +194,6 @@ impl Live {
                     self.state.returned.clear();
                     self.state.tool_started.clear();
                     self.clear_tools(store);
-                    self.clear_local_tasks(store);
                     set(store, RETURNED, &self.state.returned);
                     set(store, TOOL_STARTED, &self.state.tool_started);
                 }
@@ -236,18 +211,6 @@ impl Live {
                 self.clear_tools(store);
                 set(store, RETURNED, &self.state.returned);
                 set(store, TOOL_STARTED, &self.state.tool_started);
-            }
-            AgentRuntimeEvent::TaskStarted(task) => {
-                self.state.tasks.retain(|held| held.id != task.id);
-                self.state.tasks.push(task.clone());
-                set(store, TASKS, &self.state.tasks);
-            }
-            AgentRuntimeEvent::TaskEnded { id } => {
-                let held = self.state.tasks.len();
-                self.state.tasks.retain(|task| task.id != *id);
-                if self.state.tasks.len() != held {
-                    set(store, TASKS, &self.state.tasks);
-                }
             }
             AgentRuntimeEvent::Question(question) => {
                 self.state.waiting = Some(question.id.clone());
@@ -281,16 +244,6 @@ impl Live {
         self.tool_at = Instant::now();
     }
 
-    /// Drops the tasks that ended with the turn: commands run in it, never a
-    /// sub-agent, which goes on after the turn that delegated it.
-    fn clear_local_tasks(&mut self, store: &EphemeralStore) {
-        let held = self.state.tasks.len();
-        self.state.tasks.retain(|task| task.kind != "bash");
-        if self.state.tasks.len() != held {
-            set(store, TASKS, &self.state.tasks);
-        }
-    }
-
     /// Drops what the tools printed, its keys with it.
     fn clear_tools(&mut self, store: &EphemeralStore) {
         for tool_use_id in self.state.tool_output.keys() {
@@ -312,10 +265,6 @@ impl Live {
             self.clear_tools(store);
         }
         self.tool_dirty.clear();
-        if !self.state.tasks.is_empty() {
-            self.state.tasks.clear();
-            set(store, TASKS, &self.state.tasks);
-        }
         // An end the store never heard would have cleared these with it.
         let busy = status.is_busy();
         self.state.status = status;

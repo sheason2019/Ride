@@ -13,7 +13,6 @@ import '../theme.dart';
 import '../ui/effort.dart';
 import '../ui/model_summary.dart';
 import 'attachment.dart';
-import 'delegate_tasks.dart';
 
 class Composer extends StatefulWidget {
   const Composer({
@@ -440,15 +439,6 @@ class ComposerState extends State<Composer> {
                       tooltip: l10n.attachImage,
                       onPressed: widget.onAttach,
                     ),
-                    if (ride.tasks.isNotEmpty)
-                      _tag(
-                        label: l10n.backgroundTasks(
-                          taskRows(ride.tasks).length,
-                        ),
-                        leading: FluentIcons.robot,
-                        tooltip: l10n.backgroundTasksTitle,
-                        onPressed: () => showBackgroundTasks(context, ride),
-                      ),
                     _tag(
                       label: current.isEmpty ? l10n.selectModel : current,
                       trailing: FluentIcons.chevron_down,

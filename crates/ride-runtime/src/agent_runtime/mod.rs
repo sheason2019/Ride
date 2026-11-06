@@ -34,7 +34,7 @@ pub(crate) use prompts::WORKER_MEDIA;
 
 pub use conversation::{Conversation, InboxEntry};
 pub use history::{History, Spent};
-pub use live::{DelegateTask, EFFORT, LiveState, MODEL, STATUS, ToolOutput};
+pub use live::{EFFORT, LiveState, MODEL, STATUS, ToolOutput};
 pub use memory::MemoryRead;
 pub use prompt::prompt_blocks;
 pub use prompt::{
@@ -98,11 +98,6 @@ pub enum AgentRuntimeEvent {
         tool_use_id: String,
         at: DateTime<Utc>,
     },
-    /// The agent handed work to something that runs on its own: a command or
-    /// a sub-agent.
-    TaskStarted(DelegateTask),
-    /// That work ended.
-    TaskEnded { id: String },
     /// A record joined the agent's history and became its end.
     Recorded(model::prompts::Model),
     /// A tool call returned, before the results of its batch are recorded:
@@ -392,18 +387,6 @@ impl AgentRuntime {
             });
             true
         }))
-    }
-
-    /// Starts a delegate task in what the agent is doing now.
-    pub fn start_task(&self, task: DelegateTask) {
-        let _ = self.events.send(AgentRuntimeEvent::TaskStarted(task));
-    }
-
-    /// Ends the delegate task `id`, when there is one.
-    pub fn end_task(&self, id: &str) {
-        let _ = self
-            .events
-            .send(AgentRuntimeEvent::TaskEnded { id: id.to_string() });
     }
 
     /// What is written about the agent now.
