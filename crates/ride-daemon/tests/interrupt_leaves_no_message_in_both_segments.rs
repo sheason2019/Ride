@@ -280,10 +280,10 @@ async fn an_interrupt_leaves_no_consumed_message_in_both_segments() {
             let held = held(home.path(), &url, &main_id);
             async move {
                 let (inbox, _) = held.await;
-                inbox.is_empty()
+                inbox.len() == 2 && inbox.iter().all(|(_, taken)| *taken)
             }
         },
-        "both messages were taken out of the inbox",
+        "both messages were consumed and marked",
         WAIT,
     )
     .await;
