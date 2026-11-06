@@ -467,7 +467,9 @@ mod tests {
         let mut app = test_app();
         app.mode = crate::focus::AppMode::AgentPicker;
         app.picker.set_agents(vec![agent("p1", Status::Idle)]);
-        let text = draw_text(&app.picker, 40, 20);
+        // Wide enough for the whole hint: at forty columns its tail is cut,
+        // which is the footer's own business and not the row's.
+        let text = draw_text(&app.picker, 80, 20);
         assert!(text.contains("+ new agent"), "{text:?}");
         assert!(
             text.contains("n new"),
@@ -578,6 +580,10 @@ mod key_tests {
         app.picker.select_next();
         assert_eq!(app.picker.selected_id_for_test(), Some("p2"));
 
+        // The new-agent row is the list's last, and the walk goes through it:
+        // it is reachable by the arrows, which is how its form is opened.
+        app.picker.select_next();
+        assert_eq!(app.picker.selected_id_for_test(), Some(NEW_ROW));
         app.picker.select_next();
         assert_eq!(app.picker.selected_id_for_test(), Some("p1"), "wraps");
     }
@@ -749,7 +755,14 @@ mod key_tests {
             app.picker.handle_key(key(KeyCode::Enter)),
             Outcome::PickerCreateAgent
         );
-        assert_eq!(app.picker.begin_create(), None, "pending submits nothing");
+        // The first ask is the one that goes out; the form is pending from
+        // there, so a second Enter asks nothing.
+        assert_eq!(app.picker.begin_create(), Some(String::new()));
+        assert_eq!(
+            app.picker.begin_create(),
+            None,
+            "a pending create submits nothing"
+        );
         assert_eq!(
             app.picker.handle_key(key(KeyCode::Enter)),
             Outcome::Continue,

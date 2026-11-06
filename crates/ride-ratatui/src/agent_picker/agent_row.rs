@@ -63,8 +63,12 @@ pub(crate) mod fixtures {
                 story_id: None,
                 archived: false,
             },
+            // A listing's `busy` is the status' own shape said as one flag,
+            // which is how the daemon makes one: a fixture that named a
+            // running status and left this false would be a row no daemon
+            // could send.
+            busy: status.is_busy(),
             status,
-            busy: false,
             failed: None,
             interrupted: false,
             usage_parts: Vec::new(),
