@@ -978,9 +978,9 @@ class Ride extends ChangeNotifier {
     }
   }
 
-  /// Takes the live state beside the rows, read from the store that holds it:
-  /// what the agent is doing, the inbox, the questions and what the running
-  /// tools already returned.
+  /// Takes the live state beside the rows: what the agent is doing, the
+  /// inbox, and the question it waits on. A running tool is the document's —
+  /// its result record carries what it printed — so nothing of it is here.
   void _applyLive() {
     final live = liveStateFromBridge();
     if (live == null) return;

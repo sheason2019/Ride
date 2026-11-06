@@ -926,6 +926,40 @@ mod tests {
         assert!(text.contains("echo hi"), "tool title renders: {text}");
     }
 
+    /// A result record that has not answered is drawn inside its call's card,
+    /// like one that has: a screen walking the places finds one row, not two.
+    #[test]
+    fn a_result_that_has_not_answered_is_still_its_call_card() {
+        let call = assistant(
+            1,
+            vec![ContentBlock::ToolCall(ToolCall {
+                id: "toolu_1".into(),
+                name: "bash".into(),
+                input: serde_json::json!({ "command": "echo hi" }),
+            })],
+        );
+        let mut result = record(
+            2,
+            provider(
+                Role::ToolResult,
+                vec![ContentBlock::ToolResult(ToolResult {
+                    tool_use_id: "toolu_1".into(),
+                    name: "bash".into(),
+                    content: text("printed so far"),
+                    is_error: false,
+                    ..Default::default()
+                })],
+            ),
+        );
+        result.state = State::Writing;
+        let buf = build(&[call, result], "");
+        assert_eq!(
+            buf.row_ids(),
+            vec![uid(1)],
+            "a running call is drawn once, in its own card"
+        );
+    }
+
     #[test]
     fn a_tool_card_folds_to_its_header_and_opens_on_its_own() {
         let call = assistant(
