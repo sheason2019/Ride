@@ -748,11 +748,14 @@ impl Replica {
     }
 
     /// Writes `status` into the copy's live store as this client's wish: what
-    /// the daemon reads as an import and settles.
-    fn want(&self, status: ride_agent::Status) {
+    /// the daemon reads as an import and settles. The state a screen reads is
+    /// read again from the store, so what the client just asked for is what
+    /// the screen shows — the wait is the daemon's, not a stale copy's.
+    fn want(&mut self, status: ride_agent::Status) {
         if let Ok(value) = serde_json::to_value(&status) {
             self.live
                 .set(ride_runtime::STATUS, loro::LoroValue::from(value));
+            self.state.status = status;
         }
     }
 
