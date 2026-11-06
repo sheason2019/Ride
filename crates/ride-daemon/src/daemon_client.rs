@@ -692,24 +692,6 @@ impl State {
     /// and a pull of a large conversation takes far more than a window;
     /// without the gate every version would start its own download of the
     /// same bytes and a screen would keep whichever finished last.
-    /// Hands the daemon this copy's live store, whole: the wish a client just
-    /// wrote is what the daemon reads off it as an import. Nothing is waited
-    /// on and nothing is answered — the store has no version, so there is no
-    /// round to settle, and what the daemon makes of it comes back the way a
-    /// state always does, on the stream.
-    fn push_live(state: Arc<State>, agent_id: &str, prompts: &Prompts) {
-        let Some(bytes) = prompts.live_update(agent_id) else {
-            return;
-        };
-        let path = crate::prompts::live_path(agent_id);
-        let session = prompts.session().clone();
-        tokio::spawn(async move {
-            if let Err(err) = session.put_live(&path, bytes).await {
-                state.set_error(|e| &mut e.agent, Some(err.failure()));
-            }
-        });
-    }
-
     /// Takes what the document holds now, and hands over what this copy holds:
     /// one round, both ways, and neither waits on the other.
     ///
@@ -1161,8 +1143,7 @@ async fn follow(
     // the copy holds beyond the daemon, and the push happens without the
     // caller waiting for it.
     let (written, mut writes) = mpsc::unbounded_channel::<String>();
-    let (wished, mut wishes) = mpsc::unbounded_channel::<String>();
-    prompts.watch_writes(written, wished);
+    prompts.watch_writes(written);
     loop {
         tokio::select! {
             Some(agent_id) = selected.recv() => {
@@ -1221,12 +1202,6 @@ async fn follow(
                 // round of reads and writes brings the two together, and the
                 // merge decides what of it the daemon did not have.
                 State::bring_together(state.clone(), &written, &prompts);
-            }
-            Some(wished) = wishes.recv() => {
-                // A wish about the agent, which is not a write to the
-                // conversation: the store goes whole to its own path, and the
-                // document is not asked for.
-                State::push_live(state.clone(), &wished, &prompts);
             }
             _ = resync.changed() => {
                 // The stream is opened again at once: unlike a stream that

@@ -82,6 +82,20 @@ impl History {
         self.conversation.snapshot()
     }
 
+    /// What the document says the agent runs on.
+    pub fn config(&self) -> (Option<String>, Option<String>) {
+        self.conversation.config()
+    }
+
+    /// Writes what the agent runs on, keeping it.
+    pub async fn set_config(
+        &self,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<(), RideError> {
+        self.conversation.set_config(model, effort).await
+    }
+
     /// What the document says the agent is doing.
     pub fn state(&self) -> Option<ride_agent::Status> {
         self.conversation.state()

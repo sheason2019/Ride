@@ -20,7 +20,7 @@ use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, put};
+use axum::routing::get;
 use base64::Engine;
 use chrono::{DateTime, Utc};
 use ride_ai::{ContentBlock, ImageSource, ToolResult};
@@ -81,12 +81,6 @@ pub fn doc_path(agent_id: &str) -> String {
 
 /// Where a client hands the daemon its live store: the store's own bytes,
 /// bare, the way a document update goes to its path. The store is not part of
-/// the document — Loro keeps it out of every export — so it takes a request
-/// of its own.
-pub fn live_path(agent_id: &str) -> String {
-    format!("/api/agents/{agent_id}/live")
-}
-
 /// The guards against one message being taken in twice are two, and each
 /// owns one race:
 ///
@@ -324,10 +318,9 @@ pub(crate) fn routes() -> Router<Arc<Ride>> {
         .route("/api/agents/{id}/events", get(stream))
         // One path, both directions: a pull and a push of the same bytes.
         .route("/api/agents/{id}/doc", get(download_doc).put(upload_doc))
-        // The live state's own push. The ephemeral store is not part of the
-        // document — Loro keeps it out of every export — so what a client
-        // wants said of the agent cannot ride the document's path.
-        .route("/api/agents/{id}/live", put(upload_live))
+    // The live state's own push. The ephemeral store is not part of the
+    // document — Loro keeps it out of every export — so what a client
+    // wants said of the agent cannot ride the document's path.
 }
 
 /// What a client pulls: the document it lacks, as raw bytes.
@@ -372,6 +365,10 @@ async fn upload_doc(
     }
     let agent = workspace.runtime(&id).await?;
     agent.history().apply_remote(&body).await?;
+    // What the agent runs on may have been picked in the document that just
+    // landed, and the row is what a run reads: settled here, once per write
+    // that carries one, rather than on every write the document takes.
+    agent.settle_config().await?;
     // Nothing is taken in here: a document that moved wakes the pass that
     // watches it, which takes whatever the inbox now holds.
     Ok(StatusCode::NO_CONTENT)
@@ -381,27 +378,7 @@ async fn upload_doc(
 /// way a document update goes.
 ///
 /// The store is not part of the document, and this is why it has a request of
-/// its own: Loro keeps it out of every export, so a wish a client writes —
-/// the run stopped, the context summarised, a model picked — is a write the
-/// document's path would never carry. The daemon reads it as an import, which
-/// is the whole of how it tells its own writing from a client's.
-async fn upload_live(
-    State(workspace): State<Arc<Ride>>,
-    Path(id): Path<String>,
-    body: axum::body::Bytes,
-) -> Result<StatusCode, ServeError> {
-    if body.is_empty() {
-        return Err(ServeError::InvalidRequest("an empty live update".into()));
-    }
-    let agent = workspace.runtime(&id).await?;
-    agent
-        .live()
-        .apply(&body)
-        .map_err(|err| ServeError::InvalidRequest(format!("live state: {err}")))?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-/// Every `asset:<path>` a record names, in its text, its images and its tool
+//// Every `asset:<path>` a record names, in its text, its images and its tool
 /// results.
 pub(crate) fn media_paths(records: &[prompts::Model]) -> Vec<String> {
     let mut paths = HashSet::new();
@@ -662,18 +639,6 @@ impl Replica {
     /// so the two are one value and this reads the one that stands.
     fn status(&self) -> ride_agent::Status {
         self.view.state().unwrap_or(ride_agent::Status::Idle)
-    }
-
-    /// Writes one field of the copy's live store: what the client wants the
-    /// agent's row to say.
-    fn set(&self, key: &str, value: &str) {
-        self.live.set(key, loro::LoroValue::from(value));
-    }
-
-    /// Takes one field of the copy's live store away: what a client that
-    /// picks the model's own default asks for.
-    fn clear(&self, key: &str) {
-        self.live.delete(key);
     }
 
     /// A cheap stamp of the state: everything that would make
@@ -1066,11 +1031,6 @@ pub struct Prompts {
     /// agent wakes and pushes what the copy holds and the daemon lacks. Set
     /// once, when a client that has a syncer is built.
     wake: Arc<std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<String>>>,
-    /// The same for the live store: what a client wants said of the agent is
-    /// not a write to the document, and a document written is not a wish. One
-    /// channel for both would have every message carry the store and every
-    /// wish carry the document, and neither of them changed.
-    live_wake: Arc<std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<String>>>,
     /// What each kept media file came to — its bytes, its pixels, its type —
     /// by the owner and the path it was kept under. A row asks for this as it
     /// draws, and reading it means opening the file; the same picture is drawn
@@ -1096,7 +1056,6 @@ impl Prompts {
             replicas: Arc::default(),
             disk: Arc::default(),
             wake: Arc::default(),
-            live_wake: Arc::default(),
             media: Arc::default(),
         }
     }
@@ -1486,38 +1445,14 @@ impl Prompts {
         }
     }
 
-    /// The wake for a write to the live store. Its own channel, because what
-    /// it carries is its own: a wish about the agent is not a write to the
-    /// conversation, and neither side should have to send what did not move.
-    fn send_live_update(&self, agent_id: &str) {
-        if let Some(wake) = self.live_wake.get() {
-            let _ = wake.send(agent_id.to_string());
-        }
-    }
-
     /// What this copy's live store holds, whole, for the daemon to be told:
     /// the store's own bytes. Nothing says which of them are new — it has no
     /// version to ask from — so the whole of it goes, which is small: a
-    /// status, a model, the calls printing now.
-    ///
-    /// The write is this client's, and the daemon reads it as an import: that
-    /// is the whole of how it tells its own writing from a client's.
-    pub fn live_update(&self, agent_id: &str) -> Option<Vec<u8>> {
-        let replicas = self.lock();
-        let replica = replicas.get(agent_id)?;
-        Some(replica.live.encode_all())
-    }
-
     /// Where a write of this client's own says so: a channel whose reader
     /// wakes the syncer for the agent named. Set when the client that owns
     /// this copy starts, and only once.
-    pub(crate) fn watch_writes(
-        &self,
-        documents: tokio::sync::mpsc::UnboundedSender<String>,
-        live: tokio::sync::mpsc::UnboundedSender<String>,
-    ) {
+    pub(crate) fn watch_writes(&self, documents: tokio::sync::mpsc::UnboundedSender<String>) {
         let _ = self.wake.set(documents);
-        let _ = self.live_wake.set(live);
     }
 
     /// The messages waiting in the conversation, as a screen lists them,
@@ -1595,26 +1530,39 @@ impl Prompts {
         f(replica)
     }
 
-    /// Picks the model `agent_id` runs on from now on: written where the
-    /// agent's row is read from, which is the one place both sides say it.
+    /// Picks the model `agent_id` runs on from now on: written into the
+    /// document, which is where both sides say it.
     pub async fn set_model(&self, agent_id: &str, model: &str) -> Result<(), ApiError> {
-        self.set_field(agent_id, ride_runtime::MODEL, model).await
+        self.ensure(agent_id).await?;
+        let (_, effort) = self.config_of(agent_id)?;
+        self.write_config(agent_id, Some(model), effort.as_deref())
+            .await
     }
 
     /// Picks `agent_id`'s thinking effort; none is the model's own default.
     pub async fn set_effort(&self, agent_id: &str, effort: Option<&str>) -> Result<(), ApiError> {
-        match effort {
-            Some(effort) => self.set_field(agent_id, ride_runtime::EFFORT, effort).await,
-            None => {
-                self.ensure(agent_id).await?;
-                self.on_copy_mut(agent_id, |replica| {
-                    replica.clear(ride_runtime::EFFORT);
-                    Ok(())
-                })?;
-                self.send_live_update(agent_id);
-                Ok(())
-            }
-        }
+        self.ensure(agent_id).await?;
+        let (model, _) = self.config_of(agent_id)?;
+        self.write_config(agent_id, model.as_deref(), effort).await
+    }
+
+    /// What this copy holds the agent running on, as the document says it.
+    fn config_of(&self, agent_id: &str) -> Result<(Option<String>, Option<String>), ApiError> {
+        self.on_copy(agent_id, |replica| Ok(replica.view.config()))
+    }
+
+    /// Writes what the agent runs on into the document, and wakes the
+    /// syncer: the daemon reads it there and makes the row say so.
+    async fn write_config(
+        &self,
+        agent_id: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<(), ApiError> {
+        let view = self.on_copy(agent_id, |replica| Ok(replica.view.clone()))?;
+        view.set_config(model, effort).await.map_err(settle)?;
+        self.send_doc_update(agent_id);
+        Ok(())
     }
 
     /// Stops the agent's run: written as the status the client wants, which
@@ -1634,18 +1582,6 @@ impl Prompts {
     /// Writes `status` as the client's wish on the live store it holds, and
     /// wakes the syncer: the daemon reads it as an import, which is the whole
     /// of how it tells its own writing from a client's.
-    /// Writes `value` under `key` of the copy's live store, and wakes the
-    /// syncer: the daemon reads it as an import and makes the row say it.
-    async fn set_field(&self, agent_id: &str, key: &str, value: &str) -> Result<(), ApiError> {
-        self.ensure(agent_id).await?;
-        self.on_copy_mut(agent_id, |replica| {
-            replica.set(key, value);
-            Ok(())
-        })?;
-        self.send_live_update(agent_id);
-        Ok(())
-    }
-
     async fn want(&self, agent_id: &str, status: ride_agent::Status) -> Result<(), ApiError> {
         self.ensure(agent_id).await?;
         let view = self.on_copy(agent_id, |replica| Ok(replica.view.clone()))?;

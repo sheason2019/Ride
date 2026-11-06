@@ -21,10 +21,6 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-/// The model the agent runs on, as a client wants the row to say it.
-pub const MODEL: &str = "model";
-/// How hard that model thinks, as a client wants the row to say it.
-pub const EFFORT: &str = "effort";
 /// The question the run waits on, when one does: its id.
 pub const WAITING: &str = "waiting";
 /// What the running batch's calls returned, by call id.
@@ -48,13 +44,6 @@ pub struct ToolOutput {
 /// The live state of one agent: what its ephemeral store holds.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LiveState {
-    /// The model the agent's row names. The daemon writes it so a client
-    /// connecting now sees what the agent runs on without asking the row.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    /// How hard that model thinks; none is the model's own default.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<String>,
     /// The question the run waits on, when one does. What it asked is in
     /// the row that made the call; only the id is live.
     pub waiting: Option<String>,
@@ -66,8 +55,6 @@ pub struct LiveState {
 impl Default for LiveState {
     fn default() -> Self {
         Self {
-            model: None,
-            effort: None,
             waiting: None,
             returned: BTreeMap::new(),
             tool_started: BTreeMap::new(),
@@ -80,12 +67,6 @@ impl LiveState {
     /// The state held by `store`, as a client reads it.
     pub fn read(store: &EphemeralStore) -> Self {
         let mut state = Self::default();
-        if let Some(model) = parse(store, MODEL) {
-            state.model = Some(model);
-        }
-        if let Some(effort) = parse(store, EFFORT) {
-            state.effort = Some(effort);
-        }
         if let Some(waiting) = parse(store, WAITING) {
             state.waiting = Some(waiting);
         }
@@ -106,8 +87,6 @@ impl LiveState {
 
     /// Writes the whole state into `store`.
     pub fn publish(&self, store: &EphemeralStore) {
-        set(store, MODEL, &self.model);
-        set(store, EFFORT, &self.effort);
         set(store, WAITING, &self.waiting);
         set(store, RETURNED, &self.returned);
         set(store, TOOL_STARTED, &self.tool_started);
@@ -288,35 +267,6 @@ fn set<T: Serialize>(store: &EphemeralStore, key: &str, value: &T) {
 
 fn parse<T: DeserializeOwned>(store: &EphemeralStore, key: &str) -> Option<T> {
     serde_json::from_value(serde_json::Value::from(store.get(key)?)).ok()
-}
-
-/// What a client asked of the agent, as the store carries it: the move it
-/// named, and the row it wants the agent to have.
-///
-/// The store is one place a wish is written, and a store's writes carry who
-/// wrote them: a state the agent reached is the projector's, and a move is
-/// somebody else's. This reads back only the moves — a state read as a wish
-/// would have the agent answer its own writing.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Asked {
-    /// The move a client named: `interrupted`, `compacting`. None when the
-    /// status is a state, or there is none.
-    pub status: Option<Status>,
-    /// The model the agent's row should name.
-    pub model: Option<String>,
-    /// How hard that model should think; none is the model's own default.
-    pub effort: Option<String>,
-}
-
-impl Asked {
-    /// What `store` says a client asked for, read once.
-    pub(crate) fn read(store: &EphemeralStore) -> Self {
-        Self {
-            status: None,
-            model: parse(store, MODEL),
-            effort: parse(store, EFFORT),
-        }
-    }
 }
 
 #[cfg(test)]

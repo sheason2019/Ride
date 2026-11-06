@@ -133,6 +133,11 @@ const MEMORY_TREE: &str = "memory";
 /// run it wants stopped. A draft found on a document this process just
 /// opened is a run whose process is gone, and is read as interrupted.
 const STATE: &str = "state";
+/// What the agent runs on: the model it picks and how hard that model
+/// thinks. The document is where both sides say it — a client that picks one
+/// writes here, and the daemon reads it and makes the agent's `agent.json`
+/// say so.
+const CONFIG: &str = "config";
 
 #[derive(Clone)]
 pub struct Conversation {
@@ -1142,6 +1147,38 @@ impl Conversation {
         add(&map, "cache_read_tokens", usage.cache_read_tokens)?;
         add(&map, "cache_write_tokens", usage.cache_write_tokens)?;
         Ok(())
+    }
+
+    /// What the document says the agent runs on: the model, and how hard it
+    /// thinks. None is a document that names neither.
+    pub fn config(&self) -> (Option<String>, Option<String>) {
+        let held = self.doc.get_map(CONFIG);
+        (string_at(&held, "model"), string_at(&held, "effort"))
+    }
+
+    /// Writes what the agent runs on, keeping it: a pick is a fact of the
+    /// conversation, and a client that connects reads it here.
+    pub async fn set_config(
+        &self,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<(), RideError> {
+        let held = self.doc.get_map(CONFIG);
+        if string_at(&held, "model").as_deref() == model
+            && string_at(&held, "effort").as_deref() == effort
+        {
+            return Ok(());
+        }
+        match model {
+            Some(model) => held.insert("model", model).map_err(corrupt)?,
+            None => held.delete("model").map_err(corrupt)?,
+        };
+        match effort {
+            Some(effort) => held.insert("effort", effort).map_err(corrupt)?,
+            None => held.delete("effort").map_err(corrupt)?,
+        };
+        self.doc.commit();
+        self.persist().await
     }
 
     /// What the document says the agent is doing.

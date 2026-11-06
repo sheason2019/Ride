@@ -34,7 +34,7 @@ pub(crate) use prompts::WORKER_MEDIA;
 
 pub use conversation::{Conversation, InboxEntry};
 pub use history::{History, Spent};
-pub use live::{EFFORT, LiveState, MODEL, ToolOutput};
+pub use live::{LiveState, ToolOutput};
 pub use memory::MemoryRead;
 pub use prompt::prompt_blocks;
 pub use prompt::{
@@ -204,6 +204,32 @@ impl AgentRuntime {
         // it was cut off in: the document still says what it was doing, and
         // nothing is doing it now. Said before anything reads the state, so
         // the first reader is told the truth.
+        // What the agent runs on is the document's, and the row is what a run
+        // reads. The two are settled here, once, on the way in: a document
+        // that names one — a client picked it in a process that has since
+        // stopped — is what the row is made to say; a row that names one and
+        // a document that names none is a row written before the document
+        // kept it, and the document is told.
+        let (model, effort) = history.config();
+        let row = record_at(&store, &home).await?;
+        if row.model != model || row.effort != effort {
+            if model.is_some() || effort.is_some() {
+                let mut wrote = row.clone();
+                wrote.model = model;
+                wrote.effort = effort;
+                store
+                    .modify(&home.join(AGENT), |agent: &mut agents::Model| {
+                        *agent = wrote.clone();
+                        Ok(())
+                    })
+                    .await?;
+            } else if let Err(err) = history
+                .set_config(row.model.as_deref(), row.effort.as_deref())
+                .await
+            {
+                eprintln!("warning: agent {id} config was not kept: {err}");
+            }
+        }
         if history.state().is_some_and(|state| state.is_busy())
             && let Err(err) = history.set_state(&Status::Interrupted).await
         {
@@ -281,7 +307,7 @@ impl AgentRuntime {
         // What reads a client's wish is held by the projector, which lives as
         // long as the runtime's events do: the store writes wishes to nobody
         // once it is dropped.
-        runtime.project(ephemeral, row);
+        runtime.project(ephemeral);
         Ok(runtime)
     }
 
@@ -304,14 +330,12 @@ impl AgentRuntime {
 
     /// Keeps the ephemeral store ahead of what the agent does, until it is
     /// dropped.
-    fn project(&self, store: loro::awareness::EphemeralStore, row: agents::Model) {
+    fn project(&self, store: loro::awareness::EphemeralStore) {
         let mut live = live::Live::new(LiveState {
             waiting: self.questions().first().map(|question| question.id.clone()),
             // What the agent runs on is the row's, and the store says it so a
             // client connecting now reads it beside everything else without
             // asking the row.
-            model: row.model.clone(),
-            effort: row.effort.clone(),
             ..Default::default()
         });
         live.publish(&store);
@@ -329,10 +353,8 @@ impl AgentRuntime {
         let history = self.history.clone();
         // What reads a client's wish lives as long as the projector does, so
         // it is taken here and let go with the task below.
-        let wanted = self.want(&store);
         let watching = self.wanted();
         tokio::spawn(async move {
-            let _wanted = wanted;
             let _watching = watching;
             loop {
                 match updates.recv().await {
@@ -359,38 +381,6 @@ impl AgentRuntime {
         });
     }
 
-    /// What a client asked of the agent arrives on the store, and the store is
-    /// where a model or an effort is asked for: a client that picks one wants
-    /// the agent's row to say so, and this is where it is read. Local writes
-    /// are the projector's own and are left alone; an import is somebody
-    /// else's word.
-    ///
-    /// The state is not here: it is the document's, and [`Self::wanted`] reads
-    /// it where it is written.
-    fn want(&self, store: &loro::awareness::EphemeralStore) -> loro::Subscription {
-        let live = store.clone();
-        let row = Row {
-            id: self.id.clone(),
-            store: self.store.clone(),
-            home: self.home.clone(),
-            settings: self.configure.settings.clone(),
-            changes: self.changes.clone(),
-        };
-        store.subscribe(Box::new(move |event| {
-            if event.by != loro::awareness::EphemeralEventTrigger::Import {
-                return true;
-            }
-            let row = row.clone();
-            let asked = live::Asked::read(&live);
-            tokio::spawn(async move {
-                if let Err(err) = row.settle(&asked).await {
-                    eprintln!("warning: agent row of {} did not settle: {err}", row.id);
-                }
-            });
-            true
-        }))
-    }
-
     /// What a client asked of the run, read where the document keeps it: a
     /// state written by somebody else is a move it wants, and one this side
     /// wrote is the state it reached.
@@ -398,6 +388,11 @@ impl AgentRuntime {
     /// A run that is going on never writes `Interrupted` or `Compacting` as a
     /// state, so a write naming one of them is a client's — that is the whole
     /// of how the two are told apart, and why they are one value.
+    ///
+    /// What the agent runs on is not read here: a pick is settled when the
+    /// agent is opened and when a pick is made, not on every write the
+    /// document takes — a message and a streamed answer are writes too, and
+    /// asking what the config says on each of them costs a read apiece.
     fn wanted(&self) -> loro::Subscription {
         let agent = self.agent.clone();
         let history = self.history.clone();
@@ -835,71 +830,32 @@ impl AgentRuntime {
             .ok_or_else(|| RideError::UnknownAgent {
                 id: self.id.clone(),
             })?;
-        // The store says what the row now says, so a client reading the live
-        // state sees what the agent runs on without asking the row.
-        self.publish_row().await;
+        // The document says what the row now says: a pick made here — a slash
+        // command's, a listing's — is written where every side reads it.
+        self.publish_config().await;
         let _ = self.changes.send(self.id.clone());
         Ok(())
     }
 
-    /// Writes the row's model and effort into the live store. The write is
-    /// this side's own, so `want` reads it as a state and not as a wish: what
-    /// a client asked for and what the row settled on are one value.
-    async fn publish_row(&self) {
-        if let Ok(held) = self.record().await {
-            if let Ok(model) = serde_json::to_value(&held.model) {
-                self.ephemeral.set(MODEL, loro::LoroValue::from(model));
-            }
-            if let Ok(effort) = serde_json::to_value(&held.effort) {
-                self.ephemeral.set(EFFORT, loro::LoroValue::from(effort));
-            }
-        }
-    }
-}
-
-/// The row of one agent, as the store a client writes can change it: what
-/// settling a wish needs, held on its own because the projector that reads
-/// the wish outlives the runtime's own borrow.
-#[derive(Clone)]
-struct Row {
-    id: String,
-    store: Store,
-    home: std::path::PathBuf,
-    settings: Arc<Settings>,
-    changes: broadcast::Sender<String>,
-}
-
-impl Row {
-    /// Makes the row say what a client asked of it: the model, or the effort,
-    /// whichever the store carries. Each is one field of the row and each is
-    /// checked on its own — the model against what the settings declare, the
-    /// effort against the model the row already names.
-    ///
-    /// Neither settles the other: no screen offers the two together, so an
-    /// effort falling back on a change of model would be a rule for a case
-    /// nobody has.
-    async fn settle(&self, asked: &live::Asked) -> Result<(), RideError> {
-        let held = record_at(&self.store, &self.home).await?;
-        let mut wrote = held.clone();
-        let mut changed = false;
-        if let Some(asked) = &asked.model
-            && wrote.model.as_deref() != Some(asked.as_str())
-        {
-            self.settings.check_model(Some(asked))?;
-            wrote.model = Some(asked.clone());
-            changed = true;
-        }
-        if let Some(asked) = &asked.effort
-            && wrote.effort.as_deref() != Some(asked.as_str())
-        {
-            self.settings
-                .check_effort(wrote.model.as_deref(), Some(asked.as_str()))?;
-            wrote.effort = Some(asked.clone());
-            changed = true;
-        }
-        if !changed {
+    /// Makes the row say what the document says the agent runs on. A pick is
+    /// written into the document by whichever side made it — a client through
+    /// the sync, this side through a slash command — and this is where the row
+    /// is told, so a run and a listing read what was picked.
+    pub async fn settle_config(&self) -> Result<(), RideError> {
+        let (model, effort) = self.history.config();
+        let held = self.record().await?;
+        if held.model == model && held.effort == effort {
             return Ok(());
         }
+        if let Some(model) = model.as_deref() {
+            self.configure.settings.check_model(Some(model))?;
+        }
+        self.configure
+            .settings
+            .check_effort(model.as_deref(), effort.as_deref())?;
+        let mut wrote = held;
+        wrote.model = model;
+        wrote.effort = effort;
         self.store
             .modify(&self.home.join(AGENT), |agent: &mut agents::Model| {
                 *agent = wrote.clone();
@@ -911,6 +867,22 @@ impl Row {
             })?;
         let _ = self.changes.send(self.id.clone());
         Ok(())
+    }
+
+    /// Writes the row's model and effort into the document. This side's own
+    /// write, so nothing reads it back as a wish: what a client picks and what
+    /// the row settled on are one value.
+    async fn publish_config(&self) {
+        let Ok(held) = self.record().await else {
+            return;
+        };
+        if let Err(err) = self
+            .history
+            .set_config(held.model.as_deref(), held.effort.as_deref())
+            .await
+        {
+            eprintln!("warning: agent {} config was not kept: {err}", self.id);
+        }
     }
 }
 
