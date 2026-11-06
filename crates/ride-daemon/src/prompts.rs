@@ -214,18 +214,13 @@ async fn take_in(
         other => other,
     };
     match agent.send_as(content, None, entry.id).await {
-        // Taken in: the entry waited only for this, and the write that takes
-        // it out carries the take-in to every side as the document moved.
-        //
-        // The agent's own `TookIn` event writes the same removal, and both
-        // are needed: a take-in the run answers later is heard there, and one
-        // that settles as it lands — a control, an answer — is heard here,
-        // where the entry would otherwise wait for a pass that never comes.
-        // The second write finds nothing to remove and says so.
-        Ok(_) => {
-            agent.history().inbox_taken(&id);
-            true
-        }
+        // Taken in: the entry waits for the `TookIn` its send brings, and
+        // that event is the write that takes it out — once the turn is a
+        // record, which is what the mark on the entry is for. Removing it
+        // here would leave nothing behind if this process stopped between
+        // the send and the recording: the turn would be gone from the inbox
+        // and never written.
+        Ok(_) => true,
         Err(err) => {
             eprintln!("warning: inbox entry {id} of {agent_id} was not taken in: {err}");
             false
@@ -258,9 +253,11 @@ pub(crate) fn serve_inboxes(workspace: Arc<Ride>) {
     });
 }
 
-/// Subscribes every opened agent that is not watched yet: a document that
-/// moves — a client's push, an agent's write — wakes the pass that takes its
-/// inbox in.
+/// Subscribes every opened agent that is not watched yet.
+///
+/// What wakes the pass is a run asked for — the state a client writes — or a
+/// turn waiting to be taken in. Anything else the document does is not its:
+/// a token arriving, a record being written, a stop settling.
 async fn watch_open(workspace: &Arc<Ride>, watching: &mut HashMap<String, loro::Subscription>) {
     for agent in workspace.opened().await {
         let id = agent.id().to_string();
@@ -274,8 +271,20 @@ async fn watch_open(workspace: &Arc<Ride>, watching: &mut HashMap<String, loro::
         // its write is older than the subscription.
         consume_inbox(workspace, &id, &agent).await;
         let (wake, mut woken) = tokio::sync::mpsc::unbounded_channel::<()>();
+        // What wakes the pass: a run asked for, or a turn waiting to be taken
+        // in. A token arriving, a record being written, a stop settling —
+        // none of them is either, and a pass woken by one reads an inbox it
+        // has already emptied.
+        let reading = agent.history().clone();
         let subscription = agent.history().subscribe(move || {
-            let _ = wake.send(());
+            let asked = reading.state().is_some_and(|state| state.is_busy());
+            let waiting = reading
+                .inbox_entries()
+                .iter()
+                .any(|entry| entry.taken.is_none());
+            if asked || waiting {
+                let _ = wake.send(());
+            }
         });
         watching.insert(id.clone(), subscription);
         let workspace = workspace.clone();
@@ -1410,7 +1419,7 @@ impl Prompts {
         // once because its name is its hash.
         let content = self.keep_images(agent_id, content).await;
         let entry = self.entry(ride_ai::Role::User, content);
-        self.append(agent_id, entry).await?;
+        self.ask_with_turn(agent_id, entry).await?;
         Ok(())
     }
 
@@ -1446,26 +1455,25 @@ impl Prompts {
         replica.view.inbox().iter().map(doc_inbox_line).collect()
     }
 
-    /// Appends `entry` to `agent_id`'s inbox on this client's copy, and wakes
-    /// the syncer: the daemon reads it there and takes it in, which is what
-    /// turns it into the record or the control it is.
+    /// A turn and the run it asks for, in one write: the state says
+    /// `Answering` — the loop is to take the turn up — and the entry waits in
+    /// the inbox beside it, so a pass woken by the state finds the turn to run
+    /// on already there.
     ///
-    /// One write, one list: the document is every side's, so a message does
-    /// not wait in one place to be moved to another. A client that wrote it
-    /// shows it from the moment it landed in its own copy.
-    async fn append(
+    /// One write rather than two: a state pushed alone is a state whose turn
+    /// may not have landed, and the pass it wakes finds nothing to take and
+    /// goes back to sleep with the turn still waiting.
+    async fn ask_with_turn(
         &self,
         agent_id: &str,
         entry: ride_runtime::InboxEntry,
     ) -> Result<Uuid, ApiError> {
         self.ensure(agent_id).await?;
-        self.on_copy(agent_id, |replica| {
-            replica
-                .view
-                .inbox_append(&entry)
-                .map_err(settle)
-                .map(|_| ())
-        })?;
+        let view = self.on_copy(agent_id, |replica| Ok(replica.view.clone()))?;
+        view.set_state(&ride_agent::Status::Answering)
+            .await
+            .map_err(settle)?;
+        view.inbox_append(&entry).map_err(settle)?;
         self.send_doc_update(agent_id);
         Ok(entry.id)
     }
@@ -1582,7 +1590,7 @@ impl Prompts {
             ride_runtime::narrator_control(action).content,
         );
         entry.control = Some(action);
-        self.append(agent_id, entry).await?;
+        self.ask_with_turn(agent_id, entry).await?;
         Ok(())
     }
 
@@ -1631,7 +1639,7 @@ impl Prompts {
             ride_ai::Role::ToolResult,
             vec![ContentBlock::ToolResult(result)],
         );
-        self.append(agent_id, entry).await?;
+        self.ask_with_turn(agent_id, entry).await?;
         Ok(())
     }
 
