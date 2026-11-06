@@ -189,8 +189,9 @@ impl Live {
 
     pub(crate) fn apply(&mut self, event: &AgentRuntimeEvent, store: &EphemeralStore) {
         match event {
-            // The queue's moves are the agent's own, and what a message waits
-            // in is the document's inbox: neither is this store's to say.
+            // What the agent is handed and what it takes in are the agent's
+            // own, and what a message waits in is the document's inbox:
+            // neither is this store's to say.
             AgentRuntimeEvent::Queued(_) | AgentRuntimeEvent::TookIn(_) => {}
             AgentRuntimeEvent::Withdrew(_) => {}
             AgentRuntimeEvent::ToolOutputDelta { tool_use_id, delta } => {
@@ -394,11 +395,6 @@ impl Asked {
             effort: parse(store, EFFORT),
         }
     }
-
-    /// Whether it asks for anything at all.
-    pub(crate) fn is_empty(&self) -> bool {
-        self.status.is_none() && self.model.is_none() && self.effort.is_none()
-    }
 }
 
 #[cfg(test)]
@@ -415,7 +411,7 @@ mod tests {
         let store = store();
         let mut live = Live::new(LiveState::default());
         live.apply(&AgentRuntimeEvent::Status(Status::Answering), &store);
-        // The queue's moves name the agent's own facts, and the inbox is the
+        // What the agent is handed names its own facts, and the inbox is the
         // document's: neither is this store's to hold.
         live.apply(
             &AgentRuntimeEvent::Queued(InboxItem::Prompt(vec![])),

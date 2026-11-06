@@ -5,16 +5,16 @@
 //! `DocUpdate` frame is followed by a pass), and the daemon's own pass that
 //! keeps every open conversation's inbox moving, on a timer. The two runs of
 //! the pass are not serialized against each other: each reads the entries
-//! whole, queues the ones it saw, and marks them taken only after the queue
-//! took them. Two passes that both read an entry before either marks it queue
-//! it twice — the queue answers it twice, and the records hold it twice: the
-//! same message a screen draws two of.
+//! whole, hands the ones it saw to the agent, and marks them taken only
+//! after the agent took them. Two passes that both read an entry before
+//! either marks it hand it over twice — the agent answers it twice, and the
+//! records hold it twice: the same message a screen draws two of.
 //!
 //! This test sends a stream of messages at a pace that walks them across the
 //! timer's pass, then watches the records settle: each message once.
 //!
 //! A regression test promoted from the diagnosis of that race. Before the fix
-//! — the per-agent pass sentinel in `consume_inbox` and the queue's
+//! — the per-agent pass sentinel in `consume_inbox` and the agent's
 //! idempotence on the send's id — these runs go red on the unfixed baseline:
 //! both passes read the same unmarked entries and the records hold them
 //! twice. After it, each message is answered once, sent in a burst or alone.
@@ -50,7 +50,7 @@ const MESSAGES: usize = 30;
 const PACE: Duration = Duration::from_millis(140);
 
 /// The provider: every reply ends at once, so each take-in rolls through and
-/// the next queued message follows. How many replies were asked for is
+/// the next message follows. How many replies were asked for is
 /// counted, for the test to wait on.
 #[derive(Clone)]
 struct Stub {
@@ -284,7 +284,7 @@ async fn a_message_walked_across_the_timer_pass_is_answered_once() {
     }
     assert!(
         doubles.is_empty(),
-        "messages the queue answered the wrong number of times: {doubles:?}"
+        "messages the agent answered the wrong number of times: {doubles:?}"
     );
 
     // And the side agents never took any of this in.
@@ -392,6 +392,6 @@ async fn a_message_sent_alone_is_answered_once() {
     }
     assert!(
         doubles.is_empty(),
-        "singly sent messages the queue answered twice: {doubles:?}"
+        "singly sent messages the agent answered twice: {doubles:?}"
     );
 }

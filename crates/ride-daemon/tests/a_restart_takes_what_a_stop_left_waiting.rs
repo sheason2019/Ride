@@ -1,12 +1,13 @@
 //! Whether a message a stop left waiting ends up among the records a restart
-//! reads, or waits forever behind a mark whose queue is gone.
+//! reads, or waits forever behind a mark nothing will clear.
 //!
 //! The flow this test runs is the one behind it: an agent busy on a reply
 //! that never ends, one message appended and consumed while it is busy
-//! (queued under its own id, its entry marked taken), and the daemon that
-//! stops there — the queue it held gone with it, the mark on the entry
+//! (handed over under its own id, its entry marked taken), and the daemon
+//! that stops there — the take-in gone with it, the mark on the entry
 //! older than the restart. A restart reads each inbox as it stands, so what
-//! a stop left waiting is taken in then: the marks no queue holds go back to
+//! a stop left waiting is taken in then: the marks the take-in never cleared
+//! go back to
 //! be sent, and the next pass takes the messages in. What this test watches
 //! is the conversation after the restart has settled — the records and the
 //! inbox the daemon holds.
@@ -224,7 +225,7 @@ async fn a_restart_takes_what_a_stop_left_waiting() {
     )
     .await;
 
-    // One message while the run is busy. It is consumed: queued with the
+    // One message while the run is busy. It is consumed: handed to the
     // agent under its own id, its entry marked taken in the document — the
     // take-in waits behind the run in flight.
     client
@@ -255,7 +256,7 @@ async fn a_restart_takes_what_a_stop_left_waiting() {
     )
     .await;
 
-    // The daemon stops here: the queue it held — the message with it — is
+    // The daemon stops here: the turn it was taking in — the message — is
     // gone with the process, and the mark on the entry is older than any
     // restart.
     drop(daemon);
@@ -264,7 +265,7 @@ async fn a_restart_takes_what_a_stop_left_waiting() {
 
     // The daemon opens again on the same workspace, and a message sent then
     // is what reads the inbox as it stands: what the stop left waiting is
-    // taken in then, the mark no queue holds gone, "first" queued with the
+    // taken in then, the mark cleared, "first" handed to the
     // rest.
     let daemon = Daemon::new(daemon_config())
         .await

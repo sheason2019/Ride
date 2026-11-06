@@ -88,7 +88,7 @@ impl Observer<SenderInfo> for Watchers {
         let told = match event {
             Event::Queued(ask) => Some(AgentRuntimeEvent::Queued(ask.clone().into())),
             Event::TookIn(id) => {
-                // The message the queue took in is a record from here on: it
+                // The turn the agent took in is a record from here on: it
                 // leaves the document's inbox by a write of this watcher's
                 // own, the one side that hears every take-in — a daemon's
                 // stream would miss the ones that land while no stream is

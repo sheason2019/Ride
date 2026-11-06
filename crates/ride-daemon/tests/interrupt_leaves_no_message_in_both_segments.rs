@@ -6,9 +6,9 @@
 //! The reported order is: message, the interrupted notice, the same message
 //! again, then a second message shown twice the same way. The flow this test
 //! runs is the one behind it: an agent busy on a reply that never ends, two
-//! messages appended and consumed while it is busy (queued under their own
+//! messages appended and consumed while it is busy (handed over under their own
 //! ids, their entries marked taken), the interrupt that stops the run and
-//! leaves the queue alone, and the message sent afterwards whose send starts
+//! leaves the inbox alone, and the message sent afterwards whose send starts
 //! the run that takes the held messages in. From there a client's copy should
 //! converge: every take-in removes its entry from the document, and the
 //! removal rides the stream the screen watches. What this test watches is
@@ -263,7 +263,7 @@ async fn an_interrupt_leaves_no_consumed_message_in_both_segments() {
     )
     .await;
 
-    // Two messages while the run is busy. Each is consumed: queued with the
+    // Two messages while the run is busy. Each is consumed: handed to the
     // agent under its own id, its entry marked taken in the document.
     for words in ["first", "second"] {
         client
@@ -335,7 +335,7 @@ async fn an_interrupt_leaves_no_consumed_message_in_both_segments() {
     .await;
 
     // The message sent after the stop. Its send starts the run again, and
-    // that run takes in what the queue held: "first" and "second" among it.
+    // that run takes in what waited: "first" and "second" among it.
     client
         .prompts
         .chat(

@@ -203,7 +203,7 @@ async fn completions(
 }
 
 /// Which reply `mark`'s next round gets. The `bash` outcomes each round
-/// carried are noted first: a run takes in what queued while its tools ran,
+/// carried are noted first: a run takes in what waited while its tools ran,
 /// so one request can answer two rounds and carry two outcomes — what each
 /// command printed says which call it came from.
 fn route(stub: &Stub, seen: &mut Seen, mark: &str, tools: Vec<String>) -> Reply {
@@ -524,7 +524,7 @@ async fn an_interrupted_agent_leaves_its_sub_agents_dispatched_call_running() {
             }],
         )
         .await
-        .expect("the prompt is queued");
+        .expect("the prompt is sent");
 
     // The caller is held on its own reply, and the worker's dispatched call
     // is a running child: it has written its pid and its marker.
@@ -595,7 +595,7 @@ async fn an_interrupted_agent_leaves_its_sub_agents_dispatched_call_running() {
             }],
         )
         .await
-        .expect("the prompt is queued");
+        .expect("the prompt is sent");
     wait_for("the interfering command started", || {
         marks.noise_started.exists() && pid_at(&marks.noise_pid).is_some()
     })
@@ -661,7 +661,7 @@ async fn an_interrupted_agent_leaves_its_sub_agents_dispatched_call_running() {
             }],
         )
         .await
-        .expect("the prompt is queued");
+        .expect("the prompt is sent");
     wait_for("the call placed after the stop answered", || {
         stub.seen
             .lock()

@@ -156,7 +156,7 @@ impl History {
         self.conversation.inbox_clear().await
     }
 
-    /// Marks the message `id` taken by the queue, at `at`: the entry stays in
+    /// Marks the message `id` taken by the agent, at `at`: the entry stays in
     /// the inbox, waiting only for the take-in whose write removes it.
     pub async fn inbox_mark_taken(
         &self,
@@ -173,7 +173,7 @@ impl History {
     }
 
     /// Takes the message `id` out of the conversation's inbox, without
-    /// waiting: what the queue's take-in of it brings. The take-in cannot
+    /// waiting: what the take-in of it brings. The take-in cannot
     /// wait on a disk write, so the write is kept the way a streaming
     /// increment is; nothing taken out when there was no such entry.
     pub fn inbox_taken(&self, id: &str) {
@@ -436,7 +436,7 @@ mod tests {
     }
 
     /// A workspace whose only model answers from an address nothing serves:
-    /// enough for a send to queue and be taken in, whose run then fails.
+    /// enough for a send to be taken in, whose run then fails.
     async fn ride_with_a_model() -> Arc<Ride> {
         let ride = Ride::bare().await;
         let provider = crate::config::Provider {
@@ -478,9 +478,9 @@ mod tests {
         agent.history().apply_remote(&update).await
     }
 
-    /// The take-in of a message queued under the entry's own id is the write
+    /// The take-in of a message under the entry's own id is the write
     /// that takes the entry out of the document's inbox: the message is a
-    /// record from there on, and no pass of the daemon queues it again.
+    /// record from there on, and no pass of the daemon takes it in again.
     #[tokio::test]
     async fn a_take_in_takes_the_document_s_entry_out() {
         let ride = ride_with_a_model().await;
@@ -490,7 +490,7 @@ mod tests {
         append_as_a_client(&alice, &entry).await.unwrap();
         assert_eq!(alice.history().inbox_entries(), [entry.clone()]);
 
-        // The daemon queues the message under the entry's own id.
+        // The daemon hands the message over under the entry's own id.
         alice
             .send_as(
                 super::super::InboxItem::Prompt(text("hello")),
@@ -511,11 +511,12 @@ mod tests {
         assert!(gone.is_ok(), "the take-in took the entry out");
     }
 
-    /// A message that cannot queue stays where it is, waiting for the next
+    /// A message the agent will not take stays where it is, waiting for the
+    /// next
     /// pass: the inbox is the truth of what has yet to be taken in.
     #[tokio::test]
-    async fn a_message_that_cannot_queue_waits_to_be_sent() {
-        // No model anywhere in this workspace: the queue refuses.
+    async fn a_message_the_agent_refuses_waits_to_be_sent() {
+        // No model anywhere in this workspace: the agent refuses.
         let ride = Ride::bare().await;
         let alice = agent(&ride, "alice").await;
         let entry = inbox_entry(7, "hello");

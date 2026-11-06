@@ -178,7 +178,7 @@ async fn an_interrupted_agent_leaves_its_sub_agents_running() {
             }],
         )
         .await
-        .expect("the prompt is queued");
+        .expect("the prompt is sent");
 
     // Three replies are asked for: the delegation, the sub-agent's held one,
     // and the caller's own held one behind the tool's answer. Until the third

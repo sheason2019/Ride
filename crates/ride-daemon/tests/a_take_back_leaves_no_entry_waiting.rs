@@ -1,13 +1,13 @@
 //! Whether a message the daemon took in and the client took back ends up
 //! waiting in both: the inbox its copy still holds and the entry the
 //! document keeps. One message in both is the duplicate a screen draws
-//! twice — or, a message gone from the queue but waiting on a screen, the
+//! twice — or, a message taken in but still waiting on a screen, the
 //! pending line that never goes away.
 //!
 //! The flow this test runs is the one behind it: an agent busy on a reply
 //! that never ends, one message appended and consumed while it is busy
-//! (queued under its own id, its entry marked taken), and the take-back the
-//! client sends then. The take-back pops the queue's entry; the take-in that
+//! (handed over under its own id, its entry marked taken), and the take-back
+//! the client sends then. The take-back pops the entry; the take-in that
 //! would have removed the entry from the document will never come for it —
 //! so the removal is the write the observer of the take-back makes, and it
 //! rides the stream the screen watches. What this test watches is the
@@ -210,7 +210,7 @@ async fn a_take_back_leaves_no_consumed_message_waiting_in_both_segments() {
     )
     .await;
 
-    // One message while the run is busy. It is consumed: queued with the
+    // One message while the run is busy. It is consumed: handed to the
     // agent under its own id, its entry marked taken in the document.
     client
         .prompts
@@ -247,7 +247,7 @@ async fn a_take_back_leaves_no_consumed_message_waiting_in_both_segments() {
         );
     }
     // A message the daemon has read is one the agent already holds: taking it
-    // back is the queue's own, not the document's, and this client answers
+    // back is the inbox's own, not the agent's, and this client answers
     // nothing rather than pretending it took it. What it must not do is leave
     // the message waiting in two places — the entry it holds and the entry the
     // document keeps — for a screen would draw it twice and wait for it

@@ -173,10 +173,10 @@ struct Open {
     kind: String,
 }
 
-/// A message waiting in the conversation's inbox: what a client appended
-/// there and the agent has yet to take in. Once the daemon has queued it,
-/// the entry is marked taken; once the agent takes it in, the entry leaves
-/// the list and the message is a record like any other.
+/// A turn waiting in the conversation's inbox: what a client appended there
+/// and the agent has yet to take in. Once the daemon has handed it over, the
+/// entry is marked taken; once the agent takes it in, the entry leaves the
+/// list and the turn is a record like any other.
 ///
 /// What a client asks of the agent arrives here, and the role says what it
 /// is: a user's words wait as a prompt, a host's control and a tool's answer
@@ -184,8 +184,8 @@ struct Open {
 /// of it is one thing — a turn the agent has not read yet.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InboxEntry {
-    /// The id the entry is known by, along every side: the id the queue's
-    /// take-in names, and the one a take-back removes.
+    /// The id the entry is known by, along every side: the id the take-in
+    /// names, and the one a take-back removes.
     pub id: Uuid,
     /// What the entry is to the agent, and what it carries. The role is the
     /// whole of the distinction: a control is not a second shape of entry,
@@ -198,10 +198,10 @@ pub struct InboxEntry {
     pub control: Option<ride_agent::ControlAction>,
     /// When it left its sender.
     pub sent_at: DateTime<Utc>,
-    /// When the daemon queued the message with the agent, if it has: an
-    /// entry taken waits only for the take-in that turns it into a record,
-    /// and a take-back no longer removes it — that is the queue's withdraw.
-    /// A rewind that undoes the mark brings the message back to be sent.
+    /// When the daemon handed the turn to the agent, if it has: an entry
+    /// taken waits only for the take-in that turns it into a record, and a
+    /// take-back no longer removes it. A rewind that undoes the mark brings
+    /// the turn back to be sent.
     #[serde(default)]
     pub taken: Option<DateTime<Utc>>,
 }
@@ -904,10 +904,8 @@ impl Conversation {
     }
 
     /// Takes every entry out of the conversation's inbox: what a rewind
-    /// leaves behind — the waiting the revert re-queued, the taken no take-in
+    /// leaves behind — the waiting the revert put back, the taken no take-in
     /// will ever remove — so no pass re-sends a message the editor now holds.
-    /// What a queue has truly taken in still becomes its record: the queue
-    /// drives that, not the entry.
     pub(crate) async fn inbox_clear(&self) -> Result<(), RideError> {
         let len = self.doc.get_list(INBOX).len();
         if len > 0 {
@@ -918,7 +916,7 @@ impl Conversation {
         Ok(())
     }
 
-    /// Marks the message `id` taken by the queue, at `at`: the entry stays
+    /// Marks the message `id` taken by the agent, at `at`: the entry stays
     /// where it stands, waiting only for the take-in that turns it into a
     /// record — which is the write that takes it out. Nothing marked when
     /// there was no such entry, or the mark a rewind undid: the message is
@@ -965,10 +963,10 @@ impl Conversation {
 
     /// Puts every taken entry back to be sent: what a rewind and a fork ask
     /// for. The run that was to answer each one is gone with the records the
-    /// rewind took, and the fork carries no queue at all — yet the mark a
-    /// take-back cannot undo sits older than the records, so the undo brings
-    /// the entry back with it still on. The take-ins that removed their
-    /// entries left nothing to release; the rest go back to the next pass.
+    /// rewind took, yet the mark a take-back cannot undo sits older than the
+    /// records, so the undo brings the entry back with it still on. The
+    /// take-ins that removed their entries left nothing to release; the rest
+    /// go back to the next pass.
     pub(crate) async fn inbox_release_taken(&self) -> Result<(), RideError> {
         let list = self.doc.get_list(INBOX);
         let mut released = false;
@@ -1240,10 +1238,10 @@ impl Conversation {
     pub fn inbox_holds(&self, id: &str) -> bool {
         inbox_position_of(&self.doc, id).is_some()
     }
-    /// Takes the newest message the queue has not taken in out of the inbox,
-    /// naming the entry and the history the removal wrote: none when every
-    /// entry waits only for its take-in, or the inbox holds nothing. An entry
-    /// taken is the queue's to withdraw, not this one's.
+    /// Takes the newest entry not yet taken out of the inbox, naming the
+    /// entry and the history the removal wrote: none when every entry waits
+    /// only for its take-in, or the inbox holds nothing. An entry taken is
+    /// the agent's to answer, not this one's.
     pub fn inbox_take(&self) -> Result<Option<(InboxEntry, Vec<u8>)>, RideError> {
         let list = self.doc.get_list(INBOX);
         let mut entry = None;
@@ -3326,7 +3324,7 @@ mod tests {
         let update = view.inbox_append(&entry).unwrap();
         conversation.apply_remote(&update).await.unwrap();
 
-        // The daemon queued the message: the entry stays, and the mark is
+        // The daemon handed the turn over: the entry stays, and the mark is
         // the document's — a copy that opens now reads it.
         let at = Utc::now();
         assert!(
@@ -3342,7 +3340,7 @@ mod tests {
         let reopened = Conversation::open(dir.path()).await.unwrap();
         assert_eq!(reopened.inbox_entries()[0].taken, Some(at));
 
-        // A take-back takes no marked entry: the queue's withdraw is its to
+        // A take-back takes no marked entry: the agent's take-in is its to
         // undo, not a removal of the document's.
         let view = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
         assert!(view.inbox_take().unwrap().is_none());

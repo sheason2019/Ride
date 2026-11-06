@@ -59,10 +59,10 @@ fn blocks_text(blocks: &[ContentBlock]) -> String {
         )
 }
 
-/// The line a take-back puts back, from what the agent's queue returned: a
-/// prompt's words, a compaction as the command that asks for one, a control
-/// as the move it names. The inbox a screen lists is the document's alone —
-/// this is only where a taken-back message returns to the composer from.
+/// The line a take-back puts back, from what the agent gave back: a prompt's
+/// words, a compaction as the command that asks for one, a control as the
+/// move it names. The inbox a screen lists is the document's alone — this is
+/// only where a taken-back message returns to the composer from.
 pub fn take_back_line(item: &ride_runtime::InboxItem) -> InboxLine {
     match item {
         ride_runtime::InboxItem::Prompt(content) => InboxLine {

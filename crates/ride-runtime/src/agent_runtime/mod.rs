@@ -362,7 +362,6 @@ impl AgentRuntime {
             home: self.home.clone(),
             settings: self.configure.settings.clone(),
             changes: self.changes.clone(),
-            ephemeral: self.ephemeral.clone(),
         };
         store.subscribe(Box::new(move |event| {
             if event.by != loro::awareness::EphemeralEventTrigger::Import {
@@ -528,7 +527,7 @@ impl AgentRuntime {
                 };
                 Ask::Control(narrator_control(action))
             }
-            // An answer is the run's, not the queue's: it settles the question
+            // An answer is the run's, not a turn's: it settles the question
             // the run waits on and goes, where a prompt would wait its turn.
             InboxItem::Answered(result) => {
                 let call = result.tool_use_id.clone();
@@ -830,7 +829,7 @@ impl AgentRuntime {
     /// this side's own, so `want` reads it as a state and not as a wish: what
     /// a client asked for and what the row settled on are one value.
     async fn publish_row(&self) {
-        if let Ok(held) = record_at(&self.store, &self.home).await {
+        if let Ok(held) = self.record().await {
             if let Ok(model) = serde_json::to_value(&held.model) {
                 self.ephemeral.set(MODEL, loro::LoroValue::from(model));
             }
@@ -851,55 +850,42 @@ struct Row {
     home: std::path::PathBuf,
     settings: Arc<Settings>,
     changes: broadcast::Sender<String>,
-    /// The store the row's own facts are written into: what the agent runs
-    /// on is read beside everything else.
-    ephemeral: loro::awareness::EphemeralStore,
 }
 
 impl Row {
-    /// Makes the row say what a client asked of it: the model and the effort,
-    /// when the store carries them. A wish is written on the store and lands
-    /// here, which is where every side reads the agent from — one direction,
-    /// with the row the thing that is read.
+    /// Makes the row say what a client asked of it: the model, or the effort,
+    /// whichever the store carries. Each is one field of the row and each is
+    /// checked on its own — the model against what the settings declare, the
+    /// effort against the model the row already names.
+    ///
+    /// Neither settles the other: no screen offers the two together, so an
+    /// effort falling back on a change of model would be a rule for a case
+    /// nobody has.
     async fn settle(&self, asked: &live::Asked) -> Result<(), RideError> {
-        let model = asked.model.clone();
-        let effort = asked.effort.clone();
-        if model.is_none() && effort.is_none() {
-            return Ok(());
-        }
         let held = record_at(&self.store, &self.home).await?;
-        // What the row already says is nothing to write: the wish and the
-        // fact are one value, so the two agreeing is the wish settled.
-        if held.model == model && held.effort == effort {
+        let mut wrote = held.clone();
+        let mut changed = false;
+        if let Some(asked) = &asked.model
+            && wrote.model.as_deref() != Some(asked.as_str())
+        {
+            self.settings.check_model(Some(asked))?;
+            wrote.model = Some(asked.clone());
+            changed = true;
+        }
+        if let Some(asked) = &asked.effort
+            && wrote.effort.as_deref() != Some(asked.as_str())
+        {
+            self.settings
+                .check_effort(wrote.model.as_deref(), Some(asked.as_str()))?;
+            wrote.effort = Some(asked.clone());
+            changed = true;
+        }
+        if !changed {
             return Ok(());
         }
-        let kept = match &model {
-            Some(model) => {
-                self.settings.check_model(Some(model))?;
-                // An effort the new model does not declare falls back to the
-                // model's own default, which is what a change of model does
-                // anywhere else.
-                let config = self.settings.config();
-                effort.clone().filter(|effort| {
-                    Effort::from_name(effort).is_some_and(|effort| {
-                        config
-                            .model(model)
-                            .is_some_and(|(_, declared)| declared.effort.contains(&effort))
-                    })
-                })
-            }
-            None => {
-                self.settings
-                    .check_effort(held.model.as_deref(), effort.as_deref())?;
-                effort
-            }
-        };
         self.store
             .modify(&self.home.join(AGENT), |agent: &mut agents::Model| {
-                if model.is_some() {
-                    agent.model = model.clone();
-                }
-                agent.effort = kept.clone();
+                *agent = wrote.clone();
                 Ok(())
             })
             .await?
@@ -908,20 +894,6 @@ impl Row {
             })?;
         let _ = self.changes.send(self.id.clone());
         Ok(())
-    }
-
-    /// Writes the row's model and effort into the live store. The write is
-    /// this side's own, so `want` reads it as a state and not as a wish: what
-    /// a client asked for and what the row settled on are one value.
-    async fn publish_row(&self) {
-        if let Ok(held) = record_at(&self.store, &self.home).await {
-            if let Ok(model) = serde_json::to_value(&held.model) {
-                self.ephemeral.set(MODEL, loro::LoroValue::from(model));
-            }
-            if let Ok(effort) = serde_json::to_value(&held.effort) {
-                self.ephemeral.set(EFFORT, loro::LoroValue::from(effort));
-            }
-        }
     }
 }
 

@@ -7,12 +7,8 @@
 //! rewind goes back to, is the client's; it runs the built-in with what it
 //! picked.
 
-use crate::agent_runtime::{InboxItem, SenderInfo};
-use crate::error::RideError;
-use crate::ride::Ride;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Command {
@@ -29,18 +25,6 @@ pub enum Builtin {
     Compact,
     Models,
     Effort,
-}
-
-impl Builtin {
-    /// The line that runs it with no arguments.
-    pub fn line(self) -> String {
-        let name = BUILTINS
-            .iter()
-            .find(|(held, ..)| *held == self)
-            .map(|(_, name, ..)| *name)
-            .expect("every built-in is listed");
-        format!("/{name}")
-    }
 }
 
 /// Each built-in: its name, how it is called, and what it does.
@@ -70,18 +54,6 @@ const BUILTINS: [(Builtin, &str, &str, &str); 4] = [
         "Set how hard the current agent's model thinks",
     ),
 ];
-
-/// What running a command did.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "data", rename_all = "snake_case")]
-pub enum Slashed {
-    /// Something joined the agent's inbox: a template's message, or a
-    /// compaction.
-    Sent,
-    /// An agent was created.
-    Created(String),
-    Done,
-}
 
 /// The built-in commands, in the order they are offered.
 fn commands() -> Vec<Command> {
@@ -127,95 +99,6 @@ impl Slash {
     pub fn list(&self) -> Arc<Vec<Command>> {
         self.commands.clone()
     }
-
-    /// Runs the command `line` names on agent `id` of `ride`. A template's
-    /// message is sent as from `sender`.
-    pub async fn run(
-        &self,
-        ride: &Ride,
-        id: &str,
-        line: &str,
-        sender: Option<SenderInfo>,
-    ) -> Result<Slashed, RideError> {
-        let (name, args) = parse(line).ok_or_else(|| RideError::UnknownCommand {
-            name: line.trim().to_string(),
-        })?;
-        let command = self
-            .list()
-            .iter()
-            .find(|command| command.name == name)
-            .cloned()
-            .ok_or(RideError::UnknownCommand { name })?;
-        let (agent, is_narrator) = match ride.agent(id).await {
-            Ok(agent) => (agent, false),
-            Err(RideError::UnknownAgent { .. }) => (ride.runtime(id).await?, true),
-            Err(err) => return Err(err),
-        };
-        let story_id = id;
-        let builtin = command.kind;
-        let usage = || RideError::Usage {
-            usage: command.usage.clone(),
-        };
-        let mut words = args.split_whitespace();
-        match builtin {
-            Builtin::New => {
-                if is_narrator {
-                    let rec = agent.record().await?;
-                    let story = rec.story_id.as_deref().ok_or_else(|| {
-                        RideError::Corrupt(format!("Narrator {} has no Story", rec.id))
-                    })?;
-                    let created = ride.start_narrator(story, rec.model.as_deref()).await?;
-                    if let Some(name) = words.next() {
-                        ride.narrator(&created.id).await?.rename(name).await?;
-                    }
-                    for card in ride.narrator_characters(story_id).await? {
-                        ride.create_character(
-                            &created.id,
-                            &card.name,
-                            card.persona.as_deref(),
-                            card.attachments.0.clone(),
-                        )
-                        .await?;
-                    }
-                    Ok(Slashed::Created(created.id))
-                } else {
-                    let record = agent.record().await?;
-                    let model = record.model;
-                    let effort = record.effort;
-                    let name = words
-                        .next()
-                        .map_or_else(|| generated("agent"), str::to_string);
-                    let created = ride
-                        .create_agent(&name, model.as_deref(), effort.as_deref(), None)
-                        .await?;
-                    Ok(Slashed::Created(created.id))
-                }
-            }
-            Builtin::Compact => {
-                agent.send(InboxItem::Compaction, sender).await?;
-                Ok(Slashed::Sent)
-            }
-            Builtin::Models => {
-                let model = words.next().ok_or_else(usage)?;
-                agent.set_model(model).await?;
-                Ok(Slashed::Done)
-            }
-            Builtin::Effort => {
-                let effort = match words.next().ok_or_else(usage)? {
-                    "default" => None,
-                    effort => Some(effort),
-                };
-                agent.set_effort(effort).await?;
-                Ok(Slashed::Done)
-            }
-        }
-    }
-}
-
-/// A name for an agent the command did not name.
-fn generated(prefix: &str) -> String {
-    let id = Uuid::new_v4().simple().to_string();
-    format!("{prefix}-{}", &id[..8])
 }
 
 #[cfg(test)]

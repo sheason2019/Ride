@@ -99,11 +99,11 @@ pub fn live_path(agent_id: &str) -> String {
 ///   carries an append, the daemon's own pass on every change and on its
 ///   timer — and no two of them are serialized against each other. A pass
 ///   that starts while another of the same agent is mid-walk would read the
-///   same entries before the first marked them taken, and queue them twice.
-///   A pass that arrives while another runs skips its round; the change or
-///   the timer that follows brings it back.
-/// - the taken mark, and the queue's own idempotence, keep one entry from
-///   being queued twice across passes that do not overlap.
+///   same entries before the first marked them taken, and hand them over
+///   twice. A pass that arrives while another runs skips its round; the
+///   change that follows brings it back.
+/// - the taken mark keeps one entry from being taken in twice across passes
+///   that do not overlap.
 ///
 /// Why skip rather than wait: a waiting pass would hold a stream's frame on
 /// a walk the timer owns, and the pass it waits for marks what it read — the
@@ -137,13 +137,13 @@ fn claim_consuming(agent_id: &str) -> bool {
         .insert(agent_id.to_string())
 }
 
-/// Takes a conversation's inbox in: each message waiting in the document is
-/// queued with the agent under the entry's own id, and the entry is then
+/// Takes a conversation's inbox in: each turn waiting in the document is
+/// handed to the agent under the entry's own id, and the entry is then
 /// marked taken — it waits only for the take-in, whose write takes it out of
-/// the document and carries the message to every side as the document moved.
-/// The client that appended a message has shown it from the moment it landed
-/// in its own copy; this is where that wait ends. A message that cannot
-/// queue stays where it is, waiting for the next pass.
+/// the document and carries the turn to every side as the document moved.
+/// The client that appended it has shown it from the moment it landed in its
+/// own copy; this is where that wait ends. An entry the agent will not take
+/// stays where it is, waiting for the next pass.
 ///
 /// The taken mark is the guard that survives between passes: an entry whose
 /// mark a rewind undid is a message the undo brought back, to be taken in
@@ -235,7 +235,7 @@ async fn take_in(
             true
         }
         Err(err) => {
-            eprintln!("warning: inbox entry {id} of {agent_id} did not queue: {err}");
+            eprintln!("warning: inbox entry {id} of {agent_id} was not taken in: {err}");
             false
         }
     }
@@ -245,10 +245,10 @@ async fn take_in(
 /// themselves.
 ///
 /// 为什么：消费不欠任何连接。一条消息等待被取走，从它进入文档起就是事实，
-/// 与哪个屏幕正开着流无关：流断了、屏幕走了、一次没能排上的（agent 正忙、
-/// 队列拒了），消费都要继续。所以每个打开的会话订阅自己的文档：客户端推
-/// 上来一条，文档动了，订阅唤醒，就地试一遍。没有定时器，没有空转的扫描：
-/// 文档不动，就没有事情要发生。
+/// 与哪个屏幕正开着流无关：流断了、屏幕走了、一次没能排上的（agent 正忙），
+/// 消费都要继续。所以每个打开的会话订阅自己的文档：客户端推上来一条，文档
+/// 动了，订阅唤醒，就地试一遍。没有定时器，没有空转的扫描：文档不动，就没
+/// 有事情要发生。
 ///
 /// 冷 agent 不为订阅而打开：这里只走已打开的。
 pub(crate) fn serve_inboxes(workspace: Arc<Ride>) {
@@ -502,9 +502,6 @@ fn decode(text: &str) -> Result<Vec<u8>, ApiError> {
         .decode(text)
         .map_err(|err| ApiError::Other(format!("conversation: {err}")))
 }
-
-/// A prompt to the agent, from the machine whose token came with it. It is
-/// queued before this answers.
 
 /// What a pull asks for: the version the client holds, its JSON in url-safe
 /// base64, when it holds one. Without one the client holds nothing and is
@@ -1753,8 +1750,8 @@ impl Prompts {
         f(replica)
     }
 
-    /// The same, for a copy this call changes: a command appended, a live
-    /// state applied, a page taken out of the queue.
+    /// The same, for a copy this call changes: an entry appended, a live
+    /// state applied, an entry taken out of the inbox.
     fn on_copy_mut<T>(
         &self,
         agent_id: &str,
