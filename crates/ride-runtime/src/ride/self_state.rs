@@ -330,8 +330,11 @@ impl Ride {
             text,
             updated_at: Utc::now(),
         };
+        // Nothing is broadcast: a listing reads the agent's row and what its
+        // run is doing, and a persona is neither. A subscription on the
+        // document is what hears of this one, and the screen that shows a
+        // persona is the one holding that document.
         self.agent(id).await?.history().set_persona(&state).await?;
-        let _ = self.changes.send(id.to_string());
         Ok(state)
     }
 
@@ -455,8 +458,9 @@ impl Ride {
             created_at,
             updated_at: at,
         };
+        // A listing reads no memory: the tree is the document's, and what
+        // hears of it is a subscription on the document itself.
         runtime.history().put_memory(&node).await?;
-        let _ = self.changes.send(id.to_string());
         Ok(node)
     }
 
@@ -527,7 +531,6 @@ impl Ride {
             ..node.clone()
         };
         runtime.history().put_memory(&moved).await?;
-        let _ = self.changes.send(id.to_string());
         Ok(moved)
     }
 
@@ -551,7 +554,6 @@ impl Ride {
             });
         }
         runtime.history().remove_memory(&node.id).await?;
-        let _ = self.changes.send(id.to_string());
         Ok(())
     }
 

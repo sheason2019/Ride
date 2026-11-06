@@ -685,7 +685,7 @@ impl Replica {
         let _ = write!(
             stamp,
             "{}|{}|{}|{}|",
-            self.inbox().len(),
+            self.view.inbox_count(),
             self.row_len(),
             self.state.status.is_busy(),
             self.state.waiting.is_some()
@@ -699,7 +699,12 @@ impl Replica {
                 &self.state.tool_output,
             )
         );
-        let _ = write!(stamp, "{}|{}|", self.state.tasks.len(), self.inbox().len());
+        let _ = write!(
+            stamp,
+            "{}|{}|",
+            self.state.tasks.len(),
+            self.view.inbox_count()
+        );
         stamp
     }
 

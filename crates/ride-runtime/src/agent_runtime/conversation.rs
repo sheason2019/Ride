@@ -1163,6 +1163,11 @@ impl Conversation {
     pub fn inbox(&self) -> Vec<InboxEntry> {
         inbox_of(&self.doc)
     }
+    /// How many entries the inbox holds: one read of the list's length, where
+    /// reading them all would build the entries to count them.
+    pub fn inbox_count(&self) -> usize {
+        self.doc.get_list(INBOX).len()
+    }
     /// Whether the message `id` still waits in this copy's inbox.
     pub fn inbox_holds(&self, id: &str) -> bool {
         inbox_position_of(&self.doc, id).is_some()
