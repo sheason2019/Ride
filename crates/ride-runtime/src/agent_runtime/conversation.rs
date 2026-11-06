@@ -153,8 +153,9 @@ pub struct Conversation {
     /// lock; `writing` orders the writes themselves.
     snap: Arc<Mutex<Snap>>,
     /// The thread the whole-document write is carried on, out of the
-    /// runtime's way.
-    writer: Writer,
+    /// runtime's way: a copy with no directory has none, since it has
+    /// nothing to write and a thread waiting on nothing is a thread spent.
+    writer: Option<Writer>,
     /// The record being written and the block of it that is streaming: the
     /// containers themselves, held rather than looked for. A token goes into
     /// the text it opened, and nothing is found again to write it.
@@ -374,7 +375,7 @@ impl Conversation {
             dir: None,
             writing: Arc::default(),
             snap: Arc::default(),
-            writer: Writer::start(),
+            writer: None,
             open: Arc::default(),
         })
     }
@@ -404,7 +405,7 @@ impl Conversation {
             dir: Some(dir),
             writing: Arc::default(),
             snap: Arc::default(),
-            writer: Writer::start(),
+            writer: Some(Writer::start()),
             open: Arc::default(),
         };
         // A log a former keeping left beside the snapshot folds into it now:
@@ -578,7 +579,7 @@ impl Conversation {
             dir: Some(dir),
             writing: Arc::default(),
             snap: Arc::default(),
-            writer: Writer::start(),
+            writer: Some(Writer::start()),
             open: Arc::default(),
         };
         conversation.write_durable_now().await
@@ -1170,9 +1171,9 @@ impl Conversation {
             return Ok(());
         };
         let _writer = self.writing.lock().await;
-        self.writer
-            .hand_over_and_wait(self.doc.clone(), dir)
-            .await?;
+        if let Some(writer) = &self.writer {
+            writer.hand_over_and_wait(self.doc.clone(), dir).await?;
+        }
         self.snap.lock().expect("snap lock poisoned").written = Some(Instant::now());
         Ok(())
     }
@@ -1185,7 +1186,9 @@ impl Conversation {
         let Some(dir) = self.dir.clone() else {
             return Ok(());
         };
-        self.writer.hand_over(self.doc.clone(), dir);
+        if let Some(writer) = &self.writer {
+            writer.hand_over(self.doc.clone(), dir);
+        }
         self.snap.lock().expect("snap lock poisoned").written = Some(Instant::now());
         Ok(())
     }
