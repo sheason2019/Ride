@@ -716,9 +716,6 @@ fn check_images(content: &[ContentBlock]) -> Result<(), ServeError> {
 #[derive(Debug)]
 struct Replica {
     view: Conversation,
-    /// How many places the copy was last read at: a length, read from the
-    /// document — one list read, not a copy of the ids.
-    seen: usize,
     /// What the agent is doing right now, as the daemon's ephemeral store
     /// has it.
     live: loro::awareness::EphemeralStore,
@@ -780,7 +777,6 @@ impl Replica {
         // what the daemon stood at, until a frame says otherwise.
         let told = view.version();
         Ok(Self {
-            seen: view.row_count(),
             view,
             live: loro::awareness::EphemeralStore::new(i64::MAX / 2),
             told,
@@ -795,26 +791,7 @@ impl Replica {
     /// a pull and a push are measured from, this copy's own writes being
     /// ahead of it.
     fn apply(&mut self, update: &[u8]) -> Result<(), ApiError> {
-        self.view.apply(update).map_err(settle)?;
-        // Whether the copy's own listing still stands in the document, read
-        // against what this copy holds. The answer is one place and one
-        // length, both already here: asking the document for its whole
-        // listing costs a map lookup per record, and a streamed answer asks
-        // this once a frame.
-        // How many places the copy held before the update, and how many it
-        // holds now: a length is one read of the list, so nothing beside the
-        // document keeps a second count that could go stale.
-        let held = self.seen;
-        let now = self.view.row_count();
-        self.seen = now;
-        if now < held {
-            // Rows went out — written over by a fork, which is the one write
-            // that takes them: no record joined, so there is nothing to hand
-            // a screen. A row's results are read from the document when the
-            // row is drawn, so nothing here has to be kept in step.
-            return Ok(());
-        }
-        Ok(())
+        self.view.apply(update).map_err(settle)
     }
 
     /// What the document holds, as the version vector the daemon's updates
