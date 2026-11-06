@@ -75,6 +75,13 @@ pub struct DelegateTask {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LiveState {
     pub status: Status,
+    /// The model the agent's row names. The daemon writes it so a client
+    /// connecting now sees what the agent runs on without asking the row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// How hard that model thinks; none is the model's own default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// The question the run waits on, when one does. What it asked is in
     /// the row that made the call; only the id is live.
     pub waiting: Option<String>,
@@ -92,6 +99,8 @@ impl Default for LiveState {
     fn default() -> Self {
         Self {
             status: Status::Idle,
+            model: None,
+            effort: None,
             waiting: None,
             commands: Vec::new(),
             returned: BTreeMap::new(),
@@ -108,6 +117,12 @@ impl LiveState {
         let mut state = Self::default();
         if let Some(status) = parse(store, STATUS) {
             state.status = status;
+        }
+        if let Some(model) = parse(store, MODEL) {
+            state.model = Some(model);
+        }
+        if let Some(effort) = parse(store, EFFORT) {
+            state.effort = Some(effort);
         }
         if let Some(waiting) = parse(store, WAITING) {
             state.waiting = Some(waiting);
@@ -136,6 +151,8 @@ impl LiveState {
     /// Writes the whole state into `store`.
     pub fn publish(&self, store: &EphemeralStore) {
         set(store, STATUS, &self.status);
+        set(store, MODEL, &self.model);
+        set(store, EFFORT, &self.effort);
         set(store, WAITING, &self.waiting);
         set(store, RETURNED, &self.returned);
         set(store, TOOL_STARTED, &self.tool_started);
@@ -347,14 +364,40 @@ fn parse<T: DeserializeOwned>(store: &EphemeralStore, key: &str) -> Option<T> {
     serde_json::from_value(serde_json::Value::from(store.get(key)?)).ok()
 }
 
-/// The status a client wrote, when it names a move rather than a state: what
-/// the store says the agent should be doing. The daemon's own projector
-/// writes states, and a state is not a move — reading one back as a wish
+/// What a client asked of the agent, as the store carries it: the move it
+/// named, and the row it wants the agent to have.
+///
+/// The store is one place a wish is written, and a store's writes carry who
+/// wrote them: a state the agent reached is the projector's, and a move is
+/// somebody else's. This reads back only the moves — a state read as a wish
 /// would have the agent answer its own writing.
-pub(crate) fn wanted(store: &EphemeralStore) -> Option<Status> {
-    match parse(store, STATUS)? {
-        status @ (Status::Interrupted | Status::Compacting) => Some(status),
-        _ => None,
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Asked {
+    /// The move a client named: `interrupted`, `compacting`. None when the
+    /// status is a state, or there is none.
+    pub status: Option<Status>,
+    /// The model the agent's row should name.
+    pub model: Option<String>,
+    /// How hard that model should think; none is the model's own default.
+    pub effort: Option<String>,
+}
+
+impl Asked {
+    /// What `store` says a client asked for, read once.
+    pub(crate) fn read(store: &EphemeralStore) -> Self {
+        Self {
+            status: match parse(store, STATUS) {
+                Some(status @ (Status::Interrupted | Status::Compacting)) => Some(status),
+                _ => None,
+            },
+            model: parse(store, MODEL),
+            effort: parse(store, EFFORT),
+        }
+    }
+
+    /// Whether it asks for anything at all.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.status.is_none() && self.model.is_none() && self.effort.is_none()
     }
 }
 

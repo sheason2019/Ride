@@ -202,7 +202,8 @@ impl AgentRuntime {
             .agent_home(id)
             .await?
             .ok_or_else(|| RideError::UnknownAgent { id: id.to_string() })?;
-        let narrator = record_at(&store, &home).await?.is_narrator();
+        let row = record_at(&store, &home).await?;
+        let narrator = row.is_narrator();
         let history = History::open(&home, id).await?;
         let context = history.context().await?;
         let events = broadcast::channel(UPDATES).0;
@@ -276,7 +277,7 @@ impl AgentRuntime {
         // What reads a client's wish is held by the projector, which lives as
         // long as the runtime's events do: the store writes wishes to nobody
         // once it is dropped.
-        runtime.project(ephemeral);
+        runtime.project(ephemeral, row);
         Ok(runtime)
     }
 
@@ -299,10 +300,15 @@ impl AgentRuntime {
 
     /// Keeps the ephemeral store ahead of what the agent does, until it is
     /// dropped.
-    fn project(&self, store: loro::awareness::EphemeralStore) {
+    fn project(&self, store: loro::awareness::EphemeralStore, row: agents::Model) {
         let mut live = live::Live::new(LiveState {
             status: self.agent.status(),
             waiting: self.questions().first().map(|question| question.id.clone()),
+            // What the agent runs on is the row's, and the store says it so a
+            // client connecting now reads it beside everything else without
+            // asking the row.
+            model: row.model.clone(),
+            effort: row.effort.clone(),
             ..Default::default()
         });
         live.publish(&store);
@@ -338,36 +344,51 @@ impl AgentRuntime {
     }
 
     /// What a client asked of the agent arrives on the store too, and the
-    /// status is where it says so: a client that writes `interrupted` wants
-    /// the run stopped, and one that writes `compacting` wants the context
-    /// summarised. Local writes are the projector's own and are left alone;
-    /// an import is somebody else's word, and this is where it is read.
+    /// store is where it says so: a client that writes `interrupted` wants
+    /// the run stopped, one that writes `compacting` wants the context
+    /// summarised, and one that writes a model or an effort wants the agent's
+    /// row to say so. Local writes are the projector's own and are left
+    /// alone; an import is somebody else's word, and this is where it is read.
     ///
-    /// No timestamp and no second field: the status a client writes is what
-    /// it wants, the status the agent reaches is what it is, and the two are
-    /// one value because the agent settles the wish it was given.
+    /// No timestamp and no second field: what a client writes is what it
+    /// wants, what the agent reaches is what it is, and the two are one value
+    /// because the agent settles the wish it was given.
     fn want(&self, store: &loro::awareness::EphemeralStore) -> loro::Subscription {
         let agent = self.agent.clone();
         let live = store.clone();
+        let row = Row {
+            id: self.id.clone(),
+            store: self.store.clone(),
+            home: self.home.clone(),
+            settings: self.configure.settings.clone(),
+            changes: self.changes.clone(),
+            ephemeral: self.ephemeral.clone(),
+        };
         store.subscribe(Box::new(move |event| {
             if event.by != loro::awareness::EphemeralEventTrigger::Import {
                 return true;
             }
-            let Some(status) = live::wanted(&live) else {
-                return true;
-            };
             let agent = agent.clone();
+            let row = row.clone();
+            let asked = live::Asked::read(&live);
             tokio::spawn(async move {
-                match status {
-                    Status::Interrupted => {
-                        agent.interrupt().await;
+                if let Some(status) = asked.status.clone() {
+                    match status {
+                        Status::Interrupted => {
+                            agent.interrupt().await;
+                        }
+                        // A summary is a turn like any other: it waits its turn
+                        // in the inbox, and the run that writes it says so.
+                        Status::Compacting => {
+                            let _ = agent.send(ride_agent::Ask::Compaction).await;
+                        }
+                        _ => {}
                     }
-                    // A summary is a turn like any other: it waits its turn in
-                    // the inbox, and the run that writes it says so.
-                    Status::Compacting => {
-                        let _ = agent.send(ride_agent::Ask::Compaction).await;
-                    }
-                    _ => {}
+                }
+                // The row, from the same store: a model or an effort a client
+                // picked is what the agent's `agent.json` says from now on.
+                if let Err(err) = row.settle(&asked).await {
+                    eprintln!("warning: agent row of {} did not settle: {err}", row.id);
                 }
             });
             true
@@ -798,8 +819,109 @@ impl AgentRuntime {
             .ok_or_else(|| RideError::UnknownAgent {
                 id: self.id.clone(),
             })?;
+        // The store says what the row now says, so a client reading the live
+        // state sees what the agent runs on without asking the row.
+        self.publish_row().await;
         let _ = self.changes.send(self.id.clone());
         Ok(())
+    }
+
+    /// Writes the row's model and effort into the live store. The write is
+    /// this side's own, so `want` reads it as a state and not as a wish: what
+    /// a client asked for and what the row settled on are one value.
+    async fn publish_row(&self) {
+        if let Ok(held) = record_at(&self.store, &self.home).await {
+            if let Ok(model) = serde_json::to_value(&held.model) {
+                self.ephemeral.set(MODEL, loro::LoroValue::from(model));
+            }
+            if let Ok(effort) = serde_json::to_value(&held.effort) {
+                self.ephemeral.set(EFFORT, loro::LoroValue::from(effort));
+            }
+        }
+    }
+}
+
+/// The row of one agent, as the store a client writes can change it: what
+/// settling a wish needs, held on its own because the projector that reads
+/// the wish outlives the runtime's own borrow.
+#[derive(Clone)]
+struct Row {
+    id: String,
+    store: Store,
+    home: std::path::PathBuf,
+    settings: Arc<Settings>,
+    changes: broadcast::Sender<String>,
+    /// The store the row's own facts are written into: what the agent runs
+    /// on is read beside everything else.
+    ephemeral: loro::awareness::EphemeralStore,
+}
+
+impl Row {
+    /// Makes the row say what a client asked of it: the model and the effort,
+    /// when the store carries them. A wish is written on the store and lands
+    /// here, which is where every side reads the agent from — one direction,
+    /// with the row the thing that is read.
+    async fn settle(&self, asked: &live::Asked) -> Result<(), RideError> {
+        let model = asked.model.clone();
+        let effort = asked.effort.clone();
+        if model.is_none() && effort.is_none() {
+            return Ok(());
+        }
+        let held = record_at(&self.store, &self.home).await?;
+        // What the row already says is nothing to write: the wish and the
+        // fact are one value, so the two agreeing is the wish settled.
+        if held.model == model && held.effort == effort {
+            return Ok(());
+        }
+        let kept = match &model {
+            Some(model) => {
+                self.settings.check_model(Some(model))?;
+                // An effort the new model does not declare falls back to the
+                // model's own default, which is what a change of model does
+                // anywhere else.
+                let config = self.settings.config();
+                effort.clone().filter(|effort| {
+                    Effort::from_name(effort).is_some_and(|effort| {
+                        config
+                            .model(model)
+                            .is_some_and(|(_, declared)| declared.effort.contains(&effort))
+                    })
+                })
+            }
+            None => {
+                self.settings
+                    .check_effort(held.model.as_deref(), effort.as_deref())?;
+                effort
+            }
+        };
+        self.store
+            .modify(&self.home.join(AGENT), |agent: &mut agents::Model| {
+                if model.is_some() {
+                    agent.model = model.clone();
+                }
+                agent.effort = kept.clone();
+                Ok(())
+            })
+            .await?
+            .ok_or_else(|| RideError::UnknownAgent {
+                id: self.id.clone(),
+            })?;
+        let _ = self.changes.send(self.id.clone());
+        Ok(())
+    }
+
+    /// Writes the row's model and effort into the live store. The write is
+    /// this side's own, so `want` reads it as a state and not as a wish: what
+    /// a client asked for and what the row settled on are one value.
+    async fn publish_row(&self) {
+        if let Ok(held) = record_at(&self.store, &self.home).await {
+            if let Ok(model) = serde_json::to_value(&held.model) {
+                self.ephemeral.set(MODEL, loro::LoroValue::from(model));
+            }
+            if let Ok(effort) = serde_json::to_value(&held.effort) {
+                self.ephemeral.set(EFFORT, loro::LoroValue::from(effort));
+            }
+        }
     }
 }
 
