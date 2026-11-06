@@ -305,6 +305,11 @@ impl Writer {
 /// The write itself: the document whole, compressed on the way out, to a file
 /// beside the one it replaces and renamed over it once complete — a crash
 /// leaves either the old snapshot or the new one, never half of one.
+///
+/// The export runs on the write thread while the conversation is still being
+/// written, so it reads the document and nothing else. A panic out of it is
+/// said in full below: the reason is the only thing that tells a document
+/// too big to encode from a thread the runtime does not know.
 fn write_document(doc: &LoroDoc, dir: &Path) -> Result<(), RideError> {
     let exported = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         doc.compact_change_store();
@@ -313,7 +318,14 @@ fn write_document(doc: &LoroDoc, dir: &Path) -> Result<(), RideError> {
     let bytes = match exported {
         Ok(Ok(bytes)) => bytes,
         Ok(Err(err)) => return Err(RideError::Corrupt(format!("conversation export: {err}"))),
-        Err(_) => return Err(RideError::Corrupt("the export panicked".into())),
+        Err(panicked) => {
+            let why = panicked
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| panicked.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_else(|| "no message".into());
+            return Err(RideError::Corrupt(format!("the export panicked: {why}")));
+        }
     };
     std::fs::create_dir_all(dir)?;
     let staging = dir.join(format!("{SNAPSHOT}.staging"));
