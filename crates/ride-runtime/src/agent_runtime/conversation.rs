@@ -44,7 +44,6 @@ use base64::Engine;
 use chrono::{DateTime, Utc};
 use loro::{
     Container, ContainerTrait, ExportMode, LoroDoc, LoroList, LoroMap, LoroText, Subscription,
-    VersionVector,
 };
 use ride_ai::{ContentBlock, ImageSource, PromptDelta, Role, Thinking, ToolCall, ToolResult};
 use serde::{Deserialize, Serialize};
@@ -2389,20 +2388,6 @@ fn control_named(name: &str) -> Option<ride_agent::ControlAction> {
         "script_updated" => ride_agent::ControlAction::ScriptUpdated,
         _ => return None,
     })
-}
-
-/// A version vector as the string a client keeps: Loro's own bytes, base64,
-/// so nothing is parsed into a shape and back.
-pub fn version_text(vv: &VersionVector) -> String {
-    base64::engine::general_purpose::STANDARD.encode(vv.encode())
-}
-
-/// The version vector `text` names, when it names one.
-pub fn version_of(text: &str) -> Option<VersionVector> {
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(text)
-        .ok()?;
-    VersionVector::decode(&bytes).ok()
 }
 
 /// The inbox `doc` holds, oldest first.

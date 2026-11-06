@@ -75,7 +75,7 @@ async fn the_selected_stream_reaches_the_screen_as_the_app_listens() {
                 saw_listing = true;
                 break;
             }
-            Part::Moved { .. } | Part::Sync { .. } | Part::Live => continue,
+            Part::Moved { .. } | Part::Live => continue,
         }
     }
     assert!(saw_listing, "the selection tells the screen the listing");
@@ -97,7 +97,7 @@ async fn the_selected_stream_reaches_the_screen_as_the_app_listens() {
                 saw_live = true;
                 break;
             }
-            Part::Moved { .. } | Part::Sync { .. } => continue,
+            Part::Moved { .. } => continue,
         }
     }
     assert!(

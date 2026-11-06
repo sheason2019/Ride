@@ -906,28 +906,9 @@ impl State {
         }
     }
 
-    /// Tells a screen the stream of `agent_id` is not open: what the copy
-    /// holds is all it will hold until the stream comes back.
-    fn publish_offline(&self, agent_id: &str) {
-        self.publish_sync_state(agent_id, false, String::new(), false);
-    }
-
     /// Tells a screen how the copy stands against the version the daemon
     /// named: whether what it holds is that version, and whether the stream
     /// that says so is open.
-    fn publish_sync_state(&self, agent_id: &str, synced: bool, version: String, online: bool) {
-        if !self.listening(agent_id) {
-            return;
-        }
-        if let Some(screens) = lock(&self.screens).as_ref() {
-            let _ = screens.send(Part::Sync {
-                synced,
-                version,
-                online,
-            });
-        }
-    }
-
     /// Tells a screen that the conversation moved, and what of it: whether
     /// the rows it lists are not the ones it held, and which rows' bodies
     /// moved. A screen reads those rows from its own copy of the document and
@@ -1000,7 +981,6 @@ impl State {
 
     /// A broken stream of `agent_id`'s, which reopens unless the error lasts.
     fn agent_stream_broke(&self, agent_id: &str, err: ApiError) {
-        self.publish_offline(agent_id);
         if lock(&self.selected).as_deref() == Some(agent_id) {
             self.set_error(|e| &mut e.agent, Some(err.failure()));
         }
@@ -1226,7 +1206,6 @@ async fn follow(
                         // what the copy lacks — so there is nothing to work
                         // out here, and nothing that a rewind's having cut
                         // the document short used to need.
-                        state.publish_offline(&agent_id);
                         watched = None;
                         tokio::time::sleep(REOPEN).await;
                         if lock(&state.selected).as_deref() == Some(agent_id.as_str()) {

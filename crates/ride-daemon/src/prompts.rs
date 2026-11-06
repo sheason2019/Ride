@@ -1010,15 +1010,6 @@ pub enum Part {
     /// inbox, the questions and the running calls. What it comes to is read
     /// from the store that holds it, where the screen asks for it.
     Live,
-    /// How the copy stands against the version the daemon named: whether it
-    /// holds that version, which version that is, and whether the stream
-    /// saying so is open. The document travels as one update now, so there
-    /// is no part-way to show.
-    Sync {
-        synced: bool,
-        version: String,
-        online: bool,
-    },
 }
 
 /// The live half of a screen: what the agent is doing, as the ephemeral
