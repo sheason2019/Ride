@@ -12,7 +12,7 @@ use ride_ai::{ContentBlock, Role, ToolCall, ToolResult};
 use ride_daemon::prompts::Replica;
 use ride_daemon::view::{self, ChatPart, ChatRow, Running};
 use ride_runtime::store::model::prompts;
-use ride_runtime::{Prompt, State, ToolOutput};
+use ride_runtime::{Prompt, State};
 use uuid::Uuid;
 
 use crate::text::{CONTENT_PAD, blank_line, wrapped};
@@ -217,20 +217,18 @@ impl HistoryList {
             let record = &record;
             // The row's own results, read by the places its calls name: a
             // row costs its own calls, not a walk of the whole conversation.
-            let (recorded, running_now) = replica.results_at(index);
-            // What the row's own calls answered: the recorded results, and
-            // those a running batch returned before its turn is written.
-            let mut answers: Answers = Answers::new();
-            for result in recorded.iter().chain(running_now.iter().copied()) {
-                answers.entry(result.tool_use_id.as_str()).or_insert(result);
-            }
-            let row_answers = view::answers(recorded.iter(), running_now);
+            // A call still running is one of them — its result is a record
+            // that has not answered yet.
+            let recorded = replica.results_at(index);
+            let answers: Answers = recorded
+                .iter()
+                .map(|result| (result.tool_use_id.as_str(), result))
+                .collect();
+            let row_answers = view::answers(recorded.iter(), []);
             let version = record_version(
                 record,
                 &answers,
-                &replica.state().tool_output,
-                &live.tool_started,
-                &live.returned,
+                &live.running,
                 index + 1 == len,
                 live.waiting.is_some(),
             );
@@ -249,8 +247,7 @@ impl HistoryList {
                 self.rows.remove(&record.id);
             }
             let running = Running {
-                started: &live.tool_started,
-                output: &live.tool_output,
+                calls: live.running.clone(),
                 waiting: live.waiting.is_some(),
             };
             self.push_row(
@@ -355,9 +352,7 @@ impl HistoryList {
 fn record_version(
     record: &prompts::Model,
     answers: &Answers,
-    streamed: &BTreeMap<String, ToolOutput>,
-    started: &BTreeMap<String, chrono::DateTime<chrono::Utc>>,
-    returned: &[ToolResult],
+    running_calls: &BTreeMap<String, ride_runtime::RunningCall>,
     last: bool,
     waiting: bool,
 ) -> u64 {
@@ -368,9 +363,7 @@ fn record_version(
         }) => answer_version(
             content,
             answers,
-            streamed,
-            started,
-            returned,
+            running_calls,
             record.thinking_started_at.map(|started| {
                 (
                     started,
@@ -390,9 +383,7 @@ fn record_version(
 fn answer_version(
     content: &[ContentBlock],
     answers: &Answers,
-    streamed: &BTreeMap<String, ToolOutput>,
-    started: &BTreeMap<String, chrono::DateTime<chrono::Utc>>,
-    returned: &[ToolResult],
+    running_calls: &BTreeMap<String, ride_runtime::RunningCall>,
     thinking: Option<(
         chrono::DateTime<chrono::Utc>,
         Option<chrono::DateTime<chrono::Utc>>,
@@ -430,20 +421,16 @@ fn answer_version(
             let failed = answers
                 .get(id.as_str())
                 .is_some_and(|result| result.is_error);
-            // A result that already came back, before its turn is recorded.
-            let early = returned
-                .iter()
-                .find(|result| result.tool_use_id == *id)
-                .map(|result| result.is_error);
-            let s = streamed.get(id);
-            let running = !answered && started.contains_key(id.as_str());
+            // A call still running is one whose result has not answered: what
+            // it printed, and when it began, are its own record's.
+            let s = running_calls.get(id);
+            let running = !answered && s.is_some();
             (
                 answered,
                 failed,
-                early,
                 s.map(|s| s.stdout.len()),
                 s.map(|s| s.stderr.len()),
-                started.get(id.as_str()),
+                s.and_then(|s| s.started_at),
                 running.then_some(clock),
             )
                 .hash(&mut h);
@@ -1083,15 +1070,7 @@ mod tests {
             record
         };
         let version = |record: &prompts::Model| {
-            record_version(
-                record,
-                &HashMap::new(),
-                &BTreeMap::new(),
-                &BTreeMap::new(),
-                &[],
-                true,
-                false,
-            )
+            record_version(record, &HashMap::new(), &BTreeMap::new(), true, false)
         };
         // A record the run has left reads no clock, whether it kept when its
         // thought gave way or not: both versions hold still, and equal.

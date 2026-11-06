@@ -22,13 +22,11 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use base64::Engine;
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use ride_ai::{ContentBlock, ImageSource, ToolResult};
 use ride_runtime::ask::AskAnswer;
 use ride_runtime::store::model::prompts;
-use ride_runtime::{
-    ControlAction, Conversation, InboxItem, LiveState, Prompt, Ride, RideError, ToolOutput,
-};
+use ride_runtime::{ControlAction, Conversation, InboxItem, LiveState, Prompt, Ride, RideError};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -659,11 +657,7 @@ impl Replica {
         let _ = write!(
             stamp,
             "{}|",
-            crate::view::calls_revision(
-                &self.state.returned,
-                &self.state.tool_started,
-                &self.state.tool_output,
-            )
+            crate::view::calls_revision(&self.running_calls())
         );
         let _ = write!(stamp, "{}|", self.view.inbox_count());
         stamp
@@ -677,22 +671,20 @@ impl Replica {
             busy: self.status().is_busy(),
             started: self.row_len() > 0,
             menu: crate::commands::Menu::new(ride_runtime::slash::commands()),
-            calls_revision: crate::view::calls_revision(
-                &self.state.returned,
-                &self.state.tool_started,
-                &self.state.tool_output,
-            ),
-            returned: self.state.returned.values().cloned().collect(),
-            tool_started: self.state.tool_started.clone(),
-            tool_output: self.state.tool_output.clone(),
+            calls_revision: crate::view::calls_revision(&self.running_calls()),
+            running: self.running_calls(),
         }
     }
 
-    /// What a row draws of the live state beside it, borrowed.
-    pub fn running(&self) -> crate::view::Running<'_> {
+    /// The calls the document says are still running, by call id.
+    fn running_calls(&self) -> std::collections::BTreeMap<String, ride_runtime::RunningCall> {
+        self.view.running_calls()
+    }
+
+    /// What a row draws of the running calls beside it.
+    pub fn running(&self) -> crate::view::Running {
         crate::view::Running {
-            started: &self.state.tool_started,
-            output: &self.state.tool_output,
+            calls: self.running_calls(),
             waiting: self.state.waiting.is_some(),
         }
     }
@@ -713,11 +705,10 @@ impl Replica {
         Some((self.view.record_at(at)?, self.view.row_count()))
     }
 
-    /// The results the calls of the row at `at` answered, and those a running
-    /// batch has returned but not yet recorded.
-    pub fn results_at(&self, at: usize) -> (Vec<ToolResult>, Vec<&ToolResult>) {
-        let recorded: Vec<ToolResult> = self
-            .view
+    /// The results the calls of the row at `at` answered: a running call's
+    /// result is a record too, so what a screen draws is all here.
+    pub fn results_at(&self, at: usize) -> Vec<ToolResult> {
+        self.view
             .results_of(at)
             .into_iter()
             .flat_map(|record| match record.prompt {
@@ -731,9 +722,7 @@ impl Replica {
                     .collect::<Vec<_>>(),
                 _ => Vec::new(),
             })
-            .collect();
-        let running = self.state.returned.values().collect();
-        (recorded, running)
+            .collect()
     }
 
     /// One page of the save's log, newest first, from the copy held.
@@ -995,16 +984,11 @@ pub struct LiveData {
     /// What a row drawing the running calls depends on: a screen reads that
     /// row again when this moves.
     pub calls_revision: String,
-    /// Results the running tools already returned, before their turn is
-    /// recorded.
+    /// The calls still running: a result that has not answered yet, with
+    /// what it has printed. It is the document's, so a screen draws a card
+    /// that has not answered from the conversation itself.
     #[serde(skip)]
-    pub returned: Vec<ToolResult>,
-    /// When the tools now running began, by call id.
-    #[serde(skip)]
-    pub tool_started: BTreeMap<String, DateTime<Utc>>,
-    /// What the running tools print, by call id.
-    #[serde(skip)]
-    pub tool_output: BTreeMap<String, ToolOutput>,
+    pub running: BTreeMap<String, ride_runtime::RunningCall>,
 }
 
 /// The prompts of a daemon's agents. Built by the client and held as one of
@@ -1376,13 +1360,10 @@ impl Prompts {
         // record stands at, so nothing is looked up by id.
         let mut records = vec![record];
         records.extend(replica.view().results_of(index));
-        // A row reads the live state beside it, not a copy of it: this runs
-        // once per row drawn, on the screen's own thread, and building the
-        // state whole would clone every tool's output for every row.
-        let answers = crate::view::answers(
-            crate::view::record_results(&records),
-            replica.state().returned.values(),
-        );
+        // What the row's calls answered is the conversation's own: a result
+        // is a record from the moment its call starts, so nothing is read
+        // beside the document.
+        let answers = crate::view::answers(crate::view::record_results(&records), []);
         let running = replica.running();
         let paths = media_paths(&records);
         // The sizes come from the media files this client keeps: a picture's
@@ -1831,24 +1812,39 @@ mod tests {
         let mut history = history_of(&[record(1, Role::User, "one")]);
         assert_ne!(history.live_stamp(), settled, "a row arrived");
 
-        // A call that started, which the screen draws beside the rows.
+        // A call that started, and what it printed: the result is a record
+        // of the conversation while the call runs, so a copy holding it draws
+        // the call, and the stamp of what a screen draws moves with it.
         let with_row = history.live_stamp();
-        history.state.tool_started.insert(
-            "c1".into(),
-            chrono::DateTime::<Utc>::from_timestamp_millis(1).unwrap(),
+        let running = history_of(&[record(1, Role::User, "one"), printing("c1", "hi")]);
+        assert_ne!(running.live_stamp(), with_row, "a call a screen draws");
+        assert_eq!(
+            running.running().calls.keys().collect::<Vec<_>>(),
+            ["c1"],
+            "the running call is read off the document"
         );
-        assert_ne!(history.live_stamp(), with_row, "a call started");
+    }
 
-        // What that call printed.
-        let with_call = history.live_stamp();
-        history.state.tool_output.insert(
-            "c1".into(),
-            ToolOutput {
-                stdout: "hi".into(),
-                stderr: String::new(),
-            },
-        );
-        assert_ne!(history.live_stamp(), with_call, "a call printed");
+    /// The result of the call `tool_use_id`, as the run appends it while the
+    /// call is still going: a record that has not answered, carrying what the
+    /// call has printed.
+    fn printing(tool_use_id: &str, printed: &str) -> prompts::Model {
+        let mut record = record(9, Role::ToolResult, "");
+        record.prompt = Prompt::Provider(ride_ai::Prompt::new(
+            Role::ToolResult,
+            vec![ContentBlock::ToolResult(ride_ai::ToolResult {
+                tool_use_id: tool_use_id.into(),
+                name: "bash".into(),
+                content: vec![ContentBlock::Text {
+                    text: printed.into(),
+                }],
+                is_error: false,
+                started_at: Some(chrono::Utc::now()),
+                ended_at: None,
+            })],
+        ));
+        record.state = ride_runtime::State::Writing;
+        record
     }
 
     #[test]
@@ -1863,27 +1859,16 @@ mod tests {
     #[test]
     fn a_screen_carries_the_live_state_as_it_is() {
         let mut history = history_of(&[]);
-        let mut live = LiveState {
+        history.set_state(LiveState {
             waiting: Some("q1".into()),
             ..Default::default()
-        };
-        live.tool_started
-            .insert("call-1".into(), chrono::Utc::now());
-        live.returned.insert(
-            "call-2".into(),
-            ToolResult {
-                tool_use_id: "call-2".into(),
-                name: "bash".into(),
-                content: vec![],
-                is_error: false,
-                ..Default::default()
-            },
-        );
-        history.set_state(live);
+        });
         let live = history.live_data();
         assert_eq!(live.waiting.as_deref(), Some("q1"));
-        assert_eq!(live.tool_started.len(), 1);
-        assert_eq!(live.returned.len(), 1);
+        assert!(
+            live.running.is_empty(),
+            "nothing runs in a conversation whose calls all answered"
+        );
     }
 
     /// One reply, counted: a text increment and a finish, as an endpoint

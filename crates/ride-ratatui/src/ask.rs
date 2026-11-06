@@ -39,10 +39,9 @@ pub fn waiting(replica: Option<&Replica>) -> Option<WaitingAsk> {
     let index = len.checked_sub(1)?;
     let (record, len) = history.row_at(index)?;
     // The last row's own results, read by the places its calls name.
-    let (recorded, other) = history.results_at(index);
+    let recorded = history.results_at(index);
     let results: std::collections::HashMap<&str, &ride_ai::ToolResult> = recorded
         .iter()
-        .chain(other.iter().copied())
         .map(|result| (result.tool_use_id.as_str(), result))
         .collect();
     let record = &record;
@@ -50,10 +49,9 @@ pub fn waiting(replica: Option<&Replica>) -> Option<WaitingAsk> {
         .into_iter()
         .filter_map(|call| results.get(call).copied())
         .collect();
-    let answers = view::answers(held, &live.returned);
+    let answers = view::answers(held, []);
     let running = view::Running {
-        started: &live.tool_started,
-        output: &live.tool_output,
+        calls: live.running.clone(),
         waiting: true,
     };
     let row = view::row(

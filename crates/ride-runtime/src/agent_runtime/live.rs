@@ -1,99 +1,52 @@
 //! What an agent is doing right now, as its document's ephemeral store keeps
-//! it: the status, the question waiting and what its tools did.
+//! it: the question a run waits on.
 //!
 //! None of this is persisted. A client reads the whole store when it
 //! connects and then whatever changes; the durable half of the agent — its
-//! conversation, and the answer being written — is the document itself. The
-//! messages waiting to be taken in are the document's too: its inbox holds
-//! them, and the live store says nothing of them.
-//!
-//! What a running tool prints is kept a call to a key: `tool_output` names
-//! the calls printing now, and each call's own key holds what it printed, so
-//! a chunk rewrites that one call rather than all of them.
+//! conversation, the answer being written, what a running tool printed and
+//! the state a run reached — is the document itself. A tool's output is the
+//! result record its call opened: it is written there as the call runs, so a
+//! screen draws a call that has not answered from the conversation, and
+//! nothing beside it says what is running.
 
 use super::AgentRuntimeEvent;
-use crate::tools::ToolOutputDelta;
-use chrono::{DateTime, Utc};
 use loro::awareness::EphemeralStore;
 use ride_agent::Status;
-use ride_ai::ToolResult;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::collections::{BTreeMap, BTreeSet};
-use std::time::{Duration, Instant};
 
 /// The question the run waits on, when one does: its id.
 pub const WAITING: &str = "waiting";
-/// What the running batch's calls returned, by call id.
-pub const RETURNED: &str = "returned";
-/// When the calls now running began, by call id.
-pub const TOOL_STARTED: &str = "tool_started";
-/// The calls printing now, by call id: each one's output is a key of its own.
-pub const TOOL_OUTPUT: &str = "tool_output";
 
-/// How often what a running tool prints goes out: often enough to read,
-/// rarely enough that the whole of it is not sent per chunk.
-const STREAM: Duration = Duration::from_millis(80);
-
-/// What one running tool has printed so far.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ToolOutput {
+/// A tool call running now, as the document keeps it: the result record that
+/// has not answered yet, with what it has printed. A screen draws the card of
+/// a call that has not answered from this, and the settled record once it
+/// has — both are the conversation's.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunningCall {
+    pub started_at: Option<chrono::DateTime<chrono::Utc>>,
     pub stdout: String,
     pub stderr: String,
 }
 
 /// The live state of one agent: what its ephemeral store holds.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct LiveState {
     /// The question the run waits on, when one does. What it asked is in
     /// the row that made the call; only the id is live.
     pub waiting: Option<String>,
-    pub returned: BTreeMap<String, ToolResult>,
-    pub tool_started: BTreeMap<String, DateTime<Utc>>,
-    pub tool_output: BTreeMap<String, ToolOutput>,
-}
-
-impl Default for LiveState {
-    fn default() -> Self {
-        Self {
-            waiting: None,
-            returned: BTreeMap::new(),
-            tool_started: BTreeMap::new(),
-            tool_output: BTreeMap::new(),
-        }
-    }
 }
 
 impl LiveState {
     /// The state held by `store`, as a client reads it.
     pub fn read(store: &EphemeralStore) -> Self {
-        let mut state = Self::default();
-        if let Some(waiting) = parse(store, WAITING) {
-            state.waiting = Some(waiting);
+        Self {
+            waiting: parse(store, WAITING),
         }
-        if let Some(returned) = parse(store, RETURNED) {
-            state.returned = returned;
-        }
-        if let Some(tool_started) = parse(store, TOOL_STARTED) {
-            state.tool_started = tool_started;
-        }
-        let printing: Vec<String> = parse(store, TOOL_OUTPUT).unwrap_or_default();
-        for tool_use_id in printing {
-            if let Some(output) = parse(store, &output_key(&tool_use_id)) {
-                state.tool_output.insert(tool_use_id, output);
-            }
-        }
-        state
     }
 
     /// Writes the whole state into `store`.
     pub fn publish(&self, store: &EphemeralStore) {
         set(store, WAITING, &self.waiting);
-        set(store, RETURNED, &self.returned);
-        set(store, TOOL_STARTED, &self.tool_started);
-        set(store, TOOL_OUTPUT, &printing(&self.tool_output));
-        for (tool_use_id, output) in &self.tool_output {
-            set(store, &output_key(tool_use_id), output);
-        }
     }
 }
 
@@ -101,18 +54,11 @@ impl LiveState {
 /// what moved into the store.
 pub(crate) struct Live {
     state: LiveState,
-    /// What the tools printed that has not gone out yet, by call id.
-    tool_dirty: BTreeSet<String>,
-    tool_at: Instant,
 }
 
 impl Live {
     pub(crate) fn new(state: LiveState) -> Self {
-        Self {
-            state,
-            tool_dirty: BTreeSet::new(),
-            tool_at: Instant::now(),
-        }
+        Self { state }
     }
 
     /// Writes the whole state, so a client connecting now has all of it.
@@ -122,65 +68,6 @@ impl Live {
 
     pub(crate) fn apply(&mut self, event: &AgentRuntimeEvent, store: &EphemeralStore) {
         match event {
-            // What the agent is handed and what it takes in are the agent's
-            // own, and what a message waits in is the document's inbox:
-            // neither is this store's to say.
-            AgentRuntimeEvent::Queued(_) | AgentRuntimeEvent::TookIn(_) => {}
-            AgentRuntimeEvent::Withdrew(_) => {}
-            AgentRuntimeEvent::ToolOutputDelta { tool_use_id, delta } => {
-                let output = self
-                    .state
-                    .tool_output
-                    .entry(tool_use_id.clone())
-                    .or_default();
-                match delta {
-                    ToolOutputDelta::Stdout(chunk) => output.stdout.push_str(chunk),
-                    ToolOutputDelta::Stderr(chunk) => output.stderr.push_str(chunk),
-                }
-                self.tool_dirty.insert(tool_use_id.clone());
-                if self.tool_at.elapsed() >= STREAM {
-                    self.flush_tools(store, false);
-                }
-            }
-            AgentRuntimeEvent::ToolStarted { tool_use_id, at } => {
-                self.state.tool_started.insert(tool_use_id.clone(), *at);
-                set(store, TOOL_STARTED, &self.state.tool_started);
-            }
-            AgentRuntimeEvent::ToolDone(result) => {
-                self.state.tool_started.remove(&result.tool_use_id);
-                self.state
-                    .returned
-                    .insert(result.tool_use_id.clone(), result.clone());
-                set(store, TOOL_STARTED, &self.state.tool_started);
-                set(store, RETURNED, &self.state.returned);
-                self.flush_tools(store, true);
-            }
-            AgentRuntimeEvent::Status(status) => {
-                // The state itself is the document's now. What is left here is
-                // what the store alone holds, and a run that stopped clears it.
-                if !status.is_busy() {
-                    self.flush_tools(store, true);
-                    self.state.returned.clear();
-                    self.state.tool_started.clear();
-                    self.clear_tools(store);
-                    set(store, RETURNED, &self.state.returned);
-                    set(store, TOOL_STARTED, &self.state.tool_started);
-                }
-            }
-            AgentRuntimeEvent::Recorded(_) => {
-                // A record joining the conversation ends the turn before it.
-                if !self.state.tool_started.is_empty() {
-                    self.state.tool_started.clear();
-                    set(store, TOOL_STARTED, &self.state.tool_started);
-                }
-            }
-            AgentRuntimeEvent::HeadMoved { .. } => {
-                self.state.returned.clear();
-                self.state.tool_started.clear();
-                self.clear_tools(store);
-                set(store, RETURNED, &self.state.returned);
-                set(store, TOOL_STARTED, &self.state.tool_started);
-            }
             AgentRuntimeEvent::Question(question) => {
                 self.state.waiting = Some(question.id.clone());
                 set(store, WAITING, &self.state.waiting);
@@ -191,72 +78,28 @@ impl Live {
                     set(store, WAITING, &self.state.waiting);
                 }
             }
-            // What the answer being written comes to is the document's, not
-            // this store's.
-            AgentRuntimeEvent::PromptDelta(_) | AgentRuntimeEvent::Thinking { .. } => {}
+            // Everything else is the document's: what a run reaches, what a
+            // tool prints, what joined the conversation and what waits in its
+            // inbox are all written where every side reads them.
+            _ => {}
         }
     }
 
-    /// Sends what the tools printed since it last went out: one key a call,
-    /// and the calls printing now when that changed.
-    fn flush_tools(&mut self, store: &EphemeralStore, force: bool) {
-        if !(force || !self.tool_dirty.is_empty()) {
-            return;
-        }
-        for tool_use_id in std::mem::take(&mut self.tool_dirty) {
-            match self.state.tool_output.get(&tool_use_id) {
-                Some(output) => set(store, &output_key(&tool_use_id), output),
-                None => store.delete(&output_key(&tool_use_id)),
-            }
-        }
-        set(store, TOOL_OUTPUT, &printing(&self.state.tool_output));
-        self.tool_at = Instant::now();
-    }
-
-    /// Drops what the tools printed, its keys with it.
-    fn clear_tools(&mut self, store: &EphemeralStore) {
-        for tool_use_id in self.state.tool_output.keys() {
-            store.delete(&output_key(tool_use_id));
-        }
-        self.state.tool_output.clear();
-        self.tool_dirty.clear();
-        store.delete(TOOL_OUTPUT);
-    }
-
-    /// The projector fell behind and lost events: what its tools printed can
-    /// no longer be trusted, so it goes until the next call prints again.
-    /// The status and the waiting question are rewritten from the agent
-    /// itself — the authority the lost events only told of — for the events
-    /// that moved them cannot be waited on to come again: a run that ended
-    /// in what was missed leaves its busy standing forever otherwise.
-    pub(crate) fn lost(&mut self, store: &EphemeralStore, status: Status, waiting: Option<String>) {
-        if !self.state.tool_output.is_empty() {
-            self.clear_tools(store);
-        }
-        self.tool_dirty.clear();
-        // An end the store never heard would have cleared these with it.
-        let busy = status.is_busy();
-        if !busy {
-            self.state.returned.clear();
-            self.state.tool_started.clear();
-            set(store, RETURNED, &self.state.returned);
-            set(store, TOOL_STARTED, &self.state.tool_started);
-        }
+    /// The projector fell behind and lost events. The question waiting is
+    /// rewritten from the agent itself — the authority the lost events only
+    /// told of — for the event that moved it cannot be waited on to come
+    /// again.
+    pub(crate) fn lost(
+        &mut self,
+        store: &EphemeralStore,
+        _status: Status,
+        waiting: Option<String>,
+    ) {
         if self.state.waiting != waiting {
             self.state.waiting = waiting;
             set(store, WAITING, &self.state.waiting);
         }
     }
-}
-
-/// The key what one running call prints is kept under.
-fn output_key(tool_use_id: &str) -> String {
-    format!("{TOOL_OUTPUT}/{tool_use_id}")
-}
-
-/// The calls printing now, oldest call id first.
-fn printing(output: &BTreeMap<String, ToolOutput>) -> Vec<String> {
-    output.keys().cloned().collect()
 }
 
 fn set<T: Serialize>(store: &EphemeralStore, key: &str, value: &T) {
@@ -290,33 +133,24 @@ mod tests {
             &store,
         );
         let read = LiveState::read(&store);
-        // The state is the document's, so the store says nothing of it; what
-        // it holds is what only it holds.
+        // The state is the document's, so the store says nothing of it.
         assert_eq!(read.waiting, None);
     }
 
     #[test]
-    fn what_a_tool_prints_is_a_key_of_its_own() {
+    fn the_question_a_run_waits_on_is_the_stores_own() {
         let store = store();
         let mut live = Live::new(LiveState::default());
         live.apply(
-            &AgentRuntimeEvent::ToolOutputDelta {
-                tool_use_id: "c1".into(),
-                delta: ToolOutputDelta::Stdout("one".into()),
-            },
+            &AgentRuntimeEvent::Question(crate::ask::UserQuestion {
+                id: "q1".into(),
+                agent_id: "main".into(),
+                questions: Vec::new(),
+            }),
             &store,
         );
-        live.apply(
-            &AgentRuntimeEvent::ToolOutputDelta {
-                tool_use_id: "c2".into(),
-                delta: ToolOutputDelta::Stdout("two".into()),
-            },
-            &store,
-        );
-        live.flush_tools(&store, true);
-        let read = LiveState::read(&store);
-        assert_eq!(read.tool_output.len(), 2);
-        assert_eq!(read.tool_output["c1"].stdout, "one");
-        assert_eq!(read.tool_output["c2"].stdout, "two");
+        assert_eq!(LiveState::read(&store).waiting.as_deref(), Some("q1"));
+        live.apply(&AgentRuntimeEvent::QuestionDone { id: "q1".into() }, &store);
+        assert_eq!(LiveState::read(&store).waiting, None);
     }
 }
