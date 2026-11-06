@@ -44,11 +44,6 @@ const REOPEN: Duration = Duration::from_millis(500);
 /// this is taken down, wherever its socket stands.
 const HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// How long the watched agent's stream may keep quiet before the copy is
-/// checked against the version the stream last named. A frame's arrival runs
-/// the check; a stream that says nothing runs it for just as long.
-const QUIET: Duration = Duration::from_secs(5);
-
 /// How long [`DaemonClient::probe`] waits for a daemon to answer.
 const PROBE_WAIT: Duration = Duration::from_secs(5);
 
@@ -479,10 +474,6 @@ struct State {
     /// Each part as last handed out: one that comes to the same is not
     /// handed out again.
     sent: Mutex<Sent>,
-    /// The version of the selected agent's conversation the stream last
-    /// named: what an ending and a silence are checked against, for the
-    /// check a frame brings only runs while frames come.
-    watched_vv: Mutex<Option<String>>,
     /// The version the daemon last named: what the syncer aims at. A frame
     /// only writes it down and wakes the syncer; nothing waits on the stream
     /// for a pull or a push to finish, so a slow transfer never stalls the
@@ -525,7 +516,6 @@ impl Default for State {
             following: AtomicBool::new(true),
             screens: Mutex::new(None),
             sent: Mutex::new(Sent::default()),
-            watched_vv: Mutex::new(None),
             target: Mutex::new(None),
             syncing: AtomicBool::new(false),
             cache: None,
@@ -1192,9 +1182,6 @@ async fn follow(
     // caller waiting for it.
     let (written, mut writes) = mpsc::unbounded_channel::<String>();
     prompts.watch_writes(written);
-    // The stream's quiet, rearmed by every frame: what runs the version
-    // check when no frame comes to run it.
-    let mut quiet = Box::pin(tokio::time::sleep(QUIET));
     loop {
         tokio::select! {
             Some(agent_id) = selected.recv() => {
@@ -1202,10 +1189,6 @@ async fn follow(
                     let steps = domains.prompts.events(&id);
                     (id, steps)
                 });
-                *lock(&state.watched_vv) = None;
-                quiet
-                    .as_mut()
-                    .reset(tokio::time::Instant::now() + QUIET);
             }
             Some(change) = changes.next() => match change {
                 Ok(change) => state.apply_change(&change),
@@ -1232,9 +1215,6 @@ async fn follow(
                 });
             }
             (agent_id, step) = next_step(&mut watched) => {
-                if step.is_some() {
-                    quiet.as_mut().reset(tokio::time::Instant::now() + QUIET);
-                }
                 match step {
                     Some(Ok(step)) => {
                         State::apply_step(state.clone(), &agent_id, step, &prompts).await;
@@ -1252,8 +1232,6 @@ async fn follow(
                         if lock(&state.selected).as_deref() == Some(agent_id.as_str()) {
                             watched =
                                 Some((agent_id.clone(), domains.prompts.events(&agent_id)));
-                        } else {
-                            *lock(&state.watched_vv) = None;
                         }
                     }
                 }
