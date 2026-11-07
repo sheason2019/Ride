@@ -5,46 +5,18 @@ import 'package:ride_gui/src/rust/api.dart' as rust;
 
 import 'support/view.dart';
 
-/// A handle that says how often each of its fields was asked for: reading a
-/// field crosses into the client's own copy, and a row that asked again on
-/// every frame read what it already held.
+/// A handle that says how often its whole shape was asked for: reading it
+/// crosses into the client's own copy, and a row that asked again on every
+/// frame read what it already held.
 class CountingRow extends FakeRow {
   CountingRow({required super.rowId, super.rowRole});
 
-  int ids = 0;
-  int roles = 0;
-  int partCalls = 0;
-  int imageCalls = 0;
-  int senderCalls = 0;
+  int shapes = 0;
 
   @override
-  String id() {
-    ids++;
-    return super.id();
-  }
-
-  @override
-  String role() {
-    roles++;
-    return super.role();
-  }
-
-  @override
-  List<rust.PartView> parts() {
-    partCalls++;
-    return super.parts();
-  }
-
-  @override
-  List<rust.ImageRef> images() {
-    imageCalls++;
-    return super.images();
-  }
-
-  @override
-  rust.SenderRef? sender() {
-    senderCalls++;
-    return super.sender();
+  rust.RowShape? shape() {
+    shapes++;
+    return super.shape();
   }
 }
 
@@ -78,14 +50,8 @@ void main() {
 
     await tester.pumpWidget(page(ride, row));
     await tester.pumpAndSettle();
-    final afterFirst = (
-      ids: row.ids,
-      roles: row.roles,
-      parts: row.partCalls,
-      images: row.imageCalls,
-      sender: row.senderCalls,
-    );
-    expect(afterFirst.ids, 1, reason: 'the id is read once');
+    final afterFirst = row.shapes;
+    expect(afterFirst, 1, reason: 'the shape is read once');
 
     // Frames that draw the same row again — a scroll, a neighbour that grew,
     // a theme change — are frames that draw what was already read.
@@ -96,13 +62,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(
-      (
-        ids: row.ids,
-        roles: row.roles,
-        parts: row.partCalls,
-        images: row.imageCalls,
-        sender: row.senderCalls,
-      ),
+      row.shapes,
       afterFirst,
       reason: 'a redrawn row asked its handle for nothing new',
     );
@@ -121,10 +81,10 @@ void main() {
 
     await tester.pumpWidget(page(ride, row));
     await tester.pumpAndSettle();
-    expect(row.ids, 1);
+    expect(row.shapes, 1);
 
     await tester.pumpWidget(page(ride, row, read: 1));
     await tester.pumpAndSettle();
-    expect(row.ids, 2, reason: 'the row that moved is read');
+    expect(row.shapes, 2, reason: 'the row that moved is read');
   });
 }

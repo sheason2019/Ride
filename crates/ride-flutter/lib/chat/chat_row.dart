@@ -78,14 +78,14 @@ class _ChatRowState extends State<ChatRow> {
   }
 
   void _readHandle() {
-    final row = widget.row;
-    _id = row.id();
-    _role = row.role();
-    _parts = row.parts();
-    _images = row.images();
-    final sender = row.sender();
-    _sender = _senderLine(sender);
-    _senderLabel = sender?.label();
+    final shape = widget.row.shape();
+    if (shape == null) return;
+    _id = shape.id;
+    _role = shape.role;
+    _parts = shape.parts;
+    _images = shape.images;
+    _sender = _senderLine(shape.sender);
+    _senderLabel = shape.sender?.label();
   }
 
   @override

@@ -140,6 +140,10 @@ class Ride extends ChangeNotifier {
   /// precedes it.
   bool? _streamBusy;
 
+  /// The listing length the last move named: what tells a token (the length
+  /// unchanged) from a row joining or a rewind (the length moved).
+  int? _listing;
+
   /// Thinking blocks the user opened, by "row:block".
   final Set<String> _openThinking = {};
 
@@ -904,26 +908,32 @@ class Ride extends ChangeNotifier {
     if (historyReady && !chatAtEnd && _hold(event)) return;
     // A move that changed the listing is news for the whole screen, and it is
     // told here. A token told the row it landed in already, and there is
-    // nothing else in it: the frame is not rebuilt for one.
+    // nothing else in it: the frame is not rebuilt for one. Whether it is a
+    // token is read before the move is applied — applying it is what writes
+    // the listing the comparison stands on.
+    final rowsOnly = _rowsOnly(event);
     _apply(event);
-    if (!_rowsOnly(event)) notifyListeners();
+    if (!rowsOnly) notifyListeners();
   }
 
   /// Whether [event] has a channel of its own, and the frame around the rows
   /// does not need to hear it: a token of an answer.
   ///
   /// The row that holds the record is told by its own watch, and its content
-  /// is drawn from that. Nothing else is waiting on the news — the count of
-  /// rows is read from the copy, and a token adds no row — so rebuilding the
-  /// frame for it is work with no reader. Every listener of this ride is the
-  /// whole screen, and one rebuild of it measured 30ms: a token a frame at
-  /// that price is a second of stall in an answer of thirty.
-  static bool _rowsOnly(Map<String, dynamic> event) {
+  /// is drawn from that. Nothing else is waiting on the news — a token adds no
+  /// row — so rebuilding the frame for it is work with no reader. Every
+  /// listener of this ride is the whole screen, and one rebuild of it measured
+  /// 30ms: a token a frame at that price is a second of stall in an answer of
+  /// thirty. The frame is news still when the listing itself moved — a row
+  /// joined, a rewind took rows out — which the length a move names says.
+  bool _rowsOnly(Map<String, dynamic> event) {
     if (event['type'] != 'step') return false;
     final step = (event['step'] as Map?) ?? const {};
     if ('${step['kind']}' != 'moved') return false;
     final data = (step['data'] as Map?) ?? const {};
-    return data['writing'] != null;
+    if (data['writing'] == null) return false;
+    final listing = data['listing'];
+    return listing is int && listing == _listing;
   }
 
   static rust.Failure _asFailure(Object error) {
@@ -977,6 +987,8 @@ class Ride extends ChangeNotifier {
   /// is the one that moved.
   void _applyMoved(Map<String, dynamic> data) {
     historyReady = true;
+    final listing = data['listing'];
+    if (listing is int) _listing = listing;
   }
 
   /// The rows a test lists, standing in for the copy it has no bridge to.

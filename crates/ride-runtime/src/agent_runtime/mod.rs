@@ -831,13 +831,6 @@ impl AgentRuntime {
         self.agent.close().await;
     }
 
-    /// Writes what a stop would otherwise leave in the conversation's line
-    /// buffer: the increments a closed window held back join the log, so a
-    /// restart reads what a client was already told.
-    pub async fn flush_on_stop(&self) -> Result<(), RideError> {
-        self.history.flush_on_stop().await
-    }
-
     /// What the agent refusing with `err` is: a closed agent is gone.
     fn refused(&self, err: AgentError) -> RideError {
         match err {

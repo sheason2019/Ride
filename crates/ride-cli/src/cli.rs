@@ -140,12 +140,6 @@ impl Cli {
         );
         wait_for_shutdown().await?;
         println!("shutting down");
-        // The conversations go to the log before the workspace is dropped
-        // with the service: a stop that writes the buffer's tail saves every
-        // client a whole-conversation replay when the daemon is back.
-        if let Err(err) = daemon.flush_on_stop().await {
-            eprintln!("warning: a conversation's buffered tail could not be written: {err}");
-        }
         Ok(())
     }
 }

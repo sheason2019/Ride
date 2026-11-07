@@ -77,9 +77,14 @@ impl History {
     }
 
     /// The whole conversation as a document, history and all: what a client
-    /// that holds none reads.
+    /// that holds none reads. Exporting a long one is heavy, so it runs off
+    /// the runtime — a worker held here carries no stream frame until it
+    /// returns.
     pub async fn snapshot(&self) -> Result<Vec<u8>, RideError> {
-        self.conversation.snapshot()
+        let conversation = self.conversation.clone();
+        tokio::task::spawn_blocking(move || conversation.snapshot())
+            .await
+            .map_err(|err| RideError::Io(std::io::Error::other(err.to_string())))?
     }
 
     /// What the document says the agent runs on.
@@ -145,12 +150,6 @@ impl History {
         self.conversation.subscribe_local(wake)
     }
 
-    /// Writes what a stop would otherwise leave in the conversation's line
-    /// buffer: a restart reads what clients were already told.
-    pub async fn flush_on_stop(&self) -> Result<(), RideError> {
-        self.conversation.flush_on_stop().await
-    }
-
     /// The messages waiting in the conversation's inbox, oldest first: what
     /// clients appended there and this agent has yet to take in.
     pub fn inbox_entries(&self) -> Vec<super::InboxEntry> {
@@ -167,7 +166,7 @@ impl History {
     /// document took: the message waits for its take-in from here on.
     pub async fn inbox_append(&self, entry: &InboxEntry) -> Result<(), RideError> {
         self.conversation.inbox_append(entry)?;
-        self.conversation.persist().await
+        Ok(())
     }
 
     /// Takes every entry out of the conversation's inbox: what a rewind

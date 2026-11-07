@@ -197,10 +197,6 @@ async fn an_id_reaches_the_server_intact_through_every_path() {
         .bytes(&ride_daemon::prompts::doc_path(id))
         .await
         .expect("the document whole");
-    let document = {
-        use base64::Engine;
-        base64::engine::general_purpose::STANDARD.encode(document)
-    };
     client
         .prompts
         .attach(id, &document)

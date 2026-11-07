@@ -364,14 +364,16 @@ async fn download_doc(
 ) -> Result<Response, ServeError> {
     let agent = workspace.runtime(&id).await?;
     let bytes = agent.history().snapshot().await?;
-    let mut response = Response::new(axum::body::Body::from(bytes.clone()));
+    // The length is read before the bytes go into the body: a conversation of
+    // hundreds of megabytes is not copied a second time just to count it.
+    let mut length = axum::http::HeaderValue::from_str(&bytes.len().to_string())
+        .map_err(|_| ServeError::InvalidRequest("a length that will not read".into()))?;
+    length.set_sensitive(false);
+    let mut response = Response::new(axum::body::Body::from(bytes));
     response.headers_mut().insert(
         axum::http::header::CONTENT_TYPE,
         axum::http::HeaderValue::from_static("application/octet-stream"),
     );
-    let mut length = axum::http::HeaderValue::from_str(&bytes.len().to_string())
-        .map_err(|_| ServeError::InvalidRequest("a length that will not read".into()))?;
-    length.set_sensitive(false);
     response
         .headers_mut()
         .insert(axum::http::header::CONTENT_LENGTH, length);
@@ -533,6 +535,35 @@ async fn stream(
         };
         let live = agent.live();
         let history = agent.history();
+        // Both watches are written before the opening is read. A write that
+        // lands while the opening exports — a catch-up of pieces takes as long
+        // as the link takes to carry them — is owed to the loop below. Were the
+        // watches written after, those writes would fall between the opening's
+        // export and the subscription: in neither the pieces nor the frames
+        // that follow, a hole in the conversation until the stream reopened.
+        //
+        // Any write wakes this stream — the daemon's own and what another
+        // client pushed — so the stream carries every move and a client never
+        // has to pull to catch up. The export is the stream task's own: inside
+        // a subscription callback it would run on the writing thread, in that
+        // thread's transaction and behind a lock of its own, and a large
+        // conversation makes an export heavy enough to hold the write up.
+        let (touched, mut writes) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let watched = history.subscribe(move || {
+            let _ = touched.send(());
+        });
+        let (live_touched, mut live_changed) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let live_watch = live.subscribe_local_updates(Box::new(move |_| {
+            let _ = live_touched.send(());
+            true
+        }));
+        // What this stream has already sent: the version each export goes on
+        // from, so a frame carries the ops since the last one and not the
+        // conversation. Read after the watches are written: a write the opening
+        // pieces already carry is then sent again — a merge no-ops it — rather
+        // than one the opening missed being owed to no one.
+        let mut since = history.version_now();
+        let document = history.document();
         // The live state goes first, whole: a screen draws what the agent is
         // doing before it has the history to draw it against.
         yield Frame::Live {
@@ -549,7 +580,16 @@ async fn stream(
         // history, and a whole history is what the full download is for.
         match held.as_ref().filter(|vv| history.holds(vv)) {
             Some(vv) => {
-                let pieces = history.updates_since(vv);
+                // A catch-up of a long conversation is heavy to export, so it
+                // runs off the runtime: a worker held here carries no frame
+                // until it returns.
+                let reading = history.clone();
+                let from = vv.clone();
+                let Ok(pieces) =
+                    tokio::task::spawn_blocking(move || reading.updates_since(&from)).await
+                else {
+                    return;
+                };
                 let last = pieces.len().saturating_sub(1);
                 for (at, piece) in pieces.into_iter().enumerate() {
                     yield Frame::Update {
@@ -573,27 +613,6 @@ async fn stream(
         // happened: the client has no way to ask for it, and a client told
         // only that something moved would have to fetch the whole document to
         // find out what.
-        //
-        // A local write only wakes this stream. The export is the stream
-        // task's own: inside a subscription callback it would run on the
-        // writing thread, in that thread's transaction and behind a lock of
-        // its own, and a large conversation makes an export heavy enough to
-        // hold the write up.
-        let (touched, mut writes) = tokio::sync::mpsc::unbounded_channel::<()>();
-        let watched = history.subscribe_local(move || {
-            let _ = touched.send(());
-        });
-        // What this stream has already sent: the version each export goes on
-        // from, so a frame carries the ops since the last one and not the
-        // conversation. It lives here, in the stream task, rather than beside
-        // the subscription the write thread runs.
-        let mut since = history.version_now();
-        let document = history.document();
-        let (live_touched, mut live_changed) = tokio::sync::mpsc::unbounded_channel::<()>();
-        let live_watch = live.subscribe_local_updates(Box::new(move |_| {
-            let _ = live_touched.send(());
-            true
-        }));
         loop {
             tokio::select! {
                 Some(()) = writes.recv() => {
@@ -731,14 +750,6 @@ impl Replica {
             live: loro::awareness::EphemeralStore::new(i64::MAX / 2),
             state: ride_runtime::LiveState::default(),
         })
-    }
-
-    /// Applies the history the daemon sent: the listing follows the document,
-    /// and what the answer being written came to is read from the one block
-    /// that moved rather than from the record it belongs to. `show` names the
-    /// bodies that joined, for a stream to hold; a catch-up holds none.
-    fn apply(&mut self, update: &[u8]) -> Result<(), ApiError> {
-        self.view.apply(update).map_err(settle)
     }
 
     /// The conversation a row is read from, by its place.
@@ -1159,19 +1170,15 @@ impl Prompts {
         &self.session
     }
 
-    /// The update a pull's bytes carry: the daemon answers the bare bytes,
-    /// and the apply below reads them as base64, as a frame's payload always
-    /// was.
-    pub fn update_of(bytes: &[u8]) -> String {
-        encode(bytes)
-    }
-
-    /// The document this copy holds, whole: what a push hands over, and what
-    /// the daemon merges away whatever of it it already has.
-    pub fn whole_document(&self, agent_id: &str) -> Option<Vec<u8>> {
-        let replicas = self.lock();
-        let replica = replicas.get(agent_id)?;
-        replica.view.snapshot().ok()
+    /// The ops this copy holds past `from`: what a push hands over, only what
+    /// the daemon lacks. The export runs off the runtime and away from the
+    /// replicas' lock, so a screen reading a row never waits on it.
+    pub async fn delta_since(&self, agent_id: &str, from: &loro::VersionVector) -> Option<Vec<u8>> {
+        let view = self.view_of(agent_id)?;
+        let from = from.clone();
+        tokio::task::spawn_blocking(move || view.update_since(&from))
+            .await
+            .ok()?
     }
 
     /// Opens the copy this client kept of `agent_id`, unless one is held, and
@@ -1187,14 +1194,13 @@ impl Prompts {
         Some(held)
     }
 
-    /// Takes `conversation` — the document whole, base64 — as what this
+    /// Takes `snapshot` — the document whole, its own bytes — as what this
     /// client holds of `agent_id`, and keeps it as the copy's base: what a
     /// stream that could not join the version held answered.
-    pub async fn attach(&self, agent_id: &str, conversation: &str) -> Result<(), ApiError> {
-        let snapshot = decode(conversation)?;
-        let replica = Replica::open(snapshot.clone()).await?;
+    pub async fn attach(&self, agent_id: &str, snapshot: &[u8]) -> Result<(), ApiError> {
+        let replica = Replica::open(snapshot.to_vec()).await?;
         self.lock().insert(agent_id.to_string(), replica);
-        self.keep_base(agent_id, &snapshot).await;
+        self.keep_base(agent_id, snapshot).await;
         Ok(())
     }
 
@@ -1216,7 +1222,7 @@ impl Prompts {
         if bytes.is_empty() {
             return Ok(());
         }
-        self.attach(agent_id, &encode(&bytes)).await.map(|_| ())
+        self.attach(agent_id, &bytes).await.map(|_| ())
     }
 
     /// The conversation this copy holds, as a screen reads it: what a screen
@@ -1277,22 +1283,45 @@ impl Prompts {
         let _ = writer.send(agent_id.to_string());
     }
 
-    /// Applies the history the stream carried: the rows the conversation now
-    /// lists, the bodies that joined it, and the answer being written. The
-    /// flag says whether the copy landed on the version the stream said the
-    /// update leaves it at, or past it; a copy that did not opens the stream
-    /// again.
-    pub async fn apply_update(&self, agent_id: &str, update: &str) -> Result<(), ApiError> {
-        let update = decode(update)?;
+    /// Applies the history the stream carried: a frame's payload, base64 as
+    /// it travels, decoded to the document's own bytes and applied. Answers
+    /// the version the bytes landed at, so the caller can aim its next push.
+    pub async fn apply_update(
+        &self,
+        agent_id: &str,
+        update: &str,
+    ) -> Result<loro::VersionVector, ApiError> {
+        self.apply_bytes(agent_id, decode(update)?).await
+    }
+
+    /// Applies the document's own bytes: a frame's payload decoded, or a
+    /// pull's answer bare. The import runs off the runtime and away from the
+    /// replicas' lock — a catch-up piece is heavy, and a screen reading a row
+    /// must not wait on it. It lands in the shared document, so every handle
+    /// reads what arrives without being handed a new one.
+    pub async fn apply_bytes(
+        &self,
+        agent_id: &str,
+        update: Vec<u8>,
+    ) -> Result<loro::VersionVector, ApiError> {
         // A copy this client does not hold yet is opened from the update
         // itself: the first frame a conversation sent whole is the document,
         // and there is nothing it could be applied to otherwise.
-        if !self.lock().contains_key(agent_id) {
-            self.attach(agent_id, &encode(&update)).await?;
+        let attached = !self.lock().contains_key(agent_id);
+        if attached {
+            self.attach(agent_id, &update).await?;
         }
-        self.on_copy_mut(agent_id, |replica| replica.apply(&update))?;
+        let view = self.view_of(agent_id).ok_or_else(unopened)?;
+        let landed = if attached {
+            view.version_now()
+        } else {
+            tokio::task::spawn_blocking(move || view.apply(&update))
+                .await
+                .map_err(|err| ApiError::Other(format!("the update could not apply: {err}")))?
+                .map_err(settle)?
+        };
         self.keep_update(agent_id);
-        Ok(())
+        Ok(landed)
     }
 
     /// Replaces the live state with the daemon's, whole: what a stream

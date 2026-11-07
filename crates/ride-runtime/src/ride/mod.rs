@@ -122,24 +122,6 @@ impl Ride {
         self.connectors.mcp_tools()
     }
 
-    /// Writes every opened conversation's buffered tail to its log: what a
-    /// stop would otherwise leave waiting in the line buffer. Each write is
-    /// awaited here, before the daemon's service goes away, so a restart
-    /// reads what clients were already told. A cold agent has nothing to
-    /// write and is not opened for the asking.
-    pub async fn flush_on_stop(&self) -> Result<(), RideError> {
-        let mut failed = None;
-        for runtime in self.opened().await {
-            if let Err(err) = runtime.flush_on_stop().await {
-                failed.get_or_insert(err);
-            }
-        }
-        match failed {
-            Some(err) => Err(err),
-            None => Ok(()),
-        }
-    }
-
     /// The anchors this workspace's dispatch calls name.
     pub fn anchors(&self) -> DispatchAnchors {
         self.anchors.clone()

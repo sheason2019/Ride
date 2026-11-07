@@ -29,7 +29,7 @@
 
 use crate::api::*;
 use flutter_rust_bridge::for_generated::byteorder::{NativeEndian, ReadBytesExt, WriteBytesExt};
-use flutter_rust_bridge::for_generated::{transform_result_dco, Lifetimeable, Lockable};
+use flutter_rust_bridge::for_generated::{Lifetimeable, Lockable, transform_result_dco};
 use flutter_rust_bridge::{Handler, IntoIntoDart};
 
 // Section: boilerplate
@@ -40,7 +40,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 570592348;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1433280077;
 
 // Section: executor
 
@@ -3280,6 +3280,52 @@ fn wire__crate__api__RowView_sender_impl(
         },
     )
 }
+fn wire__crate__api__RowView_shape_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "RowView_shape",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<RowView>,
+            >>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let mut api_that_guard = None;
+                let decode_indices_ =
+                    flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                        flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                            &api_that, 0, false,
+                        ),
+                    ]);
+                for i in decode_indices_ {
+                    match i {
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                        _ => unreachable!(),
+                    }
+                }
+                let api_that_guard = api_that_guard.unwrap();
+                let output_ok = Ok::<_, ()>(crate::api::RowView::shape(&*api_that_guard))?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__api__RowView_watch_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -4067,6 +4113,17 @@ impl SseDecode for Option<i64> {
     }
 }
 
+impl SseDecode for Option<crate::api::RowShape> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::RowShape>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<u16> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -4108,6 +4165,24 @@ impl SseDecode for Option<Vec<u32>> {
         } else {
             return None;
         }
+    }
+}
+
+impl SseDecode for crate::api::RowShape {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_id = <String>::sse_decode(deserializer);
+        let mut var_role = <String>::sse_decode(deserializer);
+        let mut var_sender = <Option<SenderRef>>::sse_decode(deserializer);
+        let mut var_images = <Vec<ImageRef>>::sse_decode(deserializer);
+        let mut var_parts = <Vec<PartView>>::sse_decode(deserializer);
+        return crate::api::RowShape {
+            id: var_id,
+            role: var_role,
+            sender: var_sender,
+            images: var_images,
+            parts: var_parts,
+        };
     }
 }
 
@@ -4168,10 +4243,10 @@ fn pde_ffi_dispatcher_primary_impl(
         15 => wire__crate__api__Gui_open_sub_agent_impl(port, ptr, rust_vec_len, data_len),
         21 => wire__crate__api__Gui_send_impl(port, ptr, rust_vec_len, data_len),
         23 => wire__crate__api__Gui_url_impl(port, ptr, rust_vec_len, data_len),
-        69 => wire__crate__api__RowView_watch_impl(port, ptr, rust_vec_len, data_len),
-        77 => wire__crate__api__login_impl(port, ptr, rust_vec_len, data_len),
-        78 => wire__crate__api__probe_impl(port, ptr, rust_vec_len, data_len),
-        81 => wire__crate__api__start_impl(port, ptr, rust_vec_len, data_len),
+        70 => wire__crate__api__RowView_watch_impl(port, ptr, rust_vec_len, data_len),
+        78 => wire__crate__api__login_impl(port, ptr, rust_vec_len, data_len),
+        79 => wire__crate__api__probe_impl(port, ptr, rust_vec_len, data_len),
+        82 => wire__crate__api__start_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -4244,15 +4319,16 @@ fn pde_ffi_dispatcher_sync_impl(
         66 => wire__crate__api__RowView_parts_impl(ptr, rust_vec_len, data_len),
         67 => wire__crate__api__RowView_role_impl(ptr, rust_vec_len, data_len),
         68 => wire__crate__api__RowView_sender_impl(ptr, rust_vec_len, data_len),
-        70 => wire__crate__api__SenderRef_label_impl(ptr, rust_vec_len, data_len),
-        71 => wire__crate__api__SenderRef_sent_at_impl(ptr, rust_vec_len, data_len),
-        72 => wire__crate__api__daemon_is_loopback_impl(ptr, rust_vec_len, data_len),
-        73 => wire__crate__api__daemon_token_impl(ptr, rust_vec_len, data_len),
-        74 => wire__crate__api__daemon_url_impl(ptr, rust_vec_len, data_len),
-        75 => wire__crate__api__forget_daemon_impl(ptr, rust_vec_len, data_len),
-        76 => wire__crate__api__load_prefs_impl(ptr, rust_vec_len, data_len),
-        79 => wire__crate__api__remember_daemon_impl(ptr, rust_vec_len, data_len),
-        80 => wire__crate__api__save_pref_impl(ptr, rust_vec_len, data_len),
+        69 => wire__crate__api__RowView_shape_impl(ptr, rust_vec_len, data_len),
+        71 => wire__crate__api__SenderRef_label_impl(ptr, rust_vec_len, data_len),
+        72 => wire__crate__api__SenderRef_sent_at_impl(ptr, rust_vec_len, data_len),
+        73 => wire__crate__api__daemon_is_loopback_impl(ptr, rust_vec_len, data_len),
+        74 => wire__crate__api__daemon_token_impl(ptr, rust_vec_len, data_len),
+        75 => wire__crate__api__daemon_url_impl(ptr, rust_vec_len, data_len),
+        76 => wire__crate__api__forget_daemon_impl(ptr, rust_vec_len, data_len),
+        77 => wire__crate__api__load_prefs_impl(ptr, rust_vec_len, data_len),
+        80 => wire__crate__api__remember_daemon_impl(ptr, rust_vec_len, data_len),
+        81 => wire__crate__api__save_pref_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -4349,6 +4425,25 @@ impl flutter_rust_bridge::IntoDart for crate::api::Failure {
 impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::Failure {}
 impl flutter_rust_bridge::IntoIntoDart<crate::api::Failure> for crate::api::Failure {
     fn into_into_dart(self) -> crate::api::Failure {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::RowShape {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.id.into_into_dart().into_dart(),
+            self.role.into_into_dart().into_dart(),
+            self.sender.into_into_dart().into_dart(),
+            self.images.into_into_dart().into_dart(),
+            self.parts.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::RowShape {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::RowShape> for crate::api::RowShape {
+    fn into_into_dart(self) -> crate::api::RowShape {
         self
     }
 }
@@ -4621,6 +4716,16 @@ impl SseEncode for Option<i64> {
     }
 }
 
+impl SseEncode for Option<crate::api::RowShape> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::RowShape>::sse_encode(value, serializer);
+        }
+    }
+}
+
 impl SseEncode for Option<u16> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -4658,6 +4763,17 @@ impl SseEncode for Option<Vec<u32>> {
         if let Some(value) = self {
             <Vec<u32>>::sse_encode(value, serializer);
         }
+    }
+}
+
+impl SseEncode for crate::api::RowShape {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.id, serializer);
+        <String>::sse_encode(self.role, serializer);
+        <Option<SenderRef>>::sse_encode(self.sender, serializer);
+        <Vec<ImageRef>>::sse_encode(self.images, serializer);
+        <Vec<PartView>>::sse_encode(self.parts, serializer);
     }
 }
 
@@ -4716,7 +4832,7 @@ mod io {
     use flutter_rust_bridge::for_generated::byteorder::{
         NativeEndian, ReadBytesExt, WriteBytesExt,
     };
-    use flutter_rust_bridge::for_generated::{transform_result_dco, Lifetimeable, Lockable};
+    use flutter_rust_bridge::for_generated::{Lifetimeable, Lockable, transform_result_dco};
     use flutter_rust_bridge::{Handler, IntoIntoDart};
 
     // Section: boilerplate
@@ -4811,7 +4927,7 @@ mod web {
     };
     use flutter_rust_bridge::for_generated::wasm_bindgen;
     use flutter_rust_bridge::for_generated::wasm_bindgen::prelude::*;
-    use flutter_rust_bridge::for_generated::{transform_result_dco, Lifetimeable, Lockable};
+    use flutter_rust_bridge::for_generated::{Lifetimeable, Lockable, transform_result_dco};
     use flutter_rust_bridge::{Handler, IntoIntoDart};
 
     // Section: boilerplate

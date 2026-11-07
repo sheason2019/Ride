@@ -260,6 +260,10 @@ abstract class RowView implements RustOpaqueInterface {
 
   SenderRef? sender();
 
+  /// The row as it stands now, shaped once for everything a screen draws of
+  /// it: the id, the role, the sender, the images and the parts together.
+  RowShape? shape();
+
   /// Announces this row whenever its record moves.
   ///
   /// What is watched is the record's own map, so an answer taking sixty
@@ -306,4 +310,42 @@ class Failure implements FrbException {
           message == other.message &&
           status == other.status &&
           detail == other.detail;
+}
+
+/// A row's whole shape, read in one crossing: what a screen draws of one
+/// record. Asking for the role, the parts, the images and the sender each
+/// shaped the row anew — four reads of the document for one draw.
+class RowShape {
+  final String id;
+  final String role;
+  final SenderRef? sender;
+  final List<ImageRef> images;
+  final List<PartView> parts;
+
+  const RowShape({
+    required this.id,
+    required this.role,
+    this.sender,
+    required this.images,
+    required this.parts,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      role.hashCode ^
+      sender.hashCode ^
+      images.hashCode ^
+      parts.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is RowShape &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          role == other.role &&
+          sender == other.sender &&
+          images == other.images &&
+          parts == other.parts;
 }

@@ -878,7 +878,32 @@ pub struct SenderRef(SenderView);
 /// An image a row draws: its reference and the size reserved for it.
 pub struct ImageRef(ChatImage);
 
+/// A row's whole shape, read in one crossing: what a screen draws of one
+/// record. Asking for the role, the parts, the images and the sender each
+/// shaped the row anew — four reads of the document for one draw.
+pub struct RowShape {
+    pub id: String,
+    pub role: String,
+    pub sender: Option<SenderRef>,
+    pub images: Vec<ImageRef>,
+    pub parts: Vec<PartView>,
+}
+
 impl RowView {
+    /// The row as it stands now, shaped once for everything a screen draws of
+    /// it: the id, the role, the sender, the images and the parts together.
+    #[frb(sync)]
+    pub fn shape(&self) -> Option<RowShape> {
+        let row = self.shaped()?;
+        Some(RowShape {
+            id: row.id,
+            role: row.role,
+            sender: row.sender.map(SenderRef),
+            images: row.images.into_iter().map(ImageRef).collect(),
+            parts: row.parts.into_iter().map(PartView).collect(),
+        })
+    }
+
     /// The record this row is, which is what it stands for whoever asks.
     #[frb(sync)]
     pub fn id(&self) -> String {
