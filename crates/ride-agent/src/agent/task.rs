@@ -697,9 +697,22 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
     /// Puts `entry`, kept, after the history, and tells it. A summary
     /// written whole replaces the history.
     fn join(&mut self, entry: Entry<M>) {
-        let after = self.head();
+        let mut after = self.head();
         if entry.compacts() {
             self.history = vec![entry.clone()];
+        } else if self.history.last().is_some_and(|head| head.id == entry.id) {
+            // The head is the record this one rewrites: a call's result is
+            // appended as it starts and settled as it answers. Keep its
+            // place. Pushing a second head leaves the opening, with its
+            // empty content, beside the finished result, and the model
+            // reads that opening as the call's whole answer.
+            after = self
+                .history
+                .len()
+                .checked_sub(2)
+                .and_then(|at| self.history.get(at))
+                .map(|parent| parent.id);
+            *self.history.last_mut().expect("a head was matched") = entry.clone();
         } else {
             self.history.push(entry.clone());
         }
@@ -812,6 +825,76 @@ mod compaction_tests {
         assert_eq!(prompt.content.len(), 1);
         assert!(
             matches!(&prompt.content[0], ContentBlock::ToolResult(result) if result.content.len() == 3)
+        );
+    }
+}
+
+#[cfg(test)]
+mod join_tests {
+    use super::*;
+
+    #[test]
+    fn a_settled_record_keeps_its_place_in_the_history() {
+        let (status, _statuses) = watch::channel(Status::Idle);
+        let (context, _contexts) = watch::channel::<Option<Usage>>(None);
+        let configure: Configure<()> = Box::new(|| {
+            async { Err::<Arc<AgentConfig<()>>, String>("unused".to_string()) }.boxed()
+        });
+        let mut task = Task::new(
+            vec![],
+            configure,
+            Box::new(()),
+            Box::new(()),
+            status,
+            context,
+        );
+
+        // A call's result is appended as it starts, with empty content, and
+        // settled with the answer once it returns. Both are the same record.
+        let mut opening = Entry::new(
+            Body::Provider(Prompt::tool_results(vec![ToolResult {
+                tool_use_id: "call-1".into(),
+                name: "bash".into(),
+                content: Vec::new(),
+                ..Default::default()
+            }])),
+            None,
+        );
+        opening.state = State::Writing;
+        let id = opening.id;
+        task.join(opening.clone());
+        assert_eq!(task.history.len(), 1, "the opening joined the history");
+
+        let mut settled = opening;
+        settled.body = Body::Provider(Prompt::tool_results(vec![ToolResult {
+            tool_use_id: "call-1".into(),
+            name: "bash".into(),
+            content: vec![ContentBlock::Text {
+                text: "the answer".into(),
+            }],
+            ..Default::default()
+        }]));
+        settled.state = State::Done;
+        task.join(settled);
+
+        assert_eq!(
+            task.history.len(),
+            1,
+            "a settle rewrites the head, rather than leaving a second record beside it"
+        );
+        let head = &task.history[0];
+        assert_eq!(head.id, id);
+        assert_eq!(head.state, State::Done);
+        let Body::Provider(prompt) = &head.body else {
+            panic!("the head is a provider prompt");
+        };
+        let [ContentBlock::ToolResult(result)] = &prompt.content[..] else {
+            panic!("the head is a tool result");
+        };
+        assert_eq!(
+            result.content.len(),
+            1,
+            "the model reads the finished result, not the empty opening"
         );
     }
 }
