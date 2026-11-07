@@ -373,6 +373,23 @@ impl Gui {
         Some(serde_json::to_string(&answer).expect("an answer is JSON"))
     }
 
+    /// How many rows the selected conversation lists.
+    ///
+    /// Read from the copy this client holds, which is the same document the
+    /// daemon serves — the length of its list of prompts, one read. It is not
+    /// told over the stream: a screen that waited to be told would draw
+    /// whatever it was last told, however much the conversation had grown
+    /// since, and a message that told it only when the number *changed* would
+    /// leave it behind for good the first time one of those was missed.
+    #[frb(sync)]
+    pub fn row_count(&self) -> u32 {
+        let history = self.inner.client.history();
+        let held = history.borrow();
+        held.as_ref()
+            .map(|replica| replica.row_len() as u32)
+            .unwrap_or(0)
+    }
+
     /// Row `index` of the selected conversation, shaped for a screen.
     ///
     /// Nothing about what is unfolded travels here: the document holds every

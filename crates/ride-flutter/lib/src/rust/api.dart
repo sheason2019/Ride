@@ -134,6 +134,16 @@ abstract class Gui implements RustOpaqueInterface {
   /// own state, where it already lives.
   RowView? row({required int index});
 
+  /// How many rows the selected conversation lists.
+  ///
+  /// Read from the copy this client holds, which is the same document the
+  /// daemon serves — the length of its list of prompts, one read. It is not
+  /// told over the stream: a screen that waited to be told would draw
+  /// whatever it was last told, however much the conversation had grown
+  /// since, and a message that told it only when the number *changed* would
+  /// leave it behind for good the first time one of those was missed.
+  int rowCount();
+
   /// Selects `id` for the screen and the streams this bridge holds.
   void select({required String id});
 

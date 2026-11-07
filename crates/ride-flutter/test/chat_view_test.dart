@@ -767,7 +767,10 @@ void main() {
     await tester.pump();
     await tester.pump();
 
-    expect(ride.rowCount, 60);
+    // The copy lists the new row, and the count is the copy's: the reader
+    // away from the end still reads what the conversation now holds. What
+    // waited for them is the frame around the rows, not the number.
+    expect(ride.rowCount, 61);
 
     ride.setChatAtEnd(true);
     // The answer being written ticks, so the frames never settle.

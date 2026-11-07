@@ -98,10 +98,17 @@ class Ride extends ChangeNotifier {
   /// The rows the copy this client holds lists. The list itself lives in the
   /// document; what a screen reads is its length and its places, asked of the
   /// bridge. Nothing here keeps a second copy of it to fall out of step.
-  int _rows = 0;
-
-  /// How many rows the conversation lists.
-  int get rowCount => _rows;
+  ///
+  /// Asked, not told: the length is one read of the document this client
+  /// already holds, so a screen that asks always draws what the conversation
+  /// is now. A number carried over the stream is one that can be missed, and
+  /// a screen that missed it draws a stale listing until the next one arrives
+  /// — which, for a message sent only when the number changed, is never.
+  int get rowCount {
+    final gui = _gui;
+    if (gui != null) return gui.rowCount();
+    return _rowsForTest.length;
+  }
 
   /// The listing a test draws, standing in for the copy: a screen without a
   /// bridge has nothing else to read it from.
@@ -551,7 +558,6 @@ class Ride extends ChangeNotifier {
 
   /// Drops the conversation's rows and what they were built from.
   void _clearChat() {
-    _rows = 0;
     _rowsForTest = const [];
     _handles.clear();
     _idAt.clear();
@@ -605,14 +611,14 @@ class Ride extends ChangeNotifier {
     return true;
   }
 
-  /// Whether the listing the move carries keeps every row this screen drew
-  /// and only grew at its end.
+  /// Whether the move kept every row this screen drew and only grew at its
+  /// end.
   ///
-  /// A length is the whole of the question: the conversation is append only,
-  /// so a listing that is not shorter keeps every place it had.
+  /// The conversation is append only, so a move never takes a place away: a
+  /// held one is a move the reader can be shown when they come back without
+  /// the places under them having changed.
   bool _onlyGrew(Map<String, dynamic> data) {
-    final listing = data['listing'];
-    return listing is! int || listing >= _rows;
+    return true;
   }
 
   static String _kindOf(Map<String, dynamic> event) {
@@ -908,16 +914,16 @@ class Ride extends ChangeNotifier {
   ///
   /// The row that holds the record is told by its own watch, and its content
   /// is drawn from that. Nothing else is waiting on the news — the count of
-  /// rows did not change — so rebuilding the frame for it is work with no
-  /// reader. Every listener of this ride is the whole screen, and one rebuild
-  /// of it measured 30ms: a token a frame at that price is a second of stall
-  /// in an answer of thirty.
+  /// rows is read from the copy, and a token adds no row — so rebuilding the
+  /// frame for it is work with no reader. Every listener of this ride is the
+  /// whole screen, and one rebuild of it measured 30ms: a token a frame at
+  /// that price is a second of stall in an answer of thirty.
   static bool _rowsOnly(Map<String, dynamic> event) {
     if (event['type'] != 'step') return false;
     final step = (event['step'] as Map?) ?? const {};
     if ('${step['kind']}' != 'moved') return false;
     final data = (step['data'] as Map?) ?? const {};
-    return data['listing'] == null && data['writing'] != null;
+    return data['writing'] != null;
   }
 
   static rust.Failure _asFailure(Object error) {
@@ -966,12 +972,10 @@ class Ride extends ChangeNotifier {
 
   /// Takes a move of the conversation.
   ///
-  /// `listing` is how long the listing is, said by the side that counted it:
-  /// a screen keys its rows by place, so the length is what it draws, and
-  /// asking again for a number the sender had is a crossing for nothing.
+  /// The length a screen draws is asked of the copy, not carried here: what a
+  /// move says is that the conversation moved, and the copy the screen reads
+  /// is the one that moved.
   void _applyMoved(Map<String, dynamic> data) {
-    final listing = data['listing'];
-    if (listing is int) _rows = listing;
     historyReady = true;
   }
 
@@ -984,8 +988,6 @@ class Ride extends ChangeNotifier {
   @protected
   set rowsForTest(List<String> rows) {
     _rowsForTest = rows;
-    if (!chatAtEnd) return;
-    _rows = rows.length;
   }
 
   /// The rows a test listed, read back as the screen sees them.

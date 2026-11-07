@@ -162,7 +162,7 @@ void main() {
     expect(ride.inbox, [control]);
   });
 
-  test('a state that only grows waits for the reader to come back', () {
+  test('the length a screen draws is the copy\'s, held or not', () {
     final ride = Ride()..selected = 'a1';
     _state(ride, {
       'ids': ['r1'],
@@ -174,20 +174,22 @@ void main() {
       'ids': ['r1', 'r2'],
       
     });
-    // The copy lists two rows now, but the screen has not taken them: a
-    // listing that only grew waits for the reader to come back to the end.
+    // The copy lists two rows, and the screen draws two: the length is asked
+    // of the copy rather than told by the stream, so a reader away from the
+    // end still has the places the conversation holds. What waited for them
+    // is the frame around the rows, not the count.
     expect(ride.rowsForTest, ['r1', 'r2'], reason: 'the copy lists both');
-    expect(ride.rowCount, 1, reason: 'a row below the viewport is held');
+    expect(ride.rowCount, 2, reason: 'the length is the copy\'s');
 
-    // A listing that lost rows is its own move, and is taken at once.
+    // A move that lost rows is taken at once, whatever the reader does.
     _state(ride, {
       'ids': ['r0'],
       
     });
-    expect(ride.rowCount, 1, reason: 'a rewind is taken whatever the reader does');
+    expect(ride.rowCount, 1, reason: 'the copy lists one now');
     expect(ride.rowsForTest, ['r0'], reason: 'the row that is left is the one listed');
 
     ride.setChatAtEnd(true);
-    expect(ride.rowsForTest, ['r0'], reason: 'the held state was dropped with it');
+    expect(ride.rowsForTest, ['r0'], reason: 'what was held is shown on return');
   });
 }
