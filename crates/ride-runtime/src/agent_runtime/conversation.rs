@@ -886,21 +886,6 @@ impl Conversation {
         }))
     }
 
-    /// The same, handing `wake` the document: a subscriber that exports what
-    /// moved needs the document it moved in, and taking it here costs one
-    /// clone rather than one lookup per event.
-    pub(crate) fn subscribe_local_doc(
-        &self,
-        wake: impl Fn(&loro::LoroDoc) + Send + Sync + 'static,
-    ) -> Subscription {
-        let doc = self.doc.clone();
-        self.doc.subscribe_root(Arc::new(move |event| {
-            if event.triggered_by == loro::EventTriggerKind::Local {
-                wake(&doc);
-            }
-        }))
-    }
-
     /// The version this conversation stands at, as its document has it.
     pub fn version_now(&self) -> loro::VersionVector {
         self.doc.oplog_vv()
@@ -956,7 +941,7 @@ impl Conversation {
         pieces
     }
 
-    /// The document itself, shared: a subscriber exports what moved from it,
+    /// The document itself, shared: a stream exports what moved from it,
     /// and the copy it clones is the same document.
     pub(crate) fn document(&self) -> Arc<LoroDoc> {
         self.doc.clone()

@@ -573,25 +573,22 @@ async fn stream(
         // happened: the client has no way to ask for it, and a client told
         // only that something moved would have to fetch the whole document to
         // find out what.
-        let (touched, mut writes) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
-        // What this stream has already sent: the version each export goes on
-        // from, so what a move carries is the ops since the last one and not
-        // the conversation. Held behind a lock because the subscription runs
-        // on whichever thread wrote, and a version read and written there is
-        // one the next event must see.
-        let since = std::sync::Arc::new(std::sync::Mutex::new(history.version_now()));
-        let watched = history.subscribe_local_doc(move |doc: &loro::LoroDoc| {
-            let Ok(mut since) = since.lock() else {
-                return;
-            };
-            let Ok(bytes) = doc.export(loro::ExportMode::updates(&since)) else {
-                return;
-            };
-            *since = doc.oplog_vv();
-            if !bytes.is_empty() {
-                let _ = touched.send(bytes);
-            }
+        //
+        // A local write only wakes this stream. The export is the stream
+        // task's own: inside a subscription callback it would run on the
+        // writing thread, in that thread's transaction and behind a lock of
+        // its own, and a large conversation makes an export heavy enough to
+        // hold the write up.
+        let (touched, mut writes) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let watched = history.subscribe_local(move || {
+            let _ = touched.send(());
         });
+        // What this stream has already sent: the version each export goes on
+        // from, so a frame carries the ops since the last one and not the
+        // conversation. It lives here, in the stream task, rather than beside
+        // the subscription the write thread runs.
+        let mut since = history.version_now();
+        let document = history.document();
         let (live_touched, mut live_changed) = tokio::sync::mpsc::unbounded_channel::<()>();
         let live_watch = live.subscribe_local_updates(Box::new(move |_| {
             let _ = live_touched.send(());
@@ -599,28 +596,29 @@ async fn stream(
         }));
         loop {
             tokio::select! {
-                Some(bytes) = writes.recv() => {
+                Some(()) = writes.recv() => {
                     // The burst a streamed answer arrives in gathers for one
                     // window, then goes as one update.
                     tokio::time::sleep(PUSH_WINDOW).await;
-                    // Every update the window gathered goes, in order: each is
-                    // ops of its own, and one dropped is a part of the
-                    // conversation this client would never hold. They travel
-                    // as separate frames rather than one merged blob, because
-                    // a frame is what a client applies as it lands — and a
-                    // conversation of hundreds of megabytes is many frames,
-                    // not one.
-                    let mut gathered = vec![bytes];
-                    while let Ok(more) = writes.try_recv() {
-                        gathered.push(more);
+                    while writes.try_recv().is_ok() {}
+                    // Everything the window gathered is one difference from
+                    // the version this client holds. Read the version before
+                    // the export: ops that land while it runs are still owed
+                    // to the next frame, and an update applied twice is a
+                    // no-op where one never sent is a part of the
+                    // conversation lost.
+                    let now = document.oplog_vv();
+                    let Ok(bytes) = document.export(loro::ExportMode::updates(&since)) else {
+                        continue;
+                    };
+                    since = now;
+                    if bytes.is_empty() {
+                        continue;
                     }
-                    let last = gathered.len().saturating_sub(1);
-                    for (at, piece) in gathered.into_iter().enumerate() {
-                        yield Frame::Update {
-                            update: encode(&piece),
-                            more: at < last,
-                        };
-                    }
+                    yield Frame::Update {
+                        update: encode(&bytes),
+                        more: false,
+                    };
                 }
                 Some(()) = live_changed.recv() => {
                     yield Frame::Live {

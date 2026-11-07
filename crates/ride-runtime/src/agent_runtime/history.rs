@@ -108,20 +108,10 @@ impl History {
         self.conversation.updates_since(vv)
     }
 
-    /// The document itself, shared: a subscriber exports what moved from it,
+    /// The document itself, shared: a stream exports what moved from it,
     /// and the copy it clones is the same document.
     pub fn document(&self) -> std::sync::Arc<loro::LoroDoc> {
         self.conversation.document()
-    }
-
-    /// Tells `wake` when this side writes into the document, handing it the
-    /// document itself: what moved is an update of the document, exported by
-    /// whoever holds a version to export from.
-    pub fn subscribe_local_doc(
-        &self,
-        wake: impl Fn(&loro::LoroDoc) + Send + Sync + 'static,
-    ) -> loro::Subscription {
-        self.conversation.subscribe_local_doc(wake)
     }
 
     /// Writes what the agent runs on, keeping it.
