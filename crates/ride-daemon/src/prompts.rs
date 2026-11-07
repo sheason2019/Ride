@@ -17,7 +17,7 @@ use crate::http::sse::sse;
 use crate::http::{ApiError, ServeError, Session, SseStream};
 use crate::media::MediaStat as AssetStat;
 use axum::Router;
-use axum::extract::{Path, State};
+use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -313,14 +313,30 @@ async fn watch_open(workspace: &Arc<Ride>, watching: &mut HashMap<String, loro::
 /// led there, so a client answering the last one has answered them all.
 const PUSH_WINDOW: std::time::Duration = std::time::Duration::from_millis(16);
 
+/// How large a push of a conversation may be.
+///
+/// A conversation is however long it grew: hundreds of megabytes after
+/// enough turns, and no ceiling is one a conversation has to stay under. The
+/// framework's own default is two megabytes, and a push of anything past that
+/// is refused before a handler sees it — so a client whose copy had outgrown
+/// two megabytes could not send a message, and the run it asked for never
+/// started. What is set here is the largest thing this daemon will take, not a
+/// limit a conversation is expected to reach.
+const MAX_DOC_BYTES: usize = 1024 * 1024 * 1024;
+
 pub(crate) fn routes() -> Router<Arc<Ride>> {
     Router::new()
         .route("/api/agents/{id}/events", get(stream))
-        // One path, both directions: a pull and a push of the same bytes.
-        .route("/api/agents/{id}/doc", get(download_doc).put(upload_doc))
-    // The live state's own push. The ephemeral store is not part of the
-    // document — Loro keeps it out of every export — so what a client
-    // wants said of the agent cannot ride the document's path.
+        // One path, both directions: a pull and a push of the same bytes. The
+        // limit is the document's, not the framework's: a conversation is as
+        // large as it grew, and a push refused for its size is a message the
+        // agent never got.
+        .route(
+            "/api/agents/{id}/doc",
+            get(download_doc)
+                .put(upload_doc)
+                .layer(DefaultBodyLimit::max(MAX_DOC_BYTES)),
+        )
 }
 
 /// What a client pulls: the document it lacks, as raw bytes.
@@ -1859,6 +1875,26 @@ mod tests {
             Ok(Event::default().data(finish)),
             Ok(Event::default().data("[DONE]")),
         ]))
+    }
+
+    /// A conversation is as large as it grew, and a push of one is refused by
+    /// a limit it does not fit: the framework's own two megabytes is a ceiling
+    /// a long conversation passes, and every message a client sends after that
+    /// is one the agent never gets — the run it asked for never starts. What
+    /// this daemon takes has to be past anything a conversation reaches, not
+    /// past what the framework allows by default.
+    #[test]
+    fn a_push_is_not_refused_for_the_size_of_the_conversation() {
+        // The framework's default, which a route without a limit of its own
+        // takes: two megabytes.
+        assert!(
+            MAX_DOC_BYTES > 2 * 1024 * 1024,
+            "a document limit of {MAX_DOC_BYTES} is the framework's default, and a \
+             conversation outgrows it",
+        );
+        // And past the largest conversation this workspace holds: three
+        // hundred megabytes of one that has run for weeks.
+        assert!(MAX_DOC_BYTES > 512 * 1024 * 1024);
     }
 
     /// The inbox moves without any stream open to carry it: a message that
