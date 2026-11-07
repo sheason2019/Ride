@@ -87,6 +87,43 @@ impl History {
         self.conversation.config()
     }
 
+    /// The version this conversation stands at, as its document has it.
+    pub fn version_now(&self) -> loro::VersionVector {
+        self.conversation.version_now()
+    }
+
+    /// Whether this conversation ever stood where `vv` says it did.
+    ///
+    /// A version naming ops this document never held is one it cannot answer a
+    /// difference from: Loro would hand back the whole history, which is not a
+    /// difference and not what the caller asked for. The caller sends the
+    /// other side to the full download instead.
+    pub fn holds(&self, vv: &loro::VersionVector) -> bool {
+        self.conversation.holds(vv)
+    }
+
+    /// The ops this conversation has past `vv`, in pieces, each an update of
+    /// its own and in order.
+    pub fn updates_since(&self, vv: &loro::VersionVector) -> Vec<Vec<u8>> {
+        self.conversation.updates_since(vv)
+    }
+
+    /// The document itself, shared: a subscriber exports what moved from it,
+    /// and the copy it clones is the same document.
+    pub fn document(&self) -> std::sync::Arc<loro::LoroDoc> {
+        self.conversation.document()
+    }
+
+    /// Tells `wake` when this side writes into the document, handing it the
+    /// document itself: what moved is an update of the document, exported by
+    /// whoever holds a version to export from.
+    pub fn subscribe_local_doc(
+        &self,
+        wake: impl Fn(&loro::LoroDoc) + Send + Sync + 'static,
+    ) -> loro::Subscription {
+        self.conversation.subscribe_local_doc(wake)
+    }
+
     /// Writes what the agent runs on, keeping it.
     pub async fn set_config(
         &self,

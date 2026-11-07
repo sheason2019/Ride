@@ -815,14 +815,16 @@ impl State {
     /// copy now holds is the rows a screen draws, and nothing is copied out of
     /// it here.
     fn land(&self, agent_id: &str, prompts: &Prompts) {
-        let before = self.rows_held();
         // The copy is the screen's: the document it draws, what the agent is
         // doing, and the inbox it lists all come from it. Nothing is copied
         // out of it here.
         let held = prompts.replica_of(agent_id);
         self.history.send_modify(|h| *h = held);
-        let after = self.rows_held();
-        self.publish_moved(agent_id, (before != after).then_some(after), None);
+        // The length is always named, not only when it changed: a screen keys
+        // its rows by place, and the places are what it draws. A move that
+        // says nothing leaves a screen drawing what it drew before, and the
+        // number it would have asked for is one this side already counted.
+        self.publish_moved(agent_id, Some(self.rows_held()), None);
         self.publish_live(agent_id);
     }
 
@@ -866,19 +868,32 @@ impl State {
                 state.history.send_modify(|h| *h = copy);
                 state.publish_live(agent_id);
             }
-            // The document never travels on the stream: what this copy does
-            // about a move is its own request, and one round is kept in
-            // flight so a burst of them during a streamed answer cannot stack
-            // up reads of the same whole.
-            Frame::Moved => State::bring_together(state.clone(), agent_id, prompts),
-            // The opening arrived whole: the moment to drop a break the last
-            // one left on screen, re-list what the copy now holds, and take
-            // what the daemon has of it.
-            Frame::Ready => {
+            // What moved, as the document's own bytes: applied the moment it
+            // lands, so the rows it wrote are drawn without a request of their
+            // own. `more` says another piece follows; the last one is where
+            // this copy stands where the daemon stood when the stream opened.
+            Frame::Update { update, more } => {
+                // An update opens a copy this client does not hold: what a
+                // difference from nothing is, is the document. `apply_update`
+                // takes that as its own case — the bytes are the record, and
+                // there is nothing to apply them to but themselves.
+                if let Err(err) = prompts.apply_update(agent_id, &update).await {
+                    state.agent_stream_broke(agent_id, err);
+                    state.request_resync_because("an update would not apply");
+                    return;
+                }
                 state.set_error(|e| &mut e.agent, None);
-                state.publish_moved(agent_id, Some(listing_len(&state)), None);
-                State::bring_together(state.clone(), agent_id, prompts);
+                state.land(agent_id, prompts);
+                if !more {
+                    // The opening is over: what this copy holds is what a
+                    // screen draws, and the places it lists are named once.
+                    state.publish_moved(agent_id, Some(listing_len(&state)), None);
+                }
             }
+            // Nothing this client holds can be answered from: it opens a copy
+            // by the full download, which is the one path that may carry a
+            // conversation whole.
+            Frame::Full => State::bring_together(state.clone(), agent_id, prompts),
         }
     }
 
@@ -1429,8 +1444,18 @@ mod tests {
             .apply_update("a1", &whole)
             .await
             .expect("the document applies");
-        // And the word that the opening is over.
-        State::apply_step(state.clone(), "a1", Frame::Ready, &prompts).await;
+        // And the last piece of the opening: the copy stands where the daemon
+        // does, and nothing more is coming.
+        State::apply_step(
+            state.clone(),
+            "a1",
+            Frame::Update {
+                update: String::new(),
+                more: false,
+            },
+            &prompts,
+        )
+        .await;
         while heard.try_recv().is_ok() {}
         // The listing the screen draws came to rest in the history as well:
         // a row is read from there when it draws.

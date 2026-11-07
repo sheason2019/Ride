@@ -79,6 +79,13 @@ const SNAPSHOT_WINDOW: Duration = Duration::from_secs(1);
 /// a place. A place *is* the record — its fields and its content sit together
 /// in the map that holds them — so a screen asks for a place and gets the
 /// record, and nothing is looked up by id.
+/// How much of a conversation one update carries.
+///
+/// A conversation of hundreds of megabytes is sent in pieces, and a piece is
+/// an update Loro merges on its own: a client applies each as it lands, so the
+/// first rows are drawn long before the last has arrived.
+const FRAME_BYTES: usize = 256 * 1024;
+
 const PROMPTS: &str = "prompts";
 /// The place a tool call keeps of its result, and the place that result keeps
 /// of its call: the two are bound to each other by their places, which is what
@@ -877,6 +884,82 @@ impl Conversation {
                 wake();
             }
         }))
+    }
+
+    /// The same, handing `wake` the document: a subscriber that exports what
+    /// moved needs the document it moved in, and taking it here costs one
+    /// clone rather than one lookup per event.
+    pub(crate) fn subscribe_local_doc(
+        &self,
+        wake: impl Fn(&loro::LoroDoc) + Send + Sync + 'static,
+    ) -> Subscription {
+        let doc = self.doc.clone();
+        self.doc.subscribe_root(Arc::new(move |event| {
+            if event.triggered_by == loro::EventTriggerKind::Local {
+                wake(&doc);
+            }
+        }))
+    }
+
+    /// The version this conversation stands at, as its document has it.
+    pub fn version_now(&self) -> loro::VersionVector {
+        self.doc.oplog_vv()
+    }
+
+    /// Whether this conversation ever stood where `vv` says it did.
+    ///
+    /// A version naming ops this document never held is one it cannot answer a
+    /// difference from: Loro would hand back the whole history, which is not a
+    /// difference and not what the caller asked for.
+    pub(crate) fn holds(&self, vv: &loro::VersionVector) -> bool {
+        // A version past this document's own names ops it never held. The
+        // diff's left side is what this document has and `vv` lacks; its
+        // right side is what `vv` has and this document does not — which, for
+        // a version this document stood at, is nothing.
+        let full = self.doc.oplog_vv();
+        full.diff(vv).get_id_spans_right().next().is_none()
+    }
+
+    /// The ops this conversation has past `vv`, in pieces, each an update of
+    /// its own and in order.
+    pub(crate) fn updates_since(&self, vv: &loro::VersionVector) -> Vec<Vec<u8>> {
+        let Ok(whole) = self.doc.export(loro::ExportMode::updates(vv)) else {
+            return Vec::new();
+        };
+        if whole.is_empty() {
+            return Vec::new();
+        }
+        // One piece when it fits: an update Loro exports on its own is one a
+        // client merges on its own, and nothing is gained by cutting one that
+        // is already small.
+        if whole.len() <= FRAME_BYTES {
+            return vec![whole];
+        }
+        // Past that, the document's own peers are what cut it: one peer's ops
+        // from `vv` to its end is an update, and a byte slice of one is not.
+        let full = self.doc.oplog_vv();
+        let mut pieces = Vec::new();
+        let mut from = vv.clone();
+        for span in full.diff(vv).get_id_spans_left() {
+            let mut to = from.clone();
+            to.set_end(loro::ID::new(span.peer, span.counter.end));
+            if let Ok(piece) = self.doc.export(loro::ExportMode::updates(&to)) {
+                if !piece.is_empty() {
+                    pieces.push(piece);
+                }
+            }
+            from = to;
+        }
+        if pieces.is_empty() {
+            return vec![whole];
+        }
+        pieces
+    }
+
+    /// The document itself, shared: a subscriber exports what moved from it,
+    /// and the copy it clones is the same document.
+    pub(crate) fn document(&self) -> Arc<LoroDoc> {
+        self.doc.clone()
     }
 
     /// The messages waiting in the conversation's inbox, oldest first.

@@ -17,7 +17,7 @@ use crate::http::sse::sse;
 use crate::http::{ApiError, ServeError, Session, SseStream};
 use crate::media::MediaStat as AssetStat;
 use axum::Router;
-use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -52,13 +52,26 @@ use uuid::Uuid;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Frame {
-    /// The conversation moved: the client takes what the document holds now.
-    Moved,
+    /// One update of the conversation, as the document's own bytes, base64.
+    ///
+    /// The document moves in pieces, and a piece is an update Loro can merge
+    /// on its own: what a frame carries is applied the moment it lands, and
+    /// nothing waits for the ones behind it. A conversation of hundreds of
+    /// megabytes is many frames rather than one — a single frame holding all
+    /// of it is a frame that has to arrive whole before any of it can be
+    /// drawn, and a buffer that large is a buffer a phone does not have.
+    ///
+    /// `more` says another follows this one. A client that has taken the last
+    /// one holds what the daemon held when the stream opened.
+    Update { update: String, more: bool },
     /// The live state moved: the ephemeral store written whole, as base64.
     Live { update: String },
-    /// The opening is over: the live state has gone, and what follows is
-    /// `Moved` and `Live` frames.
-    Ready,
+    /// The client holds nothing this daemon can answer a difference from —
+    /// either nothing at all, or a version this conversation never stood at.
+    /// What it does about it is its own request: the document whole, by
+    /// `GET …/doc`, which is the one path that may carry a conversation
+    /// entire. What follows on this stream is everything that moves from here.
+    Full,
 }
 
 impl Frame {
@@ -462,6 +475,35 @@ fn decode(text: &str) -> Result<Vec<u8>, ApiError> {
         .map_err(|err| ApiError::Other(format!("conversation: {err}")))
 }
 
+/// What a stream opening asks for: the version the client holds, its JSON in
+/// url-safe base64, when it holds one. Without it the client holds nothing,
+/// and the document goes whole instead of as a difference.
+#[derive(Debug, Deserialize)]
+struct StreamQuery {
+    vv: Option<String>,
+}
+
+/// A version as it travels: the document's own JSON, base64.
+///
+/// A version is what a client says it holds, and what the daemon answers the
+/// difference from — so it goes over the wire as the JSON Loro writes and
+/// reads, no more.
+fn encode_vv(vv: &loro::VersionVector) -> Option<String> {
+    serde_json::to_vec(vv)
+        .ok()
+        .map(|bytes| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
+}
+
+/// [`encode_vv`] backwards. A version that will not read is one this daemon
+/// cannot answer from: the client is told to start over rather than sent a
+/// difference it did not ask for.
+fn decode_vv(text: &str) -> Option<loro::VersionVector> {
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(text)
+        .ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
 /// One conversation, as a stream of what moved.
 ///
 /// The document does not travel here: it is pulled by its own request, and
@@ -472,12 +514,18 @@ fn decode(text: &str) -> Result<Vec<u8>, ApiError> {
 async fn stream(
     State(workspace): State<Arc<Ride>>,
     Path(id): Path<String>,
+    Query(query): Query<StreamQuery>,
 ) -> Result<Response, ServeError> {
     // The agent is named here, not opened: opening one cold takes as long as
     // its conversation is big, and the answer goes out before that. What the
     // opening would have said of an agent that is not there is read here
     // instead, without opening anything.
     workspace.agent_record(&id).await?;
+    // What the client says it holds, when it says anything. A version this
+    // daemon cannot read is one it cannot answer from: the client is sent to
+    // the full download below rather than handed a difference it did not ask
+    // for.
+    let held = query.vv.as_deref().and_then(decode_vv);
     let opened = async_stream::stream! {
         let Ok(agent) = workspace.runtime(&id).await else {
             eprintln!("warning: stream of {id} did not open");
@@ -486,19 +534,63 @@ async fn stream(
         let live = agent.live();
         let history = agent.history();
         // The live state goes first, whole: a screen draws what the agent is
-        // doing before it has the history to draw it against. The document
-        // does not travel here — the client takes it by its own request —
-        // so the word that the opening is over is all that follows.
+        // doing before it has the history to draw it against.
         yield Frame::Live {
             update: encode(&live.encode_all()),
         };
-        yield Frame::Ready;
+        // Then the document, as the difference between what the client holds
+        // and what the daemon does — in pieces, each one an update of its own.
+        // A client that holds nothing is answered in the same shape: the
+        // difference from nothing is everything, and a conversation comes in
+        // pieces whether it is the first one a client reads or the tenth.
+        //
+        // No version, or one this document cannot answer from, is a client
+        // that has to start over: the difference it would get is the whole
+        // history, and a whole history is what the full download is for.
+        match held.as_ref().filter(|vv| history.holds(vv)) {
+            Some(vv) => {
+                let pieces = history.updates_since(vv);
+                let last = pieces.len().saturating_sub(1);
+                for (at, piece) in pieces.into_iter().enumerate() {
+                    yield Frame::Update {
+                        update: encode(&piece),
+                        more: at < last,
+                    };
+                }
+            }
+            None => {
+                // Nothing held, or a version this document never stood at:
+                // the client takes the document whole by its own request. The
+                // stream says so and then follows what moves from here.
+                yield Frame::Full;
+            }
+        }
         // Both halves say when they moved: the document says it moved, and
         // the live state goes whole. The window gathers a burst — a streamed
         // answer writes a token at a time — so one token is not one event.
-        let (touched, mut writes) = tokio::sync::mpsc::unbounded_channel::<()>();
-        let watched = history.subscribe_local(move || {
-            let _ = touched.send(());
+        //
+        // What a move carries is the update itself, not a word that one
+        // happened: the client has no way to ask for it, and a client told
+        // only that something moved would have to fetch the whole document to
+        // find out what.
+        let (touched, mut writes) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+        // What this stream has already sent: the version each export goes on
+        // from, so what a move carries is the ops since the last one and not
+        // the conversation. Held behind a lock because the subscription runs
+        // on whichever thread wrote, and a version read and written there is
+        // one the next event must see.
+        let since = std::sync::Arc::new(std::sync::Mutex::new(history.version_now()));
+        let watched = history.subscribe_local_doc(move |doc: &loro::LoroDoc| {
+            let Ok(mut since) = since.lock() else {
+                return;
+            };
+            let Ok(bytes) = doc.export(loro::ExportMode::updates(&since)) else {
+                return;
+            };
+            *since = doc.oplog_vv();
+            if !bytes.is_empty() {
+                let _ = touched.send(bytes);
+            }
         });
         let (live_touched, mut live_changed) = tokio::sync::mpsc::unbounded_channel::<()>();
         let live_watch = live.subscribe_local_updates(Box::new(move |_| {
@@ -507,12 +599,28 @@ async fn stream(
         }));
         loop {
             tokio::select! {
-                Some(()) = writes.recv() => {
+                Some(bytes) = writes.recv() => {
                     // The burst a streamed answer arrives in gathers for one
-                    // window, then goes as one event.
+                    // window, then goes as one update.
                     tokio::time::sleep(PUSH_WINDOW).await;
-                    while writes.try_recv().is_ok() {}
-                    yield Frame::Moved;
+                    // Every update the window gathered goes, in order: each is
+                    // ops of its own, and one dropped is a part of the
+                    // conversation this client would never hold. They travel
+                    // as separate frames rather than one merged blob, because
+                    // a frame is what a client applies as it lands — and a
+                    // conversation of hundreds of megabytes is many frames,
+                    // not one.
+                    let mut gathered = vec![bytes];
+                    while let Ok(more) = writes.try_recv() {
+                        gathered.push(more);
+                    }
+                    let last = gathered.len().saturating_sub(1);
+                    for (at, piece) in gathered.into_iter().enumerate() {
+                        yield Frame::Update {
+                            update: encode(&piece),
+                            more: at < last,
+                        };
+                    }
                 }
                 Some(()) = live_changed.recv() => {
                     yield Frame::Live {
@@ -1633,8 +1741,27 @@ impl Prompts {
     /// itself is read by its own request, so a stream that opened empty costs
     /// no more than one that opened on a copy already caught up.
     pub fn events(&self, agent_id: &str) -> SseStream<Frame> {
-        let path = format!("/api/agents/{agent_id}/events");
-        self.session.live(move || path.clone())
+        let prompts = self.clone();
+        let agent_id = agent_id.to_string();
+        self.session.live(move || {
+            let path = format!("/api/agents/{agent_id}/events");
+            // What this copy holds, when it holds anything: the daemon answers
+            // the difference from it, so an opening costs what this client
+            // missed and not the conversation. A copy that holds nothing says
+            // nothing, and the daemon names the full download instead.
+            match prompts.version_of(&agent_id) {
+                Some(vv) => format!("{path}?vv={vv}"),
+                None => path,
+            }
+        })
+    }
+
+    /// The version `agent_id`'s copy stands at, as the stream names it: the
+    /// document's own, base64, or none when this client holds no copy.
+    fn version_of(&self, agent_id: &str) -> Option<String> {
+        let replicas = self.lock();
+        let replica = replicas.get(agent_id)?;
+        encode_vv(&replica.view.version_now())
     }
 
     /// Works from the copy this client holds, opening what it kept on disk
