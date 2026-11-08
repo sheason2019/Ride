@@ -306,7 +306,7 @@ impl AgentRuntime {
             InboxItem::Prompt(content) => Ask::Prompt(content, sender),
             InboxItem::Control(action) => {
                 let action = if action == ControlAction::StoryAdvance {
-                    if self.history.entries().await.is_empty() {
+                    if self.history.entries().is_empty() {
                         ControlAction::StoryStart
                     } else {
                         ControlAction::StoryContinue
@@ -479,7 +479,7 @@ impl AgentRuntime {
             .inspect(|agent| agent.writing.and_then(|entry| entry.usage))
             .await
             .map_err(|err| self.refused(err))?;
-        let mut spent = self.history.spent().await?;
+        let mut spent = self.history.spent();
         if let Some(live) = live {
             spent.add(live);
         }

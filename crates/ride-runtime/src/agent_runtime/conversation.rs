@@ -711,9 +711,9 @@ impl Conversation {
             .map_err(|err| RideError::Corrupt(format!("conversation export: {err}")))
     }
 
-    /// Tells `wake` whenever the document changes, however it was written.
-    /// Dropping the subscription stops it.
-    pub(crate) fn subscribe(&self, wake: impl Fn() + Send + Sync + 'static) -> Subscription {
+    /// The whole conversation as a document, history and all: what a client
+    /// that holds none reads.
+    pub fn subscribe(&self, wake: impl Fn() + Send + Sync + 'static) -> Subscription {
         self.doc.subscribe_root(Arc::new(move |_| wake()))
     }
 
@@ -724,7 +724,7 @@ impl Conversation {
 
     /// The ops this conversation has past `vv`, in pieces, each an update of
     /// its own and in order.
-    pub(crate) fn updates_since(&self, vv: &loro::VersionVector) -> Vec<Vec<u8>> {
+    pub fn updates_since(&self, vv: &loro::VersionVector) -> Vec<Vec<u8>> {
         let full = self.doc.oplog_vv();
         let mut pieces = Vec::new();
         for span in full.diff(vv).get_id_spans_left() {
@@ -767,7 +767,7 @@ impl Conversation {
 
     /// The document itself, shared: a stream exports what moved from it,
     /// and the copy it clones is the same document.
-    pub(crate) fn document(&self) -> Arc<LoroDoc> {
+    pub fn document(&self) -> Arc<LoroDoc> {
         self.doc.clone()
     }
 
@@ -779,14 +779,14 @@ impl Conversation {
     }
 
     /// The messages waiting in the conversation's inbox, oldest first.
-    pub(crate) fn inbox_entries(&self) -> Vec<InboxEntry> {
+    pub fn inbox_entries(&self) -> Vec<InboxEntry> {
         inbox_of(&self.doc)
     }
 
     /// Takes the message `id` out of the conversation's inbox, and keeps what
     /// the document took: nothing left when there was no such message. What
     /// the removal wrote reaches every side as the document moved.
-    pub(crate) async fn inbox_remove(&self, id: &str) -> Result<bool, RideError> {
+    pub async fn inbox_remove(&self, id: &str) -> Result<bool, RideError> {
         let Some(at) = self.inbox_position(id) else {
             return Ok(false);
         };
@@ -817,11 +817,7 @@ impl Conversation {
     /// record — which is the write that takes it out. Nothing marked when
     /// there was no such entry, or the mark a rewind undid: the message is
     /// then waiting to be sent again.
-    pub(crate) async fn inbox_mark_taken(
-        &self,
-        id: &str,
-        at: DateTime<Utc>,
-    ) -> Result<bool, RideError> {
+    pub async fn inbox_mark_taken(&self, id: &str, at: DateTime<Utc>) -> Result<bool, RideError> {
         let Some(position) = self.inbox_position(id) else {
             return Ok(false);
         };
@@ -861,7 +857,7 @@ impl Conversation {
     /// records, so the undo brings the entry back with it still on. The
     /// take-ins that removed their entries left nothing to release; the rest
     /// go back to the next pass.
-    pub(crate) async fn inbox_release_taken(&self) -> Result<(), RideError> {
+    pub async fn inbox_release_taken(&self) -> Result<(), RideError> {
         let list = self.doc.get_list(INBOX);
         let mut released = false;
         for at in 0..list.len() {
@@ -888,7 +884,7 @@ impl Conversation {
     /// keeps it: a client's append to the inbox does, and the message it
     /// carries is read here once the import has landed.
     ///
-    pub(crate) async fn apply_remote(&self, update: &[u8]) -> Result<(), RideError> {
+    pub async fn apply_remote(&self, update: &[u8]) -> Result<(), RideError> {
         self.doc.import(update).map_err(corrupt)?;
         Ok(())
     }

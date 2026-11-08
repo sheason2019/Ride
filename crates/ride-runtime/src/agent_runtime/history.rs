@@ -7,13 +7,13 @@
 //! linear: a record's place is the one before it in the list, and what came
 //! after a rewind is gone.
 
-use super::InboxEntry;
 use super::conversation::Conversation;
 use super::prompt;
 use crate::error::RideError;
 use crate::store::model::prompts;
 use ride_ai::Usage;
 use serde::{Deserialize, Serialize};
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -49,6 +49,14 @@ pub struct History {
     conversation: Conversation,
 }
 
+impl Deref for History {
+    type Target = Conversation;
+
+    fn deref(&self) -> &Self::Target {
+        &self.conversation
+    }
+}
+
 impl History {
     /// The directory an agent's conversation is kept in, inside its own
     /// directory.
@@ -66,14 +74,9 @@ impl History {
     }
 
     /// Writes `snapshot` as the whole conversation kept under `home`: what an
-    /// import of a save leaves, its log, cast, self and marks included.
+    /// import of a save leaves, its log, cast and self included.
     pub(crate) async fn write_snapshot(home: &Path, snapshot: &[u8]) -> Result<(), RideError> {
         Conversation::write_snapshot(Self::conversation(home), snapshot).await
-    }
-
-    /// The whole conversation, oldest first.
-    pub(crate) async fn entries(&self) -> Vec<prompts::Model> {
-        self.conversation.entries()
     }
 
     /// The whole conversation as a document, history and all: what a client
@@ -87,99 +90,6 @@ impl History {
             .map_err(|err| RideError::Io(std::io::Error::other(err.to_string())))?
     }
 
-    /// What the document says the agent runs on.
-    pub fn config(&self) -> (Option<String>, Option<String>) {
-        self.conversation.config()
-    }
-
-    /// The version this conversation stands at, as its document has it.
-    pub fn version_now(&self) -> loro::VersionVector {
-        self.conversation.version_now()
-    }
-
-    /// The ops this conversation has past `vv`, in pieces, each an update of
-    /// its own and in order.
-    pub fn updates_since(&self, vv: &loro::VersionVector) -> Vec<Vec<u8>> {
-        self.conversation.updates_since(vv)
-    }
-
-    /// The document itself, shared: a stream exports what moved from it,
-    /// and the copy it clones is the same document.
-    pub fn document(&self) -> std::sync::Arc<loro::LoroDoc> {
-        self.conversation.document()
-    }
-
-    /// Writes what the agent runs on, keeping it.
-    pub async fn set_config(
-        &self,
-        model: Option<&str>,
-        effort: Option<&str>,
-    ) -> Result<(), RideError> {
-        self.conversation.set_config(model, effort).await
-    }
-
-    /// What the document says the agent is doing.
-    pub fn state(&self) -> Option<ride_agent::Status> {
-        self.conversation.state()
-    }
-
-    /// Writes what the agent is doing, keeping it.
-    pub async fn set_state(&self, status: &ride_agent::Status) -> Result<(), RideError> {
-        self.conversation.set_state(status).await
-    }
-
-    /// Writes the question the agent waits on into the document, or clears it.
-    pub fn set_waiting(&self, waiting: Option<&str>) {
-        self.conversation.set_waiting(waiting);
-    }
-
-    /// Tells `wake` whenever the conversation's document changes, however it
-    /// was written. Dropping the subscription stops it.
-    pub fn subscribe(&self, wake: impl Fn() + Send + Sync + 'static) -> loro::Subscription {
-        self.conversation.subscribe(wake)
-    }
-
-    /// Waits until the conversation's watching task has written every commit so
-    /// far into its snapshot.
-    pub(crate) async fn persisted(&self) {
-        self.conversation.persisted().await;
-    }
-
-    /// The messages waiting in the conversation's inbox, oldest first: what
-    /// clients appended there and this agent has yet to take in.
-    pub fn inbox_entries(&self) -> Vec<super::InboxEntry> {
-        self.conversation.inbox_entries()
-    }
-
-    /// Takes the message `id` out of the conversation's inbox, and keeps what
-    /// the document took: nothing left when there was no such message.
-    pub async fn inbox_remove(&self, id: &str) -> Result<bool, RideError> {
-        self.conversation.inbox_remove(id).await
-    }
-
-    /// Appends `entry` to the conversation's inbox, and keeps what the
-    /// document took: the message waits for its take-in from here on.
-    pub async fn inbox_append(&self, entry: &InboxEntry) -> Result<(), RideError> {
-        self.conversation.inbox_append(entry)?;
-        Ok(())
-    }
-
-    /// Marks the message `id` taken by the agent, at `at`: the entry stays in
-    /// the inbox, waiting only for the take-in whose write removes it.
-    pub async fn inbox_mark_taken(
-        &self,
-        id: &str,
-        at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<bool, RideError> {
-        self.conversation.inbox_mark_taken(id, at).await
-    }
-
-    /// Puts every taken entry back to be sent: what a rewind and a fork ask
-    /// for, whose undo and copy bring the marks back with the entries.
-    pub async fn inbox_release_taken(&self) -> Result<(), RideError> {
-        self.conversation.inbox_release_taken().await
-    }
-
     /// Takes the message `id` out of the conversation's inbox, without
     /// waiting: what the take-in of it brings. The take-in cannot
     /// wait on a disk write, so the write is kept the way a streaming
@@ -191,12 +101,6 @@ impl History {
                 self.agent_id
             );
         }
-    }
-
-    /// Applies an update another process wrote into the conversation, and
-    /// keeps it: what a client's append to the inbox brings.
-    pub async fn apply_remote(&self, update: &[u8]) -> Result<(), RideError> {
-        self.conversation.apply_remote(update).await
     }
 
     /// At most `limit` records of the conversation, oldest first: those just
@@ -224,14 +128,6 @@ impl History {
         Ok(context_of(&self.conversation.entries()))
     }
 
-    /// What the requests that wrote the whole conversation were counted,
-    /// added up, but for a record still being written. The numbers come out
-    /// of each record's own fields, so the conversation is never read whole
-    /// for them — a listing of agents asks this on every change.
-    pub(crate) async fn spent(&self) -> Result<Spent, RideError> {
-        Ok(self.conversation.spent())
-    }
-
     /// Adds `record` and makes it the conversation's end.
     pub(crate) async fn insert(&self, record: prompts::Model) -> Result<(), RideError> {
         self.conversation.append(&record).await
@@ -241,93 +137,6 @@ impl History {
     /// the answer being written.
     pub(crate) async fn rewrite(&self, record: prompts::Model) -> Result<(), RideError> {
         self.conversation.rewrite(&record).await
-    }
-
-    /// Writes one increment of the answer being written.
-    pub(crate) fn draft_apply(&self, delta: &ride_ai::PromptDelta) -> Result<bool, RideError> {
-        self.conversation.draft_apply(delta)
-    }
-
-    /// Writes what the tool call `tool_use_id` printed into the record its
-    /// result is.
-    pub(crate) fn draft_output(&self, tool_use_id: &str, more: &str) -> Result<bool, RideError> {
-        self.conversation.draft_output(tool_use_id, more)
-    }
-
-    /// The moments the answer being written thought in.
-    pub(crate) fn draft_thinking(
-        &self,
-        started_at: Option<chrono::DateTime<chrono::Utc>>,
-        ended_at: Option<chrono::DateTime<chrono::Utc>>,
-    ) -> Result<bool, RideError> {
-        self.conversation.draft_thinking(started_at, ended_at)
-    }
-
-    /// Ends the draft: what it came to is the record itself.
-    pub(crate) fn draft_end(&self) -> Result<bool, RideError> {
-        self.conversation.draft_end()
-    }
-
-    /// Writes the agent's persona into its document.
-    pub(crate) async fn set_persona(
-        &self,
-        state: &crate::ride::self_state::PersonaState,
-    ) -> Result<(), RideError> {
-        self.conversation.set_persona(state).await
-    }
-
-    /// The persona the document holds.
-    pub(crate) fn persona(&self) -> Option<crate::ride::self_state::PersonaState> {
-        self.conversation.persona()
-    }
-
-    /// Writes a memory node into the document.
-    pub(crate) async fn put_memory(
-        &self,
-        node: &crate::ride::self_state::MemoryNode,
-    ) -> Result<(), RideError> {
-        self.conversation.put_memory(node).await
-    }
-
-    /// Forgets a memory node.
-    pub(crate) async fn remove_memory(&self, id: &str) -> Result<(), RideError> {
-        self.conversation.remove_memory(id).await
-    }
-
-    /// The memory tree the document holds, by name.
-    pub(crate) fn memory(&self) -> Vec<crate::ride::self_state::MemoryNode> {
-        self.conversation.memory()
-    }
-
-    /// Adds one log entry to the conversation's document.
-    pub(crate) async fn append_log(
-        &self,
-        entry: &crate::ride::logs::LogEntry,
-    ) -> Result<(), RideError> {
-        self.conversation.append_log(entry).await
-    }
-
-    /// The log entries the document holds, oldest first.
-    pub(crate) fn logs(&self) -> Vec<crate::ride::logs::LogEntry> {
-        self.conversation.logs()
-    }
-
-    /// Writes a character card into the document's cast.
-    pub(crate) async fn put_character(
-        &self,
-        card: &crate::store::model::characters::Model,
-    ) -> Result<(), RideError> {
-        self.conversation.put_character(card).await
-    }
-
-    /// Retires a character card from the document's cast.
-    pub(crate) async fn remove_character(&self, id: &str) -> Result<(), RideError> {
-        self.conversation.remove_character(id).await
-    }
-
-    /// The cast the document holds, in its order.
-    pub(crate) fn characters(&self) -> Vec<crate::store::model::characters::Model> {
-        self.conversation.characters()
     }
 
     /// Adds the record `id`, sent by `sender`, after the end, and makes it
@@ -417,7 +226,7 @@ mod tests {
     }
 
     async fn chain(agent: &AgentRuntime) -> Vec<prompts::Model> {
-        agent.history().entries().await
+        agent.history().entries()
     }
 
     /// A workspace whose only model answers from an address nothing serves:
@@ -569,7 +378,7 @@ mod tests {
     async fn what_was_spent_adds_up_the_whole_chain_but_what_is_being_written() {
         let ride = Ride::bare().await;
         let alice = agent(&ride, "alice").await;
-        assert_eq!(alice.history().spent().await.unwrap(), Spent::default());
+        assert_eq!(alice.history().spent(), Spent::default());
         let counted = |input, cache_read, state| {
             let id = Uuid::now_v7();
             move |parent_id| prompts::Model {
@@ -595,7 +404,7 @@ mod tests {
         let writing = counted(1, Some(1), super::super::State::Writing)(Some(cut.id));
         alice.history().insert(writing).await.unwrap();
 
-        let spent = alice.history().spent().await.unwrap();
+        let spent = alice.history().spent();
         assert_eq!(spent.input_tokens, Some(110));
         assert_eq!(spent.cache_read_tokens, Some(900));
         assert_eq!(spent.output_tokens, None, "none was reported");

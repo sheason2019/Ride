@@ -253,7 +253,6 @@ mod tests {
             narrator
                 .history()
                 .entries()
-                .await
                 .iter()
                 .map(|r| r.id)
                 .collect::<Vec<_>>(),

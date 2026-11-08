@@ -30,7 +30,7 @@ impl History {
         offset: usize,
         max_chars: usize,
     ) -> Result<MemoryRead, RideError> {
-        let entries = self.entries().await;
+        let entries = self.entries();
         let at = entries
             .iter()
             .position(|entry| entry.id == record)
