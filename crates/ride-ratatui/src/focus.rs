@@ -45,9 +45,6 @@ pub enum Outcome {
     ScrollUp,
     ScrollDown,
 
-    /// Scroll the chat list by whole lines: positive is up.
-    ScrollLines(i32),
-
     LeavePicker(AppMode),
 
     ModelSelect,
@@ -125,27 +122,10 @@ pub fn route(app: &mut App, key: KeyEvent) -> Outcome {
         {
             Outcome::TakeBack
         }
-        // Bare arrows hand the chat the scrolling, always. A wheel that
-        // arrives as mouse events is already routed to the chat, but a
-        // wheel some terminals translate into bare arrows is not
-        // distinguishable from pressed arrow keys, so the composer keeps
-        // none of the bare arrows either. Why: the composer never
-        // depends on the mouse — every scroll lands on the chat. A
-        // multi-line draft moves its cursor with Ctrl+P / Ctrl+N (see
-        // composer). An open slash menu keeps them for picking a
-        // command, a recalled draft for walking history.
-        Focus::Editor
-            if key.modifiers.is_empty()
-                && matches!(key.code, KeyCode::Up | KeyCode::Down)
-                && app.chat.scrollable()
-                && !app.composer.slash_menu_open()
-                && !app.composer.matches_recalled() =>
-        {
-            match key.code {
-                KeyCode::Up => Outcome::ScrollLines(1),
-                _ => Outcome::ScrollLines(-1),
-            }
-        }
+        // The arrows are the composer's, always: Up and Down walk the
+        // draft's rows or recall history, and the chat never takes them —
+        // it scrolls on PageUp / PageDown and on the wheel, which arrives
+        // as mouse events rather than as keys.
         Focus::Editor => {
             let busy = app.is_agent_busy();
             app.composer.handle_key(key, busy)
@@ -199,53 +179,46 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bare_arrows_scroll_a_scrollable_chat_on_empty_input() {
+    async fn bare_arrows_belong_to_the_editor_even_on_empty_input() {
+        // The chat never takes the arrows — not even with nothing typed.
         let mut app = scrollable_app();
-        assert_eq!(route(&mut app, bare(KeyCode::Up)), Outcome::ScrollLines(1));
-        assert_eq!(
-            route(&mut app, bare(KeyCode::Down)),
-            Outcome::ScrollLines(-1)
-        );
+        assert_eq!(route(&mut app, bare(KeyCode::Up)), Outcome::Continue);
+        assert_eq!(route(&mut app, bare(KeyCode::Down)), Outcome::Continue);
     }
 
-    /// A wheel some terminals translate into bare arrows must keep the
-    /// chat scrolling while a single-line draft stands.
+    /// A standing draft keeps its arrows: they walk the draft's rows, not
+    /// the chat. The chat keeps PageUp / PageDown and the wheel.
     #[tokio::test]
-    async fn a_standing_single_line_draft_scrolls_a_scrollable_chat() {
+    async fn a_standing_draft_keeps_the_bare_arrows() {
         let mut app = scrollable_app();
         app.composer.core.input = "draft".into();
         app.composer.core.cursor = 5;
-        assert_eq!(route(&mut app, bare(KeyCode::Up)), Outcome::ScrollLines(1));
-        assert_eq!(
-            route(&mut app, bare(KeyCode::Down)),
-            Outcome::ScrollLines(-1)
-        );
+        assert_eq!(route(&mut app, bare(KeyCode::Up)), Outcome::Continue);
+        assert_eq!(route(&mut app, bare(KeyCode::Down)), Outcome::Continue);
     }
 
     #[tokio::test]
-    async fn an_arrow_at_the_drafts_far_edge_scrolls_the_chat() {
+    async fn a_multiline_draft_walks_its_rows_with_the_arrows() {
         let mut app = scrollable_app();
         app.composer.core.input = "one\ntwo\nthree".into();
         app.composer.core.cursor = 13; // the draft's end: its last row
-        assert_eq!(
-            route(&mut app, bare(KeyCode::Down)),
-            Outcome::ScrollLines(-1)
-        );
+        assert_eq!(route(&mut app, bare(KeyCode::Up)), Outcome::Continue);
+        assert_eq!(route(&mut app, bare(KeyCode::Down)), Outcome::Continue);
+        // And the cursor really moved: Up from the last row lands on the
+        // end of the row above it.
+        assert_eq!(app.composer.core.cursor, 11);
     }
 
-    /// A wheel some terminals translate into bare arrows is not
-    /// distinguishable from pressed arrow keys, so even a multi-line
-    /// draft's middle hands the arrows to the chat; the cursor moves
-    /// with Ctrl+P / Ctrl+N instead.
+    /// A scrollable chat is still reachable from a draft: PageUp / PageDown
+    /// are its own, whatever the composer holds.
     #[tokio::test]
-    async fn a_multiline_drafts_middle_scrolls_the_chat_too() {
+    async fn page_keys_scroll_the_chat_while_a_draft_stands() {
         let mut app = scrollable_app();
         app.composer.core.input = "one\ntwo\nthree".into();
-        app.composer.core.cursor = 7; // end of the middle row
-        assert_eq!(route(&mut app, bare(KeyCode::Up)), Outcome::ScrollLines(1));
+        assert_eq!(route(&mut app, bare(KeyCode::PageUp)), Outcome::ScrollUp);
         assert_eq!(
-            route(&mut app, bare(KeyCode::Down)),
-            Outcome::ScrollLines(-1)
+            route(&mut app, bare(KeyCode::PageDown)),
+            Outcome::ScrollDown
         );
     }
 

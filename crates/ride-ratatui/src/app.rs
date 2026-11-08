@@ -827,7 +827,6 @@ fn handle_input(app: &mut App, input: InputEvent, bus: &BusHandle) -> bool {
                 focus::Outcome::PickerCreateAgent => request_create_agent(app, bus),
                 focus::Outcome::ScrollUp => app.page_up(),
                 focus::Outcome::ScrollDown => app.page_down(),
-                focus::Outcome::ScrollLines(delta) => app.scroll_messages_by_lines(delta),
                 focus::Outcome::LeavePicker(to) => app.mode = to,
                 focus::Outcome::ModelSelect => handle_model_select(app, bus),
                 focus::Outcome::SubmitAnswer => submit_answer(app, bus),
