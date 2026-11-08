@@ -13,11 +13,7 @@ use std::sync::Arc;
 pub(super) enum Made<M> {
     Configured(Arc<AgentConfig<M>>),
     Delta(PromptDelta),
-    ToolStarted {
-        tool_use_id: String,
-        at: DateTime<Utc>,
-        call: ToolCall,
-    },
+    ToolStarted { at: DateTime<Utc>, call: ToolCall },
     ToolDone(ToolResult),
 }
 
@@ -135,11 +131,9 @@ pub(super) fn tools<M: Send + Sync + 'static>(
         .flat_map(move |call| {
             let (config, specs) = (config.clone(), specs.clone());
             let at = Utc::now();
-            let tool_use_id = call.id.clone();
             let started_call = call.clone();
             let started = stream::once(async move {
                 Ok(Made::ToolStarted {
-                    tool_use_id,
                     at,
                     call: started_call,
                 })

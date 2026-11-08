@@ -55,7 +55,7 @@ impl Watchers {
     /// anyone is told of it, so a watcher that reads the document for it
     /// finds it there. A record joining or ending is the journal's: all an
     /// increment does here is extend it.
-    fn stream(&self, event: &Event<SenderInfo>) -> Result<(), RideError> {
+    fn stream(&self, event: &Event) -> Result<(), RideError> {
         match event {
             Event::Delta(delta) => {
                 self.history.draft_apply(delta)?;
@@ -67,17 +67,14 @@ impl Watchers {
             } => {
                 self.history.draft_thinking(*started_at, *ended_at)?;
             }
-            Event::Reset { .. } => {
-                self.history.draft_end()?;
-            }
             _ => {}
         }
         Ok(())
     }
 }
 
-impl Observer<SenderInfo> for Watchers {
-    fn observe(&self, event: &Event<SenderInfo>) {
+impl Observer for Watchers {
+    fn observe(&self, event: &Event) {
         if let Err(err) = self.stream(event) {
             eprintln!(
                 "warning: agent {} could not keep what it is writing: {err}",
@@ -89,11 +86,6 @@ impl Observer<SenderInfo> for Watchers {
                 self.history.inbox_taken(&id.to_string());
                 Some(AgentRuntimeEvent::TookIn(id.to_string()))
             }
-            Event::Withdrew(id) => {
-                self.history.inbox_taken(&id.to_string());
-                None
-            }
-            Event::Delta(delta) => Some(AgentRuntimeEvent::PromptDelta(delta.clone())),
             Event::Status(status) => {
                 if !status.is_busy() {
                     let history = self.history.clone();
@@ -110,9 +102,8 @@ impl Observer<SenderInfo> for Watchers {
         };
         let listed = match event {
             Event::Delta(delta) => matches!(delta, PromptDelta::Usage(_)),
-            Event::Context(_) => true,
-            Event::ToolDone(_) | Event::Thinking { .. } | Event::ToolStarted { .. } => false,
-            _ => true,
+            Event::Thinking { .. } => false,
+            Event::TookIn(_) | Event::Recorded | Event::Status(_) | Event::Context(_) => true,
         };
         if listed {
             let _ = self.changes.send(self.agent_id.clone());

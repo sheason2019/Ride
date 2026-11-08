@@ -9,7 +9,7 @@ use crate::agent_runtime::{
 use crate::tools::{Context, ToolEvent, TypedTool, json, once};
 use futures::stream::BoxStream;
 use ride_agent::{Answer, Status};
-use ride_ai::{ContentBlock, PromptDelta};
+use ride_ai::ContentBlock;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -152,7 +152,6 @@ async fn wait_for_item(
     loop {
         match updates.recv().await {
             Ok(AgentRuntimeEvent::TookIn(id)) if id == item => took_in = true,
-            Ok(AgentRuntimeEvent::PromptDelta(PromptDelta::Text(_))) if took_in => {}
             Ok(AgentRuntimeEvent::Status(status)) if took_in => match status {
                 Status::Idle => return Ok(()),
                 Status::Interrupted => return Err("sub-agent was interrupted".into()),

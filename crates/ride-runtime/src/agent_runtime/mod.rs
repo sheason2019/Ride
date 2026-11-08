@@ -32,7 +32,7 @@ use journal::{Journal, Watchers};
 use ride_agent::{
     Agent, AgentConfig, AgentError, Ask, CompactionConfig, PlaceImage, ResolveImage, Status,
 };
-use ride_ai::{ContentBlock, Effort, PromptDelta, ToolResult, Usage};
+use ride_ai::{ContentBlock, Effort, ToolResult, Usage};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex as StdMutex, Weak};
 use tokio::sync::{broadcast, oneshot};
@@ -48,8 +48,6 @@ const UPDATES: usize = 1024;
 pub enum AgentRuntimeEvent {
     /// The oldest of the agent's inbox, the one `id` names, was taken in.
     TookIn(String),
-    /// An increment of the answer being written.
-    PromptDelta(PromptDelta),
     /// What the agent does now.
     Status(Status),
 }

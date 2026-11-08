@@ -24,17 +24,17 @@ impl<M: Sync> Store<M> for () {
 
 /// What hears everything that happens to an agent. It is called in the
 /// agent's task, in order, so it must not block.
-pub trait Observer<M>: Send + 'static {
-    fn observe(&self, event: &Event<M>);
+pub trait Observer: Send + 'static {
+    fn observe(&self, event: &Event);
 }
 
 /// Hears nothing.
-impl<M> Observer<M> for () {
-    fn observe(&self, _: &Event<M>) {}
+impl Observer for () {
+    fn observe(&self, _: &Event) {}
 }
 
-impl<M: Clone + Send + 'static> Observer<M> for broadcast::Sender<Event<M>> {
-    fn observe(&self, event: &Event<M>) {
+impl Observer for broadcast::Sender<Event> {
+    fn observe(&self, event: &Event) {
         let _ = self.send(event.clone());
     }
 }

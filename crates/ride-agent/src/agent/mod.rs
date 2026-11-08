@@ -8,7 +8,7 @@ mod task;
 #[cfg(test)]
 mod tests;
 
-use crate::entry::{Body, Entry};
+use crate::entry::Entry;
 use crate::error::AgentError;
 use crate::event::{Ask, Queued};
 use crate::slot::{Observer, Store};
@@ -123,13 +123,6 @@ pub struct View<'a, M> {
     pub status: &'a Status,
 }
 
-impl<M> View<'_, M> {
-    /// The last entry of the history, if any.
-    pub fn head(&self) -> Option<Uuid> {
-        self.history.last().map(|entry| entry.id)
-    }
-}
-
 /// A live agent. Its clones are the same agent, which runs whenever it is
 /// idle with something to do, and ends once every handle is dropped,
 /// stopping the run in flight.
@@ -147,11 +140,7 @@ enum Command<M> {
         oneshot::Sender<Result<Uuid, AgentError>>,
     ),
     Interrupt(oneshot::Sender<bool>),
-    Withdraw(oneshot::Sender<Option<Ask<M>>>),
     Resume(Vec<ToolResult>, oneshot::Sender<Result<(), AgentError>>),
-    /// A record to append without starting a run: a cue the agent reads on
-    /// its next turn.
-    Note(Body, oneshot::Sender<Result<(), AgentError>>),
     Inspect(Inspect<M>),
     Close(oneshot::Sender<()>),
 }
@@ -171,7 +160,7 @@ impl<M: Clone + Send + Sync + 'static> Agent<M> {
         seed: Vec<Entry<M>>,
         configure: C,
         store: impl Store<M>,
-        observer: impl Observer<M>,
+        observer: impl Observer,
     ) -> Result<Self, AgentError>
     where
         C: Fn() -> F + Send + 'static,
@@ -181,13 +170,13 @@ impl<M: Clone + Send + Sync + 'static> Agent<M> {
     }
 
     /// Like [`Agent::spawn`], but leaves the tool call `waiting` unanswered,
-    /// with the calls before it, for [`Agent::resume`] to give its result.
+    /// with the calls before it, for [`Agent::resume_all`] to give its result.
     /// The history otherwise settles as [`Agent::spawn`] settles it.
     pub async fn spawn_waiting<C, F>(
         seed: Vec<Entry<M>>,
         configure: C,
         store: impl Store<M>,
-        observer: impl Observer<M>,
+        observer: impl Observer,
         waiting: Option<&str>,
     ) -> Result<Self, AgentError>
     where
@@ -237,32 +226,12 @@ impl<M: Clone + Send + Sync + 'static> Agent<M> {
         self.ask(Command::Interrupt).await.unwrap_or(false)
     }
 
-    /// Takes back the newest of the inbox, which is then never taken in:
-    /// none once the inbox is empty.
-    pub async fn withdraw(&self) -> Result<Option<Ask<M>>, AgentError> {
-        self.ask(Command::Withdraw).await.ok_or(AgentError::Closed)
-    }
-
-    /// Gives `result` to the tool call it answers, answers the calls the
+    /// Gives `results` to the tool calls they answer, answers the calls the
     /// history leaves out as interrupted, and goes on answering. Refused
     /// while a run is in flight.
-    pub async fn resume(&self, result: ToolResult) -> Result<(), AgentError> {
-        self.resume_all(vec![result]).await
-    }
-
-    /// Like [`Agent::resume`], with the results of several calls at once:
-    /// what a question rolled back to answers, beside the calls whose
-    /// results it kept.
     pub async fn resume_all(&self, results: Vec<ToolResult>) -> Result<(), AgentError> {
         let resumed = self.ask(|reply| Command::Resume(results, reply)).await;
         resumed.unwrap_or(Err(AgentError::Closed))
-    }
-
-    /// Records `body` at the head without starting a run: a cue for the next
-    /// turn. A run in flight takes it once it ends.
-    pub async fn note(&self, body: Body) -> Result<(), AgentError> {
-        let noted = self.ask(|reply| Command::Note(body, reply)).await;
-        noted.unwrap_or(Err(AgentError::Closed))
     }
 
     /// What `f` makes of the agent as it is, between two changes. It runs in

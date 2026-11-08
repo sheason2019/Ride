@@ -91,7 +91,7 @@ fn answering() -> Arc<AgentConfig<()>> {
     })
 }
 
-async fn until(heard: &mut broadcast::Receiver<Event<()>>, status: Status) {
+async fn until(heard: &mut broadcast::Receiver<Event>, status: Status) {
     loop {
         if let Event::Status(now) = heard.recv().await.unwrap()
             && now == status
@@ -202,24 +202,6 @@ async fn a_taken_in_ask_is_told_by_the_id_its_sender_named() {
             _ => {}
         }
     }
-}
-
-#[tokio::test]
-async fn the_newest_of_the_inbox_is_taken_back_first() {
-    let (events, mut heard) = broadcast::channel(64);
-    let agent = Agent::spawn(vec![], stuck, (), events).await.unwrap();
-    agent.send(prompt("first")).await.unwrap();
-    agent.send(prompt("second")).await.unwrap();
-
-    assert_eq!(agent.withdraw().await.unwrap(), Some(prompt("second")));
-    assert_eq!(queued(&agent).await, 1);
-    assert_eq!(agent.withdraw().await.unwrap(), Some(prompt("first")));
-    assert_eq!(agent.withdraw().await.unwrap(), None);
-    let mut withdrew = 0;
-    while let Ok(event) = heard.try_recv() {
-        withdrew += usize::from(matches!(event, Event::Withdrew(_)));
-    }
-    assert_eq!(withdrew, 2);
 }
 
 #[tokio::test]

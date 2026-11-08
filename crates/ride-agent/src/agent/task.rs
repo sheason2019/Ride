@@ -33,8 +33,6 @@ pub(super) struct Task<M> {
     history: Vec<Entry<M>>,
     /// Oldest first, each with the id its send gave it.
     queue: VecDeque<Queued<M>>,
-    /// Cues to append without starting a run, once no run is in flight.
-    notes: VecDeque<Body>,
     /// Busy exactly while a run is in flight.
     status: watch::Sender<Status>,
     /// What the provider last counted of the history: the answer being
@@ -44,7 +42,7 @@ pub(super) struct Task<M> {
     closed: bool,
     configure: Configure<M>,
     store: Box<dyn Store<M>>,
-    observer: Box<dyn Observer<M>>,
+    observer: Box<dyn Observer>,
     run: Option<Run<M>>,
 }
 
@@ -115,7 +113,7 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
         history: Vec<Entry<M>>,
         configure: Configure<M>,
         store: Box<dyn Store<M>>,
-        observer: Box<dyn Observer<M>>,
+        observer: Box<dyn Observer>,
         status: watch::Sender<Status>,
         context: watch::Sender<Option<Usage>>,
     ) -> Self {
@@ -123,7 +121,6 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
         Self {
             history,
             queue: VecDeque::new(),
-            notes: VecDeque::new(),
             status,
             context,
             closed: false,
@@ -138,7 +135,6 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
     /// time, until every handle is gone; then stops the run in flight.
     pub(super) async fn serve(mut self, mut commands: UnboundedReceiver<Command<M>>) {
         loop {
-            self.note_queued().await;
             if *self.status.borrow() == Status::Idle && !self.queue.is_empty() {
                 self.start();
             }
@@ -151,24 +147,6 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
             }
         }
         self.stop(Status::Interrupted).await;
-    }
-
-    /// Appends the cues a run deferred, now that none is in flight and no
-    /// tool result is owed: a cue never comes between a call and its result.
-    async fn note_queued(&mut self) {
-        if self.run.is_some() || self.owes() {
-            return;
-        }
-        while let Some(body) = self.notes.pop_front() {
-            if self.append(body, None).await.is_err() {
-                break;
-            }
-        }
-    }
-
-    /// Whether the history leaves a tool call unanswered.
-    fn owes(&self) -> bool {
-        entry::owed(entry::last_prompt(&self.history), Vec::new()).is_some()
     }
 
     /// Settles what a run cut off with its process left: the answer or the
@@ -243,29 +221,8 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
                 }
                 let _ = reply.send(running);
             }
-            Command::Withdraw(reply) => {
-                let withdrawn = self.queue.pop_back().map(|queued| (queued.id, queued.ask));
-                if let Some((id, _)) = &withdrawn {
-                    // The take-in that takes an entry out of the document will
-                    // never come for a taken-back one: the observer hears the
-                    // id, so its write removes the entry in this one's place.
-                    self.observer.observe(&Event::Withdrew(*id));
-                }
-                let _ = reply.send(withdrawn.map(|(_, ask)| ask));
-            }
             Command::Resume(results, reply) => {
                 let _ = reply.send(self.resume(results).await);
-            }
-            Command::Note(body, reply) => {
-                let result = if self.closed {
-                    Err(AgentError::Closed)
-                } else if self.run.is_some() || !self.notes.is_empty() || self.owes() {
-                    self.notes.push_back(body);
-                    Ok(())
-                } else {
-                    self.append(body, None).await
-                };
-                let _ = reply.send(result);
             }
             Command::Inspect(inspect) => {
                 let status = self.status.borrow().clone();
@@ -296,11 +253,7 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
         if self.queue.iter().any(|queued| queued.id == id) {
             return Ok(id);
         }
-        self.queue.push_back(Queued {
-            id,
-            ask: ask.clone(),
-        });
-        self.observer.observe(&Event::Queued(ask));
+        self.queue.push_back(Queued { id, ask });
         let stopped = self.status.borrow().stopped();
         if stopped {
             self.set_status(Status::Idle);
@@ -353,11 +306,7 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
                 run.config = Some(config);
             }
             Made::Delta(delta) => return self.delta(delta).await,
-            Made::ToolStarted {
-                tool_use_id,
-                at,
-                call,
-            } => {
+            Made::ToolStarted { at, call } => {
                 // The call's result joins the history as the call starts, at
                 // its own place: what it prints is written into that place
                 // while it runs, so a screen draws a call that has not
@@ -377,22 +326,16 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
                 opened.state = State::Writing;
                 self.record(opened.clone()).await?;
                 self.run().result = Some(opened);
-                self.observer.observe(&Event::ToolStarted {
-                    tool_use_id,
-                    at,
-                    call,
-                });
             }
             Made::ToolDone(result) => {
                 // The record the call opened is settled with what the call
                 // answered: the place it stands at is the whole of it, and
                 // the call's result is that place from here on.
                 if let Some(mut open) = self.run().result.take() {
-                    open.body = Body::Provider(Prompt::tool_results(vec![result.clone()]));
+                    open.body = Body::Provider(Prompt::tool_results(vec![result]));
                     open.state = State::Done;
                     self.settle(open).await?;
                 }
-                self.observer.observe(&Event::ToolDone(result.clone()));
             }
         }
         Ok(())
@@ -464,7 +407,7 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
             self.run().open = None;
             return Err(AgentError::Unrecorded(err));
         }
-        self.observer.observe(&Event::Recorded { entry, after });
+        self.observer.observe(&Event::Recorded);
         Ok(())
     }
 
@@ -697,29 +640,22 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
     /// Puts `entry`, kept, after the history, and tells it. A summary
     /// written whole replaces the history.
     fn join(&mut self, entry: Entry<M>) {
-        let mut after = self.head();
         if entry.compacts() {
-            self.history = vec![entry.clone()];
+            self.history = vec![entry];
         } else if self.history.last().is_some_and(|head| head.id == entry.id) {
             // The head is the record this one rewrites: a call's result is
             // appended as it starts and settled as it answers. Keep its
             // place. Pushing a second head leaves the opening, with its
             // empty content, beside the finished result, and the model
             // reads that opening as the call's whole answer.
-            after = self
-                .history
-                .len()
-                .checked_sub(2)
-                .and_then(|at| self.history.get(at))
-                .map(|parent| parent.id);
-            *self.history.last_mut().expect("a head was matched") = entry.clone();
+            *self.history.last_mut().expect("a head was matched") = entry;
         } else {
-            self.history.push(entry.clone());
+            self.history.push(entry);
         }
         self.set_context(entry::context(&self.history));
         // The listing reads the context after it has heard the record, so
         // this goes out only once the new head and its context are in place.
-        self.observer.observe(&Event::Recorded { entry, after });
+        self.observer.observe(&Event::Recorded);
     }
 
     fn set_status(&mut self, status: Status) {
