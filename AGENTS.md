@@ -1,130 +1,120 @@
-# Rules
+# Ride 维护准则与 Agent 标准工作流 (AGENTS.md)
 
-## Commit as you fix
-
-Commit a fix as soon as it is made: one problem, one commit. A plan or a
-document lands the same way. The user's word is no longer needed, though
-they may still ask for a commit by hand. The message stays an imperative,
-all-lowercase sentence naming what the user sees.
-
-## Format by hand
-
-Run `cargo fmt` before you commit, and stage only what the commit is about —
-how fine the commits sit is the committer's to choose.
-
-The pre-commit hook is back, at `.githooks/pre-commit` (`core.hooksPath` names
-it). It runs `cargo check --tests` and, when the Flutter client is here,
-`flutter analyze`. It exists because a Rust type the bridge exposes is read by
-Dart through generated bindings: a field that moves on one side and not the
-other compiles in Rust and in Dart separately and fails only when someone
-builds the client. Both checks answer from cache in seconds when nothing moved.
-
-Skip it with `git commit --no-verify` for a commit that cannot affect either —
-a document, a script. Not because the check is in the way.
-
-## Generated files are generated
-
-`crates/ride-flutter` has two generators, and both write files that are
-committed:
-
-| What | Command, from `crates/ride-flutter` |
-| --- | --- |
-| The bridge's bindings — `rust/src/frb_generated.rs`, `lib/src/rust/` | `flutter_rust_bridge_codegen generate` |
-| The translations — `lib/l10n/generated/` | `flutter gen-l10n` (from `lib/l10n/*.arb`) |
-
-Never edit either by hand. They are committed so a build needs no generator,
-not because they are the source: a hand edit is one the next run throws away,
-and until it does, the two disagree.
-
-What disagreeing costs: I removed a bridge function by hand once. The Rust and
-Dart sides stayed consistent, so it compiled and the tests passed — but the
-`funcId`s no longer matched what the generator numbers, and the file carried a
-stale content hash. Nothing caught it until the generator ran again.
-
-The rule: change the source (`crates/ride-flutter/rust/src/api.rs` for the
-bridge, `lib/l10n/*.arb` for the translations), run the command, commit what it
-wrote. If a generated file changed and no source did, the change is the
-generator's — take it, do not rule on it.
-
-Needs `flutter` on `PATH` for the bridge generator; it asks the toolchain for
-its version and stops without one. On the server:
-`PATH=/home/dev/flutter/bin:$PATH`.
-
-## Work in a worktree
-
-Do your work in your own `git worktree` — always under `.worktrees/` (for
-example, `.worktrees/<task>`, already ignored by `.gitignore`), never at a
-sibling directory or anywhere else, on the commit you build on — and bring your
-commits to `main` yourself (with `git update-ref` guarded by the old value when
-others may land commits too). The shared checkout's index and stash are not
-yours to touch: no stashing, no staging on another task's behalf, no resetting
-what you did not commit. Clean the worktree up when you are done. Every commit
-must build: `cargo check --tests` on the tree you are about to hand over.
-
-## A big change lands on a branch first
-
-A fix lands on `main` as soon as it is made. A change that is not a fix — a
-different library, a different protocol, a different shape of the code — lands
-on a branch, and `main` moves only once the user has looked at it. The
-difference is what the tests cannot answer: a measurement says a renderer got
-four times cheaper and says nothing about whether the page still reads right,
-and only the user can say that.
-
-Say which it is before starting, so the branch exists from the first commit
-rather than being cut out of `main` afterwards.
-
-## cargo check only
-
-Use `cargo check` to verify compilation. Do not run `cargo build` and do not run
-`cargo test` unless the user asks. Compilation is the signal you are allowed to
-act on; the rest is scheduled by the user.
-
-## One source of truth
-
-The server checkout `/path/to/ride`, on `main`, is the only place a
-commit lands: work in its worktrees and push from there. Other machines are
-build farms only — they pull from origin and build what the server shipped;
-they never edit or commit.
+本仓库由多个 Agent 协同维护。无论你执行的是几行的小修补还是跨模块重构，**必须严格按本文档的 SOP 和防劣化规则执行，不得跳步**。
 
 ---
 
-# Code Hygiene & Anti-Bloat Rules (Mandatory for All Agents)
+## 一、五步标准工作流 (Mandatory 5-Step SOP)
 
-## 1. One truth, one channel — never build a parallel mechanism
+拿到任何任务后，**必须严格按以下 1 → 5 顺序执行**：
 
-- **Conversation state lives in one Loro document (`Conversation`), synced over one duplex WebSocket (`/api/agents/{id}/events`).**
-  - Prompts, tool results, inbox entries (`inbox`), run status (`state.run`), waiting question id (`state.waiting`), model/effort (`config`), token usage (`spent`), persona, memory, cast, and story logs **all** live in that single Loro document and persist to a single `snapshot.loro` file.
-  - **Do NOT** introduce sidecar log files (e.g. `updates.log`), `EphemeralStore` / `LiveState` side channels, extra HTTP sync endpoints (`GET/PUT /doc`), or secondary broadcast buses to carry state that belongs in the document.
-- **Streams run over WebSocket (`http::sse::ws` and `Session::live` / `live_duplex`).**
-  - The WebSocket layer already handles heartbeats (`PING_EVERY = 10s`, `QUIET_AFTER = 30s`) and automatic reconnect with backoff.
-  - **Do NOT** add application-level HTTP `/ping` routes, manual `last_seen` sweep timers, or SSE (`eventsource-stream`) endpoints alongside WebSockets.
+### Step 1：无条件创建 Worktree（无论改动大小！）
+- **铁律**：**任何改动（哪怕只改 1 行代码、修 1 个 typo、或改 1 个文档）都严禁直接在主工作区（repo root）修改！** 主工作区的 index、working tree 和 stash 不属于你，严禁在主工作区执行 `git add`、`git stash`、`git reset` 或直接编辑文件。
+- **固定目录**：所有 worktree 必须建在仓库内的 `.worktrees/<task>` 目录下（已被 `.gitignore` 忽略），**严禁**建在仓库外的同级目录。
+- **分支策略**：
+  - **Bug 修复 / 小型清理 / 文档更新**：基于当前 `main` 创建临时分支，完成后立即推进 `main` 并删除 worktree。
+  - **大改动（换库、改协议、改代码核心结构、UI 视觉重排）**：开始前先告知用户分支名，从第一个 commit 起就停留在独立分支上，**等用户审阅确认后再移动 `main`**。
+- **标准启动命令**：
+  ```bash
+  # 1. 创建并进入独立 worktree（将 <task> 替换为简短的任务英文名）
+  git worktree add -b <task> .worktrees/<task> main
+  cd .worktrees/<task>
+  ```
+  > 注意：后续所有的文件读写（`Read` / `StrReplace` / `Write`）和 `cargo` 命令，路径都必须指向 `.worktrees/<task>/...`！
 
-## 2. Delete what you replace in the same commit
+### Step 2：动手前做“全链路追踪”（Trace End-to-End Before Editing）
+**严禁看到第一个搜索结果就直接加 `if` 或加标志位打补丁！** 动笔前必须用 `Grep` 查清完整闭环：
+1. **追源头（Who writes?）**：这个状态/事件是谁写入的？是在什么条件下触发的？
+2. **追通道（How does it travel?）**：它走的是 Loro 文档、WebSocket 还是内存 Channel？
+3. **追消费（Who reads/subscribes?）**：谁订阅了这个变化？
+   - **警惕订阅自激死循环**：例如 `history.subscribe(...)` 底层是 `doc.subscribe_root`，**文档里任何字段变化（包括流式写入一个 token）都会触发它**！如果你在订阅回调里根据某个状态（如 `Status::Compacting`）触发动作，必须在触发瞬间消费/改写该状态，并确保下游具备幂等去重，否则每次文档写入都会无限重入。
+4. **追上下游展示（How is it viewed?）**：`ride-daemon/src/view.rs` 是如何把它转换成 `ChatRow` / `ChatPart` 的？TUI（`ride-ratatui`）和 GUI（`ride-flutter`）是否已经复用了 `view.rs`？
 
-When you change how a feature works, **remove the old code completely in the same commit**. Leaving dead code behind is the #1 cause of codebase rot.
+### Step 3：减法优先编码（Subtraction Over Addition）
+写代码前先问自己：**“能不能通过删除冗余代码、合并状态、复用现有函数解决这个问题？”**
+- 能复用现有字段算出来的，**绝不新增 struct 字段或 `bool` 标记**。
+- 能直接调用的，**绝不写一层一模一样的转发包装函数**。
+- 替换旧逻辑时，**必须在同一个 commit 里把旧函数、旧枚举变体、旧参数彻底删干净**。
 
-- **No dead enum variants or event forwarders**: If an event variant (`AgentRuntimeEvent`, `ride_agent::Event`, `Command`) has no real consumer (or only a match arm that does `{}`), delete the variant and its sender call. Never broadcast per-token deltas onto a channel if nobody reads them.
-- **No pass-through wrapper methods**: Do not write 20 one-line methods on a wrapper struct that just forward to an inner field (`self.inner.foo()`). Use `Deref` or expose the inner type directly.
-- **No unused parameters or `_` prefixes to silence warnings**: If a parameter (like `_source: LogSource` or a `returned: []` slice) is ignored or always empty, remove it from the function signature and all callers. Do not slap `#[allow(dead_code)]` on unused production code.
-- **No legacy schema migrations or compatibility shims**: Unless explicitly requested by the user, do not keep multi-generation format migrations, backup file writers, or fallback field readers for obsolete shapes.
-- **No `#[cfg(test)]` / `#[cfg(not(test))]` branches in production logic**: Tests must exercise the exact same code path and persistence flush (`persisted().await`) as production. Never write a separate Loro serializer or mock state machine for tests; use `Conversation::from_records` / `prompts::history_of`.
-- **Zero compiler warnings**: `cargo check --tests` across the entire workspace must finish with **0 warnings**.
+### Step 4：仅用 `cargo check` 验证（Format & Check Only）
+- **铁律**：**只允许运行 `cargo fmt` 和 `cargo check --tests` 验证编译**。除非用户明确要求，**严禁运行 `cargo build` 或 `cargo test`**（测试和构建由用户统一调度）。
+- **零警告要求**：`cargo check --tests` 必须 **0 error、0 warning**。出现 unused 警告时，**直接删掉未使用的代码/参数/字段**，严禁加 `#[allow(dead_code)]` 或给参数加 `_` 前缀糊弄编译器！
 
-## 3. Complexity & performance discipline — no $O(N)$ on hot paths
+### Step 5：一题一交，原子合入并清理 Worktree（Commit & Clean Up）
+- **随修随交（Commit as you fix）**：解决一个问题就立刻提交一个 commit，不要攒成大杂烩。
+- **Commit Message 规范**：使用**全小写、英文祈使句**，一句话说明用户可见的变化或代码简化的事实（例如：`fold waiting state into conversation doc`、`lazily decode and render chat rows by viewport index`）。
+- **Pre-commit 钩子**：仓库启用了 `.githooks/pre-commit`，会自动执行 `cargo check --tests` 和 `flutter analyze`。只有纯文档/脚本改动才允许加 `--no-verify`，代码改动严禁跳过。
+- **标准收尾命令（在小型修复需要直接合入 `main` 时执行）**：
+  ```bash
+  # 1. 在 worktree 内格式化并检查编译
+  cargo fmt && cargo check --tests
 
-A conversation can grow to **thousands of records** and **tens of megabytes**, and streaming answers arrive at **60+ tokens per second**.
+  # 2. 仅暂存与本次任务相关的文件并提交
+  git add -A && git commit -m "<all-lowercase imperative sentence>"
 
-- **Never walk `0..row_len()` on every frame or every token**:
-  - In a conversation, all records before the active tail are **immutable once settled** (`record.state != State::Writing` and all tool calls have `ended_at.is_some()`).
-  - Both GUI (`ride-flutter`) and TUI (`ride-ratatui`) must index and render **lazily by viewport `index`** — only decoding and laying out the rows visible in the viewport plus the active tail.
-- **Statefully keep decoded data and rendered lines — do not invent hash caches**:
-  - Keep decoded Loro records and rendered UI lines statefully in the slot for that `index`.
-  - **Do NOT** re-decode Loro containers, re-run `serde_json::to_value` on tool results, or clone `Vec<Line>` / `HashMap`s inside a per-frame loop.
-  - **Do NOT** invent ad-hoc hash functions (like hashing block lengths and clock buckets on every frame) to guess whether a row changed. Settled rows never change unless the viewport width changes, the render mode changes, or the user explicitly toggles a fold on that row's `id`.
+  # 3. 安全推进 main 引用（校验 old_oid 防止覆盖他人并发提交），然后清理 worktree
+  old_main=$(git rev-parse main)
+  new_head=$(git rev-parse HEAD)
+  git update-ref refs/heads/main "$new_head" "$old_main"
+  cd /path/to/ride   # 或服务器上的 /path/to/ride
+  git worktree remove .worktrees/<task>
+  git branch -d <task>
+  ```
 
-## 4. Pre-flight checklist before you commit
+---
 
-Before running `git commit`, ask yourself:
-1. Did I add a new struct, channel, endpoint, or wrapper method that duplicates something `Conversation`, `Replica`, or `Session` already does? If yes, delete it and use the existing one.
-2. Did my change make any existing method, enum variant, struct field, or parameter unused? Run `cargo check --tests` and delete every dead item.
-3. Does any code I touched run per frame or per streamed token? If yes, verify its cost is $O(\text{viewport})$ or $O(1)$, never $O(\text{total records})$.
+## 二、仓库铁律与架构边界 (Architecture & Single Source of Truth)
+
+### 1. 唯一代码源 (One source of truth)
+- 服务器上的 `/path/to/ride`（`main` 分支）是唯一产生提交的地方：在它的 `.worktrees/` 中工作并从那里 push。其他机器只是构建节点（只 pull 和 build，绝不编辑或 commit）。
+
+### 2. 生成文件绝不手改 (Generated files are generated)
+`crates/ride-flutter` 下有两类生成文件，虽然提交在仓库中，但**严禁手动编辑**：
+
+| 生成产物 | 唯一源文件 | 生成命令（在 `crates/ride-flutter` 下运行） |
+| --- | --- | --- |
+| Rust/Dart 桥接绑定：`rust/src/frb_generated.rs`、`lib/src/rust/` | `crates/ride-flutter/rust/src/api.rs` | `flutter_rust_bridge_codegen generate` |
+| 多语言翻译：`lib/l10n/generated/` | `crates/ride-flutter/lib/l10n/*.arb` | `flutter gen-l10n` |
+
+- 手改生成文件会导致 `funcId` 编号或内容哈希与生成器脱节。
+- **规则**：只改源文件，然后运行上述命令，把生成器写出的改动一并提交。如果只跑生成器就产生了 diff，无条件接受生成器的输出。
+- 在服务器上运行桥接生成器需确保 `flutter` 在 `PATH` 中：`PATH=/home/dev/flutter/bin:$PATH`。
+
+### 3. 单一事实源与单一通信通道 (One truth, one channel)
+- **会话的所有状态都保存在唯一的一个 Loro 文档（`Conversation`）中，持久化为唯一的 `snapshot.loro` 文件，通过唯一的一条双工 WebSocket（`/api/agents/{id}/events`）在客户端与服务端之间同步**：
+  - 聊天记录与流式增量（`prompts`）、工具结果绑定（`call` / `result`）、待处理收件箱（`inbox`）、运行状态（`state.run`）、等待用户回答的问题 ID（`state.waiting`）、模型与推理强度（`config`）、Token 消耗累计（`spent`）、Agent 人设与记忆树（`persona` / `memory`）、Story 角色卡与日志（`cast` / `logs`）**全部在这个 Loro 文档里**。
+  - **严禁**新建旁路日志文件（如 `updates.log`）、**严禁**引入 `EphemeralStore` / `LiveState` 旁路状态、**严禁**增加额外的 HTTP 文档同步接口。
+- **所有事件流统一走 WebSocket（`http::sse::ws` 与 `Session::live` / `live_duplex`）**：
+  - WebSocket 底层已内置 10 秒心跳（`PING_EVERY`）与 30 秒超时断连（`QUIET_AFTER`）以及自动重连退避。
+  - **严禁**添加 HTTP `/ping` 路由、手动 `last_seen` 定时清扫协程（sweeper）或 SSE（`eventsource-stream`）流。
+- **视图语义统一在 `ride-daemon/src/view.rs` 计算**：
+  - 消息如何拆分为 `ChatRow` / `ChatPart`、工具调用显示什么动词（`verb`）和标题（`target`）、耗时如何计算，统一由 `ride_daemon::view::row` 决定。TUI（`ride-ratatui`）和 GUI（`ride-flutter`）只负责把 `ChatRow` 画出来，**严禁在客户端各自解析工具 JSON 参数去猜视图状态**。
+
+---
+
+## 三、反劣化与防呆对照表 (Do's & Don'ts for AI Agents)
+
+在编写或修改任何代码时，对照下表自查。**凡是命中左侧 ❌ 的写法，一律视为劣化代码，必须改为右侧 ✅ 写法**：
+
+| 场景 | ❌ 严禁的垃圾设计 (Don't) | ✅ 正确的简洁设计 (Do) |
+| --- | --- | --- |
+| **外层包装结构体**（如 `History` 包 `Conversation`） | 手写 20 个一模一样的转发函数：`pub fn foo(&self) { self.inner.foo() }` | 实现 `Deref<Target = Inner>` 或直接暴露内部类型，只保留真正有附加逻辑的方法 |
+| **修改函数签名或废弃参数** | 留下不再使用的参数写成 `_source: LogSource`，或永远传空切片 `answers(recorded, &[])` | 从函数签名中彻底删掉该参数，并更新所有调用点 |
+| **编译器报 unused 警告** | 加 `#[allow(dead_code)]` 或给字段加 `_` 前缀掩盖警告 | 顺着调用链把未使用的函数、结构体字段、枚举变体彻底删除 |
+| **事件广播 (`broadcast::channel`)** | 把每个流式 token（`PromptDelta`）或无人监听的内部事件 clone 到 broadcast 通道里 | 通道只发真正有订阅者消费的事件；流式增量直接写入 `History`（Loro 文档） |
+| **测试代码与生产代码** | 在业务代码里写 `#[cfg(test)]` / `#[cfg(not(test))]` 分支，或者在测试里手写一套 `put_a_record` 拼装 Loro 数据 | 生产与测试走完全相同的代码路径；停机或测试断言前统一调 `persisted().await`；测试夹具统一用 `Conversation::from_records` / `prompts::history_of` |
+| **长会话列表渲染与读取** | 每帧或每个流式 token 遍历 `0..row_len()` 全量解码 Loro 记录、全量跑 `serde_json::to_value`、全量克隆 `Vec<Line>` | **按视口 `index` 按需加载（Lazy Viewport Indexing）**：只解码和渲染当前屏幕可见的 `index` 范围及末尾活跃行；已完结行（`is_settled()`）有状态保存在槽位中直接复用 |
+| **判断 UI 行是否需要重绘** | 发明 `answer_version` / `clock_bucket` 每帧对所有块算 Hash 去比对缓存 | 已完结的历史记录不可变，直接保存在 `PlaceSlot` 中；仅对末尾 `State::Writing` 或未结束的工具调用重绘；窗口缩放或点击折叠时显式将对应槽位的 `rendered = None` |
+| **旧版本数据格式变更** | 保留几百行 `migrate_sequence`、`old_shape`、`backup_before_xxx` 或多字段回退读取 | 除非用户明确要求兼容迁移，否则直接删除旧 Schema 迁移代码与废弃常量 |
+
+---
+
+## 四、提交前强制自检清单 (Pre-Commit Checklist)
+
+在运行 `git commit` 之前，你必须逐条确认以下 5 个问题（全部回答“是”才允许提交）：
+
+1. **[Worktree 检查]**：我当前的工作目录是在 `.worktrees/<task>` 下吗？主工作区是否保持干净？
+2. **[零死代码检查]**：我的改动是否让原有的某些函数、参数、枚举变体或字段变成了无用代码？我是否已经把它们彻底删掉了（且没有使用 `#[allow(dead_code)]`）？
+3. **[单一机制检查]**：我是否复用了现有的 Loro 文档和 WebSocket 通道，而没有发明新的旁路状态、新的 Channel 或重复的包装函数？
+4. **[复杂度检查]**：我改动的代码如果运行在每帧绘制或每个流式 token 到达的路径上，它的复杂度是否为 $O(1)$ 或 $O(\text{viewport})$（绝无 `0..total` 全量遍历或全量深拷贝）？
+5. **[编译门禁检查]**：我是否在 worktree 中运行了 `cargo fmt && cargo check --tests`，且输出为 **0 errors, 0 warnings**？
