@@ -69,7 +69,13 @@ async fn a_model_a_client_picks_becomes_the_row() {
             auth_style: ride_ai::AuthStyle::XApiKey,
         },
         models: [
-            ("stub-model".to_string(), Model::default()),
+            (
+                "stub-model".to_string(),
+                Model {
+                    effort: vec![ride_ai::Effort::High],
+                    ..Model::default()
+                },
+            ),
             ("other-model".to_string(), Model::default()),
         ]
         .into(),
@@ -89,14 +95,17 @@ async fn a_model_a_client_picks_becomes_the_row() {
 
     let agent = client
         .agents
-        .create("main", Some("stub-model"), None)
+        .create("main", Some("stub-model"), Some("high"))
         .await
         .expect("the agent is created");
     let id = agent.record.id.clone();
     client.select(&id);
     tokio::time::sleep(Duration::from_millis(300)).await;
 
-    // The wish: a model, written on the store this client holds.
+    // The wish: a model that declares no thinking effort, chosen while the
+    // agent still holds `high` from the previous model. The incompatible
+    // effort falls back to the new model's default so the model switch takes
+    // effect.
     client
         .prompts
         .set_model(&id, "other-model")
@@ -115,13 +124,48 @@ async fn a_model_a_client_picks_becomes_the_row() {
                 .agents
                 .get(&id)
                 .await
-                .map(|info| info.record.model)
+                .map(|info| (info.record.model, info.record.effort))
                 .unwrap_or_default()
         }
     };
     wait_for(
-        || async { row().await.as_deref() == Some("other-model") },
-        "the row says the model the client picked",
+        || async { row().await == (Some("other-model".into()), None) },
+        "the row says the model the client picked and clears the incompatible effort",
+        WAIT,
+    )
+    .await;
+
+    // A default effort is cleared too when the client explicitly sets None.
+    client
+        .prompts
+        .set_model(&id, "stub-model")
+        .await
+        .expect("switch back to stub-model");
+    wait_for(
+        || async { row().await.0.as_deref() == Some("stub-model") },
+        "the row switches back to stub-model",
+        WAIT,
+    )
+    .await;
+    client
+        .prompts
+        .set_effort(&id, Some("high"))
+        .await
+        .expect("set effort to high");
+    wait_for(
+        || async { row().await.1.as_deref() == Some("high") },
+        "the row sets effort to high",
+        WAIT,
+    )
+    .await;
+    client
+        .prompts
+        .set_effort(&id, None)
+        .await
+        .expect("clear effort back to default");
+    wait_for(
+        || async { row().await.1.is_none() },
+        "the row clears effort back to default",
         WAIT,
     )
     .await;

@@ -1133,7 +1133,8 @@ impl Conversation {
         effort: Option<&str>,
     ) -> Result<(), RideError> {
         let held = self.doc.get_map(CONFIG);
-        if string_at(&held, "model").as_deref() == model
+        if model.is_some()
+            && string_at(&held, "model").as_deref() == model
             && string_at(&held, "effort").as_deref() == effort
         {
             return Ok(());

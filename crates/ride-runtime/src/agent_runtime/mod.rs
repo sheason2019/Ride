@@ -863,8 +863,13 @@ impl AgentRuntime {
     /// Makes the row say what the document says the agent runs on. A pick is
     /// written into the document by whichever side made it — a client through
     /// the sync, this side through a slash command — and this is where the row
-    /// is told, so a run and a listing read what was picked.
+    /// is told, so a run and a listing read what was picked. An effort the
+    /// picked model does not declare falls back to its default, and the
+    /// document is updated to match.
     pub async fn settle_config(&self) -> Result<(), RideError> {
+        if self.history.document().get_map("config").is_empty() {
+            return Ok(());
+        }
         let (model, effort) = self.history.config();
         let held = self.record().await?;
         if held.model == model && held.effort == effort {
@@ -873,9 +878,15 @@ impl AgentRuntime {
         if let Some(model) = model.as_deref() {
             self.configure.settings.check_model(Some(model))?;
         }
-        self.configure
+        let effort = match self
+            .configure
             .settings
-            .check_effort(model.as_deref(), effort.as_deref())?;
+            .check_effort(model.as_deref(), effort.as_deref())
+        {
+            Ok(valid) => valid.map(|e| e.name().to_string()),
+            Err(_) if held.model != model => None,
+            Err(err) => return Err(err),
+        };
         let mut wrote = held;
         wrote.model = model;
         wrote.effort = effort;
@@ -888,6 +899,7 @@ impl AgentRuntime {
             .ok_or_else(|| RideError::UnknownAgent {
                 id: self.id.clone(),
             })?;
+        self.publish_config().await;
         let _ = self.changes.send(self.id.clone());
         Ok(())
     }
