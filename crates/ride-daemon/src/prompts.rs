@@ -630,20 +630,10 @@ impl Replica {
     /// The results the calls of the row at `at` answered: a running call's
     /// result is a record too, so what a screen draws is all here.
     pub fn results_at(&self, at: usize) -> Vec<ToolResult> {
-        self.view
-            .results_of(at)
+        let records = self.view.results_of(at);
+        crate::view::record_results(&records)
             .into_iter()
-            .flat_map(|record| match record.prompt {
-                Prompt::Provider(prompt) => prompt
-                    .content
-                    .into_iter()
-                    .filter_map(|block| match block {
-                        ContentBlock::ToolResult(result) => Some(result),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>(),
-                _ => Vec::new(),
-            })
+            .cloned()
             .collect()
     }
 
@@ -1230,7 +1220,7 @@ impl Prompts {
         // What the row's calls answered is the conversation's own: a result
         // is a record from the moment its call starts, so nothing is read
         // beside the document.
-        let answers = crate::view::answers(crate::view::record_results(&records), []);
+        let answers = crate::view::answers(crate::view::record_results(&records));
         let running = replica.running();
         let paths = media_paths(&records);
         // The sizes come from the media files this client keeps: a picture's
@@ -1310,7 +1300,7 @@ impl Prompts {
         let Some(replica) = replicas.get(agent_id) else {
             return Vec::new();
         };
-        replica.view.inbox().iter().map(doc_inbox_line).collect()
+        replica.inbox()
     }
 
     /// A turn and the run it asks for, in one write: the state says

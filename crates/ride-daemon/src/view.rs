@@ -1147,13 +1147,10 @@ fn image_url(source: &Value) -> Option<String> {
 }
 
 /// What each call answered, as a row reads it: the results the document
-/// holds, and those the live store holds before their turn is written.
-pub fn answers<'a>(
-    recorded: impl IntoIterator<Item = &'a ToolResult>,
-    returned: impl IntoIterator<Item = &'a ToolResult>,
-) -> HashMap<String, Value> {
+/// holds.
+pub fn answers<'a>(recorded: impl IntoIterator<Item = &'a ToolResult>) -> HashMap<String, Value> {
     let mut map = HashMap::new();
-    for result in recorded.into_iter().chain(returned) {
+    for result in recorded {
         if let Ok(value) = serde_json::to_value(result) {
             map.insert(result.tool_use_id.clone(), value);
         }
@@ -1277,7 +1274,7 @@ mod tests {
 
     fn shape(record: &prompts::Model, results: &[ToolResult], last: bool) -> ChatRow {
         let running = Running { waiting: false };
-        let answers: Answers = answers(results.iter(), &[]);
+        let answers: Answers = answers(results.iter());
         row(
             record,
             &answers,
@@ -1369,7 +1366,7 @@ mod tests {
         let mut going = answered("c1", vec![]);
         going.started_at = Some(since);
         let live_results = [going];
-        let live_answers: Answers = answers(live_results.iter(), &[]);
+        let live_answers: Answers = answers(live_results.iter());
         let running = Running { waiting: false };
         let live = row(
             &record,
@@ -1388,7 +1385,7 @@ mod tests {
 
         // A result that carries no moments ends the ticker and reports none.
         let results = [answered("c1", vec![])];
-        let settled: Answers = answers(results.iter(), &[]);
+        let settled: Answers = answers(results.iter());
         let done = row(
             &record,
             &settled,
@@ -1440,25 +1437,6 @@ mod tests {
         let part = find_part(&shaped, "tool");
         assert_eq!(part.elapsed_ms, Some(2500));
         assert!(!part.running);
-    }
-
-    #[test]
-    fn a_result_the_live_store_holds_answers_its_call() {
-        let record = model(1, Role::Assistant, vec![call("c1", "bash", json!({}))]);
-        let running = Running { waiting: false };
-        let returned = [answered("c1", vec![])];
-        let answers: Answers = answers(std::iter::empty(), &returned);
-        let shaped = row(
-            &record,
-            &answers,
-            0,
-            1,
-            &running,
-            &HashMap::new(),
-            &HashMap::new(),
-            &HashMap::new(),
-        );
-        assert!(!find_part(&shaped, "tool").failed);
     }
 
     #[test]
@@ -1548,7 +1526,7 @@ mod tests {
             },
         )]);
         let running = Running { waiting: false };
-        let answered_map: Answers = answers(results.iter(), &[]);
+        let answered_map: Answers = answers(results.iter());
         let shaped = row(
             &record,
             &answered_map,
@@ -1951,7 +1929,7 @@ mod tests {
         let record = model(1, Role::Assistant, vec![call("c1", "log", json!({}))]);
         let running = Running { waiting: false };
         let results = [answered("c1", vec![])];
-        let settled: Answers = answers(results.iter(), &[]);
+        let settled: Answers = answers(results.iter());
         let done = row(
             &record,
             &settled,

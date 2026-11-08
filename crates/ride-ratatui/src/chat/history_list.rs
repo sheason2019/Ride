@@ -202,7 +202,7 @@ impl HistoryList {
                 .iter()
                 .map(|result| (result.tool_use_id.as_str(), result))
                 .collect();
-            let row_answers = view::answers(recorded.iter(), []);
+            let row_answers = view::answers(recorded.iter());
             let version =
                 record_version(record, &answers, index + 1 == len, live.waiting.is_some());
             // Which blocks are unfolded is this list's own decision, held

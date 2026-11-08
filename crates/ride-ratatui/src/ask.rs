@@ -49,7 +49,7 @@ pub fn waiting(replica: Option<&Replica>) -> Option<WaitingAsk> {
         .into_iter()
         .filter_map(|call| results.get(call).copied())
         .collect();
-    let answers = view::answers(held, []);
+    let answers = view::answers(held);
     let running = view::Running { waiting: true };
     let row = view::row(
         record,
