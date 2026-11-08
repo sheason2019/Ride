@@ -141,19 +141,6 @@ impl Daemon {
         std::fs::create_dir_all(root)?;
 
         let connections = Connections::default();
-        // The reaper: a link unheard from past its heartbeats comes down,
-        // however its socket reads — a client that died without a word
-        // leaves exactly that, and its calls with it.
-        {
-            let sweep = connections.clone();
-            tokio::spawn(async move {
-                let mut beat = tokio::time::interval(std::time::Duration::from_secs(30));
-                loop {
-                    beat.tick().await;
-                    sweep.sweep(std::time::Instant::now());
-                }
-            });
-        }
         let workspace = ride_runtime::Ride::open(root, config.config, |ride| {
             tools::offered(ride, connections.clone())
         })

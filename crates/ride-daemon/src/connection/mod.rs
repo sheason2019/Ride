@@ -126,7 +126,6 @@ pub type FrameStream = BoxStream<'static, Frame>;
 pub fn router(connections: Connections, auth: AuthState) -> Router {
     Router::new()
         .route("/api/dispatch", get(server::dispatch))
-        .route("/api/dispatch/ping", post(server::ping))
         .route("/api/exec/{task_id}", post(server::exec))
         .route_layer(axum::middleware::from_fn_with_state(auth, auth_middleware))
         .with_state(connections)
@@ -246,20 +245,8 @@ pub(crate) fn serve_feed(
 /// live feed — with the server standing as a machine like the rest, and no
 /// branch in dispatch for "the daemon itself".
 ///
-/// The feed comes up under a `connect_id` of the daemon's own, declaring the
-/// machine of the home it serves, and beats so the link is never taken for
-/// gone: a link the sweeper drops would take the server's tools with it.
 /// Dropping the returned guard takes the feed down.
-pub(crate) struct OwnClient {
-    _feed: Attachment,
-    beat: tokio::task::AbortHandle,
-}
-
-impl Drop for OwnClient {
-    fn drop(&mut self) {
-        self.beat.abort();
-    }
-}
+pub(crate) struct OwnClient(#[allow(dead_code)] Attachment);
 
 /// Serves this daemon to itself, on `connect_id`, as the machine `machine`
 /// whose `~/.ride` is `default_cwd`, working in `cwd`.
@@ -293,19 +280,5 @@ pub(crate) fn serve_own_client(
             }
         }
     }));
-    let beating = connections.clone();
-    let name = connect_id.to_string();
-    let beat = tokio::spawn(async move {
-        let mut tick = tokio::time::interval(HEARTBEAT);
-        loop {
-            tick.tick().await;
-            beating.ping(&name);
-        }
-    })
-    .abort_handle();
-    OwnClient { _feed: feed, beat }
+    OwnClient(feed)
 }
-
-/// How often the daemon's own client says its feed is alive: the same beat a
-/// client process keeps, so the sweeper holds both alike.
-const HEARTBEAT: Duration = Duration::from_secs(30);

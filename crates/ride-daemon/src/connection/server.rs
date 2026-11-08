@@ -106,17 +106,7 @@ struct Link {
     /// When this link attached, among all links ever: the newest live link
     /// of a machine is the one that serves it.
     when: u64,
-    /// When this link last proved itself alive: its attach, then every
-    /// heartbeat of its client. A link past [`STALE_AFTER`] without a word
-    /// is dead however its socket reads — a client that went away without a
-    /// FIN leaves exactly that — and no call is placed on it.
-    last_seen: std::time::Instant,
 }
-
-/// How long a link goes unheard before it is taken for dead: past a client
-/// heartbeat's worth of quiet twice over, and the feed's keep-alive bytes
-/// with it, what is left is a socket that carries nothing.
-pub const STALE_AFTER: Duration = Duration::from_secs(75);
 
 /// A call its connection has not finished.
 struct Owed {
@@ -167,7 +157,6 @@ impl Connections {
             default_cwd: default_cwd.to_string(),
             inbox,
             when: 0,
-            last_seen: std::time::Instant::now(),
         };
         let attachment = Attachment {
             connections: self.clone(),
@@ -235,30 +224,6 @@ impl Connections {
         listed
     }
 
-    /// A heartbeat of `connect_id`'s client: the link is alive, and its
-    /// word is noted. None is a client pinging a feed the server has already
-    /// taken down — it will hear of that on the feed itself.
-    pub fn ping(&self, connect_id: &str) -> bool {
-        let mut state = self.lock();
-        if let Some(link) = state.links.get_mut(connect_id) {
-            link.last_seen = std::time::Instant::now();
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Takes every link not heard from past [`STALE_AFTER`] down: the link
-    /// is dropped, its feed's inbox closes with it, and the feed — and every
-    /// call placed on it — ends. What `now` names is the clock, so a test
-    /// can age a link itself.
-    pub fn sweep(&self, now: std::time::Instant) {
-        let mut state = self.lock();
-        state
-            .links
-            .retain(|_, link| now.duration_since(link.last_seen) < STALE_AFTER);
-    }
-
     /// Places a call on the connection `name` resolves to, and streams its
     /// frames. The client holds the call to `timeout`, and so does the
     /// caller: a call with no answer by then is cancelled. A machine no
@@ -272,14 +237,7 @@ impl Connections {
             timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
         });
         let mut state = self.lock();
-        let now = std::time::Instant::now();
-        let Some(link) = find(&state, name)
-            .filter(|link| now.duration_since(link.last_seen) < STALE_AFTER)
-            .filter(|link| link.inbox.send(request).is_ok())
-        else {
-            // A link gone quiet past its heartbeats is dead however its
-            // socket reads: placing on it would wait the call's whole budget
-            // out for an answer that cannot come.
+        let Some(link) = find(&state, name).filter(|link| link.inbox.send(request).is_ok()) else {
             let offline = Frame::Error(format!("machine `{name}` is not online"));
             return stream::iter([offline]).boxed();
         };
@@ -450,20 +408,6 @@ pub(super) async fn dispatch(
             }
         },
     ))
-}
-
-/// A heartbeat from a connection's client: the feed is alive, its word is
-/// noted. A client whose ping lands on nothing hears the feed's end beside
-/// it, and reopens.
-pub(super) async fn ping(State(connections): State<Connections>, headers: HeaderMap) -> Response {
-    let connect_id = headers
-        .get(CONNECT_ID_HEADER)
-        .and_then(|value| value.to_str().ok())
-        .filter(|id| !id.is_empty());
-    match connect_id {
-        Some(id) if connections.ping(id) => Json(json!({ "ok": true })).into_response(),
-        _ => (StatusCode::NOT_FOUND, "no feed of that connection").into_response(),
-    }
 }
 
 /// A connection's uplink for one call: NDJSON, one [`Frame`] per line. The
