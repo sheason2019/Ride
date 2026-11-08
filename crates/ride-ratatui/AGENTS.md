@@ -14,11 +14,11 @@
 | `Disconnected` | 全屏 | `Disconnected::handle_key` | `disconnected.rs` |
 | `AgentPicker` | 全屏 | `AgentPicker::handle_key` | `agent_picker/` |
 | `NarratorPicker` | 全屏 | `NarratorPicker::handle_key` | `narrator_picker.rs` |
-| `RewindPicker` | 全屏 | `RewindPicker::handle_key` | `rewind_picker.rs` |
 | `ModelSelector` | 聊天布局，占输入框的位置 | `ModelSelector::handle_key` | `model_selector.rs` |
+| `Ask` | 聊天布局，占输入框的位置 | `AskPanel::handle_key` | `ask.rs` |
 | `Editor` | 聊天布局 | `Composer::handle_key` | `composer/` |
 
-聊天布局（`ui.rs`）自上而下：消息区 `chat/`、`inbox.rs`、输入框位（`Composer` 或 `ModelSelector`）、
+聊天布局（`ui.rs`）自上而下：消息区 `chat/`、`inbox.rs`、输入框位（`Composer`、`AskPanel` 或 `ModelSelector`）、
 `status_bar.rs`。全屏页面由 `AppMode`（在 `focus.rs`）决定。浮层的优先级只写在 `focus_of` 里。
 Ctrl+C 退出写在 `focus::route` 的最前面，对所有路由生效。
 Agent / Narrator 选择框通过 Tab 切换；当前会话由 `SessionInfo` 区分类型，Story 创作与开始游玩暂不提供。
@@ -53,14 +53,26 @@ impl ModelSelector {
 `focus::Outcome` 是组件能产生的全部意图。`app.rs` 对它做穷尽的 `match` 并执行副作用；
 所有副作用都在那里，别处没有。`Outcome::Continue` 表示「我处理完了，没有别的事」。
 
+## 聊天列表（`chat::HistoryList`）的性能铁律
+
+`HistoryList` 与 Flutter 端一样，使用**按 `index` 视口按需加载 + 有状态槽位（`PlaceSlot`）**：
+
+1. **严禁全量遍历 `0..total`**：
+   - 会话可能有数千条记录。`rebuild_viewport` 只能从末尾（贴底跟随模式）或当前滚动锚点 `anchor_row` 出发，按 `index` 按需解码和渲染填满当前视口高度（`viewport_height`）所需的行。未进入视口的早期 `index` 保持 `None`，绝不提前从 Loro 解码或跑 Markdown。
+2. **有状态保存解码数据与渲染结果，严禁搞每帧 Hash 缓存**：
+   - 每个已加载的 `PlaceSlot` 直接持有解码后的 `(prompts::Model, Vec<ToolResult>)` 和渲染后的 `RenderedRow`（内部为 `Arc<[Line<'static>]>`）。
+   - 已完结的历史行（`is_settled()`）在后续帧中**既不重新读取 Loro，也不重新计算 Markdown**。
+   - **不要发明 `answer_version` / `hash_version` 之类的每帧哈希探测机制**。只有三种情况会使已完结行的 `rendered` 失效：终端宽度变化、Story 模式切换、用户点击折叠/展开了该行的 Thinking 或 Tool 卡片（`invalidate_id`）。
+3. **绘制阶段零拷贝**：
+   - `ui::draw_messages` 通过 `HistoryList::for_each_visible_line` 二分定位当前视口行并直接写入 Ratatui 的 `Frame::buffer_mut()`，不要在每帧把所有行的 `Line` 克隆拼接成大 `Vec`。
+
 ## 共享的东西
 
-- `text.rs`：宽度、折行（`wrap_chunks`）、拼行的小函数（`wrapped`、`pad_left`、`pad_to`、`with_right`、`rule`、`blank_line`）。
+- `text.rs`：宽度、折行（`wrap_chunks`）、拼行的小函数（`wrapped`、`blank_line`）。
 - `theme.rs`：只放颜色和 `MarkdownTheme`。
 - `markdown.rs`：markdown 转 `Vec<Line>`。
 
 凡是高度由 `wrap_chunks` 预先算出的内容，渲染时也用 `wrap_chunks` 切行，**不要用 `Paragraph::wrap`**。
-有底色的整行要用 `pad_to` 补齐宽度。叠加在已画内容上的块先画 `Clear`。
 
 ## 常见改动的固定步骤
 
@@ -79,13 +91,12 @@ impl ModelSelector {
 
 **加一个全屏页面**：同上，另外给 `AppMode` 加变体。离开时返回 `Outcome::LeavePicker(AppMode::Chat)`。
 
-**加一种聊天行**（新的 `Prompt` 变体）
-1. 新建 `chat/xxx.rs`，提供 `lines(.., width) -> Vec<Line<'static>>`。
-2. 在 `history_list.rs` 的 `record_view` 加分支。
-3. 在 `HistoryList` 的版本号规则里说明它会不会变：按 id 不可变就用 `0`。
+**加一种聊天行或内容块**
+1. 在 `ride_daemon::view::row` 中把记录加工为 `ChatRow` / `ChatPart`（视图语义统一在 `ride-daemon/src/view.rs` 决定，不在客户端各自猜）。
+2. 新建或更新 `chat/xxx.rs`，提供 `lines(.., width) -> Vec<Line<'static>>`。
+3. 在 `history_list.rs` 的 `row_lines` / `answer_lines` 中加分支。
 
 **改一个组件的样子**：只改它的 `render` / `lines`，以及 `theme.rs` 里的颜色。
-如果有整屏快照测试，会出现 diff，把 diff 交给用户审过再更新快照。
 
 ## 验证
 

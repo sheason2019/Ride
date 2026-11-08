@@ -85,3 +85,46 @@ The server checkout `/path/to/ride`, on `main`, is the only place a
 commit lands: work in its worktrees and push from there. Other machines are
 build farms only — they pull from origin and build what the server shipped;
 they never edit or commit.
+
+---
+
+# Code Hygiene & Anti-Bloat Rules (Mandatory for All Agents)
+
+## 1. One truth, one channel — never build a parallel mechanism
+
+- **Conversation state lives in one Loro document (`Conversation`), synced over one duplex WebSocket (`/api/agents/{id}/events`).**
+  - Prompts, tool results, inbox entries (`inbox`), run status (`state.run`), waiting question id (`state.waiting`), model/effort (`config`), token usage (`spent`), persona, memory, cast, and story logs **all** live in that single Loro document and persist to a single `snapshot.loro` file.
+  - **Do NOT** introduce sidecar log files (e.g. `updates.log`), `EphemeralStore` / `LiveState` side channels, extra HTTP sync endpoints (`GET/PUT /doc`), or secondary broadcast buses to carry state that belongs in the document.
+- **Streams run over WebSocket (`http::sse::ws` and `Session::live` / `live_duplex`).**
+  - The WebSocket layer already handles heartbeats (`PING_EVERY = 10s`, `QUIET_AFTER = 30s`) and automatic reconnect with backoff.
+  - **Do NOT** add application-level HTTP `/ping` routes, manual `last_seen` sweep timers, or SSE (`eventsource-stream`) endpoints alongside WebSockets.
+
+## 2. Delete what you replace in the same commit
+
+When you change how a feature works, **remove the old code completely in the same commit**. Leaving dead code behind is the #1 cause of codebase rot.
+
+- **No dead enum variants or event forwarders**: If an event variant (`AgentRuntimeEvent`, `ride_agent::Event`, `Command`) has no real consumer (or only a match arm that does `{}`), delete the variant and its sender call. Never broadcast per-token deltas onto a channel if nobody reads them.
+- **No pass-through wrapper methods**: Do not write 20 one-line methods on a wrapper struct that just forward to an inner field (`self.inner.foo()`). Use `Deref` or expose the inner type directly.
+- **No unused parameters or `_` prefixes to silence warnings**: If a parameter (like `_source: LogSource` or a `returned: []` slice) is ignored or always empty, remove it from the function signature and all callers. Do not slap `#[allow(dead_code)]` on unused production code.
+- **No legacy schema migrations or compatibility shims**: Unless explicitly requested by the user, do not keep multi-generation format migrations, backup file writers, or fallback field readers for obsolete shapes.
+- **No `#[cfg(test)]` / `#[cfg(not(test))]` branches in production logic**: Tests must exercise the exact same code path and persistence flush (`persisted().await`) as production. Never write a separate Loro serializer or mock state machine for tests; use `Conversation::from_records` / `prompts::history_of`.
+- **Zero compiler warnings**: `cargo check --tests` across the entire workspace must finish with **0 warnings**.
+
+## 3. Complexity & performance discipline — no $O(N)$ on hot paths
+
+A conversation can grow to **thousands of records** and **tens of megabytes**, and streaming answers arrive at **60+ tokens per second**.
+
+- **Never walk `0..row_len()` on every frame or every token**:
+  - In a conversation, all records before the active tail are **immutable once settled** (`record.state != State::Writing` and all tool calls have `ended_at.is_some()`).
+  - Both GUI (`ride-flutter`) and TUI (`ride-ratatui`) must index and render **lazily by viewport `index`** — only decoding and laying out the rows visible in the viewport plus the active tail.
+- **Statefully keep decoded data and rendered lines — do not invent hash caches**:
+  - Keep decoded Loro records and rendered UI lines statefully in the slot for that `index`.
+  - **Do NOT** re-decode Loro containers, re-run `serde_json::to_value` on tool results, or clone `Vec<Line>` / `HashMap`s inside a per-frame loop.
+  - **Do NOT** invent ad-hoc hash functions (like hashing block lengths and clock buckets on every frame) to guess whether a row changed. Settled rows never change unless the viewport width changes, the render mode changes, or the user explicitly toggles a fold on that row's `id`.
+
+## 4. Pre-flight checklist before you commit
+
+Before running `git commit`, ask yourself:
+1. Did I add a new struct, channel, endpoint, or wrapper method that duplicates something `Conversation`, `Replica`, or `Session` already does? If yes, delete it and use the existing one.
+2. Did my change make any existing method, enum variant, struct field, or parameter unused? Run `cargo check --tests` and delete every dead item.
+3. Does any code I touched run per frame or per streamed token? If yes, verify its cost is $O(\text{viewport})$ or $O(1)$, never $O(\text{total records})$.
