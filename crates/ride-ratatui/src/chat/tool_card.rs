@@ -2,7 +2,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ride_daemon::view::ChatPart;
 
-use crate::text::{CONTENT_PAD, format_elapsed, format_timeout_ms, tildify, wrap_chunks};
+use crate::text::{CONTENT_PAD, format_elapsed, tildify, wrap_chunks};
 use crate::theme::*;
 
 /// How many lines of an answer an opened call shows, and how many a
@@ -83,10 +83,6 @@ impl ToolView<'_> {
         } else {
             ToolBlockState::Ok
         }
-    }
-
-    pub fn budget_label(&self) -> Option<String> {
-        self.budget_ms.map(format_timeout_ms)
     }
 
     /// The card's one-line account of the call, on its header: the verb the
@@ -189,28 +185,11 @@ impl ToolView<'_> {
             }
         }
         if open {
-            let mut info = format!("tool:{}", self.name);
-            if let Some(anchor) = self.anchor {
-                info.push_str(&format!(" @{anchor}"));
-            }
-            if let Some(b) = self.budget_label() {
-                info.push_str(&format!(" · {b}"));
-            }
-            let accent = Style::new().fg(RIDE_ORANGE).bg(BG);
-            out.push(wrapped_info(&info, width, accent));
             out.extend(title_lines(self, width));
             out.extend(answer_lines(self, width));
         }
         out
     }
-}
-
-fn wrapped_info(text: &str, width: usize, style: Style) -> Line<'static> {
-    let first = wrap_chunks(text, width)
-        .into_iter()
-        .next()
-        .unwrap_or_default();
-    Line::from(Span::styled(first, style))
 }
 
 /// The call's headline, as the view names it: a command, a path, a search, a
@@ -426,25 +405,6 @@ mod tests {
             unfinished: false,
             failed: false,
         }
-    }
-
-    #[test]
-    fn the_info_line_carries_tool_anchor_and_budget() {
-        let mut tool = view("bash", "run");
-        tool.target = Some("ls");
-        tool.anchor = Some("work");
-        tool.budget_ms = Some(10_000);
-        let text = text_of(&tool.lines(100, true));
-        assert!(text.contains("tool:bash @work · "), "info line: {text}");
-        assert!(text.contains("10s"), "info line budget: {text}");
-    }
-
-    #[test]
-    fn a_server_tool_has_no_machine_clause() {
-        let tool = view("connections", "list-agents");
-        let text = text_of(&tool.lines(100, true));
-        assert!(text.contains("tool:connections"), "info line: {text}");
-        assert!(!text.contains(" on "), "no machine clause: {text}");
     }
 
     #[test]

@@ -1155,7 +1155,7 @@ mod tests {
         );
         let outcome = ride_daemon::tools::BashOutcome {
             exit_code: 0,
-            stdout: "hi\n".into(),
+            stdout: "done\n".into(),
             stderr: String::new(),
             cut: false,
         };
@@ -1183,7 +1183,7 @@ mod tests {
         let folded = all_text(&buf);
         assert!(folded.contains("echo hi"), "the header keeps the command");
         assert!(
-            !folded.contains("tool:bash"),
+            !folded.contains("done"),
             "the answer stays folded: {folded}"
         );
 
@@ -1191,17 +1191,13 @@ mod tests {
         assert!(buf.toggle_tool_at(header));
         buf.rebuild(&rows, 80);
         let opened = all_text(&buf);
-        assert!(
-            opened.contains("tool:bash"),
-            "the info line opens: {opened}"
-        );
-        assert!(opened.contains("hi"), "the answer opens: {opened}");
+        assert!(opened.contains("done"), "the answer opens: {opened}");
 
         let header = buf.tool_headers[0].0;
         assert!(buf.toggle_tool_at(header));
         buf.rebuild(&rows, 80);
         assert!(
-            !all_text(&buf).contains("tool:bash"),
+            !all_text(&buf).contains("done"),
             "the card folds by its own header"
         );
     }
