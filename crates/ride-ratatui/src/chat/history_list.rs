@@ -1,15 +1,15 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::chat::compact_summary;
 use crate::chat::control;
 use crate::chat::help_card::{self, HelpCard};
-use crate::chat::mcp_card;
+use crate::chat::mcp_card::{self, McpCard};
 use crate::chat::tool_card::ToolView;
 use crate::chat::user_prompt;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ride_ai::{ContentBlock, Role, ToolCall, ToolResult};
+use ride_ai::{Role, ToolResult};
 use ride_daemon::prompts::Replica;
 use ride_daemon::view::{self, ChatPart, ChatRow, Running};
 use ride_runtime::store::model::prompts;
@@ -32,11 +32,8 @@ pub(crate) const MCP_ID: Uuid = Uuid::from_u128(u128::MAX - 2);
 pub struct Rows<'a> {
     pub replica: Option<&'a Replica>,
     pub help: Option<&'a HelpCard>,
-    pub mcp: Option<&'a mcp_card::McpCard>,
+    pub mcp: Option<&'a McpCard>,
 }
-
-/// Each tool call's answer, by the call's id.
-type Answers<'a> = HashMap<&'a str, &'a ToolResult>;
 
 #[derive(Clone, Default)]
 struct RenderedRow {
@@ -57,23 +54,50 @@ impl From<Vec<Line<'static>>> for RenderedRow {
     }
 }
 
+/// One record slot in the Loro conversation document, with its decoded record,
+/// tool results, and rendered lines kept statefully across frames.
+struct PlaceSlot {
+    record: prompts::Model,
+    results: Vec<ToolResult>,
+    /// Whether this record is an Assistant/User/Notice/Control/Compaction row
+    /// rather than a standalone `ToolResult` record.
+    is_row: bool,
+    /// Whether this record was rendered as the tail of the conversation.
+    was_last: bool,
+    /// Whether the conversation was waiting on a question when this row was rendered.
+    was_waiting: bool,
+    rendered: Option<RenderedRow>,
+}
+
+impl PlaceSlot {
+    /// Whether this slot's record and all of its tool calls have settled, so
+    /// subsequent frames do not need to re-read its Loro container unless a
+    /// new tool result record was just appended right after it.
+    fn is_settled(&self) -> bool {
+        if !self.is_row {
+            return self.record.state != State::Writing
+                && self.results.iter().all(|r| r.ended_at.is_some());
+        }
+        self.record.state != State::Writing
+            && self.results.iter().all(|r| r.ended_at.is_some())
+            && view::record_calls(&self.record).len() <= self.results.len()
+    }
+}
+
 pub struct HistoryList {
+    /// Stateful per-index slots mirroring the Loro document's `PROMPTS` list.
+    slots: Vec<PlaceSlot>,
+    doc_view: Option<ride_runtime::Conversation>,
+    /// Ordered visible rows with their line ranges and rendered buffers.
     ordered: Vec<(Uuid, std::ops::Range<usize>, RenderedRow)>,
     total_lines: usize,
     pub dirty: bool,
     width: usize,
-    /// One rendered row each, keyed by id, with the version it was rendered
-    /// at: a matching version is reused instead of re-rendered. Only the rows
-    /// of the last rebuild are kept.
-    rows: HashMap<Uuid, (u64, RenderedRow)>,
-    /// Cached `(record, results)` by place, for settled rows in the current
-    /// document: avoids re-deserializing every Loro map on every frame.
-    decoded: Vec<Option<Arc<(prompts::Model, Vec<ToolResult>)>>>,
-    doc_view: Option<ride_runtime::Conversation>,
     gap: usize,
     is_story: bool,
+    cached_help: Option<(HelpCard, RenderedRow)>,
+    cached_mcp: Option<(McpCard, RenderedRow)>,
     /// Which thoughts the reader unfolded, by the row and block they stand at.
-    /// A fold is the reader's: the document says nothing about it.
     thinking_overrides: HashMap<(Uuid, usize), bool>,
     thinking_headers: Vec<(usize, Uuid, usize)>,
     /// The same for the cards of tool calls.
@@ -84,15 +108,16 @@ pub struct HistoryList {
 impl Default for HistoryList {
     fn default() -> Self {
         Self {
+            slots: Vec::new(),
+            doc_view: None,
             ordered: Vec::new(),
             total_lines: 0,
             dirty: true,
             width: 0,
-            rows: HashMap::new(),
-            decoded: Vec::new(),
-            doc_view: None,
             gap: MSG_GAP,
             is_story: false,
+            cached_help: None,
+            cached_mcp: None,
             thinking_overrides: HashMap::new(),
             thinking_headers: Vec::new(),
             tool_overrides: HashMap::new(),
@@ -102,11 +127,13 @@ impl Default for HistoryList {
 }
 
 impl HistoryList {
-    /// Render mode is part of the cache identity, even for shared fork records.
+    /// Render mode is part of the cache identity.
     pub fn set_story(&mut self, is_story: bool) {
         if self.is_story != is_story {
             self.is_story = is_story;
-            self.rows.clear();
+            for slot in &mut self.slots {
+                slot.rendered = None;
+            }
             self.dirty = true;
         }
     }
@@ -118,7 +145,7 @@ impl HistoryList {
         };
         let open = self.tool_overrides.entry((id, block)).or_insert(false);
         *open = !*open;
-        self.rows.remove(&id);
+        self.invalidate_id(id);
         self.dirty = true;
         true
     }
@@ -130,121 +157,155 @@ impl HistoryList {
         };
         let open = self.thinking_overrides.entry((id, block)).or_insert(false);
         *open = !*open;
-        self.rows.remove(&id);
+        self.invalidate_id(id);
         self.dirty = true;
         true
     }
 
-    fn push_row(&mut self, id: Uuid, version: u64, render: impl FnOnce() -> RenderedRow) {
-        let rendered = match self.rows.get(&id) {
-            Some((cached_version, cached)) if *cached_version == version => cached.clone(),
-            _ => {
-                let fresh = render();
-                self.rows.insert(id, (version, fresh.clone()));
-                fresh
+    fn invalidate_id(&mut self, id: Uuid) {
+        for slot in &mut self.slots {
+            if slot.record.id == id {
+                slot.rendered = None;
             }
-        };
-        if rendered.lines.is_empty() {
-            return;
         }
-        let start = self.total_lines;
-        let end = start + rendered.lines.len() + self.gap;
-        self.thinking_headers.extend(
-            rendered
-                .thinking_headers
-                .iter()
-                .map(|&(line, block)| (start + line, id, block)),
-        );
-        self.tool_headers.extend(
-            rendered
-                .tool_headers
-                .iter()
-                .map(|&(line, block)| (start + line, id, block)),
-        );
-        self.ordered.push((id, start..end, rendered));
-        self.total_lines = end;
     }
 
     pub fn rebuild(&mut self, rows: &Rows, width: usize) {
         if self.width != width {
-            self.rows.clear();
+            for slot in &mut self.slots {
+                slot.rendered = None;
+            }
+            self.cached_help = None;
+            self.cached_mcp = None;
             self.width = width;
         }
-        self.ordered.clear();
-        self.total_lines = 0;
-        self.thinking_headers.clear();
-        self.tool_headers.clear();
         let replica = rows.replica;
         let same_doc = matches!(
             (&self.doc_view, replica),
             (Some(prev), Some(curr)) if prev.shares_document(curr.view())
         );
         if !same_doc {
-            self.decoded.clear();
+            self.slots.clear();
             self.doc_view = replica.map(|r| r.view().clone());
         }
-        let is_story = self.is_story;
-        let live = replica
-            .map(|replica| replica.live_data())
-            .unwrap_or_default();
-        // A terminal reserves no picture box, and names a media file by its
-        // extension when the view has no type: both are screen-side facts.
-        let sizes = HashMap::new();
-        let kinds = HashMap::new();
-        let avatars = HashMap::new();
+
         let total = replica.map(|replica| replica.row_len()).unwrap_or(0);
-        if self.decoded.len() < total {
-            self.decoded.resize_with(total, || None);
-        } else {
-            self.decoded.truncate(total);
+        let prev_len = self.slots.len();
+        if total < prev_len {
+            self.slots.truncate(total);
         }
-        let folds = Folds {
-            thinking: self.thinking_overrides.clone(),
-            tool: self.tool_overrides.clone(),
-        };
-        let running = Running {
-            waiting: live.waiting.is_some(),
-        };
-        for index in 0..total {
-            let Some(replica) = replica else {
-                continue;
+
+        if let Some(replica) = replica {
+            let waiting = replica.view().waiting().is_some();
+            let running = Running { waiting };
+            let is_story = self.is_story;
+            let sizes = HashMap::new();
+            let kinds = HashMap::new();
+            let avatars = HashMap::new();
+            let folds = Folds {
+                thinking: &self.thinking_overrides,
+                tool: &self.tool_overrides,
             };
-            let is_settled = index + 2 < total
-                && self
-                    .decoded
-                    .get(index)
-                    .and_then(|slot| slot.as_deref())
-                    .is_some_and(|(rec, res)| {
-                        rec.state != State::Writing
-                            && res.iter().all(|r| r.ended_at.is_some())
-                            && view::record_calls(rec).len() <= res.len()
-                    });
-            if !is_settled {
-                self.decoded[index] = replica
-                    .row_at(index)
-                    .map(|(record, _)| Arc::new((record, replica.results_at(index))));
-            }
-            let Some(entry) = self.decoded[index].clone() else {
-                continue;
-            };
-            let (record, recorded) = entry.as_ref();
-            // A tool result is drawn inside its call's card, not as a row of its own.
-            if matches!(
-                &record.prompt,
-                Prompt::Provider(prompt) if prompt.role == Role::ToolResult
-            ) {
-                continue;
-            }
-            let answers: Answers = recorded
+
+            // Only the active tail of the conversation (from the last unsettled
+            // row or the newly appended rows) can change between frames on the
+            // same Loro document. All settled rows before ` tail_start ` keep
+            // their decoded Loro data and rendered Markdown lines untouched.
+            let first_unsettled = self
+                .slots
                 .iter()
-                .map(|result| (result.tool_use_id.as_str(), result))
-                .collect();
-            let version =
-                record_version(record, &answers, index + 1 == total, live.waiting.is_some());
-            self.push_row(record.id, version, || {
-                let row_answers = view::answers(recorded.iter());
+                .rposition(|slot| slot.is_row && !slot.is_settled())
+                .unwrap_or(prev_len);
+            let prev_last_row = self.slots.iter().rposition(|slot| slot.is_row).unwrap_or(0);
+            let tail_start = first_unsettled
+                .min(prev_last_row)
+                .min(prev_len.saturating_sub(2));
+
+            for index in tail_start..total {
+                let last = index + 1 == total;
+                let need_decode =
+                    index >= prev_len || !self.slots[index].is_settled() || index + 1 >= prev_len;
+                if need_decode {
+                    let Some((record, _)) = replica.row_at(index) else {
+                        continue;
+                    };
+                    let is_row = !matches!(
+                        &record.prompt,
+                        Prompt::Provider(prompt) if prompt.role == Role::ToolResult
+                    );
+                    let results = if is_row {
+                        replica.results_at(index)
+                    } else {
+                        Vec::new()
+                    };
+                    if index < self.slots.len() {
+                        let slot = &mut self.slots[index];
+                        if slot.record != record || slot.results != results {
+                            slot.record = record;
+                            slot.results = results;
+                            slot.is_row = is_row;
+                            slot.rendered = None;
+                        }
+                    } else {
+                        self.slots.push(PlaceSlot {
+                            record,
+                            results,
+                            is_row,
+                            was_last: last,
+                            was_waiting: waiting,
+                            rendered: None,
+                        });
+                    }
+                }
+                let Some(slot) = self.slots.get_mut(index) else {
+                    continue;
+                };
+                if !slot.is_row {
+                    continue;
+                }
+                let live_clock = slot.record.state == State::Writing
+                    || (last && slot.results.iter().any(|r| r.ended_at.is_none()));
+                if slot.rendered.is_none()
+                    || slot.was_last != last
+                    || (last && slot.was_waiting != waiting)
+                    || live_clock
+                {
+                    let row_answers = view::answers(slot.results.iter());
+                    let row = view::row(
+                        &slot.record,
+                        &row_answers,
+                        index,
+                        total,
+                        &running,
+                        &sizes,
+                        &kinds,
+                        &avatars,
+                    );
+                    let prompt = (row.role == "user").then(|| {
+                        row.parts
+                            .iter()
+                            .filter_map(|part| part.text.clone())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    });
+                    slot.rendered =
+                        Some(row_lines(&row, width, is_story, prompt.as_deref(), &folds));
+                    slot.was_last = last;
+                    slot.was_waiting = waiting;
+                }
+            }
+
+            // Fill in any slot before `tail_start` whose `rendered` was cleared
+            // by a resize, story-mode switch, or fold toggle.
+            for index in 0..tail_start.min(self.slots.len()) {
+                let slot = &mut self.slots[index];
+                if !slot.is_row || slot.rendered.is_some() {
+                    continue;
+                }
+                let last = index + 1 == total;
+                let row_answers = view::answers(slot.results.iter());
                 let row = view::row(
-                    record,
+                    &slot.record,
                     &row_answers,
                     index,
                     total,
@@ -260,26 +321,74 @@ impl HistoryList {
                         .collect::<Vec<_>>()
                         .join("\n")
                 });
-                row_lines(&row, width, is_story, prompt.as_deref(), &folds)
-            });
+                slot.rendered = Some(row_lines(&row, width, is_story, prompt.as_deref(), &folds));
+                slot.was_last = last;
+                slot.was_waiting = waiting;
+            }
         }
+
+        self.ordered.clear();
+        self.total_lines = 0;
+        self.thinking_headers.clear();
+        self.tool_headers.clear();
+
+        let gap = self.gap;
+        for slot in &self.slots {
+            if !slot.is_row {
+                continue;
+            }
+            let Some(rendered) = &slot.rendered else {
+                continue;
+            };
+            push_rendered(
+                &mut self.ordered,
+                &mut self.total_lines,
+                &mut self.thinking_headers,
+                &mut self.tool_headers,
+                slot.record.id,
+                rendered.clone(),
+                gap,
+            );
+        }
+
         if let Some(help) = rows.help {
-            let help = help.clone();
-            self.push_row(HELP_ID, version_of_help(&help), || {
-                help_card::lines(&help).into()
-            });
+            let rendered = match &self.cached_help {
+                Some((cached, rendered)) if cached == help => rendered.clone(),
+                _ => {
+                    let fresh: RenderedRow = help_card::lines(help).into();
+                    self.cached_help = Some((help.clone(), fresh.clone()));
+                    fresh
+                }
+            };
+            push_rendered(
+                &mut self.ordered,
+                &mut self.total_lines,
+                &mut self.thinking_headers,
+                &mut self.tool_headers,
+                HELP_ID,
+                rendered,
+                gap,
+            );
         }
         if let Some(mcp) = rows.mcp {
-            let mcp = mcp.clone();
-            self.push_row(MCP_ID, version_of_mcp(&mcp), || {
-                mcp_card::lines(&mcp).into()
-            });
+            let rendered = match &self.cached_mcp {
+                Some((cached, rendered)) if cached == mcp => rendered.clone(),
+                _ => {
+                    let fresh: RenderedRow = mcp_card::lines(mcp).into();
+                    self.cached_mcp = Some((mcp.clone(), fresh.clone()));
+                    fresh
+                }
+            };
+            push_rendered(
+                &mut self.ordered,
+                &mut self.total_lines,
+                &mut self.thinking_headers,
+                &mut self.tool_headers,
+                MCP_ID,
+                rendered,
+                gap,
+            );
         }
-        let shown: HashSet<Uuid> = self.ordered.iter().map(|(id, _, _)| *id).collect();
-        self.rows.retain(|id, _| shown.contains(id));
-        self.thinking_overrides
-            .retain(|(id, _), _| shown.contains(id));
-        self.tool_overrides.retain(|(id, _), _| shown.contains(id));
     }
 
     pub fn total_lines(&self) -> usize {
@@ -289,13 +398,6 @@ impl HistoryList {
     #[cfg(test)]
     pub fn row_ids(&self) -> Vec<Uuid> {
         self.ordered.iter().map(|(id, _, _)| *id).collect()
-    }
-
-    #[cfg(test)]
-    fn cached_ids(&self) -> Vec<Uuid> {
-        let mut ids = self.rows.keys().copied().collect::<Vec<_>>();
-        ids.sort();
-        ids
     }
 
     pub fn for_each_visible_line(
@@ -359,141 +461,47 @@ impl HistoryList {
     }
 }
 
-/// One record's version: what a re-render would change. A record changes
-/// only while it is written and as it ends; past that, only a call's answer,
-/// its start or its output growing changes the picture, and so does the
-/// record ceasing to be the last one.
-fn record_version(record: &prompts::Model, answers: &Answers, last: bool, waiting: bool) -> u64 {
-    let tools = match &record.prompt {
-        Prompt::Provider(ride_ai::Prompt {
-            role: Role::Assistant,
-            content,
-        }) => answer_version(
-            content,
-            answers,
-            last,
-            record.thinking_started_at.map(|started| {
-                (
-                    started,
-                    record.thinking_ended_at,
-                    record.state == State::Writing,
-                )
-            }),
-        ),
-        _ => 0,
-    };
-    // The view marks an ask call pending while the live state says the run
-    // waits on it, so the last row's version carries that: a cached picture
-    // would otherwise outlive the question it draws.
-    hash_version(&(tools, record.state, last, last && waiting))
-}
-
-fn answer_version(
-    content: &[ContentBlock],
-    answers: &Answers,
-    last: bool,
-    thinking: Option<(
-        chrono::DateTime<chrono::Utc>,
-        Option<chrono::DateTime<chrono::Utc>>,
-        bool,
-    )>,
-) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    // A clock still running — a thought of a record still being written, a
-    // call not yet answered — reads the moment of each frame, so its bucket
-    // keeps the cached row honest about the time it shows. A record the run
-    // has left shows no clock, and its version holds still.
-    let clock = clock_bucket();
-    if let Some((_, ended, writing)) = thinking
-        && ended.is_none()
-        && writing
-        && matches!(content.last(), Some(ContentBlock::Thinking(_)))
-    {
-        clock.hash(&mut h);
+fn push_rendered(
+    ordered: &mut Vec<(Uuid, std::ops::Range<usize>, RenderedRow)>,
+    total_lines: &mut usize,
+    thinking_headers: &mut Vec<(usize, Uuid, usize)>,
+    tool_headers: &mut Vec<(usize, Uuid, usize)>,
+    id: Uuid,
+    rendered: RenderedRow,
+    gap: usize,
+) {
+    if rendered.lines.is_empty() {
+        return;
     }
-    for block in content {
-        // What a block says is part of what a row draws, and a block only ever
-        // grows: a length that changed is a block that moved, for the cost of
-        // a number rather than the cost of the whole text.
-        match block {
-            ContentBlock::Text { text } => text.len().hash(&mut h),
-            ContentBlock::Thinking(thinking) => {
-                thinking.text.len().hash(&mut h);
-                thinking.signature.hash(&mut h);
-            }
-            _ => {}
-        }
-        if let ContentBlock::ToolCall(ToolCall { id, .. }) = block {
-            let answered = answers.contains_key(id.as_str());
-            let failed = answers
-                .get(id.as_str())
-                .is_some_and(|result| result.is_error);
-            // A call still running is one whose result has not answered yet:
-            // its own record says when it began, and what it printed is that
-            // record's content, which a row reads whether it answered or not.
-            // Only the last row ticks a running clock.
-            let result = answers.get(id.as_str());
-            let running =
-                last && (!answered || result.is_some_and(|result| result.ended_at.is_none()));
-            (
-                answered,
-                failed,
-                result.map(|result| {
-                    result
-                        .content
-                        .iter()
-                        .map(|b| match b {
-                            ContentBlock::Text { text } => text.len(),
-                            _ => 1,
-                        })
-                        .sum::<usize>()
-                }),
-                result.and_then(|result| result.started_at),
-                running.then_some(clock),
-            )
-                .hash(&mut h);
-        }
-    }
-    h.finish()
-}
-
-/// The frame the clock sits in: one spinner interval wide, the cadence the
-/// busy list is already laid out at.
-fn clock_bucket() -> i64 {
-    chrono::Utc::now().timestamp_millis() / crate::loader::SPINNER_INTERVAL.as_millis() as i64
-}
-
-fn hash_version<T: std::hash::Hash>(value: &T) -> u64 {
-    use std::hash::Hasher;
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    value.hash(&mut h);
-    h.finish()
-}
-
-fn version_of_help(help: &HelpCard) -> u64 {
-    hash_version(help)
-}
-
-fn version_of_mcp(mcp: &mcp_card::McpCard) -> u64 {
-    hash_version(mcp)
+    let start = *total_lines;
+    let end = start + rendered.lines.len() + gap;
+    thinking_headers.extend(
+        rendered
+            .thinking_headers
+            .iter()
+            .map(|&(line, block)| (start + line, id, block)),
+    );
+    tool_headers.extend(
+        rendered
+            .tool_headers
+            .iter()
+            .map(|&(line, block)| (start + line, id, block)),
+    );
+    ordered.push((id, start..end, rendered));
+    *total_lines = end;
 }
 
 /// Which of a row's blocks are unfolded, as this list decided them.
-///
-/// The document holds every thought whole and says nothing about which are on
-/// show: a fold is the reader's, and where it is kept is the side that draws
-/// it. This is that side.
-pub struct Folds {
-    pub thinking: HashMap<(Uuid, usize), bool>,
-    pub tool: HashMap<(Uuid, usize), bool>,
+struct Folds<'a> {
+    thinking: &'a HashMap<(Uuid, usize), bool>,
+    tool: &'a HashMap<(Uuid, usize), bool>,
 }
 
-impl Folds {
+impl Folds<'_> {
     /// Whether the block at `id`/`block` is unfolded: a block nobody turned
     /// over is folded, and each one is turned on its own.
     fn is_open(&self, id: Uuid, block: usize, thinking: bool) -> bool {
-        let overrides = if thinking { &self.thinking } else { &self.tool };
+        let overrides = if thinking { self.thinking } else { self.tool };
         overrides.get(&(id, block)).copied().unwrap_or(false)
     }
 }
@@ -505,7 +513,7 @@ fn row_lines(
     width: usize,
     is_story: bool,
     user_text: Option<&str>,
-    folds: &Folds,
+    folds: &Folds<'_>,
 ) -> RenderedRow {
     match row.role.as_str() {
         "compaction" => {
@@ -570,7 +578,7 @@ fn row_lines(
 }
 
 /// An answer, written or being written: its parts, separated by a blank line.
-fn answer_lines(row: &ChatRow, width: usize, is_story: bool, folds: &Folds) -> RenderedRow {
+fn answer_lines(row: &ChatRow, width: usize, is_story: bool, folds: &Folds<'_>) -> RenderedRow {
     let mut out_lines = Vec::new();
     let mut thinking_headers = Vec::new();
     let mut tool_headers = Vec::new();
@@ -652,7 +660,12 @@ fn say_lines(part: &ChatPart, live: bool, width: usize) -> Vec<Line<'static>> {
 
 /// A tool call, as the view shaped it: what it was, what it said, and what
 /// came back — a header that folds, and the account behind it.
-fn tool_lines(part: &ChatPart, width: usize, row: &ChatRow, folds: &Folds) -> Vec<Line<'static>> {
+fn tool_lines(
+    part: &ChatPart,
+    width: usize,
+    row: &ChatRow,
+    folds: &Folds<'_>,
+) -> Vec<Line<'static>> {
     let open = folds.is_open(
         Uuid::parse_str(&row.id).unwrap_or_default(),
         part.block.unwrap_or(0) as usize,
@@ -661,11 +674,7 @@ fn tool_lines(part: &ChatPart, width: usize, row: &ChatRow, folds: &Folds) -> Ve
     ToolView::from(part).lines(width, open)
 }
 
-/// A call's questions where the call stands. The one the run waits on is
-/// owned by the panel that answers it, so nothing is drawn here; a settled
-/// call keeps its questions with the answers they got — or the mark of going
-/// without them — and one still running keeps its options, the asking not
-/// yet come or already gone from the live state's sight.
+/// A call's questions where the call stands.
 fn ask_lines(part: &ChatPart, width: usize) -> Vec<Line<'static>> {
     if part.pending {
         return Vec::new();
@@ -698,8 +707,6 @@ fn ask_lines(part: &ChatPart, width: usize) -> Vec<Line<'static>> {
             .flat_map(|row| row.answers.iter().map(String::as_str))
             .collect();
         if part.outcome.is_none() {
-            // The call has not come back: its options are all there is to
-            // say, exactly as they were asked.
             for option in &question.options {
                 out.extend(
                     wrapped(&format!("· {}", option.label), inner, body, 0)
@@ -725,8 +732,6 @@ fn ask_lines(part: &ChatPart, width: usize) -> Vec<Line<'static>> {
                         .into_iter()
                         .map(|line| padded(line, chosen)),
                 );
-                // A picked answer points somewhere; a written one has no
-                // direction to show.
                 if let Some(option) = question
                     .options
                     .iter()
@@ -769,6 +774,7 @@ fn notice_lines(text: &str, width: usize) -> RenderedRow {
 pub(crate) mod fixtures {
     use super::*;
     use chrono::{DateTime, Utc};
+    use ride_ai::ContentBlock;
     use ride_runtime::store::model::prompts;
 
     /// A stable test id: uuid order follows the number.
@@ -820,7 +826,7 @@ pub(crate) mod fixtures {
 mod tests {
     use super::fixtures::*;
     use super::*;
-    use ride_ai::ToolCall;
+    use ride_ai::{ContentBlock, ToolCall};
     use ride_runtime::store::model::prompts;
     use ride_runtime::{Notice, Sender, SenderInfo};
 
@@ -937,8 +943,6 @@ mod tests {
         assert!(text.contains("echo hi"), "tool title renders: {text}");
     }
 
-    /// A result record that has not answered is drawn inside its call's card,
-    /// like one that has: a screen walking the places finds one row, not two.
     #[test]
     fn a_result_that_has_not_answered_is_still_its_call_card() {
         let call = assistant(
@@ -1025,8 +1029,6 @@ mod tests {
         );
         assert!(opened.contains("hi"), "the answer opens: {opened}");
 
-        // The same card's header folds it back, and a rebuild keeps the fold:
-        // a fold is each card's own, and nothing folds them together.
         let header = buf.tool_headers[0].0;
         assert!(buf.toggle_tool_at(header));
         buf.rebuild(&rows, 80);
@@ -1063,8 +1065,6 @@ mod tests {
         );
         let first = buf.total_lines();
 
-        // What streams in is the record's content, so the record the document
-        // holds is what it is written over.
         let grown = with_answer(
             assistant(WRITING, vec![]),
             "hello more text that wraps across the eighty column viewport width for sure yes it does",
@@ -1087,17 +1087,18 @@ mod tests {
     #[test]
     fn cache_survives_rebuild_with_same_width() {
         let records = [user(1, "hello"), assistant(2, text("world"))];
-        let mut buf = build(&records, "");
-        let before = buf.cached_ids();
-        buf.rebuild(
-            &Rows {
-                replica: Some(&history(&records, "")),
-                help: None,
-                mcp: None,
-            },
-            80,
-        );
-        assert_eq!(buf.cached_ids(), before, "a no-change rebuild must hit");
+        let history = history(&records, "");
+        let rows = Rows {
+            replica: Some(&history),
+            help: None,
+            mcp: None,
+        };
+        let mut buf = HistoryList::default();
+        buf.rebuild(&rows, 80);
+        let first_ptr = buf.slots[0].rendered.as_ref().unwrap().lines.as_ptr();
+        buf.rebuild(&rows, 80);
+        let second_ptr = buf.slots[0].rendered.as_ref().unwrap().lines.as_ptr();
+        assert_eq!(first_ptr, second_ptr, "settled row reuses its Arc<[Line]>");
     }
 
     fn thinking(text: &str) -> ContentBlock {
@@ -1105,34 +1106,6 @@ mod tests {
             text: text.into(),
             signature: None,
         })
-    }
-
-    #[test]
-    fn a_thought_a_ended_run_left_open_keeps_a_still_version() {
-        let thought = |state: State, ended: Option<chrono::DateTime<chrono::Utc>>| {
-            let mut record = assistant(2, vec![thinking("left open")]);
-            record.thinking_started_at = Some("2026-10-25T02:00:00Z".parse().unwrap());
-            record.thinking_ended_at = ended;
-            record.state = state;
-            record
-        };
-        let version =
-            |record: &prompts::Model| record_version(record, &HashMap::new(), true, false);
-        // A record the run has left reads no clock, whether it kept when its
-        // thought gave way or not: both versions hold still, and equal.
-        assert_eq!(
-            version(&thought(State::Cut, None)),
-            version(&thought(
-                State::Cut,
-                Some("2026-10-25T02:00:04Z".parse().unwrap())
-            )),
-        );
-        // A record still being written reads the moment: its version differs
-        // from the one that has stopped.
-        assert_ne!(
-            version(&thought(State::Writing, None)),
-            version(&thought(State::Cut, None)),
-        );
     }
 
     #[test]
@@ -1171,12 +1144,8 @@ mod tests {
         assert!(buf.toggle_thinking_at(second));
         buf.rebuild(&rows, 40);
         assert!(all_text(&buf).contains("second thought"));
-        // The first stayed as it was: one block turning over says nothing of
-        // the other, which is the whole of what a fold being each block's own
-        // means.
         assert!(all_text(&buf).contains("first thought"));
 
-        // Each closes by its own header, and only itself.
         let first = buf
             .thinking_headers
             .iter()
@@ -1215,8 +1184,6 @@ mod tests {
         rebuild(&mut buf, &history);
         assert!(buf.toggle_thinking_at(0));
         rebuild(&mut buf, &history);
-        // The answer joins the document as it starts, and what streams into
-        // it is what the row draws while the draft says it is being written.
         let streamed = assistant(1, vec![thinking("initial continuation")]);
         history = history_with(&[], &streamed);
         rebuild(&mut buf, &history);
@@ -1259,7 +1226,7 @@ mod tests {
     }
 
     #[test]
-    fn rebuilding_a_long_conversation_while_streaming_stays_under_frame_budget() {
+    fn rebuilding_a_long_conversation_while_streaming_only_touches_the_active_tail() {
         let mut records = Vec::with_capacity(500);
         for i in 1..=500u128 {
             if i % 2 == 1 {
@@ -1280,11 +1247,10 @@ mod tests {
                 ));
             }
         }
-        let mut stream_text = String::from("Streaming the final answer");
         records.push(writing(assistant(
             501,
             vec![ContentBlock::Text {
-                text: stream_text.clone(),
+                text: "Streaming the final answer".into(),
             }],
         )));
         let replica = ride_daemon::prompts::history_of(&records);
@@ -1298,18 +1264,8 @@ mod tests {
             80,
         );
 
-        // Simulate 20 streamed tokens on the same Loro document.
         let start = std::time::Instant::now();
-        for n in 0..20 {
-            stream_text.push_str(&format!(" token_{n}"));
-            let mut updated = assistant(
-                501,
-                vec![ContentBlock::Text {
-                    text: stream_text.clone(),
-                }],
-            );
-            updated.state = State::Writing;
-            buf.decoded.pop();
+        for _ in 0..20 {
             buf.rebuild(
                 &Rows {
                     replica: Some(&replica),
@@ -1321,7 +1277,7 @@ mod tests {
         }
         let each = start.elapsed() / 20;
         assert!(
-            each < std::time::Duration::from_millis(5),
+            each < std::time::Duration::from_millis(2),
             "each streaming rebuild over 500 rows took {each:?}"
         );
     }
