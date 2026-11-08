@@ -1,4 +1,4 @@
-use ratatui::style::Style;
+use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthChar;
 
@@ -161,10 +161,96 @@ pub fn blank_line(width: usize) -> Line<'static> {
     ))
 }
 
+/// The width of the lead every body line carries past the block's edge:
+/// the column a fold's arrow or a reply's circle opens on, and the space
+/// behind it. A body's text starts at `CONTENT_PAD + LEAD`.
+pub const LEAD: usize = 2;
+
+/// The width left for a body line's own content.
+pub fn body_width(width: usize) -> usize {
+    width.saturating_sub(CONTENT_PAD + LEAD).max(1)
+}
+
+/// The whole front a body line carries: the block's edge, then the lead —
+/// blank, or a one-column marker (a fold's arrow, a reply's circle) with
+/// the space behind it.
+pub fn lead_span(marker: Option<(&str, Style)>, bg: Color) -> Span<'static> {
+    match marker {
+        Some((mark, style)) => Span::styled(format!(" {mark} "), style.bg(bg)),
+        None => Span::styled(" ".repeat(CONTENT_PAD + LEAD), Style::new().bg(bg)),
+    }
+}
+
+/// Give lines that carry no edge of their own their whole front: every
+/// line takes the blank lead, and the first may open on a marker instead.
+pub fn with_lead(
+    lines: Vec<Line<'static>>,
+    marker: Option<(&str, Style)>,
+    bg: Color,
+) -> Vec<Line<'static>> {
+    lines
+        .into_iter()
+        .enumerate()
+        .map(|(index, mut line)| {
+            let span = if index == 0 {
+                lead_span(marker, bg)
+            } else {
+                lead_span(None, bg)
+            };
+            line.spans.insert(0, span);
+            line
+        })
+        .collect()
+}
+
+/// Give lines the block's one-column edge — the front a card's own lines
+/// carry, shallower than a body's lead.
+pub fn with_edge(lines: Vec<Line<'static>>, style: Style) -> Vec<Line<'static>> {
+    lines
+        .into_iter()
+        .map(|mut line| {
+            line.spans
+                .insert(0, Span::styled(" ".repeat(CONTENT_PAD), style));
+            line
+        })
+        .collect()
+}
+
+/// One line given the block's edge and filled out to `width`.
+pub fn edge_filled(line: Line<'static>, width: usize, style: Style) -> Line<'static> {
+    let mut spans = vec![Span::styled(" ".repeat(CONTENT_PAD), style)];
+    spans.extend(line.spans);
+    pad_to_width(&mut spans, width, style);
+    Line::from(spans)
+}
+
+/// Fill `spans` with spaces until they span `width` columns.
+pub fn pad_to_width(spans: &mut Vec<Span<'static>>, width: usize, style: Style) {
+    let used: usize = spans.iter().map(Span::width).sum();
+    if used < width {
+        spans.push(Span::styled(" ".repeat(width - used), style));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use unicode_width::UnicodeWidthStr;
+
+    #[test]
+    fn a_lead_opens_on_its_marker_and_indents_the_rest() {
+        let body = vec![Line::from("first"), Line::from("second")];
+        let led = with_lead(body, Some(("○", Style::new())), Color::Reset);
+        let text: Vec<String> = led
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect();
+        assert_eq!(text, vec![" ○ first".to_string(), "   second".to_string()]);
+
+        let plain = with_lead(vec![Line::from("x")], None, Color::Reset);
+        let text: String = plain[0].spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(text, "   x", "without a marker the lead is blank");
+    }
 
     #[test]
     fn budget_uses_whole_seconds_below_a_minute() {

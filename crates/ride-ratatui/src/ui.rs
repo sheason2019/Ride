@@ -9,7 +9,6 @@ use unicode_width::UnicodeWidthStr;
 
 use super::app::App;
 use crate::inbox;
-use crate::text::CONTENT_PAD;
 
 use crate::editor::{EDITOR_BORDER_V, EDITOR_MAX_ROWS, EDITOR_MIN_ROWS};
 
@@ -133,7 +132,7 @@ pub fn editor_total_height(
         .saturating_sub(slash_rows)
         .max(EDITOR_MIN_ROWS + EDITOR_BORDER_V);
     let max_content = EDITOR_MAX_ROWS.min(max_box.saturating_sub(EDITOR_BORDER_V));
-    let text_width = (term_width as usize).saturating_sub(CONTENT_PAD).max(1);
+    let text_width = crate::text::body_width(term_width as usize);
     let content = visual_line_count(input, text_width).max(1) as u16;
     let box_h = content.clamp(EDITOR_MIN_ROWS, max_content) + EDITOR_BORDER_V;
     box_h + slash_rows
@@ -164,7 +163,7 @@ pub(crate) fn cursor_offset(
 }
 
 pub fn editor_text_width(term_width: u16) -> usize {
-    (term_width as usize).saturating_sub(CONTENT_PAD).max(1)
+    crate::text::body_width(term_width as usize)
 }
 
 fn cursor_visual_pos(input: &str, cursor: usize, width: usize) -> (usize, usize) {

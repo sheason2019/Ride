@@ -2,7 +2,6 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
-use crate::text::CONTENT_PAD;
 use crate::theme::BG;
 
 pub(super) fn blank_line(width: usize) -> Line<'static> {
@@ -111,7 +110,7 @@ pub(super) fn wrap_inline(
     bg: Color,
     hanging: usize,
 ) -> Vec<Line<'static>> {
-    let full_w = inner_w + CONTENT_PAD;
+    let full_w = inner_w + pad.width();
     if chars.is_empty() {
         return vec![full_width_line(pad, full_w, Style::default().bg(bg), bg)];
     }

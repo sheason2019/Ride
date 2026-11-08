@@ -18,7 +18,7 @@ use std::time::Instant;
 use unicode_width::UnicodeWidthStr;
 
 use crate::editor::{EDITOR_BORDER_V, EDITOR_MIN_ROWS};
-use crate::text::CONTENT_PAD;
+use crate::text::{CONTENT_PAD, LEAD, lead_span, pad_to_width};
 
 pub mod attachments;
 
@@ -118,25 +118,36 @@ impl Composer {
 
         let outcome = match key.code {
             KeyCode::Enter
-                if key.modifiers.intersects(
-                    KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
-                ) =>
+                if key
+                    .modifiers
+                    .intersects(KeyModifiers::ALT | KeyModifiers::SUPER) =>
             {
-                // A modified enter is an explicit intent to send: it is never
-                // a pasted burst's trailing newline.
+                // An alt or super enter is an explicit intent to send: it is
+                // never a pasted burst's trailing newline.
                 self.flush_burst();
                 Outcome::Submit
+            }
+            KeyCode::Enter
+                if key
+                    .modifiers
+                    .intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL) =>
+            {
+                // Shift+Enter and Ctrl+Enter break the line: the one typed by
+                // hand, never a pasted burst's trailing newline.
+                let now = Instant::now();
+                if !self.paste_burst.append_newline_if_active(now) {
+                    self.insert("\n");
+                }
+                Outcome::Continue
             }
             KeyCode::Char('j') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.insert("\n");
                 Outcome::Continue
             }
             KeyCode::Enter => {
-                let now = Instant::now();
-                if !self.paste_burst.append_newline_if_active(now) {
-                    self.insert("\n");
-                }
-                Outcome::Continue
+                // A bare enter sends the message.
+                self.flush_burst();
+                Outcome::Submit
             }
 
             KeyCode::Char(c)
@@ -601,7 +612,7 @@ impl Composer {
             .saturating_sub(slash_h)
             .max(EDITOR_BORDER_V + EDITOR_MIN_ROWS);
         let inner_h = (box_h - EDITOR_BORDER_V).max(1) as usize;
-        let text_width = w.saturating_sub(CONTENT_PAD).max(1);
+        let text_width = crate::text::body_width(w);
 
         let rows = ui::visual_rows(&self.core.input, text_width);
         let max_scroll = rows.len().saturating_sub(inner_h);
@@ -610,36 +621,39 @@ impl Composer {
         let mut lines: Vec<Line<'static>> = Vec::with_capacity((box_h + slash_h) as usize);
         let top = match meta.first() {
             Some(s) => Line::from(vec![
-                Span::styled("─", border),
+                Span::styled("─".repeat((CONTENT_PAD + LEAD).saturating_sub(1)), border),
                 Span::styled(format!(" {} ", s.content), s.style),
-                Span::styled("─".repeat(w.saturating_sub(3 + s.content.width())), border),
+                Span::styled(
+                    "─".repeat(w.saturating_sub(CONTENT_PAD + LEAD + 1 + s.content.width())),
+                    border,
+                ),
             ]),
             None => Line::from(Span::styled("─".repeat(w.max(1)), border)),
         };
         lines.push(top);
 
         let blank = || Line::from(Span::styled(" ".repeat(w.max(1)), body));
-        if self.core.input.is_empty() {
-            for _ in 0..inner_h {
-                lines.push(blank());
-            }
-        } else {
-            let mut text_lines = crate::text::wrapped(&self.core.input, text_width, body, 0);
-            for l in text_lines.iter_mut() {
-                let mut spans = vec![Span::styled(" ".repeat(CONTENT_PAD), body)];
-                spans.extend(std::mem::take(&mut l.spans));
-                *l = Line::from(spans);
-                let content: String = l.spans.iter().map(|s| s.content.clone()).collect();
-                let used = content.width();
-                if used < w {
-                    l.spans.push(Span::styled(" ".repeat(w - used), body));
-                }
-            }
-            for i in 0..inner_h {
-                match text_lines.get(i + scroll) {
-                    Some(l) => lines.push(l.clone()),
-                    None => lines.push(blank()),
-                }
+        // The draft opens on a filled diamond — white, the text's own
+        // colour, where a message's is orange: the draft is not the
+        // message yet. An empty draft wraps to one empty row, so its mark
+        // shows the same way: one path, empty or not.
+        let mark = Style::new().fg(TEXT_FG).bg(BG);
+        let text_lines: Vec<Line<'static>> =
+            crate::text::wrapped(&self.core.input, text_width, body, 0)
+                .into_iter()
+                .enumerate()
+                .map(|(index, l)| {
+                    let marker = (index == 0).then_some(("◆", mark));
+                    let mut line = Line::from(lead_span(marker, BG));
+                    line.spans.extend(l.spans);
+                    pad_to_width(&mut line.spans, w, body);
+                    line
+                })
+                .collect();
+        for i in 0..inner_h {
+            match text_lines.get(i + scroll) {
+                Some(l) => lines.push(l.clone()),
+                None => lines.push(blank()),
             }
         }
         lines.push(Line::from(Span::styled("─".repeat(w.max(1)), border)));
@@ -659,8 +673,8 @@ impl Composer {
             .saturating_sub(slash_h)
             .max(EDITOR_BORDER_V + EDITOR_MIN_ROWS);
         let inner_h = box_h.saturating_sub(EDITOR_BORDER_V).max(1);
-        let text_width = width.saturating_sub(CONTENT_PAD).max(1);
-        let pad = CONTENT_PAD as u16;
+        let text_width = width.saturating_sub(CONTENT_PAD + LEAD).max(1);
+        let pad = (CONTENT_PAD + LEAD) as u16;
         let text_area = Rect {
             x: area.x.saturating_add(pad),
             y: area.y.saturating_add(1),
@@ -704,13 +718,11 @@ fn slash_lines(composer: &Composer, width: usize) -> Vec<Line<'static>> {
     let content_w = width.saturating_sub(CONTENT_PAD).max(1);
 
     if filtered.is_empty() {
-        let mut spans = vec![Span::styled(" ".repeat(CONTENT_PAD), muted)];
-        spans.push(Span::styled("(no matching command)", muted));
-        let content: String = spans.iter().map(|s| s.content.clone()).collect();
-        let used = content.width();
-        if used < width {
-            spans.push(Span::styled(" ".repeat(width - used), muted));
-        }
+        let mut spans = vec![
+            Span::styled(" ".repeat(CONTENT_PAD), muted),
+            Span::styled("(no matching command)", muted),
+        ];
+        crate::text::pad_to_width(&mut spans, width, muted);
         return vec![Line::from(spans)];
     }
     let selected = composer.slash_selected.min(filtered.len() - 1);
@@ -1088,7 +1100,7 @@ mod key_tests {
     }
 
     #[tokio::test]
-    async fn enter_during_burst_inserts_newline_not_submit() {
+    async fn shift_enter_during_burst_inserts_newline_not_submit() {
         let mut app = test_app();
         for c in "ab".chars() {
             handle_editor(&mut app, key(KeyCode::Char(c)));
@@ -1096,7 +1108,7 @@ mod key_tests {
         assert!(app.composer.paste_burst.is_active());
 
         assert_eq!(
-            handle_editor(&mut app, key(KeyCode::Enter)),
+            handle_editor(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT),),
             Outcome::Continue
         );
 
@@ -1128,12 +1140,19 @@ mod key_tests {
         assert_eq!(app.composer.core.input, "ab");
 
         assert_eq!(
-            handle_editor(
-                &mut app,
-                KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL),
-            ),
+            handle_editor(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),),
             Outcome::Submit,
-            "a modified enter flushes the burst and submits"
+            "a bare enter flushes the burst and submits"
         );
+    }
+
+    #[tokio::test]
+    async fn ctrl_enter_breaks_the_line_instead_of_sending() {
+        let mut app = test_app();
+        handle_editor(
+            &mut app,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL),
+        );
+        assert_eq!(app.composer.core.input, "\n", "ctrl+enter is a newline");
     }
 }

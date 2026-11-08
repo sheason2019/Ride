@@ -2,7 +2,9 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ride_daemon::view::ChatPart;
 
-use crate::text::{CONTENT_PAD, format_elapsed, tildify, wrap_chunks};
+use crate::text::{
+    CONTENT_PAD, blank_line, body_width, format_elapsed, lead_span, tildify, with_lead, wrap_chunks,
+};
 use crate::theme::*;
 
 /// How many lines of an answer an opened call shows, and how many a
@@ -138,7 +140,7 @@ impl ToolView<'_> {
             };
             spans.push(Span::styled(" ", body));
             spans.push(Span::styled(
-                wrap_chunks(&shown, width.saturating_sub(CONTENT_PAD + 2).max(4))
+                wrap_chunks(&shown, body_width(width).max(4))
                     .into_iter()
                     .next()
                     .unwrap_or_default(),
@@ -185,85 +187,69 @@ impl ToolView<'_> {
             }
         }
         if open {
-            out.extend(title_lines(self, width));
-            out.extend(answer_lines(self, width));
+            let mut body = Vec::new();
+            body.extend(title_lines(self, width));
+            body.extend(answer_lines(self, width));
+            if !body.is_empty() {
+                out.push(blank_line(width));
+                out.extend(body);
+            }
         }
         out
     }
 }
 
-/// The call's headline, as the view names it: a command, a path, a search, a
-/// sub-agent, or what a story tool touched.
+/// The call's headline, as the view names it — one line: a command, a
+/// path, a search, a sub-agent, or what a story tool touched — and a
+/// delegate's detail under it.
 fn title_lines(call: &ToolView, width: usize) -> Vec<Line<'static>> {
-    let head = Style::new().fg(TOOL_HEAD_FG).bg(BG).bold();
     let body = Style::new().fg(TOOL_FG).bg(BG);
-    let padded = |text: String, style: Style| -> Vec<Line<'static>> {
-        crate::text::wrapped(
-            &text,
-            width.saturating_sub(CONTENT_PAD + 2).max(1),
-            style,
-            0,
+    let padded = |text: String| {
+        with_lead(
+            crate::text::wrapped(&text, body_width(width), body, 0),
+            None,
+            BG,
         )
-        .into_iter()
-        .map(|l| {
-            let mut spans = vec![Span::styled(" ".repeat(CONTENT_PAD + 2), body)];
-            spans.extend(l.spans);
-            Line::from(spans)
-        })
-        .collect()
     };
-    let mut out: Vec<Line<'static>> = Vec::new();
     let target = call.target.unwrap_or_default();
-    let story = call.category == Some("story");
-    for lines in if story {
-        let title = [call.tag, call.target]
+    let title = if call.category == Some("story") {
+        [call.tag, call.target]
             .into_iter()
             .flatten()
             .filter(|text| !text.is_empty())
             .collect::<Vec<_>>()
-            .join(" · ");
-        if title.is_empty() {
-            Vec::new()
-        } else {
-            vec![padded(title, head)]
-        }
+            .join(" · ")
     } else {
         match call.verb.unwrap_or_default() {
-            "run" => vec![padded(target.to_string(), head)],
-            "delegate" => {
-                let mut out = vec![padded(format!("Sub-agent: {target}"), head)];
-                if let Some(detail) = call.detail.filter(|p| !p.is_empty()) {
-                    out.push(padded(detail.to_string(), body));
-                }
-                out
-            }
-            "read" | "write" | "edit" => vec![padded(tildify(target), head)],
-            "search" => {
-                let title = match call.location {
-                    Some(path) => format!("{target}  in {}", tildify(path)),
-                    None => target.to_string(),
-                };
-                vec![padded(title, head)]
-            }
-            _ => {
-                if !target.is_empty() {
-                    vec![padded(target.to_string(), head)]
-                } else {
-                    match call.arguments.filter(|text| !text.is_empty()) {
-                        Some(arguments) => vec![padded(arguments.to_string(), body)],
-                        None => Vec::new(),
-                    }
-                }
-            }
+            "run" => target.to_string(),
+            "delegate" => format!("Sub-agent: {target}"),
+            "read" | "write" | "edit" => tildify(target),
+            "search" => match call.location {
+                Some(path) => format!("{target}  in {}", tildify(path)),
+                None => target.to_string(),
+            },
+            _ if !target.is_empty() => target.to_string(),
+            _ => call
+                .arguments
+                .filter(|text| !text.is_empty())
+                .unwrap_or_default()
+                .to_string(),
         }
-    } {
-        out.extend(lines);
+    };
+    let mut out = Vec::new();
+    if !title.is_empty() {
+        out.extend(padded(title));
+    }
+    if call.verb == Some("delegate") {
+        if let Some(detail) = call.detail.filter(|text| !text.is_empty()) {
+            out.extend(padded(detail.to_string()));
+        }
     }
     if call.reference_images > 0 {
-        out.extend(padded(
-            format!("[{} reference images]", call.reference_images),
-            body,
-        ));
+        out.extend(padded(format!(
+            "[{} reference images]",
+            call.reference_images
+        )));
     }
     out
 }
@@ -310,10 +296,19 @@ fn ending(call: &ToolView) -> Option<String> {
 }
 
 fn line_of(text: String, style: Style) -> Line<'static> {
-    Line::from(vec![
-        Span::styled(" ".repeat(CONTENT_PAD + 2), style),
-        Span::styled(text, style),
-    ])
+    Line::from(vec![lead_span(None, BG), Span::styled(text, style)])
+}
+
+/// Rows of an answer, each wrapped to its width and given the body's lead.
+fn body_rows<I>(rows: I, inner: usize, style: Style) -> Vec<Line<'static>>
+where
+    I: IntoIterator,
+    I::Item: AsRef<str>,
+{
+    rows.into_iter()
+        .flat_map(|row| wrap_chunks(row.as_ref(), inner))
+        .map(|chunk| Line::from(vec![lead_span(None, BG), Span::styled(chunk, style)]))
+        .collect()
 }
 
 /// At most [`TOOL_PREVIEW_LINES`] lines of `text`: its newest when `newest`,
@@ -336,15 +331,7 @@ fn preview_lines(text: &str, style: Style, newest: bool, width: usize) -> Vec<Li
             rows.push(format!("… +{more} more"));
         }
     }
-    let inner = width.saturating_sub(CONTENT_PAD + 3).max(1);
-    let lead = " ".repeat(CONTENT_PAD + 2);
-    let mut out = Vec::new();
-    for row in rows {
-        for chunk in wrap_chunks(&row, inner) {
-            out.push(Line::from(Span::styled(format!("{lead}{chunk}"), style)));
-        }
-    }
-    out
+    body_rows(rows, body_width(width).saturating_sub(1).max(1), style)
 }
 
 /// The last lines of what a running call printed, newest at the bottom: the
@@ -353,16 +340,11 @@ fn tail_lines(text: &str, width: usize) -> Vec<Line<'static>> {
     let body = Style::new().fg(TOOL_FG).bg(BG);
     let lines: Vec<&str> = text.lines().collect();
     let from = lines.len().saturating_sub(TOOL_TAIL_LINES);
-    let mut out = Vec::new();
-    for row in &lines[from..] {
-        for chunk in wrap_chunks(row, width.saturating_sub(CONTENT_PAD + 1).max(1)) {
-            out.push(Line::from(Span::styled(
-                format!("{}{chunk}", " ".repeat(CONTENT_PAD + 2)),
-                body,
-            )));
-        }
-    }
-    out
+    body_rows(
+        &lines[from..],
+        width.saturating_sub(CONTENT_PAD + 1).max(1),
+        body,
+    )
 }
 
 #[cfg(test)]

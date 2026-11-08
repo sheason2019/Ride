@@ -8,6 +8,7 @@ use super::table::{TableBuild, table_row_line};
 use super::wrap::{
     blank_line, full_width_line, is_box_drawing, preserved_line, wrap_code_line, wrap_inline,
 };
+use crate::text::CONTENT_PAD;
 use crate::theme::{BG, MarkdownTheme};
 
 #[derive(Clone)]
@@ -20,6 +21,11 @@ pub(super) struct Renderer {
     width: usize,
     inner_w: usize,
     pad: String,
+    /// The edge a block — a code fence, a table, a rule — sits at, and the
+    /// room it has: blocks span the width they are given, whatever the
+    /// text's own indent, so a fence's colour still reads as one bar.
+    block_pad: String,
+    block_inner: usize,
     pub(super) out: Vec<Line<'static>>,
     inline: Vec<(char, Style)>,
     style: InlineStyle,
@@ -37,10 +43,14 @@ pub(super) struct Renderer {
 
 impl Renderer {
     pub(super) fn new(width: usize, inner_w: usize, pad: String, theme: MarkdownTheme) -> Self {
+        let block_pad = " ".repeat(CONTENT_PAD);
+        let block_inner = width.saturating_sub(CONTENT_PAD).max(1);
         Self {
             width,
             inner_w,
             pad,
+            block_pad,
+            block_inner,
             out: Vec::new(),
             inline: Vec::new(),
             style: InlineStyle::default(),
@@ -142,7 +152,7 @@ impl Renderer {
                 self.flush_inline();
                 self.list_stack.push(ListCtx {
                     ordered: start.is_some(),
-                    counter: start.unwrap_or(0),
+                    counter: start.map_or(0, |start| start.saturating_sub(1)),
                 });
             }
             Event::End(TagEnd::List(_)) => {
@@ -324,12 +334,12 @@ impl Renderer {
         let bg = self.theme.code_block_bg;
 
         self.out
-            .push(full_width_line(&self.pad, self.width, code_style, bg));
+            .push(full_width_line(&self.block_pad, self.width, code_style, bg));
 
         for raw in self.code_buf.lines() {
-            for segment in wrap_code_line(raw, self.inner_w) {
+            for segment in wrap_code_line(raw, self.block_inner) {
                 self.out.push(full_width_line(
-                    &format!("{}{}", self.pad, segment),
+                    &format!("{}{}", self.block_pad, segment),
                     self.width,
                     code_style,
                     bg,
@@ -338,7 +348,7 @@ impl Renderer {
         }
 
         self.out
-            .push(full_width_line(&self.pad, self.width, code_style, bg));
+            .push(full_width_line(&self.block_pad, self.width, code_style, bg));
     }
 
     fn render_table(&mut self, tbl: TableBuild) {
@@ -362,7 +372,7 @@ impl Renderer {
 
         let cell_pad = 2usize;
         let overhead = n_cols + 1 + n_cols * cell_pad;
-        let avail = self.inner_w.saturating_sub(overhead);
+        let avail = self.block_inner.saturating_sub(overhead);
         let total: usize = col_w.iter().sum();
         if total > avail && avail > 0 {
             const MIN_W: usize = 3;
@@ -399,7 +409,7 @@ impl Renderer {
             .add_modifier(Modifier::BOLD);
         let cell_st = Style::default().bg(BG).fg(self.theme.text_fg);
 
-        let mut top = format!("{}┌", self.pad);
+        let mut top = format!("{}┌", self.block_pad);
         for (i, w) in col_w.iter().enumerate() {
             top.push_str(&"─".repeat(bw(*w)));
             top.push(if i + 1 < n_cols { '┬' } else { '┐' });
@@ -409,7 +419,7 @@ impl Renderer {
 
         let header = &tbl.rows[0];
         self.out.push(table_row_line(
-            self.pad.as_str(),
+            self.block_pad.as_str(),
             header,
             &col_w,
             &tbl.alignments,
@@ -419,7 +429,7 @@ impl Renderer {
         ));
 
         for row in &tbl.rows[1..] {
-            let mut sep = format!("{}├", self.pad);
+            let mut sep = format!("{}├", self.block_pad);
             for (i, w) in col_w.iter().enumerate() {
                 sep.push_str(&"─".repeat(bw(*w)));
                 sep.push(if i + 1 < n_cols { '┼' } else { '┤' });
@@ -428,7 +438,7 @@ impl Renderer {
                 .push(full_width_line(&sep, self.width, border_st, BG));
 
             self.out.push(table_row_line(
-                self.pad.as_str(),
+                self.block_pad.as_str(),
                 row,
                 &col_w,
                 &tbl.alignments,
@@ -438,7 +448,7 @@ impl Renderer {
             ));
         }
 
-        let mut bot = format!("{}└", self.pad);
+        let mut bot = format!("{}└", self.block_pad);
         for (i, w) in col_w.iter().enumerate() {
             bot.push_str(&"─".repeat(bw(*w)));
             bot.push(if i + 1 < n_cols { '┴' } else { '┘' });
@@ -448,8 +458,8 @@ impl Renderer {
     }
 
     fn push_rule(&mut self) {
-        let bar: String = std::iter::repeat_n('─', self.inner_w).collect();
-        let line = format!("{}{}", self.pad, bar);
+        let bar: String = std::iter::repeat_n('─', self.block_inner).collect();
+        let line = format!("{}{}", self.block_pad, bar);
         let st = Style::default().bg(BG).fg(self.theme.border);
         self.out.push(full_width_line(&line, self.width, st, BG));
     }

@@ -25,7 +25,7 @@ fn probe<'a>() -> ToolView<'a> {
 }
 
 #[test]
-fn tool_call_without_body_has_no_extra_gap() {
+fn tool_call_without_body_keeps_one_gap_under_its_header() {
     let collapsed = probe().lines(80, false);
     assert_eq!(
         collapsed.len(),
@@ -38,9 +38,14 @@ fn tool_call_without_body_has_no_extra_gap() {
         .iter()
         .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
         .collect();
+    assert!(rows.len() >= 2, "an opened card has a body: {rows:?}");
     assert!(
-        rows.iter().all(|r| !r.trim().is_empty()),
-        "an answerless card leaves no blank rows: {rows:?}"
+        rows[1].trim().is_empty(),
+        "one blank line holds the gap under the header: {rows:?}"
+    );
+    assert!(
+        rows.iter().skip(2).all(|r| !r.trim().is_empty()),
+        "nothing blank trails the gap: {rows:?}"
     );
 }
 

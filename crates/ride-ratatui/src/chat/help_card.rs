@@ -84,8 +84,10 @@ pub fn lines(data: &HelpCard) -> Vec<Line<'static>> {
     }
     out.push(Line::from(""));
     out.push(Line::from(Span::styled("※ Input shortcuts:", muted)));
-    out.push(tip("1. Ctrl/Alt+Enter — send the message."));
-    out.push(tip("2. Enter — insert a new line."));
+    out.push(tip("1. Enter — send the message."));
+    out.push(tip(
+        "2. Shift+Enter / Ctrl+Enter / Ctrl+J — insert a new line.",
+    ));
     out.push(tip(
         "3. Ctrl+W — delete a word; Ctrl+U — delete to line start.",
     ));

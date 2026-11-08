@@ -1,8 +1,8 @@
 use ratatui::style::Style;
-use ratatui::text::{Line, Span};
+use ratatui::text::Line;
 use ride_runtime::ControlAction;
 
-use crate::text::{CONTENT_PAD, wrapped};
+use crate::text::{CONTENT_PAD, with_edge, wrapped};
 use crate::theme::{BG, MUTED_FG};
 
 /// What a control is called in the history and the inbox.
@@ -38,12 +38,8 @@ pub fn lines(action: ControlAction, width: usize) -> Vec<Line<'static>> {
 
 fn say(text: &str, width: usize) -> Vec<Line<'static>> {
     let style = Style::new().fg(MUTED_FG).bg(BG);
-    wrapped(text, width.saturating_sub(CONTENT_PAD).max(1), style, 0)
-        .into_iter()
-        .map(|l| {
-            let mut spans = vec![Span::styled(" ".repeat(CONTENT_PAD), style)];
-            spans.extend(l.spans);
-            Line::from(spans)
-        })
-        .collect()
+    with_edge(
+        wrapped(text, width.saturating_sub(CONTENT_PAD).max(1), style, 0),
+        style,
+    )
 }

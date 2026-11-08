@@ -27,9 +27,6 @@ pub const CODE_BLOCK_FG: Color = Color::Rgb(205, 205, 215);
 
 pub const CODE_BLOCK_BG: Color = Color::Rgb(18, 18, 18);
 
-pub const USER_FG: Color = Color::Rgb(220, 220, 225);
-pub const USER_BG: Color = Color::Rgb(52, 53, 65);
-
 pub const TOOL_RUNNING_BG: Color = Color::Rgb(40, 40, 50);
 pub const TOOL_OK_BG: Color = Color::Rgb(43, 62, 43);
 pub const TOOL_ERR_BG: Color = Color::Rgb(64, 38, 38);

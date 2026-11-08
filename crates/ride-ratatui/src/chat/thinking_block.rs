@@ -3,7 +3,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ride_daemon::view::ChatPart;
 
-use crate::text::{CONTENT_PAD, format_elapsed};
+use crate::text::{CONTENT_PAD, LEAD, blank_line, format_elapsed};
 use crate::theme::{BG, MD_THINKING, THINKING_FG};
 
 /// The time a thought has taken, worked out from when it began and when it
@@ -39,22 +39,20 @@ pub fn lines(part: &ChatPart, width: usize, open: bool, writing: bool) -> Vec<Li
     };
     let mut out = vec![Line::from(Span::styled(title, style))];
     if open {
-        // The body sits under the title's first letter, past the arrow and
-        // the space behind it, so it is rendered two columns narrower and
-        // each line is given them back as a lead.
-        let body = crate::markdown::render_lines_styled(
+        let body = crate::markdown::render_lines_at(
             part.text.as_deref().unwrap_or_default(),
-            width.saturating_sub(2).max(1),
+            width,
             MD_THINKING,
+            CONTENT_PAD + LEAD,
         );
-        out.extend(
-            body.into_iter()
-                .filter(|line| !line.spans.is_empty())
-                .map(|mut line| {
-                    line.spans.insert(0, Span::styled("  ", style));
-                    line
-                }),
-        );
+        let body: Vec<_> = body
+            .into_iter()
+            .filter(|line| !line.spans.is_empty())
+            .collect();
+        if !body.is_empty() {
+            out.push(blank_line(width));
+            out.extend(body);
+        }
     }
     out
 }

@@ -1,7 +1,7 @@
 use ratatui::style::{Modifier, Style};
-use ratatui::text::{Line, Span};
+use ratatui::text::Line;
 
-use crate::text::{CONTENT_PAD, wrapped};
+use crate::text::{CONTENT_PAD, with_edge, wrapped};
 use crate::theme::{BG, RIDE_ORANGE};
 
 /// One speech: its name, then its body, with the cursor while it is written.
@@ -12,15 +12,10 @@ pub fn say_lines(name: &str, body: &str, writing: bool, width: usize) -> Vec<Lin
             .fg(RIDE_ORANGE)
             .bg(BG)
             .add_modifier(Modifier::BOLD);
-        out.extend(
-            wrapped(name, width.saturating_sub(CONTENT_PAD).max(1), style, 0)
-                .into_iter()
-                .map(|line| {
-                    let mut spans = vec![Span::styled(" ".repeat(CONTENT_PAD), style)];
-                    spans.extend(line.spans);
-                    Line::from(spans)
-                }),
-        );
+        out.extend(with_edge(
+            wrapped(name, width.saturating_sub(CONTENT_PAD).max(1), style, 0),
+            style,
+        ));
     }
     let body = if writing {
         format!("{body}▍")

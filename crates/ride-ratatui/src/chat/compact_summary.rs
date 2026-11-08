@@ -2,6 +2,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use crate::markdown;
+use crate::text::CONTENT_PAD;
 use crate::theme::{BG, RIDE_ORANGE, RIDE_ORANGE_DIM, TEXT_FG};
 
 /// The summary a compaction replaced the history before it with, or is
@@ -20,7 +21,7 @@ pub fn lines(text: &str, width: usize, done: bool) -> Vec<Line<'static>> {
 
     let mut out = vec![rule("Conversation Compact Start")];
     out.push(Line::from(Span::styled(" ".repeat(width), dim)));
-    let mut body = markdown::render_lines_styled(text, width, markdown_theme());
+    let mut body = markdown::render_lines_at(text, width, markdown_theme(), CONTENT_PAD);
     body.retain(|l| !l.spans.is_empty());
     if body.is_empty() {
         body.push(Line::from(""));

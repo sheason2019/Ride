@@ -18,7 +18,7 @@ use ride_runtime::ask::AskAnswer;
 use unicode_width::UnicodeWidthStr;
 
 use crate::focus::Outcome;
-use crate::text::{CONTENT_PAD, truncate_to_display_width, wrapped};
+use crate::text::{CONTENT_PAD, edge_filled, pad_to_width, truncate_to_display_width, wrapped};
 use crate::theme::{BG, COMPOSER_FG, ERROR_FG, MUTED_FG, SLASH_ACCENT, TEXT_FG};
 use crate::ui;
 
@@ -529,7 +529,7 @@ impl AskPanel {
                 0,
             )
             .into_iter()
-            .map(|line| padded(line, width, body)),
+            .map(|line| edge_filled(line, width, body)),
         );
         for (at, option) in question.options.iter().enumerate() {
             let cursor = !self.typing && at == self.cursor;
@@ -589,7 +589,7 @@ impl AskPanel {
             pad_to_width(&mut prefix, width, body);
             lines.push(Line::from(prefix));
             for line in text {
-                lines.push(padded(line, width, body));
+                lines.push(edge_filled(line, width, body));
             }
             other = Some((row, column));
         }
@@ -610,22 +610,6 @@ struct Shape {
     lines: Vec<Line<'static>>,
     /// The free-text row's line, and the column its text begins at.
     other: Option<(usize, usize)>,
-}
-
-/// One line moved in by the panel's left padding, filled to `width`.
-fn padded(line: Line<'static>, width: usize, style: Style) -> Line<'static> {
-    let mut spans = vec![Span::styled(" ".repeat(CONTENT_PAD), style)];
-    spans.extend(line.spans);
-    pad_to_width(&mut spans, width, style);
-    Line::from(spans)
-}
-
-/// Fills `spans` with spaces until they span `width` columns.
-fn pad_to_width(spans: &mut Vec<Span<'static>>, width: usize, style: Style) {
-    let used: usize = spans.iter().map(Span::width).sum();
-    if used < width {
-        spans.push(Span::styled(" ".repeat(width - used), style));
-    }
 }
 
 #[cfg(test)]

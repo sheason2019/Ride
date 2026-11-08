@@ -16,7 +16,7 @@ use ride_runtime::store::model::prompts;
 use ride_runtime::{Prompt, State};
 use uuid::Uuid;
 
-use crate::text::{CONTENT_PAD, blank_line, wrapped};
+use crate::text::{CONTENT_PAD, LEAD, blank_line, lead_span, with_edge, wrapped};
 use crate::theme::{BG, ERROR_FG};
 
 const MSG_GAP: usize = 1;
@@ -734,10 +734,7 @@ fn row_lines(
             };
             let mut lines = user_prompt::lines(body.trim(), chrome, width);
             for _ in &row.images {
-                lines.push(Line::from(Span::styled(
-                    " ".repeat(CONTENT_PAD) + "[image]",
-                    Style::new().fg(crate::theme::MUTED_FG).bg(BG),
-                )));
+                lines.push(placeholder("[image]"));
             }
             lines.into()
         }
@@ -751,9 +748,20 @@ fn answer_lines(row: &ChatRow, width: usize, is_story: bool, folds: &Folds<'_>) 
     let mut thinking_headers = Vec::new();
     let mut tool_headers = Vec::new();
     let mut first = true;
+    let mut marked_reply = false;
     for part in &row.parts {
         let lines: Vec<Line<'static>> = match part.kind.as_str() {
-            "markdown" => markdown_lines(part, width, is_story),
+            "markdown" => {
+                let has_text = part
+                    .text
+                    .as_deref()
+                    .is_some_and(|text| !text.trim().is_empty());
+                let is_lead = has_text && !marked_reply;
+                if has_text {
+                    marked_reply = true;
+                }
+                markdown_lines(part, width, is_story, is_lead)
+            }
             "say" => say_lines(part, row.live, width),
             "thinking" => {
                 let opened = folds.is_open(
@@ -765,18 +773,9 @@ fn answer_lines(row: &ChatRow, width: usize, is_story: bool, folds: &Folds<'_>) 
             }
             "tool" => tool_lines(part, width, row, folds),
             "ask" => ask_lines(part, width),
-            "image" => vec![Line::from(Span::styled(
-                " ".repeat(CONTENT_PAD) + "[image]",
-                Style::new().fg(crate::theme::MUTED_FG).bg(BG),
-            ))],
-            "file" => vec![Line::from(Span::styled(
-                " ".repeat(CONTENT_PAD) + &file_placeholder(part),
-                Style::new().fg(crate::theme::MUTED_FG).bg(BG),
-            ))],
-            "video" => vec![Line::from(Span::styled(
-                " ".repeat(CONTENT_PAD) + "▶ video",
-                Style::new().fg(crate::theme::MUTED_FG).bg(BG),
-            ))],
+            "image" => vec![placeholder("[image]")],
+            "file" => vec![placeholder(&file_placeholder(part))],
+            "video" => vec![placeholder("▶ video")],
             _ => Vec::new(),
         };
         if lines.is_empty() {
@@ -801,20 +800,35 @@ fn answer_lines(row: &ChatRow, width: usize, is_story: bool, folds: &Folds<'_>) 
     }
 }
 
-fn markdown_lines(part: &ChatPart, width: usize, is_story: bool) -> Vec<Line<'static>> {
+/// A reply's prose at the body's lead; its first line opens on a hollow
+/// circle, the mark of an answer.
+fn markdown_lines(part: &ChatPart, width: usize, is_story: bool, lead: bool) -> Vec<Line<'static>> {
     let text = part.text.as_deref().unwrap_or_default();
+    let indent = CONTENT_PAD + LEAD;
     let mut lines = if is_story {
         let theme = crate::theme::MarkdownTheme {
             text_fg: crate::theme::MUTED_FG,
             ..crate::theme::MD_NORMAL
         };
-        crate::markdown::render_lines_styled(text, width, theme)
+        crate::markdown::render_lines_at(text, width, theme, indent)
     } else {
-        crate::markdown::render_lines(text, width)
+        crate::markdown::render_lines_at(text, width, crate::theme::MD_NORMAL, indent)
     };
     lines.retain(|line| !line.spans.is_empty());
     if lines.is_empty() {
         lines.push(Line::from(""));
+        return lines;
+    }
+    if lead {
+        // The first line's pad opens on the circle instead: the mark of a
+        // reply, in the arrow's column, the same width the pad had.
+        if let Some(first) = lines.first_mut() {
+            if let Some(span) = first.spans.first_mut() {
+                if span.content.trim().is_empty() && span.content.len() == indent {
+                    *span = lead_span(Some(("●", Style::new().fg(crate::theme::TEXT_FG))), BG);
+                }
+            }
+        }
     }
     lines
 }
@@ -862,11 +876,7 @@ fn ask_lines(part: &ChatPart, width: usize) -> Vec<Line<'static>> {
         if at > 0 {
             out.push(Line::from(Span::styled(" ".repeat(width.max(1)), body)));
         }
-        out.extend(
-            wrapped(&question.question, inner, body, 0)
-                .into_iter()
-                .map(|line| padded(line, body)),
-        );
+        out.extend(with_edge(wrapped(&question.question, inner, body, 0), body));
         let given: Vec<&str> = part
             .answers
             .iter()
@@ -876,11 +886,10 @@ fn ask_lines(part: &ChatPart, width: usize) -> Vec<Line<'static>> {
             .collect();
         if part.outcome.is_none() {
             for option in &question.options {
-                out.extend(
-                    wrapped(&format!("· {}", option.label), inner, body, 0)
-                        .into_iter()
-                        .map(|line| padded(line, body)),
-                );
+                out.extend(with_edge(
+                    wrapped(&format!("· {}", option.label), inner, body, 0),
+                    body,
+                ));
             }
         } else if given.is_empty() {
             let mark = if part.outcome.as_deref() == Some("cancelled") {
@@ -888,29 +897,23 @@ fn ask_lines(part: &ChatPart, width: usize) -> Vec<Line<'static>> {
             } else {
                 "· skipped"
             };
-            out.extend(
-                wrapped(mark, inner, muted, 0)
-                    .into_iter()
-                    .map(|line| padded(line, muted)),
-            );
+            out.extend(with_edge(wrapped(mark, inner, muted, 0), muted));
         } else {
             for answer in given {
-                out.extend(
-                    wrapped(&format!("✓ {answer}"), inner, chosen, 0)
-                        .into_iter()
-                        .map(|line| padded(line, chosen)),
-                );
+                out.extend(with_edge(
+                    wrapped(&format!("✓ {answer}"), inner, chosen, 0),
+                    chosen,
+                ));
                 if let Some(option) = question
                     .options
                     .iter()
                     .find(|option| option.label == answer)
                     && !option.description.is_empty()
                 {
-                    out.extend(
-                        wrapped(&option.description, inner.saturating_sub(2), muted, 0)
-                            .into_iter()
-                            .map(|line| padded(line, muted)),
-                    );
+                    out.extend(with_edge(
+                        wrapped(&option.description, inner.saturating_sub(2), muted, 0),
+                        muted,
+                    ));
                 }
             }
         }
@@ -919,23 +922,22 @@ fn ask_lines(part: &ChatPart, width: usize) -> Vec<Line<'static>> {
 }
 
 /// One line moved in by the card's left padding.
-fn padded(line: Line<'static>, style: Style) -> Line<'static> {
-    let mut spans = vec![Span::styled(" ".repeat(CONTENT_PAD), style)];
-    spans.extend(line.spans);
-    Line::from(spans)
+/// One line moved in by the card's left padding.
+/// A media part's stand-in: its label, muted, at the block's edge.
+fn placeholder(label: &str) -> Line<'static> {
+    Line::from(Span::styled(
+        " ".repeat(CONTENT_PAD) + label,
+        Style::new().fg(crate::theme::MUTED_FG).bg(BG),
+    ))
 }
 
 fn notice_lines(text: &str, width: usize) -> RenderedRow {
     let style = Style::new().fg(ERROR_FG).bg(BG);
-    wrapped(text, width.saturating_sub(CONTENT_PAD).max(1), style, 0)
-        .into_iter()
-        .map(|l| {
-            let mut spans = vec![Span::styled(" ".repeat(CONTENT_PAD), style)];
-            spans.extend(l.spans);
-            Line::from(spans)
-        })
-        .collect::<Vec<_>>()
-        .into()
+    with_edge(
+        wrapped(text, width.saturating_sub(CONTENT_PAD).max(1), style, 0),
+        style,
+    )
+    .into()
 }
 
 #[cfg(test)]

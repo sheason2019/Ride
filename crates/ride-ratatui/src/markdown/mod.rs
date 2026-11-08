@@ -6,17 +6,22 @@ use crate::text::CONTENT_PAD;
 use crate::theme::*;
 
 pub fn render_lines(text: &str, width: usize) -> Vec<Line<'static>> {
-    render_uncached(text, width, MD_NORMAL)
+    render_lines_at(text, width, MD_NORMAL, CONTENT_PAD)
 }
 
-pub fn render_lines_styled(text: &str, width: usize, theme: MarkdownTheme) -> Vec<Line<'static>> {
-    render_uncached(text, width, theme)
-}
-
-fn render_uncached(text: &str, width: usize, theme: MarkdownTheme) -> Vec<Line<'static>> {
+/// Render with the text's indent chosen by the caller — the column a
+/// paragraph's first letter sits at — while a block (a code fence, a
+/// table, a rule) keeps the block's edge and fills the whole width it
+/// is given, so its colour still reads as one bar.
+pub fn render_lines_at(
+    text: &str,
+    width: usize,
+    theme: MarkdownTheme,
+    indent: usize,
+) -> Vec<Line<'static>> {
     let width = width.max(1);
-    let inner_w = width.saturating_sub(CONTENT_PAD).max(1);
-    let pad = " ".repeat(CONTENT_PAD);
+    let inner_w = width.saturating_sub(indent).max(1);
+    let pad = " ".repeat(indent);
 
     let mut opts = Options::empty();
     opts.insert(Options::ENABLE_TABLES);
@@ -182,7 +187,7 @@ mod tests {
     fn ordered_list() {
         let lines = render_lines("1. first\n2. second", 80);
         let t = text_of(&lines);
-        assert!(t.contains("first") && t.contains("second"));
+        assert!(t.contains("1. first") && t.contains("2. second"), "{t}");
     }
 
     #[test]
