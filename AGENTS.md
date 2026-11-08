@@ -52,13 +52,14 @@ its version and stops without one. On the server:
 
 ## Work in a worktree
 
-Do your work in your own `git worktree` — add one at a sibling directory, on
-the commit you build on — and bring your commits to `main` yourself (with
-`git update-ref` guarded by the old value when others may land commits too).
-The shared checkout's index and stash are not yours to touch: no stashing, no
-staging on another task's behalf, no resetting what you did not commit. Clean
-the worktree up when you are done. Every commit must build: `cargo check
---tests` on the tree you are about to hand over.
+Do your work in your own `git worktree` — always under `.worktrees/` (for
+example, `.worktrees/<task>`, already ignored by `.gitignore`), never at a
+sibling directory or anywhere else, on the commit you build on — and bring your
+commits to `main` yourself (with `git update-ref` guarded by the old value when
+others may land commits too). The shared checkout's index and stash are not
+yours to touch: no stashing, no staging on another task's behalf, no resetting
+what you did not commit. Clean the worktree up when you are done. Every commit
+must build: `cargo check --tests` on the tree you are about to hand over.
 
 ## A big change lands on a branch first
 
