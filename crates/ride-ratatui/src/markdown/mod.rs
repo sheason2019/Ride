@@ -303,4 +303,40 @@ mod tests {
             assert!(w <= 25, "row {i} within width: {w}: {t:?}");
         }
     }
+
+    /// A fence and a table line up on the same left edge as the prose
+    /// around them: whatever indent the caller gives, the blocks share it.
+    #[test]
+    fn blocks_share_the_prose_left_edge() {
+        let md =
+            "before\n\n```\ncode line\n```\n\n| a | b |\n| - | - |\n| 1 | 2 |\n| 3 | 4 |\n\nafter";
+        let lines = render_lines_at(md, 40, MD_NORMAL, CONTENT_PAD + crate::text::LEAD);
+        let rows: Vec<String> = lines
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect();
+
+        let prose: &String = rows
+            .iter()
+            .find(|r| r.contains("before"))
+            .expect("the prose line");
+        let fence: &String = rows
+            .iter()
+            .find(|r| r.contains("code line"))
+            .expect("the code line");
+        let table: &String = rows
+            .iter()
+            .find(|r| r.contains("│ a"))
+            .expect("the table header");
+        assert_eq!(
+            prose.len() - prose.trim_start().len(),
+            fence.len() - fence.trim_start().len(),
+            "a fence sits at the prose's edge: {rows:?}"
+        );
+        assert_eq!(
+            prose.len() - prose.trim_start().len(),
+            table.len() - table.trim_start().len(),
+            "a table sits at the prose's edge: {rows:?}"
+        );
+    }
 }

@@ -8,7 +8,6 @@ use super::table::{TableBuild, table_row_line};
 use super::wrap::{
     blank_line, full_width_line, is_box_drawing, preserved_line, wrap_code_line, wrap_inline,
 };
-use crate::text::CONTENT_PAD;
 use crate::theme::{BG, MarkdownTheme};
 
 #[derive(Clone)]
@@ -43,8 +42,12 @@ pub(super) struct Renderer {
 
 impl Renderer {
     pub(super) fn new(width: usize, inner_w: usize, pad: String, theme: MarkdownTheme) -> Self {
-        let block_pad = " ".repeat(CONTENT_PAD);
-        let block_inner = width.saturating_sub(CONTENT_PAD).max(1);
+        // A block — a fence, a table, a rule — sits at the same edge the
+        // prose does: it shares the caller's indent, so everything a reply
+        // draws lines up on one left edge instead of the blocks hanging a
+        // column or two to the left of the words around them.
+        let block_pad = pad.clone();
+        let block_inner = width.saturating_sub(pad.len()).max(1);
         Self {
             width,
             inner_w,
