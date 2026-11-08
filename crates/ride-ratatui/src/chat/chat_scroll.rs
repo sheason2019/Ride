@@ -124,7 +124,7 @@ mod tests {
     }
 
     fn history_of(records: &[prompts::Model], answer: &str) -> Replica {
-        let mut history = ride_daemon::prompts::history_of(records);
+        let history = ride_daemon::prompts::history_of(records);
         if !answer.is_empty() {
             let mut record = fixtures::assistant(99, vec![]);
             if let ride_runtime::Prompt::Provider(prompt) = &mut record.prompt {
@@ -133,9 +133,6 @@ mod tests {
                 });
             }
             record.state = ride_runtime::State::Writing;
-            history.set_state(ride_runtime::LiveState {
-                ..Default::default()
-            });
         }
         history
     }

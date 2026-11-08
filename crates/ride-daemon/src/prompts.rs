@@ -22,7 +22,7 @@ use futures::{SinkExt, StreamExt};
 use ride_ai::{ContentBlock, ImageSource, ToolResult};
 use ride_runtime::ask::AskAnswer;
 use ride_runtime::store::model::prompts;
-use ride_runtime::{ControlAction, Conversation, InboxItem, LiveState, Prompt, Ride, RideError};
+use ride_runtime::{ControlAction, Conversation, InboxItem, Prompt, Ride, RideError};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -30,15 +30,13 @@ use uuid::Uuid;
 
 // ---- the shapes both ends exchange ----
 
-/// A frame either end of a conversation sends: the document's ops, the live
-/// state beside them, and the one word that says the opening is over.
+/// A frame either end of a conversation sends: the document's ops, and the one
+/// word that says the opening is over.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Frame {
     /// One update of the conversation, as the document's own bytes, base64.
     Update { update: String },
-    /// The live state moved: the ephemeral store written whole, as base64.
-    Live { update: String },
     /// The opening is over: what follows is only what moves. Carries the
     /// version the sender's document stands at, so the other end can send
     /// back what this one lacks.
@@ -399,31 +397,14 @@ async fn stream(
                 eprintln!("warning: stream of {id} did not open");
                 return;
             };
-            let live = agent.live();
             let history = agent.history();
             let (mut out, mut input) = socket.split();
             let (touched, mut writes) = tokio::sync::mpsc::unbounded_channel::<()>();
             let watched = history.subscribe(move || {
                 let _ = touched.send(());
             });
-            let (live_touched, mut live_changed) = tokio::sync::mpsc::unbounded_channel::<()>();
-            let live_watch = live.subscribe_local_updates(Box::new(move |_| {
-                let _ = live_touched.send(());
-                true
-            }));
             let mut since = history.version_now();
             let document = history.document();
-            if send_frame(
-                &mut out,
-                Frame::Live {
-                    update: encode(&live.encode_all()),
-                },
-            )
-            .await
-            .is_err()
-            {
-                return;
-            }
             let pieces = match held {
                 Some(from) => {
                     let reading = history.clone();
@@ -499,23 +480,9 @@ async fn stream(
                             break;
                         }
                     }
-                    Some(()) = live_changed.recv() => {
-                        if send_frame(
-                            &mut out,
-                            Frame::Live {
-                                update: encode(&live.encode_all()),
-                            },
-                        )
-                        .await
-                        .is_err()
-                        {
-                            break;
-                        }
-                    }
                 }
             }
             drop(watched);
-            drop(live_watch);
             let _ = out.close().await;
         }))
 }
@@ -565,13 +532,6 @@ fn check_images(content: &[ContentBlock]) -> Result<(), ServeError> {
 #[derive(Debug, Clone)]
 pub struct Replica {
     view: Conversation,
-    /// What the agent is doing right now, as the daemon's ephemeral store
-    /// has it.
-    live: loro::awareness::EphemeralStore,
-    /// The same state, read once per update rather than per row: a screen
-    /// asks for it on every frame, and parsing the store each time is the
-    /// whole screen's worth for each one of them.
-    state: ride_runtime::LiveState,
 }
 
 impl Replica {
@@ -594,31 +554,18 @@ impl Replica {
 
     /// The document itself, cheap to hold: a copy of it is what the cache
     /// writes, and the write happens away from every other reader of this
-    /// copy. Exporting the whole of a long conversation is the better part of
-    /// a second, and holding the replicas' lock for it would stop the stream
-    /// that keeps it current — and every row a screen reads — for as long as
-    /// the disk took.
+    /// copy.
     fn document(&self) -> Conversation {
         self.view.clone()
     }
 
     pub(crate) fn from_view(view: Conversation) -> Result<Self, RideError> {
-        Ok(Self {
-            view,
-            live: loro::awareness::EphemeralStore::new(i64::MAX / 2),
-            state: ride_runtime::LiveState::default(),
-        })
+        Ok(Self { view })
     }
 
     /// The conversation a row is read from, by its place.
     pub fn view(&self) -> &Conversation {
         &self.view
-    }
-
-    /// Says what the agent is doing, for a caller that reads the copy without
-    /// a daemon to tell it.
-    pub fn set_state(&mut self, state: ride_runtime::LiveState) {
-        self.state = state;
     }
 
     /// What the document says the agent is doing, and what this client last
@@ -641,7 +588,7 @@ impl Replica {
             self.view.inbox_count(),
             self.row_len(),
             self.status().is_busy(),
-            self.state.waiting.is_some()
+            self.view.waiting().is_some()
         );
         stamp
     }
@@ -650,7 +597,7 @@ impl Replica {
     pub fn live_data(&self) -> LiveData {
         LiveData {
             inbox: self.inbox(),
-            waiting: self.state.waiting.clone(),
+            waiting: self.view.waiting(),
             busy: self.status().is_busy(),
             started: self.row_len() > 0,
             menu: crate::commands::Menu::new(ride_runtime::slash::commands()),
@@ -660,7 +607,7 @@ impl Replica {
     /// What a row draws of the live state beside it.
     pub fn running(&self) -> crate::view::Running {
         crate::view::Running {
-            waiting: self.state.waiting.is_some(),
+            waiting: self.view.waiting().is_some(),
         }
     }
 
@@ -1135,26 +1082,6 @@ impl Prompts {
         Ok(landed)
     }
 
-    /// Replaces the live state with the daemon's, whole: what a stream
-    /// opening carries.
-    pub async fn apply_live_snapshot(
-        &self,
-        agent_id: &str,
-        ephemeral: &str,
-    ) -> Result<LiveState, ApiError> {
-        let update = decode(ephemeral)?;
-        self.on_copy_mut(agent_id, |replica| {
-            // A fresh store: what the daemon no longer holds — an answer that
-            // ended while the stream was closed — must not survive here.
-            let live = loro::awareness::EphemeralStore::new(i64::MAX / 2);
-            live.apply(&update)
-                .map_err(|err| ApiError::Other(format!("live state: {err}")))?;
-            replica.live = live;
-            replica.state = LiveState::read(&replica.live);
-            Ok(replica.state.clone())
-        })
-    }
-
     /// One page of the save's log, newest first, read from this client's copy.
     pub async fn logs(
         &self,
@@ -1435,18 +1362,6 @@ impl Prompts {
     ) -> Result<T, ApiError> {
         let replicas = self.lock();
         let replica = replicas.get(agent_id).ok_or_else(unopened)?;
-        f(replica)
-    }
-
-    /// The same, for a copy this call changes: an entry appended, a live
-    /// state applied, an entry taken out of the inbox.
-    fn on_copy_mut<T>(
-        &self,
-        agent_id: &str,
-        f: impl FnOnce(&mut Replica) -> Result<T, ApiError>,
-    ) -> Result<T, ApiError> {
-        let mut replicas = self.lock();
-        let replica = replicas.get_mut(agent_id).ok_or_else(unopened)?;
         f(replica)
     }
 
@@ -1816,11 +1731,8 @@ mod tests {
 
     #[test]
     fn a_screen_carries_the_live_state_as_it_is() {
-        let mut history = history_of(&[]);
-        history.set_state(LiveState {
-            waiting: Some("q1".into()),
-            ..Default::default()
-        });
+        let history = history_of(&[]);
+        history.view().set_waiting(Some("q1"));
         let live = history.live_data();
         assert_eq!(live.waiting.as_deref(), Some("q1"));
     }

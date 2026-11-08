@@ -9,7 +9,7 @@ mod tool;
 
 pub use tool::{Caller, Tool, ToolEvent, ToolOutputDelta, TypedTool};
 
-use crate::agent_runtime::{AgentRuntime, AgentRuntimeEvent};
+use crate::agent_runtime::{AgentRuntime, History};
 use crate::error::RideError;
 use crate::ride::Ride;
 use crate::store::model::agents;
@@ -22,15 +22,10 @@ use serde::Serialize;
 use serde_json::Value;
 use std::future::Future;
 use std::sync::{Arc, Weak};
-use tokio::sync::broadcast;
 
 /// The tools an agent is offered, made for its caller. What a call prints
-/// goes to the watchers of the agent, on `updates`.
-pub type Offered = Arc<
-    dyn Fn(Caller, broadcast::Sender<AgentRuntimeEvent>) -> Vec<Box<dyn ride_agent::Tool>>
-        + Send
-        + Sync,
->;
+/// goes directly into the agent's `History`.
+pub type Offered = Arc<dyn Fn(Caller, History) -> Vec<Box<dyn ride_agent::Tool>> + Send + Sync>;
 
 /// What a built-in tool runs with: the ride, and which agent called. The ride
 /// is held weakly, for it holds the agents that hold the tools.
@@ -197,18 +192,14 @@ pub(crate) fn call_id() -> Option<String> {
     CALL_ID.try_with(|id| id.clone()).ok()
 }
 
-/// `tool`, run in place for an agent whose watchers hear on `updates` what it
-/// prints.
-pub fn in_place(
-    tool: Box<dyn Tool>,
-    updates: broadcast::Sender<AgentRuntimeEvent>,
-) -> Box<dyn ride_agent::Tool> {
-    Box::new(InPlace { tool, updates })
+/// `tool`, run in place for an agent whose `history` records what it prints.
+pub fn in_place(tool: Box<dyn Tool>, history: History) -> Box<dyn ride_agent::Tool> {
+    Box::new(InPlace { tool, history })
 }
 
 struct InPlace {
     tool: Box<dyn Tool>,
-    updates: broadcast::Sender<AgentRuntimeEvent>,
+    history: History,
 }
 
 impl ride_agent::Tool for InPlace {
@@ -221,17 +212,16 @@ impl ride_agent::Tool for InPlace {
         let scoped = tool_use_id.clone();
         CALL_ID
             .scope(scoped, async move {
-                if std::env::var_os("RIDE_CALLID_LOG").is_some() {
-                    eprintln!("diag: tool call {} enters scope", tool_use_id);
-                }
                 let mut events = self.tool.call(input);
                 while let Some(event) = events.next().await {
                     match event {
                         ToolEvent::OutputDelta(delta) => {
-                            let _ = self.updates.send(AgentRuntimeEvent::ToolOutputDelta {
-                                tool_use_id: tool_use_id.clone(),
-                                delta,
-                            });
+                            let more = match &delta {
+                                ToolOutputDelta::Stdout(chunk) | ToolOutputDelta::Stderr(chunk) => {
+                                    chunk
+                                }
+                            };
+                            let _ = self.history.draft_output(&tool_use_id, more);
                         }
                         ToolEvent::Done(answer) => return answer,
                     }

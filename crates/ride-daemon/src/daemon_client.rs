@@ -712,36 +712,12 @@ impl State {
     }
 
     /// One frame of `agent_id`'s stream; one of an agent no longer selected is
-    /// dropped. The live state is applied to the copy's ephemeral store and
-    /// the screen is told what it comes to; a version is not applied at all —
-    /// it aims the syncer, which fetches or sends the bytes by its own
-    /// request.
+    /// dropped.
     async fn apply_step(state: Arc<State>, agent_id: &str, frame: Frame, prompts: &Prompts) {
         if lock(&state.selected).as_deref() != Some(agent_id) {
             return;
         }
         match frame {
-            Frame::Live { update } => {
-                if prompts.view_of(agent_id).is_none() {
-                    // Nothing held: the opening's document has not been
-                    // applied yet, and there is nothing to keep the state
-                    // beside. It arrives on the next opening, when the copy
-                    // that opening opened is here.
-                    return;
-                }
-                if let Err(err) = prompts.apply_live_snapshot(agent_id, &update).await {
-                    state.agent_stream_broke(agent_id, err);
-                    state.request_resync_because("the live state would not open");
-                    return;
-                }
-                // The commands a client offers are ride's own, made here:
-                // nothing on disk changes them, so nothing about them is told
-                // over a store that belongs to an agent.
-                state.publish_menu(&ride_runtime::slash::commands());
-                let copy = prompts.replica_of(agent_id);
-                state.history.send_modify(|h| *h = copy);
-                state.publish_live(agent_id);
-            }
             Frame::Update { update } => {
                 match prompts.apply_update(agent_id, &update).await {
                     Ok(landed) => lock(&state.server_vv)
@@ -766,6 +742,7 @@ impl State {
                 if let Some(decoded) = Prompts::decode_vv(&vv) {
                     *lock(&state.server_vv) = Some(decoded);
                 }
+                state.publish_menu(&ride_runtime::slash::commands());
                 state.set_error(|e| &mut e.agent, None);
                 state.land(agent_id, prompts);
                 state.publish_moved(agent_id, Some(listing_len(&state)), None);
@@ -1270,15 +1247,12 @@ mod tests {
 
     /// What a stream opens with when it owes the document whole, as the
     /// daemon sends it: the snapshot that names the size, then the parts.
-    fn whole_document() -> (String, String) {
+    fn whole_document() -> String {
         use base64::Engine;
         let doc = loro::LoroDoc::new();
         doc.commit();
-        let encode = |bytes: Vec<u8>| base64::engine::general_purpose::STANDARD.encode(bytes);
-        (
-            encode(doc.export(loro::ExportMode::Snapshot).expect("a snapshot")),
-            encode(loro::awareness::EphemeralStore::new(i64::MAX / 2).encode_all()),
-        )
+        base64::engine::general_purpose::STANDARD
+            .encode(doc.export(loro::ExportMode::Snapshot).expect("a snapshot"))
     }
 
     /// The selected agent's document whole is shown as it arrives, though
@@ -1300,17 +1274,8 @@ mod tests {
         let (screens, mut heard) = mpsc::unbounded_channel();
         *lock(&state.screens) = Some(screens);
         state.select(Some("a1"));
-        let (whole, ephemeral) = whole_document();
+        let whole = whole_document();
 
-        // The live state first: a screen draws what the agent is doing before
-        // it has the history to draw it against.
-        State::apply_step(
-            state.clone(),
-            "a1",
-            Frame::Live { update: ephemeral },
-            &prompts,
-        )
-        .await;
         State::apply_step(
             state.clone(),
             "a1",

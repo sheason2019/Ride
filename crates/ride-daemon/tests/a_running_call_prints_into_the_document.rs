@@ -199,7 +199,6 @@ async fn records_of(home: &std::path::Path, url: &str, agent_id: &str) -> Vec<pr
     let mut opening = reader.prompts.events(agent_id);
     while let Some(Ok(frame)) = opening.next().await {
         match frame {
-            Frame::Live { .. } => {}
             Frame::Update { update } => {
                 reader
                     .prompts

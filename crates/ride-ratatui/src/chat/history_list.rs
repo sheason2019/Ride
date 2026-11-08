@@ -761,7 +761,7 @@ mod tests {
     use super::*;
     use ride_ai::ToolCall;
     use ride_runtime::store::model::prompts;
-    use ride_runtime::{LiveState, Notice, Sender, SenderInfo};
+    use ride_runtime::{Notice, Sender, SenderInfo};
 
     /// The id of the answer being written.
     const WRITING: u128 = 99;
@@ -780,9 +780,7 @@ mod tests {
     fn history_with(records: &[prompts::Model], writing: &prompts::Model) -> Replica {
         let mut all = records.to_vec();
         all.push(writing.clone());
-        let mut history = ride_daemon::prompts::history_of(&all);
-        history.set_state(writing_live());
-        history
+        ride_daemon::prompts::history_of(&all)
     }
 
     /// The answer being written, with `answer` its words so far.
@@ -793,12 +791,6 @@ mod tests {
             });
         }
         record
-    }
-
-    fn writing_live() -> LiveState {
-        LiveState {
-            ..Default::default()
-        }
     }
 
     fn build(records: &[prompts::Model], answer: &str) -> HistoryList {
@@ -1170,7 +1162,6 @@ mod tests {
         assert!(all_text(&buf).contains("initial continuation"));
         assert!(buf.toggle_thinking_at(0));
         rebuild(&mut buf, &history);
-        history.set_state(LiveState::default());
         history = ride_daemon::prompts::history_of(&[assistant(
             1,
             vec![thinking("initial continuation")],

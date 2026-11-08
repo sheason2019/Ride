@@ -191,31 +191,3 @@ async fn a_wish_a_client_writes_stops_the_run() {
         "the reply was never released: only the wish ended the run"
     );
 }
-
-/// The store a client writes is not the document: what it holds does not
-/// travel in a snapshot, and a copy opened from one has to be told.
-///
-/// This is the reason the store has a request of its own, held here so a
-/// later change that folds it back into the document is told why it cannot.
-#[tokio::test]
-async fn a_document_does_not_carry_the_live_store() {
-    let doc = loro::LoroDoc::new();
-    let live = loro::awareness::EphemeralStore::new(i64::MAX / 2);
-    live.set("status", "interrupted");
-    doc.get_map("root").insert("kept", 1).unwrap();
-    doc.commit();
-
-    let bytes = doc.export(loro::ExportMode::Snapshot).unwrap();
-    let other = loro::LoroDoc::new();
-    other.import(&bytes).unwrap();
-    use loro::ToJson;
-    let carried = other.get_deep_value().to_json();
-    assert!(
-        !carried.contains("interrupted"),
-        "the document carried the store: {carried}"
-    );
-    assert!(
-        carried.contains("kept"),
-        "the document carried what is its own: {carried}"
-    );
-}

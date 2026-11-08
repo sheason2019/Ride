@@ -85,61 +85,33 @@ impl Observer<SenderInfo> for Watchers {
             );
         }
         let told = match event {
-            Event::Queued(ask) => Some(AgentRuntimeEvent::Queued(ask.clone().into())),
             Event::TookIn(id) => {
-                // The turn the agent took in is a record from here on: it
-                // leaves the document's inbox by a write of this watcher's
-                // own, the one side that hears every take-in — a daemon's
-                // stream would miss the ones that land while no stream is
-                // open, and the entry would wait in the inbox forever. The
-                // write rides the document to every side, as the take-in
-                // itself does.
                 self.history.inbox_taken(&id.to_string());
                 Some(AgentRuntimeEvent::TookIn(id.to_string()))
             }
             Event::Withdrew(id) => {
-                // The take-in that would have removed the entry will never
-                // come for a taken-back one: the entry leaves the document's
-                // inbox by a write of this watcher's own, the way a take-in's
-                // does. Left in, it would wait for good — its take-in was the
-                // only write set to remove it.
                 self.history.inbox_taken(&id.to_string());
-                Some(AgentRuntimeEvent::Withdrew(id.to_string()))
+                None
             }
             Event::Delta(delta) => Some(AgentRuntimeEvent::PromptDelta(delta.clone())),
-            Event::Thinking {
-                id,
-                started_at,
-                ended_at,
-            } => Some(AgentRuntimeEvent::Thinking {
-                id: *id,
-                started_at: *started_at,
-                ended_at: *ended_at,
-            }),
-            Event::ToolStarted {
-                tool_use_id, at, ..
-            } => Some(AgentRuntimeEvent::ToolStarted {
-                tool_use_id: tool_use_id.clone(),
-                at: *at,
-            }),
-            Event::Recorded { entry, after } => {
-                Some(AgentRuntimeEvent::Recorded(prompt::record(entry, *after)))
+            Event::Status(status) => {
+                if !status.is_busy() {
+                    let history = self.history.clone();
+                    let status = status.clone();
+                    if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                        rt.spawn(async move {
+                            let _ = history.set_state(&status).await;
+                        });
+                    }
+                }
+                Some(AgentRuntimeEvent::Status(status.clone()))
             }
-            Event::ToolDone(result) => Some(AgentRuntimeEvent::ToolDone(result.clone())),
-            Event::Status(status) => Some(AgentRuntimeEvent::Status(status.clone())),
-            // How much context the agent takes is read off its listing.
-            Event::Context(_) => None,
-            Event::Reset { head } => Some(AgentRuntimeEvent::HeadMoved { head: *head }),
+            _ => None,
         };
-        // The listing reads the context once it has inspected the agent, so
-        // it sees the context that changed with what it heard.
         let listed = match event {
             Event::Delta(delta) => matches!(delta, PromptDelta::Usage(_)),
-            // The listing carries how much context the agent takes, so a
-            // context change is a listing change too.
             Event::Context(_) => true,
-            Event::ToolDone(_) => false,
-            Event::Thinking { .. } | Event::ToolStarted { .. } => false,
+            Event::ToolDone(_) | Event::Thinking { .. } | Event::ToolStarted { .. } => false,
             _ => true,
         };
         if listed {

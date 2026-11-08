@@ -780,7 +780,6 @@ mod tests {
     fn waiting_reads_the_pending_ask_from_the_last_row() {
         use crate::chat::history_list::fixtures::{assistant, user};
         use ride_ai::{ContentBlock, ToolCall};
-        use ride_runtime::LiveState;
 
         let call = ContentBlock::ToolCall(ToolCall {
             id: "c1".into(),
@@ -797,13 +796,9 @@ mod tests {
                 }]
             }),
         });
-        let mut history =
-            ride_daemon::prompts::history_of(&[user(1, "hi"), assistant(2, vec![call])]);
+        let history = ride_daemon::prompts::history_of(&[user(1, "hi"), assistant(2, vec![call])]);
         assert!(waiting(Some(&history)).is_none(), "nothing waits yet");
-        history.set_state(LiveState {
-            waiting: Some("q1".into()),
-            ..Default::default()
-        });
+        history.view().set_waiting(Some("q1"));
         let found = waiting(Some(&history)).expect("the pending ask is found");
         assert_eq!(found.id, "q1");
         assert_eq!(found.questions.len(), 1);

@@ -162,10 +162,11 @@ impl TypedTool for ConnectionsTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::sync::broadcast;
 
-    #[test]
-    fn an_agent_is_offered_each_daemon_tool_once() {
+    #[tokio::test]
+    async fn an_agent_is_offered_each_daemon_tool_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let history = ride_runtime::History::open(dir.path(), "a").await.unwrap();
         let caller = Caller {
             agent_id: "a".into(),
             vision: false,
@@ -174,7 +175,7 @@ mod tests {
             cwd: None,
         };
         let offered = offered(Weak::new(), Connections::default());
-        let mut names: Vec<_> = offered(caller, broadcast::channel(1).0)
+        let mut names: Vec<_> = offered(caller, history)
             .iter()
             .map(|tool| tool.spec().name)
             .collect();

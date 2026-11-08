@@ -110,7 +110,6 @@ async fn read_doc(home: &std::path::Path, url: &str, agent_id: &str) -> Conversa
     let mut opening = reader.prompts.events(agent_id);
     while let Some(Ok(frame)) = opening.next().await {
         match frame {
-            Frame::Live { .. } => {}
             Frame::Update { update } => {
                 reader
                     .prompts

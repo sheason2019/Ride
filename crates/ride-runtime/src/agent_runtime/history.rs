@@ -58,7 +58,7 @@ impl History {
 
     /// Opens agent `agent_id`'s history, kept under `home`, or an empty one
     /// if it has none yet.
-    pub(crate) async fn open(home: &Path, agent_id: &str) -> Result<Self, RideError> {
+    pub async fn open(home: &Path, agent_id: &str) -> Result<Self, RideError> {
         Ok(Self {
             agent_id: agent_id.to_string(),
             conversation: Conversation::open(Self::conversation(home)).await?,
@@ -126,6 +126,11 @@ impl History {
     /// Writes what the agent is doing, keeping it.
     pub async fn set_state(&self, status: &ride_agent::Status) -> Result<(), RideError> {
         self.conversation.set_state(status).await
+    }
+
+    /// Writes the question the agent waits on into the document, or clears it.
+    pub fn set_waiting(&self, waiting: Option<&str>) {
+        self.conversation.set_waiting(waiting);
     }
 
     /// Tells `wake` whenever the conversation's document changes, however it
@@ -464,8 +469,12 @@ mod tests {
     #[tokio::test]
     async fn a_take_in_takes_the_document_s_entry_out() {
         let ride = ride_with_a_model().await;
-        let alice = agent(&ride, "alice").await;
-        alice.set_model("stub-model").await.unwrap();
+        let id = ride
+            .create_agent("alice", Some("stub-model"), None, None)
+            .await
+            .unwrap()
+            .id;
+        let alice = ride.agent(&id).await.unwrap();
         let entry = inbox_entry(7, "hello");
         append_as_a_client(&alice, &entry).await.unwrap();
         assert_eq!(alice.history().inbox_entries(), [entry.clone()]);

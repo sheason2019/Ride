@@ -219,15 +219,7 @@ impl Chat {
 mod tests {
     use super::*;
     use crate::chat::history_list::fixtures::*;
-    use ride_runtime::LiveState;
     use ride_runtime::store::model::prompts;
-
-    /// A live state while an answer is being written.
-    fn writing_live() -> LiveState {
-        LiveState {
-            ..Default::default()
-        }
-    }
 
     /// The answer being written, with `body` so far.
     fn writing_body(body: &str) -> prompts::Model {
@@ -254,18 +246,12 @@ mod tests {
                     user(1, "hi"),
                     record.clone(),
                 ]));
-                if let Some(h) = h.as_mut() {
-                    h.set_state(writing_live())
-                };
             });
         }
         view.rebuild_buffer();
         assert_eq!(view.history_list().row_ids(), vec![uid(1), uid(2)]);
 
         history.send_modify(|h| {
-            if let Some(h) = h.as_mut() {
-                h.set_state(LiveState::default())
-            };
             *h = Some(ride_daemon::prompts::history_of(&[
                 user(1, "hi"),
                 assistant(2, text("hello")),

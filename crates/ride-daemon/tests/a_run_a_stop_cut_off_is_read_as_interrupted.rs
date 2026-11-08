@@ -92,7 +92,6 @@ async fn state_of(home: &std::path::Path, url: &str, agent_id: &str) -> Option<S
     let mut opening = reader.prompts.events(agent_id);
     while let Some(Ok(frame)) = opening.next().await {
         match frame {
-            Frame::Live { .. } => {}
             Frame::Update { update } => {
                 reader
                     .prompts

@@ -134,7 +134,7 @@ impl Ride {
     pub(crate) async fn bare() -> Arc<Self> {
         fn none(
             _: crate::tools::Caller,
-            _: tokio::sync::broadcast::Sender<crate::agent_runtime::AgentRuntimeEvent>,
+            _: crate::agent_runtime::History,
         ) -> Vec<Box<dyn ride_agent::Tool>> {
             Vec::new()
         }

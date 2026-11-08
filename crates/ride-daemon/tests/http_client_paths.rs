@@ -165,26 +165,17 @@ async fn an_id_reaches_the_server_intact_through_every_path() {
         .await
         .expect("a first step")
         .expect("a step that reads");
-    let Frame::Live { update: ephemeral } = first else {
-        panic!("a stream opens with the live state: {first:?}");
+    let Frame::Update { update: document } = first else {
+        panic!("the opening carries the document: {first:?}");
     };
-    assert!(!ephemeral.is_empty(), "the live state is carried whole");
     let second = opening
-        .next()
-        .await
-        .expect("the opening continues")
-        .expect("a frame that reads");
-    let Frame::Update { update: document } = second else {
-        panic!("the opening carries the document: {second:?}");
-    };
-    let third = opening
         .next()
         .await
         .expect("the opening ends")
         .expect("a frame that reads");
     assert!(
-        matches!(third, Frame::Ready { .. }),
-        "the opening ends with ready: {third:?}"
+        matches!(second, Frame::Ready { .. }),
+        "the opening ends with ready: {second:?}"
     );
     drop(opening);
     client
@@ -198,12 +189,6 @@ async fn an_id_reaches_the_server_intact_through_every_path() {
     let held = client.prompts.view_of(id).expect("the copy is held");
     assert_eq!(held.row_count(), 0);
     let mut second = client.prompts.events(id);
-    let live = second
-        .next()
-        .await
-        .expect("a second opening")
-        .expect("a step that reads");
-    assert!(matches!(live, Frame::Live { .. }), "{live:?}");
     let ready = second
         .next()
         .await
