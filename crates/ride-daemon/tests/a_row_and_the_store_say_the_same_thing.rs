@@ -93,7 +93,6 @@ async fn a_model_a_client_picks_becomes_the_row() {
         .await
         .expect("the agent is created");
     let id = agent.record.id.clone();
-    client.prompts.pull(&id).await.expect("the agent is read");
     client.select(&id);
     tokio::time::sleep(Duration::from_millis(300)).await;
 

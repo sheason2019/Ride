@@ -12,9 +12,6 @@ pub enum ApiError {
     Api { status: u16, failure: Failure },
     #[error(transparent)]
     Json(#[from] serde_json::Error),
-    /// An event stream that broke off mid-event.
-    #[error(transparent)]
-    Sse(#[from] eventsource_stream::EventStreamError<reqwest::Error>),
     #[error(transparent)]
     Io(#[from] std::io::Error),
     /// This client could not sign its access token.
@@ -45,7 +42,6 @@ impl ApiError {
                 failure
             }
             ApiError::Json(err) => Failure::new("json", chain(err)),
-            ApiError::Sse(err) => Failure::new("stream", chain(err)),
             ApiError::Io(err) => Failure::new("io", chain(err)),
             ApiError::Credential(err) => Failure::new("credential", chain(err)),
             ApiError::Other(message) => Failure::new("other", message.clone()),

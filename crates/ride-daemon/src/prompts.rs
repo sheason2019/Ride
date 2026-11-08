@@ -1,28 +1,24 @@
-//! One agent's conversation, both ends, as three requests and one stream.
+//! One agent's conversation, both ends, over one WebSocket.
 //!
-//! The document is the record, and it moves only by its own request: a pull
-//! (`GET …/doc`) takes what this side lacks, a push (`PUT …/doc`) hands over
-//! what the other lacks. The stream (`…/events`) carries the live state whole
-//! and the version the document stands at — never the bytes, which after
-//! enough turns are hundreds of megabytes.
-//!
-//! The dialing end keeps a copy of the document as a screen shows it,
-//! [`History`]: the same document and ephemeral store as the daemon, read once
-//! per state. A row is `ride`'s own record: the store, the server and the
-//! client read the same fields, so there is no second copy of them to keep in
-//! step.
+//! One document, one connection, two directions. When a client connects, it
+//! declares the version its copy stands at (`?vv=`), and the daemon answers
+//! with the live state whole, the ops the client lacks (or the snapshot whole
+//! when none is held), and `ready` naming the version the daemon stands at.
+//! From there both ends subscribe to their own document and send what they
+//! wrote.
 
 use crate::cache::Cache;
-use crate::http::sse::sse;
-use crate::http::{ApiError, ServeError, Session, SseStream};
+use crate::http::sse::{PING_EVERY, QUIET_AFTER};
+use crate::http::{ApiError, MAX_SOCKET_FRAME_BYTES, ServeError, Session, SseStream};
 use crate::media::MediaStat as AssetStat;
 use axum::Router;
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::extract::ws::{Message, WebSocketUpgrade};
+use axum::extract::{Path, Query, State};
+use axum::response::Response;
 use axum::routing::get;
 use base64::Engine;
 use chrono::Utc;
+use futures::{SinkExt, StreamExt};
 use ride_ai::{ContentBlock, ImageSource, ToolResult};
 use ride_runtime::ask::AskAnswer;
 use ride_runtime::store::model::prompts;
@@ -34,53 +30,19 @@ use uuid::Uuid;
 
 // ---- the shapes both ends exchange ----
 
-/// What a stream says: that the document moved, and what the agent is doing.
-///
-/// The document never travels here. A conversation is hundreds of megabytes
-/// after enough turns, and a stream that carried it would hold a screen
-/// waiting on the whole of it before showing any — so what goes out is the
-/// word that it moved, and the bytes take their own request, with a length
-/// the client reads its progress against.
-///
-/// Nothing about versions crosses the stream. A document is a thing two sides
-/// merge, and merging the same bytes twice changes nothing: what this client
-/// lacks is answered by the same request that answers what it holds, and the
-/// copy it already has of any of it is merged away by Loro itself.
-///
-/// The live state is small and moves every token, so it stays here: a screen
-/// redraws on it, and a round trip per token would be felt.
+/// A frame either end of a conversation sends: the document's ops, the live
+/// state beside them, and the one word that says the opening is over.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Frame {
     /// One update of the conversation, as the document's own bytes, base64.
-    ///
-    /// The document moves in pieces, and a piece is an update Loro can merge
-    /// on its own: what a frame carries is applied the moment it lands, and
-    /// nothing waits for the ones behind it. A conversation of hundreds of
-    /// megabytes is many frames rather than one — a single frame holding all
-    /// of it is a frame that has to arrive whole before any of it can be
-    /// drawn, and a buffer that large is a buffer a phone does not have.
-    ///
-    /// `more` says another follows this one. A client that has taken the last
-    /// one holds what the daemon held when the stream opened.
-    Update { update: String, more: bool },
+    Update { update: String },
     /// The live state moved: the ephemeral store written whole, as base64.
     Live { update: String },
-    /// The client holds nothing this daemon can answer a difference from —
-    /// either nothing at all, or a version this conversation never stood at.
-    /// What it does about it is its own request: the document whole, by
-    /// `GET …/doc`, which is the one path that may carry a conversation
-    /// entire. What follows on this stream is everything that moves from here.
-    Full,
-}
-
-/// The path a document is read from and written to.
-///
-/// There is one of it: what a client lacks and what it holds both travel as
-/// the document's own bytes, and Loro merges whatever it is given. Nothing is
-/// asked for by version, so nothing here has to say which.
-pub fn doc_path(agent_id: &str) -> String {
-    format!("/api/agents/{agent_id}/doc")
+    /// The opening is over: what follows is only what moves. Carries the
+    /// version the sender's document stands at, so the other end can send
+    /// back what this one lacks.
+    Ready { vv: String },
 }
 
 /// Where a client hands the daemon its live store: the store's own bytes,
@@ -319,90 +281,11 @@ async fn watch_open(workspace: &Arc<Ride>, watching: &mut HashMap<String, loro::
 /// led there, so a client answering the last one has answered them all.
 const PUSH_WINDOW: std::time::Duration = std::time::Duration::from_millis(16);
 
-/// How large a push of a conversation may be.
-///
-/// A conversation is however long it grew: hundreds of megabytes after
-/// enough turns, and no ceiling is one a conversation has to stay under. The
-/// framework's own default is two megabytes, and a push of anything past that
-/// is refused before a handler sees it — so a client whose copy had outgrown
-/// two megabytes could not send a message, and the run it asked for never
-/// started. What is set here is the largest thing this daemon will take, not a
-/// limit a conversation is expected to reach.
-const MAX_DOC_BYTES: usize = 1024 * 1024 * 1024;
-
 pub(crate) fn routes() -> Router<Arc<Ride>> {
-    Router::new()
-        .route("/api/agents/{id}/events", get(stream))
-        // One path, both directions: a pull and a push of the same bytes. The
-        // limit is the document's, not the framework's: a conversation is as
-        // large as it grew, and a push refused for its size is a message the
-        // agent never got.
-        .route(
-            "/api/agents/{id}/doc",
-            get(download_doc)
-                .put(upload_doc)
-                .layer(DefaultBodyLimit::max(MAX_DOC_BYTES)),
-        )
+    Router::new().route("/api/agents/{id}/events", get(stream))
 }
 
-/// What a client pulls: the document it lacks, as raw bytes.
-///
-/// A request of its own: the bytes go out with a length, so a phone shows
-/// how far along the conversation is, and no ceiling turns a long one away.
-/// The document goes whole — Loro merges whatever of it the reader already
-/// holds, so there is nothing to ask the difference from.
-async fn download_doc(
-    State(workspace): State<Arc<Ride>>,
-    Path(id): Path<String>,
-) -> Result<Response, ServeError> {
-    let agent = workspace.runtime(&id).await?;
-    let bytes = agent.history().snapshot().await?;
-    // The length is read before the bytes go into the body: a conversation of
-    // hundreds of megabytes is not copied a second time just to count it.
-    let mut length = axum::http::HeaderValue::from_str(&bytes.len().to_string())
-        .map_err(|_| ServeError::InvalidRequest("a length that will not read".into()))?;
-    length.set_sensitive(false);
-    let mut response = Response::new(axum::body::Body::from(bytes));
-    response.headers_mut().insert(
-        axum::http::header::CONTENT_TYPE,
-        axum::http::HeaderValue::from_static("application/octet-stream"),
-    );
-    response
-        .headers_mut()
-        .insert(axum::http::header::CONTENT_LENGTH, length);
-    Ok(response)
-}
-
-/// What a client pushes: the document's own bytes, bare — no base64, no
-/// envelope, no version to name what they hold.
-///
-/// Loro merges whatever it is handed, so a client pushes what it holds whole
-/// and the daemon keeps what it did not have. Nothing is answered: the write
-/// is one side's, and the document every side reads is the answer.
-async fn upload_doc(
-    State(workspace): State<Arc<Ride>>,
-    Path(id): Path<String>,
-    body: axum::body::Bytes,
-) -> Result<StatusCode, ServeError> {
-    if body.is_empty() {
-        return Err(ServeError::InvalidRequest("an empty update".into()));
-    }
-    let agent = workspace.runtime(&id).await?;
-    agent.history().apply_remote(&body).await?;
-    // What the agent runs on may have been picked in the document that just
-    // landed, and the row is what a run reads: settled here, once per write
-    // that carries one, rather than on every write the document takes.
-    agent.settle_config().await?;
-    // Nothing is taken in here: a document that moved wakes the pass that
-    // watches it, which takes whatever the inbox now holds.
-    Ok(StatusCode::NO_CONTENT)
-}
-
-/// What a client pushes of the live state: the store's own bytes, bare, the
-/// way a document update goes.
-///
-/// The store is not part of the document, and this is why it has a request of
-//// Every `asset:<path>` a record names, in its text, its images and its tool
+/// Every `asset:<path>` a record names, in its text, its images and its tool
 /// results.
 pub(crate) fn media_paths(records: &[prompts::Model]) -> Vec<String> {
     let mut paths = HashSet::new();
@@ -499,151 +382,152 @@ fn decode_vv(text: &str) -> Option<loro::VersionVector> {
     serde_json::from_slice(&bytes).ok()
 }
 
-/// One conversation, as a stream of what moved.
-///
-/// The document does not travel here: it is pulled by its own request, and
-/// pushed the same way. What a stream says is the live state and the version
-/// the document stands at — the opening names it once, and every move after
-/// names it again. Nothing comes back the other way: a stream carries the
-/// daemon's word alone, and everything a client says takes its own request.
+/// One conversation over one socket, both directions.
 async fn stream(
     State(workspace): State<Arc<Ride>>,
     Path(id): Path<String>,
     Query(query): Query<StreamQuery>,
+    upgrade: WebSocketUpgrade,
 ) -> Result<Response, ServeError> {
-    // The agent is named here, not opened: opening one cold takes as long as
-    // its conversation is big, and the answer goes out before that. What the
-    // opening would have said of an agent that is not there is read here
-    // instead, without opening anything.
     workspace.agent_record(&id).await?;
-    // What the client says it holds, when it says anything. A version this
-    // daemon cannot read is one it cannot answer from: the client is sent to
-    // the full download below rather than handed a difference it did not ask
-    // for.
     let held = query.vv.as_deref().and_then(decode_vv);
-    let opened = async_stream::stream! {
-        let Ok(agent) = workspace.runtime(&id).await else {
-            eprintln!("warning: stream of {id} did not open");
-            return;
-        };
-        let live = agent.live();
-        let history = agent.history();
-        // Both watches are written before the opening is read. A write that
-        // lands while the opening exports — a catch-up of pieces takes as long
-        // as the link takes to carry them — is owed to the loop below. Were the
-        // watches written after, those writes would fall between the opening's
-        // export and the subscription: in neither the pieces nor the frames
-        // that follow, a hole in the conversation until the stream reopened.
-        //
-        // Any write wakes this stream — the daemon's own and what another
-        // client pushed — so the stream carries every move and a client never
-        // has to pull to catch up. The export is the stream task's own: inside
-        // a subscription callback it would run on the writing thread, in that
-        // thread's transaction and behind a lock of its own, and a large
-        // conversation makes an export heavy enough to hold the write up.
-        let (touched, mut writes) = tokio::sync::mpsc::unbounded_channel::<()>();
-        let watched = history.subscribe(move || {
-            let _ = touched.send(());
-        });
-        let (live_touched, mut live_changed) = tokio::sync::mpsc::unbounded_channel::<()>();
-        let live_watch = live.subscribe_local_updates(Box::new(move |_| {
-            let _ = live_touched.send(());
-            true
-        }));
-        // What this stream has already sent: the version each export goes on
-        // from, so a frame carries the ops since the last one and not the
-        // conversation. Read after the watches are written: a write the opening
-        // pieces already carry is then sent again — a merge no-ops it — rather
-        // than one the opening missed being owed to no one.
-        let mut since = history.version_now();
-        let document = history.document();
-        // The live state goes first, whole: a screen draws what the agent is
-        // doing before it has the history to draw it against.
-        yield Frame::Live {
-            update: encode(&live.encode_all()),
-        };
-        // Then the document, as the difference between what the client holds
-        // and what the daemon does — in pieces, each one an update of its own.
-        // A client that holds nothing is answered in the same shape: the
-        // difference from nothing is everything, and a conversation comes in
-        // pieces whether it is the first one a client reads or the tenth.
-        //
-        // No version, or one this document cannot answer from, is a client
-        // that has to start over: the difference it would get is the whole
-        // history, and a whole history is what the full download is for.
-        match held.as_ref().filter(|vv| history.holds(vv)) {
-            Some(vv) => {
-                // A catch-up of a long conversation is heavy to export, so it
-                // runs off the runtime: a worker held here carries no frame
-                // until it returns.
-                let reading = history.clone();
-                let from = vv.clone();
-                let Ok(pieces) =
-                    tokio::task::spawn_blocking(move || reading.updates_since(&from)).await
-                else {
+    Ok(upgrade
+        .max_message_size(MAX_SOCKET_FRAME_BYTES)
+        .max_frame_size(MAX_SOCKET_FRAME_BYTES)
+        .on_upgrade(move |socket| async move {
+            let Ok(agent) = workspace.runtime(&id).await else {
+                eprintln!("warning: stream of {id} did not open");
+                return;
+            };
+            let live = agent.live();
+            let history = agent.history();
+            let (mut out, mut input) = socket.split();
+            let (touched, mut writes) = tokio::sync::mpsc::unbounded_channel::<()>();
+            let watched = history.subscribe(move || {
+                let _ = touched.send(());
+            });
+            let (live_touched, mut live_changed) = tokio::sync::mpsc::unbounded_channel::<()>();
+            let live_watch = live.subscribe_local_updates(Box::new(move |_| {
+                let _ = live_touched.send(());
+                true
+            }));
+            let mut since = history.version_now();
+            let document = history.document();
+            if send_frame(
+                &mut out,
+                Frame::Live {
+                    update: encode(&live.encode_all()),
+                },
+            )
+            .await
+            .is_err()
+            {
+                return;
+            }
+            let pieces = match held {
+                Some(from) => {
+                    let reading = history.clone();
+                    tokio::task::spawn_blocking(move || reading.updates_since(&from))
+                        .await
+                        .ok()
+                }
+                None => history.snapshot().await.ok().map(|bytes| vec![bytes]),
+            };
+            let Some(pieces) = pieces else { return };
+            for piece in pieces {
+                if !piece.is_empty()
+                    && send_frame(
+                        &mut out,
+                        Frame::Update {
+                            update: encode(&piece),
+                        },
+                    )
+                    .await
+                    .is_err()
+                {
                     return;
-                };
-                let last = pieces.len().saturating_sub(1);
-                for (at, piece) in pieces.into_iter().enumerate() {
-                    yield Frame::Update {
-                        update: encode(&piece),
-                        more: at < last,
-                    };
                 }
             }
-            None => {
-                // Nothing held, or a version this document never stood at:
-                // the client takes the document whole by its own request. The
-                // stream says so and then follows what moves from here.
-                yield Frame::Full;
+            let Some(vv) = encode_vv(&since) else { return };
+            if send_frame(&mut out, Frame::Ready { vv }).await.is_err() {
+                return;
             }
-        }
-        // Both halves say when they moved: the document says it moved, and
-        // the live state goes whole. The window gathers a burst — a streamed
-        // answer writes a token at a time — so one token is not one event.
-        //
-        // What a move carries is the update itself, not a word that one
-        // happened: the client has no way to ask for it, and a client told
-        // only that something moved would have to fetch the whole document to
-        // find out what.
-        loop {
-            tokio::select! {
-                Some(()) = writes.recv() => {
-                    // The burst a streamed answer arrives in gathers for one
-                    // window, then goes as one update.
-                    tokio::time::sleep(PUSH_WINDOW).await;
-                    while writes.try_recv().is_ok() {}
-                    // Everything the window gathered is one difference from
-                    // the version this client holds. Read the version before
-                    // the export: ops that land while it runs are still owed
-                    // to the next frame, and an update applied twice is a
-                    // no-op where one never sent is a part of the
-                    // conversation lost.
-                    let now = document.oplog_vv();
-                    let Ok(bytes) = document.export(loro::ExportMode::updates(&since)) else {
-                        continue;
-                    };
-                    since = now;
-                    if bytes.is_empty() {
-                        continue;
+            let mut beat = tokio::time::interval(PING_EVERY);
+            beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut heard = std::time::Instant::now();
+            loop {
+                tokio::select! {
+                    _ = beat.tick() => {
+                        if heard.elapsed() >= QUIET_AFTER
+                            || out.send(Message::Ping(Vec::new().into())).await.is_err()
+                        {
+                            break;
+                        }
                     }
-                    yield Frame::Update {
-                        update: encode(&bytes),
-                        more: false,
-                    };
+                    frame = input.next() => {
+                        let Some(Ok(message)) = frame else { break };
+                        heard = std::time::Instant::now();
+                        let Message::Text(text) = message else { continue };
+                        let Ok(Frame::Update { update }) = serde_json::from_str(&text) else {
+                            continue;
+                        };
+                        let Ok(bytes) = decode(&update) else { continue };
+                        if history.apply_remote(&bytes).await.is_ok() {
+                            let _ = agent.settle_config().await;
+                        }
+                    }
+                    Some(()) = writes.recv() => {
+                        tokio::time::sleep(PUSH_WINDOW).await;
+                        while writes.try_recv().is_ok() {}
+                        let now = document.oplog_vv();
+                        let Ok(bytes) = document.export(loro::ExportMode::updates(&since)) else {
+                            continue;
+                        };
+                        since = now;
+                        if bytes.is_empty() {
+                            continue;
+                        }
+                        if send_frame(
+                            &mut out,
+                            Frame::Update {
+                                update: encode(&bytes),
+                            },
+                        )
+                        .await
+                        .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Some(()) = live_changed.recv() => {
+                        if send_frame(
+                            &mut out,
+                            Frame::Live {
+                                update: encode(&live.encode_all()),
+                            },
+                        )
+                        .await
+                        .is_err()
+                        {
+                            break;
+                        }
+                    }
                 }
-                Some(()) = live_changed.recv() => {
-                    yield Frame::Live {
-                        update: encode(&live.encode_all()),
-                    };
-                }
-                else => break,
             }
-        }
-        drop(watched);
-        drop(live_watch);
+            drop(watched);
+            drop(live_watch);
+            let _ = out.close().await;
+        }))
+}
+
+async fn send_frame<S>(out: &mut S, frame: Frame) -> Result<(), S::Error>
+where
+    S: futures::Sink<Message> + Unpin,
+{
+    let Ok(text) = serde_json::to_string(&frame) else {
+        return Ok(());
     };
-    Ok(sse(opened).into_response())
+    out.send(Message::Text(text.into())).await
 }
 
 /// An attached image must be base64 that decodes, under a MIME type.
@@ -1132,12 +1016,6 @@ impl Prompts {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// The session this client reaches the daemon through: needed by a pull
-    /// or a push of the document, which are requests of their own.
-    pub fn session(&self) -> &Arc<Session> {
-        &self.session
-    }
-
     /// The ops this copy holds past `from`: what a push hands over, only what
     /// the daemon lacks. The export runs off the runtime and away from the
     /// replicas' lock, so a screen reading a row never waits on it.
@@ -1163,8 +1041,7 @@ impl Prompts {
     }
 
     /// Takes `snapshot` — the document whole, its own bytes — as what this
-    /// client holds of `agent_id`, and keeps it as the copy's base: what a
-    /// stream that could not join the version held answered.
+    /// client holds of `agent_id`, and keeps it as the copy's base.
     pub async fn attach(&self, agent_id: &str, snapshot: &[u8]) -> Result<(), ApiError> {
         let replica = Replica::open(snapshot.to_vec()).await?;
         self.lock().insert(agent_id.to_string(), replica);
@@ -1172,29 +1049,6 @@ impl Prompts {
         Ok(())
     }
 
-    /// Pulls the conversation `agent_id` names, until this client holds it.
-    ///
-    /// One request, whatever the copy holds: the document goes whole and Loro
-    /// merges it, so a copy that held nothing and one that held most of it are
-    /// the same call. There is no second way to open a conversation, and
-    /// nothing for a caller to choose between.
-    ///
-    /// No deadline of its own. A conversation of hundreds of megabytes takes
-    /// however long the link takes, and a whole-request deadline turns a slow
-    /// one into a failed one — a phone's first opening of a large
-    /// conversation would never finish. What bounds the wait is the request
-    /// itself: a daemon that is there answers, and one that is not fails the
-    /// connection.
-    pub async fn pull(&self, agent_id: &str) -> Result<(), ApiError> {
-        let bytes = self.session.bytes(&doc_path(agent_id)).await?;
-        if bytes.is_empty() {
-            return Ok(());
-        }
-        self.attach(agent_id, &bytes).await.map(|_| ())
-    }
-
-    /// The conversation this copy holds, as a screen reads it: what a screen
-    /// opens on before the stream answers, and what a pull already has.
     /// The copy itself, as a screen reads it: the document, what the agent
     /// is doing, and the version the daemon named — one value, cloned.
     pub fn replica_of(&self, agent_id: &str) -> Option<Replica> {
@@ -1720,19 +1574,28 @@ impl Prompts {
         Ok(())
     }
 
-    /// The agent's stream: the live state, the word that the opening is over,
-    /// and a move for every change after. Nothing is declared: the document
-    /// itself is read by its own request, so a stream that opened empty costs
-    /// no more than one that opened on a copy already caught up.
+    /// Sends `bytes` as an `Update` frame over the active conversation socket.
+    pub(crate) fn write_update(&self, bytes: &[u8]) -> bool {
+        let Ok(text) = serde_json::to_string(&Frame::Update {
+            update: encode(bytes),
+        }) else {
+            return false;
+        };
+        self.session.write(text)
+    }
+
+    /// Decodes a `vv` string from a `Ready` frame.
+    pub(crate) fn decode_vv(text: &str) -> Option<loro::VersionVector> {
+        decode_vv(text)
+    }
+
+    /// The agent's stream: the live state, the ops this copy lacks, `ready`,
+    /// and a frame for every change after.
     pub fn events(&self, agent_id: &str) -> SseStream<Frame> {
         let prompts = self.clone();
         let agent_id = agent_id.to_string();
-        self.session.live(move || {
+        self.session.live_duplex(move || {
             let path = format!("/api/agents/{agent_id}/events");
-            // What this copy holds, when it holds anything: the daemon answers
-            // the difference from it, so an opening costs what this client
-            // missed and not the conversation. A copy that holds nothing says
-            // nothing, and the daemon names the full download instead.
             match prompts.version_of(&agent_id) {
                 Some(vv) => format!("{path}?vv={vv}"),
                 None => path,
@@ -1749,19 +1612,15 @@ impl Prompts {
     }
 
     /// Works from the copy this client holds, opening what it kept on disk
-    /// when none is held: a page read never asks the daemon for the
-    /// conversation.
+    /// or a fresh local copy when none is held yet.
     async fn ensure(&self, agent_id: &str) -> Result<(), ApiError> {
-        if self.view_of(agent_id).is_some() {
+        if self.view_of(agent_id).is_some() || self.load_cached(agent_id).await.is_some() {
             return Ok(());
         }
-        // A copy this client kept is read from disk; one it never had is
-        // pulled whole. A conversation the daemon serves is never "not read
-        // yet" — that is a client that did not ask.
-        if self.load_cached(agent_id).await.is_some() {
-            return Ok(());
-        }
-        self.pull(agent_id).await
+        let empty = loro::LoroDoc::new()
+            .export(loro::ExportMode::Snapshot)
+            .unwrap_or_default();
+        self.attach(agent_id, &empty).await
     }
 }
 
@@ -1988,24 +1847,12 @@ mod tests {
         ]))
     }
 
-    /// A conversation is as large as it grew, and a push of one is refused by
-    /// a limit it does not fit: the framework's own two megabytes is a ceiling
-    /// a long conversation passes, and every message a client sends after that
-    /// is one the agent never gets — the run it asked for never starts. What
-    /// this daemon takes has to be past anything a conversation reaches, not
-    /// past what the framework allows by default.
+    /// A conversation is as large as it grew, and a socket frame carrying one
+    /// is not refused by the library's default 64 MiB ceiling.
     #[test]
     fn a_push_is_not_refused_for_the_size_of_the_conversation() {
-        // The framework's default, which a route without a limit of its own
-        // takes: two megabytes.
-        assert!(
-            MAX_DOC_BYTES > 2 * 1024 * 1024,
-            "a document limit of {MAX_DOC_BYTES} is the framework's default, and a \
-             conversation outgrows it",
-        );
-        // And past the largest conversation this workspace holds: three
-        // hundred megabytes of one that has run for weeks.
-        assert!(MAX_DOC_BYTES > 512 * 1024 * 1024);
+        assert!(MAX_SOCKET_FRAME_BYTES > 64 * 1024 * 1024);
+        assert!(MAX_SOCKET_FRAME_BYTES > 512 * 1024 * 1024);
     }
 
     /// The inbox moves without any stream open to carry it: a message that

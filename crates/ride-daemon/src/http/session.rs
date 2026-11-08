@@ -12,27 +12,28 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use futures::StreamExt;
 use futures::future::BoxFuture;
+use futures::{SinkExt, StreamExt};
 use reqwest::{Client, Method, RequestBuilder};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::sse::{SseStream, events_of};
+use super::sse::{PING_EVERY, QUIET_AFTER, SseStream};
 use super::{ApiError, Failure};
 use crate::RidePaths;
 use crate::connection::{CONNECT_ID_HEADER, connect_id};
 use crate::credential::{ACCESS_TTL, SESSION_COOKIE, TokenIssuer};
+
+/// How large a single WebSocket message or frame may be, on both ends.
+pub const MAX_SOCKET_FRAME_BYTES: usize = 1024 * 1024 * 1024;
 
 /// How long before a token this client signed expires it is given up for a
 /// fresh one: a request whose body is a live stream cannot be sent again
 /// after a 401.
 const RENEW_BEFORE: Duration = Duration::from_secs(60);
 
-/// What a body of bare bytes is called on the wire. Everything a client sends
-/// as bytes is either a bundled export or a conversation's ops; both are
-/// opaque here, and neither side inspects the bytes past this header.
+/// What a body of bare bytes is called on the wire.
 const ZIP: &str = "application/zip";
 
 /// How long a stream stays open before its reopening waits from the shortest
@@ -70,6 +71,8 @@ pub struct Session {
     credential: Credential,
     /// The token this client signed, and when to stop presenting it.
     signed: Mutex<Option<(String, Instant)>>,
+    /// The active conversation socket's outbound sender, while one is open.
+    egress: Mutex<Option<tokio::sync::mpsc::Sender<String>>>,
 }
 
 impl Session {
@@ -79,6 +82,7 @@ impl Session {
             http: Client::new(),
             credential,
             signed: Mutex::new(None),
+            egress: Mutex::new(None),
         }
     }
 
@@ -89,6 +93,18 @@ impl Session {
     /// An absolute path on the daemon: `url("/api/agents")`.
     fn url(&self, path: &str) -> String {
         format!("{}{}", self.base_url, path)
+    }
+
+    /// The same path, spoken in frames over WebSocket.
+    fn socket_url(&self, path: &str) -> String {
+        let url = self.url(path);
+        if let Some(rest) = url.strip_prefix("https://") {
+            format!("wss://{rest}")
+        } else if let Some(rest) = url.strip_prefix("http://") {
+            format!("ws://{rest}")
+        } else {
+            url
+        }
     }
 
     /// What signs a request: the session cookie, and this process's
@@ -213,19 +229,8 @@ impl Session {
         Ok(serde_json::from_value(Self::json_of(resp).await?)?)
     }
 
-    /// PUT one binary body to `path` and read its JSON reply: what a client
-    /// pushes of the conversation it wrote, bare, with no envelope to peel.
-    /// PUT a document's bytes to `path`: nothing comes back, since the write
-    /// is one side's and the document every side reads is the answer.
-    pub(crate) async fn put_whole(&self, path: &str, body: Vec<u8>) -> Result<(), ApiError> {
-        self.try_bytes(Method::PUT, path, body).await?;
-        Ok(())
-    }
-
     /// `method` with `body` to `path`, signed again once if this client signs
-    /// its own tokens and the one it presented was refused. The bytes are
-    /// kept so the second attempt sends them: a body that is already written
-    /// may be replayed, unlike the live body [`Self::post_stream`] sends.
+    /// its own tokens and the one it presented was refused.
     async fn try_bytes(
         &self,
         method: Method,
@@ -242,8 +247,7 @@ impl Session {
         }
     }
 
-    /// GET `path` and read its reply as bytes: a conversation's document, an
-    /// exported bundle, a media file.
+    /// GET `path` and read its reply as bytes: an exported bundle, a media file.
     pub async fn bytes(&self, path: &str) -> Result<Vec<u8>, ApiError> {
         let resp = self.send_authorized(Method::GET, path, None).await?;
         Ok(Self::success(resp).await?.bytes().await?.to_vec())
@@ -301,24 +305,15 @@ impl Session {
         Ok(serde_json::from_value(Self::json_of(resp).await?)?)
     }
 
-    /// Open the event stream at `path`. What the caller gets is the stream:
-    /// the address is made here and dropped here. The `Send` is the stream's
-    /// own watching half, which holds its items while it waits.
+    /// Open the stream at `path` over a WebSocket.
     pub(crate) async fn sse<T: DeserializeOwned + Send + 'static>(
         &self,
         path: &str,
     ) -> Result<SseStream<T>, ApiError> {
-        let resp = self.send_authorized(Method::GET, path, None).await?;
-        Ok(events_of(Self::success(resp).await?))
+        Ok(self.socket::<T>(path).await?.0)
     }
 
-    /// The event stream at `path()`, opened again whenever it ends: a stream
-    /// ends when its reader falls behind, so reopening is the normal way back,
-    /// and what it opens with is a fresh snapshot of where things stand. A
-    /// local session also starts this machine's embedded daemon if none holds
-    /// `daemon.lock`, so a client takes over the home after its previous
-    /// holder exited; a remote session never starts one. Only if reopening
-    /// after that still fails does the break come out as an error.
+    /// The event stream at `path()`, opened again whenever it ends.
     pub(crate) fn live<T: DeserializeOwned + Send + 'static>(
         self: &Arc<Self>,
         path: impl Fn() -> String + Send + Sync + 'static,
@@ -329,6 +324,154 @@ impl Session {
             let path = path();
             Box::pin(async move { opening.sse::<T>(&path).await })
         })
+    }
+
+    /// The conversation stream at `path()`, keeping its outbound half in
+    /// `egress` so the client can push frames back on the same socket.
+    pub(crate) fn live_duplex<T: DeserializeOwned + Send + 'static>(
+        self: &Arc<Self>,
+        path: impl Fn() -> String + Send + Sync + 'static,
+    ) -> SseStream<T> {
+        let opening = self.clone();
+        self.retrying(move || {
+            let opening = opening.clone();
+            let path = path();
+            Box::pin(async move {
+                let (events, egress) = opening.socket::<T>(&path).await?;
+                if let Ok(mut held) = opening.egress.lock() {
+                    *held = Some(egress);
+                }
+                Ok(events)
+            })
+        })
+    }
+
+    /// Sends `frame` over the active conversation socket, if one is open.
+    pub(crate) fn write(&self, frame: String) -> bool {
+        let Ok(held) = self.egress.lock() else {
+            return false;
+        };
+        held.as_ref()
+            .is_some_and(|sender| sender.try_send(frame).is_ok())
+    }
+
+    /// Open a WebSocket stream at `path` and read it to its end.
+    async fn socket<T: DeserializeOwned + Send + 'static>(
+        &self,
+        path: &str,
+    ) -> Result<(SseStream<T>, tokio::sync::mpsc::Sender<String>), ApiError> {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+        let token = self.session_token()?;
+        let url = self.socket_url(path);
+        let mut request = url
+            .as_str()
+            .into_client_request()
+            .map_err(|err| ApiError::Other(format!("socket: {err}")))?;
+        for (name, value) in Self::signed_headers(&token) {
+            let value = tokio_tungstenite::tungstenite::http::HeaderValue::from_str(&value)
+                .map_err(|err| ApiError::Other(format!("socket: {err}")))?;
+            request.headers_mut().insert(name, value);
+        }
+        let mut config = WebSocketConfig::default();
+        config.max_message_size = Some(MAX_SOCKET_FRAME_BYTES);
+        config.max_frame_size = Some(MAX_SOCKET_FRAME_BYTES);
+        let (frames, _) =
+            tokio_tungstenite::connect_async_tls_with_config(request, Some(config), true, None)
+                .await
+                .map_err(|err| {
+                    if let tokio_tungstenite::tungstenite::Error::Http(response) = &err {
+                        let status = response.status().as_u16();
+                        let body = response
+                            .body()
+                            .as_deref()
+                            .and_then(|b| std::str::from_utf8(b).ok())
+                            .unwrap_or_default();
+                        return ApiError::Api {
+                            status,
+                            failure: Failure::from_http(status, body),
+                        };
+                    }
+                    ApiError::Other(format!("socket: {err}"))
+                })?;
+        let (mut sink, input) = frames.split();
+        let (egress, mut outgoing) = tokio::sync::mpsc::channel::<String>(256);
+        tokio::spawn(async move {
+            let mut beat = tokio::time::interval(PING_EVERY);
+            beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    _ = beat.tick() => {
+                        if sink
+                            .send(tokio_tungstenite::tungstenite::Message::Ping(
+                                Vec::new().into(),
+                            ))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    text = outgoing.recv() => {
+                        let Some(text) = text else { break };
+                        if sink
+                            .send(tokio_tungstenite::tungstenite::Message::Text(text.into()))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+            let _ = sink.close().await;
+        });
+        let heard = Arc::new(Mutex::new(Instant::now()));
+        let marking = heard.clone();
+        let mut frames = input
+            .filter_map(move |frame| {
+                let marking = marking.clone();
+                async move {
+                    *marking.lock().expect("heard lock poisoned") = Instant::now();
+                    match frame {
+                        Ok(tokio_tungstenite::tungstenite::Message::Text(text)) => {
+                            match serde_json::from_str::<T>(text.as_str()) {
+                                Ok(item) => Some(Ok(item)),
+                                Err(err) => {
+                                    eprintln!("warning: a socket frame did not read: {err}");
+                                    None
+                                }
+                            }
+                        }
+                        Ok(tokio_tungstenite::tungstenite::Message::Close(_)) => {
+                            Some(Err(ApiError::Other("socket: the daemon closed it".into())))
+                        }
+                        Ok(_) => None,
+                        Err(err) => Some(Err(ApiError::Other(format!("socket: {err}")))),
+                    }
+                }
+            })
+            .boxed();
+        let watching = async_stream::stream! {
+            loop {
+                let quiet = QUIET_AFTER.saturating_sub(
+                    heard.lock().expect("heard lock poisoned").elapsed(),
+                );
+                tokio::select! {
+                    _ = tokio::time::sleep(quiet) => {
+                        if heard.lock().expect("heard lock poisoned").elapsed() >= QUIET_AFTER {
+                            yield Err(ApiError::Other("socket: the daemon went quiet".into()));
+                            return;
+                        }
+                    }
+                    frame = frames.next() => match frame {
+                        Some(frame) => yield frame,
+                        None => return,
+                    },
+                }
+            }
+        };
+        Ok((watching.boxed(), egress))
     }
 
     /// `open` whenever the stream it returns ends, until one ends for a
@@ -376,11 +519,6 @@ impl Session {
                 attempt = attempt.saturating_add(1);
                 tokio::time::sleep(backoff(attempt)).await;
                 if let Credential::Key(paths) = &session.credential {
-                    // The daemon this client dials is brought up when the
-                    // break began — the holder may just have left — and then
-                    // only every [`TAKEOVER_EVERY`]th reopening: an outage
-                    // that outlasts the first start is not met with a cold
-                    // start on each capped wait.
                     if fresh || attempt % TAKEOVER_EVERY == 0 {
                         let _ = crate::Daemon::embedded_in(paths).await;
                     }
@@ -399,8 +537,6 @@ impl Session {
         body: reqwest::Body,
     ) -> Result<reqwest::Response, ApiError> {
         let session = self.session_token()?;
-        // A live body cannot be replayed, so a refusal is not retried: the
-        // token is renewed ahead of expiry instead, so that one is not met.
         let req = self.http.post(self.url(path)).body(body);
         Ok(Self::signed(req, &session).send().await?)
     }
@@ -446,11 +582,6 @@ pub(crate) async fn post_unsigned<T: DeserializeOwned>(
     Ok(serde_json::from_value(Session::json_of(resp).await?)?)
 }
 
-/// The wait before the `attempt`th reopening: the first is not waited for at
-/// all — a break is the link between two processes, and a screen is sitting
-/// on whatever the copy holds until it is mended — and each after doubles
-/// from a quarter second, up to two. Eight, as it was, was long enough for a
-/// daemon that restarted to look gone.
 fn backoff(attempt: u32) -> Duration {
     const BASE_MS: u64 = 250;
     const MAX_MS: u64 = 2_000;
@@ -463,7 +594,7 @@ fn backoff(attempt: u32) -> Duration {
 
 fn retryable(err: &ApiError) -> bool {
     match err {
-        ApiError::Http(_) | ApiError::Sse(_) | ApiError::Other(_) => true,
+        ApiError::Http(_) | ApiError::Other(_) => true,
         ApiError::Api { status, .. } => matches!(status, 408 | 425 | 429 | 500..=599),
         ApiError::Json(_) | ApiError::Io(_) | ApiError::Credential(_) => false,
     }
@@ -476,7 +607,6 @@ mod tests {
     #[test]
     fn the_backoff_grows_then_caps() {
         let ms = |attempt| backoff(attempt).as_millis();
-        // A fresh break is not waited for: the stream is opened again at once.
         assert_eq!(ms(1), 0);
         assert_eq!(ms(2), 250);
         assert_eq!(ms(3), 500);
@@ -489,12 +619,12 @@ mod tests {
     fn a_path_lands_on_the_base_without_a_second_slash() {
         let session = |base: &str| Session::new(Credential::Token("t".into()), base);
         assert_eq!(
-            session("http://127.0.0.1:17433").url("/api/agents/a1/doc"),
-            "http://127.0.0.1:17433/api/agents/a1/doc"
+            session("http://127.0.0.1:17433").socket_url("/api/agents/a1/socket"),
+            "ws://127.0.0.1:17433/api/agents/a1/socket"
         );
         assert_eq!(
-            session("https://sheason.site:30005/").url("/api/agents/a1/doc"),
-            "https://sheason.site:30005/api/agents/a1/doc"
+            session("https://sheason.site:30005/").socket_url("/api/agents/a1/socket"),
+            "wss://sheason.site:30005/api/agents/a1/socket"
         );
     }
 

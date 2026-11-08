@@ -71,11 +71,6 @@ async fn main() {
 
     // Open the copy and the stream before timing: a cold open is not the sync
     // path under test.
-    client
-        .prompts
-        .pull(BENCH_ID)
-        .await
-        .expect("pull the conversation");
     client.select(BENCH_ID);
     wait_ready(&client).await;
 

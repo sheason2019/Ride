@@ -770,20 +770,6 @@ impl Conversation {
         self.doc.oplog_vv()
     }
 
-    /// Whether this conversation ever stood where `vv` says it did.
-    ///
-    /// A version naming ops this document never held is one it cannot answer a
-    /// difference from: Loro would hand back the whole history, which is not a
-    /// difference and not what the caller asked for.
-    pub(crate) fn holds(&self, vv: &loro::VersionVector) -> bool {
-        // A version past this document's own names ops it never held. The
-        // diff's left side is what this document has and `vv` lacks; its
-        // right side is what `vv` has and this document does not — which, for
-        // a version this document stood at, is nothing.
-        let full = self.doc.oplog_vv();
-        full.diff(vv).get_id_spans_right().next().is_none()
-    }
-
     /// The ops this conversation has past `vv`, in pieces, each an update of
     /// its own and in order.
     pub(crate) fn updates_since(&self, vv: &loro::VersionVector) -> Vec<Vec<u8>> {

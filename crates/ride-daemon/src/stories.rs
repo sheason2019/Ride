@@ -2,20 +2,20 @@
 //! Narrator saves started from one, and deleting a Story with all its saves.
 
 use crate::http::extract::BodyJson;
-use crate::http::sse::{heard, sse};
+use crate::http::sse::{heard, ws};
 use crate::http::{ApiError, ServeError, Session, SseStream};
 use crate::narrators::NarratorInfo;
+use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{DefaultBodyLimit, Path, State};
-use axum::response::sse::{Event, Sse};
+use axum::response::Response;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use futures::{Stream, StreamExt};
+use futures::StreamExt;
 use reqwest::Method;
 use ride_runtime::Ride;
 use ride_runtime::RideError;
 use ride_runtime::store::model::stories;
 use serde::{Deserialize, Serialize};
-use std::convert::Infallible;
 use std::sync::Arc;
 
 // ---- the shapes both ends exchange ----
@@ -64,7 +64,8 @@ async fn every_story(workspace: &Ride) -> Result<Vec<StoryInfo>, RideError> {
 
 async fn changes(
     State(workspace): State<Arc<Ride>>,
-) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ServeError> {
+    upgrade: WebSocketUpgrade,
+) -> Result<Response, ServeError> {
     let changed = heard(workspace.story_changes.subscribe());
     let first = every_story(&workspace).await?;
     let changes = changed.filter_map(move |_| {
@@ -79,7 +80,10 @@ async fn changes(
             }
         }
     });
-    Ok(sse(futures::stream::once(async { first }).chain(changes)))
+    Ok(ws(
+        upgrade,
+        futures::stream::once(async { first }).chain(changes),
+    ))
 }
 
 async fn start_narrator(

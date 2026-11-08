@@ -97,16 +97,6 @@ impl History {
         self.conversation.version_now()
     }
 
-    /// Whether this conversation ever stood where `vv` says it did.
-    ///
-    /// A version naming ops this document never held is one it cannot answer a
-    /// difference from: Loro would hand back the whole history, which is not a
-    /// difference and not what the caller asked for. The caller sends the
-    /// other side to the full download instead.
-    pub fn holds(&self, vv: &loro::VersionVector) -> bool {
-        self.conversation.holds(vv)
-    }
-
     /// The ops this conversation has past `vv`, in pieces, each an update of
     /// its own and in order.
     pub fn updates_since(&self, vv: &loro::VersionVector) -> Vec<Vec<u8>> {

@@ -139,11 +139,6 @@ async fn a_wish_a_client_writes_stops_the_run() {
         .await
         .expect("the agent is created");
     let main_id = main.record.id.clone();
-    client
-        .prompts
-        .pull(&main_id)
-        .await
-        .expect("the agent is read");
     client.select(&main_id);
     tokio::time::sleep(Duration::from_millis(300)).await;
 

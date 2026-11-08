@@ -8,19 +8,19 @@
 use crate::DaemonConfig;
 use crate::credential::AuthState;
 use crate::http::extract::BodyJson;
-use crate::http::sse::{heard, sse};
+use crate::http::sse::{heard, ws};
 use crate::http::{ApiError, ServeError, Session, SseStream};
+use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{Path, State};
-use axum::response::sse::{Event, Sse};
+use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
-use futures::{Stream, StreamExt};
+use futures::StreamExt;
 use reqwest::Method;
 use ride_ai::Usage;
 use ride_runtime::store::model::agents;
 use ride_runtime::{Ride, RideConfig, RideConfigPatch, RideError, Spent, Status};
 use serde::{Deserialize, Serialize};
-use std::convert::Infallible;
 use std::sync::Arc;
 
 // ---- the shapes both ends exchange ----
@@ -471,14 +471,12 @@ async fn delete(
 
 /// The models as they are now, then again after each reload. Subscribed
 /// before the models are read, so no reload falls between them.
-async fn model_lists(
-    State(workspace): State<Arc<Ride>>,
-) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+async fn model_lists(State(workspace): State<Arc<Ride>>, upgrade: WebSocketUpgrade) -> Response {
     let reloads = heard(workspace.reloads.subscribe());
     let lists = futures::stream::once(async {})
         .chain(reloads)
         .map(move |()| ModelEntry::list(&workspace.settings.config()));
-    sse(lists)
+    ws(upgrade, lists)
 }
 
 /// Reads the workspace's current model and provider configuration.
@@ -538,14 +536,18 @@ async fn reload(
 /// Subscribed before the agents are read, so nothing falls between them.
 async fn changes(
     State(workspace): State<Arc<Ride>>,
-) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ServeError> {
+    upgrade: WebSocketUpgrade,
+) -> Result<Response, ServeError> {
     let changed = heard(workspace.changes.subscribe());
     let first = AgentChange::Snapshot(every_agent(&workspace).await?);
     let changes = changed.filter_map(move |id| {
         let workspace = workspace.clone();
         async move { change(&workspace, id).await }
     });
-    Ok(sse(futures::stream::once(async { first }).chain(changes)))
+    Ok(ws(
+        upgrade,
+        futures::stream::once(async { first }).chain(changes),
+    ))
 }
 
 /// The agent by `id` as it is now, or its removal once it is gone.

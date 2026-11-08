@@ -87,7 +87,6 @@ async fn a_picture_is_kept_as_a_file_the_document_names() {
         .await
         .expect("create agent");
     let id = &agent.record.id;
-    client.prompts.pull(id).await.expect("the agent is read");
     client.select(id);
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
 
@@ -160,60 +159,44 @@ async fn an_id_reaches_the_server_intact_through_every_path() {
     };
     assert!(listed.iter().any(|listed| &listed.record.id == id));
 
-    // The conversation itself is the daemon's, and its bytes take a request
-    // of their own: the stream opens with the live state and the version the
-    // document stands at, and a client that holds nothing pulls the document
-    // whole with no version in the query.
     let mut opening = client.prompts.events(id);
     let first = opening
         .next()
         .await
         .expect("a first step")
         .expect("a step that reads");
-    // The live state first: a screen draws what the agent is doing before it
-    // has the history to draw it against.
     let Frame::Live { update: ephemeral } = first else {
         panic!("a stream opens with the live state: {first:?}");
     };
     assert!(!ephemeral.is_empty(), "the live state is carried whole");
-    // A client that says nothing about what it holds is answered with the
-    // document by its own request: the stream says so, and follows what moves
-    // from there.
     let second = opening
         .next()
         .await
         .expect("the opening continues")
         .expect("a frame that reads");
+    let Frame::Update { update: document } = second else {
+        panic!("the opening carries the document: {second:?}");
+    };
+    let third = opening
+        .next()
+        .await
+        .expect("the opening ends")
+        .expect("a frame that reads");
     assert!(
-        matches!(second, Frame::Full),
-        "the opening names the document's own path: {second:?}"
+        matches!(third, Frame::Ready { .. }),
+        "the opening ends with ready: {third:?}"
     );
     drop(opening);
-    // The document comes whole, read by its own request, with a length a
-    // screen reads progress against.
-    let document = client
-        .prompts
-        .session()
-        .bytes(&ride_daemon::prompts::doc_path(id))
-        .await
-        .expect("the document whole");
     client
         .prompts
-        .attach(id, &document)
+        .apply_update(id, &document)
         .await
         .expect("the document whole");
-    // Commands ride the stream this client keeps: select the agent so one is
-    // open, as an app does, then let it carry them.
     client.select(id);
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
 
-    // Rows are read from the copy this client now holds, so an empty
-    // conversation is no rows without another request.
     let held = client.prompts.view_of(id).expect("the copy is held");
     assert_eq!(held.row_count(), 0);
-    // The second opening: the live state, and then the difference between
-    // what this copy holds and what the daemon does — nothing, since the copy
-    // is the daemon's. A version the daemon went through needs no document.
     let mut second = client.prompts.events(id);
     let live = second
         .next()
@@ -221,10 +204,14 @@ async fn an_id_reaches_the_server_intact_through_every_path() {
         .expect("a second opening")
         .expect("a step that reads");
     assert!(matches!(live, Frame::Live { .. }), "{live:?}");
-    let quiet = tokio::time::timeout(std::time::Duration::from_millis(300), second.next()).await;
+    let ready = second
+        .next()
+        .await
+        .expect("the second opening ends")
+        .expect("a step that reads");
     assert!(
-        !matches!(quiet, Ok(Some(Ok(Frame::Full)))),
-        "a version this copy holds is not one to start over from"
+        matches!(ready, Frame::Ready { .. }),
+        "a version this copy holds needs no document: {ready:?}"
     );
     client.prompts.interrupt(id).await.expect("interrupt");
 

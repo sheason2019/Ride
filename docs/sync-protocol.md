@@ -1,29 +1,25 @@
 # Ride 同步协议
 
-一份文档，三个请求，一个方向。
+一份文档，一条连接，两个方向。没有命令，没有应答，没有重试。
 
 ## 形态
 
-| 去哪 | 什么 | 什么时候 |
-| --- | --- | --- |
-| `GET /api/agents/{id}/events?vv=` | SSE：`live`、`update`、`full` | 一直开着 |
-| `GET /api/agents/{id}/doc` | 文档字节 | 客户端无副本或版本无交集时 |
-| `PUT /api/agents/{id}/doc` | 文档字节（增量） | 客户端本地有未送达写入时 |
+一条 WebSocket，一条 agent 的会话。连上时带一个版本；之后两边都只做一件事：
+**把自己知道的、对方不知道的 op 发过去。**
 
 ```jsonc
-{"type": "live",   "update": "<base64 astore all>"}      // 状态变了，全量
-{"type": "update", "update": "<base64 loro>", "more": false} // 文档增量分片
-{"type": "full"}                                         // 客户端需要拉整档
+// 服务端 → 客户端
+{"type": "live",   "update": "<base64 astore all>"}
+{"type": "update", "update": "<base64 loro update>"}
+{"type": "ready",  "vv": "<base64url json>"}   // 打开时最后一帧，带服务端版本
+
+// 客户端 → 服务端
+{"type": "update", "update": "<base64 loro update>"}
 ```
 
-## 收敛
+连接：`GET /api/agents/{id}/events?vv=<base64url json>`
 
-客户端持有一份副本，副本自带 `vv`，同时记录已知服务端持有的 `server_vv`：
-
-- 连接流时带上自己的 `?vv=`：
-  - 若服务端包含该版本，直接通过 `update` 帧下发差集分片（每片不超过 256 KiB）。
-  - 若客户端无版本或服务端不包含该版本，下发 `full`，客户端走 `GET doc` 拉取整档后再推回本地增量。
-- 运行期间：
-  - 服务端文档变动（含自身产生与其他客户端推入）在流任务内按 16ms 窗口合并后通过 `update` 帧直接推送给客户端，客户端无需再发 `GET`。
-  - 客户端本地写入通过 `PUT doc` 推送 `server_vv` 之后的增量（`delta_since`），`syncing` 门控保证同一时刻只有一轮推送在飞。
-
+- 带 `vv`：服务端发 `updates_since(vv)`（大差集按分片切开），客户端缺什么补什么
+- 不带 `vv`：服务端发整份 snapshot（客户端第一次打开）
+- `ready` 帧带上服务端自己的 `vv`；客户端拿到后把 `delta_since(server_vv)` 推回去，
+  服务端重启丢失的窗口或新建会话在打开流前写入的首条消息均由此收敛。

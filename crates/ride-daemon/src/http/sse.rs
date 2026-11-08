@@ -1,43 +1,62 @@
-//! Every stream the daemon serves, as SSE, both ends: one event per item, the
-//! item's JSON as its data. The item's type is the stream's whole vocabulary,
-//! so events carry no names, and a client reads each one back as that type.
+//! Every stream the daemon serves, over WebSocket, both ends: one frame per
+//! item, the item's JSON as its text.
 
-use axum::response::sse::{Event, KeepAlive, Sse};
-use eventsource_stream::Eventsource;
+use axum::extract::ws::{Message, WebSocketUpgrade};
+use axum::response::Response;
 use futures::stream::BoxStream;
-use futures::{Stream, StreamExt};
+use futures::{SinkExt, Stream, StreamExt};
 use serde::Serialize;
-use serde::de::DeserializeOwned;
-use std::convert::Infallible;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 
-use super::ApiError;
+use super::{ApiError, MAX_SOCKET_FRAME_BYTES};
 
-/// How long a client reading a served stream waits for a byte before it
-/// takes the link for dead. The keep-alive above is the link's pulse: it
-/// goes out whenever `max_interval` — 15s by axum's `KeepAlive::default` —
-/// passes without an event, so a live stream is never without a byte for
-/// long. This window holds past twice that beat, so only a link that stopped
-/// carrying bytes — one that died without a word — ends the stream, as an
-/// error reopening mends.
-const QUIET_AFTER: Duration = Duration::from_secs(35);
+/// How often a server stream pings its reader, and how long a reader may go
+/// without answering before the socket is closed.
+pub(crate) const PING_EVERY: Duration = Duration::from_secs(10);
+pub(crate) const QUIET_AFTER: Duration = Duration::from_secs(30);
 
-/// A daemon event stream, as a client receives one: each event read as the
-/// stream's item type. A caller receives the stream itself; the URL it was
-/// opened at is not its business.
+/// A daemon event stream, as a client receives one: each frame read as the
+/// stream's item type.
 pub type SseStream<T> = BoxStream<'static, Result<T, ApiError>>;
 
-pub(crate) fn sse<T: Serialize>(
+pub(crate) fn ws<T: Serialize + Send + 'static>(
+    upgrade: WebSocketUpgrade,
     items: impl Stream<Item = T> + Send + 'static,
-) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let events = items.map(|item| {
-        Ok(Event::default()
-            .json_data(item)
-            .unwrap_or_else(|_| Event::default()))
-    });
-    Sse::new(events).keep_alive(KeepAlive::default())
+) -> Response {
+    upgrade
+        .max_message_size(MAX_SOCKET_FRAME_BYTES)
+        .max_frame_size(MAX_SOCKET_FRAME_BYTES)
+        .on_upgrade(move |socket| async move {
+            let (mut out, mut input) = socket.split();
+            let mut items = Box::pin(items);
+            let mut beat = tokio::time::interval(PING_EVERY);
+            beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut heard = Instant::now();
+            loop {
+                tokio::select! {
+                    _ = beat.tick() => {
+                        if heard.elapsed() >= QUIET_AFTER
+                            || out.send(Message::Ping(Vec::new().into())).await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                    frame = input.next() => {
+                        let Some(Ok(_)) = frame else { break };
+                        heard = Instant::now();
+                    }
+                    item = items.next() => {
+                        let Some(item) = item else { break };
+                        let Ok(text) = serde_json::to_string(&item) else { continue };
+                        if out.send(Message::Text(text.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+            let _ = out.close().await;
+        })
 }
 
 /// What a broadcast receiver hears, until its sender is gone or it falls
@@ -52,64 +71,4 @@ pub(crate) fn heard<T: Clone + Send + 'static>(
             yield item;
         }
     }
-}
-
-/// The events of a response as `T`s, until the response ends. SSE has no
-/// ping of its own to answer, so the server's keep-alive comments are the
-/// pulse, and the clock below is fed at the byte level — a comment is
-/// bytes, but becomes no event — so a quiet link that is alive still hears
-/// its beat. A silence past its window ends the stream as an error
-/// reopening mends, rather than a next() that never returns on a link that
-/// died half-open. The `Send` is what the watching stream holds its items
-/// for; every item type this client reads one of is.
-pub(super) fn events_of<T: DeserializeOwned + Send + 'static>(
-    resp: reqwest::Response,
-) -> SseStream<T> {
-    let heard = Arc::new(Mutex::new(Instant::now()));
-    let marking = heard.clone();
-    let mut events = resp
-        .bytes_stream()
-        .inspect(move |_| {
-            *marking.lock().expect("heard lock poisoned") = Instant::now();
-        })
-        .eventsource()
-        // An event the reader cannot parse is skipped, not fatal: a daemon a
-        // step ahead speaks an item this build does not know, and the stream
-        // lives on to carry the next one.
-        .filter_map(|event| async move {
-            match event {
-                Ok(item) => match serde_json::from_str(&item.data) {
-                    Ok(parsed) => Some(Ok(parsed)),
-                    Err(err) => {
-                        eprintln!("warning: an sse event did not read: {err}");
-                        None
-                    }
-                },
-                Err(err) => Some(Err(ApiError::Other(format!("sse: {err}")))),
-            }
-        })
-        .boxed();
-    let watching = async_stream::stream! {
-        loop {
-            let quiet = QUIET_AFTER.saturating_sub(
-                heard.lock().expect("heard lock poisoned").elapsed(),
-            );
-            tokio::select! {
-                _ = tokio::time::sleep(quiet) => {
-                    // The wait ran out on the last byte's clock: a comment
-                    // that became no event still pushed the next wait out,
-                    // and only a true silence ends the stream.
-                    if heard.lock().expect("heard lock poisoned").elapsed() >= QUIET_AFTER {
-                        yield Err(ApiError::Other("sse: the daemon went quiet".into()));
-                        return;
-                    }
-                }
-                event = events.next() => match event {
-                    Some(event) => yield event,
-                    None => return,
-                },
-            }
-        }
-    };
-    watching.boxed()
 }

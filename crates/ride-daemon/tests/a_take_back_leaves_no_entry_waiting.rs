@@ -32,7 +32,6 @@ use futures::Stream;
 use ride_ai::{ApiType, ContentBlock, ProviderConfig};
 use ride_daemon::view::InboxLine;
 use ride_daemon::{Daemon, DaemonClient, DaemonConfig, RidePaths};
-use ride_runtime::Conversation;
 use ride_runtime::config::{Model, Provider, RideConfig};
 use serde_json::json;
 use tokio::sync::watch;
@@ -86,18 +85,28 @@ fn finish(reason: &str) -> String {
 /// client of its own makes: the entries its inbox lists, with their taken
 /// marks.
 async fn daemon_view(home: &std::path::Path, url: &str, agent_id: &str) -> Vec<(String, bool)> {
+    use futures::StreamExt;
+    use ride_daemon::prompts::Frame;
     let reader = DaemonClient::with_files(RidePaths::new(home.to_path_buf()), url.to_string());
-    // The document is pulled by its own request now — the stream names the
-    // version and never carries the bytes — so a reader that wants it whole
-    // asks for it with no version and reads what comes back.
-    let raw = reader
+    let mut opening = reader.prompts.events(agent_id);
+    while let Some(Ok(frame)) = opening.next().await {
+        match frame {
+            Frame::Live { .. } => {}
+            Frame::Update { update } => {
+                reader
+                    .prompts
+                    .apply_update(agent_id, &update)
+                    .await
+                    .unwrap();
+            }
+            Frame::Ready { .. } => break,
+        }
+    }
+    reader
         .prompts
-        .session()
-        .bytes(&ride_daemon::prompts::doc_path(agent_id))
-        .await
-        .expect("the document downloads");
-    let view = Conversation::open_snapshot(&raw).expect("the document opens");
-    view.inbox()
+        .view_of(agent_id)
+        .expect("the document opens")
+        .inbox()
         .iter()
         .map(|entry| (entry.id.to_string(), entry.taken.is_some()))
         .collect()
@@ -172,11 +181,6 @@ async fn a_take_back_leaves_no_consumed_message_waiting_in_both_segments() {
         .await
         .expect("the agent is created");
     let main_id = main.record.id.clone();
-    client
-        .prompts
-        .pull(&main_id)
-        .await
-        .expect("the agent is read");
     client.select(&main_id);
     tokio::time::sleep(Duration::from_millis(300)).await;
 

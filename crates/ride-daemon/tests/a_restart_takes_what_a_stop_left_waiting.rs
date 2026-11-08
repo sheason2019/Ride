@@ -27,7 +27,6 @@ use axum::routing::post;
 use futures::Stream;
 use ride_ai::{ApiType, ContentBlock, ProviderConfig, Role};
 use ride_daemon::{Daemon, DaemonClient, DaemonConfig, RidePaths};
-use ride_runtime::Conversation;
 use ride_runtime::config::{Model, Provider, RideConfig};
 use ride_runtime::store::model::prompts::Model as Record;
 use serde_json::json;
@@ -110,16 +109,27 @@ async fn daemon_view(
     url: &str,
     agent_id: &str,
 ) -> (Vec<(String, bool)>, Vec<String>) {
+    use futures::StreamExt;
+    use ride_daemon::prompts::Frame;
     let reader = DaemonClient::with_files(RidePaths::new(home.to_path_buf()), url.to_string());
-    // The document is pulled by its own request: the stream names a version
-    // and the bytes take a request of their own.
-    let raw = reader
+    let mut opening = reader.prompts.events(agent_id);
+    while let Some(Ok(frame)) = opening.next().await {
+        match frame {
+            Frame::Live { .. } => {}
+            Frame::Update { update } => {
+                reader
+                    .prompts
+                    .apply_update(agent_id, &update)
+                    .await
+                    .unwrap();
+            }
+            Frame::Ready { .. } => break,
+        }
+    }
+    let view = reader
         .prompts
-        .session()
-        .bytes(&ride_daemon::prompts::doc_path(agent_id))
-        .await
-        .expect("the document downloads");
-    let view = Conversation::open_snapshot(&raw).expect("the document opens");
+        .view_of(agent_id)
+        .expect("the document opens");
     let inbox: Vec<(String, bool)> = view
         .inbox()
         .iter()
@@ -191,11 +201,6 @@ async fn a_restart_takes_what_a_stop_left_waiting() {
         .await
         .expect("the agent is created");
     let main_id = main.record.id.clone();
-    client
-        .prompts
-        .pull(&main_id)
-        .await
-        .expect("the agent is read");
     client.select(&main_id);
     tokio::time::sleep(Duration::from_millis(300)).await;
 
@@ -272,12 +277,8 @@ async fn a_restart_takes_what_a_stop_left_waiting() {
         .expect("the daemon restarts");
     let url = format!("http://127.0.0.1:{}", daemon.port);
     let client = DaemonClient::with_files(RidePaths::new(home.path()), url.clone());
-    client
-        .prompts
-        .pull(&main_id)
-        .await
-        .expect("the agent is read");
     client.select(&main_id);
+    tokio::time::sleep(Duration::from_millis(300)).await;
     client
         .prompts
         .chat(

@@ -10,7 +10,6 @@
 
 use std::future::ready;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -114,18 +113,11 @@ impl DaemonClient {
     ) -> Result<String, ApiError> {
         let info = self.stories.start_narrator(story_id, model).await?;
         let id = info.record.id;
-        // The first command rides the conversation's copy: the new save's
-        // document is taken before its Story starts, for no stream of it is
-        // open yet.
-        let started = match self.prompts.pull(&id).await {
-            Ok(()) => {
-                self.prompts
-                    .control(&id, ride_agent::ControlAction::StoryStart)
-                    .await
-            }
-            Err(err) => Err(err),
-        };
-        if let Err(err) = started {
+        if let Err(err) = self
+            .prompts
+            .control(&id, ride_agent::ControlAction::StoryStart)
+            .await
+        {
             let _ = self.narrators.delete(&id).await;
             return Err(err);
         }
@@ -146,14 +138,7 @@ impl DaemonClient {
         if content.is_empty() {
             return Ok(info);
         }
-        // The first command rides the conversation's copy: the new agent's
-        // document is taken before the message, for no stream of it is open
-        // yet.
-        let sent = match self.prompts.pull(&info.record.id).await {
-            Ok(()) => self.prompts.chat(&info.record.id, &content).await,
-            Err(err) => Err(err),
-        };
-        if let Err(err) = sent {
+        if let Err(err) = self.prompts.chat(&info.record.id, &content).await {
             let _ = self.agents.delete(&info.record.id).await;
             return Err(err);
         }
@@ -464,16 +449,6 @@ struct State {
     /// Each part as last handed out: one that comes to the same is not
     /// handed out again.
     sent: Mutex<Sent>,
-    /// The version the daemon last named: what the syncer aims at. A frame
-    /// only writes it down and wakes the syncer; nothing waits on the stream
-    /// for a pull or a push to finish, so a slow transfer never stalls the
-    /// frames behind it.
-    target: Mutex<Option<String>>,
-    /// Whether a syncer is walking. One runs at a time, and it reads the
-    /// target again after each round, so a version that arrives while it
-    /// works is not lost — and a second one is not started over the first,
-    /// which would fetch the same bytes twice.
-    syncing: AtomicBool,
     /// The version the daemon is known to hold: what a push aims past, so it
     /// carries only the ops the daemon lacks. Advanced by every update the
     /// stream lands and by every push the daemon takes.
@@ -512,8 +487,6 @@ impl Default for State {
             selected: Mutex::new(None),
             screens: Mutex::new(None),
             sent: Mutex::new(Sent::default()),
-            target: Mutex::new(None),
-            syncing: AtomicBool::new(false),
             server_vv: Mutex::new(None),
             cache: None,
         }
@@ -681,45 +654,12 @@ impl State {
         tokio::spawn(async move { cache.remove(&owner).await });
     }
 
-    /// Pushes this copy's writes to the daemon, one round at a time. A write
-    /// that lands while a push runs names another round, so it is not lost;
-    /// a second push is not started over the first. The daemon's own moves
-    /// come back over the stream, so nothing is pulled here.
-    fn bring_together(state: Arc<State>, agent_id: &str, prompts: &Prompts) {
-        if state.syncing.swap(true, Ordering::SeqCst) {
-            // A round is already walking; it reads the flag again after it
-            // returns, so a move that lands while it works is not lost.
-            *lock(&state.target) = Some(agent_id.to_string());
+    /// Hands the daemon only the ops it lacks: this copy's writes past the
+    /// version the daemon is known to hold, over the conversation's socket.
+    async fn push(&self, agent_id: &str, prompts: &Prompts) {
+        if lock(&self.selected).as_deref() != Some(agent_id) {
             return;
         }
-        *lock(&state.target) = Some(agent_id.to_string());
-        let agent_id = agent_id.to_string();
-        let prompts = prompts.clone();
-        tokio::spawn(async move {
-            loop {
-                // The name is taken before the round: a move that lands while
-                // it runs writes the name again, and the walk goes round once
-                // more.
-                *lock(&state.target) = None;
-                state.push(&agent_id, &prompts).await;
-                if lock(&state.target).is_none() {
-                    break;
-                }
-            }
-            state.syncing.store(false, Ordering::SeqCst);
-            // A move that landed between the check above and the flag being
-            // cleared would have found the flag set and named nothing new to
-            // walk for; it wakes the walk itself instead of being lost.
-            if lock(&state.target).is_some() {
-                State::bring_together(state.clone(), &agent_id, &prompts);
-            }
-        });
-    }
-
-    /// Hands the daemon only the ops it lacks: this copy's writes past the
-    /// version the daemon is known to hold. The stream carries the daemon's
-    /// side back, so nothing is pulled here.
-    async fn push(&self, agent_id: &str, prompts: &Prompts) {
         let from = lock(&self.server_vv).clone().unwrap_or_default();
         let Some(bytes) = prompts.delta_since(agent_id, &from).await else {
             return;
@@ -727,17 +667,10 @@ impl State {
         if bytes.is_empty() {
             return;
         }
-        let path = crate::prompts::doc_path(agent_id);
-        match prompts.session().put_whole(&path, bytes).await {
-            Ok(()) => {
-                if let Some(view) = prompts.view_of(agent_id) {
-                    *lock(&self.server_vv) = Some(view.version_now());
-                }
-            }
-            Err(err) => {
-                self.request_resync_because("a push would not read");
-                self.set_error(|e| &mut e.agent, Some(err.failure()));
-            }
+        if prompts.write_update(&bytes)
+            && let Some(view) = prompts.view_of(agent_id)
+        {
+            *lock(&self.server_vv) = Some(view.version_now());
         }
     }
 
@@ -809,15 +742,7 @@ impl State {
                 state.history.send_modify(|h| *h = copy);
                 state.publish_live(agent_id);
             }
-            // What moved, as the document's own bytes: applied the moment it
-            // lands, so the rows it wrote are drawn without a request of their
-            // own. `more` says another piece follows; the last one is where
-            // this copy stands where the daemon stood when the stream opened.
-            Frame::Update { update, more } => {
-                // An update opens a copy this client does not hold: what a
-                // difference from nothing is, is the document. `apply_update`
-                // takes that as its own case — the bytes are the record, and
-                // there is nothing to apply them to but themselves.
+            Frame::Update { update } => {
                 match prompts.apply_update(agent_id, &update).await {
                     Ok(landed) => lock(&state.server_vv)
                         .get_or_insert_with(loro::VersionVector::new)
@@ -830,29 +755,21 @@ impl State {
                 }
                 state.set_error(|e| &mut e.agent, None);
                 state.land(agent_id, prompts);
-                if !more {
-                    // The opening is over: what this copy holds is what a
-                    // screen draws, and the places it lists are named once.
-                    state.publish_moved(agent_id, Some(listing_len(&state)), None);
-                }
             }
-            // Nothing this client holds can be answered from: take the document
-            // whole by the recovery pull, then push back what this copy holds.
-            Frame::Full => {
-                let state = state.clone();
-                let agent_id = agent_id.to_string();
-                let prompts = prompts.clone();
-                tokio::spawn(async move {
-                    if prompts.pull(&agent_id).await.is_err() {
-                        state.request_resync_because("a pull would not read");
-                        return;
-                    }
-                    if let Some(view) = prompts.view_of(&agent_id) {
-                        *lock(&state.server_vv) = Some(view.version_now());
-                    }
-                    state.land(&agent_id, &prompts);
-                    state.push(&agent_id, &prompts).await;
-                });
+            Frame::Ready { vv } => {
+                if prompts.view_of(agent_id).is_none() {
+                    let empty = loro::LoroDoc::new()
+                        .export(loro::ExportMode::Snapshot)
+                        .unwrap_or_default();
+                    let _ = prompts.attach(agent_id, &empty).await;
+                }
+                if let Some(decoded) = Prompts::decode_vv(&vv) {
+                    *lock(&state.server_vv) = Some(decoded);
+                }
+                state.set_error(|e| &mut e.agent, None);
+                state.land(agent_id, prompts);
+                state.publish_moved(agent_id, Some(listing_len(&state)), None);
+                state.push(agent_id, prompts).await;
             }
         }
     }
@@ -1175,10 +1092,7 @@ async fn follow(
                 }
             }
             Some(written) = writes.recv() => {
-                // The copy holds a write the daemon has not heard of: one
-                // round of reads and writes brings the two together, and the
-                // merge decides what of it the daemon did not have.
-                State::bring_together(state.clone(), &written, &prompts);
+                state.push(&written, &prompts).await;
             }
             _ = resync.changed() => {
                 // The stream is opened again at once: unlike a stream that
@@ -1397,22 +1311,17 @@ mod tests {
             &prompts,
         )
         .await;
-        // Then the document whole, applied as the pull's answer delivers it:
-        // a client that stands behind takes the bytes by its own request, and
-        // the copy keeps what they make.
-        prompts
-            .apply_update("a1", &whole)
-            .await
-            .expect("the document applies");
-        // And the last piece of the opening: the copy stands where the daemon
-        // does, and nothing more is coming.
         State::apply_step(
             state.clone(),
             "a1",
-            Frame::Update {
-                update: String::new(),
-                more: false,
-            },
+            Frame::Update { update: whole },
+            &prompts,
+        )
+        .await;
+        State::apply_step(
+            state.clone(),
+            "a1",
+            Frame::Ready { vv: String::new() },
             &prompts,
         )
         .await;

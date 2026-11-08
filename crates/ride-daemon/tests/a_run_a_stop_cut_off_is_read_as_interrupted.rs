@@ -86,14 +86,26 @@ where
 
 /// What the document a daemon serves says the agent is doing.
 async fn state_of(home: &std::path::Path, url: &str, agent_id: &str) -> Option<Status> {
+    use futures::StreamExt;
+    use ride_daemon::prompts::Frame;
     let reader = DaemonClient::with_files(RidePaths::new(home.to_path_buf()), url.to_string());
-    let raw = reader
+    let mut opening = reader.prompts.events(agent_id);
+    while let Some(Ok(frame)) = opening.next().await {
+        match frame {
+            Frame::Live { .. } => {}
+            Frame::Update { update } => {
+                reader
+                    .prompts
+                    .apply_update(agent_id, &update)
+                    .await
+                    .unwrap();
+            }
+            Frame::Ready { .. } => break,
+        }
+    }
+    reader
         .prompts
-        .session()
-        .bytes(&ride_daemon::prompts::doc_path(agent_id))
-        .await
-        .expect("the document downloads");
-    ride_runtime::Conversation::open_snapshot(&raw)
+        .view_of(agent_id)
         .expect("the document opens")
         .state()
 }
@@ -125,8 +137,8 @@ async fn a_run_a_stop_cut_off_is_read_as_interrupted() {
         .await
         .expect("the agent is created");
     let id = agent.record.id.clone();
-    client.prompts.pull(&id).await.expect("the agent is read");
     client.select(&id);
+    tokio::time::sleep(Duration::from_millis(300)).await;
     client
         .prompts
         .chat(
@@ -174,8 +186,6 @@ async fn a_run_a_stop_cut_off_is_read_as_interrupted() {
         .await
         .expect("the daemon restarts");
     let url = format!("http://127.0.0.1:{}", daemon.port);
-    let client = DaemonClient::with_files(RidePaths::new(home.path()), url.clone());
-    client.prompts.pull(&id).await.expect("the agent is read");
 
     // The reopened agent says the run is over, and says it in the document —
     // the same one every side reads, so a screen waiting for a reply nobody

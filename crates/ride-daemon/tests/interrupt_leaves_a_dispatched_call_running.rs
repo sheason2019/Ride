@@ -510,11 +510,8 @@ async fn an_interrupted_agent_leaves_its_sub_agents_dispatched_call_running() {
         .await
         .expect("the agent is created");
     let main_id = main.record.id.clone();
-    client
-        .prompts
-        .pull(&main_id)
-        .await
-        .expect("the agent is read");
+    client.select(&main_id);
+    tokio::time::sleep(Duration::from_millis(300)).await;
     client
         .prompts
         .chat(
@@ -575,18 +572,19 @@ async fn an_interrupted_agent_leaves_its_sub_agents_dispatched_call_running() {
     );
 
     // The interfering call, on the same connection, before the stop.
-    let noise = client
+    let noise_client = DaemonClient::with_files(
+        RidePaths::new(home.path()),
+        format!("http://127.0.0.1:{}", daemon.port),
+    );
+    let noise = noise_client
         .agents
         .create("noise", None, None)
         .await
         .expect("the agent is created");
     let noise_id = noise.record.id.clone();
-    client
-        .prompts
-        .pull(&noise_id)
-        .await
-        .expect("the agent is read");
-    client
+    noise_client.select(&noise_id);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    noise_client
         .prompts
         .chat(
             &noise_id,
@@ -652,7 +650,7 @@ async fn an_interrupted_agent_leaves_its_sub_agents_dispatched_call_running() {
 
     // A new call on the same connection, after the stop: it runs and answers
     // whole, not cut, not dropped with the connection's calls.
-    client
+    noise_client
         .prompts
         .chat(
             &noise_id,

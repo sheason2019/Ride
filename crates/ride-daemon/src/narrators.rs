@@ -2,19 +2,19 @@
 //! and the stream of their changes.
 
 use crate::agents::ContextUsage;
-use crate::http::sse::{heard, sse};
+use crate::http::sse::{heard, ws};
 use crate::http::{ApiError, ServeError, Session, SseStream};
+use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{Path, State};
-use axum::response::sse::{Event, Sse};
+use axum::response::Response;
 use axum::routing::{delete, get};
 use axum::{Json, Router};
-use futures::{Stream, StreamExt};
+use futures::StreamExt;
 use reqwest::Method;
 use ride_runtime::store::model::characters;
 use ride_runtime::store::model::{agents, stories};
 use ride_runtime::{Ride, RideError, Status};
 use serde::{Deserialize, Serialize};
-use std::convert::Infallible;
 use std::sync::Arc;
 
 // ---- the shapes both ends exchange ----
@@ -199,14 +199,18 @@ async fn delete_narrator(
 
 async fn changes(
     State(workspace): State<Arc<Ride>>,
-) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ServeError> {
+    upgrade: WebSocketUpgrade,
+) -> Result<Response, ServeError> {
     let changed = heard(workspace.changes.subscribe());
     let first = NarratorChange::Snapshot(every_narrator(&workspace).await?);
     let changes = changed.filter_map(move |id| {
         let workspace = workspace.clone();
         async move { change(&workspace, id).await }
     });
-    Ok(sse(futures::stream::once(async { first }).chain(changes)))
+    Ok(ws(
+        upgrade,
+        futures::stream::once(async { first }).chain(changes),
+    ))
 }
 
 async fn change(workspace: &Ride, id: String) -> Option<NarratorChange> {

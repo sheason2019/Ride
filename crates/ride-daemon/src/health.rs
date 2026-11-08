@@ -5,15 +5,15 @@
 //! peers.
 
 use crate::credential::{AuthState, auth_middleware};
-use crate::http::sse::sse;
+use crate::http::sse::ws;
 use crate::http::{Session, SseStream};
 use axum::Router;
 use axum::extract::State;
-use axum::response::sse::{Event, Sse};
+use axum::extract::ws::WebSocketUpgrade;
+use axum::response::Response;
 use axum::routing::get;
 use futures::Stream;
 use serde::{Deserialize, Serialize};
-use std::convert::Infallible;
 use std::sync::Arc;
 use sysinfo::{Pid, ProcessesToUpdate, System};
 use tokio::sync::watch;
@@ -185,10 +185,8 @@ pub(crate) fn router(auth: AuthState) -> Router {
         .with_state(ResourceHub::new())
 }
 
-async fn events(
-    State(hub): State<Arc<ResourceHub>>,
-) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    sse(hub.snapshots())
+async fn events(State(hub): State<Arc<ResourceHub>>, upgrade: WebSocketUpgrade) -> Response {
+    ws(upgrade, hub.snapshots())
 }
 
 // ---- the dialing end ----

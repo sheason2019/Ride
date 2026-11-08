@@ -102,38 +102,42 @@ fn user_words(records: &[Record]) -> Vec<String> {
         .collect()
 }
 
-/// The entries the conversation document's inbox holds, read whole by a
-/// pull: ids and their taken marks.
-async fn held_inbox(home: &std::path::Path, url: &str, agent_id: &str) -> Vec<(String, bool)> {
+/// Reads the whole conversation document of `agent_id` over its stream.
+async fn read_doc(home: &std::path::Path, url: &str, agent_id: &str) -> Conversation {
+    use futures::StreamExt;
+    use ride_daemon::prompts::Frame;
     let reader = DaemonClient::with_files(RidePaths::new(home.to_path_buf()), url.to_string());
-    // The document is pulled by its own request now — the stream names the
-    // version and never carries the bytes — so a reader that wants it whole
-    // asks for it with no version and reads what comes back.
-    let raw = reader
+    let mut opening = reader.prompts.events(agent_id);
+    while let Some(Ok(frame)) = opening.next().await {
+        match frame {
+            Frame::Live { .. } => {}
+            Frame::Update { update } => {
+                reader
+                    .prompts
+                    .apply_update(agent_id, &update)
+                    .await
+                    .unwrap();
+            }
+            Frame::Ready { .. } => break,
+        }
+    }
+    reader
         .prompts
-        .session()
-        .bytes(&ride_daemon::prompts::doc_path(agent_id))
+        .view_of(agent_id)
+        .expect("the document opens")
+}
+
+async fn held_inbox(home: &std::path::Path, url: &str, agent_id: &str) -> Vec<(String, bool)> {
+    read_doc(home, url, agent_id)
         .await
-        .expect("the document downloads");
-    let view = Conversation::open_snapshot(&raw).expect("the document opens");
-    view.inbox()
+        .inbox()
         .iter()
         .map(|entry| (entry.id.to_string(), entry.taken.is_some()))
         .collect()
 }
 
-/// The records the conversation document holds, read whole by a pull.
 async fn held_records(home: &std::path::Path, url: &str, agent_id: &str) -> Vec<Record> {
-    let reader = DaemonClient::with_files(RidePaths::new(home.to_path_buf()), url.to_string());
-    let raw = reader
-        .prompts
-        .session()
-        .bytes(&ride_daemon::prompts::doc_path(agent_id))
-        .await
-        .expect("the document downloads");
-    Conversation::open_snapshot(&raw)
-        .expect("the document opens")
-        .entries()
+    read_doc(home, url, agent_id).await.entries()
 }
 
 async fn wait_for<F, Fut>(mut check: F, what: &str, within: Duration)
@@ -187,24 +191,14 @@ async fn a_message_walked_across_the_timer_pass_is_answered_once() {
     let url = format!("http://127.0.0.1:{}", daemon.port);
     let client = DaemonClient::with_files(RidePaths::new(home.path()), url.clone());
 
-    // The user's agent, read into this client's own copy and selected, the
-    // way a screen holds it: the stream that carries each append to the
-    // daemon opens here.
     let main = client
         .agents
         .create("main", None, None)
         .await
         .expect("the agent is created");
     let main_id = main.record.id.clone();
-    client
-        .prompts
-        .pull(&main_id)
-        .await
-        .expect("the agent is read");
     client.select(&main_id);
 
-    // Side agents the workspace holds open: the timer's pass walks them all,
-    // so it is busy when the next append of this test arrives.
     let mut sides = Vec::new();
     for index in 0..3 {
         let side = client
@@ -212,13 +206,7 @@ async fn a_message_walked_across_the_timer_pass_is_answered_once() {
             .create(&format!("side-{index}"), None, None)
             .await
             .expect("a side agent is created");
-        let side_id = side.record.id.clone();
-        client
-            .prompts
-            .pull(&side_id)
-            .await
-            .expect("the side agent is read");
-        sides.push(side_id);
+        sides.push(side.record.id);
     }
 
     // The words the records of the client's copy hold.
@@ -346,12 +334,8 @@ async fn a_message_sent_alone_is_answered_once() {
         .await
         .expect("the agent is created");
     let main_id = main.record.id.clone();
-    client
-        .prompts
-        .pull(&main_id)
-        .await
-        .expect("the agent is read");
     client.select(&main_id);
+    tokio::time::sleep(Duration::from_millis(300)).await;
 
     let records = |home: &std::path::Path, url: &str, main: &str| {
         let home = home.to_path_buf();

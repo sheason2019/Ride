@@ -10,15 +10,14 @@
 //! connection and the delivery belong to [`Connections`].
 
 use std::collections::HashMap;
-use std::convert::Infallible;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use axum::Json;
 use axum::body::Body;
+use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use futures::stream::{self, Stream, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -27,7 +26,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use uuid::Uuid;
 
 use super::{CONNECT_ID_HEADER, Call, Frame, FrameStream, Message, Request};
-use crate::http::sse::sse;
+use crate::http::sse::ws;
 
 /// Why a reply frame was not accepted: no live call has that task id. A task
 /// id is drawn at random and sent only down its connection's feed, so knowing
@@ -427,7 +426,8 @@ pub(super) async fn dispatch(
     State(connections): State<Connections>,
     headers: HeaderMap,
     Query(feed): Query<Feed>,
-) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, (StatusCode, &'static str)> {
+    upgrade: WebSocketUpgrade,
+) -> Result<Response, (StatusCode, &'static str)> {
     let connect_id = headers
         .get(CONNECT_ID_HEADER)
         .and_then(|value| value.to_str().ok())
@@ -441,12 +441,15 @@ pub(super) async fn dispatch(
         &feed.arch,
         &feed.default_cwd,
     );
-    Ok(sse(async_stream::stream! {
-        let _attachment = attachment;
-        while let Some(message) = inbox.recv().await {
-            yield message;
-        }
-    }))
+    Ok(ws(
+        upgrade,
+        async_stream::stream! {
+            let _attachment = attachment;
+            while let Some(message) = inbox.recv().await {
+                yield message;
+            }
+        },
+    ))
 }
 
 /// A heartbeat from a connection's client: the feed is alive, its word is

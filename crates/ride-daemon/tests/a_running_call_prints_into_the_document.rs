@@ -193,14 +193,26 @@ where
 
 /// The whole conversation the daemon serves, as its document holds it.
 async fn records_of(home: &std::path::Path, url: &str, agent_id: &str) -> Vec<prompts::Model> {
+    use futures::StreamExt;
+    use ride_daemon::prompts::Frame;
     let reader = DaemonClient::with_files(RidePaths::new(home.to_path_buf()), url.to_string());
-    let raw = reader
+    let mut opening = reader.prompts.events(agent_id);
+    while let Some(Ok(frame)) = opening.next().await {
+        match frame {
+            Frame::Live { .. } => {}
+            Frame::Update { update } => {
+                reader
+                    .prompts
+                    .apply_update(agent_id, &update)
+                    .await
+                    .unwrap();
+            }
+            Frame::Ready { .. } => break,
+        }
+    }
+    reader
         .prompts
-        .session()
-        .bytes(&ride_daemon::prompts::doc_path(agent_id))
-        .await
-        .expect("the document downloads");
-    ride_runtime::Conversation::open_snapshot(&raw)
+        .view_of(agent_id)
         .expect("the document opens")
         .entries()
 }
@@ -261,8 +273,8 @@ async fn a_call_that_is_still_running_prints_into_the_document() {
         .await
         .expect("the agent is created");
     let id = agent.record.id.clone();
-    client.prompts.pull(&id).await.expect("the agent is read");
     client.select(&id);
+    tokio::time::sleep(Duration::from_millis(300)).await;
     client
         .prompts
         .chat(
