@@ -262,7 +262,7 @@ mod tests {
             });
         }
         view.rebuild_buffer();
-        assert_eq!(view.history_list().row_ids(), vec![uid(1), uid(2)]);
+        assert_eq!(view.history_list().row_ids(), vec![0, 1]);
 
         history.send_modify(|h| {
             *h = Some(ride_daemon::prompts::history_of(&[
@@ -271,7 +271,7 @@ mod tests {
             ]));
         });
         view.rebuild_buffer();
-        assert_eq!(view.history_list().row_ids(), vec![uid(1), uid(2)]);
+        assert_eq!(view.history_list().row_ids(), vec![0, 1]);
     }
 
     #[test]
@@ -315,7 +315,7 @@ mod tests {
         chat.set_viewport(8, 80);
         chat.rebuild_buffer();
         let top = chat.chat_scroll().top_line();
-        let header = chat.history_list().row_range(uid(11)).unwrap().start;
+        let header = chat.history_list().row_range(10).unwrap().start;
         let before = chat.history_list().total_lines();
         chat.click_thinking(0, 8);
         chat.rebuild_buffer();

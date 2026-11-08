@@ -14,7 +14,6 @@ use ride_daemon::prompts::Replica;
 use ride_daemon::view::{self, ChatPart, ChatRow, Running};
 use ride_runtime::store::model::prompts;
 use ride_runtime::{Prompt, State};
-use uuid::Uuid;
 
 use crate::text::{CONTENT_PAD, LEAD, blank_line, lead_span, with_edge, wrapped};
 use crate::theme::{BG, ERROR_FG};
@@ -22,10 +21,12 @@ use crate::theme::{BG, ERROR_FG};
 const MSG_GAP: usize = 1;
 
 /// The row of the help card the client shows on its own.
-pub(crate) const HELP_ID: Uuid = Uuid::from_u128(u128::MAX - 1);
+/// The help card's key in the row order: a place no record can hold.
+pub(crate) const HELP_ROW: usize = usize::MAX - 1;
 
 /// The row of the MCP servers card `/mcp` shows.
-pub(crate) const MCP_ID: Uuid = Uuid::from_u128(u128::MAX - 2);
+/// The mcp card's key, the same: past every record's place.
+pub(crate) const MCP_ROW: usize = usize::MAX - 2;
 
 /// What the chat shows, in order: the history, the answer being written as
 /// its last record, then the help card.
@@ -95,8 +96,10 @@ pub struct HistoryList {
     /// Extra lines requested above `first_loaded` by an upward scroll.
     extra_above: usize,
     doc_view: Option<ride_runtime::Conversation>,
-    /// Ordered visible rows in `first_loaded..total` with their line ranges and rendered buffers.
-    ordered: Vec<(Uuid, std::ops::Range<usize>, RenderedRow)>,
+    /// Ordered visible rows in `first_loaded..total` with their line ranges and rendered buffers:
+    /// keyed by the row's place in the document's order, which only ever
+    /// grows or loses its tail — a key stays the row's while it lives.
+    ordered: Vec<(usize, std::ops::Range<usize>, RenderedRow)>,
     total_lines: usize,
     pub dirty: bool,
     width: usize,
@@ -105,11 +108,11 @@ pub struct HistoryList {
     cached_help: Option<(HelpCard, RenderedRow)>,
     cached_mcp: Option<(McpCard, RenderedRow)>,
     /// Which thoughts the reader unfolded, by the row and block they stand at.
-    thinking_overrides: HashMap<(Uuid, usize), bool>,
-    thinking_headers: Vec<(usize, Uuid, usize)>,
+    thinking_overrides: HashMap<(usize, usize), bool>,
+    thinking_headers: Vec<(usize, usize, usize)>,
     /// The same for the cards of tool calls.
-    tool_overrides: HashMap<(Uuid, usize), bool>,
-    tool_headers: Vec<(usize, Uuid, usize)>,
+    tool_overrides: HashMap<(usize, usize), bool>,
+    tool_headers: Vec<(usize, usize, usize)>,
 }
 
 impl Default for HistoryList {
@@ -166,7 +169,7 @@ impl HistoryList {
     /// `viewport_height` from `top_row`.
     pub fn needs_more_for(
         &self,
-        top_row: Option<Uuid>,
+        top_row: Option<usize>,
         lines_from_top: usize,
         viewport_height: usize,
     ) -> bool {
@@ -175,7 +178,7 @@ impl HistoryList {
         }
         match top_row {
             None => self.total_lines < viewport_height.saturating_add(8),
-            Some(id) => match self.resolve_top(id, lines_from_top) {
+            Some(row) => match self.resolve_top(row, lines_from_top) {
                 Some(top) => top < 4,
                 None => true,
             },
@@ -184,33 +187,42 @@ impl HistoryList {
 
     /// One tool card's header, clicked: it alone turns over.
     pub fn toggle_tool_at(&mut self, line: usize) -> bool {
-        let Some(&(_, id, block)) = self.tool_headers.iter().find(|(at, _, _)| *at == line) else {
+        let at = self.tool_headers.partition_point(|(at, _, _)| *at < line);
+        let Some(&(_, row, block)) = self
+            .tool_headers
+            .get(at)
+            .filter(|(found, _, _)| *found == line)
+        else {
             return false;
         };
-        let open = self.tool_overrides.entry((id, block)).or_insert(false);
+        let open = self.tool_overrides.entry((row, block)).or_insert(false);
         *open = !*open;
-        self.invalidate_id(id);
+        self.invalidate_row(row);
         self.dirty = true;
         true
     }
 
     pub fn toggle_thinking_at(&mut self, line: usize) -> bool {
-        let Some(&(_, id, block)) = self.thinking_headers.iter().find(|(at, _, _)| *at == line)
+        let at = self
+            .thinking_headers
+            .partition_point(|(at, _, _)| *at < line);
+        let Some(&(_, row, block)) = self
+            .thinking_headers
+            .get(at)
+            .filter(|(found, _, _)| *found == line)
         else {
             return false;
         };
-        let open = self.thinking_overrides.entry((id, block)).or_insert(false);
+        let open = self.thinking_overrides.entry((row, block)).or_insert(false);
         *open = !*open;
-        self.invalidate_id(id);
+        self.invalidate_row(row);
         self.dirty = true;
         true
     }
 
-    fn invalidate_id(&mut self, id: Uuid) {
-        for slot in self.slots.iter_mut().flatten() {
-            if slot.record.id == id {
-                slot.rendered = None;
-            }
+    fn invalidate_row(&mut self, row: usize) {
+        if let Some(Some(slot)) = self.slots.get_mut(row) {
+            slot.rendered = None;
         }
     }
 
@@ -227,7 +239,7 @@ impl HistoryList {
         rows: &Rows,
         width: usize,
         viewport_height: usize,
-        anchor_row: Option<Uuid>,
+        anchor_row: Option<usize>,
     ) {
         if self.width != width {
             for slot in self.slots.iter_mut().flatten() {
@@ -332,11 +344,10 @@ impl HistoryList {
             // Step 2: If an anchor_row is given (or `extra_above > 0`), walk backwards
             // from `first_loaded` until `anchor_row` is found and `extra_above` lines
             // above `first_loaded` (or above `anchor_row`) are materialized.
-            let mut need_anchor = anchor_row.is_some_and(|id| {
-                !self.slots[self.first_loaded..total]
-                    .iter()
-                    .flatten()
-                    .any(|s| s.is_row && s.record.id == id)
+            let mut need_anchor = anchor_row.is_some_and(|row| {
+                self.slots
+                    .get(row)
+                    .is_none_or(|s| s.as_ref().is_none_or(|slot| !slot.is_row))
             });
             let mut extra = self.extra_above;
             self.extra_above = 0;
@@ -376,7 +387,7 @@ impl HistoryList {
                 if let Some(Some(slot)) = self.slots.get(idx)
                     && slot.is_row
                 {
-                    if Some(slot.record.id) == anchor_row {
+                    if Some(idx) == anchor_row {
                         need_anchor = false;
                     }
                     if !need_anchor && lines > 0 {
@@ -392,12 +403,13 @@ impl HistoryList {
         self.tool_headers.clear();
 
         let gap = self.gap;
-        for slot in self
+        for (offset, slot) in self
             .slots
             .get(self.first_loaded..total)
             .into_iter()
             .flatten()
-            .flatten()
+            .enumerate()
+            .filter_map(|(i, slot)| slot.as_ref().map(|slot| (i, slot)))
         {
             if !slot.is_row {
                 continue;
@@ -410,7 +422,7 @@ impl HistoryList {
                 &mut self.total_lines,
                 &mut self.thinking_headers,
                 &mut self.tool_headers,
-                slot.record.id,
+                self.first_loaded + offset,
                 rendered.clone(),
                 gap,
             );
@@ -430,7 +442,7 @@ impl HistoryList {
                 &mut self.total_lines,
                 &mut self.thinking_headers,
                 &mut self.tool_headers,
-                HELP_ID,
+                HELP_ROW,
                 rendered,
                 gap,
             );
@@ -449,7 +461,7 @@ impl HistoryList {
                 &mut self.total_lines,
                 &mut self.thinking_headers,
                 &mut self.tool_headers,
-                MCP_ID,
+                MCP_ROW,
                 rendered,
                 gap,
             );
@@ -461,8 +473,8 @@ impl HistoryList {
     }
 
     #[cfg(test)]
-    pub fn row_ids(&self) -> Vec<Uuid> {
-        self.ordered.iter().map(|(id, _, _)| *id).collect()
+    pub fn row_ids(&self) -> Vec<usize> {
+        self.ordered.iter().map(|(key, _, _)| *key).collect()
     }
 
     /// How many slots have been decoded from Loro so far.
@@ -511,23 +523,29 @@ impl HistoryList {
         self.width
     }
 
-    pub fn resolve_top(&self, top_row: Uuid, lines_from_top: usize) -> Option<usize> {
-        let (_, range, _) = self.ordered.iter().find(|(id, _, _)| *id == top_row)?;
+    pub fn resolve_top(&self, top_row: usize, lines_from_top: usize) -> Option<usize> {
+        // The keys rise with the rows, so the place is found by halving.
+        let at = self.ordered.partition_point(|(key, _, _)| *key < top_row);
+        let (_, range, _) = self.ordered.get(at).filter(|(key, _, _)| *key == top_row)?;
         Some(range.start + lines_from_top.min(range.len().saturating_sub(1)))
     }
 
-    pub fn visible_rows(&self, top_line: usize, bottom_line: usize) -> Vec<Uuid> {
-        self.ordered
+    pub fn visible_rows(&self, top_line: usize, bottom_line: usize) -> Vec<usize> {
+        let from = self
+            .ordered
+            .partition_point(|(_, range, _)| range.end <= top_line);
+        self.ordered[from..]
             .iter()
-            .filter(|(_, range, _)| range.start < bottom_line && range.end > top_line)
+            .take_while(|(_, range, _)| range.start < bottom_line)
             .map(|(id, _, _)| *id)
             .collect()
     }
 
-    pub fn row_range(&self, row: Uuid) -> Option<&std::ops::Range<usize>> {
+    pub fn row_range(&self, row: usize) -> Option<&std::ops::Range<usize>> {
+        let at = self.ordered.partition_point(|(key, _, _)| *key < row);
         self.ordered
-            .iter()
-            .find(|(id, _, _)| *id == row)
+            .get(at)
+            .filter(|(key, _, _)| *key == row)
             .map(|(_, r, _)| r)
     }
 }
@@ -622,7 +640,14 @@ fn ensure_slot_rendered(
                 .collect::<Vec<_>>()
                 .join("\n")
         });
-        slot.rendered = Some(row_lines(&row, width, is_story, prompt.as_deref(), folds));
+        slot.rendered = Some(row_lines(
+            &row,
+            index,
+            width,
+            is_story,
+            prompt.as_deref(),
+            folds,
+        ));
         slot.was_last = last;
         slot.was_waiting = waiting;
     }
@@ -630,11 +655,11 @@ fn ensure_slot_rendered(
 }
 
 fn push_rendered(
-    ordered: &mut Vec<(Uuid, std::ops::Range<usize>, RenderedRow)>,
+    ordered: &mut Vec<(usize, std::ops::Range<usize>, RenderedRow)>,
     total_lines: &mut usize,
-    thinking_headers: &mut Vec<(usize, Uuid, usize)>,
-    tool_headers: &mut Vec<(usize, Uuid, usize)>,
-    id: Uuid,
+    thinking_headers: &mut Vec<(usize, usize, usize)>,
+    tool_headers: &mut Vec<(usize, usize, usize)>,
+    key: usize,
     rendered: RenderedRow,
     gap: usize,
 ) {
@@ -647,30 +672,30 @@ fn push_rendered(
         rendered
             .thinking_headers
             .iter()
-            .map(|&(line, block)| (start + line, id, block)),
+            .map(|&(line, block)| (start + line, key, block)),
     );
     tool_headers.extend(
         rendered
             .tool_headers
             .iter()
-            .map(|&(line, block)| (start + line, id, block)),
+            .map(|&(line, block)| (start + line, key, block)),
     );
-    ordered.push((id, start..end, rendered));
+    ordered.push((key, start..end, rendered));
     *total_lines = end;
 }
 
 /// Which of a row's blocks are unfolded, as this list decided them.
 struct Folds<'a> {
-    thinking: &'a HashMap<(Uuid, usize), bool>,
-    tool: &'a HashMap<(Uuid, usize), bool>,
+    thinking: &'a HashMap<(usize, usize), bool>,
+    tool: &'a HashMap<(usize, usize), bool>,
 }
 
 impl Folds<'_> {
     /// Whether the block at `id`/`block` is unfolded: a block nobody turned
     /// over is folded, and each one is turned on its own.
-    fn is_open(&self, id: Uuid, block: usize, thinking: bool) -> bool {
+    fn is_open(&self, row: usize, block: usize, thinking: bool) -> bool {
         let overrides = if thinking { self.thinking } else { self.tool };
-        overrides.get(&(id, block)).copied().unwrap_or(false)
+        overrides.get(&(row, block)).copied().unwrap_or(false)
     }
 }
 
@@ -678,6 +703,7 @@ impl Folds<'_> {
 /// card for each tool call, its questions and its notices.
 fn row_lines(
     row: &ChatRow,
+    key: usize,
     width: usize,
     is_story: bool,
     user_text: Option<&str>,
@@ -738,12 +764,18 @@ fn row_lines(
             }
             lines.into()
         }
-        _ => answer_lines(row, width, is_story, folds),
+        _ => answer_lines(row, key, width, is_story, folds),
     }
 }
 
 /// An answer, written or being written: its parts, separated by a blank line.
-fn answer_lines(row: &ChatRow, width: usize, is_story: bool, folds: &Folds<'_>) -> RenderedRow {
+fn answer_lines(
+    row: &ChatRow,
+    key: usize,
+    width: usize,
+    is_story: bool,
+    folds: &Folds<'_>,
+) -> RenderedRow {
     let mut out_lines = Vec::new();
     let mut thinking_headers = Vec::new();
     let mut tool_headers = Vec::new();
@@ -764,14 +796,10 @@ fn answer_lines(row: &ChatRow, width: usize, is_story: bool, folds: &Folds<'_>) 
             }
             "say" => say_lines(part, row.live, width),
             "thinking" => {
-                let opened = folds.is_open(
-                    Uuid::parse_str(&row.id).unwrap_or_default(),
-                    part.block.unwrap_or(0) as usize,
-                    true,
-                );
+                let opened = folds.is_open(key, part.block.unwrap_or(0) as usize, true);
                 crate::chat::thinking_block::lines(part, width, opened, row.live)
             }
-            "tool" => tool_lines(part, width, row, folds),
+            "tool" => tool_lines(part, key, width, folds),
             "ask" => ask_lines(part, width),
             "image" => vec![placeholder("[image]")],
             "file" => vec![placeholder(&file_placeholder(part))],
@@ -842,17 +870,8 @@ fn say_lines(part: &ChatPart, live: bool, width: usize) -> Vec<Line<'static>> {
 
 /// A tool call, as the view shaped it: what it was, what it said, and what
 /// came back — a header that folds, and the account behind it.
-fn tool_lines(
-    part: &ChatPart,
-    width: usize,
-    row: &ChatRow,
-    folds: &Folds<'_>,
-) -> Vec<Line<'static>> {
-    let open = folds.is_open(
-        Uuid::parse_str(&row.id).unwrap_or_default(),
-        part.block.unwrap_or(0) as usize,
-        false,
-    );
+fn tool_lines(part: &ChatPart, key: usize, width: usize, folds: &Folds<'_>) -> Vec<Line<'static>> {
+    let open = folds.is_open(key, part.block.unwrap_or(0) as usize, false);
     ToolView::from(part).lines(width, open)
 }
 
@@ -946,6 +965,7 @@ pub(crate) mod fixtures {
     use chrono::{DateTime, Utc};
     use ride_ai::ContentBlock;
     use ride_runtime::store::model::prompts;
+    use uuid::Uuid;
 
     /// A stable test id: uuid order follows the number.
     pub fn uid(n: u128) -> Uuid {
@@ -1053,7 +1073,7 @@ mod tests {
     #[test]
     fn rebuild_produces_flat_lines_and_spans() {
         let buf = build(&[user(1, "hello"), assistant(2, text("world"))], "");
-        assert_eq!(buf.row_ids(), vec![uid(1), uid(2)]);
+        assert_eq!(buf.row_ids(), vec![0, 1]);
         assert_eq!(buf.ordered[0].1.end, buf.ordered[1].1.start);
     }
 
@@ -1070,7 +1090,7 @@ mod tests {
     #[test]
     fn the_answer_being_written_follows_the_history() {
         let buf = build(&[user(1, "hi")], "partial");
-        assert_eq!(buf.row_ids(), vec![uid(1), uid(WRITING)]);
+        assert_eq!(buf.row_ids(), vec![0, 1]);
         assert!(all_text(&buf).contains("partial"));
     }
 
@@ -1104,11 +1124,7 @@ mod tests {
             ),
         );
         let buf = build(&[call, result], "");
-        assert_eq!(
-            buf.row_ids(),
-            vec![uid(1)],
-            "the result renders in the card"
-        );
+        assert_eq!(buf.row_ids(), vec![0], "the result renders in the card");
         let text = all_text(&buf);
         assert!(text.contains("echo hi"), "tool title renders: {text}");
     }
@@ -1140,7 +1156,7 @@ mod tests {
         let buf = build(&[call, result], "");
         assert_eq!(
             buf.row_ids(),
-            vec![uid(1)],
+            vec![0],
             "a running call is drawn once, in its own card"
         );
     }

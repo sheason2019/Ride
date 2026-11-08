@@ -1,8 +1,7 @@
-use uuid::Uuid;
-
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ChatScroll {
-    top_row: Option<Uuid>,
+    /// The row the top line stands on, by its place in the order.
+    top_row: Option<usize>,
 
     lines_from_top: usize,
 
@@ -43,10 +42,10 @@ impl ChatScroll {
 
     /// Hold the visible top while a row changes height.
     pub fn anchor_line(&mut self, line: usize, buffer: &crate::chat::history_list::HistoryList) {
-        if let Some(&id) = buffer.visible_rows(line, line + 1).first()
-            && let Some(r) = buffer.row_range(id)
+        if let Some(&row) = buffer.visible_rows(line, line + 1).first()
+            && let Some(r) = buffer.row_range(row)
         {
-            self.top_row = Some(id);
+            self.top_row = Some(row);
             self.lines_from_top = line.saturating_sub(r.start);
         } else {
             self.top_row = None;
@@ -75,8 +74,8 @@ impl ChatScroll {
         }
         let max_top = total_lines.saturating_sub(height);
         match self.top_row {
-            Some(id) => buffer
-                .resolve_top(id, self.lines_from_top)
+            Some(row) => buffer
+                .resolve_top(row, self.lines_from_top)
                 .map(|top| top.min(max_top))
                 .unwrap_or(max_top),
             None => max_top,
@@ -87,7 +86,7 @@ impl ChatScroll {
         self.cached_top_line
     }
 
-    pub fn top_row_id(&self) -> Option<Uuid> {
+    pub fn top_row_id(&self) -> Option<usize> {
         self.top_row
     }
 
