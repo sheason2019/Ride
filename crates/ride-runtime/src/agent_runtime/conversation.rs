@@ -151,8 +151,8 @@ pub struct Conversation {
     /// that rewrites the snapshot. Held for the conversation's life; dropped
     /// with it, the watching stops.
     persist_watch: Option<loro::Subscription>,
-    /// How a caller waits for the watching task to catch up: a flush rides the
-    /// same channel the commits wake. None for a copy with nothing to keep.
+    ///How a test waits for the watching task to catch up.
+    #[cfg(test)]
     persist_tx: Option<tokio::sync::mpsc::UnboundedSender<PersistMsg>>,
     /// The record being written and the block of it that is streaming: the
     /// containers themselves, held rather than looked for. A token goes into
@@ -168,6 +168,7 @@ impl Clone for Conversation {
             // The watch belongs to the original: a clone shares the document,
             // not the subscription that writes it out.
             persist_watch: None,
+            #[cfg(test)]
             persist_tx: None,
             open: self.open.clone(),
         }
@@ -262,6 +263,7 @@ fn write_snapshot_sync(doc: &LoroDoc, dir: &Path) -> Result<(), RideError> {
 enum PersistMsg {
     Immediate,
     Windowed,
+    #[cfg(test)]
     Flush(tokio::sync::oneshot::Sender<()>),
 }
 
@@ -283,6 +285,7 @@ impl Conversation {
             doc: Arc::new(doc),
             dir: None,
             persist_watch: None,
+            #[cfg(test)]
             persist_tx: None,
             open: Arc::default(),
         })
@@ -316,6 +319,7 @@ impl Conversation {
             doc: Arc::new(doc),
             dir: Some(dir),
             persist_watch: None,
+            #[cfg(test)]
             persist_tx: None,
             open: Arc::default(),
         };
@@ -765,20 +769,6 @@ impl Conversation {
         self.doc.subscribe_root(Arc::new(move |_| wake()))
     }
 
-    /// Tells `wake` only when this side wrote: not when an import landed.
-    ///
-    /// A stream sends what this document wrote. What arrived from the other
-    /// end is already on both sides, and sending it back is an echo that can
-    /// orbit. `triggered_by` is the whole of the test — no sequence number,
-    /// no record of what was sent, nothing to keep in step.
-    pub(crate) fn subscribe_local(&self, wake: impl Fn() + Send + Sync + 'static) -> Subscription {
-        self.doc.subscribe_root(Arc::new(move |event| {
-            if event.triggered_by == loro::EventTriggerKind::Local {
-                wake();
-            }
-        }))
-    }
-
     /// The version this conversation stands at, as its document has it.
     pub fn version_now(&self) -> loro::VersionVector {
         self.doc.oplog_vv()
@@ -888,18 +878,6 @@ impl Conversation {
             .map_err(|err| RideError::Corrupt(format!("inbox update: {err}")))
     }
 
-    /// Takes every entry out of the conversation's inbox: what a rewind
-    /// leaves behind — the waiting the revert put back, the taken no take-in
-    /// will ever remove — so no pass re-sends a message the editor now holds.
-    pub(crate) async fn inbox_clear(&self) -> Result<(), RideError> {
-        let len = self.doc.get_list(INBOX).len();
-        if len > 0 {
-            self.doc.get_list(INBOX).delete(0, len).map_err(corrupt)?;
-        }
-        self.doc.commit();
-        Ok(())
-    }
-
     /// Marks the message `id` taken by the agent, at `at`: the entry stays
     /// where it stands, waiting only for the take-in that turns it into a
     /// record — which is the write that takes it out. Nothing marked when
@@ -994,7 +972,10 @@ impl Conversation {
             return;
         };
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        #[cfg(test)]
         let waking = tx.clone();
+        #[cfg(not(test))]
+        let waking = tx;
         let watch = self.doc.subscribe_root(Arc::new(move |event| {
             let streaming = event
                 .events
@@ -1007,20 +988,24 @@ impl Conversation {
             });
         }));
         self.persist_watch = Some(watch);
-        self.persist_tx = Some(tx);
+        #[cfg(test)]
+        {
+            self.persist_tx = Some(tx);
+        }
         let doc = self.doc.clone();
         tokio::spawn(async move {
             let mut dirty = false;
             let mut written: Option<Instant> = None;
+            #[cfg(test)]
             let mut flushes: Vec<tokio::sync::oneshot::Sender<()>> = Vec::new();
             loop {
-                let due = dirty
-                    .then(|| {
-                        written
-                            .map(|at| at + SNAPSHOT_WINDOW)
-                            .unwrap_or_else(Instant::now)
-                    })
-                    .filter(|_| flushes.is_empty());
+                let due = dirty.then(|| {
+                    written
+                        .map(|at| at + SNAPSHOT_WINDOW)
+                        .unwrap_or_else(Instant::now)
+                });
+                #[cfg(test)]
+                let due = due.filter(|_| flushes.is_empty());
                 let write_now = tokio::select! {
                     msg = rx.recv() => match msg {
                         Some(first) => {
@@ -1029,6 +1014,7 @@ impl Conversation {
                                 match m {
                                     PersistMsg::Immediate => { dirty = true; immediate = true; }
                                     PersistMsg::Windowed => dirty = true,
+                                    #[cfg(test)]
                                     PersistMsg::Flush(done) => { flushes.push(done); immediate = true; }
                                 }
                             }
@@ -1061,6 +1047,7 @@ impl Conversation {
                         }
                     }
                 }
+                #[cfg(test)]
                 for done in flushes.drain(..) {
                     let _ = done.send(());
                 }
@@ -1071,6 +1058,7 @@ impl Conversation {
     /// Waits until the watching task has written every commit so far into the
     /// snapshot: what a caller that reads the conversation back from disk (a
     /// reopen, a test) asks before it does. The writes themselves never wait.
+    #[cfg(test)]
     pub(crate) async fn persisted(&self) {
         let Some(tx) = &self.persist_tx else {
             return;
@@ -1229,17 +1217,6 @@ impl Conversation {
         inbox_position_of(&self.doc, id)
     }
 
-    /// The conversation `snapshot` holds, migrated to the shape this version
-    /// writes: what a document read from an older build needs before it can be
-    /// drawn. Answers the bytes as they now stand.
-    pub fn migrate(snapshot: &[u8], dir: impl AsRef<Path>) -> Result<Vec<u8>, RideError> {
-        let doc = LoroDoc::new();
-        doc.import(snapshot)
-            .map_err(|err| RideError::Corrupt(format!("conversation snapshot: {err}")))?;
-        migrate_sequence(&doc, Some(dir.as_ref()))?;
-        doc.export(ExportMode::Snapshot)
-            .map_err(|err| RideError::Corrupt(format!("conversation export: {err}")))
-    }
     /// Applies the history the daemon sent since what is held, answering the
     /// version it landed at: what the sender holds, so a push can aim past it.
     pub fn apply(&self, update: &[u8]) -> Result<loro::VersionVector, RideError> {
@@ -1263,10 +1240,6 @@ impl Conversation {
     /// reading them all would build the entries to count them.
     pub fn inbox_count(&self) -> usize {
         self.doc.get_list(INBOX).len()
-    }
-    /// Whether the message `id` still waits in this copy's inbox.
-    pub fn inbox_holds(&self, id: &str) -> bool {
-        inbox_position_of(&self.doc, id).is_some()
     }
     /// Takes the newest entry not yet taken out of the inbox, naming the
     /// entry and the history the removal wrote: none when every entry waits
@@ -3428,7 +3401,6 @@ mod tests {
         // message as gone, on disk as much as in memory.
         let reopened = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
         assert!(reopened.inbox().is_empty());
-        assert!(!reopened.inbox_holds(&entry.id.to_string()));
 
         conversation.persisted().await;
         let reopened = Conversation::open(dir.path()).await.unwrap();

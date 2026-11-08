@@ -74,13 +74,6 @@ pub enum Frame {
     Full,
 }
 
-impl Frame {
-    /// The frame as it travels: text, since every frame is JSON.
-    pub fn text(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string(self)
-    }
-}
-
 /// The path a document is read from and written to.
 ///
 /// There is one of it: what a client lacks and what it holds both travel as
@@ -738,10 +731,6 @@ impl Replica {
         &self.view
     }
 
-    /// What the agent is doing right now, as the store was last read.
-    pub fn state(&self) -> &ride_runtime::LiveState {
-        &self.state
-    }
     /// Says what the agent is doing, for a caller that reads the copy without
     /// a daemon to tell it.
     pub fn set_state(&mut self, state: ride_runtime::LiveState) {
@@ -770,7 +759,6 @@ impl Replica {
             self.status().is_busy(),
             self.state.waiting.is_some()
         );
-        let _ = write!(stamp, "{}|", self.view.inbox_count());
         stamp
     }
 

@@ -249,7 +249,16 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(narrator.history().ids().await.unwrap(), [spoken]);
+        assert_eq!(
+            narrator
+                .history()
+                .entries()
+                .await
+                .iter()
+                .map(|r| r.id)
+                .collect::<Vec<_>>(),
+            [spoken]
+        );
     }
 
     #[tokio::test]

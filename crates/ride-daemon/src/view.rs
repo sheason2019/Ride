@@ -912,17 +912,6 @@ fn tool_json(result: &Value) -> Value {
     Value::Null
 }
 
-/// The text a record's prompt carries, its content blocks joined: what a
-/// picker shows of a message, and what goes back into a composer.
-pub fn prompt_text(record: &prompts::Model) -> String {
-    let ride_runtime::Prompt::Provider(prompt) = &record.prompt else {
-        return String::new();
-    };
-    blocks_text(&prompt.content)
-}
-
-/// The first message among `records` a rewind took out: what a composer
-/// starts again with.
 /// The media sizes a markdown part places, as the map a screen looks a
 /// reference up in. Only an image's pixels reserve a box; a plain file's
 /// bytes stay with the file part that carries them.

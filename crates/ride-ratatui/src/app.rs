@@ -248,8 +248,6 @@ impl App {
         self.composer.sync_scroll(editor_view_rows);
         self.chat
             .set_viewport(msg_height, self.layout.msg_view_width);
-        self.client
-            .set_following(self.chat.chat_scroll().is_following());
         self.chat.rebuild_buffer();
     }
 

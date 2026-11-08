@@ -403,15 +403,6 @@ impl DaemonClient {
         let _ = self.running.selects.send(None);
     }
 
-    /// Whether the history is shown at its end: while it is, each record
-    /// that comes drops the oldest ones past what is kept.
-    pub fn set_following(&self, following: bool) {
-        self.running
-            .state
-            .following
-            .store(following, Ordering::Relaxed);
-    }
-
     /// The selected agent's screen as it moves, for a screen that draws it
     /// itself.
     pub fn take_screens(&self) -> Option<mpsc::UnboundedReceiver<Part>> {
@@ -467,7 +458,6 @@ struct State {
     /// The agent whose history is held. Held while the history changes, so
     /// a step of an agent no longer selected never lands.
     selected: Mutex<Option<String>>,
-    following: AtomicBool,
     /// What moves on a screen goes here once one takes it; no screen, no
     /// queue.
     screens: Mutex<Option<mpsc::UnboundedSender<Part>>>,
@@ -520,7 +510,6 @@ impl Default for State {
             errors: watch::channel(StreamErrors::default()).0,
             resync: watch::channel(0).0,
             selected: Mutex::new(None),
-            following: AtomicBool::new(true),
             screens: Mutex::new(None),
             sent: Mutex::new(Sent::default()),
             target: Mutex::new(None),

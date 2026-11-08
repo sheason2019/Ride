@@ -348,6 +348,6 @@ mod tests {
         assert!(ride.agent(&child).await.is_err());
         assert!(!ride.store.agent(&parent).exists());
         let other = ride.agent(&other).await.unwrap();
-        assert_eq!(other.history().page(None, 10).await.unwrap().len(), 1);
+        assert_eq!(other.history().entries().await.len(), 1);
     }
 }

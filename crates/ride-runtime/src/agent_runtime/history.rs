@@ -12,7 +12,7 @@ use super::conversation::Conversation;
 use super::prompt;
 use crate::error::RideError;
 use crate::store::model::prompts;
-use ride_ai::{Role, Usage};
+use ride_ai::Usage;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -144,12 +144,6 @@ impl History {
         self.conversation.subscribe(wake)
     }
 
-    /// Tells `wake` only when this side wrote into the document, not when an
-    /// import landed: what a stream sends.
-    pub fn subscribe_local(&self, wake: impl Fn() + Send + Sync + 'static) -> loro::Subscription {
-        self.conversation.subscribe_local(wake)
-    }
-
     /// The messages waiting in the conversation's inbox, oldest first: what
     /// clients appended there and this agent has yet to take in.
     pub fn inbox_entries(&self) -> Vec<super::InboxEntry> {
@@ -167,12 +161,6 @@ impl History {
     pub async fn inbox_append(&self, entry: &InboxEntry) -> Result<(), RideError> {
         self.conversation.inbox_append(entry)?;
         Ok(())
-    }
-
-    /// Takes every entry out of the conversation's inbox: what a rewind
-    /// leaves behind, so no pass re-sends a message the editor now holds.
-    pub async fn inbox_clear(&self) -> Result<(), RideError> {
-        self.conversation.inbox_clear().await
     }
 
     /// Marks the message `id` taken by the agent, at `at`: the entry stays in
@@ -235,34 +223,12 @@ impl History {
         Ok(context_of(&self.conversation.entries()))
     }
 
-    /// The ids of the whole conversation, oldest first, but for the tool
-    /// results: a client shows a tool result inside the card of its call.
-    pub async fn ids(&self) -> Result<Vec<Uuid>, RideError> {
-        Ok(self
-            .conversation
-            .entries()
-            .into_iter()
-            .filter(|record| !is_tool_result(record))
-            .map(|record| record.id)
-            .collect())
-    }
-
     /// What the requests that wrote the whole conversation were counted,
     /// added up, but for a record still being written. The numbers come out
     /// of each record's own fields, so the conversation is never read whole
     /// for them — a listing of agents asks this on every change.
     pub(crate) async fn spent(&self) -> Result<Spent, RideError> {
         Ok(self.conversation.spent())
-    }
-
-    /// The parent of `record`: the record before it in the conversation.
-    pub async fn parent_of(&self, record: Uuid) -> Result<Option<Uuid>, RideError> {
-        let entries = self.conversation.entries();
-        let at = entries
-            .iter()
-            .position(|entry| entry.id == record)
-            .ok_or_else(|| self.unknown(record))?;
-        Ok(entries[..at].last().map(|entry| entry.id))
     }
 
     /// Adds `record` and makes it the conversation's end.
@@ -414,13 +380,6 @@ fn context_of(entries: &[prompts::Model]) -> Vec<prompts::Model> {
     entries[start..].to_vec()
 }
 
-fn is_tool_result(record: &prompts::Model) -> bool {
-    matches!(
-        &record.prompt,
-        super::Prompt::Provider(prompt) if prompt.role == Role::ToolResult
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::AgentRuntime;
@@ -457,7 +416,7 @@ mod tests {
     }
 
     async fn chain(agent: &AgentRuntime) -> Vec<prompts::Model> {
-        agent.history().page(None, u32::MAX).await.unwrap()
+        agent.history().entries().await
     }
 
     /// A workspace whose only model answers from an address nothing serves:
@@ -726,23 +685,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_page_is_the_records_just_before_its_cursor() {
-        let ride = Ride::bare().await;
-        let alice = agent(&ride, "alice").await;
-        let mut records = Vec::new();
-        for body in ["one", "two", "three", "four"] {
-            records.push(push(&alice, body).await);
-        }
-
-        let page = |before| alice.history().page(before, 2);
-        let last = page(None).await.unwrap();
-        assert_eq!(last, records[2..]);
-        assert_eq!(page(Some(last[0].id)).await.unwrap(), records[..2]);
-        assert!(page(Some(records[0].id)).await.unwrap().is_empty());
-        assert!(page(Some(Uuid::nil())).await.is_err());
-    }
-
-    #[tokio::test]
     async fn the_context_starts_at_the_last_compaction() {
         let ride = Ride::bare().await;
         let alice = agent(&ride, "alice").await;
@@ -757,7 +699,6 @@ mod tests {
         let after = push(&alice, "two").await;
         let context = alice.history().context().await.unwrap();
         assert_eq!(context, [summary, after]);
-        assert_eq!(alice.history().parent_of(first.id).await.unwrap(), None);
     }
 
     #[tokio::test]
@@ -774,23 +715,5 @@ mod tests {
         let after = push(&alice, "two").await;
         let context = alice.history().context().await.unwrap();
         assert_eq!(context, [first, cut, after]);
-    }
-
-    #[tokio::test]
-    async fn the_ids_are_the_whole_chain_but_for_tool_results() {
-        let ride = Ride::bare().await;
-        let alice = agent(&ride, "alice").await;
-        assert!(alice.history().ids().await.unwrap().is_empty());
-        let asked = push_as(&alice, Role::User, "ask").await;
-        push_as(&alice, Role::ToolResult, "result").await;
-        let compaction = Prompt::Compaction(Compaction {
-            content: text("summary"),
-        });
-        let summary = append(&alice, compaction).await;
-        let answer = push_as(&alice, Role::Assistant, "answer").await;
-        assert_eq!(
-            alice.history().ids().await.unwrap(),
-            [asked.id, summary.id, answer.id]
-        );
     }
 }
