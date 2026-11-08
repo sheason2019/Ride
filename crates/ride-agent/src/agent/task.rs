@@ -253,6 +253,25 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
         if self.queue.iter().any(|queued| queued.id == id) {
             return Ok(id);
         }
+        // 为什么：/compact 的愿望可能被反复写入文档（状态未清、订阅重放），
+        // 一份 Compaction 在队里等跑或正在跑时，再来的都当作同一份：
+        // 直接回已有的 id，不重复入队——否则总结完又排上总结，无限循环。
+        if matches!(ask, Ask::Compaction) {
+            if let Some(existing) = self
+                .queue
+                .iter()
+                .find(|queued| matches!(queued.ask, Ask::Compaction))
+            {
+                return Ok(existing.id);
+            }
+            if self
+                .run
+                .as_ref()
+                .is_some_and(|run| matches!(run.kind, Kind::Compact))
+            {
+                return Ok(id);
+            }
+        }
         self.queue.push_back(Queued { id, ask });
         let stopped = self.status.borrow().stopped();
         if stopped {

@@ -167,9 +167,15 @@ pub fn render<M>(entry: &Entry<M>) -> Option<Prompt> {
     }
 }
 
-/// Whether the model reads anything of `history`.
+/// Whether `history` has any non-compaction entry the model reads.
+///
+/// 为什么：刚总结完的历史只剩一条 Compaction 记录——它本身就是总结。
+/// 若把它算作可读，下一次 compact 又会去总结这条总结，永远总结不完；
+/// 只有存在真正的对话内容（用户消息或模型回复）时才值得再总结。
 pub(crate) fn any_read<M>(history: &[Entry<M>]) -> bool {
-    history.iter().any(Entry::read)
+    history
+        .iter()
+        .any(|entry| !matches!(entry.body, Body::Compaction(_)) && entry.read())
 }
 
 /// The last prompt of `history` the model reads; none past a summary.

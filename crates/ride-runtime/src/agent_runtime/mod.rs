@@ -623,6 +623,11 @@ fn wanted(agent: &Agent<SenderInfo>, history: &History) -> loro::Subscription {
                     agent.interrupt().await;
                 }
                 Status::Compacting => {
+                    // 为什么：先清掉文档里的 "compacting" 愿望再发送——
+                    // 若留着，这次 set_state 写入又会唤醒这个订阅，同一
+                    // 愿望被反复消费，agent 被无限次塞进 Compaction。
+                    // 改回 Answering 表示「循环来接手」，一次性消费。
+                    let _ = history.set_state(&Status::Answering).await;
                     let _ = agent.send(ride_agent::Ask::Compaction).await;
                 }
                 _ => {}
