@@ -85,10 +85,17 @@ impl PlaceSlot {
 }
 
 pub struct HistoryList {
-    /// Stateful per-index slots mirroring the Loro document's `PROMPTS` list.
-    slots: Vec<PlaceSlot>,
+    /// Sparse per-index slots mirroring the Loro document's `PROMPTS` list.
+    /// `None` means the record at that index has never entered the viewport
+    /// and has not been decoded from Loro yet.
+    slots: Vec<Option<PlaceSlot>>,
+    /// The lowest index in `slots` that has been materialized for the current
+    /// viewport window. Indices `0..first_loaded` have not been needed yet.
+    first_loaded: usize,
+    /// Extra lines requested above `first_loaded` by an upward scroll.
+    extra_above: usize,
     doc_view: Option<ride_runtime::Conversation>,
-    /// Ordered visible rows with their line ranges and rendered buffers.
+    /// Ordered visible rows in `first_loaded..total` with their line ranges and rendered buffers.
     ordered: Vec<(Uuid, std::ops::Range<usize>, RenderedRow)>,
     total_lines: usize,
     pub dirty: bool,
@@ -109,6 +116,8 @@ impl Default for HistoryList {
     fn default() -> Self {
         Self {
             slots: Vec::new(),
+            first_loaded: 0,
+            extra_above: 0,
             doc_view: None,
             ordered: Vec::new(),
             total_lines: 0,
@@ -131,10 +140,45 @@ impl HistoryList {
     pub fn set_story(&mut self, is_story: bool) {
         if self.is_story != is_story {
             self.is_story = is_story;
-            for slot in &mut self.slots {
+            for slot in self.slots.iter_mut().flatten() {
                 slot.rendered = None;
             }
             self.dirty = true;
+        }
+    }
+
+    /// Requests that at least `lines` of older history above the current window
+    /// be loaded on the next rebuild if `first_loaded > 0`.
+    pub fn ensure_above(&mut self, lines: usize) -> bool {
+        if self.first_loaded == 0 {
+            return false;
+        }
+        self.extra_above = self.extra_above.max(lines);
+        self.dirty = true;
+        true
+    }
+
+    pub fn has_more_above(&self) -> bool {
+        self.first_loaded > 0
+    }
+
+    /// Whether the current materialized window lacks enough lines to cover
+    /// `viewport_height` from `top_row`.
+    pub fn needs_more_for(
+        &self,
+        top_row: Option<Uuid>,
+        lines_from_top: usize,
+        viewport_height: usize,
+    ) -> bool {
+        if self.first_loaded == 0 {
+            return false;
+        }
+        match top_row {
+            None => self.total_lines < viewport_height.saturating_add(8),
+            Some(id) => match self.resolve_top(id, lines_from_top) {
+                Some(top) => top < 4,
+                None => true,
+            },
         }
     }
 
@@ -163,16 +207,30 @@ impl HistoryList {
     }
 
     fn invalidate_id(&mut self, id: Uuid) {
-        for slot in &mut self.slots {
+        for slot in self.slots.iter_mut().flatten() {
             if slot.record.id == id {
                 slot.rendered = None;
             }
         }
     }
 
+    /// Rebuilds the whole conversation (used by unit tests that inspect all rows).
     pub fn rebuild(&mut self, rows: &Rows, width: usize) {
+        self.rebuild_viewport(rows, width, usize::MAX / 4, None);
+    }
+
+    /// Lazily decodes and renders only the indices needed for the viewport
+    /// (`viewport_height`), walking backwards from the end (when following) or
+    /// around `anchor_row` (when scrolled up).
+    pub fn rebuild_viewport(
+        &mut self,
+        rows: &Rows,
+        width: usize,
+        viewport_height: usize,
+        anchor_row: Option<Uuid>,
+    ) {
         if self.width != width {
-            for slot in &mut self.slots {
+            for slot in self.slots.iter_mut().flatten() {
                 slot.rendered = None;
             }
             self.cached_help = None;
@@ -184,18 +242,27 @@ impl HistoryList {
             (&self.doc_view, replica),
             (Some(prev), Some(curr)) if prev.shares_document(curr.view())
         );
+        let total = replica.map(|replica| replica.row_len()).unwrap_or(0);
         if !same_doc {
             self.slots.clear();
+            self.slots.resize_with(total, || None);
+            self.first_loaded = total;
             self.doc_view = replica.map(|r| r.view().clone());
+        } else {
+            if total < self.slots.len() {
+                self.slots.truncate(total);
+                self.first_loaded = self.first_loaded.min(total);
+            } else if total > self.slots.len() {
+                self.slots.resize_with(total, || None);
+            }
+            if anchor_row.is_none() && self.extra_above == 0 {
+                self.first_loaded = total;
+            }
         }
 
-        let total = replica.map(|replica| replica.row_len()).unwrap_or(0);
-        let prev_len = self.slots.len();
-        if total < prev_len {
-            self.slots.truncate(total);
-        }
-
-        if let Some(replica) = replica {
+        if let Some(replica) = replica
+            && total > 0
+        {
             let waiting = replica.view().waiting().is_some();
             let running = Running { waiting };
             let is_story = self.is_story;
@@ -206,124 +273,116 @@ impl HistoryList {
                 thinking: &self.thinking_overrides,
                 tool: &self.tool_overrides,
             };
+            let gap = self.gap;
 
-            // Only the active tail of the conversation (from the last unsettled
-            // row or the newly appended rows) can change between frames on the
-            // same Loro document. All settled rows before ` tail_start ` keep
-            // their decoded Loro data and rendered Markdown lines untouched.
-            let first_unsettled = self
-                .slots
-                .iter()
-                .rposition(|slot| slot.is_row && !slot.is_settled())
-                .unwrap_or(prev_len);
-            let prev_last_row = self.slots.iter().rposition(|slot| slot.is_row).unwrap_or(0);
-            let tail_start = first_unsettled
-                .min(prev_last_row)
-                .min(prev_len.saturating_sub(2));
+            // Step 1: Ensure the active tail (and everything from `first_loaded..total`
+            // that is already in the window) is up-to-date. If `first_loaded == total`
+            // (cold open), walk backwards from `total - 1` until we have enough lines
+            // to fill the viewport plus a small scroll margin.
+            let target_tail_lines = viewport_height
+                .saturating_add(16)
+                .saturating_add(self.extra_above);
 
-            for index in tail_start..total {
-                let last = index + 1 == total;
-                let need_decode =
-                    index >= prev_len || !self.slots[index].is_settled() || index + 1 >= prev_len;
-                if need_decode {
-                    let Some((record, _)) = replica.row_at(index) else {
-                        continue;
-                    };
-                    let is_row = !matches!(
-                        &record.prompt,
-                        Prompt::Provider(prompt) if prompt.role == Role::ToolResult
-                    );
-                    let results = if is_row {
-                        replica.results_at(index)
-                    } else {
-                        Vec::new()
-                    };
-                    if index < self.slots.len() {
-                        let slot = &mut self.slots[index];
-                        if slot.record != record || slot.results != results {
-                            slot.record = record;
-                            slot.results = results;
-                            slot.is_row = is_row;
-                            slot.rendered = None;
-                        }
-                    } else {
-                        self.slots.push(PlaceSlot {
-                            record,
-                            results,
-                            is_row,
-                            was_last: last,
-                            was_waiting: waiting,
-                            rendered: None,
-                        });
-                    }
-                }
-                let Some(slot) = self.slots.get_mut(index) else {
-                    continue;
-                };
-                if !slot.is_row {
-                    continue;
-                }
-                let live_clock = slot.record.state == State::Writing
-                    || (last && slot.results.iter().any(|r| r.ended_at.is_none()));
-                if slot.rendered.is_none()
-                    || slot.was_last != last
-                    || (last && slot.was_waiting != waiting)
-                    || live_clock
-                {
-                    let row_answers = view::answers(slot.results.iter());
-                    let row = view::row(
-                        &slot.record,
-                        &row_answers,
-                        index,
+            if self.first_loaded == total {
+                let mut gathered = 0usize;
+                let mut idx = total;
+                while idx > 0 && gathered < target_tail_lines {
+                    idx -= 1;
+                    let lines = ensure_slot_rendered(
+                        &mut self.slots,
+                        replica,
+                        idx,
                         total,
+                        width,
+                        is_story,
+                        waiting,
                         &running,
                         &sizes,
                         &kinds,
                         &avatars,
+                        &folds,
                     );
-                    let prompt = (row.role == "user").then(|| {
-                        row.parts
-                            .iter()
-                            .filter_map(|part| part.text.clone())
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    });
-                    slot.rendered =
-                        Some(row_lines(&row, width, is_story, prompt.as_deref(), &folds));
-                    slot.was_last = last;
-                    slot.was_waiting = waiting;
+                    if lines > 0 {
+                        gathered += lines + gap;
+                    }
+                }
+                self.first_loaded = idx;
+            } else {
+                // Refresh any unsettled or newly appended slots in `first_loaded..total`,
+                // and re-render any slot in `first_loaded..total` whose `rendered` was
+                // cleared (e.g. by resize or fold toggle).
+                for idx in self.first_loaded..total {
+                    ensure_slot_rendered(
+                        &mut self.slots,
+                        replica,
+                        idx,
+                        total,
+                        width,
+                        is_story,
+                        waiting,
+                        &running,
+                        &sizes,
+                        &kinds,
+                        &avatars,
+                        &folds,
+                    );
                 }
             }
 
-            // Fill in any slot before `tail_start` whose `rendered` was cleared
-            // by a resize, story-mode switch, or fold toggle.
-            for index in 0..tail_start.min(self.slots.len()) {
-                let slot = &mut self.slots[index];
-                if !slot.is_row || slot.rendered.is_some() {
-                    continue;
-                }
-                let last = index + 1 == total;
-                let row_answers = view::answers(slot.results.iter());
-                let row = view::row(
-                    &slot.record,
-                    &row_answers,
-                    index,
+            // Step 2: If an anchor_row is given (or `extra_above > 0`), walk backwards
+            // from `first_loaded` until `anchor_row` is found and `extra_above` lines
+            // above `first_loaded` (or above `anchor_row`) are materialized.
+            let mut need_anchor = anchor_row.is_some_and(|id| {
+                !self.slots[self.first_loaded..total]
+                    .iter()
+                    .flatten()
+                    .any(|s| s.is_row && s.record.id == id)
+            });
+            let mut extra = self.extra_above;
+            self.extra_above = 0;
+
+            // Also ensure that when following (or when the loaded window is shorter than
+            // `viewport_height + 8`), we pull in older rows if any exist.
+            let current_window_lines: usize = self.slots[self.first_loaded..total]
+                .iter()
+                .flatten()
+                .filter(|s| s.is_row)
+                .filter_map(|s| s.rendered.as_ref())
+                .filter(|r| !r.lines.is_empty())
+                .map(|r| r.lines.len() + gap)
+                .sum();
+            let min_window = viewport_height.saturating_add(8);
+            if current_window_lines < min_window {
+                extra = extra.max(min_window - current_window_lines);
+            }
+
+            while self.first_loaded > 0 && (need_anchor || extra > 0) {
+                self.first_loaded -= 1;
+                let idx = self.first_loaded;
+                let lines = ensure_slot_rendered(
+                    &mut self.slots,
+                    replica,
+                    idx,
                     total,
+                    width,
+                    is_story,
+                    waiting,
                     &running,
                     &sizes,
                     &kinds,
                     &avatars,
+                    &folds,
                 );
-                let prompt = (row.role == "user").then(|| {
-                    row.parts
-                        .iter()
-                        .filter_map(|part| part.text.clone())
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                });
-                slot.rendered = Some(row_lines(&row, width, is_story, prompt.as_deref(), &folds));
-                slot.was_last = last;
-                slot.was_waiting = waiting;
+                if let Some(Some(slot)) = self.slots.get(idx)
+                    && slot.is_row
+                {
+                    if Some(slot.record.id) == anchor_row {
+                        need_anchor = false;
+                    }
+                    if !need_anchor && lines > 0 {
+                        extra = extra.saturating_sub(lines + gap);
+                    }
+                }
             }
         }
 
@@ -333,7 +392,13 @@ impl HistoryList {
         self.tool_headers.clear();
 
         let gap = self.gap;
-        for slot in &self.slots {
+        for slot in self
+            .slots
+            .get(self.first_loaded..total)
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
             if !slot.is_row {
                 continue;
             }
@@ -400,6 +465,12 @@ impl HistoryList {
         self.ordered.iter().map(|(id, _, _)| *id).collect()
     }
 
+    /// How many slots have been decoded from Loro so far.
+    #[cfg(test)]
+    pub fn decoded_count(&self) -> usize {
+        self.slots.iter().filter(|s| s.is_some()).count()
+    }
+
     pub fn for_each_visible_line(
         &self,
         from: usize,
@@ -459,6 +530,103 @@ impl HistoryList {
             .find(|(id, _, _)| *id == row)
             .map(|(_, r, _)| r)
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ensure_slot_rendered(
+    slots: &mut [Option<PlaceSlot>],
+    replica: &Replica,
+    index: usize,
+    total: usize,
+    width: usize,
+    is_story: bool,
+    waiting: bool,
+    running: &Running,
+    sizes: &HashMap<String, ride_daemon::media::MediaStat>,
+    kinds: &HashMap<String, &'static str>,
+    avatars: &HashMap<String, String>,
+    folds: &Folds<'_>,
+) -> usize {
+    let last = index + 1 == total;
+    let next_unsettled = index + 1 < total
+        && slots
+            .get(index + 1)
+            .and_then(|s| s.as_ref())
+            .is_none_or(|s| !s.is_settled());
+    let need_decode = match &slots[index] {
+        None => true,
+        Some(slot) => !slot.is_settled() || last || next_unsettled,
+    };
+    if need_decode {
+        let Some((record, _)) = replica.row_at(index) else {
+            return 0;
+        };
+        let is_row = !matches!(
+            &record.prompt,
+            Prompt::Provider(prompt) if prompt.role == Role::ToolResult
+        );
+        let results = if is_row {
+            replica.results_at(index)
+        } else {
+            Vec::new()
+        };
+        match &mut slots[index] {
+            Some(slot) => {
+                if slot.record != record || slot.results != results {
+                    slot.record = record;
+                    slot.results = results;
+                    slot.is_row = is_row;
+                    slot.rendered = None;
+                }
+            }
+            None => {
+                slots[index] = Some(PlaceSlot {
+                    record,
+                    results,
+                    is_row,
+                    was_last: last,
+                    was_waiting: waiting,
+                    rendered: None,
+                });
+            }
+        }
+    }
+    let Some(slot) = slots[index].as_mut() else {
+        return 0;
+    };
+    if !slot.is_row {
+        return 0;
+    }
+    let live_clock = slot.record.state == State::Writing
+        || (last && slot.results.iter().any(|r| r.ended_at.is_none()));
+    if slot.rendered.is_none()
+        || slot.was_last != last
+        || (last && slot.was_waiting != waiting)
+        || live_clock
+    {
+        let row_answers = view::answers(slot.results.iter());
+        let row = view::row(
+            &slot.record,
+            &row_answers,
+            index,
+            total,
+            running,
+            sizes,
+            kinds,
+            avatars,
+        );
+        let prompt = (row.role == "user").then(|| {
+            row.parts
+                .iter()
+                .filter_map(|part| part.text.clone())
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
+        slot.rendered = Some(row_lines(&row, width, is_story, prompt.as_deref(), folds));
+        slot.was_last = last;
+        slot.was_waiting = waiting;
+    }
+    slot.rendered.as_ref().map_or(0, |r| r.lines.len())
 }
 
 fn push_rendered(
@@ -1095,9 +1263,23 @@ mod tests {
         };
         let mut buf = HistoryList::default();
         buf.rebuild(&rows, 80);
-        let first_ptr = buf.slots[0].rendered.as_ref().unwrap().lines.as_ptr();
+        let first_ptr = buf.slots[0]
+            .as_ref()
+            .unwrap()
+            .rendered
+            .as_ref()
+            .unwrap()
+            .lines
+            .as_ptr();
         buf.rebuild(&rows, 80);
-        let second_ptr = buf.slots[0].rendered.as_ref().unwrap().lines.as_ptr();
+        let second_ptr = buf.slots[0]
+            .as_ref()
+            .unwrap()
+            .rendered
+            .as_ref()
+            .unwrap()
+            .lines
+            .as_ptr();
         assert_eq!(first_ptr, second_ptr, "settled row reuses its Arc<[Line]>");
     }
 
@@ -1226,7 +1408,7 @@ mod tests {
     }
 
     #[test]
-    fn rebuilding_a_long_conversation_while_streaming_only_touches_the_active_tail() {
+    fn cold_open_and_resize_only_decode_the_viewport_tail_from_loro() {
         let mut records = Vec::with_capacity(500);
         for i in 1..=500u128 {
             if i % 2 == 1 {
@@ -1247,39 +1429,39 @@ mod tests {
                 ));
             }
         }
-        records.push(writing(assistant(
-            501,
-            vec![ContentBlock::Text {
-                text: "Streaming the final answer".into(),
-            }],
-        )));
         let replica = ride_daemon::prompts::history_of(&records);
         let mut buf = HistoryList::default();
-        buf.rebuild(
+        // Cold open with a 30-line viewport: only the tail rows needed to fill
+        // the viewport are decoded from Loro, leaving earlier rows untouched.
+        buf.rebuild_viewport(
             &Rows {
                 replica: Some(&replica),
                 help: None,
                 mcp: None,
             },
             80,
+            30,
+            None,
         );
-
-        let start = std::time::Instant::now();
-        for _ in 0..20 {
-            buf.rebuild(
-                &Rows {
-                    replica: Some(&replica),
-                    help: None,
-                    mcp: None,
-                },
-                80,
-            );
-        }
-        let each = start.elapsed() / 20;
         assert!(
-            each < std::time::Duration::from_millis(2),
-            "each streaming rebuild over 500 rows took {each:?}"
+            buf.decoded_count() < 20,
+            "cold open decoded {} rows instead of just the viewport tail",
+            buf.decoded_count()
         );
+        assert!(buf.first_loaded > 480);
+
+        // Resize to 100 columns still only re-renders the loaded viewport window.
+        buf.rebuild_viewport(
+            &Rows {
+                replica: Some(&replica),
+                help: None,
+                mcp: None,
+            },
+            100,
+            30,
+            None,
+        );
+        assert!(buf.decoded_count() < 20);
     }
 }
 

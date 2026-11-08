@@ -33,8 +33,7 @@ pub struct WaitingAsk {
 /// history change brings it, and the panel opens then.
 pub fn waiting(replica: Option<&Replica>) -> Option<WaitingAsk> {
     let history = replica?;
-    let live = history.live_data();
-    let id = live.waiting?;
+    let id = history.view().waiting()?;
     let len = history.row_len();
     let index = len.checked_sub(1)?;
     let (record, len) = history.row_at(index)?;

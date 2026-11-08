@@ -87,6 +87,14 @@ impl ChatScroll {
         self.cached_top_line
     }
 
+    pub fn top_row_id(&self) -> Option<Uuid> {
+        self.top_row
+    }
+
+    pub fn lines_from_top(&self) -> usize {
+        self.lines_from_top
+    }
+
     pub fn is_following(&self) -> bool {
         self.top_row.is_none()
     }

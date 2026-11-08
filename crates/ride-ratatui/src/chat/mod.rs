@@ -110,6 +110,16 @@ impl Chat {
             return;
         }
         let height = self.viewport_height.max(1);
+        let top = self.chat_scroll.top_line();
+        if delta > 0 && top < (delta as usize).saturating_add(4) {
+            if self.chat_scroll.is_following() {
+                self.chat_scroll.anchor_line(top, &self.history_list);
+            }
+            let needed = (delta as usize).saturating_add(height).saturating_sub(top);
+            if self.history_list.ensure_above(needed) {
+                self.rebuild_buffer();
+            }
+        }
         let total = self.history_list.total_lines();
         self.chat_scroll
             .scroll(delta, total, height, &self.history_list, true);
@@ -159,7 +169,15 @@ impl Chat {
             self.mark_dirty();
         }
         let width = self.viewport_width.max(1);
-        if self.history_list.dirty || self.history_list.width() != width {
+        let height = self.viewport_height.max(1);
+        if self.history_list.dirty
+            || self.history_list.width() != width
+            || self.history_list.needs_more_for(
+                self.chat_scroll.top_row_id(),
+                self.chat_scroll.lines_from_top(),
+                height,
+            )
+        {
             let history = self.history.borrow_and_update();
             let last = last_row_id(&history);
             if self.help.as_ref().is_some_and(|(_, after)| *after != last) {
@@ -173,28 +191,23 @@ impl Chat {
                 help: self.help.as_ref().map(|(help, _)| help),
                 mcp: self.mcp.as_ref().map(|(mcp, _)| mcp),
             };
-            self.history_list.rebuild(&rows, width);
+            self.history_list
+                .rebuild_viewport(&rows, width, height, self.chat_scroll.top_row_id());
             self.history_list.dirty = false;
         }
 
         // The viewport's height alone may have changed, when the composer
         // grows or shrinks: the top line is resolved again regardless.
         let total = self.history_list.total_lines();
-        let height = self.viewport_height.max(1);
         self.chat_scroll
             .recompute_top_line(total, height, &self.history_list);
-    }
-
-    /// Whether the chat is scrolled to the top of what it holds, where
-    /// older records are wanted.
-    pub fn at_top(&self) -> bool {
-        !self.chat_scroll.is_following() && self.chat_scroll.top_line() == 0
     }
 
     /// Whether the list holds more lines than the viewport shows: bare
     /// arrow keys scroll it only when there is somewhere to scroll.
     pub fn scrollable(&self) -> bool {
         self.history_list.total_lines() > self.viewport_height.max(1)
+            || self.history_list.has_more_above()
     }
 
     /// The help card, at the end of the chat until the next record comes.
