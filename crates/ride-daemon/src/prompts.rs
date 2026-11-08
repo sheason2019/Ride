@@ -1539,108 +1539,11 @@ impl Prompts {
     }
 }
 
-/// Writes `record` into the map an element of the conversation holds: what a
-/// document is made of, and what a test that needs one writes.
-pub fn put_a_record(entry: &loro::LoroMap, record: &prompts::Model) -> Result<(), ApiError> {
-    // The record whole: its fields, then the content as the list of blocks a
-    // written record keeps. What a document holds is what this writes.
-    let value = serde_json::to_value(record).map_err(|err| ApiError::Other(err.to_string()))?;
-    let serde_json::Value::Object(fields) = value else {
-        return Ok(());
-    };
-    for (key, field) in &fields {
-        if key == "prompt" {
-            continue;
-        }
-        put_value(entry, key, field)?;
-    }
-    let prompt = entry.ensure_mergeable_map("prompt").map_err(loro_error)?;
-    let prompt_value =
-        serde_json::to_value(&record.prompt).map_err(|err| ApiError::Other(err.to_string()))?;
-    if let serde_json::Value::Object(prompt_fields) = &prompt_value {
-        for (key, field) in prompt_fields {
-            if key == "content" {
-                continue;
-            }
-            put_value(&prompt, key, field)?;
-        }
-        if let Some(serde_json::Value::Array(blocks)) = prompt_fields.get("content") {
-            let held = entry.ensure_mergeable_list("blocks").map_err(loro_error)?;
-            for block in blocks {
-                let item = held
-                    .push_container(loro::LoroMap::new())
-                    .map_err(loro_error)?;
-                let serde_json::Value::Object(block_fields) = block else {
-                    continue;
-                };
-                for (key, field) in block_fields {
-                    // A block's text is a container a stream appends into, not
-                    // a field: written the way a record writes one, so a
-                    // reader finds it where a reader looks.
-                    if key == "text"
-                        && let serde_json::Value::String(text) = field
-                    {
-                        let held = item.ensure_mergeable_text("text").map_err(loro_error)?;
-                        held.insert(0, text).map_err(loro_error)?;
-                        continue;
-                    }
-                    put_value(&item, key, field)?;
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Writes one value where `map` keeps `key`, nesting as far as the value does.
-fn put_value(map: &loro::LoroMap, key: &str, value: &serde_json::Value) -> Result<(), ApiError> {
-    match value {
-        serde_json::Value::Object(fields) => {
-            let held = map.ensure_mergeable_map(key).map_err(loro_error)?;
-            for (k, v) in fields {
-                put_value(&held, k, v)?;
-            }
-            Ok(())
-        }
-        serde_json::Value::Array(items) => {
-            let held = map.ensure_mergeable_list(key).map_err(loro_error)?;
-            for item in items {
-                if let serde_json::Value::Object(fields) = item {
-                    let child = held
-                        .push_container(loro::LoroMap::new())
-                        .map_err(loro_error)?;
-                    for (k, v) in fields {
-                        put_value(&child, k, v)?;
-                    }
-                }
-            }
-            Ok(())
-        }
-        other => map
-            .insert(key, loro::LoroValue::from(other.clone()))
-            .map_err(loro_error),
-    }
-}
-
-fn loro_error(err: loro::LoroError) -> ApiError {
-    ApiError::Other(err.to_string())
-}
-
 /// A screen's history holding `records`, for a test that needs one without a
 /// daemon: the document those records make is what a row is read from.
 #[doc(hidden)]
 pub fn history_of(records: &[prompts::Model]) -> Replica {
-    let doc = loro::LoroDoc::new();
-    let prompts = doc.get_list("prompts");
-    for record in records {
-        let entry = prompts
-            .push_container(loro::LoroMap::new())
-            .expect("an entry");
-        put_a_record(&entry, record).expect("a record");
-    }
-    doc.commit();
-    let bytes = doc.export(loro::ExportMode::Snapshot).expect("a snapshot");
-    let view = ride_runtime::Conversation::open_snapshot(&bytes).expect("a conversation");
+    let view = ride_runtime::Conversation::from_records(records).expect("a conversation");
     Replica::from_view(view).expect("a copy")
 }
 

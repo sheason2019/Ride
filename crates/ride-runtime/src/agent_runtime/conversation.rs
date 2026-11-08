@@ -258,6 +258,28 @@ impl Conversation {
         })
     }
 
+    /// An in-memory conversation holding `records`, with no directory to persist to.
+    pub fn from_records(records: &[prompts::Model]) -> Result<Self, RideError> {
+        let conversation = Self {
+            doc: Arc::new(LoroDoc::new()),
+            dir: None,
+            persist_watch: None,
+            persist_tx: None,
+            open: Arc::default(),
+        };
+        for record in records {
+            let (at, entry) = conversation.list(record)?;
+            conversation.bind_result(record, &entry)?;
+            conversation.count_spent(record)?;
+            conversation.hold_open(at, entry)?;
+            if record.state == super::State::Writing {
+                conversation.mark_writing()?;
+            }
+        }
+        conversation.doc.commit();
+        Ok(conversation)
+    }
+
     pub(crate) async fn open(dir: impl AsRef<Path>) -> Result<Self, RideError> {
         let dir = dir.as_ref().to_path_buf();
         let doc = tokio::task::spawn_blocking({

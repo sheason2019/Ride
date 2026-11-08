@@ -1099,24 +1099,8 @@ mod tests {
     /// Gives the screen a conversation of `records`, as a pull would: the
     /// document they make is what a row is read from.
     fn attach(state: &State, records: Vec<prompts::Model>) {
-        let view = view_of(&records);
-        let replica = Replica::from_view(view).expect("a copy");
+        let replica = crate::prompts::history_of(&records);
         state.history.send_modify(|h| *h = Some(replica));
-    }
-
-    /// A document holding `records`, as this copy would hold one.
-    fn view_of(records: &[prompts::Model]) -> ride_runtime::Conversation {
-        let doc = loro::LoroDoc::new();
-        let prompts = doc.get_list("prompts");
-        for record in records {
-            let entry = prompts
-                .push_container(loro::LoroMap::new())
-                .expect("an entry");
-            crate::prompts::put_a_record(&entry, record).expect("a record");
-        }
-        doc.commit();
-        let bytes = doc.export(loro::ExportMode::Snapshot).expect("a snapshot");
-        ride_runtime::Conversation::open_snapshot(&bytes).expect("a conversation")
     }
 
     fn held(state: &State) -> usize {
