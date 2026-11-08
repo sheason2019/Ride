@@ -47,7 +47,7 @@ impl Context {
     /// The runtime the calling thread runs as: an agent, or a Story's
     /// Narrator.
     async fn runtime(&self) -> Result<Arc<AgentRuntime>, RideError> {
-        self.ride()?.runtime(&self.agent_id).await
+        self.ride()?.agent(&self.agent_id).await
     }
 
     /// What is written about the agent that called.

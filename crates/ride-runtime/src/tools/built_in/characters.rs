@@ -1,6 +1,5 @@
 //! Read a save's cast and its reference images; the Narrator also manages it.
 use crate::agent_runtime::{AgentRuntime, Prompt};
-use crate::ride::logs::LogSource;
 use crate::tools::{Context, ToolEvent, TypedTool, json, once};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -159,7 +158,6 @@ impl TypedTool for Cast {
                             input.persona.as_deref(),
                             avatar.as_deref(),
                             picked,
-                            LogSource::Narrator,
                         )
                         .await?;
                     json(&card_json(&card))
@@ -212,7 +210,6 @@ impl TypedTool for Cast {
                             input.persona.as_deref(),
                             avatar.as_deref(),
                             attachments,
-                            LogSource::Narrator,
                         )
                         .await?;
                     json(&card_json(&card))
@@ -222,7 +219,7 @@ impl TypedTool for Cast {
                         .character_id
                         .as_deref()
                         .ok_or("delete needs character_id")?;
-                    ride.cast_delete(narrator, id, LogSource::Narrator).await?;
+                    ride.cast_delete(narrator, id).await?;
                     json(&serde_json::json!({"deleted": id}))
                 }
             }

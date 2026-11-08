@@ -163,7 +163,9 @@ mod tests {
 
     #[derive(Deserialize, JsonSchema)]
     struct ProbeInput {
+        #[allow(dead_code)]
         name: String,
+        #[allow(dead_code)]
         count: Option<u32>,
     }
 

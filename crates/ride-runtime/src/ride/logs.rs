@@ -331,7 +331,7 @@ mod tests {
         let ride = Ride::bare().await;
         let narrator = ride.create_narrator("One", None, None).await.unwrap();
         let card = ride
-            .create_character(&narrator.id, "Alice", None, vec![])
+            .cast_create(&narrator.id, "Alice", None, None, vec![])
             .await
             .unwrap();
         ride.append_story_log(
@@ -438,7 +438,7 @@ mod tests {
         let one = ride.create_narrator("One", None, None).await.unwrap();
         let two = ride.create_narrator("Two", None, None).await.unwrap();
         let card = ride
-            .create_character(&one.id, "Alice", None, vec![])
+            .cast_create(&one.id, "Alice", None, None, vec![])
             .await
             .unwrap();
         ride.append_story_log(&one.id, LogKind::Beat, "T", "B", LogSource::Narrator)

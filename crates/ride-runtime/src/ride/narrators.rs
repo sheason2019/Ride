@@ -25,11 +25,6 @@ impl Ride {
         Ok(runtime)
     }
 
-    /// The runtime `id` names: any agent, Narrators included.
-    pub async fn runtime(&self, id: &str) -> Result<Arc<AgentRuntime>, RideError> {
-        self.agent(id).await
-    }
-
     /// Every Narrator save, by name.
     pub async fn narrators(&self) -> Result<Vec<agents::Model>, RideError> {
         let mut narrators: Vec<agents::Model> = self
@@ -186,15 +181,15 @@ mod tests {
             .unwrap();
         let two = ride.create_narrator("Two", None, None).await.unwrap();
         let a = ride
-            .create_character(&one.id, "Alice", Some("Curious"), vec!["ref".into()])
+            .cast_create(&one.id, "Alice", Some("Curious"), None, vec!["ref".into()])
             .await
             .unwrap();
         let b = ride
-            .create_character(&one.id, "Bob", None, vec![])
+            .cast_create(&one.id, "Bob", None, None, vec![])
             .await
             .unwrap();
         let other = ride
-            .create_character(&two.id, "Alice", Some("Wary"), vec![])
+            .cast_create(&two.id, "Alice", Some("Wary"), None, vec![])
             .await
             .unwrap();
         assert_ne!(a.id, other.id, "the same name in two stories is two cards");
@@ -207,7 +202,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [&a.id, &b.id]
         );
-        ride.update_character(&one.id, &a.id, None, Some("Thoughtful"), None)
+        ride.cast_update(&one.id, &a.id, None, Some("Thoughtful"), None, None)
             .await
             .unwrap();
         assert_eq!(
@@ -222,7 +217,7 @@ mod tests {
             "the cast goes with its story"
         );
         assert_eq!(ride.narrator_characters(&two.id).await.unwrap().len(), 1);
-        ride.delete_character(&two.id, &other.id).await.unwrap();
+        ride.cast_delete(&two.id, &other.id).await.unwrap();
         assert!(ride.narrator(&two.id).await.is_ok());
     }
 
@@ -266,16 +261,16 @@ mod tests {
         let one = ride.create_narrator("One", None, None).await.unwrap();
         let two = ride.create_narrator("Two", None, None).await.unwrap();
         let card = ride
-            .create_character(&one.id, "Alice", None, vec![])
+            .cast_create(&one.id, "Alice", None, None, vec![])
             .await
             .unwrap();
         assert!(ride.character(&two.id, &card.id).await.is_err());
         assert!(
-            ride.update_character(&two.id, &card.id, Some("Mallory"), None, None)
+            ride.cast_update(&two.id, &card.id, Some("Mallory"), None, None, None)
                 .await
                 .is_err()
         );
-        assert!(ride.delete_character(&two.id, &card.id).await.is_err());
+        assert!(ride.cast_delete(&two.id, &card.id).await.is_err());
     }
 
     #[tokio::test]

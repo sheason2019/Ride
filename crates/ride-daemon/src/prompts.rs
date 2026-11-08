@@ -256,7 +256,7 @@ async fn watch_open(workspace: &Arc<Ride>, watching: &mut HashMap<String, loro::
         let workspace = workspace.clone();
         tokio::spawn(async move {
             while woken.recv().await.is_some() {
-                if let Ok(found) = workspace.runtime(&id).await {
+                if let Ok(found) = workspace.agent(&id).await {
                     consume_inbox(&workspace, &id, &found).await;
                 }
             }
@@ -393,7 +393,7 @@ async fn stream(
         .max_message_size(MAX_SOCKET_FRAME_BYTES)
         .max_frame_size(MAX_SOCKET_FRAME_BYTES)
         .on_upgrade(move |socket| async move {
-            let Ok(agent) = workspace.runtime(&id).await else {
+            let Ok(agent) = workspace.agent(&id).await else {
                 eprintln!("warning: stream of {id} did not open");
                 return;
             };

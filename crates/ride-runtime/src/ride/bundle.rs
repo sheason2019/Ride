@@ -854,7 +854,7 @@ mod tests {
             .await
             .unwrap();
         let story_id = narrator.story_id.clone().expect("a Story");
-        ride.create_character(&narrator.id, "Alice", Some("A hunter"), vec![])
+        ride.cast_create(&narrator.id, "Alice", Some("A hunter"), None, vec![])
             .await
             .unwrap();
         ride.media_write(&story_id, "avatars/alice.png", b"png")

@@ -3,7 +3,6 @@
 //! back with everything else of its turn, and a fork carries it along.
 use super::Ride;
 use crate::error::RideError;
-use crate::ride::logs::LogSource;
 use crate::store::model::characters;
 use chrono::Utc;
 use uuid::Uuid;
@@ -22,7 +21,7 @@ impl Ride {
         narrator_id: &str,
         id: &str,
     ) -> Result<characters::Model, RideError> {
-        let cast = self.cast(narrator_id).await?;
+        let cast = self.narrator_characters(narrator_id).await?;
         (cast.into_iter())
             .find(|card| card.id == id && card.narrator_id.as_deref() == Some(narrator_id))
             .ok_or_else(|| RideError::UnknownCharacter { id: id.into() })
@@ -33,55 +32,8 @@ impl Ride {
         &self,
         narrator_id: &str,
     ) -> Result<Vec<characters::Model>, RideError> {
-        self.cast(narrator_id).await
-    }
-
-    /// The cards the save's document holds, in their order.
-    async fn cast(&self, narrator_id: &str) -> Result<Vec<characters::Model>, RideError> {
         let agent = self.agent(narrator_id).await?;
         Ok(agent.history().characters())
-    }
-
-    pub async fn create_character(
-        &self,
-        narrator_id: &str,
-        name: &str,
-        persona: Option<&str>,
-        attachments: Vec<String>,
-    ) -> Result<characters::Model, RideError> {
-        self.cast_create(
-            narrator_id,
-            name,
-            persona,
-            None,
-            attachments,
-            LogSource::User,
-        )
-        .await
-    }
-
-    pub async fn update_character(
-        &self,
-        narrator_id: &str,
-        id: &str,
-        name: Option<&str>,
-        persona: Option<&str>,
-        attachments: Option<Vec<String>>,
-    ) -> Result<characters::Model, RideError> {
-        self.cast_update(
-            narrator_id,
-            id,
-            name,
-            persona,
-            None,
-            attachments,
-            LogSource::User,
-        )
-        .await
-    }
-
-    pub async fn delete_character(&self, narrator_id: &str, id: &str) -> Result<String, RideError> {
-        self.cast_delete(narrator_id, id, LogSource::User).await
     }
 
     /// Adds a card to the save's cast.
@@ -92,9 +44,8 @@ impl Ride {
         persona: Option<&str>,
         avatar: Option<&str>,
         attachments: Vec<String>,
-        _source: LogSource,
     ) -> Result<characters::Model, RideError> {
-        let cast = self.cast(narrator_id).await?;
+        let cast = self.narrator_characters(narrator_id).await?;
         let name = name.trim().to_string();
         if cast.iter().any(|card| card.name == name) {
             return Err(RideError::CharacterNameTaken { name });
@@ -133,9 +84,8 @@ impl Ride {
         persona: Option<&str>,
         avatar: Option<&str>,
         attachments: Option<Vec<String>>,
-        _source: LogSource,
     ) -> Result<characters::Model, RideError> {
-        let cast = self.cast(narrator_id).await?;
+        let cast = self.narrator_characters(narrator_id).await?;
         let mut card = (cast.into_iter())
             .find(|card| card.id == id && card.narrator_id.as_deref() == Some(narrator_id))
             .ok_or_else(|| RideError::UnknownCharacter { id: id.into() })?;
@@ -157,7 +107,7 @@ impl Ride {
             );
         }
         if self
-            .cast(narrator_id)
+            .narrator_characters(narrator_id)
             .await?
             .iter()
             .any(|other| other.id != card.id && other.name == card.name)
@@ -174,12 +124,7 @@ impl Ride {
     }
 
     /// Retires a card; what it logged stays.
-    pub async fn cast_delete(
-        &self,
-        narrator_id: &str,
-        id: &str,
-        _source: LogSource,
-    ) -> Result<String, RideError> {
+    pub async fn cast_delete(&self, narrator_id: &str, id: &str) -> Result<String, RideError> {
         self.character(narrator_id, id).await?;
         self.agent(narrator_id)
             .await?
@@ -193,7 +138,6 @@ impl Ride {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::ride::Ride;
 
     #[tokio::test]
@@ -201,27 +145,12 @@ mod tests {
         let ride = Ride::bare().await;
         let narrator = ride.create_narrator("One", None, None).await.unwrap();
         let card = ride
-            .cast_create(
-                &narrator.id,
-                "Alice",
-                Some("Curious"),
-                None,
-                vec![],
-                LogSource::Narrator,
-            )
+            .cast_create(&narrator.id, "Alice", Some("Curious"), None, vec![])
             .await
             .unwrap();
-        ride.cast_update(
-            &narrator.id,
-            &card.id,
-            None,
-            Some("Bold"),
-            None,
-            None,
-            LogSource::Narrator,
-        )
-        .await
-        .unwrap();
+        ride.cast_update(&narrator.id, &card.id, None, Some("Bold"), None, None)
+            .await
+            .unwrap();
         let cast = ride.narrator_characters(&narrator.id).await.unwrap();
         assert_eq!(cast[0].persona.as_deref(), Some("Bold"));
     }
