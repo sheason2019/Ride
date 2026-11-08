@@ -6,9 +6,16 @@ use unicode_width::UnicodeWidthStr;
 use super::InlineStyle;
 use super::table::{TableBuild, table_row_line};
 use super::wrap::{
-    blank_line, full_width_line, is_box_drawing, preserved_line, wrap_code_line, wrap_inline,
+    blank_line, code_block_line, full_width_line, is_box_drawing, preserved_line, wrap_code_line,
+    wrap_inline,
 };
+use crate::text::CONTENT_PAD;
 use crate::theme::{BG, MarkdownTheme};
+
+/// The room a code block leaves between its colour's inner edge and the code
+/// itself: the block is a surface, and text sitting on its very edge reads
+/// as a mistake.
+const INNER_PAD: usize = CONTENT_PAD;
 
 #[derive(Clone)]
 struct ListCtx {
@@ -336,13 +343,24 @@ impl Renderer {
             .fg(self.theme.code_block_fg);
         let bg = self.theme.code_block_bg;
 
-        self.out
-            .push(full_width_line(&self.block_pad, self.width, code_style, bg));
+        // The block's own padding inside its colour, beside the gutter that
+        // is the screen's: a line reads as the code with room around it, not
+        // as text pressed against the block's left edge.
+        self.out.push(code_block_line(
+            &self.block_pad,
+            INNER_PAD,
+            "",
+            self.width,
+            code_style,
+            bg,
+        ));
 
         for raw in self.code_buf.lines() {
-            for segment in wrap_code_line(raw, self.block_inner) {
-                self.out.push(full_width_line(
-                    &format!("{}{}", self.block_pad, segment),
+            for segment in wrap_code_line(raw, self.block_inner.saturating_sub(INNER_PAD)) {
+                self.out.push(code_block_line(
+                    &self.block_pad,
+                    INNER_PAD,
+                    &segment,
                     self.width,
                     code_style,
                     bg,
@@ -350,8 +368,14 @@ impl Renderer {
             }
         }
 
-        self.out
-            .push(full_width_line(&self.block_pad, self.width, code_style, bg));
+        self.out.push(code_block_line(
+            &self.block_pad,
+            INNER_PAD,
+            "",
+            self.width,
+            code_style,
+            bg,
+        ));
     }
 
     fn render_table(&mut self, tbl: TableBuild) {

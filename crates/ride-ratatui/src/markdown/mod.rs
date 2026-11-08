@@ -328,15 +328,64 @@ mod tests {
             .iter()
             .find(|r| r.contains("│ a"))
             .expect("the table header");
+        // The fence's colour starts at the prose's edge; the code inside it
+        // carries the block's own one-column padding after that.
+        let indent = CONTENT_PAD + crate::text::LEAD;
         assert_eq!(
             prose.len() - prose.trim_start().len(),
+            indent,
+            "the prose sits at the caller's indent: {rows:?}"
+        );
+        assert_eq!(
             fence.len() - fence.trim_start().len(),
-            "a fence sits at the prose's edge: {rows:?}"
+            indent + 1,
+            "the code sits one padding column inside the block's edge: {rows:?}"
         );
         assert_eq!(
             prose.len() - prose.trim_start().len(),
             table.len() - table.trim_start().len(),
             "a table sits at the prose's edge: {rows:?}"
+        );
+    }
+
+    /// A code block's colour starts after the left gutter — the part that
+    /// keeps the prose's edge — and runs on to the right edge; the code
+    /// itself has one column of the block's own padding before it.
+    #[test]
+    fn a_code_block_leaves_its_gutter_and_pads_its_text() {
+        let md = "```\nlet x = 1;\n```";
+        let indent = CONTENT_PAD + crate::text::LEAD;
+        let lines = render_lines_at(md, 40, MD_NORMAL, indent);
+
+        let code = lines
+            .iter()
+            .find(|l| {
+                let t: String = l.spans.iter().map(|s| s.content.as_ref()).collect();
+                t.contains("let x")
+            })
+            .expect("the code line");
+
+        let gutter = &code.spans[0];
+        assert_eq!(
+            gutter.content.as_ref(),
+            " ".repeat(indent),
+            "the gutter stays the screen's"
+        );
+        assert_eq!(
+            gutter.style.bg,
+            Some(crate::theme::BG),
+            "the gutter is not painted with the block's colour"
+        );
+        let painted = code
+            .spans
+            .iter()
+            .skip(1)
+            .find(|s| s.style.bg.is_some() && s.style.bg != Some(crate::theme::BG))
+            .expect("the block's colour starts after the gutter");
+        assert!(
+            painted.content.starts_with(' '),
+            "one column of the block's own padding before the code: {:?}",
+            painted.content
         );
     }
 }

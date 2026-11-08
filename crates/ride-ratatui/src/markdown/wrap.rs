@@ -28,6 +28,35 @@ pub(super) fn full_width_line(
     Line::from(spans)
 }
 
+/// One line of a code block: the screen's own colour across the left
+/// gutter — the block is inset like the prose beside it — then the block's
+/// own padding and text, and its colour on to the right edge.
+pub(super) fn code_block_line(
+    gutter: &str,
+    inner_pad: usize,
+    content: &str,
+    width: usize,
+    content_style: Style,
+    bg: Color,
+) -> Line<'static> {
+    let mut spans = Vec::new();
+    if !gutter.is_empty() {
+        spans.push(Span::styled(gutter.to_string(), Style::default().bg(BG)));
+    }
+    let used = gutter.width() + inner_pad + content.width();
+    spans.push(Span::styled(
+        format!("{}{}", " ".repeat(inner_pad), content),
+        content_style,
+    ));
+    if used < width {
+        spans.push(Span::styled(
+            " ".repeat(width - used),
+            Style::default().bg(bg),
+        ));
+    }
+    Line::from(spans)
+}
+
 pub(super) fn is_box_drawing(c: char) -> bool {
     matches!(
         c,
