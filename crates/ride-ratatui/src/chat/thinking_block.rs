@@ -39,12 +39,22 @@ pub fn lines(part: &ChatPart, width: usize, open: bool, writing: bool) -> Vec<Li
     };
     let mut out = vec![Line::from(Span::styled(title, style))];
     if open {
+        // The body sits under the title's first letter, past the arrow and
+        // the space behind it, so it is rendered two columns narrower and
+        // each line is given them back as a lead.
         let body = crate::markdown::render_lines_styled(
             part.text.as_deref().unwrap_or_default(),
-            width,
+            width.saturating_sub(2).max(1),
             MD_THINKING,
         );
-        out.extend(body.into_iter().filter(|line| !line.spans.is_empty()));
+        out.extend(
+            body.into_iter()
+                .filter(|line| !line.spans.is_empty())
+                .map(|mut line| {
+                    line.spans.insert(0, Span::styled("  ", style));
+                    line
+                }),
+        );
     }
     out
 }

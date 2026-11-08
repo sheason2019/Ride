@@ -219,14 +219,19 @@ fn title_lines(call: &ToolView, width: usize) -> Vec<Line<'static>> {
     let head = Style::new().fg(TOOL_HEAD_FG).bg(BG).bold();
     let body = Style::new().fg(TOOL_FG).bg(BG);
     let padded = |text: String, style: Style| -> Vec<Line<'static>> {
-        crate::text::wrapped(&text, width.saturating_sub(CONTENT_PAD).max(1), style, 0)
-            .into_iter()
-            .map(|l| {
-                let mut spans = vec![Span::styled(" ".repeat(CONTENT_PAD), body)];
-                spans.extend(l.spans);
-                Line::from(spans)
-            })
-            .collect()
+        crate::text::wrapped(
+            &text,
+            width.saturating_sub(CONTENT_PAD + 2).max(1),
+            style,
+            0,
+        )
+        .into_iter()
+        .map(|l| {
+            let mut spans = vec![Span::styled(" ".repeat(CONTENT_PAD + 2), body)];
+            spans.extend(l.spans);
+            Line::from(spans)
+        })
+        .collect()
     };
     let mut out: Vec<Line<'static>> = Vec::new();
     let target = call.target.unwrap_or_default();
@@ -327,7 +332,7 @@ fn ending(call: &ToolView) -> Option<String> {
 
 fn line_of(text: String, style: Style) -> Line<'static> {
     Line::from(vec![
-        Span::styled(" ".repeat(CONTENT_PAD), style),
+        Span::styled(" ".repeat(CONTENT_PAD + 2), style),
         Span::styled(text, style),
     ])
 }
@@ -352,8 +357,8 @@ fn preview_lines(text: &str, style: Style, newest: bool, width: usize) -> Vec<Li
             rows.push(format!("… +{more} more"));
         }
     }
-    let inner = width.saturating_sub(CONTENT_PAD + 1).max(1);
-    let lead = " ".repeat(CONTENT_PAD);
+    let inner = width.saturating_sub(CONTENT_PAD + 3).max(1);
+    let lead = " ".repeat(CONTENT_PAD + 2);
     let mut out = Vec::new();
     for row in rows {
         for chunk in wrap_chunks(&row, inner) {
