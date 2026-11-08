@@ -144,6 +144,12 @@ impl History {
         self.conversation.subscribe(wake)
     }
 
+    /// Waits until the conversation's watching task has written every commit so
+    /// far into its snapshot.
+    pub(crate) async fn persisted(&self) {
+        self.conversation.persisted().await;
+    }
+
     /// The messages waiting in the conversation's inbox, oldest first: what
     /// clients appended there and this agent has yet to take in.
     pub fn inbox_entries(&self) -> Vec<super::InboxEntry> {

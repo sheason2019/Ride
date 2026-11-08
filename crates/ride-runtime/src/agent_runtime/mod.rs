@@ -829,6 +829,7 @@ impl AgentRuntime {
     /// it did is written down by then, and nothing reaches it after.
     pub(super) async fn stop(&self) {
         self.agent.close().await;
+        self.history.persisted().await;
     }
 
     /// What the agent refusing with `err` is: a closed agent is gone.

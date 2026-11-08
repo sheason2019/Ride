@@ -151,8 +151,8 @@ pub struct Conversation {
     /// that rewrites the snapshot. Held for the conversation's life; dropped
     /// with it, the watching stops.
     persist_watch: Option<loro::Subscription>,
-    ///How a test waits for the watching task to catch up.
-    #[cfg(test)]
+    /// How a caller waits for the watching task to catch up: a flush rides the
+    /// same channel the commits wake. None for a copy with nothing to keep.
     persist_tx: Option<tokio::sync::mpsc::UnboundedSender<PersistMsg>>,
     /// The record being written and the block of it that is streaming: the
     /// containers themselves, held rather than looked for. A token goes into
@@ -168,7 +168,6 @@ impl Clone for Conversation {
             // The watch belongs to the original: a clone shares the document,
             // not the subscription that writes it out.
             persist_watch: None,
-            #[cfg(test)]
             persist_tx: None,
             open: self.open.clone(),
         }
@@ -263,7 +262,6 @@ fn write_snapshot_sync(doc: &LoroDoc, dir: &Path) -> Result<(), RideError> {
 enum PersistMsg {
     Immediate,
     Windowed,
-    #[cfg(test)]
     Flush(tokio::sync::oneshot::Sender<()>),
 }
 
@@ -285,7 +283,6 @@ impl Conversation {
             doc: Arc::new(doc),
             dir: None,
             persist_watch: None,
-            #[cfg(test)]
             persist_tx: None,
             open: Arc::default(),
         })
@@ -319,7 +316,6 @@ impl Conversation {
             doc: Arc::new(doc),
             dir: Some(dir),
             persist_watch: None,
-            #[cfg(test)]
             persist_tx: None,
             open: Arc::default(),
         };
@@ -972,10 +968,7 @@ impl Conversation {
             return;
         };
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        #[cfg(test)]
         let waking = tx.clone();
-        #[cfg(not(test))]
-        let waking = tx;
         let watch = self.doc.subscribe_root(Arc::new(move |event| {
             let streaming = event
                 .events
@@ -988,24 +981,20 @@ impl Conversation {
             });
         }));
         self.persist_watch = Some(watch);
-        #[cfg(test)]
-        {
-            self.persist_tx = Some(tx);
-        }
+        self.persist_tx = Some(tx);
         let doc = self.doc.clone();
         tokio::spawn(async move {
             let mut dirty = false;
             let mut written: Option<Instant> = None;
-            #[cfg(test)]
             let mut flushes: Vec<tokio::sync::oneshot::Sender<()>> = Vec::new();
             loop {
-                let due = dirty.then(|| {
-                    written
-                        .map(|at| at + SNAPSHOT_WINDOW)
-                        .unwrap_or_else(Instant::now)
-                });
-                #[cfg(test)]
-                let due = due.filter(|_| flushes.is_empty());
+                let due = dirty
+                    .then(|| {
+                        written
+                            .map(|at| at + SNAPSHOT_WINDOW)
+                            .unwrap_or_else(Instant::now)
+                    })
+                    .filter(|_| flushes.is_empty());
                 let write_now = tokio::select! {
                     msg = rx.recv() => match msg {
                         Some(first) => {
@@ -1014,7 +1003,6 @@ impl Conversation {
                                 match m {
                                     PersistMsg::Immediate => { dirty = true; immediate = true; }
                                     PersistMsg::Windowed => dirty = true,
-                                    #[cfg(test)]
                                     PersistMsg::Flush(done) => { flushes.push(done); immediate = true; }
                                 }
                             }
@@ -1047,7 +1035,6 @@ impl Conversation {
                         }
                     }
                 }
-                #[cfg(test)]
                 for done in flushes.drain(..) {
                     let _ = done.send(());
                 }
@@ -1056,9 +1043,8 @@ impl Conversation {
     }
 
     /// Waits until the watching task has written every commit so far into the
-    /// snapshot: what a caller that reads the conversation back from disk (a
-    /// reopen, a test) asks before it does. The writes themselves never wait.
-    #[cfg(test)]
+    /// snapshot: what a caller that stops the conversation or reads it back
+    /// from disk asks before it does. The writes themselves never wait.
     pub(crate) async fn persisted(&self) {
         let Some(tx) = &self.persist_tx else {
             return;
