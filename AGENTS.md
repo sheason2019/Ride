@@ -11,9 +11,7 @@
 ### Step 1：无条件创建 Worktree（无论改动大小！）
 - **铁律**：**任何改动（哪怕只改 1 行代码、修 1 个 typo、或改 1 个文档）都严禁直接在主工作区（repo root）修改！** 主工作区的 index、working tree 和 stash 不属于你，严禁在主工作区执行 `git add`、`git stash`、`git reset` 或直接编辑文件。
 - **固定目录**：所有 worktree 必须建在仓库内的 `.worktrees/<task>` 目录下（已被 `.gitignore` 忽略），**严禁**建在仓库外的同级目录。
-- **分支策略**：
-  - **Bug 修复 / 小型清理 / 文档更新**：基于当前 `main` 创建临时分支，完成后立即推进 `main` 并删除 worktree。
-  - **大改动（换库、改协议、改代码核心结构、UI 视觉重排）**：开始前先告知用户分支名，从第一个 commit 起就停留在独立分支上，**等用户审阅确认后再移动 `main`**。
+- **严禁自行合入 `main`**：无论改动大小，你都只能在自己的 `.worktrees/<task>` 分支上 commit。**在用户明确 Review 并下达“合入 `main`”指令之前，严禁执行 `git merge`、`git update-ref refs/heads/main` 或删除 worktree！**
 - **标准启动命令**：
   ```bash
   # 1. 创建并进入独立 worktree（将 <task> 替换为简短的任务英文名）
@@ -40,23 +38,29 @@
 - **铁律**：**只允许运行 `cargo fmt` 和 `cargo check --tests` 验证编译**。除非用户明确要求，**严禁运行 `cargo build` 或 `cargo test`**（测试和构建由用户统一调度）。
 - **零警告要求**：`cargo check --tests` 必须 **0 error、0 warning**。出现 unused 警告时，**直接删掉未使用的代码/参数/字段**，严禁加 `#[allow(dead_code)]` 或给参数加 `_` 前缀糊弄编译器！
 
-### Step 5：一题一交，原子合入并清理 Worktree（Commit & Clean Up）
-- **随修随交（Commit as you fix）**：解决一个问题就立刻提交一个 commit，不要攒成大杂烩。
+### Step 5：在 Worktree 分支提交并等待用户 Review（Commit & Wait for User Review）
+- **随修随交（Commit in worktree）**：在 `.worktrees/<task>` 分支上，解决一个问题就提交一个原子 commit，不要攒成大杂烩。
 - **Commit Message 规范**：使用**全小写、英文祈使句**，一句话说明用户可见的变化或代码简化的事实（例如：`fold waiting state into conversation doc`、`lazily decode and render chat rows by viewport index`）。
 - **Pre-commit 钩子**：仓库启用了 `.githooks/pre-commit`，会自动执行 `cargo check --tests` 和 `flutter analyze`。只有纯文档/脚本改动才允许加 `--no-verify`，代码改动严禁跳过。
-- **标准收尾命令（在小型修复需要直接合入 `main` 时执行）**：
+- **铁律：严禁擅自合入 `main`！**
+  - 完成编码与编译检查后，**只允许把 commit 留在 `.worktrees/<task>` 的 `<task>` 分支上**，然后向用户汇报分支名、commit 哈希和修改摘要，**停下来等待用户 Review**。
+  - **绝对禁止**在未收到用户本轮明确指示（如“可以合入 main 了”）的情况下自行移动 `main` 分支！
+- **阶段 A：任务完成时的标准提交命令（所有任务必做，做完即停）**：
   ```bash
   # 1. 在 worktree 内格式化并检查编译
   cargo fmt && cargo check --tests
 
-  # 2. 仅暂存与本次任务相关的文件并提交
+  # 2. 仅在当前 worktree 分支上提交，然后停下来等待用户 Review！
   git add -A && git commit -m "<all-lowercase imperative sentence>"
-
-  # 3. 安全推进 main 引用（校验 old_oid 防止覆盖他人并发提交），然后清理 worktree
+  ```
+- **阶段 B：仅在用户 Review 通过并明确指示“合入 main”后才允许执行的命令**：
+  ```bash
+  # 仅当用户明确同意合入后执行：
   old_main=$(git rev-parse main)
   new_head=$(git rev-parse HEAD)
   git update-ref refs/heads/main "$new_head" "$old_main"
   cd /path/to/ride   # 或服务器上的 /path/to/ride
+  git reset --hard main
   git worktree remove .worktrees/<task>
   git branch -d <task>
   ```
@@ -113,7 +117,7 @@
 
 在运行 `git commit` 之前，你必须逐条确认以下 5 个问题（全部回答“是”才允许提交）：
 
-1. **[Worktree 检查]**：我当前的工作目录是在 `.worktrees/<task>` 下吗？主工作区是否保持干净？
+1. **[Worktree 与禁合 `main` 检查]**：我当前的工作目录是在 `.worktrees/<task>` 下吗？我是否确保只 commit 到 `<task>` 分支，而**不触碰 `main` 分支**（等待用户 Review）？
 2. **[零死代码检查]**：我的改动是否让原有的某些函数、参数、枚举变体或字段变成了无用代码？我是否已经把它们彻底删掉了（且没有使用 `#[allow(dead_code)]`）？
 3. **[单一机制检查]**：我是否复用了现有的 Loro 文档和 WebSocket 通道，而没有发明新的旁路状态、新的 Channel 或重复的包装函数？
 4. **[复杂度检查]**：我改动的代码如果运行在每帧绘制或每个流式 token 到达的路径上，它的复杂度是否为 $O(1)$ 或 $O(\text{viewport})$（绝无 `0..total` 全量遍历或全量深拷贝）？
