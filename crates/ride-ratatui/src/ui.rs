@@ -252,15 +252,13 @@ fn draw_messages(frame: &mut Frame, area: Rect, app: &App) {
             .set_line(area.left(), area.top() + row as u16, &fill, area.width);
     }
 
-    let visible = app
-        .chat
+    app.chat
         .history_list()
-        .render_lines(top_line, top_line + height);
-    for (i, line) in visible.iter().enumerate() {
-        frame
-            .buffer_mut()
-            .set_line(area.left(), area.top() + i as u16, line, area.width);
-    }
+        .for_each_visible_line(top_line, top_line + height, |i, line| {
+            frame
+                .buffer_mut()
+                .set_line(area.left(), area.top() + i as u16, line, area.width);
+        });
 }
 
 #[cfg(test)]

@@ -546,6 +546,7 @@ async fn run_terminal(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut bus = ClientBus::new();
     let bus_handle = bus.handle();
+    let mut screens = app.client.take_screens();
 
     if let Some(session) = &app.session {
         app.client.select(session.id());
@@ -576,6 +577,7 @@ async fn run_terminal(
         Models,
         Resources,
         History,
+        Screen,
         Errors,
         Animate,
     }
@@ -587,6 +589,7 @@ async fn run_terminal(
     while !should_quit {
         if app.rebind_streams {
             app.rebind_streams = false;
+            screens = app.client.take_screens();
             agent_list = app.client.agent_list();
             narrator_list = app.client.narrator_list();
             models = app.client.models();
@@ -633,6 +636,12 @@ async fn run_terminal(
             Ok(()) = models.changed() => Wake::Models,
             Ok(()) = resources.changed() => Wake::Resources,
             Ok(()) = history.changed() => Wake::History,
+            Some(_) = async {
+                match &mut screens {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => Wake::Screen,
             Ok(()) = errors.changed() => Wake::Errors,
             _ = &mut anim_sleep => Wake::Animate,
         };
@@ -703,6 +712,14 @@ async fn run_terminal(
                 // enough to one beat: the collapse lands in this frame
                 // with what arrived, not a jump before it.
                 app.release_held_editor();
+                sync_ask(app);
+                dirty = true;
+            }
+            Wake::Screen => {
+                if let Some(rx) = &mut screens {
+                    while rx.try_recv().is_ok() {}
+                }
+                app.chat.mark_dirty();
                 sync_ask(app);
                 dirty = true;
             }

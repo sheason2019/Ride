@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::chat::compact_summary;
 use crate::chat::control;
@@ -39,32 +40,36 @@ type Answers<'a> = HashMap<&'a str, &'a ToolResult>;
 
 #[derive(Clone, Default)]
 struct RenderedRow {
-    lines: Vec<Line<'static>>,
+    lines: Arc<[Line<'static>]>,
     /// Each thinking header's line offset and content block index.
-    thinking_headers: Vec<(usize, usize)>,
+    thinking_headers: Arc<[(usize, usize)]>,
     /// Each tool header's line offset and content block index.
-    tool_headers: Vec<(usize, usize)>,
+    tool_headers: Arc<[(usize, usize)]>,
 }
 
 impl From<Vec<Line<'static>>> for RenderedRow {
     fn from(lines: Vec<Line<'static>>) -> Self {
         Self {
-            lines,
-            thinking_headers: Vec::new(),
-            tool_headers: Vec::new(),
+            lines: lines.into(),
+            thinking_headers: Arc::default(),
+            tool_headers: Arc::default(),
         }
     }
 }
 
 pub struct HistoryList {
-    lines: Vec<Line<'static>>,
-    spans: Vec<(Uuid, std::ops::Range<usize>)>,
+    ordered: Vec<(Uuid, std::ops::Range<usize>, RenderedRow)>,
+    total_lines: usize,
     pub dirty: bool,
     width: usize,
     /// One rendered row each, keyed by id, with the version it was rendered
     /// at: a matching version is reused instead of re-rendered. Only the rows
     /// of the last rebuild are kept.
     rows: HashMap<Uuid, (u64, RenderedRow)>,
+    /// Cached `(record, results)` by place, for settled rows in the current
+    /// document: avoids re-deserializing every Loro map on every frame.
+    decoded: Vec<Option<Arc<(prompts::Model, Vec<ToolResult>)>>>,
+    doc_view: Option<ride_runtime::Conversation>,
     gap: usize,
     is_story: bool,
     /// Which thoughts the reader unfolded, by the row and block they stand at.
@@ -79,11 +84,13 @@ pub struct HistoryList {
 impl Default for HistoryList {
     fn default() -> Self {
         Self {
-            lines: Vec::new(),
-            spans: Vec::new(),
+            ordered: Vec::new(),
+            total_lines: 0,
             dirty: true,
             width: 0,
             rows: HashMap::new(),
+            decoded: Vec::new(),
+            doc_view: None,
             gap: MSG_GAP,
             is_story: false,
             thinking_overrides: HashMap::new(),
@@ -128,13 +135,7 @@ impl HistoryList {
         true
     }
 
-    fn push_row(
-        &mut self,
-        id: Uuid,
-        version: u64,
-        render: impl FnOnce() -> RenderedRow,
-        width: usize,
-    ) {
+    fn push_row(&mut self, id: Uuid, version: u64, render: impl FnOnce() -> RenderedRow) {
         let rendered = match self.rows.get(&id) {
             Some((cached_version, cached)) if *cached_version == version => cached.clone(),
             _ => {
@@ -143,27 +144,25 @@ impl HistoryList {
                 fresh
             }
         };
-        let start = self.lines.len();
         if rendered.lines.is_empty() {
             return;
         }
+        let start = self.total_lines;
+        let end = start + rendered.lines.len() + self.gap;
         self.thinking_headers.extend(
             rendered
                 .thinking_headers
-                .into_iter()
-                .map(|(line, block)| (start + line, id, block)),
+                .iter()
+                .map(|&(line, block)| (start + line, id, block)),
         );
         self.tool_headers.extend(
             rendered
                 .tool_headers
-                .into_iter()
-                .map(|(line, block)| (start + line, id, block)),
+                .iter()
+                .map(|&(line, block)| (start + line, id, block)),
         );
-        self.lines.extend(rendered.lines);
-        for _ in 0..self.gap {
-            self.lines.push(blank_line(width));
-        }
-        self.spans.push((id, start..self.lines.len()));
+        self.ordered.push((id, start..end, rendered));
+        self.total_lines = end;
     }
 
     pub fn rebuild(&mut self, rows: &Rows, width: usize) {
@@ -171,11 +170,19 @@ impl HistoryList {
             self.rows.clear();
             self.width = width;
         }
-        self.lines.clear();
-        self.spans.clear();
+        self.ordered.clear();
+        self.total_lines = 0;
         self.thinking_headers.clear();
         self.tool_headers.clear();
         let replica = rows.replica;
+        let same_doc = matches!(
+            (&self.doc_view, replica),
+            (Some(prev), Some(curr)) if prev.shares_document(curr.view())
+        );
+        if !same_doc {
+            self.decoded.clear();
+            self.doc_view = replica.map(|r| r.view().clone());
+        }
         let is_story = self.is_story;
         let live = replica
             .map(|replica| replica.live_data())
@@ -184,87 +191,91 @@ impl HistoryList {
         // extension when the view has no type: both are screen-side facts.
         let sizes = HashMap::new();
         let kinds = HashMap::new();
+        let avatars = HashMap::new();
         let total = replica.map(|replica| replica.row_len()).unwrap_or(0);
+        if self.decoded.len() < total {
+            self.decoded.resize_with(total, || None);
+        } else {
+            self.decoded.truncate(total);
+        }
+        let folds = Folds {
+            thinking: self.thinking_overrides.clone(),
+            tool: self.tool_overrides.clone(),
+        };
+        let running = Running {
+            waiting: live.waiting.is_some(),
+        };
         for index in 0..total {
             let Some(replica) = replica else {
                 continue;
             };
-            let Some((record, len)) = replica.row_at(index) else {
+            let is_settled = index + 2 < total
+                && self
+                    .decoded
+                    .get(index)
+                    .and_then(|slot| slot.as_deref())
+                    .is_some_and(|(rec, res)| {
+                        rec.state != State::Writing
+                            && res.iter().all(|r| r.ended_at.is_some())
+                            && view::record_calls(rec).len() <= res.len()
+                    });
+            if !is_settled {
+                self.decoded[index] = replica
+                    .row_at(index)
+                    .map(|(record, _)| Arc::new((record, replica.results_at(index))));
+            }
+            let Some(entry) = self.decoded[index].clone() else {
                 continue;
             };
-            let record = &record;
-            // The row's own results, read by the places its calls name: a
-            // row costs its own calls, not a walk of the whole conversation.
-            // A call still running is one of them — its result is a record
-            // that has not answered yet.
-            let recorded = replica.results_at(index);
+            let (record, recorded) = entry.as_ref();
+            // A tool result is drawn inside its call's card, not as a row of its own.
+            if matches!(
+                &record.prompt,
+                Prompt::Provider(prompt) if prompt.role == Role::ToolResult
+            ) {
+                continue;
+            }
             let answers: Answers = recorded
                 .iter()
                 .map(|result| (result.tool_use_id.as_str(), result))
                 .collect();
-            let row_answers = view::answers(recorded.iter());
             let version =
-                record_version(record, &answers, index + 1 == len, live.waiting.is_some());
-            // Which blocks are unfolded is this list's own decision, held
-            // here and passed to the drawing. The document says nothing about
-            // it: a fold is the reader's. Taken by value because the drawing
-            // runs inside a closure that also writes to this list.
-            let folds = Folds {
-                thinking: self.thinking_overrides.clone(),
-                tool: self.tool_overrides.clone(),
-            };
-            // What is being written grows between rebuilds.
-            if record.state == State::Writing {
-                self.rows.remove(&record.id);
-            }
-            let running = Running {
-                waiting: live.waiting.is_some(),
-            };
-            self.push_row(
-                record.id,
-                version,
-                || {
-                    let row = view::row(
-                        record,
-                        &row_answers,
-                        index,
-                        len,
-                        &running,
-                        &sizes,
-                        &kinds,
-                        &std::collections::HashMap::new(),
-                    );
-                    let prompt = (row.role == "user").then(|| {
-                        row.parts
-                            .iter()
-                            .filter_map(|part| part.text.clone())
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    });
-                    row_lines(&row, width, is_story, prompt.as_deref(), &folds)
-                },
-                width,
-            );
+                record_version(record, &answers, index + 1 == total, live.waiting.is_some());
+            self.push_row(record.id, version, || {
+                let row_answers = view::answers(recorded.iter());
+                let row = view::row(
+                    record,
+                    &row_answers,
+                    index,
+                    total,
+                    &running,
+                    &sizes,
+                    &kinds,
+                    &avatars,
+                );
+                let prompt = (row.role == "user").then(|| {
+                    row.parts
+                        .iter()
+                        .filter_map(|part| part.text.clone())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                });
+                row_lines(&row, width, is_story, prompt.as_deref(), &folds)
+            });
         }
         if let Some(help) = rows.help {
             let help = help.clone();
-            self.push_row(
-                HELP_ID,
-                version_of_help(&help),
-                || help_card::lines(&help).into(),
-                width,
-            );
+            self.push_row(HELP_ID, version_of_help(&help), || {
+                help_card::lines(&help).into()
+            });
         }
         if let Some(mcp) = rows.mcp {
             let mcp = mcp.clone();
-            self.push_row(
-                MCP_ID,
-                version_of_mcp(&mcp),
-                || mcp_card::lines(&mcp).into(),
-                width,
-            );
+            self.push_row(MCP_ID, version_of_mcp(&mcp), || {
+                mcp_card::lines(&mcp).into()
+            });
         }
-        let shown: HashSet<Uuid> = self.spans.iter().map(|(id, _)| *id).collect();
+        let shown: HashSet<Uuid> = self.ordered.iter().map(|(id, _, _)| *id).collect();
         self.rows.retain(|id, _| shown.contains(id));
         self.thinking_overrides
             .retain(|(id, _), _| shown.contains(id));
@@ -272,12 +283,12 @@ impl HistoryList {
     }
 
     pub fn total_lines(&self) -> usize {
-        self.lines.len()
+        self.total_lines
     }
 
     #[cfg(test)]
     pub fn row_ids(&self) -> Vec<Uuid> {
-        self.spans.iter().map(|(id, _)| *id).collect()
+        self.ordered.iter().map(|(id, _, _)| *id).collect()
     }
 
     #[cfg(test)]
@@ -287,10 +298,40 @@ impl HistoryList {
         ids
     }
 
-    pub fn render_lines(&self, from: usize, to: usize) -> &[Line<'static>] {
-        let from = from.min(self.lines.len());
-        let to = to.min(self.lines.len());
-        &self.lines[from..to]
+    pub fn for_each_visible_line(
+        &self,
+        from: usize,
+        to: usize,
+        mut f: impl FnMut(usize, &Line<'static>),
+    ) {
+        let from = from.min(self.total_lines);
+        let to = to.min(self.total_lines);
+        if from >= to {
+            return;
+        }
+        let blank = blank_line(self.width);
+        let start_idx = self
+            .ordered
+            .partition_point(|(_, range, _)| range.end <= from);
+        for (_, range, rendered) in &self.ordered[start_idx..] {
+            if range.start >= to {
+                break;
+            }
+            let row_from = from.max(range.start);
+            let row_to = to.min(range.end);
+            for line_idx in row_from..row_to {
+                let offset = line_idx - range.start;
+                let line = rendered.lines.get(offset).unwrap_or(&blank);
+                f(line_idx - from, line);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn render_lines(&self, from: usize, to: usize) -> Vec<Line<'static>> {
+        let mut out = Vec::new();
+        self.for_each_visible_line(from, to, |_, line| out.push(line.clone()));
+        out
     }
 
     pub fn width(&self) -> usize {
@@ -298,20 +339,23 @@ impl HistoryList {
     }
 
     pub fn resolve_top(&self, top_row: Uuid, lines_from_top: usize) -> Option<usize> {
-        let (_, range) = self.spans.iter().find(|(id, _)| *id == top_row)?;
+        let (_, range, _) = self.ordered.iter().find(|(id, _, _)| *id == top_row)?;
         Some(range.start + lines_from_top.min(range.len().saturating_sub(1)))
     }
 
     pub fn visible_rows(&self, top_line: usize, bottom_line: usize) -> Vec<Uuid> {
-        self.spans
+        self.ordered
             .iter()
-            .filter(|(_, range)| range.start < bottom_line && range.end > top_line)
-            .map(|(id, _)| *id)
+            .filter(|(_, range, _)| range.start < bottom_line && range.end > top_line)
+            .map(|(id, _, _)| *id)
             .collect()
     }
 
     pub fn row_range(&self, row: Uuid) -> Option<&std::ops::Range<usize>> {
-        self.spans.iter().find(|(id, _)| *id == row).map(|(_, r)| r)
+        self.ordered
+            .iter()
+            .find(|(id, _, _)| *id == row)
+            .map(|(_, r, _)| r)
     }
 }
 
@@ -327,6 +371,7 @@ fn record_version(record: &prompts::Model, answers: &Answers, last: bool, waitin
         }) => answer_version(
             content,
             answers,
+            last,
             record.thinking_started_at.map(|started| {
                 (
                     started,
@@ -346,6 +391,7 @@ fn record_version(record: &prompts::Model, answers: &Answers, last: bool, waitin
 fn answer_version(
     content: &[ContentBlock],
     answers: &Answers,
+    last: bool,
     thinking: Option<(
         chrono::DateTime<chrono::Utc>,
         Option<chrono::DateTime<chrono::Utc>>,
@@ -386,12 +432,23 @@ fn answer_version(
             // A call still running is one whose result has not answered yet:
             // its own record says when it began, and what it printed is that
             // record's content, which a row reads whether it answered or not.
+            // Only the last row ticks a running clock.
             let result = answers.get(id.as_str());
-            let running = !answered || result.is_some_and(|result| result.ended_at.is_none());
+            let running =
+                last && (!answered || result.is_some_and(|result| result.ended_at.is_none()));
             (
                 answered,
                 failed,
-                result.map(|result| result.content.len()),
+                result.map(|result| {
+                    result
+                        .content
+                        .iter()
+                        .map(|b| match b {
+                            ContentBlock::Text { text } => text.len(),
+                            _ => 1,
+                        })
+                        .sum::<usize>()
+                }),
                 result.and_then(|result| result.started_at),
                 running.then_some(clock),
             )
@@ -499,14 +556,14 @@ fn row_lines(
             } else {
                 row.sender.as_ref().map(user_prompt::info_chrome_label)
             };
-            let mut out: RenderedRow = user_prompt::lines(body.trim(), chrome, width).into();
+            let mut lines = user_prompt::lines(body.trim(), chrome, width);
             for _ in &row.images {
-                out.lines.push(Line::from(Span::styled(
+                lines.push(Line::from(Span::styled(
                     " ".repeat(CONTENT_PAD) + "[image]",
                     Style::new().fg(crate::theme::MUTED_FG).bg(BG),
                 )));
             }
-            out
+            lines.into()
         }
         _ => answer_lines(row, width, is_story, folds),
     }
@@ -514,7 +571,9 @@ fn row_lines(
 
 /// An answer, written or being written: its parts, separated by a blank line.
 fn answer_lines(row: &ChatRow, width: usize, is_story: bool, folds: &Folds) -> RenderedRow {
-    let mut out = RenderedRow::default();
+    let mut out_lines = Vec::new();
+    let mut thinking_headers = Vec::new();
+    let mut tool_headers = Vec::new();
     let mut first = true;
     for part in &row.parts {
         let lines: Vec<Line<'static>> = match part.kind.as_str() {
@@ -548,20 +607,22 @@ fn answer_lines(row: &ChatRow, width: usize, is_story: bool, folds: &Folds) -> R
             continue;
         }
         if !first {
-            out.lines.push(blank_line(width));
+            out_lines.push(blank_line(width));
         }
         first = false;
         if part.kind == "thinking" {
-            out.thinking_headers
-                .push((out.lines.len(), part.block.unwrap_or_default() as usize));
+            thinking_headers.push((out_lines.len(), part.block.unwrap_or_default() as usize));
         }
         if part.kind == "tool" {
-            out.tool_headers
-                .push((out.lines.len(), part.block.unwrap_or_default() as usize));
+            tool_headers.push((out_lines.len(), part.block.unwrap_or_default() as usize));
         }
-        out.lines.extend(lines);
+        out_lines.extend(lines);
     }
-    out
+    RenderedRow {
+        lines: out_lines.into(),
+        thinking_headers: thinking_headers.into(),
+        tool_headers: tool_headers.into(),
+    }
 }
 
 fn markdown_lines(part: &ChatPart, width: usize, is_story: bool) -> Vec<Line<'static>> {
@@ -817,7 +878,7 @@ mod tests {
     fn rebuild_produces_flat_lines_and_spans() {
         let buf = build(&[user(1, "hello"), assistant(2, text("world"))], "");
         assert_eq!(buf.row_ids(), vec![uid(1), uid(2)]);
-        assert_eq!(buf.spans[0].1.end, buf.spans[1].1.start);
+        assert_eq!(buf.ordered[0].1.end, buf.ordered[1].1.start);
     }
 
     #[test]
@@ -1195,6 +1256,74 @@ mod tests {
         buf.set_story(false);
         buf.rebuild(&rows, 80);
         assert!(all_text(&buf).contains("sender123"));
+    }
+
+    #[test]
+    fn rebuilding_a_long_conversation_while_streaming_stays_under_frame_budget() {
+        let mut records = Vec::with_capacity(500);
+        for i in 1..=500u128 {
+            if i % 2 == 1 {
+                records.push(user(
+                    i,
+                    "please analyze this module and explain how it works",
+                ));
+            } else {
+                records.push(assistant(
+                    i,
+                    vec![
+                        thinking("checking the structure and dependencies of the crate"),
+                        ContentBlock::Text {
+                            text: "Here is the detailed analysis:\n\n- First item\n- Second item\n\n```rust\nfn example() {}\n```"
+                                .into(),
+                        },
+                    ],
+                ));
+            }
+        }
+        let mut stream_text = String::from("Streaming the final answer");
+        records.push(writing(assistant(
+            501,
+            vec![ContentBlock::Text {
+                text: stream_text.clone(),
+            }],
+        )));
+        let replica = ride_daemon::prompts::history_of(&records);
+        let mut buf = HistoryList::default();
+        buf.rebuild(
+            &Rows {
+                replica: Some(&replica),
+                help: None,
+                mcp: None,
+            },
+            80,
+        );
+
+        // Simulate 20 streamed tokens on the same Loro document.
+        let start = std::time::Instant::now();
+        for n in 0..20 {
+            stream_text.push_str(&format!(" token_{n}"));
+            let mut updated = assistant(
+                501,
+                vec![ContentBlock::Text {
+                    text: stream_text.clone(),
+                }],
+            );
+            updated.state = State::Writing;
+            buf.decoded.pop();
+            buf.rebuild(
+                &Rows {
+                    replica: Some(&replica),
+                    help: None,
+                    mcp: None,
+                },
+                80,
+            );
+        }
+        let each = start.elapsed() / 20;
+        assert!(
+            each < std::time::Duration::from_millis(5),
+            "each streaming rebuild over 500 rows took {each:?}"
+        );
     }
 }
 
