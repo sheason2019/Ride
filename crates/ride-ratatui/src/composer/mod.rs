@@ -145,9 +145,20 @@ impl Composer {
                 Outcome::Continue
             }
             KeyCode::Enter => {
-                // A bare enter sends the message.
-                self.flush_burst();
-                Outcome::Submit
+                // A bare enter mid-burst is not a send: a paste arriving as
+                // keys — a terminal without bracketed paste, a tmux or ssh
+                // link that translates one — carries its line breaks as bare
+                // enters a few milliseconds apart, and acting on the first
+                // one would send the message at its first line. The burst
+                // holding the pasted text takes the newline as more of it;
+                // an enter after the burst is the reader's own, and sends.
+                let now = Instant::now();
+                if self.paste_burst.append_newline_if_active(now) {
+                    Outcome::Continue
+                } else {
+                    self.flush_burst();
+                    Outcome::Submit
+                }
             }
 
             KeyCode::Char(c)
@@ -1143,6 +1154,54 @@ mod key_tests {
             handle_editor(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),),
             Outcome::Submit,
             "a bare enter flushes the burst and submits"
+        );
+    }
+
+    /// A paste without bracketed paste arrives as keys: its line breaks are
+    /// bare enters a few milliseconds apart. Not one of them may send.
+    #[tokio::test]
+    async fn a_multiline_paste_arriving_as_keys_never_sends() {
+        let mut app = test_app();
+        for c in "line one".chars() {
+            assert_eq!(
+                handle_editor(&mut app, key(KeyCode::Char(c))),
+                Outcome::Continue
+            );
+        }
+        assert!(
+            app.composer.paste_burst.is_active(),
+            "a fast run of chars is a burst"
+        );
+        assert_eq!(
+            handle_editor(&mut app, key(KeyCode::Enter)),
+            Outcome::Continue,
+            "the first line break of a paste is more of the paste"
+        );
+        for c in "line two".chars() {
+            assert_eq!(
+                handle_editor(&mut app, key(KeyCode::Char(c))),
+                Outcome::Continue
+            );
+        }
+        assert_eq!(
+            handle_editor(&mut app, key(KeyCode::Enter)),
+            Outcome::Continue,
+            "the last line break of a paste is more of the paste"
+        );
+
+        let flushed = app
+            .composer
+            .paste_burst
+            .flush_if_due(std::time::Instant::now() + std::time::Duration::from_millis(200));
+        if let crate::paste_burst::FlushResult::Paste(s) = flushed {
+            app.composer.paste(&s);
+        }
+        assert_eq!(app.composer.core.input, "line one\nline two\n");
+
+        // And once the burst is over, a bare enter is the reader's own.
+        assert_eq!(
+            handle_editor(&mut app, key(KeyCode::Enter)),
+            Outcome::Submit
         );
     }
 
