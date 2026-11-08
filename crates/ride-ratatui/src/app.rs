@@ -555,14 +555,12 @@ async fn run_terminal(
     let mut agent_list = app.client.agent_list();
     let mut narrator_list = app.client.narrator_list();
     let mut models = app.client.models();
-    let mut menu = app.client.menu();
     let mut resources = app.client.resources();
     let mut history = app.client.history();
     let mut errors = app.client.errors();
     agent_list.mark_changed();
     narrator_list.mark_changed();
     models.mark_changed();
-    menu.mark_changed();
     resources.mark_changed();
     history.mark_changed();
     errors.mark_changed();
@@ -576,7 +574,6 @@ async fn run_terminal(
         Agents,
         Narrators,
         Models,
-        Menu,
         Resources,
         History,
         Errors,
@@ -593,14 +590,12 @@ async fn run_terminal(
             agent_list = app.client.agent_list();
             narrator_list = app.client.narrator_list();
             models = app.client.models();
-            menu = app.client.menu();
             resources = app.client.resources();
             history = app.client.history();
             errors = app.client.errors();
             agent_list.mark_changed();
             narrator_list.mark_changed();
             models.mark_changed();
-            menu.mark_changed();
             resources.mark_changed();
             history.mark_changed();
             errors.mark_changed();
@@ -636,7 +631,6 @@ async fn run_terminal(
             Ok(()) = agent_list.changed() => Wake::Agents,
             Ok(()) = narrator_list.changed() => Wake::Narrators,
             Ok(()) = models.changed() => Wake::Models,
-            Ok(()) = menu.changed() => Wake::Menu,
             Ok(()) = resources.changed() => Wake::Resources,
             Ok(()) = history.changed() => Wake::History,
             Ok(()) = errors.changed() => Wake::Errors,
@@ -693,13 +687,6 @@ async fn run_terminal(
             }
             Wake::Models => {
                 models.borrow_and_update();
-                if app.session.is_none() && app.chat.row_len() == 0 {
-                    show_help_card(app);
-                }
-                dirty = true;
-            }
-            Wake::Menu => {
-                app.composer.menu = menu.borrow_and_update().clone();
                 if app.session.is_none() && app.chat.row_len() == 0 {
                     show_help_card(app);
                 }

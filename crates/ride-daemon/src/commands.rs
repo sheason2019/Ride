@@ -53,7 +53,7 @@ pub struct Menu {
 
 impl Default for Menu {
     fn default() -> Self {
-        Self::new(Vec::new())
+        Self::new(ride_runtime::slash::commands())
     }
 }
 

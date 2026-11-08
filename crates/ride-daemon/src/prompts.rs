@@ -600,7 +600,7 @@ impl Replica {
             waiting: self.view.waiting(),
             busy: self.status().is_busy(),
             started: self.row_len() > 0,
-            menu: crate::commands::Menu::new(ride_runtime::slash::commands()),
+            menu: crate::commands::Menu::default(),
         }
     }
 

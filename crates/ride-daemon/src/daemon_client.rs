@@ -24,7 +24,6 @@ use ride_ai::ContentBlock;
 use crate::agents::{AgentChange, AgentInfo, Agents, ModelEntry};
 use crate::bundles::Bundles;
 use crate::cache::Cache;
-use crate::commands::Menu;
 use crate::connection::{FrameStream, Message, serve};
 use crate::credential::challenge::{Answer, Challenge, Issued};
 use crate::credential::proof;
@@ -50,7 +49,7 @@ const PROBE_WAIT: Duration = Duration::from_secs(5);
 /// all of it; it stops once the last of them is dropped.
 ///
 /// What the streams say is held as it is to be shown, each part in a
-/// [`watch`] channel: [`Self::agent_list`], [`Self::models`], [`Self::menu`],
+/// [`watch`] channel: [`Self::agent_list`], [`Self::models`],
 /// [`Self::resources`], [`Self::history`] and [`Self::errors`]. A borrow of
 /// one holds it still; drop it before calling the client again.
 #[derive(Clone)]
@@ -295,11 +294,6 @@ impl DaemonClient {
         self.running.state.models.subscribe()
     }
 
-    /// The slash menu, with the daemon's commands once they are read.
-    pub fn menu(&self) -> watch::Receiver<Menu> {
-        self.running.state.menu.subscribe()
-    }
-
     /// The daemon's resource use, once it has reported it.
     pub fn resources(&self) -> watch::Receiver<Option<ResourceSnapshot>> {
         self.running.state.resources.subscribe()
@@ -429,7 +423,6 @@ struct State {
     story_list: watch::Sender<Option<Vec<StoryInfo>>>,
     narrator_list: watch::Sender<Option<Vec<NarratorInfo>>>,
     models: watch::Sender<Option<Vec<ModelEntry>>>,
-    menu: watch::Sender<Menu>,
     resources: watch::Sender<Option<ResourceSnapshot>>,
     history: watch::Sender<Option<Replica>>,
     errors: watch::Sender<StreamErrors>,
@@ -475,7 +468,6 @@ impl Default for State {
             story_list: watch::channel(None).0,
             narrator_list: watch::channel(None).0,
             models: watch::channel(None).0,
-            menu: watch::channel(Menu::default()).0,
             resources: watch::channel(None).0,
             history: watch::channel(None).0,
             errors: watch::channel(StreamErrors::default()).0,
@@ -738,20 +730,11 @@ impl State {
                 if let Some(decoded) = Prompts::decode_vv(&vv) {
                     *lock(&state.server_vv) = Some(decoded);
                 }
-                state.publish_menu(&ride_runtime::slash::commands());
                 state.set_error(|e| &mut e.agent, None);
                 state.land(agent_id, prompts);
                 state.publish_moved(agent_id, Some(listing_len(&state)), None);
                 state.push(agent_id, prompts).await;
             }
-        }
-    }
-
-    /// The menu the commands a client offers make, when they changed.
-    fn publish_menu(&self, commands: &[ride_runtime::slash::Command]) {
-        let menu = Menu::new(commands.to_vec());
-        if *self.menu.borrow() != menu {
-            self.menu.send_replace(menu);
         }
     }
 

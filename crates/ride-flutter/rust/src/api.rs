@@ -357,8 +357,7 @@ impl Gui {
     /// screen offers while the name is being typed.
     #[frb(sync)]
     pub fn menu_matching(&self, input: String) -> String {
-        let menu = self.inner.client.menu();
-        let menu = menu.borrow();
+        let menu = ride_daemon::commands::Menu::default();
         serde_json::to_string(&menu.matching(&input)).expect("menu items are JSON")
     }
 
@@ -367,8 +366,7 @@ impl Gui {
     /// the line is no command line.
     #[frb(sync)]
     pub fn resolve_slash(&self, line: String, selected: u32) -> Option<String> {
-        let menu = self.inner.client.menu();
-        let menu = menu.borrow();
+        let menu = ride_daemon::commands::Menu::default();
         let answer = menu.answer(&line, selected as usize)?;
         Some(serde_json::to_string(&answer).expect("an answer is JSON"))
     }
