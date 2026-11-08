@@ -11,10 +11,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-/// The conversation, as a client keeps it: the snapshot it started from and
-/// the updates applied since.
+/// The conversation, as a client keeps it: a single Loro snapshot file.
 const SNAPSHOT: &str = "snapshot.loro";
-const UPDATES: &str = "updates.log";
 const MEDIA: &str = "media";
 
 /// One daemon's cache, under this client's home.
@@ -43,18 +41,13 @@ impl Cache {
         self.owner(owner).join(file)
     }
 
-    /// The conversation of `owner`: the snapshot a client opened from and
-    /// the updates it applied since.
+    /// The conversation of `owner`: the snapshot this client keeps.
     pub fn conversation(&self, owner: &str) -> PathBuf {
         self.owner(owner).join("conversation")
     }
 
     pub fn snapshot(&self, owner: &str) -> PathBuf {
         self.conversation(owner).join(SNAPSHOT)
-    }
-
-    pub fn updates(&self, owner: &str) -> PathBuf {
-        self.conversation(owner).join(UPDATES)
     }
 
     /// One file of `owner`'s media, as the conversation names it; none when
@@ -117,43 +110,6 @@ impl Cache {
         let temp = path.with_extension(format!("tmp-{}", Uuid::new_v4()));
         tokio::fs::write(&temp, bytes).await?;
         tokio::fs::rename(&temp, path).await
-    }
-
-    /// Adds `bytes` to the end of `path`: an update applied to a
-    /// conversation, kept as one line in base64, so no byte of it can pass
-    /// for the end of a line and a write cut short is a line that does not
-    /// decode.
-    pub async fn append(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        use base64::Engine;
-        use tokio::io::AsyncWriteExt;
-        if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-        let mut line = base64::engine::general_purpose::STANDARD
-            .encode(bytes)
-            .into_bytes();
-        line.push(b'\n');
-        let mut file = tokio::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .await?;
-        file.write_all(&line).await
-    }
-
-    /// The conversation's updates since its snapshot, oldest first. A line
-    /// that does not decode is a write cut short: it and what follows are
-    /// left out.
-    pub async fn updates_since(&self, owner: &str) -> Vec<Vec<u8>> {
-        let Ok(raw) = tokio::fs::read(self.updates(owner)).await else {
-            return Vec::new();
-        };
-        raw.split(|byte| *byte == b'\n')
-            .filter(|line| !line.is_empty())
-            .map_while(|line| {
-                base64::Engine::decode(&base64::engine::general_purpose::STANDARD, line).ok()
-            })
-            .collect()
     }
 
     /// Forgets an owner's files: the daemon no longer has it.

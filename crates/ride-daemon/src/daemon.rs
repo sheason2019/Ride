@@ -98,8 +98,7 @@ impl From<DaemonError> for Failure {
 ///   the running pid — and brings the HTTP service up over the workspace.
 ///   A stop drops the [`Daemon`], which stops the service, closes the
 ///   workspace, and releases the claim, in that order; the OS also releases
-///   the claim when the process dies, whatever the file still says. Nothing
-///   is flushed at stop: every write is already whole in its log.
+///   the claim when the process dies, whatever the file still says.
 /// - **Embedded** (TUI and GUI): [`Daemon::embedded`] reuses whoever already
 ///   holds `daemon.lock`, or claims it and hosts a daemon inside the client
 ///   process for the rest of its life.

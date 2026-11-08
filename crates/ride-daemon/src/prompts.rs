@@ -707,31 +707,12 @@ impl Replica {
     /// which a screen feels as the conversation freezing. So it runs on a
     /// thread of its own, and the caller waits for it there.
     async fn open(snapshot: Vec<u8>) -> Result<Self, ApiError> {
-        Self::off_thread(move || Self::from_view(Conversation::open_snapshot(&snapshot)?)).await
-    }
-
-    /// The conversation `snapshot` holds, with the updates applied after it:
-    /// what this client kept of it.
-    async fn replay(snapshot: Vec<u8>, updates: Vec<Vec<u8>>) -> Result<Self, ApiError> {
-        Self::off_thread(move || {
-            let view = Conversation::open_snapshot(&snapshot)?;
-            for update in &updates {
-                view.apply(update)?;
-            }
-            Self::from_view(view)
+        tokio::task::spawn_blocking(move || {
+            Self::from_view(Conversation::open_snapshot(&snapshot)?)
         })
         .await
-    }
-
-    /// `read` run on a thread of its own, its failure settled the way a
-    /// document's is.
-    async fn off_thread(
-        read: impl FnOnce() -> Result<Self, RideError> + Send + 'static,
-    ) -> Result<Self, ApiError> {
-        tokio::task::spawn_blocking(read)
-            .await
-            .map_err(|err| ApiError::Other(format!("the conversation could not be read: {err}")))?
-            .map_err(settle)
+        .map_err(|err| ApiError::Other(format!("the conversation could not be read: {err}")))?
+        .map_err(settle)
     }
 
     /// The document itself, cheap to hold: a copy of it is what the cache
@@ -1037,7 +1018,6 @@ async fn keep_updates(
                         continue;
                     };
                     let _ = cache.write(&cache.snapshot(&agent), &snapshot).await;
-                    let _ = tokio::fs::remove_file(cache.updates(&agent)).await;
                     // The next window is at least as long as this write took:
                     // one that costs a second cannot be repeated every second
                     // without spending the stream's whole budget on the cache.
@@ -1243,26 +1223,15 @@ impl Prompts {
     /// asking the daemon.
     async fn open_cached(&self, agent_id: &str) -> Option<Replica> {
         let snapshot = self.cache.read(&self.cache.snapshot(agent_id)).await?;
-        let updates = self.cache.updates_since(agent_id).await;
-        if updates.is_empty() {
-            return Replica::open(snapshot).await.ok();
-        }
-        // A log an earlier keeping left beside the snapshot: replayed once,
-        // here, and folded away — the cache is one file from here on.
-        let replica = Replica::replay(snapshot, updates).await.ok()?;
-        let folded = replica.document().snapshot().ok()?;
-        self.keep_base(agent_id, &folded).await;
-        Some(replica)
+        Replica::open(snapshot).await.ok()
     }
 
-    /// Keeps `snapshot` as what this conversation starts from, and drops the
-    /// updates it already holds.
+    /// Keeps `snapshot` as what this conversation starts from.
     async fn keep_base(&self, agent_id: &str, snapshot: &[u8]) {
         let _ = self
             .cache
             .write(&self.cache.snapshot(agent_id), snapshot)
             .await;
-        let _ = tokio::fs::remove_file(self.cache.updates(agent_id)).await;
     }
 
     /// Notes that the copy moved, without waiting on the file it goes to:
