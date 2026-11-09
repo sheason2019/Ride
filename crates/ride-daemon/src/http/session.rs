@@ -396,11 +396,17 @@ impl Session {
                 })?;
         let (mut sink, input) = frames.split();
         let (egress, mut outgoing) = tokio::sync::mpsc::channel::<String>(256);
+        // The sending task ends with the reading half, not with `egress`: a
+        // one-way stream drops `egress` the moment it is opened, and a task
+        // that ended there would close a socket the reader still reads.
+        let (closed_tx, mut closed_rx) = tokio::sync::oneshot::channel::<()>();
         tokio::spawn(async move {
             let mut beat = tokio::time::interval(PING_EVERY);
             beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 tokio::select! {
+                    // The reading half is gone: nothing left to serve.
+                    _ = &mut closed_rx => break,
                     _ = beat.tick() => {
                         if sink
                             .send(tokio_tungstenite::tungstenite::Message::Ping(
@@ -412,8 +418,7 @@ impl Session {
                             break;
                         }
                     }
-                    text = outgoing.recv() => {
-                        let Some(text) = text else { break };
+                    Some(text) = outgoing.recv() => {
                         if sink
                             .send(tokio_tungstenite::tungstenite::Message::Text(text.into()))
                             .await
@@ -430,6 +435,7 @@ impl Session {
         let marking = heard.clone();
         let mut frames = input
             .filter_map(move |frame| {
+                let _closed = &closed_tx;
                 let marking = marking.clone();
                 async move {
                     *marking.lock().expect("heard lock poisoned") = Instant::now();
@@ -626,6 +632,114 @@ mod tests {
             session("https://sheason.site:30005/").socket_url("/api/agents/a1/socket"),
             "wss://sheason.site:30005/api/agents/a1/socket"
         );
+    }
+
+    /// A dispatch feed lives until its client goes: a daemon that closes a
+    /// one-way stream the moment it opens never gets a call carried. The
+    /// test asks for one and expects the client to hear it — within three
+    /// seconds, on the same socket the client opened and never wrote on.
+    ///
+    /// What this catches: `Session::sse` drops the socket's writing half the
+    /// instant it opens, so the client closes the connection on itself and
+    /// the daemon's call has nowhere to go.
+    #[tokio::test]
+    async fn a_dispatch_reaches_the_client_that_never_writes() {
+        use axum::extract::WebSocketUpgrade;
+        use axum::routing::get;
+        use futures::SinkExt;
+        use std::sync::Arc as StdArc;
+        use tokio::sync::Mutex as TokioMutex;
+
+        // What the daemon sends over its one socket, once the client opens.
+        let request = crate::connection::Request {
+            task_id: "task-1".into(),
+            call: crate::connection::Call {
+                caller: ride_runtime::tools::Caller {
+                    agent_id: "a1".into(),
+                    vision: false,
+                    subagent: false,
+                    narrator: false,
+                    cwd: Some("/tmp".into()),
+                },
+                tool: "bash".into(),
+                input: serde_json::json!({"command": "true"}),
+            },
+            timeout_ms: 5000,
+        };
+        let heard = StdArc::new(TokioMutex::new(Vec::<serde_json::Value>::new()));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serving = heard.clone();
+        let held = tokio::spawn(async move {
+            let app = axum::Router::new().route(
+                "/feed",
+                get(move |upgrade: WebSocketUpgrade| {
+                    let serving = serving.clone();
+                    async move {
+                        upgrade.on_upgrade(move |socket| async move {
+                            let (mut sink, mut input) = socket.split();
+                            let text = serde_json::to_string(
+                                &crate::connection::Message::Dispatch(request),
+                            )
+                            .unwrap();
+                            let _ = sink
+                                .send(axum::extract::ws::Message::Text(text.into()))
+                                .await;
+                            // Then quiet: a socket the client closed on
+                            // opening ends its reading half here, at once,
+                            // and the reader sees the stream end.
+                            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                            let _ = sink.close().await;
+                            // Stay: a client that closed itself ends this.
+                            use futures::StreamExt as _;
+                            while let Some(Ok(frame)) = input.next().await {
+                                if let axum::extract::ws::Message::Text(text) = frame {
+                                    if let Ok(value) =
+                                        serde_json::from_str::<serde_json::Value>(text.as_str())
+                                    {
+                                        serving.lock().await.push(value);
+                                    }
+                                }
+                            }
+                        })
+                    }
+                }),
+            );
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let session = Session::new(Credential::Token("t".into()), format!("http://{addr}"));
+        let (_stream, _egress) = session
+            .socket::<crate::connection::Message>("/feed")
+            .await
+            .unwrap();
+        // A one-way stream is read-only: its writing half goes at once, the
+        // way `Session::sse` drops it. The socket must live on regardless.
+        drop(_egress);
+        // The call must reach the client's reading half within three
+        // seconds — a socket closed on opening never carries it.
+        let mut stream = _stream;
+        use futures::StreamExt as _;
+        // The one call arrives, and the stream then stays open while the
+        // daemon is quiet — a socket closed on opening ends here instead.
+        let first = tokio::time::timeout(std::time::Duration::from_secs(3), stream.next())
+            .await
+            .expect("the call arrives")
+            .expect("a frame");
+        assert!(
+            matches!(
+                first,
+                Ok(crate::connection::Message::Dispatch(ref request)) if request.task_id == "task-1"
+            ),
+            "the dispatch reached the client: {first:?}"
+        );
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(1), stream.next()).await;
+        assert!(
+            ended.is_err(),
+            "the socket stays open while the daemon is quiet: {ended:?}"
+        );
+        held.abort();
     }
 
     #[test]
