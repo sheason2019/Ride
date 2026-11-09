@@ -254,9 +254,6 @@ pub(crate) fn serve_own_client(
     machine: &str,
     cwd: &str,
 ) -> OwnClient {
-    // The server is named by its own connection, which is what a call is
-    // placed on; its machine's code is what the URL shows.
-    connections.declare_server(connect_id);
     let (feed, inbox) = connections.attach(
         connect_id,
         Some(machine),

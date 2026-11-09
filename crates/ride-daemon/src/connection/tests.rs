@@ -352,7 +352,6 @@ async fn the_daemon_serves_itself_as_one_machine_among_the_others() {
         .find(|link| link.connect_id == "c-server")
         .expect("the server's own link is listed");
     assert_eq!(server.machine, "mq7f3a");
-    assert_eq!(connections.server_machine().as_deref(), Some("c-server"));
 
     // A call named by the server's own connection runs here, in this
     // process, through the feed the daemon holds for itself.

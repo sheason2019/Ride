@@ -651,7 +651,7 @@ fn tool_semantics(name: &str, input: &Value, result: Option<&Value>, part: &mut 
         .as_array()
         .map_or(0, |list| list.len() as u32);
     part.budget_ms = input["timeout_ms"].as_u64();
-    part.connection = field(input, "dispatch_anchor");
+    part.connection = field(input, "machine");
     part.detail = match name {
         "sub_agent" | "agent" => field(input, "prompt"),
         _ => None,
@@ -688,11 +688,6 @@ fn tool_verb(name: &str, input: &Value) -> Option<&'static str> {
         "sub_agents" | "agents" => "list-agents",
         "logs" => "logs",
         "instructions" => "instructions",
-        "dispatch_anchors" => match input["action"].as_str() {
-            Some("set") => "anchors-set",
-            Some("delete") => "anchors-delete",
-            _ => "anchors-list",
-        },
         "story" => match input["action"].as_str() {
             Some("read") => "script-read",
             Some("publish") => "script-publish",
@@ -805,20 +800,17 @@ fn tool_target(
                 None,
             )
         }
-        "dispatch_anchors" => {
-            if matches!(input["action"].as_str(), Some("set" | "delete")) {
-                return (field(input, "name"), None, None);
-            }
-            let names = answered
-                .and_then(|held| held["anchors"].as_array())
+        "machines" => {
+            let urls = answered
+                .and_then(|held| held["machines"].as_array())
                 .map(|list| {
                     list.iter()
-                        .filter_map(|anchor| field(anchor, "name"))
+                        .filter_map(|machine| field(machine, "machine"))
                         .collect::<Vec<_>>()
                         .join(" · ")
                 })
                 .filter(|joined| !joined.is_empty());
-            (names, None, None)
+            (urls, None, None)
         }
         "sources" => {
             if matches!(input["action"].as_str(), Some("set" | "remove")) {

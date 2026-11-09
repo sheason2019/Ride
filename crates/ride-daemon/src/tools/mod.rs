@@ -26,8 +26,8 @@ use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Weak};
 
 /// What an agent of `workspace` is offered by the daemon: the dispatch tools,
-/// each run where its anchor says, then `connections`, `dispatch_anchors`,
-/// `media`, `attach` and (for an agent that is not a sub-agent) `reload`.
+/// each run wherever its call says, then `machines`, `media`, `attach` and
+/// (for an agent that is not a sub-agent) `reload`.
 pub(crate) fn offered(ride: Weak<Ride>, connections: Connections) -> Offered {
     Arc::new(move |caller: Caller, updates| {
         let upgraded = ride.upgrade();
@@ -97,8 +97,6 @@ struct MachineEntry {
     arch: String,
     /// The directory a call with no path of its own runs in.
     cwd: String,
-    /// Whether this is the server's own machine, which needs no client.
-    server: bool,
 }
 
 #[derive(Serialize)]
@@ -112,7 +110,6 @@ struct MachinesTool {
 
 impl MachinesTool {
     fn answer(&self) -> Answer {
-        let server = self.connections.server_machine();
         let mut machines: Vec<MachineEntry> = self
             .connections
             .list()
@@ -122,7 +119,6 @@ impl MachinesTool {
                 os: live.os,
                 arch: live.arch,
                 cwd: live.cwd,
-                server: server.as_deref() == Some(live.connect_id.as_str()),
             })
             .collect();
         machines.sort_by(|one, other| one.machine.cmp(&other.machine));
@@ -138,7 +134,7 @@ impl TypedTool for MachinesTool {
         （`bash`/`read`/`write`/`edit`/`grep`/`glob`/`instructions`）都要一个 `machine` 参数，\
         写成机器 URL：`<machine-code>@<random-id>:<machine-path>`。这里每条的 `machine` 字段就是\
         可以直接写进调用的完整 URL。同一台机器开了多个连接时，每一条是一个 `random-id`，\u{7528}\
-        哪条就调哪条。`server` 为 true 的那条是运行 daemon 的机器本身，同样通过 URL 调用。";
+        哪条就调哪条。运行 daemon 的机器本身也在这张表里，同样用 URL 调用。";
     type Input = NoInput;
 
     fn execute(&self, _: NoInput) -> BoxStream<'_, ToolEvent> {

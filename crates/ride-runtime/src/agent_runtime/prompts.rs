@@ -29,7 +29,7 @@ pub(crate) const MEDIA_GENERATION: &str = r##"## 生成媒体
 /// What a Narrator prepends to a Story media worker's task: the task names its
 /// root, and this keeps every path below it.
 pub(crate) const WORKER_MEDIA: &str = r##"## 媒体文件
-你只负责把图片生成到任务给出的媒体根目录（`root`，绝对路径）。开始前先用 `dispatch_anchors` 在 `root` 上设一个锚点（`path` 就是 `root`），之后每次调用 `bash`/`read`/`write` 都带上这个锚点，相对路径就都相对于它；绝不能把 `media/<名字>` 之类的相对路径当作根，也不要写到仓库目录。这里没有 `asset` 导入或解析工具：流程中这类步骤跳过；文件写出后，它相对 `root` 的路径就是交付结果；用 `report` 把这些相对路径汇报给调用你的 agent，不要汇报绝对路径或远程 URL。查看参考图用 `read` 打开 `root` 下的绝对路径，不要编造路径。"##;
+你只负责把图片生成到任务给出的媒体根目录（`root`，绝对路径）。之后每次调用 `bash`/`read`/`write` 都带同一个 `machine` URL（`machines` 会列出可用的），并把 `machine` 里的路径写成 `root`，相对路径就都相对于它；绝不能把 `media/<名字>` 之类的相对路径当作根，也不要写到仓库目录。这里没有 `asset` 导入或解析工具：流程中这类步骤跳过；文件写出后，它相对 `root` 的路径就是交付结果；用 `report` 把这些相对路径汇报给调用你的 agent，不要汇报绝对路径或远程 URL。查看参考图用 `read` 打开 `root` 下的绝对路径，不要编造路径。"##;
 
 /// How a general agent writes and publishes a Story.
 pub(crate) const STORY_AUTHORING: &str = r##"## 编写故事

@@ -36,16 +36,9 @@ const WAIT: Duration = Duration::from_secs(30);
 /// record is read while the call is still working.
 const PRINTS_THEN_WAITS: &str = "echo printed; sleep 8";
 
-/// The anchor every dispatched call in the test names: a call says where it
-/// runs, so the run has to set one before it can run anything.
-const ANCHOR: &str = "work";
-
 #[derive(Clone)]
 struct Stub {
     replies: Arc<AtomicUsize>,
-    /// The directory the anchor is set on: one that exists, so the probe the
-    /// anchor is checked by passes.
-    anchor_path: String,
 }
 
 async fn completions(
@@ -54,47 +47,36 @@ async fn completions(
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let request: Value = serde_json::from_slice(&body).unwrap_or_default();
     let turn = stub.replies.fetch_add(1, Ordering::SeqCst);
-    // The machine the daemon reports for itself, read from what its own
-    // `connections` call answered: an anchor can only be set on one.
+    // The URL the daemon lists for itself, read from what its own `machines`
+    // call answered: it is the place a call names.
     let machine = tool_results(&request)
         .iter()
         .filter_map(|raw| serde_json::from_str::<Value>(raw).ok())
-        .find(|value| value.get("connections").is_some())
-        .and_then(|listed| listed["server"]["machine"].as_str().map(str::to_string))
+        .find(|value| value.get("machines").is_some())
+        .and_then(|listed| {
+            listed["machines"][0]["machine"]
+                .as_str()
+                .map(str::to_string)
+        })
         .filter(|machine| !machine.is_empty());
-    let anchor_path = stub.anchor_path.clone();
     let events = stream! {
         match turn {
-            // Ask where a call may run: the answer names the daemon's own
-            // machine, which is one an anchor can be set on.
+            // Ask where a call may run: the answer names the daemon itself,
+            // by the URL a call writes.
             0 => {
-                yield Ok(Event::default().data(call("call_connections", "connections", json!({}))));
-                yield Ok(Event::default().data(finish("tool_calls")));
-            }
-            // Set the anchor, which a call must name to run anywhere.
-            1 => {
-                let machine = machine.expect("the connections answer names the daemon's machine");
-                yield Ok(Event::default().data(call(
-                    "call_anchors",
-                    "dispatch_anchors",
-                    json!({
-                        "action": "set",
-                        "name": ANCHOR,
-                        "machine": machine,
-                        "path": anchor_path,
-                    }),
-                )));
+                yield Ok(Event::default().data(call("call_machines", "machines", json!({}))));
                 yield Ok(Event::default().data(finish("tool_calls")));
             }
             // The call whose output the test watches.
-            2 => {
+            1 => {
+                let machine = machine.expect("the machines answer names the daemon itself");
                 yield Ok(Event::default().data(call(
                     "call-1",
                     "bash",
                     json!({
                         "command": PRINTS_THEN_WAITS,
                         "timeout_ms": 60_000,
-                        "dispatch_anchor": ANCHOR,
+                        "machine": machine,
                     }),
                 )));
                 yield Ok(Event::default().data(finish("tool_calls")));
@@ -246,10 +228,8 @@ fn result_of(records: &[prompts::Model], tool_use_id: &str) -> Option<(String, b
 #[tokio::test]
 async fn a_call_that_is_still_running_prints_into_the_document() {
     let home = tempfile::tempdir().unwrap();
-    let anchor_dir = tempfile::tempdir().unwrap();
     let stub = Stub {
         replies: Arc::new(AtomicUsize::new(0)),
-        anchor_path: anchor_dir.path().to_string_lossy().into_owned(),
     };
     let app = Router::new()
         .route("/chat/completions", post(completions))
@@ -321,9 +301,9 @@ async fn a_call_that_is_still_running_prints_into_the_document() {
     .await;
 
     let records = records_of(home.path(), &url, &id).await;
-    // Three calls ran — where a call may run, the anchor, and the command —
-    // so three results stand in the conversation, one apiece, and no call has
-    // a second record written beside the one it opened.
+    // Two calls ran — where a call may run, and the command — so two results
+    // stand in the conversation, one apiece, and no call has a second record
+    // written beside the one it opened.
     let results: Vec<&prompts::Model> = records
         .iter()
         .filter(|record| {
@@ -333,9 +313,10 @@ async fn a_call_that_is_still_running_prints_into_the_document() {
             )
         })
         .collect();
+    // The `machines` listing and the call itself: two results, one apiece.
     assert_eq!(
         results.len(),
-        3,
+        2,
         "a call's result is one record, whether it is running or answered"
     );
     assert!(

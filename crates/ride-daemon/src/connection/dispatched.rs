@@ -1,13 +1,13 @@
-//! A tool as the agent holds it: its spec, and a call that runs where its
-//! `dispatch_anchor` names. The anchor is the call's own — a tool keeps no
-//! memory of where the last call went — so where a call runs is written in
-//! the call. An anchor that is unknown, or whose machine is not online,
-//! fails the call; the frames of one that runs are the tool's events, held
-//! to the same budget wherever it went.
+//! A tool as the agent holds it: its spec, and a call that runs wherever the
+//! call says. The place is the call's own — a tool keeps no memory of where
+//! the last call went — so where a call runs is written in the call, as one
+//! machine URL: `<machine-code>@<random-id>:<machine-path>`.
 //!
-//! Every dispatch call names an anchor, the daemon's own machine included:
-//! it serves itself through its client's feed like any other machine, so no
-//! call takes a road of its own.
+//! Every dispatch call names a machine, the daemon's own included: the
+//! server holds a feed of its own like any other machine, so no call takes a
+//! road of its own. A connection that is unknown, or whose machine is not
+//! online, fails the call; the frames of one that runs are the tool's events,
+//! held to the same budget wherever it went.
 
 use super::{Call, Connections};
 use crate::tools::MAX_TIMEOUT;
@@ -103,7 +103,7 @@ fn failed(message: String) -> BoxStream<'static, ToolEvent> {
     stream::iter([ToolEvent::Done(Err(message.into()))]).boxed()
 }
 
-/// Adds `dispatch_anchor` to an input schema, as a field a call must name.
+/// Adds the machine URL to an input schema, as a field a call must name.
 fn place(schema: &mut Schema) {
     let Schema::Object(object) = schema else {
         return;

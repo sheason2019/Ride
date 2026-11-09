@@ -56,9 +56,6 @@ pub struct Connections {
 
 #[derive(Default)]
 struct Links {
-    /// The machine key of the daemon itself, once it knows it: the anchor
-    /// the server's own tools run under.
-    server: Option<String>,
     /// The current link of each connection, by `connect_id`.
     links: HashMap<String, Link>,
     /// The calls not yet ended, by task id.
@@ -89,17 +86,6 @@ struct Owed {
 }
 
 impl Connections {
-    /// Notes the connection the daemon itself is served on, so `machines`
-    /// can say which of them is the server's own.
-    pub(crate) fn declare_server(&self, machine: &str) {
-        self.lock().server = Some(machine.to_string());
-    }
-
-    /// The connection the daemon itself is served on, if it has one.
-    pub fn server_machine(&self) -> Option<String> {
-        self.lock().server.clone()
-    }
-
     /// The feed of `connect_id` comes up, serving `machine` (declared by
     /// the client, `None` when it said nothing), working in `cwd` on
     /// `os`/`arch`, and replaces any older feed of the same connection for
