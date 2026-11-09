@@ -16,9 +16,6 @@ pub enum Focus {
     AgentPicker,
     NarratorPicker,
     ModelSelector,
-    /// A question the run waits on, answered in the composer's place: the
-    /// answer is the higher-priority input.
-    Ask,
     Editor,
 }
 
@@ -48,9 +45,6 @@ pub enum Outcome {
     LeavePicker(AppMode),
 
     ModelSelect,
-
-    /// Send the ask panel's answers for the question it holds.
-    SubmitAnswer,
 
     Interrupt,
 
@@ -84,12 +78,6 @@ pub fn focus_of(app: &App) -> Focus {
     if app.model_selector.is_open() {
         return Focus::ModelSelector;
     }
-    // The model selector is a passing overlay; a waiting question is the
-    // input itself, so it takes the editor's place rather than sitting over
-    // it.
-    if app.ask.is_open() {
-        return Focus::Ask;
-    }
     Focus::Editor
 }
 
@@ -105,7 +93,6 @@ pub fn route(app: &mut App, key: KeyEvent) -> Outcome {
         Focus::AgentPicker => app.picker.handle_key(key),
         Focus::NarratorPicker => app.narrator_picker.handle_key(key),
         Focus::ModelSelector => app.model_selector.handle_key(key),
-        Focus::Ask => app.ask.handle_key(key),
         // Up on an empty composer takes back what is queued, before it
         // scrolls or recalls what was sent.
         Focus::Editor

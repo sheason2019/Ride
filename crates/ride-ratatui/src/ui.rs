@@ -33,9 +33,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         super::focus::Focus::NarratorPicker => {
             app.narrator_picker.render(frame, frame.area());
         }
-        super::focus::Focus::ModelSelector
-        | super::focus::Focus::Ask
-        | super::focus::Focus::Editor => {
+        super::focus::Focus::ModelSelector | super::focus::Focus::Editor => {
             draw_chat(frame, app);
         }
     }
@@ -44,8 +42,6 @@ pub fn draw(frame: &mut Frame, app: &App) {
 pub fn cursor_visible(app: &App) -> bool {
     match super::focus::focus_of(app) {
         super::focus::Focus::Editor => true,
-        // The panel's caret shows only while the free-text row is typed in.
-        super::focus::Focus::Ask => app.ask.typing(),
         _ => false,
     }
 }
@@ -59,9 +55,6 @@ fn draw_chat(frame: &mut Frame, app: &App) {
 
     let editor_h = if app.model_selector.is_open() {
         app.model_selector.height()
-    } else if app.ask.is_open() {
-        let cap = area.height.saturating_sub(STATUS_ROWS + queue_h + 3).max(3);
-        app.ask.height(area.width.max(1) as usize, cap)
     } else {
         app.composer_height(area.width, area.height, queue_h, std::time::Instant::now())
     };
@@ -96,11 +89,6 @@ fn draw_chat(frame: &mut Frame, app: &App) {
 
     if app.model_selector.is_open() {
         app.model_selector.render(frame, editor_area);
-    } else if app.ask.is_open() {
-        app.ask.render(frame, editor_area);
-        if app.ask.typing() {
-            frame.set_cursor_position(app.ask.cursor_position(editor_area));
-        }
     } else {
         app.composer.render(frame, editor_area, composer_meta(app));
 

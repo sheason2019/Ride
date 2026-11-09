@@ -26,7 +26,6 @@ use super::model_selector::ModelSelector;
 use super::resource_monitor::ResourceMonitor;
 use super::ui;
 use crate::agent_picker::AgentPicker;
-use crate::ask::AskPanel;
 use crate::channel_writer::ChannelWriter;
 use crate::chat::Chat;
 use crate::chat::help_card::HelpCard;
@@ -93,8 +92,6 @@ pub struct App {
 
     pub model_selector: ModelSelector,
 
-    pub ask: AskPanel,
-
     pub disconnected: Disconnected,
 
     /// Set when `client` is replaced so the terminal loop re-subscribes its
@@ -128,7 +125,6 @@ impl App {
             picker: AgentPicker::default(),
             narrator_picker: NarratorPicker::default(),
             model_selector: ModelSelector::default(),
-            ask: AskPanel::default(),
             disconnected: Disconnected::default(),
             rebind_streams: false,
         };
@@ -223,16 +219,8 @@ impl App {
         let queue_h = inbox::height(&self.chat.inbox());
         self.layout.msg_view_width = size.width.max(1) as usize;
 
-        // A waiting question is answered where the composer stands: the
-        // answer is the higher-priority input, so the panel takes its rows.
         let editor_h = if self.model_selector.is_open() {
             self.model_selector.height()
-        } else if self.ask.is_open() {
-            let cap = size
-                .height
-                .saturating_sub(ui::status_rows() + queue_h + 3)
-                .max(3);
-            self.ask.height(self.layout.msg_view_width, cap)
         } else {
             self.composer_height(size.width, size.height, queue_h, std::time::Instant::now())
         };
@@ -712,7 +700,6 @@ async fn run_terminal(
                 // enough to one beat: the collapse lands in this frame
                 // with what arrived, not a jump before it.
                 app.release_held_editor();
-                sync_ask(app);
                 dirty = true;
             }
             Wake::Screen => {
@@ -720,7 +707,6 @@ async fn run_terminal(
                     while rx.try_recv().is_ok() {}
                 }
                 app.chat.mark_dirty();
-                sync_ask(app);
                 dirty = true;
             }
             Wake::Errors => {
@@ -829,7 +815,6 @@ fn handle_input(app: &mut App, input: InputEvent, bus: &BusHandle) -> bool {
                 focus::Outcome::ScrollDown => app.page_down(),
                 focus::Outcome::LeavePicker(to) => app.mode = to,
                 focus::Outcome::ModelSelect => handle_model_select(app, bus),
-                focus::Outcome::SubmitAnswer => submit_answer(app, bus),
                 focus::Outcome::Interrupt => request_interrupt(app, bus),
                 focus::Outcome::TakeBack => request_take_back(app, bus),
                 focus::Outcome::Reconnect { url, secret } => {
@@ -843,7 +828,6 @@ fn handle_input(app: &mut App, input: InputEvent, bus: &BusHandle) -> bool {
         InputEvent::Paste(text) => match focus::focus_of(app) {
             focus::Focus::Disconnected => app.disconnected.paste(&text),
             focus::Focus::AgentPicker | focus::Focus::NarratorPicker => {}
-            focus::Focus::Ask => app.ask.paste(&text),
             _ => {
                 if text.is_empty() {
                     let _ = app.composer.attach_from_clipboard();
@@ -860,7 +844,7 @@ fn handle_input(app: &mut App, input: InputEvent, bus: &BusHandle) -> bool {
         InputEvent::Mouse(mouse) => {
             if matches!(
                 focus::focus_of(app),
-                focus::Focus::ModelSelector | focus::Focus::Editor | focus::Focus::Ask
+                focus::Focus::ModelSelector | focus::Focus::Editor
             ) {
                 app.handle_mouse(mouse);
             }
@@ -868,7 +852,7 @@ fn handle_input(app: &mut App, input: InputEvent, bus: &BusHandle) -> bool {
         InputEvent::LogicScroll(delta) => {
             if matches!(
                 focus::focus_of(app),
-                focus::Focus::ModelSelector | focus::Focus::Editor | focus::Focus::Ask
+                focus::Focus::ModelSelector | focus::Focus::Editor
             ) {
                 app.scroll_messages_by_lines(delta);
             }
@@ -986,20 +970,6 @@ fn handle_action(app: &mut App, act: ActionResult) {
                 }
             }
         }
-        ActionResult::Answered { session_id, result } => {
-            // The answer is off this client's hands, whatever the daemon
-            // said about it.
-            app.in_flight = app.in_flight.saturating_sub(1);
-            if app.session.as_ref().map(SessionInfo::id) == Some(session_id.as_str()) {
-                if let Err(err) = result {
-                    // The question can still be waiting — answered nowhere
-                    // else, or dropped between the send and this — so the
-                    // panel lets the user try again.
-                    app.set_client_error(format!("answer failed: {err}"));
-                    app.ask.retry();
-                }
-            }
-        }
         ActionResult::Reloaded(result) => match result {
             Ok(models) => {
                 let summary = ModelEntry::summary(&models);
@@ -1053,7 +1023,6 @@ fn handle_action(app: &mut App, act: ActionResult) {
                 app.picker = AgentPicker::default();
                 app.narrator_picker = NarratorPicker::default();
                 app.model_selector = Default::default();
-                app.ask = AskPanel::default();
                 app.rebind_streams = true;
                 app.last_error = None;
                 // The sends of the dropped client never answer here.
@@ -1272,41 +1241,6 @@ fn request_interrupt(app: &App, bus: &BusHandle) {
             result,
         },
     );
-}
-
-/// Sends the ask panel's answers for the question it holds, the same command
-/// path every client action takes. The panel keeps its question — with the
-/// answer on its way — until the live state moves on from it.
-fn submit_answer(app: &mut App, bus: &BusHandle) {
-    let Some(session) = &app.session else {
-        return;
-    };
-    let question = app.ask.id().to_string();
-    let answers = app.ask.answers();
-    let client = app.client.clone();
-    let agent_id = session.id().to_string();
-    let result_for = agent_id.clone();
-    app.ask.sent();
-    app.last_error = None;
-    // An answer is a send too: it spins from the submit until the daemon
-    // takes it.
-    app.in_flight += 1;
-    bus.push_call(
-        async move { client.prompts.answer(&agent_id, &question, &answers).await },
-        move |result| ActionResult::Answered {
-            session_id: result_for,
-            result,
-        },
-    );
-}
-
-/// Follows the waiting question: the panel opens when the live state names
-/// one and the row that asked it has arrived, keeps its place while the same
-/// one waits, and closes when it is answered, skipped or gone.
-fn sync_ask(app: &mut App) {
-    let replica = app.chat.replica();
-    let waiting = crate::ask::waiting(replica.as_ref());
-    app.ask.sync(waiting);
 }
 
 /// Takes the newest of the current agent's inbox back, into the composer.
@@ -1538,7 +1472,6 @@ fn enter_new_agent(app: &mut App) {
     app.client.unselect();
     app.session = None;
     app.chat.reset();
-    app.ask.close();
 
     app.composer.core.history.clear();
     app.composer.reset_history_nav();
@@ -1556,10 +1489,6 @@ fn switch_to_session(app: &mut App, session: SessionInfo) {
     }
     app.session = Some(session);
     app.chat.reset();
-    // The next session's own waiting question opens with its history; this
-    // one's must not linger over it.
-    app.ask.close();
-
     app.composer.core.history.clear();
     app.composer.reset_history_nav();
     app.last_error = None;

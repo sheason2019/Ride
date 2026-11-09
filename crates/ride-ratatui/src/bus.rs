@@ -64,13 +64,6 @@ pub enum ActionResult {
         result: Result<(), ApiError>,
     },
 
-    /// The answer sent to a session's waiting question; ignored after
-    /// switching away.
-    Answered {
-        session_id: String,
-        result: Result<(), ApiError>,
-    },
-
     /// The models the daemon offers once it has read its config again.
     Reloaded(Result<Vec<ModelEntry>, ApiError>),
 
