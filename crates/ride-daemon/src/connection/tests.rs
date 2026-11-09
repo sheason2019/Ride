@@ -82,6 +82,17 @@ async fn next_cancel(inbox: &mut UnboundedReceiver<Message>) -> String {
     }
 }
 
+/// A connection's id is short enough to write into a URL, and two draws do
+/// not land on one: it is what tells the clients of a machine apart.
+#[test]
+fn a_connect_id_is_short_and_drawn_afresh() {
+    let one = super::draw_connect_id();
+    let other = super::draw_connect_id();
+    assert_eq!(one.len(), 8, "{one}");
+    assert!(one.chars().all(|ch| ch.is_ascii_hexdigit()), "{one}");
+    assert_ne!(one, other, "two draws name two connections");
+}
+
 #[tokio::test]
 async fn a_call_to_a_connection_that_is_not_live_fails_by_its_id() {
     let connections = Connections::default();

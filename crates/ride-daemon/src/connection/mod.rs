@@ -50,11 +50,29 @@ use tokio::task::{AbortHandle, JoinSet};
 /// The header a client declares its `connect_id` in.
 pub(crate) const CONNECT_ID_HEADER: &str = "x-ride-connect-id";
 
-static CONNECT_ID: LazyLock<String> = LazyLock::new(|| uuid::Uuid::new_v4().to_string());
+/// How much of a drawn id a `connect_id` keeps.
+///
+/// Eight hexadecimal characters tell the connections of one workspace apart
+/// — a handful of clients, at most — and fit in a URL a model writes by hand
+/// without the rest of the place being lost in it. What it must not do is
+/// repeat within a workspace, which eight characters of a drawn UUID do not.
+const CONNECT_ID_CHARS: usize = 8;
+
+static CONNECT_ID: LazyLock<String> = LazyLock::new(draw_connect_id);
 
 /// This process's `connect_id`.
 pub(crate) fn connect_id() -> &'static str {
     &CONNECT_ID
+}
+
+/// A fresh `connect_id`: the head of a drawn UUID, short enough to read.
+fn draw_connect_id() -> String {
+    uuid::Uuid::new_v4()
+        .simple()
+        .to_string()
+        .chars()
+        .take(CONNECT_ID_CHARS)
+        .collect()
 }
 
 /// A tool call: which tool, its input, and who it runs for.
