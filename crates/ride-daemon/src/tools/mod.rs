@@ -1,7 +1,7 @@
 //! The tools the daemon registers. The dispatch tools are what every client's
 //! connection runs, and what the server runs itself. An agent of the
 //! workspace is offered, beside the workspace's own tools, each dispatch tool
-//! run where its call says, and `connections`, run in place: where a call can
+//! run where its call says, and `machines`, run in place: where a call can
 //! run.
 
 mod attach;
@@ -15,7 +15,7 @@ pub(crate) use dispatch_tool::{
     INSTRUCTIONS_TOOL, MAX_TIMEOUT, STAT_TOOL, tools as dispatch_tools,
 };
 
-use crate::connection::{Connections, Dispatched};
+use crate::connection::{Dispatched, Machines};
 use futures::stream::{self, BoxStream, StreamExt};
 use ride_agent::Answer;
 use ride_ai::ContentBlock;
@@ -28,7 +28,7 @@ use std::sync::{Arc, Weak};
 /// What an agent of `workspace` is offered by the daemon: the dispatch tools,
 /// each run wherever its call says, then `machines`, `media`, `attach` and
 /// (for an agent that is not a sub-agent) `reload`.
-pub(crate) fn offered(ride: Weak<Ride>, connections: Connections) -> Offered {
+pub(crate) fn offered(ride: Weak<Ride>, machines: Machines) -> Offered {
     Arc::new(move |caller: Caller, updates| {
         let upgraded = ride.upgrade();
         let media_ride = upgraded
@@ -42,13 +42,12 @@ pub(crate) fn offered(ride: Weak<Ride>, connections: Connections) -> Offered {
                     && (name != INSTRUCTIONS_TOOL || (!caller.narrator && !caller.subagent))
             })
             .map(|tool| {
-                let dispatched =
-                    Dispatched::new(tool.as_ref(), connections.clone(), caller.clone());
+                let dispatched = Dispatched::new(tool.as_ref(), machines.clone(), caller.clone());
                 ride_runtime::tools::in_place(Box::new(dispatched), updates.clone())
             })
             .collect();
         let listing = MachinesTool {
-            connections: connections.clone(),
+            machines: machines.clone(),
         };
         tools.push(ride_runtime::tools::in_place(
             Box::new(listing),
@@ -105,13 +104,13 @@ struct MachinesOutcome {
 }
 
 struct MachinesTool {
-    connections: Connections,
+    machines: Machines,
 }
 
 impl MachinesTool {
     fn answer(&self) -> Answer {
         let mut machines: Vec<MachineEntry> = self
-            .connections
+            .machines
             .list()
             .into_iter()
             .map(|live| MachineEntry {
@@ -158,7 +157,7 @@ mod tests {
             narrator: false,
             cwd: None,
         };
-        let offered = offered(Weak::new(), Connections::default());
+        let offered = offered(Weak::new(), Machines::default());
         let mut names: Vec<_> = offered(caller, history)
             .iter()
             .map(|tool| tool.spec().name)

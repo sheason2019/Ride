@@ -40,7 +40,7 @@ impl TypedTool for Attach {
     const NAME: &'static str = "attach";
     const DESCRIPTION: &'static str = "把一个你已写好的文件发布成聊天附件：校验文件存在且不超过 \
         32MB，按内容哈希拷入这个会话的媒体目录，返回 `asset:` 引用和大小。文件必须在运行 \
-        daemon 的服务器机器上（这个工具不接受锚点，总在服务器上执行）。要让用户看到附件卡片\
+        daemon 的服务器机器上（这个工具不接受 `machine`，总在服务器上执行）。要让用户看到附件卡片\
         并能下载，把返回的 handle 写成 Markdown 链接放在回答里，例如 \
         `[季度报告](asset:files/xxxx.zip)`；链接文字就是附件显示名。图片和视频通常不用此工具\
         （`asset:` 图片引用直接内联显示），但需要用户下载文件时同样适用。发布不修改原文件；\

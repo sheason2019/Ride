@@ -30,7 +30,7 @@ pub(super) struct Instructions {
 
 impl TypedTool for Instructions {
     const NAME: &'static str = INSTRUCTIONS_TOOL;
-    const DESCRIPTION: &'static str = "读取锚点目录及其上级目录里的 `AGENTS.md`（还认 `CLAUDE.md`、\
+    const DESCRIPTION: &'static str = "读取执行目录及其上级目录里的 `AGENTS.md`（还认 `CLAUDE.md`、\
         `GEMINI.md`），再加上 `.agents/skills` 技能索引。上级目录里的是这套规则的来路：越近的文件越\
         说了算，机器级 `~/.agents/AGENTS.md` 在最前，随时被下面的覆盖。技能正文用 `read` 打开返回的 \
         `path`。";

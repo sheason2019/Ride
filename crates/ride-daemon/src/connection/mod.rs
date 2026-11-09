@@ -1,26 +1,28 @@
-//! The connections clients offer the server, and the tool calls they carry:
-//! one agent's dispatch tools run wherever a call says. A client process is
-//! one connection, named by the `connect_id` it draws once and declares on
-//! every request it signs. Its feed also declares the machine it runs on —
-//! a stable identity, outliving the process — beside the directory it works
-//! in and the OS and architecture its tools run on, so an agent can judge
-//! what a machine can do before it calls. A call that names a machine or a
-//! `connect_id` is placed on that machine's live connection — the newest
-//! feed it has, so a restarted client takes its calls over; the server
-//! sends it down the connection's feed and relays the frames the client
-//! posts back. A call that names none runs on the server itself, in
-//! process.
+//! The machines this daemon may dispatch to, and the tool calls they carry:
+//! one agent's dispatch tools run wherever a call says. A client process
+//! keeps one feed open, and that feed is what makes it a machine here: it
+//! declares the code its system gives it, the directory it works in, and the
+//! OS and architecture its tools run on, so an agent can judge what a machine
+//! can do before it calls.
+//!
+//! A call names its machine outright, as one URL:
+//! `<machine-code>@<random-id>:<machine-path>`. The `random-id` is the
+//! `connect_id` the client drew for this process, which is what tells two
+//! clients of one machine apart. There is no other way to name a place and
+//! nothing is kept aside: a machine is only what a live feed says it is, so
+//! the entry goes when the feed goes.
 //!
 //! What travels is a tool's name, its input as the model wrote it, and the
 //! events the tool streams back. The client runs the tool itself.
 //!
-//! [`server`] is the server end: [`Connections`] places each call and routes
-//! its frames, a connection's downlink is `dispatch`, an SSE feed of what is
+//! [`server`] is the server end: [`Machines`] places each call and routes
+//! its frames, a machine's downlink is `dispatch`, an SSE feed of what is
 //! sent to it, and its uplink is `exec`, the frames of one call. The client
 //! end is the process's [`crate::DaemonClient`]: it holds the downlink open,
 //! [`serve`]s it, and posts the frames back. [`Dispatched`] is the tool the
-//! agent holds for a call; one that names no connection is [`run`] here.
-
+//! agent holds for a call; the server serves itself through a feed of its
+//! own, so no call takes a road of its own.
+//!
 mod dispatched;
 mod server;
 
@@ -29,7 +31,7 @@ mod tests;
 
 pub(crate) use dispatched::Dispatched;
 pub(crate) use server::Attachment;
-pub use server::Connections;
+pub use server::Machines;
 
 use crate::credential::{AuthState, auth_middleware};
 use crate::tools::dispatch_tools;
@@ -52,7 +54,7 @@ pub(crate) const CONNECT_ID_HEADER: &str = "x-ride-connect-id";
 
 /// How much of a drawn id a `connect_id` keeps.
 ///
-/// Eight hexadecimal characters tell the connections of one workspace apart
+/// Eight hexadecimal characters tell the clients of one workspace apart
 /// — a handful of clients, at most — and fit in a URL a model writes by hand
 /// without the rest of the place being lost in it. What it must not do is
 /// repeat within a workspace, which eight characters of a drawn UUID do not.
@@ -141,12 +143,12 @@ pub type FrameStream = BoxStream<'static, Frame>;
 
 /// The server end's routes, under the auth middleware: the machine a
 /// connection runs on is the one its access token speaks for.
-pub fn router(connections: Connections, auth: AuthState) -> Router {
+pub fn router(machines: Machines, auth: AuthState) -> Router {
     Router::new()
         .route("/api/dispatch", get(server::dispatch))
         .route("/api/exec/{task_id}", post(server::exec))
         .route_layer(axum::middleware::from_fn_with_state(auth, auth_middleware))
-        .with_state(connections)
+        .with_state(machines)
 }
 
 /// Serves one feed until its messages end. It knows no transport: `carry`
@@ -219,18 +221,18 @@ pub(crate) fn run(call: Call, budget: Duration) -> FrameStream {
     .boxed()
 }
 
-/// A connection attached and served in this process, for tests: `serve`
-/// runs the calls placed on the connection, and every frame goes back the
-/// way a client's posts would. Dropping the returned attachment closes the
-/// feed. One helper, so each test says only what its connection declares.
+/// A machine attached and served in this process, for tests: `serve` runs
+/// the calls placed on it, and every frame goes back the way a client's
+/// posts would. Dropping the returned attachment closes the feed. One
+/// helper, so each test says only what its machine declares.
 #[cfg(test)]
 pub(crate) fn serve_feed(
-    connections: &Connections,
+    machines: &Machines,
     connect_id: &str,
     machine: Option<&str>,
     cwd: &str,
 ) -> Attachment {
-    let (attachment, inbox) = connections.attach(
+    let (attachment, inbox) = machines.attach(
         connect_id,
         machine,
         cwd,
@@ -240,12 +242,12 @@ pub(crate) fn serve_feed(
     let messages = futures::stream::unfold(inbox, |mut inbox| async move {
         inbox.recv().await.map(|message| (message, inbox))
     });
-    let connections = connections.clone();
+    let machines = machines.clone();
     tokio::spawn(serve(Box::pin(messages), move |task_id, mut frames| {
-        let connections = connections.clone();
+        let machines = machines.clone();
         async move {
             while let Some(frame) = frames.next().await {
-                if connections.deliver(&task_id, frame).is_err() {
+                if machines.deliver(&task_id, frame).is_err() {
                     break;
                 }
             }
@@ -256,10 +258,10 @@ pub(crate) fn serve_feed(
 
 /// The daemon's own client: the daemon serves itself the way it serves any
 /// machine, by holding a feed of its own and answering the calls placed on
-/// it here, in this process. That keeps one rule for every call that names a
-/// place — an anchor names a machine, and a call goes down that machine's
-/// live feed — with the server standing as a machine like the rest, and no
-/// branch in dispatch for "the daemon itself".
+/// it here, in this process. That keeps one rule for every call — a URL
+/// names a machine, and a call goes down that machine's live feed — with the
+/// server standing as a machine like the rest, and no branch in dispatch for
+/// "the daemon itself".
 ///
 /// Dropping the returned guard takes the feed down.
 pub(crate) struct OwnClient(#[allow(dead_code)] Attachment);
@@ -267,12 +269,12 @@ pub(crate) struct OwnClient(#[allow(dead_code)] Attachment);
 /// Serves this daemon to itself, on `connect_id`, as the machine `machine`
 /// whose `~/.ride` is `default_cwd`, working in `cwd`.
 pub(crate) fn serve_own_client(
-    connections: &Connections,
+    machines: &Machines,
     connect_id: &str,
     machine: &str,
     cwd: &str,
 ) -> OwnClient {
-    let (feed, inbox) = connections.attach(
+    let (feed, inbox) = machines.attach(
         connect_id,
         Some(machine),
         cwd,
@@ -282,7 +284,7 @@ pub(crate) fn serve_own_client(
     let messages = futures::stream::unfold(inbox, |mut inbox| async move {
         inbox.recv().await.map(|message| (message, inbox))
     });
-    let serving = connections.clone();
+    let serving = machines.clone();
     tokio::spawn(serve(Box::pin(messages), move |task_id, mut frames| {
         let serving = serving.clone();
         async move {

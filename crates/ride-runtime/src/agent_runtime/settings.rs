@@ -4,7 +4,7 @@
 //! tool.
 
 use super::prompts::{
-    ANCHORS, INSTRUCTIONS, MEDIA_GENERATION, MEMORY, NARRATOR_LOGS, NARRATOR_SYSTEM, SELF,
+    INSTRUCTIONS, MACHINES, MEDIA_GENERATION, MEMORY, NARRATOR_LOGS, NARRATOR_SYSTEM, SELF,
     STORY_AUTHORING, SYSTEM, WORKSPACE_MEDIA,
 };
 use crate::config::RideConfig;
@@ -312,7 +312,7 @@ static AGENT_SYSTEM: LazyLock<String> = LazyLock::new(|| {
     sections(&[
         SYSTEM,
         MEMORY,
-        ANCHORS,
+        MACHINES,
         WORKSPACE_MEDIA,
         STORY_AUTHORING,
         INSTRUCTIONS,
@@ -322,14 +322,14 @@ static AGENT_SYSTEM: LazyLock<String> = LazyLock::new(|| {
 });
 
 static SUBAGENT_SYSTEM: LazyLock<String> =
-    LazyLock::new(|| sections(&[SYSTEM, MEMORY, ANCHORS, WORKSPACE_MEDIA]));
+    LazyLock::new(|| sections(&[SYSTEM, MEMORY, MACHINES, WORKSPACE_MEDIA]));
 
 static NARRATOR_PROMPT: LazyLock<String> = LazyLock::new(|| {
     sections(&[
         NARRATOR_SYSTEM,
         WRITING_GUIDE,
         MEMORY,
-        ANCHORS,
+        MACHINES,
         NARRATOR_LOGS,
     ])
 });

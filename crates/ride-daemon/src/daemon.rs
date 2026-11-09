@@ -11,7 +11,7 @@ use std::path::Path;
 use axum::Router;
 
 use crate::config::RidePaths;
-use crate::connection::{Connections, OwnClient, connect_id, serve_own_client};
+use crate::connection::{Machines, OwnClient, connect_id, serve_own_client};
 use crate::credential::{self, AuthState, auth_middleware};
 use crate::http::Failure;
 use crate::{
@@ -140,9 +140,9 @@ impl Daemon {
         let root = paths.root();
         std::fs::create_dir_all(root)?;
 
-        let connections = Connections::default();
+        let machines = Machines::default();
         let workspace = ride_runtime::Ride::open(root, config.config, |ride| {
-            tools::offered(ride, connections.clone())
+            tools::offered(ride, machines.clone())
         })
         .await?;
         // The daemon serves itself as one machine among the others: its own
@@ -153,7 +153,7 @@ impl Daemon {
         // web page does.
         let server_machine = ride_runtime::machine_code().unwrap_or_default();
         let _own_client = serve_own_client(
-            &connections,
+            &machines,
             &format!("{}-server", connect_id()),
             &server_machine,
             &root.display().to_string(),
@@ -178,7 +178,7 @@ impl Daemon {
             .with_state(workspace)
             .merge(health::router(auth.clone()))
             .merge(credential::challenge::router(auth.clone()))
-            .merge(connection::router(connections, auth.clone()));
+            .merge(connection::router(machines, auth.clone()));
         let (addr, server) =
             serve(app, std::net::SocketAddr::new(config.bind, config.port)).await?;
         let mut daemon = Self {

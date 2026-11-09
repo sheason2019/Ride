@@ -7,7 +7,7 @@
 //!
 //! A connection's downlink is `dispatch`: an SSE feed of what is sent to it.
 //! Its uplink is `exec`: the frames of one call, as NDJSON. Both are thin: the
-//! connection and the delivery belong to [`Connections`].
+//! connection and the delivery belong to [`Machines`].
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -35,48 +35,52 @@ use crate::http::sse::ws;
 #[error("no live call with that task id")]
 pub struct UnknownTask;
 
-//// One live connection, as a caller names it: the machine it is, the
-/// connection itself, and what it works on.
+/// One live machine, as a caller names it: the URL that reaches it, and
+/// what it works on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Live {
     /// The machine's own code.
     pub machine: String,
-    /// The connection on it, which is the `random-id` of a call's URL.
+    /// The `random-id` of the URL that reaches it.
     pub connect_id: String,
     pub cwd: String,
     pub os: String,
     pub arch: String,
 }
 
-/// The live connections, and the calls each one owes. Clones share them.
+/// The machines a call may run on: one entry per live client, and the calls
+/// each one owes. Clones share them.
+///
+/// A machine is only ever what a live feed says it is, so nothing here is
+/// written down: the entry goes when the feed goes, and a call naming it
+/// fails from then on.
 #[derive(Clone, Default)]
-pub struct Connections {
+pub struct Machines {
     state: Arc<Mutex<Links>>,
 }
 
 #[derive(Default)]
 struct Links {
-    /// The current link of each connection, by `connect_id`.
+    /// The live machine of each `connect_id`.
     links: HashMap<String, Link>,
     /// The calls not yet ended, by task id.
     calls: HashMap<String, Owed>,
 }
 
 struct Link {
-    /// The connection this link is, kept inside it so a link found by its
-    /// machine still knows the connection it routes to.
+    /// The id this machine answers to, the `random-id` of a call's URL.
     connect_id: String,
     id: Uuid,
     cwd: String,
     os: String,
     arch: String,
-    /// The machine the client declared; `None` when it declared none, and
-    /// the connection is then its own machine.
+    /// The machine code the client declared; `None` when it declared none,
+    /// and the client then stands as its own machine.
     machine: Option<String>,
     inbox: UnboundedSender<Message>,
 }
 
-/// A call its connection has not finished.
+/// A call its machine has not finished.
 struct Owed {
     connect_id: String,
     /// The link it was sent on. The call ends with it, even when its client
@@ -85,7 +89,7 @@ struct Owed {
     caller: UnboundedSender<Frame>,
 }
 
-impl Connections {
+impl Machines {
     /// The feed of `connect_id` comes up, serving `machine` (declared by
     /// the client, `None` when it said nothing), working in `cwd` on
     /// `os`/`arch`, and replaces any older feed of the same connection for
@@ -113,7 +117,7 @@ impl Connections {
             inbox,
         };
         let attachment = Attachment {
-            connections: self.clone(),
+            machines: self.clone(),
             connect_id: connect_id.to_string(),
             link: link.id,
         };
@@ -133,8 +137,7 @@ impl Connections {
         Ok(())
     }
 
-    /// Every live connection, as the URL a call is written with, and what
-    /// that connection works on.
+    /// Every live machine, and the URL a call reaches it with.
     pub fn list(&self) -> Vec<Live> {
         let state = self.lock();
         let mut listed: Vec<Live> = state
@@ -156,11 +159,10 @@ impl Connections {
         listed
     }
 
-    /// Places a call on the connection `name` resolves to, and streams its
-    /// frames. The client holds the call to `timeout`, and so does the
-    /// caller: a call with no answer by then is cancelled. A machine no
-    /// live connection serves answers with a failure, for a name is all the
-    /// caller ever held.
+    /// Places a call on the machine `name` names, and streams its frames.
+    /// The client holds the call to `timeout`, and so does the caller: a
+    /// call with no answer by then is cancelled. A machine no live feed
+    /// serves answers with a failure, for a name is all the caller held.
     pub fn dispatch(&self, name: &str, call: Call, timeout: Duration) -> FrameStream {
         let task_id = Uuid::new_v4().to_string();
         let request = Message::Dispatch(Request {
@@ -181,7 +183,7 @@ impl Connections {
         };
         state.calls.insert(task_id.clone(), owed);
         let lease = Lease {
-            connections: self.clone(),
+            machines: self.clone(),
             task_id,
         };
         relay(lease, frames, timeout).boxed()
@@ -197,16 +199,11 @@ impl Connections {
     }
 }
 
-/// The link `name` answers to, among `state`'s live links: the connection
-/// itself when one is live by that id — an older store's entry or a call
-/// that names a connection outright still reaches it — else the newest link
-/// of the machine `name` names. Links are few; a scan under the lock beats
-/// an index that a drop must mend.
-/// The live connection `connect_id` names, when one is live.
+/// The machine `connect_id` names, when it is live.
 ///
-/// A call names the connection it runs on, so nothing here falls back to
-/// another connection of the same machine: two clients of one machine are
-/// two places a call may go, and only the one named is it.
+/// A call names the machine it runs on outright, so nothing here falls back
+/// to another machine with the same code: two clients of one machine are two
+/// places a call may go, and only the one named is it.
 fn find<'a>(state: &'a Links, connect_id: &str) -> Option<&'a Link> {
     state.links.get(connect_id)
 }
@@ -214,14 +211,14 @@ fn find<'a>(state: &'a Links, connect_id: &str) -> Option<&'a Link> {
 /// A connection's feed, held for as long as it is open. Dropping it takes the
 /// feed down.
 pub struct Attachment {
-    connections: Connections,
+    machines: Machines,
     connect_id: String,
     link: Uuid,
 }
 
 impl Drop for Attachment {
     fn drop(&mut self) {
-        let mut state = self.connections.lock();
+        let mut state = self.machines.lock();
         if state
             .links
             .get(&self.connect_id)
@@ -242,13 +239,13 @@ impl Drop for Attachment {
 /// A caller's hold on its call. Dropping it cancels the call, unless the call
 /// has already ended: its client is told so, on the feed it was sent on.
 struct Lease {
-    connections: Connections,
+    machines: Machines,
     task_id: String,
 }
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        let mut state = self.connections.lock();
+        let mut state = self.machines.lock();
         let Some(owed) = state.calls.remove(&self.task_id) else {
             return;
         };
@@ -310,7 +307,7 @@ pub(super) struct Feed {
 /// when the client goes away, the stream is dropped, and the attachment with
 /// it.
 pub(super) async fn dispatch(
-    State(connections): State<Connections>,
+    State(machines): State<Machines>,
     headers: HeaderMap,
     Query(feed): Query<Feed>,
     upgrade: WebSocketUpgrade,
@@ -320,7 +317,7 @@ pub(super) async fn dispatch(
         .and_then(|value| value.to_str().ok())
         .filter(|id| !id.is_empty())
         .ok_or((StatusCode::BAD_REQUEST, "a feed declares its connect id"))?;
-    let (attachment, mut inbox) = connections.attach(
+    let (attachment, mut inbox) = machines.attach(
         connect_id,
         Some(&feed.machine),
         &feed.cwd,
@@ -342,7 +339,7 @@ pub(super) async fn dispatch(
 /// frames go to the call they were placed on. A frame for a call that has
 /// already ended is refused.
 pub(super) async fn exec(
-    State(connections): State<Connections>,
+    State(machines): State<Machines>,
     Path(task_id): Path<String>,
     body: Body,
 ) -> Response {
@@ -353,7 +350,7 @@ pub(super) async fn exec(
         buffer.extend_from_slice(&chunk);
         while let Some(newline) = buffer.iter().position(|&b| b == b'\n') {
             let line: Vec<u8> = buffer.drain(..=newline).collect();
-            match deliver_line(&connections, &task_id, &line) {
+            match deliver_line(&machines, &task_id, &line) {
                 Ok(false) => {}
                 Ok(true) => return accepted(),
                 Err(e) => return refused(e),
@@ -362,10 +359,10 @@ pub(super) async fn exec(
     }
 
     // The body ended before a terminal frame: the call ends here, as a failure.
-    match deliver_line(&connections, &task_id, &buffer) {
+    match deliver_line(&machines, &task_id, &buffer) {
         Ok(true) => accepted(),
         Ok(false) => {
-            match connections.deliver(&task_id, Frame::Error("the client's stream ended".into())) {
+            match machines.deliver(&task_id, Frame::Error("the client's stream ended".into())) {
                 Ok(()) => accepted(),
                 Err(e) => refused(e),
             }
@@ -376,16 +373,12 @@ pub(super) async fn exec(
 
 /// Deliver one NDJSON line. Blank and unreadable lines are skipped. Returns
 /// whether the frame was terminal.
-fn deliver_line(
-    connections: &Connections,
-    task_id: &str,
-    line: &[u8],
-) -> Result<bool, UnknownTask> {
+fn deliver_line(machines: &Machines, task_id: &str, line: &[u8]) -> Result<bool, UnknownTask> {
     let Ok(frame) = serde_json::from_slice::<Frame>(line) else {
         return Ok(false);
     };
     let terminal = frame.is_terminal();
-    connections.deliver(task_id, frame)?;
+    machines.deliver(task_id, frame)?;
     Ok(terminal)
 }
 

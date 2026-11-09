@@ -9,7 +9,7 @@
 //! online, fails the call; the frames of one that runs are the tool's events,
 //! held to the same budget wherever it went.
 
-use super::{Call, Connections};
+use super::{Call, Machines};
 use crate::tools::MAX_TIMEOUT;
 use futures::stream::{self, BoxStream, StreamExt};
 use ride_runtime::MachineUrl;
@@ -27,19 +27,19 @@ pub(crate) const TARGET_FIELD: &str = "machine";
 
 pub(crate) struct Dispatched {
     spec: ride_ai::Tool,
-    connections: Connections,
+    machines: Machines,
     caller: Caller,
 }
 
 impl Dispatched {
     /// `tool`, offered to `caller`, taking the machine URL it runs at beside
     /// its own input.
-    pub fn new(tool: &dyn Tool, connections: Connections, caller: Caller) -> Self {
+    pub fn new(tool: &dyn Tool, machines: Machines, caller: Caller) -> Self {
         let mut spec = tool.spec();
         place(&mut spec.input_schema);
         Self {
             spec,
-            connections,
+            machines,
             caller,
         }
     }
@@ -69,7 +69,7 @@ impl Tool for Dispatched {
             Ok(machine) => machine,
             Err(err) => return failed(err),
         };
-        let connections = self.connections.clone();
+        let machines = self.machines.clone();
         let caller = self.caller.clone();
         let tool = self.spec.name.to_string();
         Box::pin(
@@ -88,7 +88,7 @@ impl Tool for Dispatched {
                 // Where a call goes is one rule for every machine, the
                 // daemon's own included: the live connection the URL names.
                 // Output arrives as it happens; the answer ends it.
-                connections
+                machines
                     .dispatch(&machine.connection, call, BUDGET)
                     .map(ToolEvent::from)
                     .boxed()
@@ -144,14 +144,14 @@ mod tests {
         }
     }
 
-    /// The dispatch tool `name`, reaching `connections`.
-    fn dispatched(name: &str, connections: Connections) -> Dispatched {
+    /// The dispatch tool `name`, reaching `machines`.
+    fn dispatched(name: &str, machines: Machines) -> Dispatched {
         let tools = crate::tools::dispatch_tools(&caller());
         let tool = tools
             .iter()
             .find(|tool| tool.spec().name == name)
             .expect("the tool is offered");
-        Dispatched::new(tool.as_ref(), connections, caller())
+        Dispatched::new(tool.as_ref(), machines, caller())
     }
 
     fn keys(schema: &Value, field: &str) -> Vec<String> {
@@ -174,7 +174,7 @@ mod tests {
         let caller = caller();
         for tool in crate::tools::dispatch_tools(&caller) {
             let schema = serde_json::to_value(
-                Dispatched::new(tool.as_ref(), Connections::default(), caller.clone())
+                Dispatched::new(tool.as_ref(), Machines::default(), caller.clone())
                     .spec()
                     .input_schema,
             )
@@ -204,7 +204,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_call_naming_no_machine_fails_before_it_is_placed() {
-        let tool = dispatched("bash", Connections::default());
+        let tool = dispatched("bash", Machines::default());
         let err = answer(&tool, serde_json::json!({ "command": "echo hi" }))
             .await
             .unwrap_err();
@@ -215,7 +215,7 @@ mod tests {
     /// said too, so two clients of one machine are told apart.
     #[tokio::test]
     async fn a_call_naming_no_connection_fails_before_it_is_placed() {
-        let tool = dispatched("bash", Connections::default());
+        let tool = dispatched("bash", Machines::default());
         let err = answer(
             &tool,
             serde_json::json!({ "command": "echo hi", "machine": "mq7f3a" }),
@@ -230,9 +230,9 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let work = temp.path().join("work");
         std::fs::create_dir(&work).unwrap();
-        let connections = Connections::default();
-        let _feed = serve_feed(&connections, "a1b2", Some("mq7f3a"), "/elsewhere");
-        let tool = dispatched("bash", connections);
+        let machines = Machines::default();
+        let _feed = serve_feed(&machines, "a1b2", Some("mq7f3a"), "/elsewhere");
+        let tool = dispatched("bash", machines);
         let url = format!("mq7f3a@a1b2:{}", work.display());
         let answer = answer(
             &tool,
@@ -250,9 +250,9 @@ mod tests {
     /// the directory the call was made from.
     #[tokio::test]
     async fn a_url_without_a_path_runs_where_the_connection_works() {
-        let connections = Connections::default();
-        let _feed = serve_feed(&connections, "a1b2", Some("mq7f3a"), "/");
-        let tool = dispatched("bash", connections);
+        let machines = Machines::default();
+        let _feed = serve_feed(&machines, "a1b2", Some("mq7f3a"), "/");
+        let tool = dispatched("bash", machines);
         assert!(
             answer(
                 &tool,
@@ -265,9 +265,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_machine_that_is_offline_fails_the_call() {
-        let connections = Connections::default();
-        let feed: Attachment = serve_feed(&connections, "a1b2", Some("mq7f3a"), "/work");
-        let tool = dispatched("bash", connections.clone());
+        let machines = Machines::default();
+        let feed: Attachment = serve_feed(&machines, "a1b2", Some("mq7f3a"), "/work");
+        let tool = dispatched("bash", machines.clone());
         drop(feed);
         let err = answer(
             &tool,
@@ -278,14 +278,14 @@ mod tests {
         assert!(err.to_string().contains("not online"), "{err}");
     }
 
-    /// Two clients of one machine are two connections, and the URL says which
+    /// Two clients of one machine are two feeds of it, and the URL says which
     /// one: a call follows the connection it names, not the machine's newest.
     #[tokio::test]
     async fn a_url_picks_the_connection_it_names() {
-        let connections = Connections::default();
-        let _first = serve_feed(&connections, "a1b2", Some("mq7f3a"), "/work");
-        let _second = serve_feed(&connections, "c3d4", Some("mq7f3a"), "/work");
-        let tool = dispatched("bash", connections.clone());
+        let machines = Machines::default();
+        let _first = serve_feed(&machines, "a1b2", Some("mq7f3a"), "/work");
+        let _second = serve_feed(&machines, "c3d4", Some("mq7f3a"), "/work");
+        let tool = dispatched("bash", machines.clone());
         for connection in ["a1b2", "c3d4"] {
             let url = format!("mq7f3a@{connection}");
             assert!(

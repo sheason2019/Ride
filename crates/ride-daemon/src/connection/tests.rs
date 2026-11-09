@@ -9,7 +9,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use super::run;
 use super::serve_own_client;
 use super::server::{Attachment, UnknownTask};
-use super::{Call, Connections, Frame, FrameStream, Message, Request};
+use super::{Call, Frame, FrameStream, Machines, Message, Request};
 
 fn bash(command: &str) -> Call {
     Call {
@@ -26,17 +26,17 @@ fn bash(command: &str) -> Call {
 }
 
 /// `connect_id`'s feed, working in `/work` on Linux.
-fn attach(connections: &Connections, connect_id: &str) -> (Attachment, UnboundedReceiver<Message>) {
-    connections.attach(connect_id, None, "/work", "linux", "x86_64")
+fn attach(machines: &Machines, connect_id: &str) -> (Attachment, UnboundedReceiver<Message>) {
+    machines.attach(connect_id, None, "/work", "linux", "x86_64")
 }
 
 /// A feed of `machine`, working in `/work` on Linux.
 fn machine(
-    connections: &Connections,
+    machines: &Machines,
     connect_id: &str,
     machine: &str,
 ) -> (Attachment, UnboundedReceiver<Message>) {
-    connections.attach(connect_id, Some(machine), "/work", "linux", "x86_64")
+    machines.attach(connect_id, Some(machine), "/work", "linux", "x86_64")
 }
 
 fn stdout(text: &str) -> Frame {
@@ -63,8 +63,8 @@ async fn settle(mut frames: FrameStream) -> (String, Frame) {
 /// A client served in this process: `serve` runs the calls placed on
 /// `connect_id`, and every frame goes back through `deliver`, the path its
 /// posts take. Dropping the returned attachment closes the feed.
-fn host(connections: &Connections, connect_id: &str) -> Attachment {
-    super::serve_feed(connections, connect_id, None, "/work")
+fn host(machines: &Machines, connect_id: &str) -> Attachment {
+    super::serve_feed(machines, connect_id, None, "/work")
 }
 
 /// The next message a feed receives, which must be a call.
@@ -90,13 +90,13 @@ fn a_connect_id_is_short_and_drawn_afresh() {
     let other = super::draw_connect_id();
     assert_eq!(one.len(), 8, "{one}");
     assert!(one.chars().all(|ch| ch.is_ascii_hexdigit()), "{one}");
-    assert_ne!(one, other, "two draws name two connections");
+    assert_ne!(one, other, "two draws name two machines");
 }
 
 #[tokio::test]
 async fn a_call_to_a_connection_that_is_not_live_fails_by_its_id() {
-    let connections = Connections::default();
-    let frames = connections.dispatch("c9", bash("echo hi"), Duration::from_secs(1));
+    let machines = Machines::default();
+    let frames = machines.dispatch("c9", bash("echo hi"), Duration::from_secs(1));
     let (_, end) = settle(frames).await;
     assert!(
         matches!(&end, Frame::Error(e) if e.contains("c9")),
@@ -106,9 +106,9 @@ async fn a_call_to_a_connection_that_is_not_live_fails_by_its_id() {
 
 #[tokio::test]
 async fn the_call_reaches_its_connection_with_its_budget() {
-    let connections = Connections::default();
-    let (_feed, mut inbox) = attach(&connections, "c1");
-    let _frames = connections.dispatch("c1", bash("echo hi"), Duration::from_secs(5));
+    let machines = Machines::default();
+    let (_feed, mut inbox) = attach(&machines, "c1");
+    let _frames = machines.dispatch("c1", bash("echo hi"), Duration::from_secs(5));
     let request = next_call(&mut inbox).await;
     assert_eq!(request.call, bash("echo hi"));
     assert_eq!(request.timeout_ms, 5_000);
@@ -116,16 +116,14 @@ async fn the_call_reaches_its_connection_with_its_budget() {
 
 #[tokio::test]
 async fn frames_from_the_client_reach_the_caller() {
-    let connections = Connections::default();
-    let (_feed, mut inbox) = attach(&connections, "c1");
-    let frames = connections.dispatch("c1", bash("echo hi"), Duration::from_secs(5));
+    let machines = Machines::default();
+    let (_feed, mut inbox) = attach(&machines, "c1");
+    let frames = machines.dispatch("c1", bash("echo hi"), Duration::from_secs(5));
     let caller = tokio::spawn(settle(frames));
 
     let request = next_call(&mut inbox).await;
-    connections
-        .deliver(&request.task_id, stdout("hi\n"))
-        .unwrap();
-    connections.deliver(&request.task_id, done()).unwrap();
+    machines.deliver(&request.task_id, stdout("hi\n")).unwrap();
+    machines.deliver(&request.task_id, done()).unwrap();
 
     let (out, end) = caller.await.unwrap();
     assert_eq!(out, "hi\n");
@@ -134,15 +132,13 @@ async fn frames_from_the_client_reach_the_caller() {
 
 #[tokio::test]
 async fn a_call_past_its_budget_times_out_and_is_cancelled() {
-    let connections = Connections::default();
-    let (_feed, mut inbox) = attach(&connections, "c1");
-    let frames = connections.dispatch("c1", bash("yes"), Duration::from_millis(300));
+    let machines = Machines::default();
+    let (_feed, mut inbox) = attach(&machines, "c1");
+    let frames = machines.dispatch("c1", bash("yes"), Duration::from_millis(300));
     let caller = tokio::spawn(settle(frames));
 
     let request = next_call(&mut inbox).await;
-    connections
-        .deliver(&request.task_id, stdout("y\n"))
-        .unwrap();
+    machines.deliver(&request.task_id, stdout("y\n")).unwrap();
 
     let started = Instant::now();
     let (out, end) = caller.await.unwrap();
@@ -151,32 +147,32 @@ async fn a_call_past_its_budget_times_out_and_is_cancelled() {
     assert!(started.elapsed() < Duration::from_secs(5));
     assert_eq!(next_cancel(&mut inbox).await, request.task_id);
     assert!(matches!(
-        connections.deliver(&request.task_id, stdout("late")),
+        machines.deliver(&request.task_id, stdout("late")),
         Err(UnknownTask)
     ));
 }
 
 #[tokio::test]
 async fn dropping_the_stream_cancels_the_call_on_its_connection() {
-    let connections = Connections::default();
-    let (_feed, mut inbox) = attach(&connections, "c1");
-    let frames = connections.dispatch("c1", bash("sleep 600"), Duration::from_secs(60));
+    let machines = Machines::default();
+    let (_feed, mut inbox) = attach(&machines, "c1");
+    let frames = machines.dispatch("c1", bash("sleep 600"), Duration::from_secs(60));
 
     let request = next_call(&mut inbox).await;
     drop(frames);
 
     assert_eq!(next_cancel(&mut inbox).await, request.task_id);
     assert!(matches!(
-        connections.deliver(&request.task_id, stdout("late")),
+        machines.deliver(&request.task_id, stdout("late")),
         Err(UnknownTask)
     ));
 }
 
 #[tokio::test]
 async fn closing_the_feed_fails_the_calls_it_carried() {
-    let connections = Connections::default();
-    let (feed, mut inbox) = attach(&connections, "c1");
-    let frames = connections.dispatch("c1", bash("sleep 600"), Duration::from_secs(60));
+    let machines = Machines::default();
+    let (feed, mut inbox) = attach(&machines, "c1");
+    let frames = machines.dispatch("c1", bash("sleep 600"), Duration::from_secs(60));
     let caller = tokio::spawn(settle(frames));
 
     let _request = next_call(&mut inbox).await;
@@ -194,17 +190,17 @@ async fn closing_the_feed_fails_the_calls_it_carried() {
 
 #[tokio::test]
 async fn a_call_stays_on_its_feed_while_a_newer_one_takes_the_routing() {
-    let connections = Connections::default();
-    let (_old, mut old_inbox) = attach(&connections, "c1");
-    let frames = connections.dispatch("c1", bash("echo hi"), Duration::from_secs(5));
+    let machines = Machines::default();
+    let (_old, mut old_inbox) = attach(&machines, "c1");
+    let frames = machines.dispatch("c1", bash("echo hi"), Duration::from_secs(5));
     let caller = tokio::spawn(settle(frames));
 
     let request = next_call(&mut old_inbox).await;
-    let (_new, _new_inbox) = attach(&connections, "c1");
-    connections
+    let (_new, _new_inbox) = attach(&machines, "c1");
+    machines
         .deliver(&request.task_id, stdout("still mine\n"))
         .unwrap();
-    connections.deliver(&request.task_id, done()).unwrap();
+    machines.deliver(&request.task_id, done()).unwrap();
 
     let (out, end) = caller.await.unwrap();
     assert_eq!(out, "still mine\n");
@@ -213,11 +209,11 @@ async fn a_call_stays_on_its_feed_while_a_newer_one_takes_the_routing() {
 
 #[tokio::test]
 async fn the_list_holds_each_live_connection_with_where_its_tools_run() {
-    let connections = Connections::default();
-    let (feed, _inbox) = attach(&connections, "c1");
-    let (_other, _other_inbox) = machine(&connections, "c2", "m2");
+    let machines = Machines::default();
+    let (feed, _inbox) = attach(&machines, "c1");
+    let (_other, _other_inbox) = machine(&machines, "c2", "m2");
 
-    let listed = connections.list();
+    let listed = machines.list();
     assert_eq!(listed.len(), 2);
     assert_eq!(listed[0].connect_id, "c1");
     // A connection that declared no machine stands as its own.
@@ -229,27 +225,27 @@ async fn the_list_holds_each_live_connection_with_where_its_tools_run() {
 
     drop(feed);
     assert!(
-        !connections.list().iter().any(|c| c.connect_id == "c1"),
+        !machines.list().iter().any(|c| c.connect_id == "c1"),
         "a connection whose feed is gone is no longer listed"
     );
 }
 
-/// Two clients of one machine are two connections, and a call names the one
+/// Two clients of one machine are two feeds of it, and a call names the one
 /// it runs on: nothing routes by the machine's newest feed.
 #[tokio::test]
 async fn a_call_reaches_the_connection_it_names() {
-    let connections = Connections::default();
-    let (_one, mut one_inbox) = machine(&connections, "c1", "m1");
-    let (_other, mut other_inbox) = machine(&connections, "c2", "m1");
+    let machines = Machines::default();
+    let (_one, mut one_inbox) = machine(&machines, "c1", "m1");
+    let (_other, mut other_inbox) = machine(&machines, "c2", "m1");
 
-    let _frames = connections.dispatch("c2", bash("echo hi"), Duration::from_secs(5));
+    let _frames = machines.dispatch("c2", bash("echo hi"), Duration::from_secs(5));
     assert!(
         one_inbox.try_recv().is_err(),
         "the other connection is not used"
     );
     next_call(&mut other_inbox).await;
 
-    let _frames = connections.dispatch("c1", bash("echo hi"), Duration::from_secs(5));
+    let _frames = machines.dispatch("c1", bash("echo hi"), Duration::from_secs(5));
     next_call(&mut one_inbox).await;
 }
 
@@ -257,20 +253,18 @@ async fn a_call_reaches_the_connection_it_names() {
 /// another way to reach it.
 #[tokio::test]
 async fn a_connection_that_is_gone_fails_by_its_id() {
-    let connections = Connections::default();
-    let (feed, _inbox) = machine(&connections, "c1", "m1");
-    assert_eq!(connections.list().len(), 1);
+    let machines = Machines::default();
+    let (feed, _inbox) = machine(&machines, "c1", "m1");
+    assert_eq!(machines.list().len(), 1);
     drop(feed);
-    assert!(connections.list().is_empty());
-    let (_, end) =
-        settle(connections.dispatch("c1", bash("echo hi"), Duration::from_secs(1))).await;
+    assert!(machines.list().is_empty());
+    let (_, end) = settle(machines.dispatch("c1", bash("echo hi"), Duration::from_secs(1))).await;
     assert!(
         matches!(&end, Frame::Error(e) if e.contains("c1")),
         "{end:?}"
     );
     // The machine alone names no place to run.
-    let (_, end) =
-        settle(connections.dispatch("m1", bash("echo hi"), Duration::from_secs(1))).await;
+    let (_, end) = settle(machines.dispatch("m1", bash("echo hi"), Duration::from_secs(1))).await;
     assert!(
         matches!(&end, Frame::Error(_)),
         "a machine is not a connection: {end:?}"
@@ -279,17 +273,17 @@ async fn a_connection_that_is_gone_fails_by_its_id() {
 
 #[tokio::test]
 async fn a_connection_is_still_reachable_by_its_connect_id() {
-    let connections = Connections::default();
-    let (_feed, mut inbox) = machine(&connections, "c1", "m1");
-    let _frames = connections.dispatch("c1", bash("echo hi"), Duration::from_secs(5));
+    let machines = Machines::default();
+    let (_feed, mut inbox) = machine(&machines, "c1", "m1");
+    let _frames = machines.dispatch("c1", bash("echo hi"), Duration::from_secs(5));
     next_call(&mut inbox).await;
 }
 
 #[tokio::test]
 async fn a_call_runs_the_tool_through_a_hosted_client() {
-    let connections = Connections::default();
-    let _host = host(&connections, "c1");
-    let frames = connections.dispatch("c1", bash("echo hello"), Duration::from_secs(5));
+    let machines = Machines::default();
+    let _host = host(&machines, "c1");
+    let frames = machines.dispatch("c1", bash("echo hello"), Duration::from_secs(5));
     let (out, end) = settle(frames).await;
     assert!(out.contains("hello"));
     assert!(matches!(end, Frame::Done(_)), "{end:?}");
@@ -312,9 +306,9 @@ async fn dropping_a_hosted_call_kills_the_child() {
     let dir = tempfile::tempdir().unwrap();
     let pid_file = dir.path().join("pid");
     let command = format!("echo $$ > {}; exec sleep 60", pid_file.display());
-    let connections = Connections::default();
-    let _host = host(&connections, "c1");
-    let mut frames = connections.dispatch("c1", bash(&command), Duration::from_secs(60));
+    let machines = Machines::default();
+    let _host = host(&machines, "c1");
+    let mut frames = machines.dispatch("c1", bash(&command), Duration::from_secs(60));
     let _ = tokio::time::timeout(Duration::from_millis(200), frames.next()).await;
 
     let mut pid = None;
@@ -349,15 +343,15 @@ const BUDGET: Duration = Duration::from_secs(10);
 
 #[tokio::test]
 async fn the_daemon_serves_itself_as_one_machine_among_the_others() {
-    let connections = Connections::default();
+    let machines = Machines::default();
     let root = tempfile::tempdir().unwrap();
     let own = serve_own_client(
-        &connections,
+        &machines,
         "c-server",
         "mq7f3a",
         &root.path().display().to_string(),
     );
-    let listed = connections.list();
+    let listed = machines.list();
     let server = listed
         .iter()
         .find(|link| link.connect_id == "c-server")
@@ -366,10 +360,10 @@ async fn the_daemon_serves_itself_as_one_machine_among_the_others() {
 
     // A call named by the server's own connection runs here, in this
     // process, through the feed the daemon holds for itself.
-    let (out, ended) = settle(connections.dispatch("c-server", bash("echo hi"), BUDGET)).await;
+    let (out, ended) = settle(machines.dispatch("c-server", bash("echo hi"), BUDGET)).await;
     assert!(out.contains("hi"), "{out:?} {ended:?}");
     assert!(matches!(ended, Frame::Done(_)), "{ended:?}");
 
     drop(own);
-    assert!(connections.list().is_empty());
+    assert!(machines.list().is_empty());
 }
