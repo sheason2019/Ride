@@ -14,10 +14,8 @@ use std::path::{Path, PathBuf};
 
 pub const INSTRUCTIONS_TOOL: &str = "instructions";
 
-/// The file names read in each directory, in the order they are read there.
-/// `AGENTS.md` is the open standard; the other two are what an existing
-/// repository may already carry, and are read when `AGENTS.md` is absent.
-const AGENT_FILES: [&str; 3] = ["AGENTS.md", "CLAUDE.md", "GEMINI.md"];
+/// The rules file the AGENTS.md open standard names, in each directory.
+const AGENTS_FILE: &str = "AGENTS.md";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct InstructionsInput {}
@@ -30,10 +28,10 @@ pub(super) struct Instructions {
 
 impl TypedTool for Instructions {
     const NAME: &'static str = INSTRUCTIONS_TOOL;
-    const DESCRIPTION: &'static str = "读取执行目录及其上级目录里的 `AGENTS.md`（还认 `CLAUDE.md`、\
-        `GEMINI.md`），再加上 `.agents/skills` 技能索引。上级目录里的是这套规则的来路：越近的文件越\
-        说了算，机器级 `~/.agents/AGENTS.md` 在最前，随时被下面的覆盖。技能正文用 `read` 打开返回的 \
-        `path`。";
+    const DESCRIPTION: &'static str = "读取执行目录及其上级目录里的 `AGENTS.md`，再加上 \
+        `.agents/skills` 技能索引。上级目录里的是这套规则的来路：越近的文件越说了算，机器级 \
+        `~/.agents/AGENTS.md` 在最前，随时被下面的覆盖。技能沿目录向上收到仓库根，同名时最近的赢；\
+        技能正文用 `read` 打开返回的 `path`。";
     type Input = InstructionsInput;
 
     fn execute(&self, _: InstructionsInput) -> BoxStream<'_, ToolEvent> {
@@ -104,14 +102,9 @@ fn agent_files(cwd: &Path) -> Vec<Read> {
     files
 }
 
-/// The rules file of `dir`, if it has one: the first of [`AGENT_FILES`] that
-/// exists there.
+/// The rules file of `dir`, if it has one.
 fn read_agents(dir: &Path) -> Option<Read> {
-    let path = AGENT_FILES
-        .iter()
-        .map(|name| dir.join(name))
-        .find(|path| path.is_file())?;
-    read_named(&path)
+    read_named(&dir.join(AGENTS_FILE))
 }
 
 /// The file `path` names, if it reads and says something.
@@ -142,12 +135,7 @@ fn render(cwd: &Path, files: &[Read], skills: &[(String, String, String)]) -> St
         text.push_str("  没有。\n");
     }
     for (name, description, path) in skills {
-        let description = description.trim();
-        if description.is_empty() {
-            text.push_str(&format!("  {name} — {path}\n"));
-        } else {
-            text.push_str(&format!("  {name} — {description} — {path}\n"));
-        }
+        text.push_str(&format!("  {name} — {description} — {path}\n"));
     }
     text
 }

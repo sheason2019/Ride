@@ -82,7 +82,7 @@ pub(crate) const MACHINES: &str = r##"## 机器
 第一次用工具之前，先调 `machines` 拿到可用的 URL：它每条的 `machine` 字段就是可以直接写进调用的完整 URL。运行 daemon 的机器本身也在列表里，同样用 URL 调用。"##;
 
 pub(crate) const INSTRUCTIONS: &str = r##"## 配置与技能
-在第一次任务开始前，先用 `instructions` 读一遍你执行目录的规则：它给出该目录及其上级目录里的 `AGENTS.md`（也认 `CLAUDE.md`、`GEMINI.md`）和 `.agents/skills` 技能列表。越近的文件越说了算，机器级 `~/.agents/AGENTS.md` 排在最前。需要某个技能的正文时，用 `read` 打开列表给出的 path。压缩之后，如果这些配置可能已被压缩掉，视需要重新读取。"##;
+在第一次任务开始前，先用 `instructions` 读一遍你执行目录的规则：它给出该目录及其上级目录里的 `AGENTS.md` 和 `.agents/skills` 技能列表。越近的文件越说了算，机器级 `~/.agents/AGENTS.md` 排在最前；技能沿目录向上收到仓库根，同名时最近的赢。需要某个技能的正文时，用 `read` 打开列表给出的 path。压缩之后，如果这些配置可能已被压缩掉，视需要重新读取。"##;
 
 pub(crate) const MEMORY: &str = r#"## 记忆与记录
 长期记忆是提炼后的权威结论，权重高于原始记录；有记忆树时先查记忆，再按需要核对历史。记一件事用 `memory` 的 `log`，`node` 直接给完整路径（如 `/项目/Ride/某次排查`），缺的目录会自动建好，不用先 `dir`；`text` 写来龙去脉、结果与后续。分类用 `dir`，`text` 写这个分类最重要的信息。新的压缩检查点只保留继续工作所需的状态，不必逐条引用原始提示词。旧检查点可能包含 [record:UUID] 引用；需要核对细节时用 `memory` 的 `record` 读取，如果它是检查点且你需要更多细节，就沿着它的引用查阅更早的检查点或原始提示词。`record` 直接读取现有历史；用 next_offset 读完一条长提示词，或用 parent/next 查看相邻提示词。再次总结时，折叠旧检查点并保留当前状态，不必复制旧检查点或列出所有来源。
