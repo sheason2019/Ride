@@ -656,47 +656,23 @@ abstract class AppLocalizations {
   /// **'Read instructions'**
   String get toolInstructionsRead;
 
+  /// No description provided for @toolMachinesList.
+  ///
+  /// In en, this message translates to:
+  /// **'Listed the machines'**
+  String get toolMachinesList;
+
+  /// No description provided for @toolMachinesListing.
+  ///
+  /// In en, this message translates to:
+  /// **'Listing the machines'**
+  String get toolMachinesListing;
+
   /// No description provided for @toolInstructionsReading.
   ///
   /// In en, this message translates to:
   /// **'Reading instructions'**
   String get toolInstructionsReading;
-
-  /// No description provided for @toolAnchorsList.
-  ///
-  /// In en, this message translates to:
-  /// **'Listed the anchors'**
-  String get toolAnchorsList;
-
-  /// No description provided for @toolAnchorsListing.
-  ///
-  /// In en, this message translates to:
-  /// **'Listing the anchors'**
-  String get toolAnchorsListing;
-
-  /// No description provided for @toolAnchorsSet.
-  ///
-  /// In en, this message translates to:
-  /// **'Set an anchor'**
-  String get toolAnchorsSet;
-
-  /// No description provided for @toolAnchorsSetting.
-  ///
-  /// In en, this message translates to:
-  /// **'Setting an anchor'**
-  String get toolAnchorsSetting;
-
-  /// No description provided for @toolAnchorsDelete.
-  ///
-  /// In en, this message translates to:
-  /// **'Deleted an anchor'**
-  String get toolAnchorsDelete;
-
-  /// No description provided for @toolAnchorsDeleting.
-  ///
-  /// In en, this message translates to:
-  /// **'Deleting an anchor'**
-  String get toolAnchorsDeleting;
 
   /// No description provided for @toolReferenceViewed.
   ///

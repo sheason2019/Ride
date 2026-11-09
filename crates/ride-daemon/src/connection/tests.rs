@@ -215,18 +215,18 @@ async fn the_list_holds_each_live_connection_with_where_its_tools_run() {
 
     let listed = machines.list();
     assert_eq!(listed.len(), 2);
-    assert_eq!(listed[0].connect_id, "c1");
-    // A connection that declared no machine stands as its own.
-    assert_eq!(listed[0].machine, "c1");
-    assert_eq!(listed[0].cwd, "/work");
+    // A client that declared no code stands as its own machine, named by its
+    // id; the one that declared one is named by it.
+    assert_eq!(listed[0].machine, "c1@c1:/work");
     assert_eq!(listed[0].os, "linux");
     assert_eq!(listed[0].arch, "x86_64");
-    assert_eq!(listed[1].machine, "m2");
+    assert_eq!(listed[1].machine, "m2@c2:/work");
 
     drop(feed);
-    assert!(
-        !machines.list().iter().any(|c| c.connect_id == "c1"),
-        "a connection whose feed is gone is no longer listed"
+    assert_eq!(
+        machines.list().len(),
+        1,
+        "a machine whose feed is gone is no longer listed"
     );
 }
 
@@ -354,9 +354,9 @@ async fn the_daemon_serves_itself_as_one_machine_among_the_others() {
     let listed = machines.list();
     let server = listed
         .iter()
-        .find(|link| link.connect_id == "c-server")
+        .find(|machine| machine.machine.starts_with("mq7f3a@c-server:"))
         .expect("the server's own link is listed");
-    assert_eq!(server.machine, "mq7f3a");
+    assert!(server.machine.starts_with("mq7f3a@"), "{}", server.machine);
 
     // A call named by the server's own connection runs here, in this
     // process, through the feed the daemon holds for itself.

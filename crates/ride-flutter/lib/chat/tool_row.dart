@@ -300,17 +300,9 @@ class ToolRow extends StatelessWidget {
         running ? l10n.toolInstructionsReading : l10n.toolInstructionsRead,
         FluentIcons.script,
       ),
-      'anchors-list' => (
-        running ? l10n.toolAnchorsListing : l10n.toolAnchorsList,
-        FluentIcons.pin,
-      ),
-      'anchors-set' => (
-        running ? l10n.toolAnchorsSetting : l10n.toolAnchorsSet,
-        FluentIcons.pin,
-      ),
-      'anchors-delete' => (
-        running ? l10n.toolAnchorsDeleting : l10n.toolAnchorsDelete,
-        FluentIcons.pin,
+      'machines' => (
+        running ? l10n.toolMachinesListing : l10n.toolMachinesList,
+        FluentIcons.system,
       ),
       'script-read' => (
         running ? l10n.toolScriptReading : l10n.toolScriptRead,

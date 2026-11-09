@@ -80,6 +80,9 @@ struct Stub {
     long: String,
     noise_before: String,
     noise_after: String,
+    /// The daemon's own home: the directory its feed works in, which is how
+    /// its entry is told from the feed this test's process holds.
+    home: std::path::PathBuf,
 }
 
 /// What one request is answered with.
@@ -211,7 +214,12 @@ fn route(stub: &Stub, seen: &mut Seen, mark: &str, tools: Vec<String>) -> Reply 
             continue;
         };
         if seen.server.is_none()
-            && let Some(url) = value["machines"][0]["machine"].as_str()
+            && let Some(url) = value["machines"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|machine| machine["machine"].as_str())
+                .find(|url| url.ends_with(&format!(":{}", stub.home.display())))
         {
             seen.server = Some(url.to_string());
         }
@@ -459,8 +467,7 @@ async fn an_interrupted_agent_leaves_its_sub_agents_dispatched_call_running() {
         long,
         noise_before,
         noise_after,
-        // The run writes its marks into this directory, so an anchor is set
-        // on it and the commands find the paths they write.
+        home: home.path().to_path_buf(),
     };
     let app = Router::new()
         .route("/chat/completions", post(completions))

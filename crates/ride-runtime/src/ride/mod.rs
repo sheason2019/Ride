@@ -14,11 +14,7 @@ pub(crate) mod narrators;
 pub(crate) mod self_state;
 pub use bundle::ImportSummary;
 pub use self_state::{AgentSelf, MemoryNode, PersonaState, memory_tree};
-pub(crate) mod machine_code;
-pub(crate) mod machine_url;
 pub(crate) mod stories;
-pub use machine_code::{machine_code, machine_label};
-pub use machine_url::MachineUrl;
 
 use crate::agent_runtime::{AgentRuntime, Settings};
 use crate::config::RideConfig;

@@ -17,10 +17,8 @@ use futures::stream::{self, BoxStream, StreamExt};
 use ride_agent::Answer;
 use ride_ai::{ContentBlock, ImageSource};
 use ride_runtime::tools::{Caller, Tool, ToolEvent, ToolOutputDelta, TypedTool};
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::future::Future;
-use std::path::Path;
 use std::time::Duration;
 use tokio::sync::mpsc::unbounded_channel;
 
@@ -78,10 +76,6 @@ fn whole(pending: &mut Vec<u8>) -> String {
     text
 }
 
-/// The internal tool used to ask a machine about a path. It is not offered
-/// to agents; a client runs it through the same dispatch feed.
-pub const STAT_TOOL: &str = "stat";
-
 /// The dispatch tools, made for `caller`.
 pub fn tools(caller: &Caller) -> Vec<Box<dyn Tool>> {
     let cwd = caller.cwd.clone();
@@ -96,7 +90,6 @@ pub fn tools(caller: &Caller) -> Vec<Box<dyn Tool>> {
         Box::new(Grep { cwd: cwd.clone() }),
         Box::new(Glob { cwd: cwd.clone() }),
         Box::new(instructions::Instructions { cwd }),
-        Box::new(Stat),
     ]
 }
 
@@ -329,51 +322,6 @@ impl TypedTool for Glob {
             let root = input.path.as_deref().unwrap_or(".");
             input.path = Some(files::resolve(cwd.as_deref(), root)?.display().to_string());
             json_answer(blocking(move || files::glob(&input)).await?)
-        })
-    }
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct StatInput {
-    /// The path to inspect; an absolute path is used as it is.
-    pub path: String,
-    /// The directory a relative `path` is resolved against.
-    #[serde(default)]
-    pub base: Option<String>,
-}
-
-struct Stat;
-
-impl TypedTool for Stat {
-    const NAME: &'static str = STAT_TOOL;
-    const DESCRIPTION: &'static str = "internal path probe";
-    type Input = StatInput;
-
-    fn execute(&self, input: StatInput) -> BoxStream<'_, ToolEvent> {
-        once(async move {
-            let path = Path::new(&input.path);
-            let resolved = if path.is_absolute() {
-                path.to_path_buf()
-            } else {
-                let Some(base) = input.base.as_deref() else {
-                    return Err("a relative path needs a base".into());
-                };
-                let base = Path::new(base);
-                if !base.is_dir() {
-                    return Err(format!("directory {} does not exist", base.display()).into());
-                }
-                base.join(path)
-            };
-            let (exists, is_dir) = match std::fs::metadata(&resolved) {
-                Ok(meta) => (true, meta.is_dir()),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => (false, false),
-                Err(err) => return Err(err.into()),
-            };
-            json_answer(serde_json::json!({
-                "path": resolved.display().to_string(),
-                "exists": exists,
-                "is_dir": is_dir,
-            }))
         })
     }
 }

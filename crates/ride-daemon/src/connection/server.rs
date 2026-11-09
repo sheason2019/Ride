@@ -35,15 +35,12 @@ use crate::http::sse::ws;
 #[error("no live call with that task id")]
 pub struct UnknownTask;
 
-/// One live machine, as a caller names it: the URL that reaches it, and
-/// what it works on.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Live {
-    /// The machine's own code.
+/// One live machine, as a caller names it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Machine {
+    /// The URL a call writes to reach it:
+    /// `<machine-code>@<connect-id>:<cwd>`.
     pub machine: String,
-    /// The `random-id` of the URL that reaches it.
-    pub connect_id: String,
-    pub cwd: String,
     pub os: String,
     pub arch: String,
 }
@@ -78,6 +75,15 @@ struct Link {
     /// and the client then stands as its own machine.
     machine: Option<String>,
     inbox: UnboundedSender<Message>,
+}
+
+impl Link {
+    /// The machine and connection a call names: `<machine-code>@<id>`. A
+    /// client that declared no code is its own machine, named by its id.
+    fn url(&self) -> String {
+        let code = self.machine.as_deref().unwrap_or(&self.connect_id);
+        format!("{code}@{}", self.connect_id)
+    }
 }
 
 /// A call its machine has not finished.
@@ -137,25 +143,20 @@ impl Machines {
         Ok(())
     }
 
-    /// Every live machine, and the URL a call reaches it with.
-    pub fn list(&self) -> Vec<Live> {
+    /// Every live machine, as the URL a call reaches it with, in the order
+    /// the URLs read.
+    pub fn list(&self) -> Vec<Machine> {
         let state = self.lock();
-        let mut listed: Vec<Live> = state
+        let mut listed: Vec<Machine> = state
             .links
             .values()
-            .map(|link| Live {
-                // A connection that declared no machine is its own.
-                machine: link
-                    .machine
-                    .clone()
-                    .unwrap_or_else(|| link.connect_id.clone()),
-                connect_id: link.connect_id.clone(),
-                cwd: link.cwd.clone(),
+            .map(|link| Machine {
+                machine: format!("{}:{}", link.url(), link.cwd),
                 os: link.os.clone(),
                 arch: link.arch.clone(),
             })
             .collect();
-        listed.sort_by(|one, other| one.connect_id.cmp(&other.connect_id));
+        listed.sort_by(|one, other| one.machine.cmp(&other.machine));
         listed
     }
 

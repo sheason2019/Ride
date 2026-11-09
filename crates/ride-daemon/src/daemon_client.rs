@@ -929,7 +929,7 @@ fn feed_path() -> String {
     let cwd = std::env::current_dir()
         .map(|cwd| cwd.display().to_string())
         .unwrap_or_default();
-    let machine = ride_runtime::machine_code().unwrap_or_default();
+    let machine = crate::connection::machine_code();
     let query = form_urlencoded::Serializer::new(String::new())
         .append_pair("cwd", &cwd)
         .append_pair("os", std::env::consts::OS)
@@ -1122,10 +1122,8 @@ mod tests {
         );
         // The machine is the system's own code, so a call written with it
         // reaches this process again after a restart.
-        match ride_runtime::machine_code() {
-            Some(code) => assert!(path.contains(&format!("machine={code}")), "{path}"),
-            None => assert!(path.contains("machine=&"), "{path}"),
-        }
+        let code = crate::connection::machine_code();
+        assert!(path.contains(&format!("machine={code}")), "{path}");
     }
 
     #[test]

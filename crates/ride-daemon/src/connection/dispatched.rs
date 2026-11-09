@@ -12,7 +12,6 @@
 use super::{Call, Machines};
 use crate::tools::MAX_TIMEOUT;
 use futures::stream::{self, BoxStream, StreamExt};
-use ride_runtime::MachineUrl;
 use ride_runtime::tools::{Caller, Tool, ToolEvent};
 use schemars::schema::{InstanceType, Metadata, Schema, SchemaObject};
 use serde_json::Value;
@@ -65,8 +64,8 @@ impl Tool for Dispatched {
                 ));
             }
         };
-        let machine = match MachineUrl::parse(&target) {
-            Ok(machine) => machine,
+        let (connection, path) = match parse_machine_url(&target) {
+            Ok(parsed) => parsed,
             Err(err) => return failed(err),
         };
         let machines = self.machines.clone();
@@ -75,10 +74,10 @@ impl Tool for Dispatched {
         Box::pin(
             stream::once(async move {
                 let mut caller = caller;
-                // A URL that names no path leaves the connection's own
-                // directory to serve, which is the one the call was made in.
-                if !machine.path.is_empty() {
-                    caller.cwd = Some(machine.path.clone().into());
+                // A URL that names no path leaves the machine's own directory
+                // to serve, which is the one the call was made in.
+                if !path.is_empty() {
+                    caller.cwd = Some(path.into());
                 }
                 let call = Call {
                     caller,
@@ -86,16 +85,36 @@ impl Tool for Dispatched {
                     input,
                 };
                 // Where a call goes is one rule for every machine, the
-                // daemon's own included: the live connection the URL names.
+                // daemon's own included: the live feed the URL names.
                 // Output arrives as it happens; the answer ends it.
                 machines
-                    .dispatch(&machine.connection, call, BUDGET)
+                    .dispatch(&connection, call, BUDGET)
                     .map(ToolEvent::from)
                     .boxed()
             })
             .flatten(),
         )
     }
+}
+
+/// Reads `<machine>@<connect-id>[:<path>]` as the connection to place a call
+/// on and the directory it works in.
+///
+/// The connection is required: a machine's code alone has not said which of
+/// its live feeds to use. The path may be empty, and then that feed's own
+/// directory serves. Everything after the first `:` is the path, so a drive
+/// letter or a colon inside one is not read as a separator.
+pub(crate) fn parse_machine_url(text: &str) -> Result<(String, String), String> {
+    let text = text.trim();
+    let (_, rest) = text
+        .split_once('@')
+        .ok_or_else(|| format!("`{text}` names no connection: `<machine-code>@<random-id>`"))?;
+    let (connection, path) = rest.split_once(':').unwrap_or((rest, ""));
+    let connection = connection.trim();
+    if connection.is_empty() {
+        return Err(format!("`{text}` names no connection after `@`"));
+    }
+    Ok((connection.to_string(), path.trim().to_string()))
 }
 
 /// A call that failed before it was placed.
@@ -142,6 +161,39 @@ mod tests {
             narrator: false,
             cwd: None,
         }
+    }
+
+    /// A URL is read as the connection to place a call on and the directory
+    /// it works in: the code before `@` names the machine, the id after it
+    /// names which of its feeds, and the rest is the path.
+    #[test]
+    fn a_url_names_a_connection_and_a_path() {
+        assert_eq!(
+            parse_machine_url("mq7f3a@a1b2:/home/user/work").unwrap(),
+            ("a1b2".into(), "/home/user/work".into())
+        );
+        // No path is not no place: the feed's own directory serves.
+        assert_eq!(
+            parse_machine_url("mq7f3a@a1b2").unwrap(),
+            ("a1b2".into(), String::new())
+        );
+        // Every colon after the connection is the path's: a drive letter is
+        // not a separator.
+        assert_eq!(
+            parse_machine_url("mq7f3a@a1b2:C:\\work").unwrap(),
+            ("a1b2".into(), "C:\\work".into())
+        );
+    }
+
+    /// A call must name a connection: the machine's code alone has not said
+    /// which of its feeds to use.
+    #[test]
+    fn a_url_without_a_connection_names_no_place() {
+        for text in ["", "mq7f3a", "mq7f3a:", "/home/user/work"] {
+            assert!(parse_machine_url(text).is_err(), "`{text}` names no feed");
+        }
+        assert!(parse_machine_url("mq7f3a@").is_err());
+        assert!(parse_machine_url("mq7f3a@:/work").is_err());
     }
 
     /// The dispatch tool `name`, reaching `machines`.

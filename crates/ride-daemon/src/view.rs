@@ -686,6 +686,7 @@ fn tool_verb(name: &str, input: &Value) -> Option<&'static str> {
         "web_fetch" | "fetch" => "fetch",
         "sub_agent" | "agent" => "delegate",
         "sub_agents" | "agents" => "list-agents",
+        "machines" => "machines",
         "logs" => "logs",
         "instructions" => "instructions",
         "story" => match input["action"].as_str() {

@@ -11,11 +11,9 @@ mod reload;
 mod sources;
 
 pub use dispatch_tool::{BashOutcome, ImageOutcome};
-pub(crate) use dispatch_tool::{
-    INSTRUCTIONS_TOOL, MAX_TIMEOUT, STAT_TOOL, tools as dispatch_tools,
-};
+pub(crate) use dispatch_tool::{INSTRUCTIONS_TOOL, MAX_TIMEOUT, tools as dispatch_tools};
 
-use crate::connection::{Dispatched, Machines};
+use crate::connection::{Dispatched, Machine, Machines};
 use futures::stream::{self, BoxStream, StreamExt};
 use ride_agent::Answer;
 use ride_ai::ContentBlock;
@@ -30,16 +28,11 @@ use std::sync::{Arc, Weak};
 /// (for an agent that is not a sub-agent) `reload`.
 pub(crate) fn offered(ride: Weak<Ride>, machines: Machines) -> Offered {
     Arc::new(move |caller: Caller, updates| {
-        let upgraded = ride.upgrade();
-        let media_ride = upgraded
-            .as_ref()
-            .map_or_else(|| ride.clone(), |ride| Arc::downgrade(ride));
         let mut tools: Vec<Box<dyn ride_agent::Tool>> = dispatch_tools(&caller)
             .into_iter()
             .filter(|tool| {
                 let name = tool.spec().name;
-                name != STAT_TOOL
-                    && (name != INSTRUCTIONS_TOOL || (!caller.narrator && !caller.subagent))
+                name != INSTRUCTIONS_TOOL || (!caller.narrator && !caller.subagent)
             })
             .map(|tool| {
                 let dispatched = Dispatched::new(tool.as_ref(), machines.clone(), caller.clone());
@@ -55,17 +48,17 @@ pub(crate) fn offered(ride: Weak<Ride>, machines: Machines) -> Offered {
         ));
         if !caller.subagent {
             tools.push(ride_runtime::tools::in_place(
-                Box::new(reload::Reload::new(media_ride.clone())),
+                Box::new(reload::Reload::new(ride.clone())),
                 updates.clone(),
             ));
         }
         tools.push(ride_runtime::tools::in_place(
-            Box::new(sources::Sources::new(media_ride.clone(), !caller.subagent)),
+            Box::new(sources::Sources::new(ride.clone(), !caller.subagent)),
             updates.clone(),
         ));
         tools.push(ride_runtime::tools::in_place(
             Box::new(media::Media::new(
-                media_ride.clone(),
+                ride.clone(),
                 caller.agent_id.clone(),
                 !caller.subagent,
             )),
@@ -73,7 +66,7 @@ pub(crate) fn offered(ride: Weak<Ride>, machines: Machines) -> Offered {
         ));
         tools.push(ride_runtime::tools::in_place(
             Box::new(attach::Attach::new(
-                media_ride,
+                ride.clone(),
                 caller.agent_id.clone(),
                 caller.cwd.clone(),
             )),
@@ -86,21 +79,9 @@ pub(crate) fn offered(ride: Weak<Ride>, machines: Machines) -> Offered {
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct NoInput {}
 
-/// One place a call may run, as an agent names it: the URL itself, and what
-/// it reaches.
-#[derive(Serialize)]
-struct MachineEntry {
-    /// The URL to write in a dispatch call: `mq7f3a@a1b2:/a/dir`.
-    machine: String,
-    os: String,
-    arch: String,
-    /// The directory a call with no path of its own runs in.
-    cwd: String,
-}
-
 #[derive(Serialize)]
 struct MachinesOutcome {
-    machines: Vec<MachineEntry>,
+    machines: Vec<Machine>,
 }
 
 struct MachinesTool {
@@ -109,19 +90,9 @@ struct MachinesTool {
 
 impl MachinesTool {
     fn answer(&self) -> Answer {
-        let mut machines: Vec<MachineEntry> = self
-            .machines
-            .list()
-            .into_iter()
-            .map(|live| MachineEntry {
-                machine: format!("{}@{}:{}", live.machine, live.connect_id, live.cwd),
-                os: live.os,
-                arch: live.arch,
-                cwd: live.cwd,
-            })
-            .collect();
-        machines.sort_by(|one, other| one.machine.cmp(&other.machine));
-        let outcome = MachinesOutcome { machines };
+        let outcome = MachinesOutcome {
+            machines: self.machines.list(),
+        };
         let text = serde_json::to_string(&outcome)?;
         Ok(vec![ContentBlock::Text { text }])
     }

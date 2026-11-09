@@ -39,6 +39,9 @@ const PRINTS_THEN_WAITS: &str = "echo printed; sleep 8";
 #[derive(Clone)]
 struct Stub {
     replies: Arc<AtomicUsize>,
+    /// The workspace this test serves, which is the directory the daemon's
+    /// own feed works in.
+    home: std::path::PathBuf,
 }
 
 async fn completions(
@@ -54,8 +57,13 @@ async fn completions(
         .filter_map(|raw| serde_json::from_str::<Value>(raw).ok())
         .find(|value| value.get("machines").is_some())
         .and_then(|listed| {
-            listed["machines"][0]["machine"]
-                .as_str()
+            // The daemon's own feed is the one working in this test's home;
+            // the test process keeps a feed of its own beside it.
+            listed["machines"]
+                .as_array()?
+                .iter()
+                .filter_map(|machine| machine["machine"].as_str())
+                .find(|url| url.ends_with(&format!(":{}", stub.home.display())))
                 .map(str::to_string)
         })
         .filter(|machine| !machine.is_empty());
@@ -230,6 +238,7 @@ async fn a_call_that_is_still_running_prints_into_the_document() {
     let home = tempfile::tempdir().unwrap();
     let stub = Stub {
         replies: Arc::new(AtomicUsize::new(0)),
+        home: home.path().to_path_buf(),
     };
     let app = Router::new()
         .route("/chat/completions", post(completions))

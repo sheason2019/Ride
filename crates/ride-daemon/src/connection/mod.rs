@@ -31,7 +31,7 @@ mod tests;
 
 pub(crate) use dispatched::Dispatched;
 pub(crate) use server::Attachment;
-pub use server::Machines;
+pub use server::{Machine, Machines};
 
 use crate::credential::{AuthState, auth_middleware};
 use crate::tools::dispatch_tools;
@@ -68,12 +68,105 @@ pub(crate) fn connect_id() -> &'static str {
 }
 
 /// A fresh `connect_id`: the head of a drawn UUID, short enough to read.
-fn draw_connect_id() -> String {
+pub(crate) fn draw_connect_id() -> String {
     uuid::Uuid::new_v4()
         .simple()
         .to_string()
         .chars()
         .take(CONNECT_ID_CHARS)
+        .collect()
+}
+
+/// How many characters of a hashed system identifier a machine code keeps.
+const MACHINE_CODE_CHARS: usize = 6;
+
+static MACHINE_CODE: LazyLock<String> =
+    LazyLock::new(|| shorten(&system_identifier().unwrap_or_default()));
+
+/// This machine's code: six characters folded from the identifier its system
+/// keeps, read once and kept for the life of the process.
+///
+/// Empty on a system that keeps none a process may read — Android and iOS
+/// keep no identifier of that kind, and neither does a browser. A process
+/// without a code is not a dispatch client: it has no machine a call could
+/// name, so it is served the way a web page is, as a viewer of what others
+/// run.
+pub(crate) fn machine_code() -> &'static str {
+    &MACHINE_CODE
+}
+
+/// The identifier this system keeps, as it keeps it: the hardware's own UUID
+/// on macOS, `MachineGuid` on Windows, and the system's `machine-id` on the
+/// systems that keep one there.
+#[cfg(target_os = "macos")]
+fn system_identifier() -> Option<String> {
+    let output = std::process::Command::new("ioreg")
+        .args(["-rd1", "-c", "IOPlatformExpertDevice"])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let line = text.lines().find(|line| line.contains("IOPlatformUUID"))?;
+    let (_, value) = line.split_once('=')?;
+    kept(&value.replace(['"', ' '], ""))
+}
+
+/// The identifier this system keeps, as it keeps it.
+#[cfg(target_os = "windows")]
+fn system_identifier() -> Option<String> {
+    let output = std::process::Command::new("reg")
+        .args([
+            "query",
+            r"HKLM\SOFTWARE\Microsoft\Cryptography",
+            "/v",
+            "MachineGuid",
+        ])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let line = text.lines().find(|line| line.contains("MachineGuid"))?;
+    // The value is the last column of its row.
+    kept(line.split_whitespace().last()?)
+}
+
+/// The identifier this system keeps, as it keeps it. `/etc/machine-id` is the
+/// system's own; the D-Bus file predates it and holds the same value where the
+/// newer file is not there.
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn system_identifier() -> Option<String> {
+    ["/etc/machine-id", "/var/lib/dbus/machine-id"]
+        .iter()
+        .find_map(|path| std::fs::read_to_string(path).ok())
+        .and_then(|raw| kept(&raw))
+}
+
+/// The identifier `raw` is, or none when it names nothing: a system that
+/// keeps an identifier but has none set reports zeros, or blank text.
+fn kept(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().all(|ch| ch == '0' || ch == '-') {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// `identifier` folded to the characters a call carries.
+///
+/// A cryptographic digest is not needed: the code tells the machines one
+/// workspace sees apart, and a collision costs a second entry in a list, not
+/// a call that runs in the wrong place — the connection's own id is what a
+/// call is placed on.
+fn shorten(identifier: &str) -> String {
+    if identifier.is_empty() {
+        return String::new();
+    }
+    let mut hash: u128 = 0x6c62272e07bb014262b821756295c58d;
+    for byte in identifier.as_bytes() {
+        hash ^= u128::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b);
+    }
+    format!("{hash:032x}")
+        .chars()
+        .take(MACHINE_CODE_CHARS)
         .collect()
 }
 

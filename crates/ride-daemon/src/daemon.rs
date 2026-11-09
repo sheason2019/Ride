@@ -11,7 +11,7 @@ use std::path::Path;
 use axum::Router;
 
 use crate::config::RidePaths;
-use crate::connection::{Machines, OwnClient, connect_id, serve_own_client};
+use crate::connection::{Machines, OwnClient, serve_own_client};
 use crate::credential::{self, AuthState, auth_middleware};
 use crate::http::Failure;
 use crate::{
@@ -151,11 +151,12 @@ impl Daemon {
         // to the same heartbeat. Its code is the system's own, which is what
         // a URL shows; a system that keeps none serves no tools, the way a
         // web page does.
-        let server_machine = ride_runtime::machine_code().unwrap_or_default();
+        let server_machine = connection::machine_code();
+        let own_id = connection::draw_connect_id();
         let _own_client = serve_own_client(
             &machines,
-            &format!("{}-server", connect_id()),
-            &server_machine,
+            &own_id,
+            server_machine,
             &root.display().to_string(),
         );
         let auth = AuthState::open(&paths)?;
