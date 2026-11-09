@@ -1566,7 +1566,7 @@ fn sender_from(sender: &LoroMap) -> Option<Sender> {
     Some(match string_at(sender, "kind")?.as_str() {
         "client" => Sender::Client {
             connect_id: string_at(sender, "connect_id")?,
-            machine: string_at(sender, "machine"),
+            machine: string_at(sender, "machine")?,
         },
         "agent" => Sender::Agent {
             name: string_at(sender, "name")?,

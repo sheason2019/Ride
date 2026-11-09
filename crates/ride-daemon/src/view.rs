@@ -1283,7 +1283,7 @@ mod tests {
         record.sender = Some(SenderInfo {
             from: Sender::Client {
                 connect_id: "desk".into(),
-                machine: None,
+                machine: "mq7f3a@desk".into(),
             },
             sent_at: "2026-10-20T08:00:00Z".parse().unwrap(),
         });

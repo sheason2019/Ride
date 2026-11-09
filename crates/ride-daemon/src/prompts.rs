@@ -1280,10 +1280,7 @@ impl Prompts {
         entry.sender = Some(ride_runtime::SenderInfo::now(
             ride_runtime::Sender::Client {
                 connect_id: connect_id.to_string(),
-                machine: Some(format!(
-                    "{}@{connect_id}",
-                    crate::connection::machine_code()
-                )),
+                machine: format!("{}@{connect_id}", crate::connection::machine_code()),
             },
         ));
         self.ask_with_turn(agent_id, entry).await?;

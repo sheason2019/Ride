@@ -123,14 +123,9 @@ pub struct SenderInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Sender {
-    /// A person at the client that declared this `connect_id`. The machine
-    /// is the URL the client's dispatch feed answers to, when it named one:
-    /// where the sender sits, as a call would reach it.
-    Client {
-        connect_id: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        machine: Option<String>,
-    },
+    /// A person at the client that declared this `connect_id`, on the
+    /// machine the URL names: where the sender sits, as a call reaches it.
+    Client { connect_id: String, machine: String },
     /// Another agent, by name.
     Agent { name: String },
     /// A sub-agent's report on the task it was given: its name and what it
@@ -232,20 +227,13 @@ fn sender_line(sender: &SenderInfo) -> String {
     let time = sender.sent_at.to_rfc3339_opts(SecondsFormat::Secs, true);
     let info = match &sender.from {
         Sender::Client {
-            connect_id,
+            connect_id: _,
             machine,
-        } => {
-            let mut info = json!({
-                "source": "user",
-                "time": time,
-            });
-            // Where the sender sits: the URL a call would reach this client
-            // by, built from what its feed declared when it had no code of
-            // its own to name.
-            let machine = machine.clone().unwrap_or_else(|| connect_id.clone());
-            info["machine"] = serde_json::Value::String(machine);
-            info
-        }
+        } => json!({
+            "source": "user",
+            "machine": machine,
+            "time": time,
+        }),
         Sender::Agent { name } => json!({
             "source": format!("agent:{name}"),
             "time": time,
@@ -382,7 +370,7 @@ mod tests {
     fn a_client_is_named_by_its_machine() {
         let line = sender_line(&SenderInfo::now(Sender::Client {
             connect_id: "c1".into(),
-            machine: Some("mq7f3a@c1".into()),
+            machine: "mq7f3a@c1".into(),
         }));
         assert!(line.starts_with("#[info("), "{line}");
         assert!(line.contains(r#""source":"user""#), "{line}");

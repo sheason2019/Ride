@@ -1068,7 +1068,7 @@ mod tests {
         let mut prompt = user(1, "hello");
         prompt.sender = Some(SenderInfo::now(Sender::Client {
             connect_id: "771dd5c9".into(),
-            machine: None,
+            machine: "mq7f3a@c1".into(),
         }));
         let buf = build(&[prompt], "");
         assert!(!all_text(&buf).contains("771dd5c9"));
@@ -1410,7 +1410,7 @@ mod tests {
         let mut prompt = user(1, "hello");
         prompt.sender = Some(SenderInfo::now(Sender::Client {
             connect_id: "sender123".into(),
-            machine: None,
+            machine: "mq7f3a@c1".into(),
         }));
         let records = [prompt, assistant(2, text("<say name='Sophy'>Hi</say>"))];
         let mut buf = build(&records, "");
