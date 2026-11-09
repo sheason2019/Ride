@@ -29,7 +29,7 @@ mod tests;
 
 pub(crate) use dispatched::Dispatched;
 pub(crate) use server::Attachment;
-pub use server::{Connection, Connections};
+pub use server::Connections;
 
 use crate::credential::{AuthState, auth_middleware};
 use crate::tools::dispatch_tools;
@@ -257,7 +257,9 @@ pub(crate) fn serve_own_client(
     cwd: &str,
     default_cwd: &str,
 ) -> OwnClient {
-    connections.declare_server(machine);
+    // The server is named by its own connection, which is what a call is
+    // placed on; its machine's code is what the URL shows.
+    connections.declare_server(connect_id);
     let (feed, inbox) = connections.attach(
         connect_id,
         Some(machine),

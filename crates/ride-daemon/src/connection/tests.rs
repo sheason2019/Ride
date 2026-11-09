@@ -216,7 +216,8 @@ async fn the_list_holds_each_live_connection_with_where_its_tools_run() {
     let listed = connections.list();
     assert_eq!(listed.len(), 2);
     assert_eq!(listed[0].connect_id, "c1");
-    assert_eq!(listed[0].machine, "");
+    // A connection that declared no machine stands as its own.
+    assert_eq!(listed[0].machine, "c1");
     assert_eq!(listed[0].cwd, "/work");
     assert_eq!(listed[0].os, "linux");
     assert_eq!(listed[0].arch, "x86_64");
@@ -229,42 +230,51 @@ async fn the_list_holds_each_live_connection_with_where_its_tools_run() {
     );
 }
 
+/// Two clients of one machine are two connections, and a call names the one
+/// it runs on: nothing routes by the machine's newest feed.
 #[tokio::test]
-async fn a_machines_newest_connection_serves_its_calls() {
+async fn a_call_reaches_the_connection_it_names() {
     let connections = Connections::default();
-    let (_old, mut old_inbox) = machine(&connections, "c1", "m1");
-    let (_new, mut new_inbox) = machine(&connections, "c2", "m1");
+    let (_one, mut one_inbox) = machine(&connections, "c1", "m1");
+    let (_other, mut other_inbox) = machine(&connections, "c2", "m1");
 
-    // The newer connection of the machine takes the routing: a restarted
-    // client picks the machine's calls up where the old one left them.
-    let _frames = connections.dispatch("m1", bash("echo hi"), Duration::from_secs(5));
-    assert!(old_inbox.try_recv().is_err(), "the older feed is bypassed");
-    next_call(&mut new_inbox).await;
+    let _frames = connections.dispatch("c2", bash("echo hi"), Duration::from_secs(5));
+    assert!(
+        one_inbox.try_recv().is_err(),
+        "the other connection is not used"
+    );
+    next_call(&mut other_inbox).await;
 
-    // With the newer connection gone, the older one still up serves again.
-    drop(_new);
-    drop(new_inbox);
-    let _frames = connections.dispatch("m1", bash("echo hi"), Duration::from_secs(5));
-    next_call(&mut old_inbox).await;
+    let _frames = connections.dispatch("c1", bash("echo hi"), Duration::from_secs(5));
+    next_call(&mut one_inbox).await;
 }
 
+/// A connection that is gone fails by its id, and its machine's name is not
+/// another way to reach it.
 #[tokio::test]
-async fn a_machine_with_no_live_connection_fails_by_its_name() {
+async fn a_connection_that_is_gone_fails_by_its_id() {
     let connections = Connections::default();
     let (feed, _inbox) = machine(&connections, "c1", "m1");
     assert_eq!(
         connections
-            .resolve("m1")
+            .resolve("c1")
             .map(|resolved| resolved.connect_id),
         Some("c1".into())
     );
     drop(feed);
-    assert_eq!(connections.resolve("m1"), None);
+    assert_eq!(connections.resolve("c1"), None);
+    let (_, end) =
+        settle(connections.dispatch("c1", bash("echo hi"), Duration::from_secs(1))).await;
+    assert!(
+        matches!(&end, Frame::Error(e) if e.contains("c1")),
+        "{end:?}"
+    );
+    // The machine alone names no place to run.
     let (_, end) =
         settle(connections.dispatch("m1", bash("echo hi"), Duration::from_secs(1))).await;
     assert!(
-        matches!(&end, Frame::Error(e) if e.contains("m1")),
-        "{end:?}"
+        matches!(&end, Frame::Error(_)),
+        "a machine is not a connection: {end:?}"
     );
 }
 
@@ -345,7 +355,7 @@ async fn the_daemon_serves_itself_as_one_machine_among_the_others() {
     let own = serve_own_client(
         &connections,
         "c-server",
-        "linux-x86_64-own",
+        "mq7f3a",
         &root.path().display().to_string(),
         &root.path().display().to_string(),
     );
@@ -354,16 +364,12 @@ async fn the_daemon_serves_itself_as_one_machine_among_the_others() {
         .iter()
         .find(|link| link.connect_id == "c-server")
         .expect("the server's own link is listed");
-    assert_eq!(server.machine, "linux-x86_64-own");
-    assert_eq!(
-        connections.server_machine().as_deref(),
-        Some("linux-x86_64-own")
-    );
+    assert_eq!(server.machine, "mq7f3a");
+    assert_eq!(connections.server_machine().as_deref(), Some("c-server"));
 
-    // A call named by the machine runs here, in this process, through the
-    // feed the daemon holds for itself.
-    let (out, ended) =
-        settle(connections.dispatch("linux-x86_64-own", bash("echo hi"), BUDGET)).await;
+    // A call named by the server's own connection runs here, in this
+    // process, through the feed the daemon holds for itself.
+    let (out, ended) = settle(connections.dispatch("c-server", bash("echo hi"), BUDGET)).await;
     assert!(out.contains("hi"), "{out:?} {ended:?}");
     assert!(matches!(ended, Frame::Done(_)), "{ended:?}");
 

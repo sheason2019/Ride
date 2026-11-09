@@ -146,15 +146,12 @@ impl Daemon {
         })
         .await?;
         // The daemon serves itself as one machine among the others: its own
-        // client holds a feed here, so a call naming the server's anchor
-        // travels the same road as a call to any client, and the sweeper
-        // holds that feed to the same heartbeat.
-        let server_machine = format!(
-            "{}-{}-{}",
-            std::env::consts::OS,
-            std::env::consts::ARCH,
-            paths.machine_id()
-        );
+        // client holds a feed here, so a call naming the server travels the
+        // same road as a call to any client, and the sweeper holds that feed
+        // to the same heartbeat. Its code is the system's own, which is what
+        // a URL shows; a system that keeps none serves no tools, the way a
+        // web page does.
+        let server_machine = ride_runtime::machine_code().unwrap_or_default();
         let _own_client = serve_own_client(
             &connections,
             &format!("{}-server", connect_id()),
@@ -162,26 +159,6 @@ impl Daemon {
             &root.display().to_string(),
             &root.display().to_string(),
         );
-        // A workspace with no anchor at all has nowhere to run its first
-        // tool, and the server is always a place it can run one: `default`
-        // stands for the server itself, in the workspace's own directory.
-        // Nothing of the older per-agent contexts is carried over — an
-        // anchor names a machine and a directory someone chose, and those
-        // records named a machine that may be long gone.
-        {
-            let anchors = workspace.anchors();
-            if anchors.list().await.is_empty() {
-                anchors
-                    .set(
-                        "default",
-                        ride_runtime::Anchor {
-                            machine: server_machine,
-                            cwd: root.display().to_string(),
-                        },
-                    )
-                    .await?;
-            }
-        }
         let auth = AuthState::open(&paths)?;
         auth.admit(config.remote_secret).await?;
         // The inboxes move whether or not a stream is open to carry them.

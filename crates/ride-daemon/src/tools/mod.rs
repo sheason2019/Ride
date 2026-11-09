@@ -16,7 +16,7 @@ pub(crate) use dispatch_tool::{
     INSTRUCTIONS_TOOL, MAX_TIMEOUT, STAT_TOOL, tools as dispatch_tools,
 };
 
-use crate::connection::{Connection, Connections, Dispatched};
+use crate::connection::{Connections, Dispatched};
 use futures::stream::{self, BoxStream, StreamExt};
 use ride_agent::Answer;
 use ride_ai::ContentBlock;
@@ -25,13 +25,6 @@ use ride_runtime::tools::{Caller, Offered, ToolEvent, TypedTool};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Weak};
-
-/// Where the daemon itself runs, in the `connections` output: its own client
-/// holds a feed here like any other machine, so the list of connections does
-/// not single it out, and this does.
-const SERVER_TIPS: &str = "运行这个 workspace 的服务器本身也是一台机器：daemon 自己的 client 为它\
-    持有一条连接，`machine` 就是这里给出的那个。要对服务器执行，用 `dispatch_anchors` 给它设一个\
-    锚点——它与别的机器完全同构。";
 
 /// What an agent of `workspace` is offered by the daemon: the dispatch tools,
 /// each run where its anchor says, then `connections`, `dispatch_anchors`,
@@ -55,7 +48,7 @@ pub(crate) fn offered(ride: Weak<Ride>, connections: Connections) -> Offered {
                 ride_runtime::tools::in_place(Box::new(dispatched), updates.clone())
             })
             .collect();
-        let listing = ConnectionsTool {
+        let listing = MachinesTool {
             connections: connections.clone(),
         };
         tools.push(ride_runtime::tools::in_place(
@@ -103,49 +96,58 @@ pub(crate) fn offered(ride: Weak<Ride>, connections: Connections) -> Offered {
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct NoInput {}
 
+/// One place a call may run, as an agent names it: the URL itself, and what
+/// it reaches.
 #[derive(Serialize)]
-struct ConnectionsOutcome {
-    server: ServerEntry,
-    connections: Vec<Connection>,
+struct MachineEntry {
+    /// The URL to write in a dispatch call: `mq7f3a@a1b2:/a/dir`.
+    machine: String,
+    os: String,
+    arch: String,
+    /// The directory a call with no path of its own runs in.
+    cwd: String,
+    /// Whether this is the server's own machine, which needs no client.
+    server: bool,
 }
 
 #[derive(Serialize)]
-struct ServerEntry {
-    tips: &'static str,
-    /// The machine key the daemon's own tools run under: what an anchor for
-    /// the server names.
-    machine: Option<String>,
-    os: &'static str,
-    arch: &'static str,
+struct MachinesOutcome {
+    machines: Vec<MachineEntry>,
 }
 
-struct ConnectionsTool {
+struct MachinesTool {
     connections: Connections,
 }
 
-impl ConnectionsTool {
+impl MachinesTool {
     fn answer(&self) -> Answer {
-        let outcome = ConnectionsOutcome {
-            server: ServerEntry {
-                tips: SERVER_TIPS,
-                machine: self.connections.server_machine(),
-                os: std::env::consts::OS,
-                arch: std::env::consts::ARCH,
-            },
-            connections: self.connections.list(),
-        };
+        let server = self.connections.server_machine();
+        let mut machines: Vec<MachineEntry> = self
+            .connections
+            .list()
+            .into_iter()
+            .map(|live| MachineEntry {
+                machine: format!("{}@{}:{}", live.machine, live.connect_id, live.cwd),
+                os: live.os,
+                arch: live.arch,
+                cwd: live.cwd,
+                server: server.as_deref() == Some(live.connect_id.as_str()),
+            })
+            .collect();
+        machines.sort_by(|one, other| one.machine.cmp(&other.machine));
+        let outcome = MachinesOutcome { machines };
         let text = serde_json::to_string(&outcome)?;
         Ok(vec![ContentBlock::Text { text }])
     }
 }
 
-impl TypedTool for ConnectionsTool {
-    const NAME: &'static str = "connections";
-    const DESCRIPTION: &'static str = "列出这个 workspace 的机器：`server`（运行 daemon 的那台，\
-        `machine` 就是给服务器设锚点时要给的值，`tips` 说清它为什么也在列表里）和活跃的客户端 \
-        `connections`，每条给出 `connect_id`、`machine`、`cwd`、`os` 与 `arch`。`machine` 是机器的\
-        稳定标识，客户端重连或重启后不变——`dispatch_anchors` 的 `machine` 要的就是它。按 `os` \
-        选择命令语法；android/ios 连接不能运行文件和 shell 工具。";
+impl TypedTool for MachinesTool {
+    const NAME: &'static str = "machines";
+    const DESCRIPTION: &'static str = "列出这次调用可以 dispatch 到的地方。每个 dispatch 工具\
+        （`bash`/`read`/`write`/`edit`/`grep`/`glob`/`instructions`）都要一个 `machine` 参数，\
+        写成机器 URL：`<machine-code>@<random-id>:<machine-path>`。这里每条的 `machine` 字段就是\
+        可以直接写进调用的完整 URL。同一台机器开了多个连接时，每一条是一个 `random-id`，\u{7528}\
+        哪条就调哪条。`server` 为 true 的那条是运行 daemon 的机器本身，同样通过 URL 调用。";
     type Input = NoInput;
 
     fn execute(&self, _: NoInput) -> BoxStream<'_, ToolEvent> {
@@ -185,8 +187,7 @@ mod tests {
             "edit",
             "grep",
             "glob",
-            "connections",
-            "dispatch_anchors",
+            "machines",
             "instructions",
             "media",
             "attach",

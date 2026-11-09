@@ -20,7 +20,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures::stream::{self, Stream, StreamExt};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use uuid::Uuid;
@@ -35,22 +35,16 @@ use crate::http::sse::ws;
 #[error("no live call with that task id")]
 pub struct UnknownTask;
 
-/// One live connection, as the `connections` list shows it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Connection {
-    pub connect_id: String,
-    /// The machine the client declared, empty when it declared none: such a
-    /// connection stands as its own machine, for nothing else tells two
-    /// machines of one make apart, and guessing would run a call on the
-    /// wrong one.
+//// One live connection, as a caller names it: the machine it is, the
+/// connection itself, and what it works on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Live {
+    /// The machine's own code.
     pub machine: String,
-    /// The directory the client's relative paths resolve against.
+    /// The connection on it, which is the `random-id` of a call's URL.
+    pub connect_id: String,
     pub cwd: String,
-    /// The client's OS, as `std::env::consts::OS` names it: `macos`,
-    /// `windows`, `linux`, `android` or `ios`; empty when undeclared.
     pub os: String,
-    /// The client's architecture, as `std::env::consts::ARCH` names it;
-    /// empty when undeclared.
     pub arch: String,
 }
 
@@ -85,8 +79,6 @@ struct Links {
     links: HashMap<String, Link>,
     /// The calls not yet ended, by task id.
     calls: HashMap<String, Owed>,
-    /// Counts attachments, so the newer feed of a machine wins routing.
-    attached: u64,
 }
 
 struct Link {
@@ -103,9 +95,6 @@ struct Link {
     /// The client's `~/.ride`; `move` resets to it when no path is given.
     default_cwd: String,
     inbox: UnboundedSender<Message>,
-    /// When this link attached, among all links ever: the newest live link
-    /// of a machine is the one that serves it.
-    when: u64,
 }
 
 /// A call its connection has not finished.
@@ -118,13 +107,13 @@ struct Owed {
 }
 
 impl Connections {
-    /// Notes the machine key of the daemon itself, so the `connections`
-    /// output can say which machine the server's own tools run on.
+    /// Notes the connection the daemon itself is served on, so `machines`
+    /// can say which of them is the server's own.
     pub(crate) fn declare_server(&self, machine: &str) {
         self.lock().server = Some(machine.to_string());
     }
 
-    /// The machine key of the daemon itself, if it has declared one.
+    /// The connection the daemon itself is served on, if it has one.
     pub fn server_machine(&self) -> Option<String> {
         self.lock().server.clone()
     }
@@ -156,20 +145,13 @@ impl Connections {
                 .map(String::from),
             default_cwd: default_cwd.to_string(),
             inbox,
-            when: 0,
         };
         let attachment = Attachment {
             connections: self.clone(),
             connect_id: connect_id.to_string(),
             link: link.id,
         };
-        let mut state = self.lock();
-        state.attached += 1;
-        let link = Link {
-            when: state.attached,
-            ..link
-        };
-        state.links.insert(connect_id.to_string(), link);
+        self.lock().links.insert(connect_id.to_string(), link);
         (attachment, rx)
     }
 
@@ -185,11 +167,7 @@ impl Connections {
         Ok(())
     }
 
-    /// The live connection `name` answers to: that connection itself when
-    /// one is live by that id, else the newest live connection of the
-    /// machine `name` names. A machine is served by its newest link, so a
-    /// reopened client takes the routing over, and an older link still up
-    /// serves again once the newer one goes away.
+    /// The live connection `connect_id` names, when it is live.
     pub fn resolve(&self, name: &str) -> Option<Resolved> {
         let state = self.lock();
         let link = find(&state, name)?;
@@ -206,21 +184,26 @@ impl Connections {
         })
     }
 
-    /// Every live connection, by `connect_id`.
-    pub fn list(&self) -> Vec<Connection> {
+    /// Every live connection, as the URL a call is written with, and what
+    /// that connection works on.
+    pub fn list(&self) -> Vec<Live> {
         let state = self.lock();
-        let mut listed: Vec<Connection> = state
+        let mut listed: Vec<Live> = state
             .links
             .values()
-            .map(|link| Connection {
+            .map(|link| Live {
+                // A connection that declared no machine is its own.
+                machine: link
+                    .machine
+                    .clone()
+                    .unwrap_or_else(|| link.connect_id.clone()),
                 connect_id: link.connect_id.clone(),
-                machine: link.machine.clone().unwrap_or_default(),
                 cwd: link.cwd.clone(),
                 os: link.os.clone(),
                 arch: link.arch.clone(),
             })
             .collect();
-        listed.sort_by(|a, b| a.connect_id.cmp(&b.connect_id));
+        listed.sort_by(|one, other| one.connect_id.cmp(&other.connect_id));
         listed
     }
 
@@ -270,14 +253,13 @@ impl Connections {
 /// that names a connection outright still reaches it — else the newest link
 /// of the machine `name` names. Links are few; a scan under the lock beats
 /// an index that a drop must mend.
-fn find<'a>(state: &'a Links, name: &str) -> Option<&'a Link> {
-    state.links.get(name).or_else(|| {
-        state
-            .links
-            .values()
-            .filter(|link| link.machine.as_deref() == Some(name))
-            .max_by_key(|link| link.when)
-    })
+/// The live connection `connect_id` names, when one is live.
+///
+/// A call names the connection it runs on, so nothing here falls back to
+/// another connection of the same machine: two clients of one machine are
+/// two places a call may go, and only the one named is it.
+fn find<'a>(state: &'a Links, connect_id: &str) -> Option<&'a Link> {
+    state.links.get(connect_id)
 }
 
 /// A connection's feed, held for as long as it is open. Dropping it takes the
