@@ -27,8 +27,8 @@ pub use ride::media::{
     MAX_MEDIA_BYTES, MAX_VIDEO_BYTES, content_path, image_type, is_safe_relative, media_type,
 };
 pub use ride::{
-    AgentSelf, Anchor, DispatchAnchors, ImportSummary, MachineUrl, MemoryNode, PersonaState, Ride,
-    machine_code, machine_label, memory_tree,
+    AgentSelf, ImportSummary, MachineUrl, MemoryNode, PersonaState, Ride, machine_code,
+    machine_label, memory_tree,
 };
 pub use ride_agent::{AgentError, Status};
 pub use tools::ToolOutputDelta;

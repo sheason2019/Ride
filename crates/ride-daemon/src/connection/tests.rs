@@ -27,7 +27,7 @@ fn bash(command: &str) -> Call {
 
 /// `connect_id`'s feed, working in `/work` on Linux.
 fn attach(connections: &Connections, connect_id: &str) -> (Attachment, UnboundedReceiver<Message>) {
-    connections.attach(connect_id, None, "/work", "linux", "x86_64", "/home/.ride")
+    connections.attach(connect_id, None, "/work", "linux", "x86_64")
 }
 
 /// A feed of `machine`, working in `/work` on Linux.
@@ -36,14 +36,7 @@ fn machine(
     connect_id: &str,
     machine: &str,
 ) -> (Attachment, UnboundedReceiver<Message>) {
-    connections.attach(
-        connect_id,
-        Some(machine),
-        "/work",
-        "linux",
-        "x86_64",
-        "/home/.ride",
-    )
+    connections.attach(connect_id, Some(machine), "/work", "linux", "x86_64")
 }
 
 fn stdout(text: &str) -> Frame {
@@ -71,7 +64,7 @@ async fn settle(mut frames: FrameStream) -> (String, Frame) {
 /// `connect_id`, and every frame goes back through `deliver`, the path its
 /// posts take. Dropping the returned attachment closes the feed.
 fn host(connections: &Connections, connect_id: &str) -> Attachment {
-    super::serve_feed(connections, connect_id, None, "/work", "/home/.ride")
+    super::serve_feed(connections, connect_id, None, "/work")
 }
 
 /// The next message a feed receives, which must be a call.
@@ -255,14 +248,9 @@ async fn a_call_reaches_the_connection_it_names() {
 async fn a_connection_that_is_gone_fails_by_its_id() {
     let connections = Connections::default();
     let (feed, _inbox) = machine(&connections, "c1", "m1");
-    assert_eq!(
-        connections
-            .resolve("c1")
-            .map(|resolved| resolved.connect_id),
-        Some("c1".into())
-    );
+    assert_eq!(connections.list().len(), 1);
     drop(feed);
-    assert_eq!(connections.resolve("c1"), None);
+    assert!(connections.list().is_empty());
     let (_, end) =
         settle(connections.dispatch("c1", bash("echo hi"), Duration::from_secs(1))).await;
     assert!(
@@ -356,7 +344,6 @@ async fn the_daemon_serves_itself_as_one_machine_among_the_others() {
         &connections,
         "c-server",
         "mq7f3a",
-        &root.path().display().to_string(),
         &root.path().display().to_string(),
     );
     let listed = connections.list();

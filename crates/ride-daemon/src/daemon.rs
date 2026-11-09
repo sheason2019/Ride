@@ -157,7 +157,6 @@ impl Daemon {
             &format!("{}-server", connect_id()),
             &server_machine,
             &root.display().to_string(),
-            &root.display().to_string(),
         );
         let auth = AuthState::open(&paths)?;
         auth.admit(config.remote_secret).await?;

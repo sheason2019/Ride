@@ -48,22 +48,6 @@ pub struct Live {
     pub arch: String,
 }
 
-/// A live connection resolved by machine: what routing and every caller
-/// needs to know about it. [`Resolved::machine`] is the key to name it by
-/// from now on.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Resolved {
-    pub connect_id: String,
-    /// The machine key: what the connection's feed declared, or its
-    /// `connect_id` when it declared none.
-    pub machine: String,
-    pub cwd: String,
-    pub os: String,
-    pub arch: String,
-    /// The client's `~/.ride`; `move` resets to it when no path is given.
-    pub default_cwd: String,
-}
-
 /// The live connections, and the calls each one owes. Clones share them.
 #[derive(Clone, Default)]
 pub struct Connections {
@@ -92,8 +76,6 @@ struct Link {
     /// The machine the client declared; `None` when it declared none, and
     /// the connection is then its own machine.
     machine: Option<String>,
-    /// The client's `~/.ride`; `move` resets to it when no path is given.
-    default_cwd: String,
     inbox: UnboundedSender<Message>,
 }
 
@@ -131,7 +113,6 @@ impl Connections {
         cwd: &str,
         os: &str,
         arch: &str,
-        default_cwd: &str,
     ) -> (Attachment, UnboundedReceiver<Message>) {
         let (inbox, rx) = unbounded_channel();
         let link = Link {
@@ -143,7 +124,6 @@ impl Connections {
             machine: machine
                 .filter(|machine| !machine.is_empty())
                 .map(String::from),
-            default_cwd: default_cwd.to_string(),
             inbox,
         };
         let attachment = Attachment {
@@ -165,23 +145,6 @@ impl Connections {
             state.calls.remove(task_id);
         }
         Ok(())
-    }
-
-    /// The live connection `connect_id` names, when it is live.
-    pub fn resolve(&self, name: &str) -> Option<Resolved> {
-        let state = self.lock();
-        let link = find(&state, name)?;
-        Some(Resolved {
-            machine: link
-                .machine
-                .clone()
-                .unwrap_or_else(|| link.connect_id.clone()),
-            connect_id: link.connect_id.clone(),
-            cwd: link.cwd.clone(),
-            os: link.os.clone(),
-            arch: link.arch.clone(),
-            default_cwd: link.default_cwd.clone(),
-        })
     }
 
     /// Every live connection, as the URL a call is written with, and what
@@ -343,9 +306,9 @@ fn relay(
 /// What a feed declares beside its `connect_id`.
 #[derive(Deserialize)]
 pub(super) struct Feed {
-    /// The stable identity of the machine the client runs on, minted once
-    /// under its `~/.ride`; empty when an older client says nothing, and
-    /// the connection then stands as its own machine.
+    /// The machine the client runs on, by the code its system gives; empty
+    /// when its system keeps none, and the connection then stands as its
+    /// own.
     #[serde(default)]
     machine: String,
     #[serde(default)]
@@ -354,8 +317,6 @@ pub(super) struct Feed {
     os: String,
     #[serde(default)]
     arch: String,
-    #[serde(default)]
-    default_cwd: String,
 }
 
 /// A connection's downlink, as its client declares it. The attachment rides
@@ -379,7 +340,6 @@ pub(super) async fn dispatch(
         &feed.cwd,
         &feed.os,
         &feed.arch,
-        &feed.default_cwd,
     );
     Ok(ws(
         upgrade,

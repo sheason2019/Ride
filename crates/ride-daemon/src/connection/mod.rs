@@ -211,7 +211,6 @@ pub(crate) fn serve_feed(
     connect_id: &str,
     machine: Option<&str>,
     cwd: &str,
-    default_cwd: &str,
 ) -> Attachment {
     let (attachment, inbox) = connections.attach(
         connect_id,
@@ -219,7 +218,6 @@ pub(crate) fn serve_feed(
         cwd,
         std::env::consts::OS,
         std::env::consts::ARCH,
-        default_cwd,
     );
     let messages = futures::stream::unfold(inbox, |mut inbox| async move {
         inbox.recv().await.map(|message| (message, inbox))
@@ -255,7 +253,6 @@ pub(crate) fn serve_own_client(
     connect_id: &str,
     machine: &str,
     cwd: &str,
-    default_cwd: &str,
 ) -> OwnClient {
     // The server is named by its own connection, which is what a call is
     // placed on; its machine's code is what the URL shows.
@@ -266,7 +263,6 @@ pub(crate) fn serve_own_client(
         cwd,
         std::env::consts::OS,
         std::env::consts::ARCH,
-        default_cwd,
     );
     let messages = futures::stream::unfold(inbox, |mut inbox| async move {
         inbox.recv().await.map(|message| (message, inbox))

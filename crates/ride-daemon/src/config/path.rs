@@ -95,25 +95,4 @@ impl RidePaths {
     pub fn jwt_key(&self) -> PathBuf {
         self.root.join("jwt-key")
     }
-
-    /// The stable identity of this home's machine, minted on first read:
-    /// what a client declares on its feed, so the daemon can route an
-    /// agent's calls to whatever connection of this machine is live. A
-    /// fresh OS install mints a new one — rightly, for its directories are
-    /// strangers — and clients sharing this home share a machine, which is
-    /// what they are.
-    pub fn machine_id(&self) -> String {
-        let path = self.root.join("machine-id");
-        if let Ok(id) = std::fs::read_to_string(&path)
-            && !id.trim().is_empty()
-        {
-            return id.trim().to_string();
-        }
-        let id = uuid::Uuid::new_v4().to_string();
-        let _ = std::fs::create_dir_all(&self.root);
-        // A machine that cannot write its id still answers as one for this
-        // process's life — stable enough for a restart of the client.
-        std::fs::write(&path, &id).ok();
-        id
-    }
 }

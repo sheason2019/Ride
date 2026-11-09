@@ -4,7 +4,6 @@
 //! run where its call says, and `connections`, run in place: where a call can
 //! run.
 
-mod anchors;
 mod attach;
 mod dispatch_tool;
 mod media;
@@ -53,14 +52,6 @@ pub(crate) fn offered(ride: Weak<Ride>, connections: Connections) -> Offered {
         };
         tools.push(ride_runtime::tools::in_place(
             Box::new(listing),
-            updates.clone(),
-        ));
-        tools.push(ride_runtime::tools::in_place(
-            Box::new(anchors::Anchors::new(
-                media_ride.clone(),
-                connections.clone(),
-                caller.clone(),
-            )),
             updates.clone(),
         ));
         if !caller.subagent {

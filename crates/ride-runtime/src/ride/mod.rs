@@ -14,11 +14,9 @@ pub(crate) mod narrators;
 pub(crate) mod self_state;
 pub use bundle::ImportSummary;
 pub use self_state::{AgentSelf, MemoryNode, PersonaState, memory_tree};
-mod anchors;
 pub(crate) mod machine_code;
 pub(crate) mod machine_url;
 pub(crate) mod stories;
-pub use anchors::{Anchor, DispatchAnchors};
 pub use machine_code::{machine_code, machine_label};
 pub use machine_url::MachineUrl;
 
@@ -56,7 +54,6 @@ pub struct Ride {
     connectors: Connectors,
     /// Where a dispatch call may run, by name: the workspace's, not an
     /// agent's.
-    anchors: DispatchAnchors,
     /// The runtime of each agent used so far. Held while one is made, so each
     /// is made once.
     runtimes: Mutex<HashMap<String, Arc<AgentRuntime>>>,
@@ -87,7 +84,6 @@ impl Ride {
         offered: impl FnOnce(Weak<Ride>) -> Offered,
     ) -> Result<Arc<Self>, RideError> {
         let store = Store::new(&root);
-        let anchors = DispatchAnchors::load(&root).await;
         let mcp_config = config.mcp.clone();
         let sources_config = config.sources.clone();
         let ride = Arc::new_cyclic(|me| {
@@ -100,7 +96,6 @@ impl Ride {
                 store,
                 tools: tools::offered(me.clone(), host),
                 connectors: Connectors::new(root.clone(), me.clone()),
-                anchors,
                 runtimes: Mutex::new(HashMap::new()),
                 openings: Mutex::new(HashMap::new()),
                 root,
@@ -124,11 +119,6 @@ impl Ride {
     /// The MCP tools a top-level agent may be offered.
     pub(crate) fn mcp_tools(&self) -> Vec<McpTool> {
         self.connectors.mcp_tools()
-    }
-
-    /// The anchors this workspace's dispatch calls name.
-    pub fn anchors(&self) -> DispatchAnchors {
-        self.anchors.clone()
     }
 }
 

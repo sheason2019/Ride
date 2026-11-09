@@ -9,7 +9,6 @@
 //! not a call that makes one.
 
 use std::future::ready;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -916,26 +915,26 @@ async fn serve_dispatch(session: Arc<Session>) {
     }
 }
 
-/// The feed's path, declaring where this process's tools run. The machine
-/// is its stable identity — not this process's `connect_id`, which every
-/// restart redraws — so an agent's context, once it names this machine,
-/// follows the process that serves it now.
+/// The feed's path, declaring where this process's tools run and which
+/// machine it is.
+///
+/// The machine is the code its system gives, the same on every restart, so
+/// a call written as `<code>@<connect-id>:<path>` reaches this process
+/// whether it has been restarted or not. The `connect_id` the feed carries
+/// is what tells this process apart from another on the same machine.
+///
+/// A system that keeps no code serves no tools: such a client is a viewer,
+/// the way a web page is, and it says so by declaring no machine.
 fn feed_path() -> String {
     let cwd = std::env::current_dir()
         .map(|cwd| cwd.display().to_string())
         .unwrap_or_default();
-    let default_cwd = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .map(|home| PathBuf::from(home).join(".ride").display().to_string())
-        .unwrap_or_default();
-    let id = RidePaths::default().machine_id();
-    let machine = format!("{}-{}-{id}", std::env::consts::OS, std::env::consts::ARCH);
+    let machine = ride_runtime::machine_code().unwrap_or_default();
     let query = form_urlencoded::Serializer::new(String::new())
         .append_pair("cwd", &cwd)
         .append_pair("os", std::env::consts::OS)
         .append_pair("arch", std::env::consts::ARCH)
         .append_pair("machine", &machine)
-        .append_pair("default_cwd", &default_cwd)
         .finish();
     format!("/api/dispatch?{query}")
 }
@@ -1121,15 +1120,12 @@ mod tests {
             path.contains(&format!("arch={}", std::env::consts::ARCH)),
             "{path}"
         );
-        assert!(
-            path.contains(&format!(
-                "machine={}-{}",
-                std::env::consts::OS,
-                std::env::consts::ARCH
-            )),
-            "{path}"
-        );
-        assert!(path.contains("default_cwd="), "{path}");
+        // The machine is the system's own code, so a call written with it
+        // reaches this process again after a restart.
+        match ride_runtime::machine_code() {
+            Some(code) => assert!(path.contains(&format!("machine={code}")), "{path}"),
+            None => assert!(path.contains("machine=&"), "{path}"),
+        }
     }
 
     #[test]

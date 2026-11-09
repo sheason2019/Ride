@@ -231,7 +231,7 @@ mod tests {
         let work = temp.path().join("work");
         std::fs::create_dir(&work).unwrap();
         let connections = Connections::default();
-        let _feed = serve_feed(&connections, "a1b2", Some("mq7f3a"), "/elsewhere", "/home");
+        let _feed = serve_feed(&connections, "a1b2", Some("mq7f3a"), "/elsewhere");
         let tool = dispatched("bash", connections);
         let url = format!("mq7f3a@a1b2:{}", work.display());
         let answer = answer(
@@ -251,7 +251,7 @@ mod tests {
     #[tokio::test]
     async fn a_url_without_a_path_runs_where_the_connection_works() {
         let connections = Connections::default();
-        let _feed = serve_feed(&connections, "a1b2", Some("mq7f3a"), "/", "/home");
+        let _feed = serve_feed(&connections, "a1b2", Some("mq7f3a"), "/");
         let tool = dispatched("bash", connections);
         assert!(
             answer(
@@ -266,7 +266,7 @@ mod tests {
     #[tokio::test]
     async fn a_machine_that_is_offline_fails_the_call() {
         let connections = Connections::default();
-        let feed: Attachment = serve_feed(&connections, "a1b2", Some("mq7f3a"), "/work", "/home");
+        let feed: Attachment = serve_feed(&connections, "a1b2", Some("mq7f3a"), "/work");
         let tool = dispatched("bash", connections.clone());
         drop(feed);
         let err = answer(
@@ -283,8 +283,8 @@ mod tests {
     #[tokio::test]
     async fn a_url_picks_the_connection_it_names() {
         let connections = Connections::default();
-        let _first = serve_feed(&connections, "a1b2", Some("mq7f3a"), "/work", "/home");
-        let _second = serve_feed(&connections, "c3d4", Some("mq7f3a"), "/work", "/home");
+        let _first = serve_feed(&connections, "a1b2", Some("mq7f3a"), "/work");
+        let _second = serve_feed(&connections, "c3d4", Some("mq7f3a"), "/work");
         let tool = dispatched("bash", connections.clone());
         for connection in ["a1b2", "c3d4"] {
             let url = format!("mq7f3a@{connection}");
