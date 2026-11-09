@@ -96,8 +96,8 @@ async fn note_of(place: &PlaceImage, source: ImageSource) -> ContentBlock {
         ImageSource::Url { url } => match place(url.clone()).await {
             Some(path) => format!(
                 "（一张图片，保存在服务器：{path}）\n\
-                 此模型不接收图片输入。如需了解图片内容，请调用图片分析工具 \
-                 （如 mcp 的 analyze_image），把上面的路径作为 image_source 参数。"
+                 此模型不接收图片输入。如需了解图片内容，请用图片分析工具 \
+                 （如 `mcpx exec zai-mcp-server analyze_image`），把上面的路径作为 image_source 参数。"
             ),
             None => {
                 format!("（一张图片，句柄 {url}）\n此模型不接收图片输入，且该句柄未能定位到文件。")

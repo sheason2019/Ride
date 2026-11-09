@@ -153,9 +153,9 @@ class _ShiftRide extends FakeRide {
         if (at == _toolAt)
           {
             'kind': 'tool',
-            'name': 'mcp_video',
-            'verb': 'mcp',
-            'category': 'mcp',
+            'name': 'bash',
+            'verb': 'run',
+            'category': 'plain',
             'target': 'video',
             'arguments': '{\n  "video_url": "https://example.com/a.mp4"\n}',
             'call': 'c1',
@@ -457,7 +457,7 @@ void main() {
     await tester.pumpWidget(app(ride));
     await tester.pumpAndSettle();
 
-    final header = find.byIcon(FluentIcons.plug);
+    final header = find.byIcon(FluentIcons.command_prompt);
     expect(header, findsOneWidget);
     final top = tester.getTopLeft(header).dy;
     final offset = positionOf(tester).pixels;

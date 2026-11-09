@@ -12,8 +12,7 @@ pub enum MenuKind {
     Help,
     Reload,
     Exit,
-    /// The client lists the workspace's MCP servers.
-    Mcp,
+    /// The client reloads the workspace's config.
     /// The client opens a new conversation.
     New,
     /// The client opens the model picker.
@@ -61,7 +60,6 @@ impl Menu {
     pub(crate) const HELP: &str = "help";
     pub(crate) const RELOAD: &str = "reload";
     pub(crate) const EXIT: &str = "exit";
-    pub(crate) const MCP: &str = "mcp";
 
     pub fn new(daemon: Vec<Command>) -> Self {
         let local = |name: &str, description: &str, kind: MenuKind| MenuItem {
@@ -88,7 +86,6 @@ impl Menu {
                     "Have the daemon read config.json again",
                     MenuKind::Reload,
                 ),
-                local(Self::MCP, "List the workspace's MCP servers", MenuKind::Mcp),
                 local(
                     Self::EXIT,
                     "Quit the client (the agent keeps running on the server)",
@@ -213,7 +210,7 @@ mod tests {
     #[test]
     fn the_daemon_commands_sit_between_help_and_reload() {
         let names: Vec<String> = menu().items.into_iter().map(|c| c.name).collect();
-        assert_eq!(names, ["help", "new", "compact", "reload", "mcp", "exit"]);
+        assert_eq!(names, ["help", "new", "compact", "reload", "exit"]);
     }
 
     #[test]
@@ -226,7 +223,6 @@ mod tests {
                 MenuKind::New,
                 MenuKind::Daemon,
                 MenuKind::Reload,
-                MenuKind::Mcp,
                 MenuKind::Exit,
             ]
         );

@@ -134,8 +134,8 @@ pub struct ChatPart {
     /// What a call did, as a verb a screen labels: `run`, `read`,
     /// `cast-add`, `memory-read` … The map lives here, not in a client.
     pub verb: Option<String>,
-    /// How a screen lays the line out: `story` and `prose` read as text, an
-    /// `mcp` call keeps its own name, anything else is a plain call.
+    /// How a screen lays the line out: `story` and `prose` read as text,
+    /// anything else is a plain call.
     pub category: Option<String>,
     /// The one line that says who or what the call concerned.
     pub target: Option<String>,
@@ -636,7 +636,6 @@ fn tool_semantics(name: &str, input: &Value, result: Option<&Value>, part: &mut 
         match name {
             "cast" | "log" => "story",
             "persona" | "memory" => "prose",
-            _ if name.starts_with("mcp_") => "mcp",
             _ => "plain",
         }
         .into(),
@@ -720,7 +719,6 @@ fn tool_verb(name: &str, input: &Value) -> Option<&'static str> {
             _ => "sources-read",
         },
         "archive_story" => "archive",
-        _ if name.starts_with("mcp_") => "mcp",
         _ => return None,
     })
 }
@@ -828,7 +826,6 @@ fn tool_target(
                 .filter(|joined| !joined.is_empty());
             (names, None, None)
         }
-        _ if name.starts_with("mcp_") => (Some(name["mcp_".len()..].to_string()), None, None),
         _ => (None, None, None),
     }
 }

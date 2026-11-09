@@ -26,7 +26,6 @@ class SettingsPage extends StatefulWidget {
 
 class _SettingsPageState extends State<SettingsPage> {
   final _providers = <ProviderDraft>[];
-  final _mcpServers = <McpDraft>[];
   final _mediaFlow = TextEditingController();
   bool _mediaEnabled = false;
   bool _loading = true;
@@ -49,9 +48,6 @@ class _SettingsPageState extends State<SettingsPage> {
     for (final provider in _providers) {
       provider.dispose();
     }
-    for (final server in _mcpServers) {
-      server.dispose();
-    }
     super.dispose();
   }
 
@@ -61,32 +57,6 @@ class _SettingsPageState extends State<SettingsPage> {
       final config = (reply['config'] as Map?) ?? const {};
       final providers = (config['providers'] as Map?) ?? const {};
       final media = (config['media'] as Map?) ?? const {};
-      final mcp = (config['mcp'] as Map?) ?? const {};
-      final servers = (mcp['servers'] as Map?) ?? const {};
-      final mcpDrafts = <McpDraft>[];
-      for (final entry in servers.entries) {
-        final server = (entry.value as Map?) ?? const {};
-        final args = (server['args'] as List?) ?? const [];
-        final env = (server['env'] as Map?) ?? const {};
-        final headers = (server['headers'] as Map?) ?? const {};
-        mcpDrafts.add(
-          McpDraft(
-            name: '${entry.key}',
-            enabled: server['enabled'] != false,
-            rawTransport: '${server['transport'] ?? ''}',
-            transport: '${server['transport']}' == 'http' ? 'http' : 'stdio',
-            command: '${server['command'] ?? ''}',
-            args: [for (final arg in args) '$arg'].join('\n'),
-            env: [for (final pair in env.entries) '${pair.key}=${pair.value}']
-                .join('\n'),
-            url: '${server['url'] ?? ''}',
-            headers: [
-              for (final header in headers.entries)
-                '${header.key}: ${header.value}',
-            ].join('\n'),
-          ),
-        );
-      }
       final drafts = <ProviderDraft>[];
       for (final entry in providers.entries) {
         final value = (entry.value as Map?) ?? const {};
@@ -123,18 +93,12 @@ class _SettingsPageState extends State<SettingsPage> {
         for (final provider in drafts) {
           provider.dispose();
         }
-        for (final server in mcpDrafts) {
-          server.dispose();
-        }
         return;
       }
       setState(() {
         _providers
           ..clear()
           ..addAll(drafts);
-        _mcpServers
-          ..clear()
-          ..addAll(mcpDrafts);
         _mediaEnabled = media['enabled'] == true;
         _mediaFlow.text = '${media['flow'] ?? ''}';
         _loading = false;
@@ -167,19 +131,6 @@ class _SettingsPageState extends State<SettingsPage> {
   void _deleteProvider(ProviderDraft provider) {
     setState(() => _providers.remove(provider));
     WidgetsBinding.instance.addPostFrameCallback((_) => provider.dispose());
-  }
-
-  void _addMcpServer() {
-    setState(() {
-      _mcpServers.add(McpDraft(open: true));
-      _error = null;
-      _notice = null;
-    });
-  }
-
-  void _deleteMcpServer(McpDraft server) {
-    setState(() => _mcpServers.remove(server));
-    WidgetsBinding.instance.addPostFrameCallback((_) => server.dispose());
   }
 
   void _addModel(ProviderDraft provider) {
@@ -269,11 +220,6 @@ class _SettingsPageState extends State<SettingsPage> {
       'media_flow_too_long' => l10n.mediaFlowTooLong(
         (issue['max'] as num?)?.toInt() ?? 0,
       ),
-      'mcp_command_empty' => l10n.mcpCommandRequired(
-        '${issue['server'] ?? ''}',
-      ),
-      'mcp_url_empty' => l10n.mcpUrlRequired('${issue['server'] ?? ''}'),
-      'mcp_url_scheme' => l10n.mcpUrlScheme('${issue['server'] ?? ''}'),
       _ => l10n.failureOther,
     };
   }
@@ -325,73 +271,12 @@ class _SettingsPageState extends State<SettingsPage> {
       };
     }
     final flow = _mediaFlow.text.trim();
-    final mcpServers = <String, dynamic>{};
-    final mcpNames = <String>{};
-    for (final server in _mcpServers) {
-      final name = server.name.text.trim();
-      if (name.isEmpty) {
-        throw FormatException(l10n.mcpServerNameRequired);
-      }
-      if (!mcpNames.add(name)) {
-        throw FormatException(l10n.mcpServerNameDuplicate(name));
-      }
-      final transport = server.transportTouched || server.rawTransport.isEmpty
-          ? server.transport
-          : server.rawTransport;
-      if (server.transport == 'http') {
-        final url = server.url.text.trim();
-        final headers = _parsePairs(server.headers.text, ':', l10n, name);
-        mcpServers[name] = {
-          if (!server.enabled) 'enabled': false,
-          'transport': transport,
-          'url': url,
-          if (headers.isNotEmpty) 'headers': headers,
-        };
-      } else {
-        final command = server.command.text.trim();
-        final args = [
-          for (final line in server.args.text.split('\n'))
-            if (line.trim().isNotEmpty) line.trim(),
-        ];
-        final env = _parsePairs(server.env.text, '=', l10n, name);
-        mcpServers[name] = {
-          if (!server.enabled) 'enabled': false,
-          'transport': transport,
-          'command': command,
-          if (args.isNotEmpty) 'args': args,
-          if (env.isNotEmpty) 'env': env,
-        };
-      }
-    }
     return {
       'providers': providers,
       'media': {'enabled': _mediaEnabled, if (flow.isNotEmpty) 'flow': flow},
-      'mcp': {'servers': mcpServers},
     };
   }
 
-  Map<String, String> _parsePairs(
-    String text,
-    String separator,
-    AppLocalizations l10n,
-    String server,
-  ) {
-    final pairs = <String, String>{};
-    for (final raw in text.split('\n')) {
-      final line = raw.trim();
-      if (line.isEmpty) continue;
-      final at = line.indexOf(separator);
-      if (at <= 0) throw FormatException(l10n.mcpBadLine(server, line));
-      final key = line.substring(0, at).trim();
-      final value = line.substring(at + separator.length).trim();
-      if (key.isEmpty) throw FormatException(l10n.mcpBadLine(server, line));
-      if (pairs.containsKey(key)) {
-        throw FormatException(l10n.mcpKeyDuplicate(server, key));
-      }
-      pairs[key] = value;
-    }
-    return pairs;
-  }
 
   int? _parseLimit(AppLocalizations l10n, String raw, String field) {
     final value = raw.trim();
@@ -434,7 +319,6 @@ class _SettingsPageState extends State<SettingsPage> {
           const SizedBox(height: 24),
           _models(context),
           const SizedBox(height: 24),
-          _mcp(context),
           const SizedBox(height: 20),
           _saveBar(context),
         ],
@@ -645,266 +529,6 @@ class _SettingsPageState extends State<SettingsPage> {
             ],
           ),
       ],
-    );
-  }
-
-  Widget _mcp(BuildContext context) {
-    final l10n = context.l10n;
-    final enabled = !_loading && !_saving;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        FormHeader(
-          title: l10n.mcpServers,
-          description: l10n.mcpDescription,
-          actions: [
-            OutlinedButton(
-              onPressed: enabled ? _addMcpServer : null,
-              child: Text(l10n.addMcpServer),
-            ),
-          ],
-        ),
-        const SizedBox(height: 16),
-        if (_loading)
-          _SettingsEmpty(text: l10n.loadingModelConfig)
-        else if (_mcpServers.isEmpty)
-          _SettingsEmpty(
-            text: l10n.noMcpServers,
-            action: OutlinedButton(
-              onPressed: _addMcpServer,
-              child: Text(l10n.addMcpServer),
-            ),
-          )
-        else
-          Column(
-            children: [
-              for (var i = 0; i < _mcpServers.length; i++) ...[
-                if (i > 0) const SizedBox(height: 12),
-                _mcpCard(_mcpServers[i]),
-              ],
-            ],
-          ),
-      ],
-    );
-  }
-
-  Widget _mcpCard(McpDraft server) {
-    final l10n = context.l10n;
-    final theme = FluentTheme.of(context);
-    final narrow = MediaQuery.sizeOf(context).width < 600;
-    final named = server.name.text.trim().isNotEmpty;
-    final name = named ? server.name.text.trim() : l10n.untitledMcpServer;
-    return Card(
-      key: ObjectKey(server),
-      margin: EdgeInsets.zero,
-      padding: EdgeInsets.zero,
-      borderRadius: BorderRadius.circular(14),
-      child: Disclosure(
-        open: server.open,
-        onToggle: () => setState(() => server.open = !server.open),
-        chevron: ChevronSide.trailing,
-        headerPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        bodyPadding: EdgeInsets.zero,
-        header: [
-          Expanded(
-            child: Row(
-              children: [
-                Flexible(
-                  flex: 2,
-                  child: Text(
-                    name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 14.5,
-                      fontWeight: named ? FontWeight.w600 : FontWeight.w400,
-                      fontStyle: named ? FontStyle.normal : FontStyle.italic,
-                      color: named
-                          ? theme.resources.textFillColorPrimary
-                          : theme.resources.textFillColorSecondary,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Flexible(
-                  flex: 3,
-                  child: Text(
-                    server.summary(l10n),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontFamily: 'Consolas',
-                      color: theme.resources.textFillColorSecondary,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 4),
-          _deleteButton(
-            tooltip: l10n.deleteMcpServer,
-            onPressed: () => _deleteMcpServer(server),
-          ),
-        ],
-        body: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            lineDivider,
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
-              child: _mcpFields(server, narrow),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _mcpFields(McpDraft server, bool narrow) {
-    final l10n = context.l10n;
-    final name = FormEntry(
-      label: l10n.mcpServerName,
-      child: TextBox(
-        controller: server.name,
-        style: const TextStyle(fontSize: 13),
-        placeholder: l10n.mcpServerNameHint,
-        onChanged: (_) => setState(() {}),
-      ),
-    );
-    final transport = FormEntry(
-      label: l10n.mcpTransport,
-      child: _mcpTransportPicker(server),
-    );
-    final enabled = FormEntry(
-      label: l10n.mcpEnabled,
-      child: SizedBox(
-        height: 32,
-        child: Align(
-          alignment: Alignment.centerLeft,
-          child: ToggleSwitch(
-            checked: server.enabled,
-            onChanged: (value) => setState(() => server.enabled = value),
-          ),
-        ),
-      ),
-    );
-    final fields = <Widget>[];
-    if (narrow) {
-      fields.addAll([name, transport, enabled]);
-    } else {
-      fields.add(
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            Expanded(child: name),
-            const SizedBox(width: 10),
-            Expanded(child: transport),
-            const SizedBox(width: 10),
-            SizedBox(width: 94, child: enabled),
-          ],
-        ),
-      );
-    }
-    if (server.transport == 'http') {
-      fields.add(
-        FormEntry(
-          label: l10n.mcpUrl,
-          child: TextBox(
-            controller: server.url,
-            style: const TextStyle(fontSize: 13),
-            placeholder: l10n.mcpUrlHint,
-            onChanged: (_) => setState(() {}),
-          ),
-        ),
-      );
-      fields.add(
-        FormEntry(
-          label: l10n.mcpHeaders,
-          child: TextBox(
-            controller: server.headers,
-            minLines: 2,
-            maxLines: 5,
-            style: const TextStyle(fontSize: 12.5, fontFamily: 'Consolas'),
-            placeholder: l10n.mcpHeadersHint,
-            placeholderStyle: const TextStyle(fontSize: 12.5),
-          ),
-        ),
-      );
-    } else {
-      fields.add(
-        FormEntry(
-          label: l10n.mcpCommand,
-          child: TextBox(
-            controller: server.command,
-            style: const TextStyle(fontSize: 13),
-            placeholder: l10n.mcpCommandHint,
-            onChanged: (_) => setState(() {}),
-          ),
-        ),
-      );
-      fields.add(
-        FormEntry(
-          label: l10n.mcpArgs,
-          child: TextBox(
-            controller: server.args,
-            minLines: 2,
-            maxLines: 5,
-            style: const TextStyle(fontSize: 12.5, fontFamily: 'Consolas'),
-            placeholder: l10n.mcpArgsHint,
-            placeholderStyle: const TextStyle(fontSize: 12.5),
-          ),
-        ),
-      );
-      fields.add(
-        FormEntry(
-          label: l10n.mcpEnv,
-          child: TextBox(
-            controller: server.env,
-            minLines: 2,
-            maxLines: 5,
-            style: const TextStyle(fontSize: 12.5, fontFamily: 'Consolas'),
-            placeholder: l10n.mcpEnvHint,
-            placeholderStyle: const TextStyle(fontSize: 12.5),
-          ),
-        ),
-      );
-    }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        for (var i = 0; i < fields.length; i++) ...[
-          if (i > 0) const SizedBox(height: 14),
-          fields[i],
-        ],
-      ],
-    );
-  }
-
-  Widget _mcpTransportPicker(McpDraft server) {
-    final l10n = context.l10n;
-    return ComboBox<String>(
-      value: server.transport,
-      isExpanded: true,
-      items: [
-        ComboBoxItem(
-          value: 'stdio',
-          child: Text(l10n.mcpStdio, style: const TextStyle(fontSize: 13)),
-        ),
-        ComboBoxItem(
-          value: 'http',
-          child: Text(l10n.mcpHttp, style: const TextStyle(fontSize: 13)),
-        ),
-      ],
-      onChanged: (value) {
-        if (value != null) {
-          setState(() {
-            server.transport = value;
-            server.transportTouched = true;
-          });
-        }
-      },
     );
   }
 

@@ -66,8 +66,8 @@
   "settingsTitle": "Settings",
   "settingsExport": "Export settings",
   "settingsImport": "Import settings",
-  "settingsSensitiveWarning": "The exported file contains sensitive credentials, including API keys and MCP tokens. Store it securely and do not share it.",
-  "settingsImportConfirm": "Importing replaces this daemon's models, media and MCP servers with the file's. Continue?",
+  "settingsSensitiveWarning": "The exported file contains sensitive credentials, including API keys. Store it securely and do not share it.",
+  "settingsImportConfirm": "Importing replaces this daemon's models, media and sources with the file's. Continue?",
   "deleteStory": "Delete Story",
   "deleteStoryTitle": "Delete {name}?",
   "@deleteStoryTitle": {
@@ -194,8 +194,12 @@
   "toolTargetInLocation": "{target} in {location}",
   "@toolTargetInLocation": {
     "placeholders": {
-      "target": {"type": "String"},
-      "location": {"type": "String"}
+      "target": {
+        "type": "String"
+      },
+      "location": {
+        "type": "String"
+      }
     }
   },
   "@toolExitCode": {
@@ -411,86 +415,6 @@
   "addProvider": "+ Add provider",
   "loadingModelConfig": "Loading model configuration…",
   "noProviders": "No model providers configured.",
-  "mcpServers": "MCP servers",
-  "mcpDescription": "Connect Model Context Protocol servers. Their tools join the tools of top-level agents after the config is saved.",
-  "addMcpServer": "+ Add server",
-  "noMcpServers": "No MCP servers configured.",
-  "mcpServerName": "Server name",
-  "mcpServerNameHint": "e.g. filesystem",
-  "mcpTransport": "Transport",
-  "mcpStdio": "stdio (local process)",
-  "mcpHttp": "HTTP (remote)",
-  "mcpCommand": "Command",
-  "mcpCommandHint": "e.g. npx",
-  "mcpArgs": "Arguments",
-  "mcpArgsHint": "One argument per line",
-  "mcpEnv": "Environment",
-  "mcpEnvHint": "One KEY=VALUE per line",
-  "mcpUrl": "URL",
-  "mcpUrlHint": "https://example.com/mcp",
-  "mcpHeaders": "Headers",
-  "mcpHeadersHint": "One Name: value per line",
-  "mcpEnabled": "Enabled",
-  "mcpDisabled": "disabled",
-  "toolMcp": "MCP tool",
-  "toolMcpRunning": "Calling MCP tool",
-  "untitledMcpServer": "Untitled server",
-  "deleteMcpServer": "Delete server",
-  "mcpServerNameRequired": "Every MCP server must have a name.",
-  "mcpServerNameDuplicate": "Duplicate MCP server name `{name}`.",
-  "@mcpServerNameDuplicate": {
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "mcpCommandRequired": "MCP server `{name}` needs a command.",
-  "@mcpCommandRequired": {
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "mcpUrlRequired": "MCP server `{name}` needs a URL.",
-  "@mcpUrlRequired": {
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "mcpUrlScheme": "MCP server `{name}` needs an http or https URL.",
-  "@mcpUrlScheme": {
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "mcpBadLine": "MCP server `{name}` has a malformed line: `{line}`.",
-  "@mcpBadLine": {
-    "placeholders": {
-      "name": {
-        "type": "String"
-      },
-      "line": {
-        "type": "String"
-      }
-    }
-  },
-  "mcpKeyDuplicate": "MCP server `{name}` repeats `{key}`.",
-  "@mcpKeyDuplicate": {
-    "placeholders": {
-      "name": {
-        "type": "String"
-      },
-      "key": {
-        "type": "String"
-      }
-    }
-  },
   "saveFailed": "Save failed: {error}",
   "@saveFailed": {
     "placeholders": {

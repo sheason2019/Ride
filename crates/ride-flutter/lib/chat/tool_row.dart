@@ -28,8 +28,7 @@ class ToolRow extends StatelessWidget {
   bool get _running => part.running();
   bool get _unfinished => part.unfinished();
   bool get _story => part.category() == 'story';
-  bool get _prose =>
-      _story || part.category() == 'prose' || part.category() == 'mcp';
+  bool get _prose => _story || part.category() == 'prose';
 
   @override
   Widget build(BuildContext context) {
@@ -251,10 +250,6 @@ class ToolRow extends StatelessWidget {
       'log-add' => (
         running ? l10n.toolLogAdding : l10n.toolLogAdded,
         FluentIcons.history,
-      ),
-      'mcp' => (
-        running ? l10n.toolMcpRunning : l10n.toolMcp,
-        FluentIcons.plug,
       ),
       'run' => (
         running ? l10n.toolCommandRunning : l10n.toolCommand,

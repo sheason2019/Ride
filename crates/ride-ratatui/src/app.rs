@@ -29,7 +29,6 @@ use crate::agent_picker::AgentPicker;
 use crate::channel_writer::ChannelWriter;
 use crate::chat::Chat;
 use crate::chat::help_card::HelpCard;
-use crate::chat::mcp_card::McpCard;
 use crate::composer::Composer;
 use crate::disconnected::Disconnected;
 use crate::inbox;
@@ -985,13 +984,6 @@ fn handle_action(app: &mut App, act: ActionResult) {
             }
             Err(err) => app.set_client_error(format!("/reload failed: {err}")),
         },
-        ActionResult::Mcp(result) => match result {
-            Ok(config) => {
-                app.last_error = None;
-                app.chat.show_mcp(McpCard::of(&config.mcp));
-            }
-            Err(err) => app.set_client_error(format!("/mcp failed: {err}")),
-        },
         ActionResult::DeleteAgent(Ok(_)) => app.picker.cancel_delete_confirm(),
         ActionResult::DeleteAgent(Err(err)) => {
             if !app.picker.apply_delete_error(&err) {
@@ -1407,13 +1399,6 @@ fn dispatch_slash(app: &mut App, bus: &BusHandle) -> bool {
                 ActionResult::Reloaded,
             );
         }
-        MenuKind::Mcp => {
-            let client = app.client.clone();
-            bus.push_call(
-                async move { client.agents.config().await },
-                ActionResult::Mcp,
-            );
-        }
         MenuKind::New if app.session.as_ref().is_some_and(|s| s.kind().is_narrator()) => {
             app.set_client_error("Story creation is not available in the TUI yet. Use the GUI.");
         }
@@ -1713,39 +1698,6 @@ mod tests {
         assert_eq!(bus.pending_actions(), 0);
         app.update_layout(ratatui::layout::Size::new(80, 40));
         assert!(app.chat.history_list().total_lines() > 0);
-    }
-
-    #[tokio::test]
-    async fn mcp_is_answered_here_from_the_config() {
-        let mut app = test_app();
-        let bus = BusHandle::for_test();
-        app.composer.core.input = "/mcp".into();
-
-        assert!(!dispatch_slash(&mut app, &bus));
-        assert_eq!(bus.pending_actions(), 1);
-
-        let mut config = ride_runtime::RideConfig::default();
-        config.mcp.servers.insert(
-            "fs".into(),
-            ride_runtime::config::McpServer {
-                enabled: true,
-                transport: ride_runtime::config::McpTransport::Stdio {
-                    command: "npx".into(),
-                    args: vec!["-y".into(), "@mcp/fs".into()],
-                    env: Default::default(),
-                },
-            },
-        );
-        handle_action(&mut app, ActionResult::Mcp(Ok(config)));
-        assert!(app.last_error.is_none());
-        app.update_layout(ratatui::layout::Size::new(80, 40));
-        assert!(app.chat.history_list().total_lines() > 0);
-
-        handle_action(
-            &mut app,
-            ActionResult::Mcp(Err(ApiError::Other("offline".into()))),
-        );
-        assert_eq!(app.last_error.as_deref(), Some("/mcp failed: offline"));
     }
 
     #[tokio::test]

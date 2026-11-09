@@ -124,61 +124,6 @@ class ProviderDraft {
   }
 }
 
-class McpDraft {
-  McpDraft({
-    String name = '',
-    this.enabled = true,
-    this.transport = 'stdio',
-    this.rawTransport = '',
-    this.transportTouched = false,
-    String command = '',
-    String args = '',
-    String env = '',
-    String url = '',
-    String headers = '',
-    this.open = false,
-  }) : name = TextEditingController(text: name),
-       command = TextEditingController(text: command),
-       args = TextEditingController(text: args),
-       env = TextEditingController(text: env),
-       url = TextEditingController(text: url),
-       headers = TextEditingController(text: headers);
-
-  final TextEditingController name;
-  final TextEditingController command;
-  final TextEditingController args;
-  final TextEditingController env;
-  final TextEditingController url;
-  final TextEditingController headers;
-  bool enabled;
-  String transport;
-
-  /// The config's own transport name, kept when the picker does not know it.
-  String rawTransport;
-  bool transportTouched;
-  bool open;
-
-  String summary(AppLocalizations l10n) {
-    final transport = this.transport == 'http' ? l10n.mcpHttp : l10n.mcpStdio;
-    final detail = this.transport == 'http'
-        ? url.text.trim()
-        : command.text.trim();
-    return [
-      transport,
-      if (!enabled) l10n.mcpDisabled,
-      if (detail.isNotEmpty) detail,
-    ].join(' · ');
-  }
-
-  void dispose() {
-    name.dispose();
-    command.dispose();
-    args.dispose();
-    env.dispose();
-    url.dispose();
-    headers.dispose();
-  }
-}
 
 String apiLabel(String apiType) => _apiLabels[apiType] ?? apiType;
 

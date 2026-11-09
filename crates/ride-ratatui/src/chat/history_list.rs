@@ -4,7 +4,6 @@ use std::sync::Arc;
 use crate::chat::compact_summary;
 use crate::chat::control;
 use crate::chat::help_card::{self, HelpCard};
-use crate::chat::mcp_card::{self, McpCard};
 use crate::chat::tool_card::ToolView;
 use crate::chat::user_prompt;
 use ratatui::style::Style;
@@ -26,16 +25,11 @@ const MSG_GAP: usize = 1;
 /// The help card's key in the row order: a place no record can hold.
 pub(crate) const HELP_ROW: usize = usize::MAX - 1;
 
-/// The row of the MCP servers card `/mcp` shows.
-/// The mcp card's key, the same: past every record's place.
-pub(crate) const MCP_ROW: usize = usize::MAX - 2;
-
 /// What the chat shows, in order: the history, the answer being written as
 /// its last record, then the help card.
 pub struct Rows<'a> {
     pub replica: Option<&'a Replica>,
     pub help: Option<&'a HelpCard>,
-    pub mcp: Option<&'a McpCard>,
 }
 
 #[derive(Clone, Default)]
@@ -106,7 +100,6 @@ pub struct HistoryList {
     gap: usize,
     is_story: bool,
     cached_help: Option<(HelpCard, RenderedRow)>,
-    cached_mcp: Option<(McpCard, RenderedRow)>,
     /// Which thoughts the reader unfolded, by the row and block they stand at.
     thinking_overrides: HashMap<(usize, usize), bool>,
     thinking_headers: Vec<(usize, usize, usize)>,
@@ -129,7 +122,6 @@ impl Default for HistoryList {
             gap: MSG_GAP,
             is_story: false,
             cached_help: None,
-            cached_mcp: None,
             thinking_overrides: HashMap::new(),
             thinking_headers: Vec::new(),
             tool_overrides: HashMap::new(),
@@ -246,7 +238,6 @@ impl HistoryList {
                 slot.rendered = None;
             }
             self.cached_help = None;
-            self.cached_mcp = None;
             self.width = width;
         }
         let replica = rows.replica;
@@ -435,25 +426,6 @@ impl HistoryList {
                 &mut self.thinking_headers,
                 &mut self.tool_headers,
                 HELP_ROW,
-                rendered,
-                gap,
-            );
-        }
-        if let Some(mcp) = rows.mcp {
-            let rendered = match &self.cached_mcp {
-                Some((cached, rendered)) if cached == mcp => rendered.clone(),
-                _ => {
-                    let fresh: RenderedRow = mcp_card::lines(mcp).into();
-                    self.cached_mcp = Some((mcp.clone(), fresh.clone()));
-                    fresh
-                }
-            };
-            push_rendered(
-                &mut self.ordered,
-                &mut self.total_lines,
-                &mut self.thinking_headers,
-                &mut self.tool_headers,
-                MCP_ROW,
                 rendered,
                 gap,
             );
@@ -1040,7 +1012,6 @@ mod tests {
             &Rows {
                 replica: Some(&history(records, answer)),
                 help: None,
-                mcp: None,
             },
             80,
         );
@@ -1182,7 +1153,6 @@ mod tests {
         let rows = Rows {
             replica: Some(&history),
             help: None,
-            mcp: None,
         };
         let mut buf = build(&records, "");
         let folded = all_text(&buf);
@@ -1246,7 +1216,6 @@ mod tests {
             &Rows {
                 replica: Some(&history),
                 help: None,
-                mcp: None,
             },
             80,
         );
@@ -1261,7 +1230,6 @@ mod tests {
             &Rows {
                 replica: Some(&history),
                 help: None,
-                mcp: None,
             },
             80,
         );
@@ -1278,7 +1246,6 @@ mod tests {
         let rows = Rows {
             replica: Some(&history),
             help: None,
-            mcp: None,
         };
         let mut buf = HistoryList::default();
         buf.rebuild(&rows, 80);
@@ -1319,7 +1286,6 @@ mod tests {
         let rows = Rows {
             replica: Some(&history),
             help: None,
-            mcp: None,
         };
         let mut buf = build(&records, "");
         assert!(all_text(&buf).contains("THINKING"));
@@ -1377,7 +1343,6 @@ mod tests {
                 &Rows {
                     replica: Some(history),
                     help: None,
-                    mcp: None,
                 },
                 80,
             );
@@ -1419,7 +1384,6 @@ mod tests {
         let rows = Rows {
             replica: Some(&history),
             help: None,
-            mcp: None,
         };
         buf.set_story(true);
         buf.rebuild(&rows, 80);
@@ -1460,7 +1424,6 @@ mod tests {
             &Rows {
                 replica: Some(&replica),
                 help: None,
-                mcp: None,
             },
             80,
             30,
@@ -1478,7 +1441,6 @@ mod tests {
             &Rows {
                 replica: Some(&replica),
                 help: None,
-                mcp: None,
             },
             100,
             30,

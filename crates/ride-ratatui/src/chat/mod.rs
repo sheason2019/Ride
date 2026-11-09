@@ -4,14 +4,12 @@ pub mod compact_summary;
 pub mod control;
 pub mod help_card;
 pub mod history_list;
-pub mod mcp_card;
 pub mod thinking_block;
 pub mod tool_card;
 pub mod user_prompt;
 
 use crate::chat::help_card::HelpCard;
 use crate::chat::history_list::Rows;
-use crate::chat::mcp_card::McpCard;
 use crate::chat::{chat_scroll::ChatScroll, history_list::HistoryList};
 use ride_daemon::prompts::Replica;
 use tokio::sync::watch;
@@ -32,8 +30,6 @@ pub struct Chat {
     /// The help card, and the last record when it was shown: the next
     /// record hides it.
     help: Option<(HelpCard, Option<Uuid>)>,
-    /// The MCP servers card `/mcp` shows the same way.
-    mcp: Option<(McpCard, Option<Uuid>)>,
     history_list: HistoryList,
     chat_scroll: ChatScroll,
     viewport_height: usize,
@@ -45,7 +41,6 @@ impl Chat {
         Self {
             history,
             help: None,
-            mcp: None,
             history_list: HistoryList::default(),
             chat_scroll: ChatScroll::default(),
             viewport_height: 0,
@@ -190,13 +185,9 @@ impl Chat {
             if self.help.as_ref().is_some_and(|(_, after)| *after != last) {
                 self.help = None;
             }
-            if self.mcp.as_ref().is_some_and(|(_, after)| *after != last) {
-                self.mcp = None;
-            }
             let rows = Rows {
                 replica: history.as_ref(),
                 help: self.help.as_ref().map(|(help, _)| help),
-                mcp: self.mcp.as_ref().map(|(mcp, _)| mcp),
             };
             self.history_list
                 .rebuild_viewport(&rows, width, height, self.chat_scroll.top_row_id());
@@ -221,15 +212,6 @@ impl Chat {
     pub fn show_help(&mut self, help: HelpCard) {
         let after = last_row_id(&self.history.borrow());
         self.help = Some((help, after));
-        self.stick_to_bottom();
-        self.mark_dirty();
-    }
-
-    /// The MCP servers card, at the end of the chat until the next record
-    /// comes.
-    pub fn show_mcp(&mut self, mcp: McpCard) {
-        let after = last_row_id(&self.history.borrow());
-        self.mcp = Some((mcp, after));
         self.stick_to_bottom();
         self.mark_dirty();
     }

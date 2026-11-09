@@ -23,18 +23,6 @@ base64 = "0.22"
 sha2 = "0.10"
 loro = "1.17"
 zip = { version = "2.2", default-features = false, features = ["deflate"] }
-rmcp = { version = "3.7", default-features = false, features = [
-    "client",
-    # The TLS provider is ring, chosen by this workspace's own stacks: rmcp
-    # must not pick a second one.
-    "reqwest-tls-no-provider",
-    "transport-child-process",
-    "transport-streamable-http-client-reqwest",
-] }
-# The same ring, taken directly so the process can install it: rmcp's client
-# is built without one and panics when it finds none.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
-http = "1"
 
 [dev-dependencies]
 # The unit tests in src/ assert real persistence behaviour (chains, rewinds,

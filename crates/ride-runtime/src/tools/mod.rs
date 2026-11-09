@@ -80,7 +80,6 @@ impl Context {
 /// common built-ins, plus the Story tools its role adds.
 pub(crate) fn offered(ride: Weak<Ride>, host: Offered) -> Offered {
     Arc::new(move |caller: Caller, updates| {
-        let wants_mcp = !caller.subagent && !caller.narrator;
         let agent_id = caller.agent_id.clone();
         let context = Context {
             ride: ride.clone(),
@@ -90,13 +89,6 @@ pub(crate) fn offered(ride: Weak<Ride>, host: Offered) -> Offered {
             narrator: caller.narrator,
         };
         let mut tools = host(caller, updates.clone());
-        if wants_mcp && let Some(ride) = ride.upgrade() {
-            tools.extend(
-                ride.mcp_tools()
-                    .into_iter()
-                    .map(|tool| in_place(Box::new(tool), updates.clone())),
-            );
-        }
         tools.extend(
             built_in::tools(context)
                 .into_iter()

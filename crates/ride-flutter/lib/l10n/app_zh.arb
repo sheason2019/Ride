@@ -144,8 +144,12 @@
   "toolTargetInLocation": "{target} · 位于 {location}",
   "@toolTargetInLocation": {
     "placeholders": {
-      "target": {"type": "String"},
-      "location": {"type": "String"}
+      "target": {
+        "type": "String"
+      },
+      "location": {
+        "type": "String"
+      }
     }
   },
   "toolTimedOut": "已超时",
@@ -288,86 +292,6 @@
   "addProvider": "+ 添加服务商",
   "loadingModelConfig": "正在加载模型配置…",
   "noProviders": "尚未配置模型服务商。",
-  "mcpServers": "MCP 服务器",
-  "mcpDescription": "连接 Model Context Protocol 服务器。保存配置后，其工具会加入顶层 Agent 的可用工具。",
-  "addMcpServer": "+ 添加服务器",
-  "noMcpServers": "尚未配置 MCP 服务器。",
-  "mcpServerName": "服务器名称",
-  "mcpServerNameHint": "例如 filesystem",
-  "mcpTransport": "传输方式",
-  "mcpStdio": "stdio（本地进程）",
-  "mcpHttp": "HTTP（远程）",
-  "mcpCommand": "命令",
-  "mcpCommandHint": "例如 npx",
-  "mcpArgs": "参数",
-  "mcpArgsHint": "每行一个参数",
-  "mcpEnv": "环境变量",
-  "mcpEnvHint": "每行一个 KEY=VALUE",
-  "mcpUrl": "URL",
-  "mcpUrlHint": "https://example.com/mcp",
-  "mcpHeaders": "请求头",
-  "mcpHeadersHint": "每行一个 Name: value",
-  "mcpEnabled": "启用",
-  "mcpDisabled": "已停用",
-  "toolMcp": "MCP 工具",
-  "toolMcpRunning": "正在调用 MCP 工具",
-  "untitledMcpServer": "未命名服务器",
-  "deleteMcpServer": "删除服务器",
-  "mcpServerNameRequired": "每个 MCP 服务器都必须有名称。",
-  "mcpServerNameDuplicate": "MCP 服务器名称 `{name}` 重复。",
-  "@mcpServerNameDuplicate": {
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "mcpCommandRequired": "MCP 服务器 `{name}` 需要命令。",
-  "@mcpCommandRequired": {
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "mcpUrlRequired": "MCP 服务器 `{name}` 需要 URL。",
-  "@mcpUrlRequired": {
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "mcpUrlScheme": "MCP 服务器 `{name}` 需要 http 或 https URL。",
-  "@mcpUrlScheme": {
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "mcpBadLine": "MCP 服务器 `{name}` 有一行格式不对：`{line}`。",
-  "@mcpBadLine": {
-    "placeholders": {
-      "name": {
-        "type": "String"
-      },
-      "line": {
-        "type": "String"
-      }
-    }
-  },
-  "mcpKeyDuplicate": "MCP 服务器 `{name}` 重复了 `{key}`。",
-  "@mcpKeyDuplicate": {
-    "placeholders": {
-      "name": {
-        "type": "String"
-      },
-      "key": {
-        "type": "String"
-      }
-    }
-  },
   "saveFailed": "保存失败：{error}",
   "loadFailed": "加载配置失败：{error}",
   "savedConfig": "已保存 config.json：{summary}",

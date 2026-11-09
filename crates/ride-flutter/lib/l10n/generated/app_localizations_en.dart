@@ -154,11 +154,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsSensitiveWarning =>
-      'The exported file contains sensitive credentials, including API keys and MCP tokens. Store it securely and do not share it.';
+      'The exported file contains sensitive credentials, including API keys. Store it securely and do not share it.';
 
   @override
   String get settingsImportConfirm =>
-      'Importing replaces this daemon\'s models, media and MCP servers with the file\'s. Continue?';
+      'Importing replaces this daemon\'s models, media and sources with the file\'s. Continue?';
 
   @override
   String get deleteStory => 'Delete Story';
@@ -919,115 +919,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get noProviders => 'No model providers configured.';
-
-  @override
-  String get mcpServers => 'MCP servers';
-
-  @override
-  String get mcpDescription =>
-      'Connect Model Context Protocol servers. Their tools join the tools of top-level agents after the config is saved.';
-
-  @override
-  String get addMcpServer => '+ Add server';
-
-  @override
-  String get noMcpServers => 'No MCP servers configured.';
-
-  @override
-  String get mcpServerName => 'Server name';
-
-  @override
-  String get mcpServerNameHint => 'e.g. filesystem';
-
-  @override
-  String get mcpTransport => 'Transport';
-
-  @override
-  String get mcpStdio => 'stdio (local process)';
-
-  @override
-  String get mcpHttp => 'HTTP (remote)';
-
-  @override
-  String get mcpCommand => 'Command';
-
-  @override
-  String get mcpCommandHint => 'e.g. npx';
-
-  @override
-  String get mcpArgs => 'Arguments';
-
-  @override
-  String get mcpArgsHint => 'One argument per line';
-
-  @override
-  String get mcpEnv => 'Environment';
-
-  @override
-  String get mcpEnvHint => 'One KEY=VALUE per line';
-
-  @override
-  String get mcpUrl => 'URL';
-
-  @override
-  String get mcpUrlHint => 'https://example.com/mcp';
-
-  @override
-  String get mcpHeaders => 'Headers';
-
-  @override
-  String get mcpHeadersHint => 'One Name: value per line';
-
-  @override
-  String get mcpEnabled => 'Enabled';
-
-  @override
-  String get mcpDisabled => 'disabled';
-
-  @override
-  String get toolMcp => 'MCP tool';
-
-  @override
-  String get toolMcpRunning => 'Calling MCP tool';
-
-  @override
-  String get untitledMcpServer => 'Untitled server';
-
-  @override
-  String get deleteMcpServer => 'Delete server';
-
-  @override
-  String get mcpServerNameRequired => 'Every MCP server must have a name.';
-
-  @override
-  String mcpServerNameDuplicate(String name) {
-    return 'Duplicate MCP server name `$name`.';
-  }
-
-  @override
-  String mcpCommandRequired(String name) {
-    return 'MCP server `$name` needs a command.';
-  }
-
-  @override
-  String mcpUrlRequired(String name) {
-    return 'MCP server `$name` needs a URL.';
-  }
-
-  @override
-  String mcpUrlScheme(String name) {
-    return 'MCP server `$name` needs an http or https URL.';
-  }
-
-  @override
-  String mcpBadLine(String name, String line) {
-    return 'MCP server `$name` has a malformed line: `$line`.';
-  }
-
-  @override
-  String mcpKeyDuplicate(String name, String key) {
-    return 'MCP server `$name` repeats `$key`.';
-  }
 
   @override
   String saveFailed(String error) {

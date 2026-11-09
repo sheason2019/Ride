@@ -90,17 +90,13 @@ impl ToolView<'_> {
     }
 
     /// The card's one-line account of the call, on its header: the verb the
-    /// view names it by — an MCP call by its server — and the line that says
+    /// view names it by — and the line that says
     /// what it concerned.
     fn headline(&self) -> String {
-        if self.category == Some("mcp") {
-            format!("mcp:{}", self.name.trim_start_matches("mcp_"))
-        } else {
-            match self.verb {
-                Some(verb) => verb.to_string(),
-                None if !self.name.is_empty() => self.name.to_string(),
-                None => "tool".to_string(),
-            }
+        match self.verb {
+            Some(verb) => verb.to_string(),
+            None if !self.name.is_empty() => self.name.to_string(),
+            None => "tool".to_string(),
         }
     }
 
@@ -492,14 +488,6 @@ mod tests {
         tool.exit_code = Some(0);
         let text = text_of(&tool.lines(80, true));
         assert!(text.contains("done"), "{text}");
-    }
-
-    #[test]
-    fn an_mcp_call_reads_as_its_server() {
-        let mut tool = view("mcp_github", "mcp");
-        tool.category = Some("mcp");
-        let collapsed = text_of(&tool.lines(80, false));
-        assert!(collapsed.contains("mcp:github"), "{collapsed}");
     }
 
     #[test]

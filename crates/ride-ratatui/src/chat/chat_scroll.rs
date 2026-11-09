@@ -123,7 +123,6 @@ mod tests {
             &Rows {
                 replica: Some(&history),
                 help: None,
-                mcp: None,
             },
             80,
         );
@@ -219,7 +218,6 @@ mod tests {
             &Rows {
                 replica: Some(&history0),
                 help: None,
-                mcp: None,
             },
             80,
         );
@@ -237,7 +235,6 @@ mod tests {
             &Rows {
                 replica: Some(&history1),
                 help: None,
-                mcp: None,
             },
             80,
         );
@@ -274,7 +271,6 @@ mod tests {
                 &Rows {
                     replica: Some(&history),
                     help: None,
-                    mcp: None,
                 },
                 80,
             );

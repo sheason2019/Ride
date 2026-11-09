@@ -3,7 +3,6 @@ use ride_daemon::DaemonClient;
 use ride_daemon::agents::{AgentInfo, ModelEntry};
 use ride_daemon::http::ApiError;
 use ride_runtime::InboxItem;
-use ride_runtime::RideConfig;
 
 use crossterm::event::{Event, EventStream, KeyEvent, KeyEventKind, MouseEvent, MouseEventKind};
 use futures::future::{self, BoxFuture, FutureExt};
@@ -67,9 +66,7 @@ pub enum ActionResult {
     /// The models the daemon offers once it has read its config again.
     Reloaded(Result<Vec<ModelEntry>, ApiError>),
 
-    /// The daemon's config, read for its MCP servers.
-    Mcp(Result<RideConfig, ApiError>),
-
+    /// The daemon's config, re-read on reload.
     DeleteAgent(Result<Vec<String>, ApiError>),
 
     /// The agent the picker's name form asked for, once the daemon answers.

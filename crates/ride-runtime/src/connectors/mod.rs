@@ -1,20 +1,17 @@
-//! The external processes a workspace runs and keeps alive: the Model Context
-//! Protocol servers whose tools its agents may call, and the inbox sources
+//! The external processes a workspace runs and keeps alive: the inbox sources
 //! that feed an agent. One supervisor owns each connector's lifetime — it
 //! starts it, restarts it with backoff when it dies, and follows the config on
-//! reload. How each kind talks is the driver's own.
+//! reload. How a source talks is the driver's own.
 
 pub(crate) mod inbox;
-pub(crate) mod mcp;
 
-use crate::config::{McpConfig, McpServer, SourceConfig};
+use crate::config::SourceConfig;
 use crate::ride::Ride;
 use futures::future::BoxFuture;
-pub(crate) use mcp::McpTool;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use tokio::task::AbortHandle;
 use tokio::time::{sleep, timeout};
@@ -26,7 +23,7 @@ const STABLE: Duration = Duration::from_secs(60);
 const BACKOFF_BASE: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
 
-/// The workspace's connectors and the tools they offer.
+/// The workspace's connectors.
 #[derive(Clone)]
 pub(crate) struct Connectors {
     inner: Arc<Inner>,
@@ -36,9 +33,6 @@ struct Inner {
     root: PathBuf,
     /// This ride, weakly: an inbox source enqueues through it.
     ride: Weak<Ride>,
-    /// The tools each running connector offers, by connector id. Only an MCP
-    /// server offers any; an inbox source offers none.
-    tools: RwLock<HashMap<String, Arc<[Arc<mcp::McpToolSpec>]>>>,
     /// The supervisor task of each connector, with the config it runs, so a
     /// reconcile restarts the ones whose config changed and leaves the rest.
     running: Mutex<HashMap<String, Managed>>,
@@ -54,22 +48,17 @@ struct Managed {
 
 /// What a connector is, and the config one attempt runs on.
 enum Spec {
-    Mcp(McpServer),
     Inbox(SourceConfig),
 }
 
 /// One connector to keep running.
 struct Connector {
-    /// Unique among connectors of both kinds, e.g. `mcp:fs`.
-    id: String,
-    /// The server or source name.
+    /// The source name.
     name: String,
     spec: Spec,
 }
 
 struct Started {
-    /// The tools the connection offers, if any.
-    tools: Option<Vec<Arc<mcp::McpToolSpec>>>,
     /// Resolves once the connection has closed.
     closed: BoxFuture<'static, ()>,
 }
@@ -80,7 +69,6 @@ impl Connectors {
             inner: Arc::new(Inner {
                 root,
                 ride,
-                tools: RwLock::new(HashMap::new()),
                 running: Mutex::new(HashMap::new()),
                 generation: AtomicU64::new(0),
             }),
@@ -88,48 +76,25 @@ impl Connectors {
     }
 
     /// Reconciles the running connectors to the config in the background.
-    pub(crate) fn reconcile(&self, mcp: McpConfig, sources: BTreeMap<String, SourceConfig>) {
+    pub(crate) fn reconcile(&self, sources: BTreeMap<String, SourceConfig>) {
         let inner = self.inner.clone();
-        tokio::spawn(async move { inner.reconcile(mcp, sources).await });
-    }
-
-    /// The MCP tools every running connector offers.
-    pub(crate) fn mcp_tools(&self) -> Vec<McpTool> {
-        let tools = self.inner.tools.read().unwrap_or_else(|p| p.into_inner());
-        tools
-            .values()
-            .flat_map(|set| set.iter().cloned())
-            .map(|spec| McpTool { spec })
-            .collect()
+        tokio::spawn(async move { inner.reconcile(sources).await });
     }
 }
 
 impl Inner {
-    async fn reconcile(self: Arc<Self>, mcp: McpConfig, sources: BTreeMap<String, SourceConfig>) {
+    async fn reconcile(self: Arc<Self>, sources: BTreeMap<String, SourceConfig>) {
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let mut desired: HashMap<String, (Connector, String)> = HashMap::new();
-        for (name, server) in &mcp.servers {
-            if !server.enabled {
-                continue;
-            }
-            let id = format!("mcp:{name}");
-            let connector = Connector {
-                id: id.clone(),
-                name: name.clone(),
-                spec: Spec::Mcp(server.clone()),
-            };
-            desired.insert(id, (connector, fingerprint(name, server)));
-        }
         for (name, source) in &sources {
             if !source.enabled {
                 continue;
             }
-            let id = format!("source:{name}");
             let connector = Connector {
-                id: id.clone(),
                 name: name.clone(),
                 spec: Spec::Inbox(source.clone()),
             };
+            let id = format!("source:{name}");
             desired.insert(id, (connector, fingerprint(name, source)));
         }
 
@@ -154,10 +119,6 @@ impl Inner {
                 .remove(&id);
             if let Some(managed) = managed {
                 managed.abort.abort();
-                self.tools
-                    .write()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .remove(&id);
             }
         }
 
@@ -190,24 +151,14 @@ impl Inner {
     }
 
     async fn supervise(self: Arc<Self>, connector: Connector) {
-        let Connector { id, name, spec } = connector;
+        let Connector { name, spec } = connector;
         let mut backoff = Backoff::default();
         loop {
             let started = timeout(CONNECT_TIMEOUT, start_connector(&self, &name, &spec)).await;
             match started {
-                Ok(Ok(Started { tools, closed })) => {
+                Ok(Ok(Started { closed })) => {
                     let began = Instant::now();
-                    if let Some(tools) = tools {
-                        self.tools
-                            .write()
-                            .unwrap_or_else(|p| p.into_inner())
-                            .insert(id.clone(), Arc::from(tools));
-                    }
                     closed.await;
-                    self.tools
-                        .write()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .remove(&id);
                     if began.elapsed() >= STABLE {
                         backoff.reset();
                     } else {
@@ -234,20 +185,10 @@ impl Inner {
 /// One connection attempt for `spec`, dispatched to its driver.
 async fn start_connector(inner: &Inner, name: &str, spec: &Spec) -> Result<Started, String> {
     match spec {
-        Spec::Mcp(server) => {
-            let (tools, closed) = mcp::start(&inner.root, name, server).await?;
-            Ok(Started {
-                tools: Some(tools),
-                closed,
-            })
-        }
         Spec::Inbox(source) => {
             let closed =
                 inbox::start(&inner.root, name.to_string(), source, inner.ride.clone()).await?;
-            Ok(Started {
-                tools: None,
-                closed,
-            })
+            Ok(Started { closed })
         }
     }
 }

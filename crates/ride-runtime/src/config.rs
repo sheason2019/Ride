@@ -23,8 +23,6 @@ pub struct RideConfig {
     pub media: MediaConfig,
     /// External Model Context Protocol servers whose tools the workspace's
     /// top-level agents may call.
-    #[serde(default)]
-    pub mcp: McpConfig,
     /// External sources the workspace runs, each feeding one agent's inbox and
     /// sending that agent's replies back, over JSON-RPC on its stdio.
     #[serde(default)]
@@ -42,9 +40,6 @@ pub enum ConfigIssue {
     ModelNameDuplicate { model: String },
     MediaFlowRequired,
     MediaFlowTooLong { max: usize },
-    McpCommandEmpty { server: String },
-    McpUrlEmpty { server: String },
-    McpUrlScheme { server: String },
 }
 
 impl ConfigIssue {
@@ -66,13 +61,6 @@ impl ConfigIssue {
             Self::MediaFlowTooLong { max } => {
                 format!("a media flow is at most {max} characters")
             }
-            Self::McpCommandEmpty { server } => {
-                format!("MCP server `{server}` has an empty command")
-            }
-            Self::McpUrlEmpty { server } => format!("MCP server `{server}` has an empty url"),
-            Self::McpUrlScheme { server } => {
-                format!("MCP server `{server}` needs an http or https url")
-            }
         }
     }
 }
@@ -87,8 +75,6 @@ pub struct RideConfigPatch {
     #[serde(default)]
     pub media: Option<MediaConfig>,
     #[serde(default)]
-    pub mcp: Option<McpConfig>,
-    #[serde(default)]
     pub sources: Option<BTreeMap<String, SourceConfig>>,
 }
 
@@ -100,9 +86,6 @@ impl RideConfigPatch {
         }
         if let Some(media) = self.media {
             base.media = media;
-        }
-        if let Some(mcp) = self.mcp {
-            base.mcp = mcp;
         }
         if let Some(sources) = self.sources {
             base.sources = sources;
@@ -149,47 +132,8 @@ impl RideConfig {
             }
         }
         issues.extend(media_issues(&self.media));
-        issues.extend(mcp_issues(&self.mcp));
         issues
     }
-}
-
-/// The MCP servers a workspace connects to.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct McpConfig {
-    /// Keyed by the name the workspace gives each server; the tools are
-    /// advertised under it.
-    #[serde(default)]
-    pub servers: BTreeMap<String, McpServer>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct McpServer {
-    /// Whether the workspace connects to this server. Off keeps the entry
-    /// without offering its tools.
-    #[serde(default = "yes")]
-    pub enabled: bool,
-    #[serde(flatten)]
-    pub transport: McpTransport,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "transport", rename_all = "snake_case")]
-pub enum McpTransport {
-    /// A local server the workspace starts and speaks to over its stdio.
-    Stdio {
-        command: String,
-        #[serde(default)]
-        args: Vec<String>,
-        #[serde(default)]
-        env: BTreeMap<String, String>,
-    },
-    /// A remote server reached over the MCP Streamable HTTP transport.
-    Http {
-        url: String,
-        #[serde(default)]
-        headers: BTreeMap<String, String>,
-    },
 }
 
 /// An external source the workspace runs: a process fed by some input (an IM
@@ -291,47 +235,6 @@ pub enum Modality {
     Image,
 }
 
-impl McpConfig {
-    /// Refuses entries that could never connect.
-    pub fn check(&self) -> Result<(), String> {
-        match mcp_issues(self).first() {
-            Some(issue) => Err(issue.message()),
-            None => Ok(()),
-        }
-    }
-}
-
-fn mcp_issues(mcp: &McpConfig) -> Vec<ConfigIssue> {
-    let mut issues = Vec::new();
-    for (name, server) in &mcp.servers {
-        if name.trim().is_empty() {
-            // An empty name is not a form the picker offers; nothing to code.
-            continue;
-        }
-        match &server.transport {
-            McpTransport::Stdio { command, .. } if command.trim().is_empty() => {
-                issues.push(ConfigIssue::McpCommandEmpty {
-                    server: name.clone(),
-                });
-            }
-            McpTransport::Http { url, .. } if url.trim().is_empty() => {
-                issues.push(ConfigIssue::McpUrlEmpty {
-                    server: name.clone(),
-                });
-            }
-            McpTransport::Http { url, .. }
-                if !url.starts_with("http://") && !url.starts_with("https://") =>
-            {
-                issues.push(ConfigIssue::McpUrlScheme {
-                    server: name.clone(),
-                });
-            }
-            _ => {}
-        }
-    }
-    issues
-}
-
 impl RideConfig {
     /// The provider serving a model, and the model, by the workspace's name for
     /// it.
@@ -387,46 +290,6 @@ mod tests {
         assert_eq!(model.config("fast").max_output_tokens, 8192);
         assert!(model.sees_images());
         assert!(config.model("slow").is_none());
-    }
-
-    #[test]
-    fn mcp_servers_read_both_transports() {
-        let config: RideConfig = serde_json::from_value(json!({
-            "mcp": {
-                "servers": {
-                    "fs": {
-                        "transport": "stdio",
-                        "command": "npx",
-                        "args": ["-y", "server-filesystem", "/tmp"],
-                        "env": { "TOKEN": "secret" }
-                    },
-                    "remote": {
-                        "enabled": false,
-                        "transport": "http",
-                        "url": "https://example.com/mcp",
-                        "headers": { "Authorization": "Bearer token" }
-                    }
-                }
-            }
-        }))
-        .unwrap();
-
-        assert!(config.mcp.check().is_ok());
-        let fs = &config.mcp.servers["fs"];
-        assert!(fs.enabled);
-        let McpTransport::Stdio { command, args, env } = &fs.transport else {
-            panic!("fs is stdio");
-        };
-        assert_eq!(command, "npx");
-        assert_eq!(args.len(), 3);
-        assert_eq!(env["TOKEN"], "secret");
-        assert!(!config.mcp.servers["remote"].enabled);
-
-        let empty: RideConfig = serde_json::from_value(json!({
-            "mcp": { "servers": { "broken": { "transport": "stdio", "command": "" } } }
-        }))
-        .unwrap();
-        assert!(empty.mcp.check().is_err());
     }
 
     #[test]

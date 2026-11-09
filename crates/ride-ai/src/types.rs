@@ -233,7 +233,7 @@ impl PromptDelta {
 }
 
 /// A tool as the model sees it. Names and descriptions are borrowed for
-/// built-ins and owned for tools discovered from elsewhere (MCP servers).
+/// built-ins and owned for tools offered from elsewhere.
 #[derive(Debug, Clone)]
 pub struct Tool {
     pub name: Cow<'static, str>,

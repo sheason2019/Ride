@@ -347,9 +347,9 @@ void main() {
   ) async {
     await _pump(tester, {
       'kind': 'tool',
-      'name': 'mcp_video',
-      'verb': 'mcp',
-      'category': 'mcp',
+      'name': 'bash',
+      'verb': 'run',
+      'category': 'plain',
       'target': 'video',
       'arguments': '{\n  "video_url": "https://example.com/a.mp4",\n  "frames": 8\n}',
       'output': 'the frames say it is dusk',

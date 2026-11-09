@@ -18,7 +18,7 @@ pub(crate) mod stories;
 
 use crate::agent_runtime::{AgentRuntime, Settings};
 use crate::config::RideConfig;
-use crate::connectors::{Connectors, McpTool};
+use crate::connectors::Connectors;
 use crate::error::RideError;
 use crate::store::Store;
 use crate::tools::{self, Offered};
@@ -45,7 +45,7 @@ pub struct Ride {
     pub(crate) store: Store,
     /// The tools an agent is offered.
     tools: Offered,
-    /// The external connectors (MCP servers, inbox sources), supervised and
+    /// The external connectors (inbox sources), supervised and
     /// followed from the config.
     connectors: Connectors,
     /// Where a dispatch call may run, by name: the workspace's, not an
@@ -80,7 +80,6 @@ impl Ride {
         offered: impl FnOnce(Weak<Ride>) -> Offered,
     ) -> Result<Arc<Self>, RideError> {
         let store = Store::new(&root);
-        let mcp_config = config.mcp.clone();
         let sources_config = config.sources.clone();
         let ride = Arc::new_cyclic(|me| {
             let host = offered(me.clone());
@@ -98,23 +97,17 @@ impl Ride {
                 me: me.clone(),
             }
         });
-        ride.connectors.reconcile(mcp_config, sources_config);
+        ride.connectors.reconcile(sources_config);
         Ok(ride)
     }
 
     /// Agents run on `config` from their next loop on. An agent whose model
     /// `config` no longer has is refused a loop.
     pub fn reload(&self, config: RideConfig) {
-        let mcp = config.mcp.clone();
         let sources = config.sources.clone();
         self.settings.reload(config);
-        self.connectors.reconcile(mcp, sources);
+        self.connectors.reconcile(sources);
         let _ = self.reloads.send(());
-    }
-
-    /// The MCP tools a top-level agent may be offered.
-    pub(crate) fn mcp_tools(&self) -> Vec<McpTool> {
-        self.connectors.mcp_tools()
     }
 }
 
