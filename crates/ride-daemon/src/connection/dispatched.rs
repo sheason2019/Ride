@@ -12,7 +12,7 @@
 use super::{Call, Connections};
 use crate::tools::MAX_TIMEOUT;
 use futures::stream::{self, BoxStream, StreamExt};
-use ride_runtime::DispatchAnchors;
+use ride_runtime::MachineUrl;
 use ride_runtime::tools::{Caller, Tool, ToolEvent};
 use schemars::schema::{InstanceType, Metadata, Schema, SchemaObject};
 use serde_json::Value;
@@ -23,30 +23,23 @@ use std::time::Duration;
 const BUDGET: Duration = MAX_TIMEOUT.saturating_add(Duration::from_secs(10));
 
 /// The input field that names where a call runs.
-pub(crate) const ANCHOR_FIELD: &str = "dispatch_anchor";
+pub(crate) const TARGET_FIELD: &str = "machine";
 
 pub(crate) struct Dispatched {
     spec: ride_ai::Tool,
     connections: Connections,
-    anchors: Option<DispatchAnchors>,
     caller: Caller,
 }
 
 impl Dispatched {
-    /// `tool`, offered to `caller`, taking a `dispatch_anchor` beside its own
-    /// input.
-    pub fn new(
-        tool: &dyn Tool,
-        connections: Connections,
-        anchors: Option<DispatchAnchors>,
-        caller: Caller,
-    ) -> Self {
+    /// `tool`, offered to `caller`, taking the machine URL it runs at beside
+    /// its own input.
+    pub fn new(tool: &dyn Tool, connections: Connections, caller: Caller) -> Self {
         let mut spec = tool.spec();
         place(&mut spec.input_schema);
         Self {
             spec,
             connections,
-            anchors,
             caller,
         }
     }
@@ -58,45 +51,45 @@ impl Tool for Dispatched {
     }
 
     fn call(&self, mut input: Value) -> BoxStream<'_, ToolEvent> {
-        let named = match input.as_object_mut().and_then(|o| o.remove(ANCHOR_FIELD)) {
-            None | Some(Value::Null) => None,
-            Some(Value::String(name)) if !name.trim().is_empty() => Some(name.trim().to_string()),
+        let named = input.as_object_mut().and_then(|o| o.remove(TARGET_FIELD));
+        let target = match named {
+            Some(Value::String(text)) => text,
             Some(_) => {
-                let wrong = format!("`{ANCHOR_FIELD}` 是一个锚点名，来自 `dispatch_anchors`");
-                return failed(wrong);
+                return failed(format!(
+                    "`{TARGET_FIELD}` 是一个机器 URL：`<machine-code>@<random-id>:<path>`"
+                ));
+            }
+            None => {
+                return failed(format!(
+                    "这个工具需要 `{TARGET_FIELD}`：给出机器 URL，形如 `mq7f3a@a1b2:/a/dir`"
+                ));
             }
         };
-        let Some(name) = named else {
-            let missing =
-                format!("这个工具需要 `{ANCHOR_FIELD}`：给出 `dispatch_anchors` 里列出的锚点名");
-            return failed(missing);
+        let machine = match MachineUrl::parse(&target) {
+            Ok(machine) => machine,
+            Err(err) => return failed(err),
         };
-        let anchors = self.anchors.clone();
         let connections = self.connections.clone();
         let caller = self.caller.clone();
         let tool = self.spec.name.to_string();
         Box::pin(
             stream::once(async move {
-                let Some(anchors) = anchors else {
-                    return failed("the anchors are unavailable".to_string());
-                };
-                let Some(anchor) = anchors.get(&name).await else {
-                    let unknown = format!("没有锚点 `{name}`：先用 `dispatch_anchors` 设定");
-                    return failed(unknown);
-                };
                 let mut caller = caller;
-                caller.cwd = Some(anchor.cwd.clone().into());
+                // A URL that names no path leaves the connection's own
+                // directory to serve, which is the one the call was made in.
+                if !machine.path.is_empty() {
+                    caller.cwd = Some(machine.path.clone().into());
+                }
                 let call = Call {
                     caller,
                     tool,
                     input,
                 };
                 // Where a call goes is one rule for every machine, the
-                // daemon's own included: the live feed of the machine the
-                // anchor names. Output arrives as it happens; the answer
-                // ends it.
+                // daemon's own included: the live connection the URL names.
+                // Output arrives as it happens; the answer ends it.
                 connections
-                    .dispatch(&anchor.machine, call, BUDGET)
+                    .dispatch(&machine.connection, call, BUDGET)
                     .map(ToolEvent::from)
                     .boxed()
             })
@@ -115,12 +108,14 @@ fn place(schema: &mut Schema) {
     let Schema::Object(object) = schema else {
         return;
     };
-    let anchor = SchemaObject {
+    let target = SchemaObject {
         instance_type: Some(InstanceType::String.into()),
         metadata: Some(Box::new(Metadata {
             description: Some(
-                "用哪个锚点执行：`dispatch_anchors` 设过的名字。锚点自带机器与目录。\
-                 锚点绑定的机器断线时它就不可用，直到那台机器重新上线。"
+                "在哪里执行，写成一个机器 URL：`<machine-code>@<random-id>:<machine-path>`，\
+                 例如 `mq7f3a@a1b2:/home/user/work`。`machine-code` 是机器自己的短码，\
+                 `random-id` 指定那台机器上的哪个连接，`machine-path` 是执行的目录（可省略，\
+                 省则用连接的当前目录）。可用的机器与连接由 `machines` 列出。"
                     .into(),
             ),
             ..Default::default()
@@ -130,15 +125,14 @@ fn place(schema: &mut Schema) {
     object
         .object()
         .properties
-        .insert(ANCHOR_FIELD.into(), Schema::Object(anchor));
-    object.object().required.insert(ANCHOR_FIELD.to_string());
+        .insert(TARGET_FIELD.into(), Schema::Object(target));
+    object.object().required.insert(TARGET_FIELD.to_string());
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::connection::{Attachment, serve_feed};
-    use ride_runtime::Anchor;
 
     fn caller() -> Caller {
         Caller {
@@ -150,18 +144,14 @@ mod tests {
         }
     }
 
-    /// The dispatch tool `name`, over `anchors`, reaching `connections`.
-    async fn dispatched(
-        name: &str,
-        connections: Connections,
-        anchors: &DispatchAnchors,
-    ) -> Dispatched {
+    /// The dispatch tool `name`, reaching `connections`.
+    fn dispatched(name: &str, connections: Connections) -> Dispatched {
         let tools = crate::tools::dispatch_tools(&caller());
         let tool = tools
             .iter()
             .find(|tool| tool.spec().name == name)
             .expect("the tool is offered");
-        Dispatched::new(tool.as_ref(), connections, Some(anchors.clone()), caller())
+        Dispatched::new(tool.as_ref(), connections, caller())
     }
 
     fn keys(schema: &Value, field: &str) -> Vec<String> {
@@ -177,24 +167,26 @@ mod tests {
         keys
     }
 
+    /// Every dispatch tool says where it runs, and says it always: a call
+    /// that names no machine names no place.
     #[test]
-    fn every_dispatch_tool_names_its_anchor() {
+    fn every_dispatch_tool_names_its_machine() {
         let caller = caller();
         for tool in crate::tools::dispatch_tools(&caller) {
             let schema = serde_json::to_value(
-                Dispatched::new(tool.as_ref(), Connections::default(), None, caller.clone())
+                Dispatched::new(tool.as_ref(), Connections::default(), caller.clone())
                     .spec()
                     .input_schema,
             )
             .unwrap();
             assert!(
-                keys(&schema, "properties").contains(&ANCHOR_FIELD.to_string()),
-                "{} takes no anchor",
+                keys(&schema, "properties").contains(&TARGET_FIELD.to_string()),
+                "{} takes no machine",
                 tool.spec().name
             );
             assert!(
-                keys(&schema, "required").contains(&ANCHOR_FIELD.to_string()),
-                "{} does not require an anchor",
+                keys(&schema, "required").contains(&TARGET_FIELD.to_string()),
+                "{} does not require a machine",
                 tool.spec().name
             );
         }
@@ -211,128 +203,100 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_call_naming_no_anchor_fails_before_it_is_placed() {
-        let temp = tempfile::tempdir().unwrap();
-        let anchors = DispatchAnchors::load(temp.path()).await;
-        let tool = dispatched("bash", Connections::default(), &anchors).await;
+    async fn a_call_naming_no_machine_fails_before_it_is_placed() {
+        let tool = dispatched("bash", Connections::default());
         let err = answer(&tool, serde_json::json!({ "command": "echo hi" }))
             .await
             .unwrap_err();
-        assert!(err.to_string().contains(ANCHOR_FIELD), "{err}");
+        assert!(err.to_string().contains(TARGET_FIELD), "{err}");
     }
 
+    /// A name of a machine alone is not a place: the connection has to be
+    /// said too, so two clients of one machine are told apart.
     #[tokio::test]
-    async fn a_call_naming_an_unknown_anchor_fails_by_its_name() {
-        let temp = tempfile::tempdir().unwrap();
-        let anchors = DispatchAnchors::load(temp.path()).await;
-        let tool = dispatched("bash", Connections::default(), &anchors).await;
+    async fn a_call_naming_no_connection_fails_before_it_is_placed() {
+        let tool = dispatched("bash", Connections::default());
         let err = answer(
             &tool,
-            serde_json::json!({ "command": "echo hi", "dispatch_anchor": "nowhere" }),
+            serde_json::json!({ "command": "echo hi", "machine": "mq7f3a" }),
         )
         .await
         .unwrap_err();
-        assert!(err.to_string().contains("nowhere"), "{err}");
+        assert!(err.to_string().contains("connection"), "{err}");
     }
 
     #[tokio::test]
-    async fn a_call_runs_in_the_directory_its_anchor_names() {
+    async fn a_call_runs_in_the_directory_its_url_names() {
         let temp = tempfile::tempdir().unwrap();
         let work = temp.path().join("work");
         std::fs::create_dir(&work).unwrap();
         let connections = Connections::default();
-        let _feed = serve_feed(&connections, "c1", Some("m1"), "/elsewhere", "/home");
-        let anchors = DispatchAnchors::load(temp.path()).await;
-        anchors
-            .set(
-                "work",
-                Anchor {
-                    machine: "m1".into(),
-                    cwd: work.display().to_string(),
-                },
-            )
-            .await
-            .unwrap();
-        let tool = dispatched("bash", connections, &anchors).await;
-        let blocks = answer(
+        let _feed = serve_feed(&connections, "a1b2", Some("mq7f3a"), "/elsewhere", "/home");
+        let tool = dispatched("bash", connections);
+        let url = format!("mq7f3a@a1b2:{}", work.display());
+        let answer = answer(
             &tool,
-            serde_json::json!({ "command": "pwd", "dispatch_anchor": "work" }),
+            serde_json::json!({ "command": "pwd", "machine": url }),
         )
         .await
         .unwrap();
-        let text = serde_json::to_string(&blocks).unwrap();
-        // The tool runs on the test host's own shell at the anchor's
-        // directory: the connection serves the call here.
+        let text = serde_json::to_string(&answer).unwrap();
+        // The tool runs on the test host's own shell at the URL's directory:
+        // the connection serves the call here.
         assert!(text.contains(&work.display().to_string()), "{text}");
     }
 
+    /// A URL with no path runs where that connection already works, which is
+    /// the directory the call was made from.
     #[tokio::test]
-    async fn an_anchor_whose_machine_is_offline_fails_the_call() {
-        let temp = tempfile::tempdir().unwrap();
+    async fn a_url_without_a_path_runs_where_the_connection_works() {
         let connections = Connections::default();
-        let feed: Attachment = serve_feed(&connections, "c1", Some("m1"), "/work", "/home");
-        let anchors = DispatchAnchors::load(temp.path()).await;
-        anchors
-            .set(
-                "work",
-                Anchor {
-                    machine: "m1".into(),
-                    cwd: "/work".into(),
-                },
+        let _feed = serve_feed(&connections, "a1b2", Some("mq7f3a"), "/", "/home");
+        let tool = dispatched("bash", connections);
+        assert!(
+            answer(
+                &tool,
+                serde_json::json!({ "command": "echo hi", "machine": "mq7f3a@a1b2" }),
             )
             .await
-            .unwrap();
-        let tool = dispatched("bash", connections.clone(), &anchors).await;
+            .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_machine_that_is_offline_fails_the_call() {
+        let connections = Connections::default();
+        let feed: Attachment = serve_feed(&connections, "a1b2", Some("mq7f3a"), "/work", "/home");
+        let tool = dispatched("bash", connections.clone());
         drop(feed);
         let err = answer(
             &tool,
-            serde_json::json!({ "command": "echo hi", "dispatch_anchor": "work" }),
+            serde_json::json!({ "command": "echo hi", "machine": "mq7f3a@a1b2:/work" }),
         )
         .await
         .unwrap_err();
         assert!(err.to_string().contains("not online"), "{err}");
     }
 
+    /// Two clients of one machine are two connections, and the URL says which
+    /// one: a call follows the connection it names, not the machine's newest.
     #[tokio::test]
-    async fn an_anchor_follows_its_machine_to_a_new_connection() {
-        // The anchor names a machine, not a connection: a client that
-        // restarted draws a new connect id, declares the same machine, and
-        // the anchor's calls follow it without anyone setting it again.
-        let temp = tempfile::tempdir().unwrap();
-        let work = temp.path().join("work");
-        std::fs::create_dir(&work).unwrap();
+    async fn a_url_picks_the_connection_it_names() {
         let connections = Connections::default();
-        let first = serve_feed(&connections, "c1", Some("m1"), "/elsewhere", "/home");
-        let anchors = DispatchAnchors::load(temp.path()).await;
-        anchors
-            .set(
-                "work",
-                Anchor {
-                    machine: "m1".into(),
-                    cwd: work.display().to_string(),
-                },
-            )
-            .await
-            .unwrap();
-        let tool = dispatched("bash", connections.clone(), &anchors).await;
-        assert!(
-            answer(
-                &tool,
-                serde_json::json!({ "command": "echo hi", "dispatch_anchor": "work" }),
-            )
-            .await
-            .is_ok()
-        );
-
-        drop(first);
-        let _second = serve_feed(&connections, "c2", Some("m1"), "/elsewhere", "/home");
-        assert!(
-            answer(
-                &tool,
-                serde_json::json!({ "command": "echo hi", "dispatch_anchor": "work" }),
-            )
-            .await
-            .is_ok()
-        );
+        let _first = serve_feed(&connections, "a1b2", Some("mq7f3a"), "/work", "/home");
+        let _second = serve_feed(&connections, "c3d4", Some("mq7f3a"), "/work", "/home");
+        let tool = dispatched("bash", connections.clone());
+        for connection in ["a1b2", "c3d4"] {
+            let url = format!("mq7f3a@{connection}");
+            assert!(
+                answer(
+                    &tool,
+                    serde_json::json!({ "command": "echo hi", "machine": url })
+                )
+                .await
+                .is_ok(),
+                "the call follows `{connection}`"
+            );
+        }
     }
 }

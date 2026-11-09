@@ -39,7 +39,6 @@ const SERVER_TIPS: &str = "运行这个 workspace 的服务器本身也是一台
 pub(crate) fn offered(ride: Weak<Ride>, connections: Connections) -> Offered {
     Arc::new(move |caller: Caller, updates| {
         let upgraded = ride.upgrade();
-        let anchors = upgraded.as_ref().map(|ride| ride.anchors());
         let media_ride = upgraded
             .as_ref()
             .map_or_else(|| ride.clone(), |ride| Arc::downgrade(ride));
@@ -51,12 +50,8 @@ pub(crate) fn offered(ride: Weak<Ride>, connections: Connections) -> Offered {
                     && (name != INSTRUCTIONS_TOOL || (!caller.narrator && !caller.subagent))
             })
             .map(|tool| {
-                let dispatched = Dispatched::new(
-                    tool.as_ref(),
-                    connections.clone(),
-                    anchors.clone(),
-                    caller.clone(),
-                );
+                let dispatched =
+                    Dispatched::new(tool.as_ref(), connections.clone(), caller.clone());
                 ride_runtime::tools::in_place(Box::new(dispatched), updates.clone())
             })
             .collect();
