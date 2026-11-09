@@ -50,7 +50,6 @@
   "deleteStory": "删除故事",
   "deleteStoryTitle": "删除 {name}？",
   "deleteStoryBody": "这个故事、它的全部存档，以及其中的角色表和对话都会被删除，且无法撤销。",
-  "waitingForAnswer": "等待回答",
   "deleteAgent": "删除 Agent",
   "deleteAgentTitle": "删除 {name}？",
   "deleteAgentBody": "Agent 及其对话将被删除。",

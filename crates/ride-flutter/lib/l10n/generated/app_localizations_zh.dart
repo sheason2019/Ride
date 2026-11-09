@@ -170,9 +170,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get deleteStoryBody => '这个故事、它的全部存档，以及其中的角色表和对话都会被删除，且无法撤销。';
 
   @override
-  String get waitingForAnswer => '等待回答';
-
-  @override
   String get deleteAgent => '删除 Agent';
 
   @override

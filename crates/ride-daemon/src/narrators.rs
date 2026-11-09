@@ -56,9 +56,6 @@ pub struct NarratorInfo {
     /// When the save last did something, else when it was made: the time a
     /// card reads.
     pub seen_at: chrono::DateTime<chrono::Utc>,
-    /// Whether the Narrator's run waits on a question for the user.
-    #[serde(default)]
-    pub question: bool,
     /// Whether a run is in flight, and how a stopped one ended.
     #[serde(default)]
     pub busy: bool,
@@ -80,7 +77,7 @@ pub struct NarratorInfo {
 impl NarratorInfo {
     /// What a listing row says it is doing.
     pub fn state_label(&self) -> &'static str {
-        crate::agents::state_label(&self.status, self.question)
+        crate::agents::state_label(&self.status)
     }
 
     pub async fn read(workspace: &Ride, record: agents::Model) -> Result<Self, RideError> {
@@ -109,7 +106,6 @@ impl NarratorInfo {
             status_label: run.status_label,
             status: run.status,
             seen_at: run.seen_at,
-            question: narrator.has_questions(),
             characters: workspace
                 .narrator_characters(&record.id)
                 .await?

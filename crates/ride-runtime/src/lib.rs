@@ -4,7 +4,6 @@
 //! no UI.
 
 mod agent_runtime;
-pub mod ask;
 pub mod config;
 mod connectors;
 pub mod docs;

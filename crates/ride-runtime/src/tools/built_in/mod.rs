@@ -3,7 +3,6 @@
 //! uses during play.
 
 mod archive;
-mod ask;
 pub(super) mod characters;
 mod instructions;
 mod logs;
@@ -23,9 +22,9 @@ use std::sync::Arc;
 pub struct NoInput {}
 
 /// The built-in tools, made for the caller `context` names. Every agent gets
-/// the common ones; a Narrator adds its Story tools, and `ask` decides
-/// whether a person can be waited on.
-pub(super) fn tools(context: Context, ask: bool) -> Vec<Box<dyn Tool>> {
+/// the common ones; a Narrator adds its Story tools, and a person's own
+/// agent the Story it writes.
+pub(super) fn tools(context: Context) -> Vec<Box<dyn Tool>> {
     let narrator = context.narrator;
     let personal = !narrator && !context.subagent;
     let context = Arc::new(context);
@@ -50,11 +49,8 @@ pub(super) fn tools(context: Context, ask: bool) -> Vec<Box<dyn Tool>> {
             Box::new(logs::Log(context.clone())),
         ];
         tools.extend(story_tools);
-    } else if ask {
+    } else if personal {
         tools.push(Box::new(story::Story(context.clone())));
-    }
-    if ask {
-        tools.push(Box::new(ask::AskUser(context)));
     }
     tools
 }

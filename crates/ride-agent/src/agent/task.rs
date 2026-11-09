@@ -153,7 +153,7 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
     /// summary it was writing ends cut, as interrupted. Then the tool calls
     /// the history leaves unanswered are answered, but `waiting`: one left
     /// for a result still to come, as a question the user answers does.
-    pub(super) async fn recover(&mut self, waiting: Option<&str>) -> Result<(), AgentError> {
+    pub(super) async fn recover(&mut self) -> Result<(), AgentError> {
         if (self.history.last()).is_some_and(|entry| entry.state == State::Writing) {
             let mut cut = self.history.pop().expect("the history has a head");
             // A thought already going when the process left ends here: left
@@ -165,10 +165,7 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
             self.settle(cut).await?;
             self.append(Body::Notice(Notice::Interrupted), None).await?;
         }
-        match waiting {
-            Some(_) => Ok(()),
-            None => self.answer_owed().await,
-        }
+        self.answer_owed().await
     }
 
     /// Answers, as interrupted, the tool calls the history leaves

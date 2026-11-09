@@ -264,27 +264,6 @@ fn matches(filter: &LogFilter, id: &str, kind: &str, title: &str, body: &str) ->
     true
 }
 
-/// Writes the automatic log of a player's choice into the save's document.
-/// The caller owns the `changes` signal.
-pub(crate) async fn append_choice(
-    history: &crate::agent_runtime::History,
-    title: &str,
-    body: &str,
-) -> Result<(), RideError> {
-    history
-        .append_log(&LogEntry {
-            id: Uuid::now_v7().to_string(),
-            character_id: None,
-            character_name: None,
-            kind: LogKind::Choice.as_str().to_string(),
-            title: title.to_string(),
-            body: body.to_string(),
-            source: LogSource::Choice.as_str().to_string(),
-            created_at: Utc::now(),
-        })
-        .await
-}
-
 /// One page of `entries`, newest first, as `filter` asks for it: what the
 /// daemon serves and what a client reads from its own copy come to the same.
 pub fn page_of(entries: Vec<LogEntry>, filter: &LogFilter) -> LogPage {

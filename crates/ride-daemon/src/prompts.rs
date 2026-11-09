@@ -602,11 +602,10 @@ impl Replica {
         let mut stamp = String::new();
         let _ = write!(
             stamp,
-            "{}|{}|{}|{}|",
+            "{}|{}|{}|",
             self.view.inbox_count(),
             self.row_len(),
-            self.status().is_busy(),
-            self.view.waiting().is_some()
+            self.status().is_busy()
         );
         stamp
     }
@@ -615,17 +614,9 @@ impl Replica {
     pub fn live_data(&self) -> LiveData {
         LiveData {
             inbox: self.inbox(),
-            waiting: self.view.waiting(),
             busy: self.status().is_busy(),
             started: self.row_len() > 0,
             menu: crate::commands::Menu::default(),
-        }
-    }
-
-    /// What a row draws of the live state beside it.
-    pub fn running(&self) -> crate::view::Running {
-        crate::view::Running {
-            waiting: self.view.waiting().is_some(),
         }
     }
 
@@ -902,8 +893,6 @@ pub struct LiveData {
     /// The inbox as a screen lists it: without the prompts an idle agent is
     /// already taking in.
     pub inbox: Vec<crate::view::InboxLine>,
-    /// The question the agent waits on, when one does.
-    pub waiting: Option<String>,
     /// Whether a run is in flight.
     pub busy: bool,
     /// Whether the conversation has a row already: a Story's stage.
@@ -1239,7 +1228,6 @@ impl Prompts {
         // is a record from the moment its call starts, so nothing is read
         // beside the document.
         let answers = crate::view::answers(crate::view::record_results(&records));
-        let running = replica.running();
         let paths = media_paths(&records);
         // The sizes come from the media files this client keeps: a picture's
         // pixels are the file's, not a field the conversation carries.
@@ -1247,7 +1235,7 @@ impl Prompts {
         let kinds = self.held_kinds(agent, &paths);
         let (record, _) = records.split_first()?;
         Some(crate::view::row(
-            record, &answers, index, len, &running, &sizes, &kinds, avatars,
+            record, &answers, index, len, &sizes, &kinds, avatars,
         ))
     }
 
@@ -1612,14 +1600,6 @@ mod tests {
         // what the copy holds, and nothing beside it keeps a second list.
         assert!(history.inbox().is_empty());
         assert_eq!(history.live_data().inbox, history.inbox());
-    }
-
-    #[test]
-    fn a_screen_carries_the_live_state_as_it_is() {
-        let history = history_of(&[]);
-        history.view().set_waiting(Some("q1"));
-        let live = history.live_data();
-        assert_eq!(live.waiting.as_deref(), Some("q1"));
     }
 
     /// One reply, counted: a text increment and a finish, as an endpoint

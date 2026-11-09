@@ -513,7 +513,6 @@ impl State {
                 info.busy = false;
                 info.failed = None;
                 info.interrupted = false;
-                info.question = false;
                 narrators.push(info);
             } else if let Some(mut info) = read_row::<AgentInfo>(&dir.join("agent.json")) {
                 if info.record.is_narrator() {
@@ -530,7 +529,6 @@ impl State {
                 info.busy = false;
                 info.failed = None;
                 info.interrupted = false;
-                info.question = false;
                 agents.push(info);
             }
         }

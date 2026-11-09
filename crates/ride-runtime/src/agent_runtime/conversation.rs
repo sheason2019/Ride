@@ -1155,26 +1155,6 @@ impl Conversation {
         Ok(())
     }
 
-    /// The question the agent waits on, when one does.
-    pub fn waiting(&self) -> Option<String> {
-        string_at(&self.doc.get_map(STATE), "waiting")
-    }
-
-    /// Writes the question the agent waits on into the document, or clears it.
-    pub fn set_waiting(&self, waiting: Option<&str>) {
-        let held = self.doc.get_map(STATE);
-        if string_at(&held, "waiting").as_deref() == waiting {
-            return;
-        }
-        let changed = match waiting {
-            Some(id) => held.insert("waiting", id),
-            None => held.delete("waiting"),
-        };
-        if changed.is_ok() {
-            self.doc.commit();
-        }
-    }
-
     /// Where the message `id` stands in the inbox, when it is there.
     fn inbox_position(&self, id: &str) -> Option<usize> {
         inbox_position_of(&self.doc, id)

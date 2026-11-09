@@ -80,7 +80,6 @@ impl Context {
 /// common built-ins, plus the Story tools its role adds.
 pub(crate) fn offered(ride: Weak<Ride>, host: Offered) -> Offered {
     Arc::new(move |caller: Caller, updates| {
-        let ask = !caller.subagent;
         let wants_mcp = !caller.subagent && !caller.narrator;
         let agent_id = caller.agent_id.clone();
         let context = Context {
@@ -99,7 +98,7 @@ pub(crate) fn offered(ride: Weak<Ride>, host: Offered) -> Offered {
             );
         }
         tools.extend(
-            built_in::tools(context, ask)
+            built_in::tools(context)
                 .into_iter()
                 .map(|tool| in_place(tool, updates.clone())),
         );
@@ -179,19 +178,6 @@ fn has_image(content: &[ContentBlock]) -> bool {
     })
 }
 
-tokio::task_local! {
-    /// The id of the tool call being run: a tool that outlives its own answer
-    /// — `ask_user` waits for the user — names what it asked by the call the
-    /// model made, so the name a client holds is the same before and after a
-    /// restart reads the call back from the document.
-    static CALL_ID: String;
-}
-
-/// The id of the tool call this task is running, when it runs one.
-pub(crate) fn call_id() -> Option<String> {
-    CALL_ID.try_with(|id| id.clone()).ok()
-}
-
 /// `tool`, run in place for an agent whose `history` records what it prints.
 pub fn in_place(tool: Box<dyn Tool>, history: History) -> Box<dyn ride_agent::Tool> {
     Box::new(InPlace { tool, history })
@@ -209,26 +195,24 @@ impl ride_agent::Tool for InPlace {
 
     fn call(&self, id: &str, input: Value) -> BoxFuture<'_, Answer> {
         let tool_use_id = id.to_string();
-        let scoped = tool_use_id.clone();
-        CALL_ID
-            .scope(scoped, async move {
-                let mut events = self.tool.call(input);
-                while let Some(event) = events.next().await {
-                    match event {
-                        ToolEvent::OutputDelta(delta) => {
-                            let more = match &delta {
-                                ToolOutputDelta::Stdout(chunk) | ToolOutputDelta::Stderr(chunk) => {
-                                    chunk
-                                }
-                            };
-                            let _ = self.history.draft_output(&tool_use_id, more);
-                        }
-                        ToolEvent::Done(answer) => return answer,
+        async move {
+            let mut events = self.tool.call(input);
+            while let Some(event) = events.next().await {
+                match event {
+                    ToolEvent::OutputDelta(delta) => {
+                        let more = match &delta {
+                            ToolOutputDelta::Stdout(chunk) | ToolOutputDelta::Stderr(chunk) => {
+                                chunk
+                            }
+                        };
+                        let _ = self.history.draft_output(&tool_use_id, more);
                     }
+                    ToolEvent::Done(answer) => return answer,
                 }
-                Err("the tool ended without an answer".into())
-            })
-            .boxed()
+            }
+            Err("the tool ended without an answer".into())
+        }
+        .boxed()
     }
 }
 
@@ -254,18 +238,6 @@ mod tests {
             subagent: false,
             narrator: true,
         }
-    }
-
-    #[tokio::test]
-    async fn a_tool_run_names_its_own_call() {
-        // The name `ask_user` records a question under is the call's, so a
-        // restart that reads the call back answers to the same name a
-        // client's card already holds.
-        let named = CALL_ID
-            .scope("call_7".to_string(), async { call_id() })
-            .await;
-        assert_eq!(named.as_deref(), Some("call_7"));
-        assert_eq!(call_id(), None, "a task outside a call names no call");
     }
 
     #[tokio::test]

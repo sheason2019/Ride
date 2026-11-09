@@ -398,12 +398,6 @@ abstract class AppLocalizations {
   /// **'The story, every save it holds, and their casts and conversations are removed. This cannot be undone.'**
   String get deleteStoryBody;
 
-  /// No description provided for @waitingForAnswer.
-  ///
-  /// In en, this message translates to:
-  /// **'Waiting for an answer'**
-  String get waitingForAnswer;
-
   /// No description provided for @deleteAgent.
   ///
   /// In en, this message translates to:

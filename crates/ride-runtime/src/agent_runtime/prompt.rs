@@ -6,11 +6,10 @@
 //! it; the model reads it as a line before the prompt. A row and an entry turn
 //! into each other. System prompts are worked out, not kept.
 
-use crate::ask::AskUserInput;
 use crate::store::model;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ride_agent::{Body, Entry};
-use ride_ai::{ContentBlock, ImageSource, Role};
+use ride_ai::{ContentBlock, ImageSource};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
@@ -280,42 +279,6 @@ fn read(sender: Option<&SenderInfo>, content: &[ContentBlock]) -> Vec<ContentBlo
 pub(crate) fn entries(chain: &[model::prompts::Model]) -> Vec<Entry<SenderInfo>> {
     let start = chain.iter().rposition(compacts).unwrap_or(0);
     chain[start..].iter().map(entry).collect()
-}
-
-/// A question a history leaves waiting for the user, and the call it answers.
-pub(crate) struct Waiting {
-    pub tool_use_id: String,
-    pub questions: Vec<crate::ask::AskQuestion>,
-}
-
-/// The question `history` leaves waiting: an `ask_user` call, written whole,
-/// as the last call of the last prompt, its run cut off by its process.
-pub(crate) fn waiting(history: &[Entry<SenderInfo>]) -> Option<Waiting> {
-    let last = history
-        .iter()
-        .rev()
-        .find(|entry| ride_agent::render(entry).is_some())?;
-    if last.state != ride_agent::State::Done {
-        return None;
-    }
-    let Body::Provider(prompt) = &last.body else {
-        return None;
-    };
-    if prompt.role != Role::Assistant {
-        return None;
-    }
-    let call = (prompt.content.iter().rev()).find_map(|block| match block {
-        ContentBlock::ToolCall(call) => Some(call),
-        _ => None,
-    })?;
-    if call.name != "ask_user" {
-        return None;
-    }
-    let input: AskUserInput = serde_json::from_value(call.input.clone()).ok()?;
-    Some(Waiting {
-        tool_use_id: call.id.clone(),
-        questions: input.questions,
-    })
 }
 
 /// Whether `record` replaces everything before it: a summary written whole.

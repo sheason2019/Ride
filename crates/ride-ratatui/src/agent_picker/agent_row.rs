@@ -75,7 +75,6 @@ pub(crate) mod fixtures {
             context_label: None,
             seen_at: Default::default(),
             status_label: String::new(),
-            question: false,
         }
     }
 }

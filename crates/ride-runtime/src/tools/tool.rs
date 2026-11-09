@@ -15,8 +15,7 @@ pub struct Caller {
     pub agent_id: String,
     /// Whether the agent's model takes image input.
     pub vision: bool,
-    /// Whether the agent is a sub-agent. A sub-agent gets no `ask_user`: its
-    /// run would wait on a person its caller cannot show.
+    /// Whether the agent is a sub-agent: some tools are a person's own.
     #[serde(default)]
     pub subagent: bool,
     /// Whether the agent is a Story's Narrator: the same runtime and tools,

@@ -173,9 +173,6 @@ class AppLocalizationsEn extends AppLocalizations {
       'The story, every save it holds, and their casts and conversations are removed. This cannot be undone.';
 
   @override
-  String get waitingForAnswer => 'Waiting for an answer';
-
-  @override
   String get deleteAgent => 'Delete agent';
 
   @override

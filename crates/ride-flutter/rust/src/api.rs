@@ -1141,11 +1141,6 @@ impl PartView {
     }
 
     #[frb(sync)]
-    pub fn pending(&self) -> bool {
-        self.0.pending
-    }
-
-    #[frb(sync)]
     pub fn outcome(&self) -> Option<String> {
         self.0.outcome.clone()
     }

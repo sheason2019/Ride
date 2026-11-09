@@ -90,13 +90,6 @@ pub fn take_back_line(item: &ride_runtime::InboxItem) -> InboxLine {
             action: None,
             text: "/compact".into(),
         },
-        // An answer settles a question the run waits on, so it is taken in as
-        // it lands: there is never one to take back.
-        ride_runtime::InboxItem::Answered(_) => InboxLine {
-            kind: "answer".into(),
-            action: None,
-            text: String::new(),
-        },
     }
 }
 
@@ -181,11 +174,10 @@ pub struct ChatPart {
     pub height: Option<u32>,
     /// A file part's bytes, for the size a card shows beside its name.
     pub size: Option<u64>,
-    /// The questions an `ask_user` call asks.
+    /// The questions a call once asked.
     pub questions: Option<Vec<AskQuestionView>>,
     /// Whether the question waits at the conversation's end, and the run
     /// waits on this one.
-    pub pending: bool,
     /// How the call ended for the user: `answered`, `skipped` or `cancelled`.
     pub outcome: Option<String>,
     /// The answers the human gave, each naming its question's index.
@@ -202,15 +194,6 @@ impl ChatPart {
             ..Self::default()
         }
     }
-}
-
-/// What the live state says about the calls beside the rows: whether the run
-/// waits on a question now.
-#[derive(Debug)]
-pub struct Running {
-    /// Whether the run waits on a question now: the ask it belongs to is the
-    /// one a screen shows as pending.
-    pub waiting: bool,
 }
 
 /// The avatars a Narrator's cast gives, by the name a speech names.
@@ -339,7 +322,6 @@ pub fn row(
     answers: &HashMap<String, Value>,
     index: usize,
     len: usize,
-    running: &Running,
     sizes: &std::collections::HashMap<String, MediaStat>,
     kinds: &HashMap<String, &'static str>,
     avatars: &HashMap<String, String>,
@@ -397,7 +379,6 @@ pub fn row(
             &content,
             answers,
             last,
-            running,
             sizes,
             kinds,
             avatars,
@@ -409,7 +390,6 @@ pub fn row(
             &content,
             answers,
             last,
-            running,
             sizes,
             kinds,
             avatars,
@@ -449,7 +429,6 @@ fn answer_parts(
     content: &[Value],
     answers: &HashMap<String, Value>,
     last: bool,
-    running: &Running,
     sizes: &HashMap<String, MediaStat>,
     kinds: &HashMap<String, &'static str>,
     avatars: &HashMap<String, String>,
@@ -525,8 +504,6 @@ fn answer_parts(
                     let mut part = ChatPart::of("ask");
                     part.call = Some(call.to_string());
                     part.questions = Some(questions);
-                    let tail = last && last_call == Some(call);
-                    part.pending = running.waiting && tail && result.is_none();
                     if let Some(result) = result {
                         let answer = match tool_json(result) {
                             Value::Null if result["is_error"] == true => {
@@ -1273,14 +1250,12 @@ mod tests {
     type Answers = HashMap<String, Value>;
 
     fn shape(record: &prompts::Model, results: &[ToolResult], last: bool) -> ChatRow {
-        let running = Running { waiting: false };
         let answers: Answers = answers(results.iter());
         row(
             record,
             &answers,
             0,
             if last { 1 } else { 2 },
-            &running,
             &HashMap::new(),
             &HashMap::new(),
             &HashMap::new(),
@@ -1367,13 +1342,11 @@ mod tests {
         going.started_at = Some(since);
         let live_results = [going];
         let live_answers: Answers = answers(live_results.iter());
-        let running = Running { waiting: false };
         let live = row(
             &record,
             &live_answers,
             0,
             1,
-            &running,
             &HashMap::new(),
             &HashMap::new(),
             &HashMap::new(),
@@ -1391,7 +1364,6 @@ mod tests {
             &settled,
             0,
             1,
-            &running,
             &HashMap::new(),
             &HashMap::new(),
             &HashMap::new(),
@@ -1405,14 +1377,12 @@ mod tests {
     #[test]
     fn a_call_in_an_older_row_does_not_keep_ticking() {
         let record = model(1, Role::Assistant, vec![call("c1", "bash", json!({}))]);
-        let running = Running { waiting: false };
         let none = HashMap::new();
         let old = row(
             &record,
             &none,
             0,
             2,
-            &running,
             &HashMap::new(),
             &HashMap::new(),
             &HashMap::new(),
@@ -1525,14 +1495,12 @@ mod tests {
                 bytes: Some(8000),
             },
         )]);
-        let running = Running { waiting: false };
         let answered_map: Answers = answers(results.iter());
         let shaped = row(
             &record,
             &answered_map,
             0,
             1,
-            &running,
             &sizes,
             &HashMap::new(),
             &HashMap::new(),
@@ -1730,14 +1698,12 @@ mod tests {
                 }),
             ],
         );
-        let running = Running { waiting: false };
         let none: Answers = HashMap::new();
         let shaped = row(
             &record,
             &none,
             0,
             1,
-            &running,
             &HashMap::new(),
             &HashMap::new(),
             &HashMap::new(),
@@ -1822,13 +1788,11 @@ mod tests {
                 bytes: Some(1200),
             },
         )]);
-        let running = Running { waiting: false };
         let shaped = row(
             &record,
             &HashMap::new(),
             0,
             1,
-            &running,
             &sizes,
             &HashMap::new(),
             &HashMap::new(),
@@ -1887,13 +1851,11 @@ mod tests {
     fn a_sniffed_video_is_a_video_whatever_its_name() {
         let record = model(1, Role::Assistant, vec![text("![clip](asset:clips/a.bin)")]);
         let kinds = HashMap::from([("clips/a.bin".to_string(), "video/mp4")]);
-        let running = Running { waiting: false };
         let shaped = row(
             &record,
             &HashMap::new(),
             0,
             1,
-            &running,
             &HashMap::new(),
             &kinds,
             &HashMap::new(),
@@ -1927,7 +1889,6 @@ mod tests {
     #[test]
     fn a_result_without_moments_never_leaves_a_ticker_behind() {
         let record = model(1, Role::Assistant, vec![call("c1", "log", json!({}))]);
-        let running = Running { waiting: false };
         let results = [answered("c1", vec![])];
         let settled: Answers = answers(results.iter());
         let done = row(
@@ -1935,7 +1896,6 @@ mod tests {
             &settled,
             0,
             1,
-            &running,
             &HashMap::new(),
             &HashMap::new(),
             &HashMap::new(),

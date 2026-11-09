@@ -78,7 +78,6 @@
     }
   },
   "deleteStoryBody": "The story, every save it holds, and their casts and conversations are removed. This cannot be undone.",
-  "waitingForAnswer": "Waiting for an answer",
   "deleteAgent": "Delete agent",
   "deleteAgentTitle": "Delete {name}?",
   "@deleteAgentTitle": {

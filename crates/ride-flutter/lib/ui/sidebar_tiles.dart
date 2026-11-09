@@ -97,13 +97,11 @@ class AgentTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final theme = FluentTheme.of(context);
-    final accent = theme.accentColor.defaultBrushFor(theme.brightness);
     final id = '${agent['id']}';
     final name = '${agent['name'] ?? id}';
     final busy = ride.busyOf(id);
     final failed = '${agent['failed'] ?? ''}';
     final interrupted = agent['interrupted'] == true;
-    final waiting = agent['question'] == true;
     final description = '${agent['description'] ?? ''}'.trim();
     final avatar = '${agent['avatar'] ?? ''}'.trim();
     final muted = theme.resources.textFillColorSecondary;
@@ -182,17 +180,6 @@ class AgentTile extends StatelessWidget {
                   style: const TextStyle(fontSize: 13.5, height: 1),
                 ),
               ),
-              if (waiting) ...[
-                const SizedBox(width: 6),
-                Tooltip(
-                  message: l10n.waitingForAnswer,
-                  child: Icon(
-                    FluentIcons.status_circle_question_mark,
-                    size: 12,
-                    color: accent,
-                  ),
-                ),
-              ],
               if (when.isNotEmpty) ...[
                 const SizedBox(width: 8),
                 Text(when, style: TextStyle(fontSize: 11.5, color: muted)),

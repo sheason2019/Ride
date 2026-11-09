@@ -214,8 +214,6 @@ abstract class PartView implements RustOpaqueInterface {
 
   String? output();
 
-  bool pending();
-
   Object? questions();
 
   int referenceImages();

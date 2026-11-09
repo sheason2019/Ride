@@ -80,7 +80,6 @@ class FakePart implements rust.PartView {
     this.partHeight,
     this.partSize,
     this.partQuestions,
-    this.partPending = false,
     this.partOutcome,
     this.partAnswers,
     this.partSizes,
@@ -119,7 +118,6 @@ class FakePart implements rust.PartView {
   final int? partHeight;
   final BigInt? partSize;
   final Object? partQuestions;
-  final bool partPending;
   final String? partOutcome;
   final Object? partAnswers;
   final Object? partSizes;
@@ -218,9 +216,6 @@ class FakePart implements rust.PartView {
 
   @override
   Object? questions() => partQuestions;
-
-  @override
-  bool pending() => partPending;
 
   @override
   String? outcome() => partOutcome;
@@ -337,7 +332,6 @@ FakePart partOf(Map<String, dynamic> part) {
     partHeight: (part['height'] as num?)?.toInt(),
     partSize: part['size'] is num ? BigInt.from(part['size'] as num) : null,
     partQuestions: part['questions'],
-    partPending: part['pending'] == true,
     partOutcome: part['outcome'] as String?,
     partAnswers: part['answers'],
     partSizes: part['sizes'],

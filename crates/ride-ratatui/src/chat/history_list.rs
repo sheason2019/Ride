@@ -11,7 +11,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ride_ai::{Role, ToolResult};
 use ride_daemon::prompts::Replica;
-use ride_daemon::view::{self, ChatPart, ChatRow, Running};
+use ride_daemon::view::{self, ChatPart, ChatRow};
 use ride_runtime::store::model::prompts;
 use ride_runtime::{Prompt, State};
 
@@ -65,8 +65,6 @@ struct PlaceSlot {
     is_row: bool,
     /// Whether this record was rendered as the tail of the conversation.
     was_last: bool,
-    /// Whether the conversation was waiting on a question when this row was rendered.
-    was_waiting: bool,
     rendered: Option<RenderedRow>,
 }
 
@@ -275,8 +273,6 @@ impl HistoryList {
         if let Some(replica) = replica
             && total > 0
         {
-            let waiting = replica.view().waiting().is_some();
-            let running = Running { waiting };
             let is_story = self.is_story;
             let sizes = HashMap::new();
             let kinds = HashMap::new();
@@ -307,8 +303,6 @@ impl HistoryList {
                         total,
                         width,
                         is_story,
-                        waiting,
-                        &running,
                         &sizes,
                         &kinds,
                         &avatars,
@@ -331,8 +325,6 @@ impl HistoryList {
                         total,
                         width,
                         is_story,
-                        waiting,
-                        &running,
                         &sizes,
                         &kinds,
                         &avatars,
@@ -377,8 +369,6 @@ impl HistoryList {
                     total,
                     width,
                     is_story,
-                    waiting,
-                    &running,
                     &sizes,
                     &kinds,
                     &avatars,
@@ -558,8 +548,6 @@ fn ensure_slot_rendered(
     total: usize,
     width: usize,
     is_story: bool,
-    waiting: bool,
-    running: &Running,
     sizes: &HashMap<String, ride_daemon::media::MediaStat>,
     kinds: &HashMap<String, &'static str>,
     avatars: &HashMap<String, String>,
@@ -603,7 +591,6 @@ fn ensure_slot_rendered(
                     results,
                     is_row,
                     was_last: last,
-                    was_waiting: waiting,
                     rendered: None,
                 });
             }
@@ -617,18 +604,13 @@ fn ensure_slot_rendered(
     }
     let live_clock = slot.record.state == State::Writing
         || (last && slot.results.iter().any(|r| r.ended_at.is_none()));
-    if slot.rendered.is_none()
-        || slot.was_last != last
-        || (last && slot.was_waiting != waiting)
-        || live_clock
-    {
+    if slot.rendered.is_none() || slot.was_last != last || live_clock {
         let row_answers = view::answers(slot.results.iter());
         let row = view::row(
             &slot.record,
             &row_answers,
             index,
             total,
-            running,
             sizes,
             kinds,
             avatars,
@@ -649,7 +631,6 @@ fn ensure_slot_rendered(
             folds,
         ));
         slot.was_last = last;
-        slot.was_waiting = waiting;
     }
     slot.rendered.as_ref().map_or(0, |r| r.lines.len())
 }
@@ -877,9 +858,6 @@ fn tool_lines(part: &ChatPart, key: usize, width: usize, folds: &Folds<'_>) -> V
 
 /// A call's questions where the call stands.
 fn ask_lines(part: &ChatPart, width: usize) -> Vec<Line<'static>> {
-    if part.pending {
-        return Vec::new();
-    }
     let body = Style::new()
         .fg(crate::theme::TOOL_FG)
         .bg(crate::theme::TOOL_OK_BG);

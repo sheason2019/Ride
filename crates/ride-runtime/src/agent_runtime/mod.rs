@@ -21,7 +21,6 @@ pub use prompt::{
 };
 pub use settings::Settings;
 
-use crate::ask::{AskAnswer, AskQuestion, UserQuestion};
 use crate::error::RideError;
 use crate::ride::Ride;
 use crate::store::model::agents;
@@ -32,10 +31,10 @@ use journal::{Journal, Watchers};
 use ride_agent::{
     Agent, AgentConfig, AgentError, Ask, CompactionConfig, PlaceImage, ResolveImage, Status,
 };
-use ride_ai::{ContentBlock, Effort, ToolResult, Usage};
+use ride_ai::{ContentBlock, Effort, Usage};
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, Mutex as StdMutex, Weak};
-use tokio::sync::{broadcast, oneshot};
+use std::sync::{Arc, Weak};
+use tokio::sync::broadcast;
 use uuid::Uuid;
 
 /// How many updates a watcher of one agent may fall behind before it misses
@@ -52,24 +51,6 @@ pub enum AgentRuntimeEvent {
     Status(Status),
 }
 
-/// A question waiting for the user, and the way its answer reaches the run.
-struct PendingQuestion {
-    question: UserQuestion,
-    waiting: Waiting,
-}
-
-/// What an answer to a waiting question does.
-enum Waiting {
-    /// Reaches the tool call the live run waits in.
-    Live(oneshot::Sender<Vec<AskAnswer>>),
-    /// Goes on from an `ask_user` call a restart or a rollback left
-    /// unanswered, with the results of the turn's other calls kept.
-    Recovered {
-        tool_use_id: String,
-        retained: Vec<ToolResult>,
-    },
-}
-
 /// What waits in an agent's inbox.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
@@ -79,9 +60,6 @@ pub enum InboxItem {
     /// A control the host sends, apart from any user's words.
     Control(ControlAction),
     Compaction,
-    /// The answer to a question the run waits on: the tool result its call
-    /// names, handed to the run rather than recorded as something said.
-    Answered(ToolResult),
 }
 
 pub struct AgentRuntime {
@@ -97,8 +75,6 @@ pub struct AgentRuntime {
     agent: Agent<SenderInfo>,
     /// What the agent does, for its watchers.
     events: broadcast::Sender<AgentRuntimeEvent>,
-    /// Questions the run waits on, oldest first.
-    pending: Arc<StdMutex<Vec<PendingQuestion>>>,
     /// Subscription that listens for client wishes (`Interrupted`, `Compacting`)
     /// written into the conversation document.
     _wanted: loro::Subscription,
@@ -177,30 +153,7 @@ impl AgentRuntime {
             }
         };
         let seed = prompt::entries(&context);
-        let waiting = prompt::waiting(&seed);
-        let agent = Agent::spawn_waiting(
-            seed,
-            run_config,
-            journal,
-            watchers,
-            waiting.as_ref().map(|waiting| waiting.tool_use_id.as_str()),
-        )
-        .await?;
-        let pending: Vec<PendingQuestion> = waiting
-            .map(|waiting| PendingQuestion {
-                question: UserQuestion {
-                    id: waiting.tool_use_id.clone(),
-                    agent_id: id.to_string(),
-                    questions: waiting.questions,
-                },
-                waiting: Waiting::Recovered {
-                    tool_use_id: waiting.tool_use_id,
-                    retained: Vec::new(),
-                },
-            })
-            .into_iter()
-            .collect();
-        history.set_waiting(pending.first().map(|p| p.question.id.as_str()));
+        let agent = Agent::spawn(seed, run_config, journal, watchers).await?;
         let wanted = wanted(&agent, &history);
         Ok(Self {
             id: id.to_string(),
@@ -212,7 +165,6 @@ impl AgentRuntime {
             changes,
             agent,
             events,
-            pending: Arc::new(StdMutex::new(pending)),
             _wanted: wanted,
         })
     }
@@ -224,17 +176,6 @@ impl AgentRuntime {
     /// The id the workspace knows this agent by.
     pub fn id(&self) -> &str {
         &self.id
-    }
-
-    /// Syncs the waiting question id in the conversation document with `pending`.
-    fn sync_waiting(&self) {
-        let waiting = self
-            .pending
-            .lock()
-            .expect("questions lock poisoned")
-            .first()
-            .map(|p| p.question.id.clone());
-        self.history.set_waiting(waiting.as_deref());
     }
 
     /// What is written about the agent now.
@@ -296,7 +237,6 @@ impl AgentRuntime {
                 None
             };
         self.configure.config().await?;
-        self.skip_recovered().await?;
         if let Some(narrator) = narrator
             && narrator.archived
         {
@@ -316,14 +256,6 @@ impl AgentRuntime {
                 };
                 Ask::Control(narrator_control(action))
             }
-            InboxItem::Answered(result) => {
-                let call = result.tool_use_id.clone();
-                let answers = crate::ask::answers_of(&result);
-                return self
-                    .answer_question(&call, answers)
-                    .await
-                    .map(|()| as_id.to_string());
-            }
             InboxItem::Compaction => Ask::Compaction,
         };
         self.agent
@@ -335,9 +267,7 @@ impl AgentRuntime {
 
     /// Stops the agent's run, and waits until it has settled.
     pub async fn interrupt(&self) -> bool {
-        let interrupted = self.agent.interrupt().await;
-        self.drop_recovered();
-        interrupted
+        self.agent.interrupt().await
     }
 
     /// Drops queued inbox items the document no longer holds: what a
@@ -352,126 +282,6 @@ impl AgentRuntime {
     }
 
     /// Whether a question waits for the user.
-    pub fn has_questions(&self) -> bool {
-        !self
-            .pending
-            .lock()
-            .expect("questions lock poisoned")
-            .is_empty()
-    }
-
-    /// Asks the user `questions` and waits for one answer to all of them.
-    pub async fn ask_user(&self, questions: Vec<AskQuestion>) -> Result<Vec<AskAnswer>, RideError> {
-        let id = crate::tools::call_id().unwrap_or_else(|| Uuid::new_v4().to_string());
-        let question = UserQuestion {
-            id: id.clone(),
-            agent_id: self.id.clone(),
-            questions,
-        };
-        let (answer, answers) = oneshot::channel();
-        self.pending
-            .lock()
-            .expect("questions lock poisoned")
-            .push(PendingQuestion {
-                question,
-                waiting: Waiting::Live(answer),
-            });
-        self.sync_waiting();
-        let _ = self.changes.send(self.id.clone());
-
-        let guard = QuestionGuard { runtime: self, id };
-        let answers = answers.await.unwrap_or_default();
-        drop(guard);
-        Ok(answers)
-    }
-
-    /// Answers the waiting question `id` with what the user chose.
-    pub async fn answer_question(
-        &self,
-        id: &str,
-        answers: Vec<AskAnswer>,
-    ) -> Result<(), RideError> {
-        let pending = {
-            let mut pending = self.pending.lock().expect("questions lock poisoned");
-            let at = pending
-                .iter()
-                .position(|pending| pending.question.id == id)
-                .ok_or_else(|| RideError::UnknownQuestion { id: id.to_string() })?;
-            pending.remove(at)
-        };
-        self.sync_waiting();
-        let PendingQuestion { question, waiting } = pending;
-        if self.narrator {
-            for choice in choice_logs(&question.questions, &answers) {
-                if let Err(err) =
-                    crate::ride::logs::append_choice(self.history(), &choice.title, &choice.body)
-                        .await
-                {
-                    let id = &self.id;
-                    eprintln!("warning: narrator {id} could not log a choice: {err}");
-                }
-            }
-        }
-        let _ = self.changes.send(self.id.clone());
-        match waiting {
-            Waiting::Live(answer) => {
-                let _ = answer.send(answers);
-                Ok(())
-            }
-            Waiting::Recovered {
-                tool_use_id,
-                mut retained,
-            } => {
-                retained.push(ToolResult {
-                    tool_use_id,
-                    name: "ask_user".into(),
-                    content: crate::ask::answer_content(&question.questions, answers),
-                    is_error: false,
-                    ..Default::default()
-                });
-                self.agent
-                    .resume_all(retained)
-                    .await
-                    .map_err(|err| self.refused(err))
-            }
-        }
-    }
-
-    /// Skips a question a restart left waiting, and goes on.
-    async fn skip_recovered(&self) -> Result<(), RideError> {
-        let pending = {
-            let mut pending = self.pending.lock().expect("questions lock poisoned");
-            pending
-                .iter()
-                .position(|pending| matches!(pending.waiting, Waiting::Recovered { .. }))
-                .map(|at| pending.remove(at))
-        };
-        let Some(PendingQuestion {
-            question,
-            waiting:
-                Waiting::Recovered {
-                    tool_use_id,
-                    mut retained,
-                },
-        }) = pending
-        else {
-            return Ok(());
-        };
-        self.sync_waiting();
-        let _ = self.changes.send(self.id.clone());
-        retained.push(ToolResult {
-            tool_use_id,
-            name: "ask_user".into(),
-            content: crate::ask::answer_content(&question.questions, Vec::new()),
-            is_error: false,
-            ..Default::default()
-        });
-        self.agent
-            .resume_all(retained)
-            .await
-            .map_err(|err| self.refused(err))
-    }
-
     /// How much of the context the agent's history takes, as its provider
     /// last counted it; never estimated.
     pub fn context(&self) -> Option<Usage> {
@@ -508,20 +318,6 @@ impl AgentRuntime {
             .inspect(move |_| events.subscribe())
             .await
             .map_err(|err| self.refused(err))
-    }
-
-    /// Drops a question a restart left waiting, with the history it waited on.
-    fn drop_recovered(&self) {
-        let removed = {
-            let mut pending = self.pending.lock().expect("questions lock poisoned");
-            let before = pending.len();
-            pending.retain(|pending| !matches!(pending.waiting, Waiting::Recovered { .. }));
-            pending.len() != before
-        };
-        if removed {
-            self.sync_waiting();
-            let _ = self.changes.send(self.id.clone());
-        }
     }
 
     /// Stops the agent for good, and waits until its run has settled.
@@ -737,110 +533,4 @@ async fn record_at(store: &Store, home: &std::path::Path) -> Result<agents::Mode
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default(),
         })
-}
-
-/// Drops a waiting question however the wait ends.
-struct QuestionGuard<'a> {
-    runtime: &'a AgentRuntime,
-    id: String,
-}
-
-impl Drop for QuestionGuard<'_> {
-    fn drop(&mut self) {
-        let removed = {
-            let mut pending = self
-                .runtime
-                .pending
-                .lock()
-                .expect("questions lock poisoned");
-            match pending
-                .iter()
-                .position(|pending| pending.question.id == self.id)
-            {
-                Some(at) => {
-                    pending.remove(at);
-                    true
-                }
-                None => false,
-            }
-        };
-        if removed {
-            self.runtime.sync_waiting();
-            let _ = self.runtime.changes.send(self.runtime.id.clone());
-        }
-    }
-}
-
-struct ChoiceLog {
-    title: String,
-    body: String,
-}
-
-fn choice_logs(questions: &[AskQuestion], answers: &[AskAnswer]) -> Vec<ChoiceLog> {
-    answers
-        .iter()
-        .filter_map(|answer| {
-            let question = questions.get(answer.question)?;
-            let values = answer
-                .values
-                .iter()
-                .map(|value| value.trim())
-                .filter(|value| !value.is_empty())
-                .collect::<Vec<_>>();
-            if values.is_empty() {
-                return None;
-            }
-            Some(ChoiceLog {
-                title: question.header.clone(),
-                body: format!("{}\n→ {}", question.question.trim(), values.join(", ")),
-            })
-        })
-        .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn choices_become_log_entries_but_skips_do_not() {
-        use crate::ask::AskOption;
-        let questions = vec![AskQuestion {
-            question: "Where to?".into(),
-            header: "Where".into(),
-            options: vec![
-                AskOption {
-                    label: "North".into(),
-                    description: String::new(),
-                },
-                AskOption {
-                    label: "South".into(),
-                    description: String::new(),
-                },
-            ],
-            multi_select: false,
-            disable_custom_input: false,
-        }];
-        let logs = choice_logs(
-            &questions,
-            &[AskAnswer {
-                question: 0,
-                values: vec!["North".into()],
-            }],
-        );
-        assert_eq!(logs.len(), 1);
-        assert_eq!(logs[0].title, "Where");
-        assert_eq!(logs[0].body, "Where to?\n→ North");
-        assert!(choice_logs(&questions, &[]).is_empty());
-        assert!(
-            choice_logs(
-                &questions,
-                &[AskAnswer {
-                    question: 0,
-                    values: vec![]
-                }]
-            )
-            .is_empty()
-        );
-    }
 }

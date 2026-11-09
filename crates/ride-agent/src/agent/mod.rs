@@ -167,29 +167,12 @@ impl<M: Clone + Send + Sync + 'static> Agent<M> {
         C: Fn() -> F + Send + 'static,
         F: Future<Output = Result<Arc<AgentConfig<M>>, String>> + Send + 'static,
     {
-        Self::spawn_waiting(seed, configure, store, observer, None).await
-    }
-
-    /// Like [`Agent::spawn`], but leaves the tool call `waiting` unanswered,
-    /// with the calls before it, for [`Agent::resume_all`] to give its result.
-    /// The history otherwise settles as [`Agent::spawn`] settles it.
-    pub async fn spawn_waiting<C, F>(
-        seed: Vec<Entry<M>>,
-        configure: C,
-        store: impl Store<M>,
-        observer: impl Observer,
-        waiting: Option<&str>,
-    ) -> Result<Self, AgentError>
-    where
-        C: Fn() -> F + Send + 'static,
-        F: Future<Output = Result<Arc<AgentConfig<M>>, String>> + Send + 'static,
-    {
         let (status, statuses) = watch::channel(Status::Idle);
         let (context, contexts) = watch::channel(None);
         let configure = Box::new(move || configure().boxed());
         let (store, observer) = (Box::new(store), Box::new(observer));
         let mut task = Task::new(seed, configure, store, observer, status, context);
-        task.recover(waiting).await?;
+        task.recover().await?;
         let (commands, asked) = mpsc::unbounded_channel();
         tokio::spawn(task.serve(asked));
         Ok(Self {

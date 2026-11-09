@@ -36,9 +36,6 @@ pub struct AgentInfo {
     /// When it last did something, else when it was made: the time a card
     /// reads.
     pub seen_at: chrono::DateTime<chrono::Utc>,
-    /// Whether its run waits on a question for the user.
-    #[serde(default)]
-    pub question: bool,
     /// Whether a run is in flight, and how a stopped one ended: what a
     /// badge reads, instead of the status' own shape.
     #[serde(default)]
@@ -138,7 +135,6 @@ impl AgentInfo {
             status_label: run.status_label,
             status: run.status,
             seen_at: run.seen_at,
-            question: agent.has_questions(),
             record,
         })
     }
@@ -159,16 +155,12 @@ impl AgentInfo {
 
     /// What a listing row says it is doing.
     pub fn state_label(&self) -> &'static str {
-        state_label(&self.status, self.question)
+        state_label(&self.status)
     }
 }
 
-/// What a listing row says a run is doing: a question it waits on, else the
-/// status.
-pub fn state_label(status: &Status, question: bool) -> &'static str {
-    if question {
-        return "question";
-    }
+/// What a listing row says a run is doing.
+pub fn state_label(status: &Status) -> &'static str {
     match status {
         Status::Idle => "idle",
         Status::Answering => "answering",
