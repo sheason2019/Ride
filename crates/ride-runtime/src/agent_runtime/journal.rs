@@ -87,7 +87,11 @@ impl Observer for Watchers {
                 Some(AgentRuntimeEvent::TookIn(id.to_string()))
             }
             Event::Status(status) => {
-                if !status.is_busy() {
+                // Compacting is a wish `wanted` consumes by writing
+                // Answering itself; every other status the run takes is
+                // the document's to say, so no stale word of a stopped run
+                // outlives the next one that starts.
+                if !matches!(status, ride_agent::Status::Compacting) {
                     let history = self.history.clone();
                     let status = status.clone();
                     if let Ok(rt) = tokio::runtime::Handle::try_current() {

@@ -739,6 +739,15 @@ impl Conversation {
         self.doc.subscribe_root(Arc::new(move |_| wake()))
     }
 
+    /// Wakes when the state map alone moves. A wish about the run is a state
+    /// a client writes; what wakes on it is the state's own change, not the
+    /// document's — a message appended or a token streamed while a wish
+    /// waits to be read is not the wish asking again.
+    pub fn subscribe_state(&self, wake: impl Fn() + Send + Sync + 'static) -> Subscription {
+        let state = self.doc.get_map(STATE);
+        self.doc.subscribe(&state.id(), Arc::new(move |_| wake()))
+    }
+
     /// The version this conversation stands at, as its document has it.
     pub fn version_now(&self) -> loro::VersionVector {
         self.doc.oplog_vv()
@@ -2469,6 +2478,41 @@ mod tests {
         });
         assert!(heard.try_recv().is_err());
         conversation.append(&record(1)).await.unwrap();
+        assert!(heard.try_recv().is_ok());
+    }
+
+    /// The state's own wake: a wish about the run is read when the state
+    /// moves, and nothing else moves it — a message appended or a record
+    /// written must not read the wish again, for a wish already honoured
+    /// would stop the next run before it starts.
+    #[tokio::test]
+    async fn a_state_subscriber_hears_the_state_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let conversation = Conversation::open(dir.path()).await.unwrap();
+        let (told, mut heard) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let _subscription = conversation.subscribe_state(move || {
+            let _ = told.send(());
+        });
+        assert!(heard.try_recv().is_err());
+        // A message waits, a record joins: no word of it is the state's.
+        let entry = InboxEntry {
+            id: Uuid::from_u128(7),
+            role: Role::User,
+            control: None,
+            content: vec![ContentBlock::Text {
+                text: "hello".into(),
+            }],
+            sent_at: Utc::now(),
+            taken: None,
+        };
+        conversation.inbox_append(&entry).unwrap();
+        conversation.append(&record(1)).await.unwrap();
+        assert!(
+            heard.try_recv().is_err(),
+            "neither the message nor the record wakes the state's reader"
+        );
+        // The state itself moves, and the reader hears it.
+        conversation.set_state(&Status::Answering).await.unwrap();
         assert!(heard.try_recv().is_ok());
     }
 

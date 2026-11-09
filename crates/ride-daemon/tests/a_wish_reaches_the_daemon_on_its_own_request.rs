@@ -42,14 +42,18 @@ struct Stub {
 async fn completions(
     State(stub): State<Stub>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    stub.replies.fetch_add(1, Ordering::SeqCst);
+    let reply = stub.replies.fetch_add(1, Ordering::SeqCst);
     let mut released = stub.released.subscribe();
     let events = stream! {
-        yield Ok(Event::default().data(text("working")));
-        while !*released.borrow_and_update() {
-            let _ = released.changed().await;
+        if reply == 0 {
+            yield Ok(Event::default().data(text("working")));
+            while !*released.borrow_and_update() {
+                let _ = released.changed().await;
+            }
+            yield Ok(Event::default().data(text(" cut short")));
+        } else {
+            yield Ok(Event::default().data(text("answered")));
         }
-        yield Ok(Event::default().data(text(" cut short")));
         yield Ok(Event::default().data(finish("stop")));
         yield Ok(Event::default().data("[DONE]"));
     };
@@ -190,4 +194,142 @@ async fn a_wish_a_client_writes_stops_the_run() {
         !*stub.released.borrow(),
         "the reply was never released: only the wish ended the run"
     );
+}
+
+/// The wish a stop wrote must not outlive the message that comes after it:
+/// one message, answered in one run. A stop leaves `interrupted` standing in
+/// the document, and a late reader of it — the state's own subscriber, or the
+/// stop's write-back arriving after the next run began — would end that run
+/// before it answers, which is the message the user has to send twice.
+///
+/// What this holds: the first run is stopped mid-flight, and the very next
+/// message is answered by its own run, with no second message to clear the
+/// way.
+#[tokio::test]
+async fn the_message_after_a_stopped_run_is_answered_by_one_run_of_its_own() {
+    let stub = Stub {
+        replies: Arc::new(AtomicUsize::new(0)),
+        released: watch::channel(false).0,
+    };
+    let app = Router::new()
+        .route("/chat/completions", post(completions))
+        .with_state(stub.clone());
+    let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+        .await
+        .expect("a port for the stub");
+    let provider_addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.expect("the stub serves") });
+
+    let home = tempfile::tempdir().unwrap();
+    let provider = Provider {
+        endpoint: ProviderConfig {
+            api_type: ApiType::OpenAiChatComplete,
+            base_url: format!("http://{provider_addr}"),
+            api_key: "stub".into(),
+            auth_style: ride_ai::AuthStyle::XApiKey,
+        },
+        models: [("stub-model".into(), Model::default())].into(),
+    };
+    let mut config = RideConfig::default();
+    config.providers.insert("stub".into(), provider);
+    let daemon = Daemon::new(DaemonConfig {
+        home: home.path().to_path_buf(),
+        config,
+        port: 0,
+        ..DaemonConfig::default()
+    })
+    .await
+    .expect("the daemon starts");
+    let url = format!("http://127.0.0.1:{}", daemon.port);
+    let client = DaemonClient::with_files(RidePaths::new(home.path()), url.clone());
+
+    let main = client
+        .agents
+        .create("main", None, None)
+        .await
+        .expect("the agent is created");
+    let main_id = main.record.id.clone();
+    client.select(&main_id);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // A held run, stopped by a wish, settles as interrupted.
+    client
+        .prompts
+        .chat(
+            &main_id,
+            &[ride_ai::ContentBlock::Text {
+                text: "start".into(),
+            }],
+        )
+        .await
+        .expect("the message is sent");
+    wait_for(
+        || async { stub.replies.load(Ordering::SeqCst) >= 1 },
+        "the run reaches the provider",
+        WAIT,
+    )
+    .await;
+    client
+        .prompts
+        .interrupt(&main_id)
+        .await
+        .expect("the wish is written");
+    let records = || {
+        let client = client.clone();
+        let main_id = main_id.clone();
+        async move {
+            client
+                .prompts
+                .view_of(&main_id)
+                .map(|view| view.entries())
+                .unwrap_or_default()
+        }
+    };
+    wait_for(
+        || async { has_interrupted(&records().await) },
+        "the run the wish named settles",
+        WAIT,
+    )
+    .await;
+
+    // The next message: answered by its own run, with no second message to
+    // clear the way.
+    client
+        .prompts
+        .chat(
+            &main_id,
+            &[ride_ai::ContentBlock::Text {
+                text: "after the stop".into(),
+            }],
+        )
+        .await
+        .expect("the message is sent");
+    wait_for(
+        || async {
+            records().await.iter().any(|record| match &record.prompt {
+                ride_runtime::Prompt::Provider(prompt)
+                    if prompt.role == ride_ai::Role::Assistant =>
+                {
+                    prompt_content_says(prompt, "answered")
+                }
+                _ => false,
+            })
+        },
+        "the message after the stop is answered",
+        WAIT,
+    )
+    .await;
+    assert_eq!(
+        stub.replies.load(Ordering::SeqCst),
+        2,
+        "no third call: the answer stands, nothing restarts it"
+    );
+}
+
+/// Whether `prompt`'s words contain `said`.
+fn prompt_content_says(prompt: &ride_ai::Prompt, said: &str) -> bool {
+    prompt
+        .content
+        .iter()
+        .any(|block| matches!(block, ride_ai::ContentBlock::Text { text } if text.contains(said)))
 }

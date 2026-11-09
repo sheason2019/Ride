@@ -258,6 +258,13 @@ impl AgentRuntime {
             }
             InboxItem::Compaction => Ask::Compaction,
         };
+        // A wish to stop, honoured already, must not outlive the message
+        // that starts the next run: the document says Answering before the
+        // queue does, so no late reader of the state stops the run it
+        // names.
+        if matches!(self.history.state(), Some(Status::Interrupted)) {
+            let _ = self.history.set_state(&Status::Answering).await;
+        }
         self.agent
             .send_as(ask, as_id)
             .await
@@ -410,7 +417,7 @@ fn wanted(agent: &Agent<SenderInfo>, history: &History) -> loro::Subscription {
     let agent = agent.clone();
     let history = history.clone();
     let watching = history.clone();
-    watching.subscribe(move || {
+    watching.subscribe_state(move || {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
@@ -422,7 +429,12 @@ fn wanted(agent: &Agent<SenderInfo>, history: &History) -> loro::Subscription {
             };
             match state {
                 Status::Interrupted => {
-                    agent.interrupt().await;
+                    // A stop's own write-back reaches the document as
+                    // Interrupted too; an agent already standing there
+                    // heard the wish, and this is only its echo.
+                    if !matches!(agent.status(), Status::Interrupted) {
+                        agent.interrupt().await;
+                    }
                 }
                 Status::Compacting => {
                     // 为什么：先清掉文档里的 "compacting" 愿望再发送——
