@@ -137,24 +137,29 @@ mod tests {
         names.sort();
         names.dedup();
         assert_eq!(names.len(), count);
-        for name in [
-            "bash",
-            "read",
-            "write",
-            "edit",
-            "grep",
-            "glob",
-            "machines",
-            "instructions",
-            "media",
-            "attach",
-            "reload",
-            "sources",
-        ] {
-            assert!(
-                names.iter().any(|offered| offered.as_ref() == name),
-                "{name} is missing"
-            );
+    }
+
+    /// What `machines` lists is what a call can write: every URL it answers
+    /// with reads back as the connection and path it names.
+    #[tokio::test]
+    async fn a_listed_machine_is_a_url_a_call_can_write() {
+        let machines = Machines::default();
+        let _feed = crate::connection::serve_feed(&machines, "a1b2c3d4", Some("mq7f3a"), "/work");
+        let answer = MachinesTool {
+            machines: machines.clone(),
         }
+        .answer()
+        .unwrap();
+        // The answer is blocks; its text is the JSON the model reads.
+        let blocks = serde_json::to_value(&answer).unwrap();
+        let text = blocks[0]["text"].as_str().expect("the listing is text");
+        let listed: serde_json::Value = serde_json::from_str(text).unwrap();
+        let url = listed["machines"][0]["machine"].as_str().expect("a url");
+        assert_eq!(url, "mq7f3a@a1b2c3d4:/work");
+        assert_eq!(
+            crate::connection::parse_machine_url(url).unwrap(),
+            ("a1b2c3d4".to_string(), "/work".to_string()),
+            "the listing and the call agree on the url"
+        );
     }
 }

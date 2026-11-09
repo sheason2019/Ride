@@ -30,6 +30,8 @@ mod server;
 mod tests;
 
 pub(crate) use dispatched::Dispatched;
+#[cfg(test)]
+pub(crate) use dispatched::parse_machine_url;
 pub(crate) use server::Attachment;
 pub use server::{Machine, Machines};
 
