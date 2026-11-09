@@ -184,7 +184,7 @@ async fn take_in(
         }
         other => other,
     };
-    match agent.send_as(content, None, entry.id).await {
+    match agent.send_as(content, entry.sender.clone(), entry.id).await {
         // Taken in: the entry waits for the `TookIn` its send brings, and
         // that event is the write that takes it out — once the turn is a
         // record, which is what the mark on the entry is for. Removing it
@@ -1272,7 +1272,20 @@ impl Prompts {
         // kept; a reference is one line, and the file behind it is written
         // once because its name is its hash.
         let content = self.keep_images(agent_id, content).await;
-        let entry = self.entry(ride_ai::Role::User, content);
+        let mut entry = self.entry(ride_ai::Role::User, content);
+        // The message names where it came from: this client's machine, by
+        // the URL its dispatch feed answers to. The agent reads it in the
+        // `#[info]` line; a screen shows none of it.
+        let connect_id = crate::connection::connect_id();
+        entry.sender = Some(ride_runtime::SenderInfo::now(
+            ride_runtime::Sender::Client {
+                connect_id: connect_id.to_string(),
+                machine: Some(format!(
+                    "{}@{connect_id}",
+                    crate::connection::machine_code()
+                )),
+            },
+        ));
         self.ask_with_turn(agent_id, entry).await?;
         Ok(())
     }
@@ -1341,6 +1354,7 @@ impl Prompts {
             content,
             sent_at: chrono::Utc::now(),
             taken: None,
+            sender: None,
         }
     }
 
@@ -1684,6 +1698,7 @@ mod tests {
             }],
             sent_at: Utc::now(),
             taken: None,
+            sender: None,
         };
         let view =
             ride_runtime::Conversation::open_snapshot(&alice.history().snapshot().await.unwrap())

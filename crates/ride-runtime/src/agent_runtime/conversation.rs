@@ -197,6 +197,11 @@ pub struct InboxEntry {
     pub control: Option<ride_agent::ControlAction>,
     /// When it left its sender.
     pub sent_at: DateTime<Utc>,
+    /// Who wrote it, as the record it becomes will say: a client names the
+    /// machine it sits at, so a later reader — the agent, mostly — knows
+    /// where the words came from. `None` is an entry no sender was kept for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<super::SenderInfo>,
     /// When the daemon handed the turn to the agent, if it has: an entry
     /// taken waits only for the take-in that turns it into a record, and a
     /// take-back no longer removes it. A rewind that undoes the mark brings
@@ -1534,6 +1539,16 @@ fn list_at(map: &LoroMap, key: &str) -> Option<LoroList> {
     }
 }
 
+/// The sender a map holds in the shape a record's serialisation writes:
+/// `from` — a map carrying its own tag — beside when it was sent.
+fn sender_info_at(sender: &LoroMap) -> Option<SenderInfo> {
+    let from = map_at(sender, "from")?;
+    Some(SenderInfo {
+        from: sender_from(&from)?,
+        sent_at: time_at(sender, "sent_at")?,
+    })
+}
+
 /// What the sender of a record was, from the map that holds it.
 fn sender_of(meta: &LoroMap) -> Option<SenderInfo> {
     let sender = map_at(meta, "sender")?;
@@ -1551,6 +1566,7 @@ fn sender_from(sender: &LoroMap) -> Option<Sender> {
     Some(match string_at(sender, "kind")?.as_str() {
         "client" => Sender::Client {
             connect_id: string_at(sender, "connect_id")?,
+            machine: string_at(sender, "machine"),
         },
         "agent" => Sender::Agent {
             name: string_at(sender, "name")?,
@@ -2027,6 +2043,16 @@ fn write_inbox(map: &LoroMap, entry: &InboxEntry) -> Result<(), RideError> {
             map.delete("taken").map_err(corrupt)?;
         }
     };
+    match &entry.sender {
+        Some(sender) => put_data(
+            map,
+            "sender",
+            &serde_json::to_value(sender).unwrap_or(serde_json::Value::Null),
+        )?,
+        None => {
+            map.delete("sender").map_err(corrupt)?;
+        }
+    };
     put_blocks(map, &entry.content)
 }
 
@@ -2062,6 +2088,7 @@ fn inbox_at(map: &LoroMap) -> Option<InboxEntry> {
         content: blocks_of(map),
         sent_at: time_at(map, "sent_at")?,
         taken: time_at(map, "taken"),
+        sender: map_at(map, "sender").and_then(|sender| sender_info_at(&sender)),
     })
 }
 
@@ -2504,6 +2531,7 @@ mod tests {
             }],
             sent_at: Utc::now(),
             taken: None,
+            sender: None,
         };
         conversation.inbox_append(&entry).unwrap();
         conversation.append(&record(1)).await.unwrap();
@@ -2855,6 +2883,7 @@ mod tests {
             }],
             sent_at: Utc::now(),
             taken: None,
+            sender: None,
         };
         // What the client's copy appended, as the daemon receives it.
         let view = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
@@ -2892,6 +2921,7 @@ mod tests {
             }],
             sent_at: Utc::now(),
             taken: None,
+            sender: None,
         };
         let update = view.inbox_append(&entry).unwrap();
         assert!(!update.is_empty());
@@ -2923,6 +2953,7 @@ mod tests {
             }],
             sent_at: Utc::now(),
             taken: None,
+            sender: None,
         };
         let view = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
         let update = view.inbox_append(&entry).unwrap();
@@ -2969,6 +3000,7 @@ mod tests {
             }],
             sent_at: Utc::now(),
             taken: None,
+            sender: None,
         };
         let second = InboxEntry {
             id: Uuid::from_u128(8),
@@ -2979,6 +3011,7 @@ mod tests {
             }],
             sent_at: Utc::now(),
             taken: None,
+            sender: None,
         };
         conversation
             .apply_remote(&view.inbox_append(&first).unwrap())
@@ -3021,6 +3054,7 @@ mod tests {
             }],
             sent_at: Utc::now(),
             taken: None,
+            sender: None,
         };
         let second = InboxEntry {
             id: Uuid::from_u128(8),
@@ -3031,6 +3065,7 @@ mod tests {
             }],
             sent_at: Utc::now(),
             taken: None,
+            sender: None,
         };
         for entry in [&first, &second] {
             conversation

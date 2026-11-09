@@ -1062,13 +1062,16 @@ mod tests {
     }
 
     #[test]
-    fn a_prompt_with_a_sender_paints_the_chrome_row() {
+    /// A user's own message shows no sender on a screen: the #[info] line
+    /// the agent reads — source, machine, time — is not a screen's.
+    fn a_users_message_shows_no_sender() {
         let mut prompt = user(1, "hello");
         prompt.sender = Some(SenderInfo::now(Sender::Client {
             connect_id: "771dd5c9".into(),
+            machine: None,
         }));
         let buf = build(&[prompt], "");
-        assert!(all_text(&buf).contains("771dd5c9"));
+        assert!(!all_text(&buf).contains("771dd5c9"));
     }
 
     #[test]
@@ -1399,15 +1402,19 @@ mod tests {
         assert!(all_text(&buf).contains("initial continuation"));
     }
 
+    /// A user's message carries no sender on any screen, story or not: the
+    /// machine it came from is the agent's to read, in the #[info] line.
+    /// The story chrome still drops around it.
     #[test]
     fn story_mode_drops_sender_chrome_and_invalidates_cached_agent_rows() {
         let mut prompt = user(1, "hello");
         prompt.sender = Some(SenderInfo::now(Sender::Client {
             connect_id: "sender123".into(),
+            machine: None,
         }));
         let records = [prompt, assistant(2, text("<say name='Sophy'>Hi</say>"))];
         let mut buf = build(&records, "");
-        assert!(all_text(&buf).contains("sender123"));
+        assert!(!all_text(&buf).contains("sender123"));
         let history = history(&records, "");
         let rows = Rows {
             replica: Some(&history),
@@ -1420,7 +1427,7 @@ mod tests {
         assert!(all_text(&buf).contains("Sophy") && all_text(&buf).contains("Hi"));
         buf.set_story(false);
         buf.rebuild(&rows, 80);
-        assert!(all_text(&buf).contains("sender123"));
+        assert!(!all_text(&buf).contains("sender123"));
     }
 
     #[test]

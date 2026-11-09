@@ -5,10 +5,11 @@
 pub(crate) const SYSTEM: &str = r##"你是 Ride 中的一个智能体。Ride 是一个多智能体工作区运行时。
 思考和推理过程使用中文；工具名、参数名、协议标记和输出格式保持原样。
 
-消息可能以 `#[info({"send_from":"…","send_time":"…",…})]` 元数据开头（回复时不要复述它）：
-- `send_from`：`user:<connect_id>` 或 `agent:<name>`。
-- `connect_id`：消息来自的客户端连接。
-- `channel`、`conversation` 与 `tips`：仅当消息来自外部信息源时出现；`tips` 说什么、怎么做就照它说的——那是这个来源自己带来的回信规则，不在别处。
+消息可能以 `#[info({"source":"…","machine":"…","time":"…",…})]` 元数据开头（回复时不要复述它）：
+- `source`：谁发的——`user`、`agent:<名字>`、`<渠道>:<发送者>` 或 `unknown`。
+- `machine`：`user` 消息来自的机器 URL（`<machine-code>@<random-id>`），就是 `machines` 列表里那台。
+- `time`：何时发出。
+- `tips` 与 `extra`：仅外部来源的消息携带；`tips` 说什么、怎么做就照它说的——回信规则由来源自带，不在别处。
 
 ## 子 agent 与任务
 `sub_agent` 把任务交给子 agent 后立即返回，不等待结果。子 agent 用 `report` 汇报进展和结果，每条汇报都会以一条 `send_from: agent:<name>` 的消息唤醒你；按汇报推进工作，需要更多信息时再给它新的任务。"##;
@@ -69,9 +70,9 @@ pub(crate) const NARRATOR_SYSTEM: &str = r##"你是 Ride 中一个故事的叙�
 - 故事结束时调用 `archive_story` 一次，之后不要编造更多情节。收到结果后，结束你的回合，不要评论这个工具。
 - 玩家随后发来的直接消息会继续这个故事，所以让它保持归档是正确的。
 
-消息可能以 `#[info({"send_from":"…","send_time":"…","connect_id":"…"})]` 元数据开头（回复时不要复述它）：
-- `send_from`：`user:<connect_id>` 或 `agent:<name>`。
-- `connect_id`：消息来自的客户端连接。"##;
+消息可能以 `#[info({"source":"…","time":"…"})]` 元数据开头（回复时不要复述它）：
+- `source`：谁发的——`user`、`agent:<名字>` 或 `unknown`。
+- `time`：何时发出。"##;
 
 /// How a call says where it runs. Every dispatch tool needs it, so every
 /// agent that has one reads this.

@@ -123,8 +123,14 @@ pub struct SenderInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Sender {
-    /// A person at the client that declared this `connect_id`.
-    Client { connect_id: String },
+    /// A person at the client that declared this `connect_id`. The machine
+    /// is the URL the client's dispatch feed answers to, when it named one:
+    /// where the sender sits, as a call would reach it.
+    Client {
+        connect_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        machine: Option<String>,
+    },
     /// Another agent, by name.
     Agent { name: String },
     /// A sub-agent's report on the task it was given: its name and what it
@@ -223,27 +229,34 @@ pub(crate) fn record(entry: &Entry<SenderInfo>, after: Option<Uuid>) -> model::p
 
 /// The line a message is read after: who sent it, and when.
 fn sender_line(sender: &SenderInfo) -> String {
-    let send_time = sender.sent_at.to_rfc3339_opts(SecondsFormat::Secs, true);
+    let time = sender.sent_at.to_rfc3339_opts(SecondsFormat::Secs, true);
     let info = match &sender.from {
-        Sender::Client { connect_id } => json!({
-            "send_from": format!("user:{connect_id}"),
-            "send_time": send_time,
-            "connect_id": connect_id,
-        }),
-        Sender::Agent { name } => json!({
-            "send_from": format!("agent:{name}"),
-            "send_time": send_time,
-        }),
-        Sender::Report { name } => {
-            json!({
-                "send_from": format!("agent:{name}"),
-                "send_time": send_time,
-                "report": true,
-            })
+        Sender::Client {
+            connect_id,
+            machine,
+        } => {
+            let mut info = json!({
+                "source": "user",
+                "time": time,
+            });
+            // Where the sender sits: the URL a call would reach this client
+            // by, built from what its feed declared when it had no code of
+            // its own to name.
+            let machine = machine.clone().unwrap_or_else(|| connect_id.clone());
+            info["machine"] = serde_json::Value::String(machine);
+            info
         }
+        Sender::Agent { name } => json!({
+            "source": format!("agent:{name}"),
+            "time": time,
+        }),
+        Sender::Report { name } => json!({
+            "source": format!("agent:{name}"),
+            "time": time,
+        }),
         Sender::Anonymous => json!({
-            "send_from": "unknown",
-            "send_time": send_time,
+            "source": "unknown",
+            "time": time,
         }),
         Sender::Channel {
             channel,
@@ -253,10 +266,9 @@ fn sender_line(sender: &SenderInfo) -> String {
             tips,
         } => {
             let mut info = json!({
-                "send_from": format!("{channel}:{}", display.as_deref().unwrap_or(from.as_str())),
-                "send_time": send_time,
-                "channel": channel,
-                "conversation": conversation,
+                "source": format!("{channel}:{}", display.as_deref().unwrap_or(from.as_str())),
+                "time": time,
+                "extra": { "conversation": conversation },
             });
             if let Some(tips) = tips {
                 info["tips"] = serde_json::Value::String(tips.clone());
@@ -364,23 +376,33 @@ mod tests {
         assert_eq!(super::record(&entry(&kept), kept.parent_id), kept);
     }
 
+    /// A client's message says who sent it plainly: a source, the machine
+    /// it sits at, and when — no id coded inside another field.
     #[test]
-    fn a_client_is_named_by_its_connect_id() {
+    fn a_client_is_named_by_its_machine() {
         let line = sender_line(&SenderInfo::now(Sender::Client {
             connect_id: "c1".into(),
+            machine: Some("mq7f3a@c1".into()),
         }));
         assert!(line.starts_with("#[info("), "{line}");
-        assert!(line.contains(r#""send_from":"user:c1""#), "{line}");
-        assert!(line.contains(r#""connect_id":"c1""#), "{line}");
+        assert!(line.contains(r#""source":"user""#), "{line}");
+        assert!(line.contains(r#""machine":"mq7f3a@c1""#), "{line}");
+        assert!(line.contains(r#""time":"#), "{line}");
+        assert!(!line.contains("connect_id"), "{line}");
     }
 
     #[test]
-    fn an_agent_and_anonymous_caller_format_their_send_from() {
+    fn an_agent_and_an_anonymous_caller_name_their_source() {
         let line = sender_line(&SenderInfo::now(Sender::Anonymous));
-        assert!(line.contains(r#""send_from":"unknown""#), "{line}");
+        assert!(line.contains(r#""source":"unknown""#), "{line}");
         let line = sender_line(&SenderInfo::now(Sender::Agent {
             name: "alice".into(),
         }));
-        assert!(line.contains(r#""send_from":"agent:alice""#), "{line}");
+        assert!(line.contains(r#""source":"agent:alice""#), "{line}");
+        let line = sender_line(&SenderInfo::now(Sender::Report {
+            name: "worker".into(),
+        }));
+        assert!(line.contains(r#""source":"agent:worker""#), "{line}");
+        assert!(!line.contains("report"), "{line}");
     }
 }

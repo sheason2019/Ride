@@ -1160,7 +1160,10 @@ pub(crate) fn record_results(records: &[prompts::Model]) -> Vec<&ToolResult> {
 fn sender(record: &prompts::Model) -> Option<(SenderView, bool)> {
     let info = record.sender.as_ref()?;
     let (label, reported) = match &info.from {
-        ride_runtime::Sender::Client { connect_id } => (connect_id.clone(), false),
+        // A client's own message carries no sender on a screen: who it is
+        // from is the side reading it. The #[info] line the agent reads is
+        // the only place the machine it came from is said.
+        ride_runtime::Sender::Client { .. } => return None,
         ride_runtime::Sender::Agent { name } => (format!("agent:{name}"), false),
         ride_runtime::Sender::Report { name } => (name.clone(), true),
         ride_runtime::Sender::Anonymous => ("anonymous".to_string(), false),
@@ -1263,7 +1266,7 @@ mod tests {
     }
 
     #[test]
-    fn a_user_prompt_carries_its_text_images_and_sender() {
+    fn a_user_prompt_carries_its_text_and_images_but_no_sender() {
         let mut record = model(
             1,
             Role::User,
@@ -1280,6 +1283,7 @@ mod tests {
         record.sender = Some(SenderInfo {
             from: Sender::Client {
                 connect_id: "desk".into(),
+                machine: None,
             },
             sent_at: "2026-10-20T08:00:00Z".parse().unwrap(),
         });
@@ -1287,9 +1291,9 @@ mod tests {
         assert_eq!(shaped.role, "user");
         assert_eq!(shaped.images.len(), 1);
         assert_eq!(shaped.images[0].url, "data:image/png;base64,abc");
-        let sender = shaped.sender.expect("a sender");
-        assert_eq!(sender.label, "desk");
-        assert!(sender.sent_at.is_some());
+        // A user's message names no sender on a screen: the #[info] line the
+        // agent reads is where the machine it came from is said.
+        assert!(shaped.sender.is_none());
         assert_eq!(shaped.parts.len(), 1);
         assert_eq!(shaped.parts[0].kind, "text");
         assert_eq!(shaped.parts[0].text.as_deref(), Some("Look at this"));

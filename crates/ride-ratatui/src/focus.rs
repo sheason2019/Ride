@@ -256,6 +256,7 @@ mod tests {
             }],
             sent_at: chrono::Utc::now(),
             taken: None,
+            sender: None,
         })
         .expect("the inbox takes the entry");
         let (_, rx) = tokio::sync::watch::channel(Some(replica));

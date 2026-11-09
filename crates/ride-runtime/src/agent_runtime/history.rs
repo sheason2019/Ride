@@ -256,6 +256,7 @@ mod tests {
             content: text(body),
             sent_at: chrono::Utc::now(),
             taken: None,
+            sender: None,
         }
     }
 
