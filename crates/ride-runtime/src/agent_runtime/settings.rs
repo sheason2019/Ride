@@ -1,7 +1,9 @@
 //! What agents run on, as last read: the config. It is replaced whole on
 //! reload; a loop in flight keeps what it started on. The system prompts hold
-//! no agent, disk or host state: everything that can change is read through a
-//! tool.
+//! no agent state: everything an agent may change about itself is read
+//! through a tool. The machine's own rules and skills are the one disk state
+//! they carry — a machine's agents are its own, so its `~/.agents` stands in
+//! the prompt every one of them reads, read once as the process starts.
 
 use super::prompts::{
     INSTRUCTIONS, MACHINES, MEMORY, NARRATOR_LOGS, NARRATOR_SYSTEM, SYSTEM, WORKSPACE_MEDIA,
@@ -303,15 +305,130 @@ impl Settings {
     }
 }
 
+#[cfg(test)]
+mod machine_tests {
+    use super::*;
+
+    fn skill(name: &str, description: &str, path: &str) -> crate::docs::Doc {
+        crate::docs::Doc {
+            name: name.into(),
+            description: description.into(),
+            path: path.into(),
+            body: String::new(),
+        }
+    }
+
+    /// A machine with neither rules nor skills says nothing.
+    #[test]
+    fn a_machine_with_nothing_says_nothing() {
+        assert_eq!(machine_section_of(None, Vec::new()), "");
+    }
+
+    /// The rules are carried whole, the skills only by what the first tier
+    /// of progressive disclosure names: name, description, location.
+    #[test]
+    fn rules_are_whole_and_skills_are_an_index() {
+        let section = machine_section_of(
+            Some("先查记忆再动手。".into()),
+            vec![skill(
+                "git-helper",
+                "Help with git",
+                "/home/u/.agents/skills/git-helper/SKILL.md",
+            )],
+        );
+        assert!(
+            section.contains("## 本机规则\n先查记忆再动手。"),
+            "{section}"
+        );
+        assert!(section.contains("<available_skills>"), "{section}");
+        assert!(section.contains("<name>git-helper</name>"), "{section}");
+        assert!(
+            section.contains("<description>Help with git</description>"),
+            "{section}"
+        );
+        assert!(
+            section.contains("<location>/home/u/.agents/skills/git-helper/SKILL.md</location>"),
+            "{section}"
+        );
+        // The body is not carried: it is read when the skill is used.
+        assert!(!section.contains("<body>"), "{section}");
+    }
+
+    /// Skills alone make the section, and each one is listed.
+    #[test]
+    fn skills_alone_make_the_section() {
+        let section = machine_section_of(
+            None,
+            vec![
+                skill("a", "first", "/s/a/SKILL.md"),
+                skill("b", "second", "/s/b/SKILL.md"),
+            ],
+        );
+        assert!(section.contains("## 本机技能"), "{section}");
+        assert!(
+            section.contains("<name>a</name>") && section.contains("<name>b</name>"),
+            "{section}"
+        );
+        assert!(!section.contains("本机规则"), "{section}");
+    }
+}
+
 fn sections(parts: &[&str]) -> String {
     parts.join("\n\n")
 }
 
+/// The machine's own rules and skills, as the prompt carries them: the rules
+/// whole, the skills by their name, description and file — the first tier of
+/// the skills spec's progressive disclosure, everything else read on demand.
+/// Empty when this machine keeps neither.
+pub(crate) fn machine_section() -> String {
+    machine_section_of(crate::docs::machine_rules(), crate::docs::machine_skills())
+}
+
+/// The same section over given rules and skills, so its shape is testable
+/// apart from the machine it happens to run on.
+fn machine_section_of(rules: Option<String>, skills: Vec<crate::docs::Doc>) -> String {
+    if rules.is_none() && skills.is_empty() {
+        return String::new();
+    }
+    let mut parts = Vec::new();
+    if let Some(rules) = rules {
+        parts.push(format!("## 本机规则\n{rules}"));
+    }
+    if !skills.is_empty() {
+        let mut text = String::from(
+            "以下技能提供特定任务的专业指引。任务与某条描述匹配时，先用 `read` 打开它的文件再继续；\n文件在运行 daemon 的那台机器上，用 `machines` 列出的 URL 读取，技能里的相对路径相对该文件所在目录。\n<available_skills>",
+        );
+        for skill in &skills {
+            text.push_str(&format!(
+                "\n  <skill>\n    <name>{}</name>\n    <description>{}</description>\n    <location>{}</location>\n  </skill>",
+                skill.name,
+                skill.description,
+                skill.path.display()
+            ));
+        }
+        text.push_str("\n</available_skills>");
+        parts.push(format!("## 本机技能\n{text}"));
+    }
+    sections(&parts.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+/// A prompt with the machine's section appended, when it has one.
+fn with_machine(parts: &[&str]) -> String {
+    let base = sections(parts);
+    let machine = machine_section();
+    if machine.is_empty() {
+        base
+    } else {
+        format!("{base}\n\n{machine}")
+    }
+}
+
 static AGENT_SYSTEM: LazyLock<String> =
-    LazyLock::new(|| sections(&[SYSTEM, MEMORY, MACHINES, WORKSPACE_MEDIA, INSTRUCTIONS]));
+    LazyLock::new(|| with_machine(&[SYSTEM, MEMORY, MACHINES, WORKSPACE_MEDIA, INSTRUCTIONS]));
 
 static SUBAGENT_SYSTEM: LazyLock<String> =
-    LazyLock::new(|| sections(&[SYSTEM, MEMORY, MACHINES, WORKSPACE_MEDIA]));
+    LazyLock::new(|| with_machine(&[SYSTEM, MEMORY, MACHINES, WORKSPACE_MEDIA]));
 
 static NARRATOR_PROMPT: LazyLock<String> = LazyLock::new(|| {
     sections(&[

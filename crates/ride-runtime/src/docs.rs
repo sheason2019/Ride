@@ -42,6 +42,26 @@ struct Frontmatter {
     description: String,
 }
 
+/// The machine's own rules, `~/.agents/AGENTS.md`, when they are there and
+/// say something: what every agent this machine runs is asked to hold, as
+/// the prompt reads it — not as a file to remember to open.
+pub fn machine_rules() -> Option<String> {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+    let body =
+        std::fs::read_to_string(PathBuf::from(home).join(AGENTS_DIR).join("AGENTS.md")).ok()?;
+    let body = body.trim();
+    (!body.is_empty()).then(|| body.to_string())
+}
+
+/// The machine's own skills, `~/.agents/skills`: the ones every agent this
+/// machine runs is offered, whatever directory it works in.
+pub fn machine_skills() -> Vec<Doc> {
+    let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) else {
+        return Vec::new();
+    };
+    skills_under(&[PathBuf::from(home).join(AGENTS_DIR).join("skills")])
+}
+
 /// Skills under `root/.agents/skills`, by name: each folder holding a
 /// `SKILL.md`, then the same under every directory above up to the
 /// repository's root — a monorepo holds skills for the whole tree where the
