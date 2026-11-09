@@ -4,8 +4,7 @@
 //! tool.
 
 use super::prompts::{
-    INSTRUCTIONS, MACHINES, MEDIA_GENERATION, MEMORY, NARRATOR_LOGS, NARRATOR_SYSTEM, SELF,
-    STORY_AUTHORING, SYSTEM, WORKSPACE_MEDIA,
+    INSTRUCTIONS, MACHINES, MEMORY, NARRATOR_LOGS, NARRATOR_SYSTEM, SYSTEM, WORKSPACE_MEDIA,
 };
 use crate::config::RideConfig;
 use crate::error::RideError;
@@ -308,18 +307,8 @@ fn sections(parts: &[&str]) -> String {
     parts.join("\n\n")
 }
 
-static AGENT_SYSTEM: LazyLock<String> = LazyLock::new(|| {
-    sections(&[
-        SYSTEM,
-        MEMORY,
-        MACHINES,
-        WORKSPACE_MEDIA,
-        STORY_AUTHORING,
-        INSTRUCTIONS,
-        MEDIA_GENERATION,
-        SELF,
-    ])
-});
+static AGENT_SYSTEM: LazyLock<String> =
+    LazyLock::new(|| sections(&[SYSTEM, MEMORY, MACHINES, WORKSPACE_MEDIA, INSTRUCTIONS]));
 
 static SUBAGENT_SYSTEM: LazyLock<String> =
     LazyLock::new(|| sections(&[SYSTEM, MEMORY, MACHINES, WORKSPACE_MEDIA]));
