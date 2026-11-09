@@ -10,7 +10,6 @@ use ride_ai::ContentBlock;
 use ride_daemon::DaemonClient;
 use ride_daemon::http::ApiError;
 use ride_daemon::view::{ChatImage, ChatPart, ChatRow, SenderView};
-use ride_runtime::ask::AskAnswer;
 use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
@@ -597,21 +596,6 @@ impl Gui {
                 let item = inner.client.prompts.withdraw(&id).await?;
                 inner.client.refresh_pending(&id);
                 Ok(json!({"withdrawn": item.as_ref().map(inbox_json)}).to_string())
-            }
-            "answer_question" => {
-                let id = self.agent()?;
-                let question = command["question"].as_str().unwrap_or_default();
-                if question.is_empty() {
-                    return Err("no question to answer".into());
-                }
-                let answers: Vec<AskAnswer> = serde_json::from_value(
-                    command
-                        .get("answers")
-                        .cloned()
-                        .ok_or_else(|| Failure::invalid("answers are needed"))?,
-                )?;
-                inner.client.prompts.answer(&id, question, &answers).await?;
-                Ok("{}".into())
             }
             "start_agent" => {
                 let name = command["name"].as_str().unwrap_or_default();

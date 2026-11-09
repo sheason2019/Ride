@@ -266,12 +266,6 @@ abstract class AppLocalizations {
   /// **'The record does not exist.'**
   String get failureUnknownRecord;
 
-  /// No description provided for @failureUnknownQuestion.
-  ///
-  /// In en, this message translates to:
-  /// **'The question is not waiting for an answer.'**
-  String get failureUnknownQuestion;
-
   /// No description provided for @failureUnknownCommand.
   ///
   /// In en, this message translates to:
@@ -1321,42 +1315,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'the daemon did not return a save'**
   String get saveUnnamed;
-
-  /// No description provided for @makeChoice.
-  ///
-  /// In en, this message translates to:
-  /// **'Make a choice'**
-  String get makeChoice;
-
-  /// No description provided for @choiceSkipped.
-  ///
-  /// In en, this message translates to:
-  /// **'Skipped'**
-  String get choiceSkipped;
-
-  /// No description provided for @choiceCancelled.
-  ///
-  /// In en, this message translates to:
-  /// **'Cancelled'**
-  String get choiceCancelled;
-
-  /// No description provided for @questionCount.
-  ///
-  /// In en, this message translates to:
-  /// **'{count, plural, =1{1 question} other{{count} questions}}'**
-  String questionCount(int count);
-
-  /// No description provided for @sending.
-  ///
-  /// In en, this message translates to:
-  /// **'Sending…'**
-  String get sending;
-
-  /// No description provided for @answer.
-  ///
-  /// In en, this message translates to:
-  /// **'Answer'**
-  String get answer;
 
   /// No description provided for @next.
   ///

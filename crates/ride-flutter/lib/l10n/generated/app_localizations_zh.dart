@@ -96,9 +96,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get failureUnknownRecord => '记录不存在。';
 
   @override
-  String get failureUnknownQuestion => '问题不在等待回答。';
-
-  @override
   String get failureUnknownCommand => '命令不存在。';
 
   @override
@@ -658,31 +655,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get saveUnnamed => 'Daemon 没有返回存档';
-
-  @override
-  String get makeChoice => '做出选择';
-
-  @override
-  String get choiceSkipped => '已跳过';
-
-  @override
-  String get choiceCancelled => '已取消';
-
-  @override
-  String questionCount(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: '$count 个问题',
-    );
-    return '$_temp0';
-  }
-
-  @override
-  String get sending => '发送中…';
-
-  @override
-  String get answer => '回答';
 
   @override
   String get next => '下一步';

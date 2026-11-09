@@ -13,7 +13,6 @@ import '../ui/disclosure.dart';
 import '../ui/icon_action.dart';
 import '../ui/reference_images.dart';
 import '../ui/usage_line.dart';
-import 'ask_user_card.dart';
 import 'attachment.dart';
 import 'composer.dart';
 import 'composer_input.dart';
@@ -372,26 +371,12 @@ class _ChatViewState extends State<ChatView>
     // One loading state: the conversation appears when it is at its end and
     // its rows are whole, not one stage at a time.
     _revealed = _revealed || _pinned;
-    final pending = ride.waitingAsk();
-    final ask = pending == null
-        ? null
-        : AskUserCard(
-            key: ValueKey('question:${pending.call}'),
-            ride: ride,
-            questions: pending.questions,
-            waiting: ride.waiting,
-            allowDismiss: !narrator,
-          );
     final footers = <Widget>[
       if (ride.help)
         HelpCard(
           ride: ride,
           margin: const EdgeInsets.only(top: 12, bottom: 20),
         ),
-      // A Story keeps its question at the end of the narrator; elsewhere the
-      // question takes the Composer's place, its answer outranking the input.
-      if (ask != null && narrator)
-        Padding(padding: const EdgeInsets.only(top: 4, bottom: 16), child: ask),
       // The Story's own control is a row of its flow, not a bar under it: an
       // empty Story shows it as the list's only row.
       if (narrator)
@@ -582,8 +567,6 @@ class _ChatViewState extends State<ChatView>
               ),
             ),
           )
-        else if (ask != null)
-          _askComposer(context, ask)
         else
           Composer(
             key: _composerKey,
@@ -608,43 +591,6 @@ class _ChatViewState extends State<ChatView>
               children: [UsageLine(ride: ride)],
             ),
           ),
-      ],
-    );
-  }
-
-  /// A waiting question where the Composer would be: the answer is the
-  /// higher-priority input, so the free-form Composer steps aside for it.
-  /// Anything taller than the window scrolls inside the card.
-  Widget _askComposer(BuildContext context, Widget card) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        lineDivider,
-        readingColumn(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(0, 8, 0, 12),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxHeight: MediaQuery.sizeOf(context).height * 0.62,
-                  ),
-                  child: ScrollConfiguration(
-                    behavior: ScrollConfiguration.of(context)
-                        .copyWith(scrollbars: false),
-                    child: SingleChildScrollView(child: card),
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: UsageLine(ride: ride),
-                ),
-              ],
-            ),
-          ),
-        ),
       ],
     );
   }

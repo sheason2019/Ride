@@ -144,7 +144,6 @@ void main() {
       {'kind': 'prompt', 'text': 'next\n[image]'},
       {'kind': 'compact', 'text': '/compact'},
     ]);
-    expect(ride.waiting, 'q1');
     expect(ride.historyReady, isTrue);
   });
 

@@ -35,7 +35,6 @@
   "failureUnknownModel": "The model is not configured.",
   "failureNoModel": "The agent has no model.",
   "failureUnknownRecord": "The record does not exist.",
-  "failureUnknownQuestion": "The question is not waiting for an answer.",
   "failureUnknownCommand": "The command does not exist.",
   "failureUsage": "The request could not be completed.",
   "failureClosed": "The workspace is closed.",
@@ -333,19 +332,6 @@
   },
   "agentUnnamed": "the daemon did not name the agent",
   "saveUnnamed": "the daemon did not return a save",
-  "makeChoice": "Make a choice",
-  "choiceSkipped": "Skipped",
-  "choiceCancelled": "Cancelled",
-  "questionCount": "{count, plural, =1{1 question} other{{count} questions}}",
-  "@questionCount": {
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "sending": "Sending…",
-  "answer": "Answer",
   "next": "Next",
   "back": "Back",
   "otherAnswer": "Other answer…",

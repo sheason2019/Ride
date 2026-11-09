@@ -37,7 +37,6 @@ String failureSummary(BuildContext context, Failure failure) {
     'unknown_model' => l10n.failureUnknownModel,
     'no_model' => l10n.failureNoModel,
     'unknown_record' => l10n.failureUnknownRecord,
-    'unknown_question' => l10n.failureUnknownQuestion,
     'unknown_command' => l10n.failureUnknownCommand,
     'usage' => l10n.failureUsage,
     'closed' => l10n.failureClosed,

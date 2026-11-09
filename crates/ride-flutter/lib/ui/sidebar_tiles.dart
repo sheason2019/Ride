@@ -103,9 +103,7 @@ class AgentTile extends StatelessWidget {
     final busy = ride.busyOf(id);
     final failed = '${agent['failed'] ?? ''}';
     final interrupted = agent['interrupted'] == true;
-    final waiting = id == ride.selected
-        ? ride.waiting != null
-        : agent['question'] == true;
+    final waiting = agent['question'] == true;
     final description = '${agent['description'] ?? ''}'.trim();
     final avatar = '${agent['avatar'] ?? ''}'.trim();
     final muted = theme.resources.textFillColorSecondary;

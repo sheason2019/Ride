@@ -7,7 +7,6 @@ import '../l10n/l10n.dart';
 import '../src/rust/api.dart' as rust;
 import '../ui/disclosure.dart';
 import '../ui/reference_images.dart';
-import 'ask_user_card.dart';
 import 'chat_image.dart';
 import 'chat_video.dart';
 import 'elapsed.dart';
@@ -203,28 +202,29 @@ class RowPart extends StatelessWidget {
           ),
         );
       case 'ask':
-        final questions = ((part.questions() as List?) ?? const [])
-            .whereType<Map>()
-            .map((question) => question.cast<String, dynamic>())
-            .toList();
-        // The waiting card is the list's own tail, so the input it owns keeps
-        // its focus while the record behind it is rebuilt. The view marks the
-        // one ask the run waits on; any other ask keeps its answered row.
-        if (part.pending()) {
-          return const SizedBox.shrink();
+        // A question the model once asked, and the answer it got: the asking
+        // is gone, the record keeps its words.
+        final lines = <String>[];
+        for (final question
+            in ((part.questions() as List?) ?? const []).whereType<Map>()) {
+          lines.add('**${question['question']}**');
         }
-        final answers = ((part.answers() as List?) ?? const [])
-            .whereType<Map>()
-            .map((row) => row.cast<String, dynamic>())
-            .toList();
+        final rows = ((part.answers() as List?) ?? const []).whereType<Map>();
+        for (final row in rows) {
+          final given = ((row['answers'] as List?) ?? const []).join('、');
+          if (given.isNotEmpty) lines.add('✓ $given');
+        }
+        if (rows.isEmpty && part.outcome() != null) {
+          lines.add('— ${part.outcome()}');
+        }
+        if (lines.isEmpty) return const SizedBox.shrink();
         return Padding(
           padding: const EdgeInsets.only(top: 8, bottom: 16),
-          child: AskUserCard(
-            key: ValueKey('ask:${part.call()}'),
+          child: markdownBody(
+            context: context,
+            text: lines.join('\n\n'),
+            styleSheet: thinkingStyle(context),
             ride: ride,
-            questions: questions,
-            outcome: part.outcome(),
-            answers: answers,
           ),
         );
       case 'tool':

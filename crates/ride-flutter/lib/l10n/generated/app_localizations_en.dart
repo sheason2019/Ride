@@ -98,10 +98,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get failureUnknownRecord => 'The record does not exist.';
 
   @override
-  String get failureUnknownQuestion =>
-      'The question is not waiting for an answer.';
-
-  @override
   String get failureUnknownCommand => 'The command does not exist.';
 
   @override
@@ -673,32 +669,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get saveUnnamed => 'the daemon did not return a save';
-
-  @override
-  String get makeChoice => 'Make a choice';
-
-  @override
-  String get choiceSkipped => 'Skipped';
-
-  @override
-  String get choiceCancelled => 'Cancelled';
-
-  @override
-  String questionCount(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: '$count questions',
-      one: '1 question',
-    );
-    return '$_temp0';
-  }
-
-  @override
-  String get sending => 'Sending…';
-
-  @override
-  String get answer => 'Answer';
 
   @override
   String get next => 'Next';

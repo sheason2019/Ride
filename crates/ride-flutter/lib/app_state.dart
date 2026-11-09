@@ -86,7 +86,6 @@ class Ride extends ChangeNotifier {
 
   /// The id of the question the selected agent waits on, when one does: what
   /// it asked is drawn from the row that made the call.
-  String? waiting;
 
   /// The sub-agent a delegate task opened, as its listing row: top-level
   /// listings do not carry sub-agents, so the screen reads this one.
@@ -411,7 +410,6 @@ class Ride extends ChangeNotifier {
     modelsReady = false;
     menu = [];
     inbox = [];
-    waiting = null;
     started = false;
     _selectedForTest = null;
     remoteUrl = target;
@@ -570,7 +568,6 @@ class Ride extends ChangeNotifier {
     _openThinking.clear();
     _openTools.clear();
     _openReports.clear();
-    waiting = null;
     started = false;
     _held.clear();
     chatAtEnd = true;
@@ -702,29 +699,6 @@ class Ride extends ChangeNotifier {
 
   rust.RowView? _rowForTest(int index) => rowForTest?.call(index);
 
-  /// The question the selected agent waits on, as the view marks it: the
-  /// call it is, and what it asked. None when nothing waits.
-  ///
-  /// The live state says whether anything waits at all, and it is already
-  /// here: a screen drawing a frame while nothing waits — which is every
-  /// frame of every answer — does not read the last row to find that out.
-  ({String call, List<Map<String, dynamic>> questions})? waitingAsk() {
-    if (waiting == null || rowCount == 0) return null;
-    final view = rowView(rowCount - 1);
-    if (view == null) return null;
-    for (final part in view.parts()) {
-      if (!part.pending()) continue;
-      final call = part.call();
-      if (call == null || call.isEmpty) continue;
-      final questions = ((part.questions() as List?) ?? const [])
-          .whereType<Map>()
-          .map((question) => question.cast<String, dynamic>())
-          .toList();
-      return (call: call, questions: questions);
-    }
-    return null;
-  }
-
   /// Whether [path] is a media path the domain keeps under its owner. The
   /// fallback exists only for tests that run without a bridge.
   bool mediaOk(String path) {
@@ -757,7 +731,6 @@ class Ride extends ChangeNotifier {
       gui.select(id: id);
     }
     _clearChat();
-    waiting = null;
     started = false;
     help = false;
     notifyListeners();
@@ -780,7 +753,6 @@ class Ride extends ChangeNotifier {
     }
     subAgent = info;
     _clearChat();
-    waiting = null;
     started = false;
     help = false;
     notifyListeners();
@@ -795,27 +767,9 @@ class Ride extends ChangeNotifier {
     subAgent = null;
     _selectedForTest = null;
     _clearChat();
-    waiting = null;
     started = false;
     help = false;
     notifyListeners();
-  }
-
-  /// Answers the waiting question `id`; an empty [answers] skips it.
-  Future<rust.Failure?> answerQuestion(
-    String id,
-    List<Map<String, dynamic>> answers,
-  ) async {
-    try {
-      await send({
-        'type': 'answer_question',
-        'question': id,
-        'answers': answers,
-      });
-      return null;
-    } catch (e) {
-      return _asFailure(e);
-    }
   }
 
   /// The self ordinary agent [id] maintains on its current branch: persona
@@ -1028,8 +982,6 @@ class Ride extends ChangeNotifier {
     final live = liveStateFromBridge();
     if (live == null) return;
     inbox = _list(live['inbox']);
-    final asked = '${live['waiting'] ?? ''}';
-    waiting = asked.isEmpty ? null : asked;
     started = live['started'] == true;
     menu = _list(((live['menu'] as Map?)?['items']));
     _streamBusy = live['busy'] == true;

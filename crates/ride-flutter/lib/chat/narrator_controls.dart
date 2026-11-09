@@ -25,7 +25,6 @@ class NarratorControls extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (ride.waiting != null) return const SizedBox.shrink();
     final l10n = context.l10n;
     final theme = FluentTheme.of(context);
     final muted = theme.resources.textFillColorSecondary;
