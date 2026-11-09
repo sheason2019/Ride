@@ -15,7 +15,9 @@ use ride_daemon::view::{self, ChatPart, ChatRow};
 use ride_runtime::store::model::prompts;
 use ride_runtime::{Prompt, State};
 
-use crate::text::{CONTENT_PAD, LEAD, blank_line, lead_span, with_edge, wrapped};
+use crate::text::{
+    CONTENT_PAD, LEAD, blank_line, body_width, lead_span, with_edge, with_lead, wrapped,
+};
 use crate::theme::{BG, ERROR_FG};
 
 const MSG_GAP: usize = 1;
@@ -928,11 +930,15 @@ fn placeholder(label: &str) -> Line<'static> {
     ))
 }
 
+/// A notice takes the body's own front — the block's edge and the lead — so
+/// its words stand in the column every other row's words stand in; the lead
+/// opens on a bang, so the row reads as a notice and not as prose.
 fn notice_lines(text: &str, width: usize) -> RenderedRow {
     let style = Style::new().fg(ERROR_FG).bg(BG);
-    with_edge(
-        wrapped(text, width.saturating_sub(CONTENT_PAD).max(1), style, 0),
-        style,
+    with_lead(
+        wrapped(text, body_width(width), style, 0),
+        Some(("!", style)),
+        BG,
     )
     .into()
 }
@@ -1208,6 +1214,24 @@ mod tests {
         );
         let buf = build(&[failed], "");
         assert!(all_text(&buf).contains("provider down"));
+    }
+
+    /// A notice stands where the conversation's words stand: the block's
+    /// edge and the lead, with the mark on the lead saying it is a notice.
+    #[test]
+    fn a_notice_takes_the_body_front_and_opens_on_a_mark() {
+        let buf = build(&[record(1, Prompt::Notice(Notice::Interrupted))], "");
+        let text = all_text(&buf);
+        let line = text
+            .lines()
+            .find(|line| line.contains("interrupted"))
+            .expect("the notice is drawn");
+        assert_eq!(
+            line.chars().take(CONTENT_PAD + LEAD).collect::<String>(),
+            " ! ",
+            "the front is the body's, and it opens on the mark: {line:?}"
+        );
+        assert_eq!(line.chars().nth(CONTENT_PAD + LEAD), Some('i'));
     }
 
     #[test]
