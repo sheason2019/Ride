@@ -2,6 +2,8 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ride_daemon::view::ChatPart;
 
+use unicode_width::UnicodeWidthStr;
+
 use crate::text::{
     CONTENT_PAD, blank_line, body_width, format_elapsed, lead_span, tildify, with_lead, wrap_chunks,
 };
@@ -124,29 +126,8 @@ impl ToolView<'_> {
             .bold();
         let body = Style::new().fg(TOOL_FG).bg(BG);
         let warn = Style::new().fg(TOOL_WARN_FG).bg(BG);
-        let mut spans = vec![
-            Span::styled(" ".repeat(CONTENT_PAD), body),
-            Span::styled(lead, body),
-            Span::styled(" ", body),
-            Span::styled(self.headline(), head),
-        ];
-        if let Some(target) = self.target.filter(|text| !text.is_empty()) {
-            let shown = if self.verb == Some("run") {
-                target.to_string()
-            } else if matches!(self.verb, Some("read") | Some("write") | Some("edit")) {
-                tildify(target)
-            } else {
-                target.to_string()
-            };
-            spans.push(Span::styled(" ", body));
-            spans.push(Span::styled(
-                wrap_chunks(&shown, body_width(width).max(4))
-                    .into_iter()
-                    .next()
-                    .unwrap_or_default(),
-                body,
-            ));
-        }
+        // The tail is built first: a header that does not leave room for it
+        // pushes it off the row, and what stands to its right is never seen.
         let mut tail = String::new();
         if let Some(ms) = self.elapsed_ms.filter(|ms| *ms > 0) {
             tail.push_str(&format_elapsed(ms));
@@ -163,9 +144,47 @@ impl ToolView<'_> {
         if self.reference_images > 0 {
             tail.push_str(&format!(" · {} images", self.reference_images));
         }
+        let tail = if tail.is_empty() {
+            String::new()
+        } else {
+            format!(" · {tail}")
+        };
+        // The row is one line: where the call runs is what gives way when
+        // the row is short, so the name of the call and how it ended stay
+        // whole and in sight. A target cut short says so with an ellipsis.
+        let headline = self.headline();
+        let front = CONTENT_PAD + UnicodeWidthStr::width(lead.as_str()) + 1;
+        let room = width
+            .saturating_sub(
+                front
+                    + UnicodeWidthStr::width(headline.as_str())
+                    + UnicodeWidthStr::width(tail.as_str()),
+            )
+            .max(1);
+        let mut spans = vec![
+            Span::styled(" ".repeat(CONTENT_PAD), body),
+            Span::styled(lead, body),
+            Span::styled(" ", body),
+            Span::styled(headline, head),
+        ];
+        if let Some(target) = self.target.filter(|text| !text.is_empty()) {
+            let shown = if self.verb == Some("run") {
+                target.to_string()
+            } else if matches!(self.verb, Some("read") | Some("write") | Some("edit")) {
+                tildify(target)
+            } else {
+                target.to_string()
+            };
+            // The space before it is part of the row too.
+            spans.push(Span::styled(" ", body));
+            spans.push(Span::styled(
+                fit_one_line(&shown, room.saturating_sub(1).max(1)),
+                body,
+            ));
+        }
         if !tail.is_empty() {
             let style = if self.failed { warn } else { body };
-            spans.push(Span::styled(format!(" ·{tail}"), style));
+            spans.push(Span::styled(tail, style));
         }
         Line::from(spans)
     }
@@ -202,6 +221,27 @@ impl ToolView<'_> {
 /// The call's headline, as the view names it — one line: a command, a
 /// path, a search, a sub-agent, or what a story tool touched — and a
 /// delegate's detail under it.
+/// `text` as one row of at most `width` columns: cut with an ellipsis when it
+/// does not fit, so what stands to its right is never pushed off the row.
+fn fit_one_line(text: &str, width: usize) -> String {
+    let width = width.max(1);
+    if UnicodeWidthStr::width(text) <= width {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    let mut used = 0usize;
+    for ch in text.chars() {
+        let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + w > width.saturating_sub(1) {
+            break;
+        }
+        out.push(ch);
+        used += w;
+    }
+    out.push('…');
+    out
+}
+
 fn title_lines(call: &ToolView, width: usize) -> Vec<Line<'static>> {
     let body = Style::new().fg(TOOL_FG).bg(BG);
     let padded = |text: String| {
@@ -387,6 +427,44 @@ mod tests {
             unfinished: false,
             failed: false,
         }
+    }
+
+    /// The row is one line wide: a target longer than its room is cut and
+    /// says so, so the verdict to its right stays on the row and in sight.
+    #[test]
+    fn a_long_target_gives_way_to_the_verdict() {
+        let mut tool = view("read", "read");
+        tool.target = Some("/a/very/long/path/that/keeps/going/and/going/for/a/while/notes.md");
+        tool.elapsed_ms = Some(17);
+        tool.exit_code = Some(0);
+        let width = 40;
+        let lines = tool.lines(width, false);
+        let text = text_of(&lines);
+        let cells = unicode_width::UnicodeWidthStr::width(text.as_str());
+        assert!(
+            cells <= width,
+            "the row fits its width ({cells} > {width}): {text}"
+        );
+        assert!(text.contains('…'), "the cut target says so: {text}");
+        assert!(
+            text.contains("17ms"),
+            "the verdict is still on the row: {text}"
+        );
+    }
+
+    /// The time stands after a dot with a space behind it: the row reads
+    /// `run make · 8.4s`, not `run make ·8.4s`.
+    #[test]
+    fn the_verdict_keeps_a_space_behind_its_dot() {
+        let mut tool = view("bash", "run");
+        tool.target = Some("make");
+        tool.elapsed_ms = Some(8_400);
+        let text = text_of(&tool.lines(80, false));
+        assert!(text.contains(" · 8.4s"), "a space behind the dot: {text:?}");
+        assert!(
+            !text.contains(" ·8.4s"),
+            "no dot without its space: {text:?}"
+        );
     }
 
     #[test]
