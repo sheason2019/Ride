@@ -20,7 +20,6 @@ use base64::Engine;
 use chrono::Utc;
 use futures::{SinkExt, StreamExt};
 use ride_ai::{ContentBlock, ImageSource, ToolResult};
-use ride_runtime::ask::AskAnswer;
 use ride_runtime::store::model::prompts;
 use ride_runtime::{ControlAction, Conversation, InboxItem, Prompt, Ride, RideError};
 use serde::{Deserialize, Serialize};
@@ -172,16 +171,6 @@ async fn take_in(
         ride_ai::Role::User => match entry.control {
             Some(action) => ride_runtime::InboxItem::Control(action),
             None => ride_runtime::InboxItem::Prompt(entry.content.clone()),
-        },
-        // An answer is a tool result, and reaches the run waiting on it as
-        // the result its call names — not as something the user said.
-        ride_ai::Role::ToolResult => match entry.answered() {
-            Some(result) => ride_runtime::InboxItem::Answered(result),
-            None => {
-                eprintln!("warning: inbox entry {id} of {agent_id} names no answer");
-                let _ = agent.history().inbox_remove(&id).await;
-                return true;
-            }
         },
         role => {
             eprintln!("warning: inbox entry {id} of {agent_id} asks as {role:?}");
@@ -1480,32 +1469,6 @@ impl Prompts {
         // The removal travels the way the append came.
         self.send_doc_update(agent_id);
         Ok(Some(InboxItem::Prompt(content)))
-    }
-
-    /// Answers the question `question_id` `agent_id` waits on; an empty list
-    /// skips it.
-    pub async fn answer(
-        &self,
-        agent_id: &str,
-        question_id: &str,
-        answers: &[AskAnswer],
-    ) -> Result<(), ApiError> {
-        let result = ride_ai::ToolResult {
-            tool_use_id: question_id.to_string(),
-            name: "ask_user".into(),
-            // Which the user chose, not what was asked: the record that made
-            // the call holds the questions, and the daemon renders them
-            // there. An empty list skips the question.
-            content: ride_runtime::ask::choices_content(answers.to_vec()),
-            is_error: false,
-            ..Default::default()
-        };
-        let entry = self.entry(
-            ride_ai::Role::ToolResult,
-            vec![ContentBlock::ToolResult(result)],
-        );
-        self.ask_with_turn(agent_id, entry).await?;
-        Ok(())
     }
 
     /// Sends `bytes` as an `Update` frame over the active conversation socket.
