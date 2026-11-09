@@ -20,6 +20,10 @@ pub mod view;
 
 mod config;
 mod connection;
+
+/// Says what the platform's own API calls this machine; see
+/// [`connection`] for what a declared identifier is.
+pub use connection::declare_machine;
 mod daemon;
 mod daemon_client;
 

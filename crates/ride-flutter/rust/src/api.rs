@@ -116,6 +116,15 @@ pub fn save_pref(name: String, value: String) -> Result<(), Failure> {
     crate::prefs::save_pref(name, value)
 }
 
+/// Says what the platform's own API calls this machine — Android's
+/// `ANDROID_ID`, iOS's `identifierForVendor` — before any connection is
+/// made, for no file under the system holds either and Rust cannot read
+/// them alone. First call wins; call it before the first daemon client.
+#[frb(sync)]
+pub fn declare_machine(identifier: String) {
+    ride_daemon::declare_machine(identifier);
+}
+
 /// Puts `url` at the front of the daemon history; answers it as JSON.
 #[frb(sync)]
 pub fn remember_daemon(url: String, token: Option<String>) -> Result<String, Failure> {

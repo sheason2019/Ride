@@ -82,6 +82,31 @@ async fn next_cancel(inbox: &mut UnboundedReceiver<Message>) -> String {
     }
 }
 
+/// A declared identifier — the one a phone's framework gave — is kept once,
+/// as it came, and neither a later declaration nor blank text moves it.
+///
+/// This touches the process's one `DECLARED`, so it is the only test that
+/// does: whichever value it leaves there folds into the same code every
+/// reader of `machine_code` sees, which the feed-path test already checks by
+/// equality.
+#[test]
+fn a_declared_identifier_is_kept_once() {
+    super::declare_machine("   ");
+    assert_eq!(super::DECLARED.get(), None, "blank text declares nothing");
+    super::declare_machine("  aabbcc  ");
+    assert_eq!(
+        super::DECLARED.get().map(String::as_str),
+        Some("aabbcc"),
+        "a declaration is trimmed and kept"
+    );
+    super::declare_machine("later");
+    assert_eq!(
+        super::DECLARED.get().map(String::as_str),
+        Some("aabbcc"),
+        "a second declaration changes nothing"
+    );
+}
+
 /// A connection's id is short enough to write into a URL, and two draws do
 /// not land on one: it is what tells the clients of a machine apart.
 #[test]

@@ -47,7 +47,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 use std::time::Duration;
 use tokio::task::{AbortHandle, JoinSet};
 
@@ -82,19 +82,48 @@ pub(crate) fn draw_connect_id() -> String {
 /// How many characters of a hashed system identifier a machine code keeps.
 const MACHINE_CODE_CHARS: usize = 6;
 
-static MACHINE_CODE: LazyLock<String> =
-    LazyLock::new(|| shorten(&system_identifier().unwrap_or_default()));
+/// The identifier the platform's own API gave this machine, when the app
+/// shell read one before the process had any use for it: Android's
+/// `ANDROID_ID` and iOS's `identifierForVendor`, which no file under `/etc`
+/// holds. Stable for as long as the app stays installed, which is all a
+/// machine is — machines are in-memory, so a reinstall is simply a new one.
+static DECLARED: OnceLock<String> = OnceLock::new();
+
+static MACHINE_CODE: LazyLock<String> = LazyLock::new(|| {
+    shorten(
+        &DECLARED
+            .get()
+            .cloned()
+            .unwrap_or_else(system_identifier_fallthrough),
+    )
+});
 
 /// This machine's code: six characters folded from the identifier its system
 /// keeps, read once and kept for the life of the process.
 ///
-/// Empty on a system that keeps none a process may read — Android and iOS
-/// keep no identifier of that kind, and neither does a browser. A process
-/// without a code is not a dispatch client: it has no machine a call could
-/// name, so it is served the way a web page is, as a viewer of what others
-/// run.
+/// Empty on a system that keeps none a process may read and none was
+/// declared for it — a browser, say. A process without a code is not a
+/// dispatch client: it has no machine a call could name, so it is served the
+/// way a web page is, as a viewer of what others run.
 pub(crate) fn machine_code() -> &'static str {
     &MACHINE_CODE
+}
+
+/// Says what the platform's own API calls this machine, before anything asks
+/// for its code. The app shell reads `ANDROID_ID` / `identifierForVendor`
+/// and hands it here, for no file holds either; a second call changes
+/// nothing, and the first is read only if it comes before anything has asked
+/// for the code.
+pub fn declare_machine(identifier: impl Into<String>) {
+    let identifier = identifier.into().trim().to_string();
+    if !identifier.is_empty() {
+        let _ = DECLARED.set(identifier);
+    }
+}
+
+/// The identifier to fold when the platform declared none.
+fn system_identifier_fallthrough() -> String {
+    system_identifier().unwrap_or_default()
 }
 
 /// The identifier this system keeps, as it keeps it: the hardware's own UUID

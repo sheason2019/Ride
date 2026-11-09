@@ -21,6 +21,13 @@ String loadPrefs() => RustLib.instance.api.crateApiLoadPrefs();
 void savePref({required String name, required String value}) =>
     RustLib.instance.api.crateApiSavePref(name: name, value: value);
 
+/// Says what the platform's own API calls this machine — Android's
+/// `ANDROID_ID`, iOS's `identifierForVendor` — before any connection is
+/// made, for no file under the system holds either and Rust cannot read
+/// them alone. First call wins; call it before the first daemon client.
+void declareMachine({required String identifier}) =>
+    RustLib.instance.api.crateApiDeclareMachine(identifier: identifier);
+
 /// Puts `url` at the front of the daemon history; answers it as JSON.
 String rememberDaemon({required String url, String? token}) =>
     RustLib.instance.api.crateApiRememberDaemon(url: url, token: token);
