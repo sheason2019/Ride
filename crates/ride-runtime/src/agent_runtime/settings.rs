@@ -395,20 +395,9 @@ fn machine_section_of(rules: Option<String>, skills: Vec<crate::docs::Doc>) -> S
     if let Some(rules) = rules {
         parts.push(format!("## 本机规则\n{rules}"));
     }
-    if !skills.is_empty() {
-        let mut text = String::from(
-            "以下技能提供特定任务的专业指引。任务与某条描述匹配时，先用 `read` 打开它的文件再继续；\n文件在运行 daemon 的那台机器上，用 `machines` 列出的 URL 读取，技能里的相对路径相对该文件所在目录。\n<available_skills>",
-        );
-        for skill in &skills {
-            text.push_str(&format!(
-                "\n  <skill>\n    <name>{}</name>\n    <description>{}</description>\n    <location>{}</location>\n  </skill>",
-                skill.name,
-                skill.description,
-                skill.path.display()
-            ));
-        }
-        text.push_str("\n</available_skills>");
-        parts.push(format!("## 本机技能\n{text}"));
+    let catalog = crate::docs::skills_catalog(&skills);
+    if !catalog.is_empty() {
+        parts.push(format!("## 本机技能\n{catalog}"));
     }
     sections(&parts.iter().map(String::as_str).collect::<Vec<_>>())
 }

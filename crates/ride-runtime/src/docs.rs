@@ -42,13 +42,34 @@ struct Frontmatter {
     description: String,
 }
 
+/// The skills a prompt offers, written the one way the agentskills.io
+/// integration standard says: a line of instruction, then one `<skill>` a
+/// skill, named, described, and located — the body stays unread until the
+/// skill is used. Nothing when there are none.
+pub fn skills_catalog(skills: &[Doc]) -> String {
+    if skills.is_empty() {
+        return String::new();
+    }
+    let mut text = String::from(
+        "以下技能提供特定任务的专业指引。任务与某条描述匹配时，先用 `read` 打开它的文件再继续；\n文件在其所在的机器上，用 `machines` 列出的 URL 读取，技能里的相对路径相对该文件所在目录。\n<available_skills>",
+    );
+    for skill in skills {
+        text.push_str(&format!(
+            "\n  <skill>\n    <name>{}</name>\n    <description>{}</description>\n    <location>{}</location>\n  </skill>",
+            skill.name,
+            skill.description,
+            skill.path.display()
+        ));
+    }
+    text.push_str("\n</available_skills>");
+    text
+}
+
 /// The machine's own rules, `~/.agents/AGENTS.md`, when they are there and
 /// say something: what every agent this machine runs is asked to hold, as
 /// the prompt reads it — not as a file to remember to open.
 pub fn machine_rules() -> Option<String> {
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
-    let body =
-        std::fs::read_to_string(PathBuf::from(home).join(AGENTS_DIR).join("AGENTS.md")).ok()?;
+    let body = std::fs::read_to_string(home_agents()?.join("AGENTS.md")).ok()?;
     let body = body.trim();
     (!body.is_empty()).then(|| body.to_string())
 }
@@ -56,10 +77,16 @@ pub fn machine_rules() -> Option<String> {
 /// The machine's own skills, `~/.agents/skills`: the ones every agent this
 /// machine runs is offered, whatever directory it works in.
 pub fn machine_skills() -> Vec<Doc> {
-    let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) else {
-        return Vec::new();
-    };
-    skills_under(&[PathBuf::from(home).join(AGENTS_DIR).join("skills")])
+    match home_agents() {
+        Some(home) => skills_under(&[home.join("skills")]),
+        None => Vec::new(),
+    }
+}
+
+/// This machine's own `~/.agents`, when the home it lives in is named.
+fn home_agents() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+    Some(PathBuf::from(home).join(AGENTS_DIR))
 }
 
 /// Skills under `root/.agents/skills`, by name: each folder holding a

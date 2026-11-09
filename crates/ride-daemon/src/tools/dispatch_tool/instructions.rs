@@ -50,20 +50,8 @@ impl TypedTool for Instructions {
                 tokio::task::spawn_blocking(move || (agent_files(&scan), skills_at(&scan)))
                     .await
                     .map_err(|err| -> Box<dyn std::error::Error + Send + Sync> { err.into() })?;
-            let skills: Vec<_> = skills
-                .into_iter()
-                .map(|skill| {
-                    let path = skill
-                        .path
-                        .strip_prefix(&cwd)
-                        .unwrap_or(&skill.path)
-                        .display()
-                        .to_string();
-                    (skill.name, skill.description, path)
-                })
-                .collect();
             Ok(vec![ContentBlock::Text {
-                text: render(&cwd, &files, &skills),
+                text: render(&cwd, &files, &ride_runtime::docs::skills_catalog(&skills)),
             }])
         })
     }
@@ -120,7 +108,7 @@ fn read_named(path: &Path) -> Option<Read> {
 /// What the tool answers with: the rules that govern the directory, in the
 /// order they were read, then the skills it holds. Written to be read, not
 /// parsed.
-fn render(cwd: &Path, files: &[Read], skills: &[(String, String, String)]) -> String {
+fn render(cwd: &Path, files: &[Read], skills: &str) -> String {
     let mut text = format!("cwd: {}\n", cwd.display());
     if files.is_empty() {
         text.push_str(
@@ -130,12 +118,10 @@ fn render(cwd: &Path, files: &[Read], skills: &[(String, String, String)]) -> St
     for read in files {
         text.push_str(&format!("\n{}:\n{}\n", read.path.display(), read.body));
     }
-    text.push_str("\nskills:\n");
-    if skills.is_empty() {
-        text.push_str("  没有。\n");
-    }
-    for (name, description, path) in skills {
-        text.push_str(&format!("  {name} — {description} — {path}\n"));
+    if !skills.is_empty() {
+        text.push_str("\nskills:\n");
+        text.push_str(skills);
+        text.push('\n');
     }
     text
 }
@@ -184,8 +170,17 @@ mod tests {
             text.find("Commit as you fix.").unwrap() < text.find("This crate only.").unwrap(),
             "{text}"
         );
+        // Skills are offered the one way every prompt offers them.
+        assert!(text.contains("<name>test</name>"), "{text}");
         assert!(
-            text.contains("test — A test skill — .agents/skills/test/SKILL.md"),
+            text.contains("<description>A test skill</description>"),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!(
+                "<location>{}</location>",
+                crate_dir.join(".agents/skills/test/SKILL.md").display()
+            )),
             "{text}"
         );
     }
