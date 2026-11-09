@@ -143,6 +143,7 @@ enum Command<M> {
     Resume(Vec<ToolResult>, oneshot::Sender<Result<(), AgentError>>),
     Inspect(Inspect<M>),
     Close(oneshot::Sender<()>),
+    RetainInbox(std::collections::HashSet<Uuid>),
 }
 
 /// What is made of the agent as it is, in its task.
@@ -216,6 +217,14 @@ impl<M: Clone + Send + Sync + 'static> Agent<M> {
             .ask(|reply| Command::Send(ask, Some(as_id), reply))
             .await;
         sent.unwrap_or(Err(AgentError::Closed))
+    }
+
+    /// Drops any queued item that came from the document's inbox
+    /// ([`Self::send_as`]) whose id is no longer present in `keep`: what a
+    /// take-back removed from the document must not reach the agent either.
+    /// Items the agent was asked for directly are never dropped.
+    pub fn retain_inbox(&self, keep: std::collections::HashSet<Uuid>) {
+        let _ = self.commands.send(Command::RetainInbox(keep));
     }
 
     /// Stops the run in flight, and waits until it has settled: the answer as

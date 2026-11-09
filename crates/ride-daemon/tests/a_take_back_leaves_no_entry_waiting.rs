@@ -5,16 +5,17 @@
 //! pending line that never goes away.
 //!
 //! The flow this test runs is the one behind it: a message a client appends
-//! and then thinks better of, taken back before the agent reached it. What
+//! while the agent is busy on a reply, handed by the pass to the agent's
+//! queue and marked taken where it stands, and then thought better of. What
 //! the take-back takes is the entry waiting in the document's inbox — the
-//! one message a composer gets back — and the take-in that would have
-//! removed it never comes, so the removal is the write the take-back makes,
-//! riding the stream a screen watches. What this test watches is that copy:
-//! the message is gone from the inbox it lists, and gone from the document
-//! the daemon holds.
+//! mark on it only guards a second take-in — and the removal is the write
+//! the take-back makes, riding the stream a screen watches. What this test
+//! watches is that copy: the message is gone from the inbox it lists, gone
+//! from the document the daemon holds, and the agent's queue drops it too,
+//! for the model is never asked about the words the composer got back.
 //!
-//! A message the agent has already been handed is not this: it is a record
-//! from then on, and there is nothing left in the inbox to take back.
+//! A message the agent has already read is not this: it is a record from
+//! then on, and there is nothing left in the inbox to take back.
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -81,10 +82,12 @@ fn finish(reason: &str) -> String {
     json!({ "choices": [{ "index": 0, "delta": json!({}), "finish_reason": reason }] }).to_string()
 }
 
-/// The conversation the daemon holds right now, read whole by a pull a
-/// client of its own makes: the entries its inbox lists, with their taken
-/// marks.
-async fn daemon_view(home: &std::path::Path, url: &str, agent_id: &str) -> Vec<(String, bool)> {
+/// Reads the whole conversation document of `agent_id` over its stream.
+async fn read_conversation(
+    home: &std::path::Path,
+    url: &str,
+    agent_id: &str,
+) -> ride_runtime::Conversation {
     use futures::StreamExt;
     use ride_daemon::prompts::Frame;
     let reader = DaemonClient::with_files(RidePaths::new(home.to_path_buf()), url.to_string());
@@ -105,9 +108,40 @@ async fn daemon_view(home: &std::path::Path, url: &str, agent_id: &str) -> Vec<(
         .prompts
         .view_of(agent_id)
         .expect("the document opens")
+}
+
+/// The conversation the daemon holds right now, read whole by a pull a
+/// client of its own makes: the entries its inbox lists, with their taken
+/// marks.
+async fn daemon_view(home: &std::path::Path, url: &str, agent_id: &str) -> Vec<(String, bool)> {
+    read_conversation(home, url, agent_id)
+        .await
         .inbox()
         .iter()
         .map(|entry| (entry.id.to_string(), entry.taken.is_some()))
+        .collect()
+}
+
+/// The words the conversation's records hold, prompts and answers alike.
+async fn held_words(home: &std::path::Path, url: &str, agent_id: &str) -> Vec<String> {
+    read_conversation(home, url, agent_id)
+        .await
+        .entries()
+        .iter()
+        .filter_map(|record| match &record.prompt {
+            ride_runtime::Prompt::Provider(prompt) => Some(
+                prompt
+                    .content
+                    .iter()
+                    .filter_map(|block| match block {
+                        ContentBlock::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ),
+            _ => None,
+        })
         .collect()
 }
 
@@ -215,8 +249,10 @@ async fn a_take_back_leaves_no_consumed_message_waiting_in_both_segments() {
     )
     .await;
 
-    // A message appended and thought better of at once: the entry waits in
-    // the document's inbox, and nothing has reached the agent yet.
+    // A message appended while the run is busy: the daemon's pass hands it
+    // to the agent's queue and marks the entry taken where it stands. The
+    // entry still waits in the document — the mark only guards a second
+    // take-in — and that is the window this test holds open.
     client
         .prompts
         .chat(
@@ -234,16 +270,25 @@ async fn a_take_back_leaves_no_consumed_message_waiting_in_both_segments() {
             "the message waits in the inbox it was appended to: {lines:?}"
         );
     }
+    wait_for(
+        || {
+            let held = held(home.path(), &url, &main_id);
+            async move { held.await.iter().any(|(_, taken)| *taken) }
+        },
+        "the pass marks the message taken",
+        WAIT,
+    )
+    .await;
 
-    // The take-back: the entry is the composer's again, and it leaves the
-    // inbox it was waiting in. The take-in that would have removed it will
-    // never come for it, so the removal is this write's own.
+    // The take-back: the entry is the composer's again, marked or not, and
+    // it leaves the inbox it was waiting in. The removal is this client's
+    // own write, riding the stream a screen watches.
     let taken_back = client
         .prompts
         .withdraw(&main_id)
         .await
         .expect("the take-back is served");
-    let taken_back = taken_back.expect("a message still waiting is the composer's");
+    let taken_back = taken_back.expect("a message still in the document is the composer's");
     let said: String = match &taken_back {
         ride_runtime::InboxItem::Prompt(content) => content
             .iter()
@@ -271,4 +316,34 @@ async fn a_take_back_leaves_no_consumed_message_waiting_in_both_segments() {
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+
+    // The held reply is let go, the run settles, and the turn that was
+    // taken back must not be answered behind it: the document's removal
+    // reached the agent's queue, or the model would be asked a second time
+    // and the records would hold the words the composer got back.
+    stub.released.send_replace(true);
+    wait_for(
+        || {
+            let words = held_words(home.path(), &url, &main_id);
+            async move { words.await.iter().any(|said| said.contains("cut short")) }
+        },
+        "the held reply settles",
+        WAIT,
+    )
+    .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(
+        stub.replies.load(Ordering::SeqCst),
+        1,
+        "the model is not asked about what was taken back"
+    );
+    let said = held_words(home.path(), &url, &main_id).await;
+    assert!(
+        said.iter().any(|words| words.contains("kick off")),
+        "the first turn's records stand: {said:?}"
+    );
+    assert!(
+        !said.iter().any(|words| words.contains("first")),
+        "the taken-back turn is never a record: {said:?}"
+    );
 }

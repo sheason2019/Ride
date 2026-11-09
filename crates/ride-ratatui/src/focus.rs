@@ -251,4 +251,30 @@ mod tests {
             );
         }
     }
+    /// ↑ on an empty editor with something waiting in the inbox takes it
+    /// back; it must not fall through to history recall.
+    #[tokio::test]
+    async fn up_takes_back_a_waiting_message() {
+        use crate::chat::history_list::fixtures;
+
+        let mut app = test_app();
+        let replica = ride_daemon::prompts::history_of(&[fixtures::user(1, "sent")]);
+        let view = replica.view().clone();
+        view.inbox_append(&ride_runtime::InboxEntry {
+            id: uuid::Uuid::from_u128(9),
+            role: ride_ai::Role::User,
+            control: None,
+            content: vec![ride_ai::ContentBlock::Text {
+                text: "waiting".into(),
+            }],
+            sent_at: chrono::Utc::now(),
+            taken: None,
+        })
+        .expect("the inbox takes the entry");
+        let (_, rx) = tokio::sync::watch::channel(Some(replica));
+        app.chat = crate::chat::Chat::new(rx);
+
+        assert_eq!(app.chat.inbox().len(), 1, "the copy holds the entry");
+        assert_eq!(route(&mut app, bare(KeyCode::Up)), Outcome::TakeBack);
+    }
 }

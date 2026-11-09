@@ -340,6 +340,12 @@ impl AgentRuntime {
         interrupted
     }
 
+    /// Drops queued inbox items the document no longer holds: what a
+    /// take-back removed from the conversation must not reach the agent.
+    pub fn retain_inbox(&self, keep: std::collections::HashSet<uuid::Uuid>) {
+        self.agent.retain_inbox(keep);
+    }
+
     /// What the agent is doing.
     pub fn status(&self) -> Status {
         self.history.state().unwrap_or_else(|| self.agent.status())

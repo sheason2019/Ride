@@ -124,7 +124,23 @@ async fn consume_inbox(
         if !take_in(workspace, agent_id, agent, &entry).await {
             return;
         }
-        let _ = agent.history().inbox_mark_taken(&id, Utc::now()).await;
+        // A mark that did not land names an entry a take-back removed while
+        // the take-in held it: the document no longer says it waits, so the
+        // queue is told now rather than at the next document move.
+        if !agent
+            .history()
+            .inbox_mark_taken(&id, Utc::now())
+            .await
+            .unwrap_or(false)
+        {
+            let keep = agent
+                .history()
+                .inbox_entries()
+                .into_iter()
+                .map(|entry| entry.id)
+                .collect();
+            agent.retain_inbox(keep);
+        }
     }
 }
 
@@ -455,6 +471,19 @@ async fn stream(
                         let Ok(bytes) = decode(&update) else { continue };
                         if history.apply_remote(&bytes).await.is_ok() {
                             let _ = agent.settle_config().await;
+                            // A remote update is the only way an inbox entry
+                            // leaves the document without a take-in: a
+                            // take-back. What it removed must leave the
+                            // agent's queue too, so the queue is told what
+                            // the document still holds — here, where the
+                            // daemon's own streaming never lands, the cost
+                            // is paid on a client's write alone.
+                            let keep = history
+                                .inbox_entries()
+                                .into_iter()
+                                .map(|entry| entry.id)
+                                .collect();
+                            agent.retain_inbox(keep);
                         }
                     }
                     Some(()) = writes.recv() => {

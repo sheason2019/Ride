@@ -1204,10 +1204,11 @@ impl Conversation {
     pub fn inbox_count(&self) -> usize {
         self.doc.get_list(INBOX).len()
     }
-    /// Takes the newest entry not yet taken out of the inbox, naming the
-    /// entry and the history the removal wrote: none when every entry waits
-    /// only for its take-in, or the inbox holds nothing. An entry taken is
-    /// the agent's to answer, not this one's.
+    /// Takes the newest entry still in the inbox out of it, naming the entry
+    /// and the history the removal wrote: none when the inbox holds nothing.
+    /// An entry marked taken still stands here until its take-in turns it
+    /// into a record — while it does, it is the sender's to take back, for
+    /// the document, not the mark, is what says a message waits.
     pub fn inbox_take(&self) -> Result<Option<(InboxEntry, Vec<u8>)>, RideError> {
         let list = self.doc.get_list(INBOX);
         let mut entry = None;
@@ -1216,7 +1217,7 @@ impl Conversation {
                 Some(loro::ValueOrContainer::Container(Container::Map(map))) => inbox_at(&map),
                 _ => None,
             };
-            if let Some(waiting) = read.filter(|entry| entry.taken.is_none()) {
+            if let Some(waiting) = read {
                 entry = Some((at, waiting));
                 break;
             }
@@ -2882,8 +2883,9 @@ mod tests {
         assert!(view.inbox().is_empty());
     }
 
-    /// The taken mark keeps the entry where it stands: a take-back no longer
-    /// reaches it, and the take-in is the write that removes it.
+    /// The taken mark keeps the entry where it stands until the take-in
+    /// removes it: the mark is a guard against a second take-in, not the
+    /// sender's to lose the message by.
     #[tokio::test]
     async fn a_taken_entry_stands_until_its_take_in() {
         let dir = tempfile::tempdir().unwrap();
@@ -2919,11 +2921,6 @@ mod tests {
         let reopened = Conversation::open(dir.path()).await.unwrap();
         assert_eq!(reopened.inbox_entries()[0].taken, Some(at));
 
-        // A take-back takes no marked entry: the agent's take-in is its to
-        // undo, not a removal of the document's.
-        let view = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
-        assert!(view.inbox_take().unwrap().is_none());
-
         // The take-in takes it out, and the write is kept as its own.
         assert!(conversation.inbox_take_out(&entry.id.to_string()).unwrap());
         assert!(conversation.inbox_entries().is_empty());
@@ -2932,10 +2929,10 @@ mod tests {
         assert!(reopened.inbox_entries().is_empty());
     }
 
-    /// The newest entry not yet taken is the one a take-back takes; one taken
-    /// already waits for its take-in behind it.
+    /// The newest entry still in the inbox is the one a take-back takes;
+    /// a mark taken does not keep the sender from the entry behind it.
     #[tokio::test]
-    async fn a_take_back_takes_the_newest_entry_not_yet_taken() {
+    async fn a_take_back_takes_the_newest_entry_still_in_the_inbox() {
         let dir = tempfile::tempdir().unwrap();
         let conversation = Conversation::open(dir.path()).await.unwrap();
         let view = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
@@ -2974,10 +2971,12 @@ mod tests {
 
         let view = Conversation::open_snapshot(&conversation.snapshot().unwrap()).unwrap();
         let (taken, update) = view.inbox_take().unwrap().unwrap();
-        assert_eq!(taken.id, second.id, "the newest still waiting");
+        assert_eq!(taken.id, second.id, "the newest still in the inbox");
         let other = Conversation::open_snapshot(&view.snapshot().unwrap()).unwrap();
         assert!(other.apply(&update).is_ok());
-        assert!(other.inbox_take().unwrap().is_none(), "the marked stays");
+        // The marked entry is behind it still, and a take-back reaches it
+        // too: the mark guards a second take-in, not a take-back.
+        assert_eq!(other.inbox_take().unwrap().unwrap().0.id, first.id);
     }
 
     /// A rewind puts every taken entry back to be sent: the run that was to

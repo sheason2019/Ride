@@ -234,6 +234,10 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
                     status: &status,
                 });
             }
+            Command::RetainInbox(keep) => {
+                self.queue
+                    .retain(|queued| !queued.from_inbox || keep.contains(&queued.id));
+            }
             Command::Close(reply) => {
                 self.closed = true;
                 self.stop(Status::Interrupted).await;
@@ -246,6 +250,7 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
         if self.closed {
             return Err(AgentError::Closed);
         }
+        let from_inbox = as_id.is_some();
         let id = as_id.unwrap_or_else(|| Uuid::now_v7());
         // 为什么：consume_inbox 的两个入口（流与 serve_inboxes 周期）可能在
         // mark_taken 落盘前并发到达，队列幂等是最后一道防线。同 id 的消息
@@ -272,7 +277,11 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
                 return Ok(id);
             }
         }
-        self.queue.push_back(Queued { id, ask });
+        self.queue.push_back(Queued {
+            id,
+            ask,
+            from_inbox,
+        });
         let stopped = self.status.borrow().stopped();
         if stopped {
             self.set_status(Status::Idle);

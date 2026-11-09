@@ -17,11 +17,15 @@ pub enum Ask<M> {
 }
 
 /// What is asked of an agent, with the id its send gave it: the id
-/// [`Event::TookIn`] names when the ask is taken in.
+/// [`Event::TookIn`] names when the ask is taken in. One that came from the
+/// conversation document's inbox carries `from_inbox`, so a take-back that
+/// removed its entry there can drop it from the queue — the document, not
+/// the queue, is what says it waits.
 #[derive(Debug, Clone)]
 pub struct Queued<M> {
     pub id: Uuid,
     pub ask: Ask<M>,
+    pub from_inbox: bool,
 }
 
 /// What happens to an agent, in the order it happens.
