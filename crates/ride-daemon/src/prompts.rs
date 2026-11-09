@@ -1325,7 +1325,6 @@ impl Prompts {
         self.ensure(agent_id).await?;
         let view = self.on_copy(agent_id, |replica| Ok(replica.view.clone()))?;
         view.set_state(&ride_agent::Status::Answering)
-            .await
             .map_err(settle)?;
         view.inbox_append(&entry).map_err(settle)?;
         self.send_doc_update(agent_id);
@@ -1416,7 +1415,7 @@ impl Prompts {
     async fn want(&self, agent_id: &str, status: ride_agent::Status) -> Result<(), ApiError> {
         self.ensure(agent_id).await?;
         let view = self.on_copy(agent_id, |replica| Ok(replica.view.clone()))?;
-        view.set_state(&status).await.map_err(settle)?;
+        view.set_state(&status).map_err(settle)?;
         // The document carries it: a wish is a write like any other, and what
         // the daemon makes of it comes back the way a state always does.
         self.send_doc_update(agent_id);

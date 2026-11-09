@@ -512,9 +512,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get daemonOffline => 'Daemon 离线';
 
   @override
-  String get connectingToDaemon => '正在连接 Daemon';
-
-  @override
   String get noModelsHint => '请先在设置中添加 provider 和模型，再发送消息。';
 
   @override

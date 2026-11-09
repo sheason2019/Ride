@@ -62,6 +62,13 @@ impl Chat {
     pub fn replica(&self) -> watch::Ref<'_, Option<Replica>> {
         self.history.borrow()
     }
+    /// What the run is doing, off the copy the rows and the inbox come from.
+    pub fn state(&self) -> Option<ride_runtime::Status> {
+        self.replica()
+            .as_ref()
+            .and_then(|replica| replica.view().state())
+    }
+
     /// The inbox as a screen lists it, empty when nothing is held.
     pub fn inbox(&self) -> Vec<ride_daemon::view::InboxLine> {
         self.history

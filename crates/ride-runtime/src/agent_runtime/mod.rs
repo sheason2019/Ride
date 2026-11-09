@@ -117,7 +117,7 @@ impl AgentRuntime {
             }
         }
         if history.state().is_some_and(|state| state.is_busy())
-            && let Err(err) = history.set_state(&Status::Interrupted).await
+            && let Err(err) = history.set_state(&Status::Interrupted)
         {
             eprintln!("warning: agent {id} was cut off and its state was not kept: {err}");
         }
@@ -263,7 +263,7 @@ impl AgentRuntime {
         // queue does, so no late reader of the state stops the run it
         // names.
         if matches!(self.history.state(), Some(Status::Interrupted)) {
-            let _ = self.history.set_state(&Status::Answering).await;
+            let _ = self.history.set_state(&Status::Answering);
         }
         self.agent
             .send_as(ask, as_id)
@@ -441,7 +441,7 @@ fn wanted(agent: &Agent<SenderInfo>, history: &History) -> loro::Subscription {
                     // 若留着，这次 set_state 写入又会唤醒这个订阅，同一
                     // 愿望被反复消费，agent 被无限次塞进 Compaction。
                     // 改回 Answering 表示「循环来接手」，一次性消费。
-                    let _ = history.set_state(&Status::Answering).await;
+                    let _ = history.set_state(&Status::Answering);
                     let _ = agent.send(ride_agent::Ask::Compaction).await;
                 }
                 _ => {}

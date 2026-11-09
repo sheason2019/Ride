@@ -1145,7 +1145,7 @@ impl Conversation {
     /// Writes what the agent is doing, keeping it: a state is a fact of the
     /// conversation, and a process that stops mid-run leaves the last one it
     /// reached for the next process to read.
-    pub async fn set_state(&self, status: &Status) -> Result<(), RideError> {
+    pub fn set_state(&self, status: &Status) -> Result<(), RideError> {
         let name = match status {
             Status::Idle => "idle",
             Status::Answering => "answering",
@@ -2512,7 +2512,7 @@ mod tests {
             "neither the message nor the record wakes the state's reader"
         );
         // The state itself moves, and the reader hears it.
-        conversation.set_state(&Status::Answering).await.unwrap();
+        conversation.set_state(&Status::Answering).unwrap();
         assert!(heard.try_recv().is_ok());
     }
 
@@ -2769,7 +2769,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let conversation = Conversation::open(dir.path()).await.unwrap();
         assert_eq!(conversation.state(), None, "a document says nothing yet");
-        conversation.set_state(&Status::Answering).await.unwrap();
+        conversation.set_state(&Status::Answering).unwrap();
         assert_eq!(conversation.state(), Some(Status::Answering));
 
         // Read back from the file: the state a process left is what the next
@@ -2779,7 +2779,7 @@ mod tests {
         assert_eq!(reopened.state(), Some(Status::Answering));
 
         // A run that ended leaves the state it ended in.
-        reopened.set_state(&Status::Idle).await.unwrap();
+        reopened.set_state(&Status::Idle).unwrap();
         reopened.persisted().await;
         let reopened = Conversation::open(dir.path()).await.unwrap();
         assert_eq!(reopened.state(), Some(Status::Idle));

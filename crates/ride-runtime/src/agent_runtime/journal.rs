@@ -91,14 +91,10 @@ impl Observer for Watchers {
                 // Answering itself; every other status the run takes is
                 // the document's to say, so no stale word of a stopped run
                 // outlives the next one that starts.
+                // Written here, in the order the run reported it: no task
+                // of its own, so no two words of a run can land reversed.
                 if !matches!(status, ride_agent::Status::Compacting) {
-                    let history = self.history.clone();
-                    let status = status.clone();
-                    if let Ok(rt) = tokio::runtime::Handle::try_current() {
-                        rt.spawn(async move {
-                            let _ = history.set_state(&status).await;
-                        });
-                    }
+                    let _ = self.history.set_state(status);
                 }
                 Some(AgentRuntimeEvent::Status(status.clone()))
             }

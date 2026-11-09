@@ -1058,12 +1058,6 @@ abstract class AppLocalizations {
   /// **'Daemon offline'**
   String get daemonOffline;
 
-  /// No description provided for @connectingToDaemon.
-  ///
-  /// In en, this message translates to:
-  /// **'Connecting to the daemon'**
-  String get connectingToDaemon;
-
   /// No description provided for @noModelsHint.
   ///
   /// In en, this message translates to:

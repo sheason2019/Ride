@@ -523,9 +523,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get daemonOffline => 'Daemon offline';
 
   @override
-  String get connectingToDaemon => 'Connecting to the daemon';
-
-  @override
   String get noModelsHint =>
       'Add a provider and model in Settings before sending.';
 

@@ -243,18 +243,26 @@ impl App {
     /// interrupt go by. The listing's say-so alone lags the submit by a
     /// round trip, so the sends still on their way count too.
     pub fn is_agent_busy(&self) -> bool {
-        self.session.as_ref().is_some_and(|s| s.busy()) || self.in_flight > 0
+        self.busy_label().is_some() || self.in_flight > 0
     }
 
-    /// What the composer's badge says it is doing: the run the listing
-    /// reports, else the send still on its way — "answering" from the
-    /// moment the message leaves, before any listing agrees.
+    /// What the run is doing: the document's word — the same value the daemon
+    /// writes and every screen reads — or, before a copy is open, the
+    /// listing's; and the send still on its way, before any frame carries it.
     pub fn busy_label(&self) -> Option<&'static str> {
-        match &self.session {
-            Some(session) if session.busy() => Some(session.state_label()),
-            _ if self.in_flight > 0 => Some("answering"),
-            _ => None,
+        match self.chat.state() {
+            Some(state) => match state {
+                ride_runtime::Status::Answering => Some("answering"),
+                ride_runtime::Status::Compacting => Some("compacting"),
+                _ => None,
+            },
+            None => self
+                .session
+                .as_ref()
+                .filter(|s| s.busy())
+                .map(SessionInfo::state_label),
         }
+        .or((self.in_flight > 0).then_some("answering"))
     }
 
     /// The composer's height this frame: what it stands at, or the height
@@ -1928,5 +1936,33 @@ mod tests {
             4,
             "all existing runtime operations are queued"
         );
+    }
+    /// The badge reads the document, not the listing: the listing row lags
+    /// the run by a round trip, and the two saying different things is a
+    /// state a screen shows that the daemon never had.
+    #[tokio::test]
+    async fn the_badge_reads_the_run_off_the_document() {
+        use crate::chat::history_list::fixtures;
+
+        // The listing row still says idle; the document says a run is on.
+        let mut app = test_app();
+        let replica = ride_daemon::prompts::history_of(&[fixtures::user(1, "one")]);
+        replica
+            .view()
+            .set_state(&ride_runtime::Status::Answering)
+            .unwrap();
+        let (_, rx) = tokio::sync::watch::channel(Some(replica));
+        app.chat = crate::chat::Chat::new(rx);
+        assert!(app.is_agent_busy());
+        assert_eq!(app.busy_label(), Some("answering"));
+
+        // The run ends in the document, and the badge follows it there.
+        let replica = app.chat.replica().clone().expect("a copy");
+        replica
+            .view()
+            .set_state(&ride_runtime::Status::Idle)
+            .unwrap();
+        assert!(!app.is_agent_busy());
+        assert_eq!(app.busy_label(), None);
     }
 }

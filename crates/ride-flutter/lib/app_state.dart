@@ -130,10 +130,6 @@ class Ride extends ChangeNotifier {
 
   final List<Map<String, dynamic>> _held = [];
 
-  /// How the copy stands against the version the daemon last named: whether
-  /// it holds it, the version itself, and whether its stream is open.
-  ({bool synced, String version, bool online})? syncState;
-
   /// The selected agent's status as its own stream last said it. The status
   /// stays off the listing stream so Finished cannot overtake the text that
   /// precedes it.
@@ -572,7 +568,6 @@ class Ride extends ChangeNotifier {
     _held.clear();
     chatAtEnd = true;
     historyReady = false;
-    syncState = null;
   }
 
   /// The list is (or is no longer) showing the conversation's end. Coming
@@ -921,12 +916,6 @@ class Ride extends ChangeNotifier {
   void _applyStep(Map step) {
     final data = (step['data'] as Map?)?.cast<String, dynamic>() ?? const {};
     switch ('${step['kind']}') {
-      case 'sync':
-        syncState = (
-          synced: data['synced'] == true,
-          version: '${data['version'] ?? ''}',
-          online: data['online'] == true,
-        );
       case 'moved':
             _applyMoved(data);
       case 'live':
@@ -1078,14 +1067,11 @@ class Ride extends ChangeNotifier {
   static DateTime seenAt(Map<String, dynamic> row) =>
       DateTime.parse('${row['seen_at']}');
 
-  /// Whether the agent is at work. The stream's say is the truth only while
-  /// the stream is open: once the daemon says offline, what `_streamBusy`
-  /// holds is frozen at the last live part, so the listing row stands until
-  /// the reopened stream brings its own state again.
+  /// Whether the agent is at work: the opened conversation's own document is
+  /// the truth, the stream away or not — the copy keeps the last word the
+  /// daemon gave it. An agent with no copy open reads its listing row.
   bool busyOf(String id) {
-    if (id == selected && syncState?.online == true && _streamBusy != null) {
-      return _streamBusy!;
-    }
+    if (id == selected && _streamBusy != null) return _streamBusy!;
     return recordOf(id)?['busy'] == true;
   }
 }

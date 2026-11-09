@@ -23,7 +23,6 @@ import 'loading_panel.dart';
 import 'narrator_controls.dart';
 import 'record_row.dart';
 import 'slash.dart';
-import 'sync_indicator.dart';
 
 class ChatView extends StatefulWidget {
   const ChatView({super.key, required this.ride});
@@ -415,13 +414,12 @@ class _ChatViewState extends State<ChatView>
                 ),
                 const SizedBox(width: 6),
               ],
-              SizedBox(
-                width: 13,
-                height: 13,
-                child: busy && ride.syncState?.online == true
-                    ? const ProgressRing(strokeWidth: 2)
-                    : Center(child: SyncIndicator(state: ride.syncState)),
-              ),
+              if (busy)
+                const SizedBox(
+                  width: 13,
+                  height: 13,
+                  child: ProgressRing(strokeWidth: 2),
+                ),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(

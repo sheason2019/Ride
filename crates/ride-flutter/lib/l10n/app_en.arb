@@ -230,7 +230,6 @@
   "inSyncWithDaemon": "In sync with the daemon",
   "catchingUp": "Catching up with the daemon",
   "daemonOffline": "Daemon offline",
-  "connectingToDaemon": "Connecting to the daemon",
   "noModelsHint": "Add a provider and model in Settings before sending.",
   "configureModels": "Configure models",
   "composerHint": "Cmd/Ctrl+Enter sends, Enter for a new line",
