@@ -74,11 +74,7 @@ impl Tool for Dispatched {
         Box::pin(
             stream::once(async move {
                 let mut caller = caller;
-                // A URL that names no path leaves the machine's own directory
-                // to serve, which is the one the call was made in.
-                if !path.is_empty() {
-                    caller.cwd = Some(path.into());
-                }
+                caller.cwd = Some(path.into());
                 let call = Call {
                     caller,
                     tool,
@@ -109,7 +105,9 @@ pub(crate) fn parse_machine_url(text: &str) -> Result<(String, String), String> 
     let (_, rest) = text
         .split_once('@')
         .ok_or_else(|| format!("`{text}` names no connection: `<machine-code>@<random-id>`"))?;
-    let (connection, path) = rest.split_once(':').unwrap_or((rest, ""));
+    let (connection, path) = rest.split_once(':').ok_or_else(|| {
+        format!("`{text}` names no directory: `<machine-code>@<random-id>:<path>`")
+    })?;
     let connection = connection.trim();
     if connection.is_empty() {
         return Err(format!("`{text}` names no connection after `@`"));
@@ -133,8 +131,8 @@ fn place(schema: &mut Schema) {
             description: Some(
                 "在哪里执行，写成一个机器 URL：`<machine-code>@<random-id>:<machine-path>`，\
                  例如 `mq7f3a@a1b2:/home/user/work`。`machine-code` 是机器自己的短码，\
-                 `random-id` 指定那台机器上的哪个连接，`machine-path` 是执行的目录（可省略，\
-                 省则用连接的当前目录）。可用的机器与连接由 `machines` 列出。"
+                 `random-id` 指定那台机器上的哪个连接，`machine-path` 是执行的目录。三段都\
+                 必填，缺一不可。可用的机器与连接由 `machines` 列出。"
                     .into(),
             ),
             ..Default::default()
@@ -172,11 +170,8 @@ mod tests {
             parse_machine_url("mq7f3a@a1b2:/home/user/work").unwrap(),
             ("a1b2".into(), "/home/user/work".into())
         );
-        // No path is not no place: the feed's own directory serves.
-        assert_eq!(
-            parse_machine_url("mq7f3a@a1b2").unwrap(),
-            ("a1b2".into(), String::new())
-        );
+        // A URL without its third part names no place at all.
+        assert!(parse_machine_url("mq7f3a@a1b2").is_err());
         // Every colon after the connection is the path's: a drive letter is
         // not a separator.
         assert_eq!(
@@ -301,18 +296,17 @@ mod tests {
     /// A URL with no path runs where that connection already works, which is
     /// the directory the call was made from.
     #[tokio::test]
-    async fn a_url_without_a_path_runs_where_the_connection_works() {
+    async fn a_url_without_a_path_names_no_place() {
         let machines = Machines::default();
         let _feed = serve_feed(&machines, "a1b2", Some("mq7f3a"), "/");
         let tool = dispatched("bash", machines);
-        assert!(
-            answer(
-                &tool,
-                serde_json::json!({ "command": "echo hi", "machine": "mq7f3a@a1b2" }),
-            )
-            .await
-            .is_ok()
-        );
+        let err = answer(
+            &tool,
+            serde_json::json!({ "command": "echo hi", "machine": "mq7f3a@a1b2" }),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("no directory"), "{err}");
     }
 
     #[tokio::test]
@@ -334,12 +328,14 @@ mod tests {
     /// one: a call follows the connection it names, not the machine's newest.
     #[tokio::test]
     async fn a_url_picks_the_connection_it_names() {
+        let temp = tempfile::tempdir().unwrap();
+        let work = temp.path().to_string_lossy().into_owned();
         let machines = Machines::default();
-        let _first = serve_feed(&machines, "a1b2", Some("mq7f3a"), "/work");
-        let _second = serve_feed(&machines, "c3d4", Some("mq7f3a"), "/work");
+        let _first = serve_feed(&machines, "a1b2", Some("mq7f3a"), &work);
+        let _second = serve_feed(&machines, "c3d4", Some("mq7f3a"), &work);
         let tool = dispatched("bash", machines.clone());
         for connection in ["a1b2", "c3d4"] {
-            let url = format!("mq7f3a@{connection}");
+            let url = format!("mq7f3a@{connection}:{work}");
             assert!(
                 answer(
                     &tool,

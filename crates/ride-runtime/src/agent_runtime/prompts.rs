@@ -78,7 +78,7 @@ pub(crate) const NARRATOR_SYSTEM: &str = r##"你是 Ride 中一个故事的叙�
 /// agent that has one reads this.
 pub(crate) const MACHINES: &str = r##"## 机器
 `bash`、`read`、`write`、`edit`、`grep`、`glob` 和 `instructions` 都要求一个 `machine` 参数，写成一个机器 URL：`<machine-code>@<random-id>:<machine-path>`，例如 `mq7f3a@a1b2:/home/user/work`。没有它，任何工具都跑不起来。
-`machine-code` 是那台机器自己的短码，`random-id` 指定那台机器上的哪个连接（同一台机器开了多个就靠它区分），`machine-path` 是执行的目录，可以省略——省略则用那个连接的当前目录。
+`machine-code` 是那台机器自己的短码，`random-id` 指定那台机器上的哪个连接（同一台机器开了多个就靠它区分），`machine-path` 是执行的目录。三段都必填，缺一不可；URL 整体在这些工具的 `machine` 参数里不可省略。
 第一次用工具之前，先调 `machines` 拿到可用的 URL：它每条的 `machine` 字段就是可以直接写进调用的完整 URL。运行 daemon 的机器本身也在列表里，同样用 URL 调用。"##;
 
 pub(crate) const INSTRUCTIONS: &str = r##"## 配置与技能
