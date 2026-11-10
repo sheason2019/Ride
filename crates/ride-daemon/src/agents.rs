@@ -213,13 +213,14 @@ pub(crate) fn usage_parts(spent: &Spent) -> Vec<String> {
     parts
 }
 
-/// How much of its context a run takes, as `used/window`.
+/// How much of its context a run takes, as `used/window`: the prompts the
+/// request carried, cached or not. What the request answered is not part of
+/// the context it takes — it is what the next request will carry on top.
 pub(crate) fn context_label_of(context: Option<ContextUsage>) -> Option<String> {
     let context = context?;
     let usage = context.usage;
     let used: u64 = [
         usage.input_tokens,
-        usage.output_tokens,
         usage.cache_read_tokens,
         usage.cache_write_tokens,
     ]
@@ -693,13 +694,15 @@ mod tests {
     }
 
     #[test]
-    fn the_context_is_every_count_last_reported_against_the_window() {
+    fn the_context_is_the_prompt_last_reported_against_the_window() {
         assert_eq!(context_label_of(None), None);
+        // What the request answered is not what the next one carries: the
+        // window is filled by the prompts alone.
         let usage = Usage {
             input_tokens: Some(2_000),
             output_tokens: Some(1_000),
             cache_read_tokens: Some(47_000),
-            cache_write_tokens: None,
+            cache_write_tokens: Some(1_000),
         };
         let context = ContextUsage {
             usage,
