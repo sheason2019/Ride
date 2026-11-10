@@ -67,6 +67,23 @@ fn blocks_text(blocks: &[ContentBlock]) -> String {
 /// which is where the composer stages a picture. Writing a `[image]` here as
 /// well would put a second one in the draft, one the sender never wrote and
 /// the stage would not take out.
+/// The line a message waiting in the document's inbox reads as: a control
+/// names its action, a prompt its words, its images as `[image]`.
+pub fn inbox_line(entry: &ride_runtime::InboxEntry) -> InboxLine {
+    match entry.control {
+        Some(action) => InboxLine {
+            kind: "control".into(),
+            action: Some(action.name().to_string()),
+            text: String::new(),
+        },
+        None => InboxLine {
+            kind: "prompt".into(),
+            action: None,
+            text: blocks_text(&entry.content),
+        },
+    }
+}
+
 pub fn take_back_line(item: &ride_runtime::InboxItem) -> InboxLine {
     match item {
         ride_runtime::InboxItem::Prompt(content) => InboxLine {
@@ -84,11 +101,6 @@ pub fn take_back_line(item: &ride_runtime::InboxItem) -> InboxLine {
             kind: "control".into(),
             action: Some(action.name().to_string()),
             text: String::new(),
-        },
-        ride_runtime::InboxItem::Compaction => InboxLine {
-            kind: "compact".into(),
-            action: None,
-            text: "/compact".into(),
         },
     }
 }

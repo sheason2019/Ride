@@ -18,14 +18,7 @@ const MAX_VISIBLE_ITEMS: usize = 3;
 const HINT: &str = "  ↑ edit";
 
 pub fn height(items: &[InboxLine], width: usize) -> u16 {
-    if items.is_empty() {
-        return 0;
-    }
-    let earlier = items.len().saturating_sub(MAX_VISIBLE_ITEMS);
-    let shown = items.iter().skip(earlier);
-    let rows: usize = shown.map(|item| one(item, width, "", width).len()).sum();
-    // The blank line the queue sits on, above the composer.
-    (rows + usize::from(earlier > 0) + 1) as u16
+    lines(items, width).len() as u16
 }
 
 pub fn render(items: &[InboxLine], frame: &mut Frame, area: Rect) {
@@ -36,6 +29,9 @@ pub fn render(items: &[InboxLine], frame: &mut Frame, area: Rect) {
 /// the same mark, the same control line — only dimmed while it waits, and
 /// the newest told it can be taken back.
 fn lines(items: &[InboxLine], width: usize) -> Vec<Line<'static>> {
+    if items.is_empty() {
+        return Vec::new();
+    }
     let earlier = items.len().saturating_sub(MAX_VISIBLE_ITEMS);
     let mut out = Vec::new();
     if earlier > 0 {
@@ -48,7 +44,7 @@ fn lines(items: &[InboxLine], width: usize) -> Vec<Line<'static>> {
     }
     for (i, item) in items.iter().enumerate().skip(earlier) {
         let hint = if i + 1 == items.len() { HINT } else { "" };
-        out.extend(one(item, width, hint, width));
+        out.extend(one(item, hint, width));
     }
     // One blank line under the queue: once taken in, the message sits at
     // the chat's own edge, and the gap keeps the composer off it.
@@ -58,14 +54,14 @@ fn lines(items: &[InboxLine], width: usize) -> Vec<Line<'static>> {
 
 /// One waiting item, in the chat's own shape. The take-back hint, when
 /// there is one, stands at the row's far right.
-fn one(item: &InboxLine, body: usize, hint: &str, width: usize) -> Vec<Line<'static>> {
+fn one(item: &InboxLine, hint: &str, width: usize) -> Vec<Line<'static>> {
     let waiting = Style::new().fg(THINKING_FG);
     let mut drawn = if item.kind == "control" {
         item.action
             .as_deref()
-            .map_or_else(|| Vec::new(), |action| control::lines_of(action, body))
+            .map_or_else(|| Vec::new(), |action| control::lines_of(action, width))
     } else {
-        user_prompt::styled(&item.text, None, waiting, body)
+        user_prompt::styled(&item.text, None, waiting, width)
     };
     if !hint.is_empty() {
         if let Some(last) = drawn.last_mut() {

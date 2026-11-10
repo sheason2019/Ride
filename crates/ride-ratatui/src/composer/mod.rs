@@ -864,10 +864,6 @@ mod regression_tests {
         assert_eq!(e.core.input, "[image #1] look");
         assert_eq!(e.attachments.len(), 1);
         e.attachments.clear();
-
-        let mut e = Composer::default();
-        e.take_back(InboxItem::Compaction).unwrap();
-        assert_eq!(e.core.input, "/compact");
     }
 
     #[test]

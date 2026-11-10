@@ -59,7 +59,6 @@ pub enum InboxItem {
     Prompt(Vec<ContentBlock>),
     /// A control the host sends, apart from any user's words.
     Control(ControlAction),
-    Compaction,
 }
 
 pub struct AgentRuntime {
@@ -256,7 +255,6 @@ impl AgentRuntime {
                 };
                 Ask::Control(narrator_control(action))
             }
-            InboxItem::Compaction => Ask::Compaction,
         };
         // A wish to stop, honoured already, must not outlive the message
         // that starts the next run: the document says Answering before the

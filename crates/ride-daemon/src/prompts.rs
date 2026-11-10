@@ -623,7 +623,11 @@ impl Replica {
     /// The inbox as a screen lists it, oldest first: what no pass has taken
     /// in yet, read off the copy — nothing beside the document keeps them.
     pub fn inbox(&self) -> Vec<crate::view::InboxLine> {
-        self.view.inbox().iter().map(doc_inbox_line).collect()
+        self.view
+            .inbox()
+            .iter()
+            .map(crate::view::inbox_line)
+            .collect()
     }
 
     /// How many rows a screen draws: one read of the list's length.
@@ -657,29 +661,6 @@ impl Replica {
             .characters()
             .into_iter()
             .find(|card| card.id == id)
-    }
-}
-
-/// The line a message waiting in the document's inbox reads as: the same
-/// words an inbox item does, its images as `[image]`.
-fn doc_inbox_line(entry: &ride_runtime::InboxEntry) -> crate::view::InboxLine {
-    let text = entry
-        .content
-        .iter()
-        .filter_map(|block| match block {
-            ContentBlock::Text { text } => Some(text.as_str()),
-            ContentBlock::Image { .. } => Some("[image]"),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join(
-            "
-",
-        );
-    crate::view::InboxLine {
-        kind: "prompt".into(),
-        action: None,
-        text,
     }
 }
 
