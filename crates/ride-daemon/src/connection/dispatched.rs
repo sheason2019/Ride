@@ -112,7 +112,11 @@ pub(crate) fn parse_machine_url(text: &str) -> Result<(String, String), String> 
     if connection.is_empty() {
         return Err(format!("`{text}` names no connection after `@`"));
     }
-    Ok((connection.to_string(), path.trim().to_string()))
+    let path = path.trim();
+    if path.is_empty() {
+        return Err(format!("`{text}` names no directory after `:`"));
+    }
+    Ok((connection.to_string(), path.to_string()))
 }
 
 /// A call that failed before it was placed.
@@ -184,7 +188,7 @@ mod tests {
     /// which of its feeds to use.
     #[test]
     fn a_url_without_a_connection_names_no_place() {
-        for text in ["", "mq7f3a", "mq7f3a:", "/home/user/work"] {
+        for text in ["", "mq7f3a", "mq7f3a:", "mq7f3a@a1b2:", "/home/user/work"] {
             assert!(parse_machine_url(text).is_err(), "`{text}` names no feed");
         }
         assert!(parse_machine_url("mq7f3a@").is_err());
