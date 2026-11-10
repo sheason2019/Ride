@@ -1280,7 +1280,16 @@ impl Prompts {
         entry.sender = Some(ride_runtime::SenderInfo::now(
             ride_runtime::Sender::Client {
                 connect_id: connect_id.to_string(),
-                machine: format!("{}@{connect_id}", crate::connection::machine_code()),
+                // The whole URL, path and all: what the agent reads here is
+                // what it can hand to a dispatch call as it stands — the
+                // directory this client works in, the same its feed declares.
+                machine: format!(
+                    "{}@{connect_id}:{}",
+                    crate::connection::machine_code(),
+                    std::env::current_dir()
+                        .map(|dir| dir.display().to_string())
+                        .unwrap_or_default()
+                ),
             },
         ));
         self.ask_with_turn(agent_id, entry).await?;
