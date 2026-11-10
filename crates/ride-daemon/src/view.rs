@@ -560,7 +560,7 @@ fn answer_parts(
                         part.output = Some(answer);
                     }
                 }
-                timed(&mut part, result, last);
+                timed(&mut part, result);
                 parts.push(part);
                 if name != "sub_agent" {
                     parts.extend(result_media(result, sizes, kinds));
@@ -611,7 +611,7 @@ fn result_media(
 /// Adds to `part` how long its call took. The moments are the call's result
 /// record's, whether it answered or is still being written: a call with no
 /// record yet has nothing to count from.
-fn timed(part: &mut ChatPart, result: Option<&Value>, last: bool) {
+fn timed(part: &mut ChatPart, result: Option<&Value>) {
     let started = result
         .and_then(|result| result["started_at"].as_str())
         .and_then(|value| DateTime::parse_from_rfc3339(value).ok());
@@ -628,13 +628,11 @@ fn timed(part: &mut ChatPart, result: Option<&Value>, last: bool) {
         }
         return;
     }
-    // No end yet: the call is still being written, and only the last row
-    // draws a clock for it.
+    // No end yet: the call is still running, wherever its row sits — the
+    // record it answers is being written, and its clock is the screen's.
+    part.running = true;
+    part.since = Some(started.to_rfc3339());
     let ms = Utc::now().signed_duration_since(started).num_milliseconds();
-    if last {
-        part.running = true;
-        part.since = Some(started.to_rfc3339());
-    }
     if ms > 0 {
         part.elapsed_ms = Some(ms);
     }
@@ -1396,6 +1394,26 @@ mod tests {
         let part = find_part(&old, "tool");
         assert!(!part.running);
         assert!(part.since.is_none());
+    }
+
+    /// A call whose result is still being written is running, wherever its
+    /// row sits: the screen draws its clock from the start it names.
+    #[test]
+    fn a_call_still_being_written_is_running_wherever_its_row_sits() {
+        let record = model(1, Role::Assistant, vec![call("c1", "bash", json!({}))]);
+        let started: chrono::DateTime<chrono::Utc> = "2026-10-25T02:00:00Z".parse().unwrap();
+        // The result record joins after the assistant's row, so the call's
+        // own row is not the last one — and still the call is running.
+        let mut running = answered("c1", vec![text("still going")]);
+        running.started_at = Some(started);
+        let shaped = shape(&record, &[running], false);
+        let part = find_part(&shaped, "tool");
+        assert!(part.running, "a call being written is running");
+        assert!(
+            part.since.is_some(),
+            "its clock is the screen's: {:?}",
+            part.since
+        );
     }
 
     #[test]
