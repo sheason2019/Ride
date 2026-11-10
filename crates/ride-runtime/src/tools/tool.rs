@@ -31,7 +31,7 @@ pub struct Caller {
 
 pub trait Tool: Send + Sync {
     /// The tool as the model sees it.
-    fn spec(&self) -> ride_ai::Tool;
+    fn spec(&self) -> ride_kernel::ToolSpec;
 
     /// Runs one call. The stream ends with `ToolEvent::Done`.
     fn call(&self, input: Value) -> BoxStream<'_, ToolEvent>;
@@ -48,12 +48,12 @@ pub trait TypedTool: Send + Sync {
 }
 
 impl<T: TypedTool> Tool for T {
-    fn spec(&self) -> ride_ai::Tool {
+    fn spec(&self) -> ride_kernel::ToolSpec {
         let schema = SchemaSettings::draft07()
             .with(|settings| settings.inline_subschemas = true)
             .into_generator()
             .into_root_schema_for::<T::Input>();
-        ride_ai::Tool {
+        ride_kernel::ToolSpec {
             name: T::NAME.into(),
             description: T::DESCRIPTION.into(),
             input_schema: Schema::Object(schema.schema),

@@ -20,8 +20,8 @@ use axum::extract::State;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
-use ride_ai::{ApiType, ProviderConfig};
 use ride_daemon::{Daemon, DaemonClient, DaemonConfig, RidePaths};
+use ride_kernel::{ApiType, ProviderConfig};
 use ride_runtime::config::{Model, Provider, RideConfig};
 use ride_runtime::store::model::prompts::Model as Record;
 use serde_json::json;
@@ -120,7 +120,7 @@ async fn a_wish_a_client_writes_stops_the_run() {
             api_type: ApiType::OpenAiChatComplete,
             base_url: format!("http://{provider_addr}"),
             api_key: "stub".into(),
-            auth_style: ride_ai::AuthStyle::XApiKey,
+            auth_style: ride_kernel::AuthStyle::XApiKey,
         },
         models: [("stub-model".into(), Model::default())].into(),
     };
@@ -152,7 +152,7 @@ async fn a_wish_a_client_writes_stops_the_run() {
         .prompts
         .chat(
             &main_id,
-            &[ride_ai::ContentBlock::Text {
+            &[ride_kernel::ContentBlock::Text {
                 text: "start".into(),
             }],
         )
@@ -226,7 +226,7 @@ async fn the_message_after_a_stopped_run_is_answered_by_one_run_of_its_own() {
             api_type: ApiType::OpenAiChatComplete,
             base_url: format!("http://{provider_addr}"),
             api_key: "stub".into(),
-            auth_style: ride_ai::AuthStyle::XApiKey,
+            auth_style: ride_kernel::AuthStyle::XApiKey,
         },
         models: [("stub-model".into(), Model::default())].into(),
     };
@@ -257,7 +257,7 @@ async fn the_message_after_a_stopped_run_is_answered_by_one_run_of_its_own() {
         .prompts
         .chat(
             &main_id,
-            &[ride_ai::ContentBlock::Text {
+            &[ride_kernel::ContentBlock::Text {
                 text: "start".into(),
             }],
         )
@@ -298,7 +298,7 @@ async fn the_message_after_a_stopped_run_is_answered_by_one_run_of_its_own() {
         .prompts
         .chat(
             &main_id,
-            &[ride_ai::ContentBlock::Text {
+            &[ride_kernel::ContentBlock::Text {
                 text: "after the stop".into(),
             }],
         )
@@ -308,7 +308,7 @@ async fn the_message_after_a_stopped_run_is_answered_by_one_run_of_its_own() {
         || async {
             records().await.iter().any(|record| match &record.prompt {
                 ride_runtime::Prompt::Provider(prompt)
-                    if prompt.role == ride_ai::Role::Assistant =>
+                    if prompt.role == ride_kernel::Role::Assistant =>
                 {
                     prompt_content_says(prompt, "answered")
                 }
@@ -327,9 +327,8 @@ async fn the_message_after_a_stopped_run_is_answered_by_one_run_of_its_own() {
 }
 
 /// Whether `prompt`'s words contain `said`.
-fn prompt_content_says(prompt: &ride_ai::Prompt, said: &str) -> bool {
-    prompt
-        .content
-        .iter()
-        .any(|block| matches!(block, ride_ai::ContentBlock::Text { text } if text.contains(said)))
+fn prompt_content_says(prompt: &ride_kernel::Prompt, said: &str) -> bool {
+    prompt.content.iter().any(
+        |block| matches!(block, ride_kernel::ContentBlock::Text { text } if text.contains(said)),
+    )
 }

@@ -19,7 +19,7 @@ use axum::routing::get;
 use base64::Engine;
 use chrono::Utc;
 use futures::{SinkExt, StreamExt};
-use ride_ai::{ContentBlock, ImageSource, ToolResult};
+use ride_kernel::{ContentBlock, ImageSource, ToolResult};
 use ride_runtime::store::model::prompts;
 use ride_runtime::{ControlAction, Conversation, InboxItem, Prompt, Ride, RideError};
 use serde::{Deserialize, Serialize};
@@ -168,7 +168,7 @@ async fn take_in(
     let item = match entry.role {
         // A control is not a message: it says what the host asks, and its
         // blocks are the words the model reads in place of a user's.
-        ride_ai::Role::User => match entry.control {
+        ride_kernel::Role::User => match entry.control {
             Some(action) => ride_runtime::InboxItem::Control(action),
             None => ride_runtime::InboxItem::Prompt(entry.content.clone()),
         },
@@ -676,11 +676,11 @@ impl Prompts {
     async fn keep_images(
         &self,
         agent_id: &str,
-        content: &[ride_ai::ContentBlock],
-    ) -> Vec<ride_ai::ContentBlock> {
+        content: &[ride_kernel::ContentBlock],
+    ) -> Vec<ride_kernel::ContentBlock> {
         let mut kept = content.to_vec();
         for block in &mut kept {
-            if let ride_ai::ContentBlock::Image { source } = block
+            if let ride_kernel::ContentBlock::Image { source } = block
                 && let Some(reference) = self.keep_image(agent_id, source).await
             {
                 *source = reference;
@@ -699,9 +699,9 @@ impl Prompts {
     async fn keep_image(
         &self,
         agent_id: &str,
-        source: &ride_ai::ImageSource,
-    ) -> Option<ride_ai::ImageSource> {
-        let ride_ai::ImageSource::Base64 { data, .. } = source else {
+        source: &ride_kernel::ImageSource,
+    ) -> Option<ride_kernel::ImageSource> {
+        let ride_kernel::ImageSource::Base64 { data, .. } = source else {
             return None;
         };
         let bytes = base64::engine::general_purpose::STANDARD
@@ -713,7 +713,7 @@ impl Prompts {
             .post_bytes::<crate::media::Kept>(&route, bytes)
             .await
             .ok()?;
-        Some(ride_ai::ImageSource::Url {
+        Some(ride_kernel::ImageSource::Url {
             url: format!("asset:{relative}"),
         })
     }
@@ -1244,7 +1244,7 @@ impl Prompts {
     pub async fn chat(
         &self,
         agent_id: &str,
-        content: &[ride_ai::ContentBlock],
+        content: &[ride_kernel::ContentBlock],
     ) -> Result<(), ApiError> {
         self.ensure(agent_id).await?;
         // The pictures a message carries are kept as files here, and the
@@ -1253,7 +1253,7 @@ impl Prompts {
         // kept; a reference is one line, and the file behind it is written
         // once because its name is its hash.
         let content = self.keep_images(agent_id, content).await;
-        let mut entry = self.entry(ride_ai::Role::User, content);
+        let mut entry = self.entry(ride_kernel::Role::User, content);
         // The message names where it came from: this client's machine, by
         // the URL its dispatch feed answers to. The agent reads it in the
         // `#[info]` line; a screen shows none of it.
@@ -1333,7 +1333,11 @@ impl Prompts {
 
     /// The entry a client writes of what it asks the agent: one shape, from
     /// the role it says and whatever that role carries.
-    fn entry(&self, role: ride_ai::Role, content: Vec<ContentBlock>) -> ride_runtime::InboxEntry {
+    fn entry(
+        &self,
+        role: ride_kernel::Role,
+        content: Vec<ContentBlock>,
+    ) -> ride_runtime::InboxEntry {
         ride_runtime::InboxEntry {
             id: Uuid::new_v4(),
             role,
@@ -1428,7 +1432,7 @@ impl Prompts {
     /// it waits in the inbox the way a message does.
     pub async fn control(&self, agent_id: &str, action: ControlAction) -> Result<(), ApiError> {
         let mut entry = self.entry(
-            ride_ai::Role::User,
+            ride_kernel::Role::User,
             ride_runtime::narrator_control(action).content,
         );
         entry.control = Some(action);
@@ -1521,7 +1525,7 @@ pub fn history_of(records: &[prompts::Model]) -> Replica {
 mod tests {
     use super::*;
     use axum::response::sse::{Event, Sse};
-    use ride_ai::{ContentBlock, Role};
+    use ride_kernel::{ContentBlock, Role};
     use ride_runtime::Prompt;
     use std::convert::Infallible;
 
@@ -1535,7 +1539,7 @@ mod tests {
             parent_id: None,
             created_at: chrono::DateTime::<Utc>::from_timestamp_millis(n as i64).unwrap(),
             sender: None,
-            prompt: Prompt::Provider(ride_ai::Prompt::new(
+            prompt: Prompt::Provider(ride_kernel::Prompt::new(
                 role,
                 vec![ContentBlock::Text { text: body.into() }],
             )),
@@ -1576,9 +1580,9 @@ mod tests {
     /// call has printed.
     fn printing(tool_use_id: &str, printed: &str) -> prompts::Model {
         let mut record = record(9, Role::ToolResult, "");
-        record.prompt = Prompt::Provider(ride_ai::Prompt::new(
+        record.prompt = Prompt::Provider(ride_kernel::Prompt::new(
             Role::ToolResult,
-            vec![ContentBlock::ToolResult(ride_ai::ToolResult {
+            vec![ContentBlock::ToolResult(ride_kernel::ToolResult {
                 tool_use_id: tool_use_id.into(),
                 name: "bash".into(),
                 content: vec![ContentBlock::Text {
@@ -1648,11 +1652,11 @@ mod tests {
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
         let provider = ride_runtime::config::Provider {
-            endpoint: ride_ai::ProviderConfig {
-                api_type: ride_ai::ApiType::OpenAiChatComplete,
+            endpoint: ride_kernel::ProviderConfig {
+                api_type: ride_kernel::ApiType::OpenAiChatComplete,
                 base_url: format!("http://{addr}"),
                 api_key: "stub".into(),
-                auth_style: ride_ai::AuthStyle::XApiKey,
+                auth_style: ride_kernel::AuthStyle::XApiKey,
             },
             models: [(
                 "stub-model".to_string(),
@@ -1678,7 +1682,7 @@ mod tests {
         // gone by the time the daemon reads it.
         let entry = ride_runtime::InboxEntry {
             id: Uuid::now_v7(),
-            role: ride_ai::Role::User,
+            role: ride_kernel::Role::User,
             control: None,
             content: vec![ContentBlock::Text {
                 text: "hello".into(),

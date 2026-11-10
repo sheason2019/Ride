@@ -22,8 +22,8 @@ use axum::extract::State;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
-use ride_ai::{ApiType, ContentBlock, ProviderConfig};
 use ride_daemon::{Daemon, DaemonClient, DaemonConfig, RidePaths};
+use ride_kernel::{ApiType, ContentBlock, ProviderConfig};
 use ride_runtime::Prompt;
 use ride_runtime::config::{Model, Provider, RideConfig};
 use ride_runtime::store::model::prompts;
@@ -155,7 +155,7 @@ fn daemon_config(home: &std::path::Path, provider: &SocketAddr) -> DaemonConfig 
             api_type: ApiType::OpenAiChatComplete,
             base_url: format!("http://{provider}"),
             api_key: "stub".into(),
-            auth_style: ride_ai::AuthStyle::XApiKey,
+            auth_style: ride_kernel::AuthStyle::XApiKey,
         },
         models: [("stub-model".into(), Model::default())].into(),
     };
@@ -318,7 +318,7 @@ async fn a_call_that_is_still_running_prints_into_the_document() {
         .filter(|record| {
             matches!(
                 &record.prompt,
-                Prompt::Provider(prompt) if prompt.role == ride_ai::Role::ToolResult
+                Prompt::Provider(prompt) if prompt.role == ride_kernel::Role::ToolResult
             )
         })
         .collect();

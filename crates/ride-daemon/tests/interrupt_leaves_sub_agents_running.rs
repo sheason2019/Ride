@@ -24,8 +24,8 @@ use axum::extract::State;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
-use ride_ai::{ApiType, ContentBlock, ProviderConfig};
 use ride_daemon::{Daemon, DaemonClient, DaemonConfig, RidePaths};
+use ride_kernel::{ApiType, ContentBlock, ProviderConfig};
 use ride_runtime::Status;
 use ride_runtime::config::{Model, Provider, RideConfig};
 use serde_json::{Value, json};
@@ -140,7 +140,7 @@ async fn an_interrupted_agent_leaves_its_sub_agents_running() {
             api_type: ApiType::OpenAiChatComplete,
             base_url: format!("http://{provider_addr}"),
             api_key: "stub".into(),
-            auth_style: ride_ai::AuthStyle::XApiKey,
+            auth_style: ride_kernel::AuthStyle::XApiKey,
         },
         models: [("stub-model".into(), Model::default())].into(),
     };

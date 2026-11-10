@@ -16,7 +16,7 @@ pub(crate) use dispatch_tool::{INSTRUCTIONS_TOOL, MAX_TIMEOUT, tools as dispatch
 use crate::connection::{Dispatched, Machine, Machines};
 use futures::stream::{self, BoxStream, StreamExt};
 use ride_agent::Answer;
-use ride_ai::ContentBlock;
+use ride_kernel::ContentBlock;
 use ride_runtime::Ride;
 use ride_runtime::tools::{Caller, Offered, ToolEvent, TypedTool};
 use schemars::JsonSchema;

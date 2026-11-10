@@ -10,7 +10,7 @@ use super::prompts::{
 };
 use crate::config::RideConfig;
 use crate::error::RideError;
-use ride_ai::Effort;
+use ride_kernel::Effort;
 use std::sync::{Arc, LazyLock, RwLock};
 
 /// 故事通用的文学标准，完整保留；它是判断力而非类型风格，因此不裁剪成规则清单。

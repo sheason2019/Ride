@@ -227,7 +227,7 @@ mod tests {
     fn writing_body(body: &str) -> prompts::Model {
         writing(assistant(
             2,
-            vec![ride_ai::ContentBlock::Text { text: body.into() }],
+            vec![ride_kernel::ContentBlock::Text { text: body.into() }],
         ))
     }
 
@@ -288,11 +288,11 @@ mod tests {
         records.push(assistant(
             11,
             vec![
-                ride_ai::ContentBlock::Thinking(ride_ai::Thinking {
+                ride_kernel::ContentBlock::Thinking(ride_kernel::Thinking {
                     text: "thought\n".repeat(30),
                     signature: None,
                 }),
-                ride_ai::ContentBlock::Text {
+                ride_kernel::ContentBlock::Text {
                     text: "answer".into(),
                 },
             ],

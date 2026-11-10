@@ -5,7 +5,7 @@
 mod agent;
 mod entry;
 
-pub use agent::{Agent, Engine};
+pub use agent::{Agent, AgentLoopModule, Engine};
 pub use ride_kernel::{
     AgentConfig, AgentError, Answer, Ask, Body, Change, Compaction, CompactionConfig, ConfigModule,
     Control, ControlAction, EngineModule, Entry, Event, Kernel, Module, Notice, PlaceImage,

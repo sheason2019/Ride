@@ -1,0 +1,102 @@
+package ride:kernel@0.1.0;
+
+/// Declarative contracts and streaming frame primitives of `ride:kernel@0.1.0`
+/// targeting WASIp3 (Component Model Async with native `async func` and `stream<T>`).
+interface types {
+    /// The four strictly isolated host subjects that load and consume modules:
+    /// - `kernel`: Daemon-side orchestration, agent loop, providers, tools, storage.
+    /// - `client`: Shared local-first client state & Loro CRDT sync over the WebSocket link.
+    /// - `ratatui`: Terminal UI declarative `TuiNode` rendering.
+    /// - `flutter`: Desktop/mobile GUI declarative A2UI rendering.
+    enum module-target {
+        kernel,
+        client,
+        ratatui,
+        flutter,
+    }
+
+    /// A declarative capability endpoint exposed by a module to its host bus.
+    record capability {
+        /// Capability category: `"agent"` | `"provider"` | `"tool"` | `"service"` | `"sync"` | `"http"`.
+        kind: string,
+        /// Route name on the bus, e.g. `"agent.send"`, `"ai.stream"`, `"sync.loro"`, `"GET /api/agents"`.
+        name: string,
+        /// Declarative metadata or JSON Schema (e.g. a tool's `ToolSpec` JSON).
+        meta: string,
+    }
+
+    /// Declarative manifest of a single module.
+    record module-manifest {
+        name: string,
+        version: string,
+        /// Which host subject (`kernel`, `client`, `ratatui`, or `flutter`) consumes this module.
+        target: module-target,
+        /// Endpoints this module exposes on its host bus.
+        provides: list<capability>,
+        /// Event or sync topics this module subscribes to (e.g. `["agent.boot", "link.open", "link.frame:loro"]`).
+        subscribes: list<string>,
+    }
+
+    /// Per-target module artifact paths packaged inside a distributable bundle.
+    record bundle-targets {
+        kernel: list<string>,
+        client: list<string>,
+        ratatui: list<string>,
+        flutter: list<string>,
+    }
+
+    /// Declarative manifest of a distributable bundle containing modules partitioned by target.
+    record bundle-manifest {
+        name: string,
+        version: string,
+        protocol: string,
+        targets: bundle-targets,
+        modules: list<module-manifest>,
+    }
+
+    /// A universal payload frame routed across the bus or duplex WebSocket link.
+    record frame {
+        head: string,
+        body: list<u8>,
+    }
+}
+
+/// The bus imported by every `kernel` and `client` module: capability discovery,
+/// request/response routing, native WASIp3 streaming, topic pub/sub, and duplex
+/// WebSocket link transmission (`link.send` via `call` or `publish`).
+interface bus {
+    use types.{capability, frame};
+
+    /// Lists all capabilities of `kind` declared across all mounted modules on this host
+    /// (or every capability when `kind` is empty).
+    catalog: async func(kind: string) -> list<capability>;
+
+    /// Routes a unary request to the module that declared `target` (including
+    /// `"link.send"` to push a frame onto the active WebSocket link).
+    call: async func(target: string, input: frame) -> result<frame, string>;
+
+    /// Opens a native WASIp3 `stream<frame>` from the module that declared `target`.
+    open: async func(target: string, input: frame) -> result<stream<frame>, string>;
+
+    /// Publishes an event frame to every module subscribed to `topic`.
+    publish: async func(topic: string, event: frame) -> result<frame, string>;
+}
+
+/// Shared world implemented by both `kernel`-targeted modules (daemon side)
+/// and `client`-targeted modules (local-first client sync side).
+world module {
+    import bus;
+    use types.{module-manifest, frame};
+
+    /// Pure declarative self-description read by the host when mounting the module.
+    export manifest: func() -> module-manifest;
+
+    /// Handles a unary call routed to `target`.
+    export call: async func(target: string, input: frame) -> result<frame, string>;
+
+    /// Opens a native WASIp3 `stream<frame>` routed to `target`.
+    export open: async func(target: string, input: frame) -> result<stream<frame>, string>;
+
+    /// Handles an event or WebSocket link frame published to a `topic` this module subscribes to.
+    export on-event: async func(topic: string, event: frame) -> result<frame, string>;
+}

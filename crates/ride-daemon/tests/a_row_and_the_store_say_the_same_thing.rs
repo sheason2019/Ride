@@ -16,8 +16,8 @@ use axum::Router;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
-use ride_ai::{ApiType, ProviderConfig};
 use ride_daemon::{Daemon, DaemonClient, DaemonConfig, RidePaths};
+use ride_kernel::{ApiType, ProviderConfig};
 use ride_runtime::config::{Model, Provider, RideConfig};
 use serde_json::json;
 
@@ -66,13 +66,13 @@ async fn a_model_a_client_picks_becomes_the_row() {
             api_type: ApiType::OpenAiChatComplete,
             base_url: format!("http://{provider_addr}"),
             api_key: "stub".into(),
-            auth_style: ride_ai::AuthStyle::XApiKey,
+            auth_style: ride_kernel::AuthStyle::XApiKey,
         },
         models: [
             (
                 "stub-model".to_string(),
                 Model {
-                    effort: vec![ride_ai::Effort::High],
+                    effort: vec![ride_kernel::Effort::High],
                     ..Model::default()
                 },
             ),

@@ -11,12 +11,12 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Alignment, Constraint};
 use ratatui::widgets::Paragraph;
-use ride_ai::ContentBlock;
 use ride_daemon::agents::{AgentInfo, ModelEntry};
 use ride_daemon::commands::{self, MenuKind};
 use ride_daemon::http::ApiError;
 use ride_daemon::narrators::NarratorInfo;
 use ride_daemon::{DaemonClient, Failure, StreamErrors};
+use ride_kernel::ContentBlock;
 use std::io::stdout;
 use std::time::Duration;
 

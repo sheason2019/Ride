@@ -3,7 +3,7 @@
 //! How a daemon serves the workspace is the daemon's own configuration, not
 //! this file's.
 
-use ride_ai::{Effort, ModelConfig, ProviderConfig};
+use ride_kernel::{Effort, ModelConfig, ProviderConfig};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -239,9 +239,26 @@ impl RideConfig {
     /// The provider serving a model, and the model, by the workspace's name for
     /// it.
     pub fn model(&self, name: &str) -> Option<(&Provider, &Model)> {
+        self.model_with_provider_name(name)
+            .map(|(_, provider, model)| (provider, model))
+    }
+
+    /// The provider name, provider, and model for `name`.
+    pub fn model_with_provider_name(&self, name: &str) -> Option<(&str, &Provider, &Model)> {
+        self.providers.iter().find_map(|(provider_name, provider)| {
+            provider
+                .models
+                .get(name)
+                .map(|model| (provider_name.as_str(), provider, model))
+        })
+    }
+
+    /// All configured provider endpoints keyed by provider name.
+    pub fn provider_endpoints(&self) -> BTreeMap<String, ProviderConfig> {
         self.providers
-            .values()
-            .find_map(|provider| provider.models.get(name).map(|model| (provider, model)))
+            .iter()
+            .map(|(name, provider)| (name.clone(), provider.endpoint.clone()))
+            .collect()
     }
 }
 

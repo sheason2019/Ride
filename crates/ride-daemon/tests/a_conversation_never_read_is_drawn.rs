@@ -21,9 +21,9 @@ use axum::Router;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
-use ride_ai::{ApiType, ContentBlock, ProviderConfig};
 use ride_daemon::prompts::{Part, Replica};
 use ride_daemon::{Daemon, DaemonClient, DaemonConfig, RidePaths};
+use ride_kernel::{ApiType, ContentBlock, ProviderConfig};
 use ride_runtime::config::{Model, Provider, RideConfig};
 use serde_json::json;
 
@@ -69,7 +69,7 @@ fn config(provider_addr: SocketAddr) -> RideConfig {
                 api_type: ApiType::OpenAiChatComplete,
                 base_url: format!("http://{provider_addr}"),
                 api_key: "stub".into(),
-                auth_style: ride_ai::AuthStyle::XApiKey,
+                auth_style: ride_kernel::AuthStyle::XApiKey,
             },
             models: [("stub-model".into(), Model::default())].into(),
         },

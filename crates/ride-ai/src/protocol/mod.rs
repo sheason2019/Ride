@@ -1,8 +1,5 @@
-//! The wire protocols an endpoint can speak. A `Protocol` is bound to one
-//! endpoint when it is built, and callers call `stream` on it. Each protocol
-//! module owns its wire format and the request that carries it. This module
-//! holds what they share: the endpoint, reading a reply off its event stream,
-//! and the tool calls a reply has open.
+//! The wire protocols an endpoint can speak (`openai_chat_complete`,
+//! `openai_responses`, `anthropic_messages`), purely decoupled from transport.
 
 mod anthropic;
 mod openai;
@@ -13,19 +10,32 @@ use crate::error::ProviderError;
 use crate::types::{
     ContentBlock, ImageSource, Prompt, PromptDelta, Tool, ToolCall, ToolCallArgument, ToolCallStart,
 };
-use futures::stream::BoxStream;
-use futures::{StreamExt, TryStreamExt};
-use reqwest_eventsource::retry::Never;
-use reqwest_eventsource::{Error as EventSourceError, Event, EventSource};
-use ride_kernel::ProviderModule;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::time::Duration;
 
-/// The wire format an endpoint speaks, bound to the endpoint.
+/// Payload sent over the kernel bus to `"http.sse.stream"` or `"http.sse"`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HttpSseRequest {
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Value,
+}
+
+/// Payload received on `"ai.stream"` (or `"ai.<protocol>"`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderStreamRequest {
+    #[serde(default)]
+    pub provider: String,
+    pub model: ModelConfig,
+    pub session: String,
+    pub prompts: Vec<Prompt>,
+    pub tools: Vec<Tool>,
+}
+
+/// The wire format an endpoint speaks, bound to one [`ProviderConfig`].
 pub struct Protocol {
-    http: reqwest::Client,
     endpoint: ProviderConfig,
 }
 
@@ -33,61 +43,92 @@ impl Protocol {
     /// Bind the protocol `endpoint` names to it.
     pub fn new(endpoint: &ProviderConfig) -> Self {
         Self {
-            http: http_client(),
             endpoint: endpoint.clone(),
         }
     }
 
-    /// Stream the reply to `prompts` under `tools`, as increments of the answer
-    /// prompt. Failures arrive as items of the stream.
-    /// `session` names the conversation the request belongs to: a gateway that
-    /// routes by a session routes by it, and one that keeps request ids holds
-    /// it to its own length. What it is is the caller's to choose; a UUID
-    /// satisfies both.
-    pub fn stream(
+    /// Builds the `(url, headers, body)` triple for an HTTP SSE request.
+    pub fn http_spec(
         &self,
         model: &ModelConfig,
         session: &str,
-        prompts: Vec<Prompt>,
-        tools: Vec<Tool>,
-    ) -> BoxStream<'static, Result<PromptDelta, ProviderError>> {
+        prompts: &[Prompt],
+        tools: &[Tool],
+    ) -> (String, Vec<(String, String)>, Value) {
         let endpoint = &self.endpoint;
         match endpoint.api_type {
-            ApiType::OpenAiChatComplete => {
-                openai::stream(&self.http, endpoint, model, &prompts, &tools)
-            }
-            ApiType::OpenAiResponses => {
-                responses::stream(&self.http, endpoint, model, &prompts, &tools)
-            }
-            ApiType::AnthropicMessages => {
-                anthropic::stream(&self.http, endpoint, model, session, &prompts, &tools)
-            }
+            ApiType::OpenAiChatComplete => (
+                format!("{}/chat/completions", endpoint.base_url),
+                vec![(
+                    "authorization".into(),
+                    format!("Bearer {}", endpoint.api_key),
+                )],
+                openai::body(model, prompts, tools),
+            ),
+            ApiType::OpenAiResponses => (
+                format!("{}/responses", endpoint.base_url),
+                vec![(
+                    "authorization".into(),
+                    format!("Bearer {}", endpoint.api_key),
+                )],
+                responses::body(model, prompts, tools),
+            ),
+            ApiType::AnthropicMessages => (
+                format!("{}/v1/messages", endpoint.base_url),
+                anthropic::headers(endpoint, session),
+                anthropic::body(model, prompts, tools),
+            ),
+        }
+    }
+
+    /// Parses one SSE `data` frame into [`PromptDelta`]s, returning `Ok(None)`
+    /// when the stream end sentinel (`[DONE]`) is reached.
+    pub fn step_frame(
+        &self,
+        calls: &mut ToolCalls,
+        data: &str,
+    ) -> Result<Option<Vec<PromptDelta>>, ProviderError> {
+        match self.endpoint.api_type {
+            ApiType::OpenAiChatComplete => openai::step(calls, data),
+            ApiType::OpenAiResponses => responses::step(calls, data),
+            ApiType::AnthropicMessages => anthropic::step(calls, data),
+        }
+    }
+
+    /// Parses a complete slice of SSE `data` frames into [`PromptDelta`]s.
+    pub fn parse_frames(&self, frames: &[String]) -> Result<Vec<PromptDelta>, ProviderError> {
+        match self.endpoint.api_type {
+            ApiType::OpenAiChatComplete => openai::parse(frames),
+            ApiType::OpenAiResponses => responses::parse(frames),
+            ApiType::AnthropicMessages => anthropic::parse(frames),
         }
     }
 }
 
-impl ProviderModule for Protocol {
-    fn stream(
-        &self,
-        model: &ModelConfig,
-        session: &str,
-        prompts: Vec<Prompt>,
-        tools: Vec<Tool>,
-    ) -> BoxStream<'static, Result<PromptDelta, Box<dyn std::error::Error + Send + Sync>>> {
-        Protocol::stream(self, model, session, prompts, tools)
-            .map_err(|err| -> Box<dyn std::error::Error + Send + Sync> { Box::new(err) })
-            .boxed()
+pub(super) fn parse_frame<E: StreamEvent>(
+    calls: &mut ToolCalls,
+    data: &str,
+) -> Result<Option<Vec<PromptDelta>>, ProviderError> {
+    if Some(data) == E::DONE {
+        return Ok(None);
     }
+    let deltas = serde_json::from_str::<E>(data)?.deltas(calls)?;
+    Ok(Some(deltas))
 }
 
-fn http_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(30))
-        // A reply that stalls this long between events is dead.
-        .read_timeout(Duration::from_secs(120))
-        .pool_max_idle_per_host(0)
-        .build()
-        .expect("a client with static settings builds")
+pub(super) fn parse_frames<E: StreamEvent>(
+    frames: &[String],
+) -> Result<Vec<PromptDelta>, ProviderError> {
+    let mut calls = ToolCalls::default();
+    let mut deltas = Vec::new();
+    for data in frames {
+        let Some(more) = parse_frame::<E>(&mut calls, data)? else {
+            break;
+        };
+        deltas.extend(more);
+    }
+    deltas.extend(calls.stop_all());
+    Ok(deltas)
 }
 
 /// The text blocks of a content list, concatenated.
@@ -110,7 +151,7 @@ fn image_url(source: &ImageSource) -> String {
 }
 
 /// One server-sent event of a protocol's reply stream.
-trait StreamEvent: DeserializeOwned + Send {
+pub(super) trait StreamEvent: DeserializeOwned + Send {
     /// The payload that ends the stream, for protocols that send one.
     const DONE: Option<&'static str> = None;
 
@@ -119,44 +160,10 @@ trait StreamEvent: DeserializeOwned + Send {
     fn deltas(self, calls: &mut ToolCalls) -> Result<Vec<PromptDelta>, ProviderError>;
 }
 
-/// Send `request` and stream its reply, read as `E` events. Failures, a refused
-/// request included, arrive as items of the stream.
-fn sse<E: StreamEvent>(
-    request: reqwest::RequestBuilder,
-) -> BoxStream<'static, Result<PromptDelta, ProviderError>> {
-    Box::pin(async_stream::try_stream! {
-        let mut events = EventSource::new(request).expect("a JSON body clones");
-        // By default the client re-sends a request whose stream ends. A reply's
-        // stream ending is the answer ending.
-        events.set_retry_policy(Box::new(Never));
-        let mut events = std::pin::pin!(events);
-        let mut calls = ToolCalls::default();
-
-        while let Some(event) = events.next().await {
-            let data = match event {
-                Ok(Event::Open) => continue,
-                Ok(Event::Message(message)) => message.data,
-                Err(EventSourceError::StreamEnded) => break,
-                Err(err) => Err(Box::new(err))?,
-            };
-            if Some(data.as_str()) == E::DONE {
-                break;
-            }
-            for delta in serde_json::from_str::<E>(&data)?.deltas(&mut calls)? {
-                yield delta;
-            }
-        }
-        // A reply cut short leaves calls open. They stop here, so none is lost.
-        for delta in calls.stop_all() {
-            yield delta;
-        }
-    })
-}
-
 /// The tool calls a reply has started and not yet stopped, by the index the
 /// protocol numbers them with. Each change returns the increment reporting it.
 #[derive(Default)]
-struct ToolCalls(BTreeMap<u32, OpenCall>);
+pub struct ToolCalls(BTreeMap<u32, OpenCall>);
 
 struct OpenCall {
     id: String,
@@ -166,11 +173,11 @@ struct OpenCall {
 }
 
 impl ToolCalls {
-    fn is_open(&self, index: u32) -> bool {
+    pub(super) fn is_open(&self, index: u32) -> bool {
         self.0.contains_key(&index)
     }
 
-    fn start(&mut self, index: u32, id: String, name: String) -> PromptDelta {
+    pub(super) fn start(&mut self, index: u32, id: String, name: String) -> PromptDelta {
         let call = OpenCall {
             id: id.clone(),
             name: name.clone(),
@@ -181,7 +188,7 @@ impl ToolCalls {
     }
 
     /// `None` when no call is open at `index`.
-    fn push(&mut self, index: u32, partial_json: String) -> Option<PromptDelta> {
+    pub(super) fn push(&mut self, index: u32, partial_json: String) -> Option<PromptDelta> {
         let call = self.0.get_mut(&index)?;
         call.arguments.push_str(&partial_json);
         Some(PromptDelta::ToolCallArgument(ToolCallArgument {
@@ -191,12 +198,12 @@ impl ToolCalls {
     }
 
     /// `None` when no call is open at `index`.
-    fn stop(&mut self, index: u32) -> Option<PromptDelta> {
+    pub(super) fn stop(&mut self, index: u32) -> Option<PromptDelta> {
         self.0.remove(&index).map(OpenCall::stop)
     }
 
     /// Stops every open call, in index order.
-    fn stop_all(&mut self) -> Vec<PromptDelta> {
+    pub fn stop_all(&mut self) -> Vec<PromptDelta> {
         std::mem::take(&mut self.0)
             .into_values()
             .map(OpenCall::stop)
@@ -205,10 +212,6 @@ impl ToolCalls {
 }
 
 impl OpenCall {
-    /// The call, stopped, with its arguments parsed. No arguments are an empty
-    /// object. Arguments that do not parse stay text, so the tool's typed input
-    /// fails and its answer carries the error — and a request that replays the
-    /// call mends it into words, not into a shape it never had.
     fn stop(self) -> PromptDelta {
         let input = match serde_json::from_str(&self.arguments) {
             Ok(input) => input,

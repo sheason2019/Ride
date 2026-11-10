@@ -104,8 +104,8 @@ async fn a_picture_is_kept_as_a_file_the_document_names() {
         .prompts
         .chat(
             id,
-            &[ride_ai::ContentBlock::Image {
-                source: ride_ai::ImageSource::Base64 {
+            &[ride_kernel::ContentBlock::Image {
+                source: ride_kernel::ImageSource::Base64 {
                     media_type: "image/png".into(),
                     data,
                 },
@@ -204,7 +204,7 @@ async fn an_id_reaches_the_server_intact_through_every_path() {
     // the write is in this client's copy, before the daemon weighs in. An
     // agent without a model cannot take a turn in, so the message stays in
     // the inbox rather than failing synchronously.
-    let text = [ride_ai::ContentBlock::Text { text: "hi".into() }];
+    let text = [ride_kernel::ContentBlock::Text { text: "hi".into() }];
     client
         .prompts
         .chat(id, &text)
@@ -300,4 +300,92 @@ async fn a_client_takes_over_when_the_daemon_hosting_its_home_stops() {
         .await
         .expect("both agents listed by the new daemon");
     assert_eq!(client.errors().borrow().daemon(), None);
+}
+
+#[tokio::test]
+async fn daemon_and_client_modules_sync_over_the_single_shared_link_socket() {
+    use futures::future::BoxFuture;
+    use ride_kernel::{Bus, BusModule, Capability, Frame as KernelFrame, ModuleManifest};
+    use std::sync::{Arc, Mutex};
+
+    struct DaemonEchoModule;
+
+    impl BusModule for DaemonEchoModule {
+        fn manifest(&self) -> ModuleManifest {
+            ModuleManifest::new("daemon-echo")
+                .with_capability(Capability::sync("sync.echo"))
+                .with_subscription("link.frame:client.ping")
+        }
+
+        fn on_event(
+            &self,
+            bus: &Bus,
+            _topic: &str,
+            event: KernelFrame,
+        ) -> BoxFuture<'_, Result<KernelFrame, String>> {
+            let bus = bus.clone();
+            Box::pin(async move {
+                let mut reply = b"pong:".to_vec();
+                reply.extend_from_slice(&event.body);
+                let _ = bus.link_send(KernelFrame::new("daemon.pong", reply));
+                Ok(event)
+            })
+        }
+    }
+
+    struct ClientPingModule {
+        received: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl BusModule for ClientPingModule {
+        fn manifest(&self) -> ModuleManifest {
+            ModuleManifest::client("client-ping")
+                .with_capability(Capability::sync("sync.echo"))
+                .with_subscription("link.frame:daemon.pong")
+        }
+
+        fn on_event(
+            &self,
+            _bus: &Bus,
+            _topic: &str,
+            event: KernelFrame,
+        ) -> BoxFuture<'_, Result<KernelFrame, String>> {
+            let text = String::from_utf8_lossy(&event.body).into_owned();
+            self.received.lock().unwrap().push(text);
+            Box::pin(async move { Ok(event) })
+        }
+    }
+
+    let home = tempfile::tempdir().unwrap();
+    let (addr, daemon) = start_daemon(home.path()).await;
+    daemon
+        .orchestrator()
+        .mount_module(Arc::new(DaemonEchoModule));
+
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let client = DaemonClient::with_files(RidePaths::new(home.path()), format!("http://{addr}"));
+    client
+        .orchestrator()
+        .mount_module(Arc::new(ClientPingModule {
+            received: received.clone(),
+        }));
+
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            if client
+                .orchestrator()
+                .bus()
+                .link_send(KernelFrame::new("client.ping", b"hello".to_vec()))
+                .is_ok()
+                && !received.lock().unwrap().is_empty()
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("daemon and client modules synced over /api/link");
+
+    assert_eq!(received.lock().unwrap()[0], "pong:hello");
 }

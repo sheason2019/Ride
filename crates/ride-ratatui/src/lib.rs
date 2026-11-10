@@ -3,6 +3,7 @@ pub mod app;
 pub mod bus;
 pub mod channel_writer;
 pub mod chat;
+pub mod component;
 pub mod composer;
 pub mod disconnected;
 pub mod editor;

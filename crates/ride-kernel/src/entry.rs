@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 /// One entry of an agent's history: what it holds, and the host's own about
 /// it, which the agent carries without reading.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entry<M> {
     pub id: Uuid,
     pub at: DateTime<Utc>,

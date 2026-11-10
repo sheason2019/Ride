@@ -170,7 +170,7 @@ impl Ride {
 mod tests {
     use super::*;
     use crate::{Prompt, SenderInfo};
-    use ride_ai::{ContentBlock, Role};
+    use ride_kernel::{ContentBlock, Role};
 
     #[tokio::test]
     async fn each_narrator_owns_its_cast_and_keeps_it_apart() {
@@ -235,7 +235,7 @@ mod tests {
             .append(
                 spoken,
                 None::<SenderInfo>,
-                Prompt::Provider(ride_ai::Prompt::new(
+                Prompt::Provider(ride_kernel::Prompt::new(
                     Role::User,
                     vec![ContentBlock::Text {
                         text: "Start".into(),

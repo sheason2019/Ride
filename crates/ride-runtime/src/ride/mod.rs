@@ -57,8 +57,29 @@ pub struct Ride {
     /// the map above is not held across that work, so a cold open makes no
     /// other agent wait, and an agent is still made once.
     openings: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// Workspace-wide kernel orchestrator sharing a single duplex WebSocket
+    /// link between the daemon and connected clients.
+    orchestrator: ride_kernel::Orchestrator,
     /// This ride, weakly: what an agent's runs resolve their images through.
     me: Weak<Ride>,
+}
+
+/// Candidate paths where the standalone compiled `ride_ai.wasm` module may sit.
+fn builtin_ai_wasm_bytes(root: &Path) -> Option<Vec<u8>> {
+    let workspace_target = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()?
+        .parent()?
+        .join("target/wasm32-unknown-unknown/release/ride_ai.wasm");
+    for candidate in [
+        root.join("bundle/kernel/ride_ai.wasm"),
+        root.join("modules/ride_ai.wasm"),
+        workspace_target,
+    ] {
+        if let Ok(bytes) = std::fs::read(&candidate) {
+            return Some(bytes);
+        }
+    }
+    None
 }
 
 impl Ride {
@@ -81,6 +102,18 @@ impl Ride {
     ) -> Result<Arc<Self>, RideError> {
         let store = Store::new(&root);
         let sources_config = config.sources.clone();
+        let endpoints = config.provider_endpoints();
+        let orchestrator =
+            ride_kernel::Orchestrator::new().with_module(crate::agent_runtime::HttpSseModule);
+        if let Some(bytes) = builtin_ai_wasm_bytes(&root)
+            && let Ok(wasm) = ride_kernel::WasmRuntime::new()
+            && let Ok(ai_mod) = wasm.load_module(&bytes)
+        {
+            orchestrator.mount_module(Arc::new(ai_mod));
+            if let Ok(frame) = ride_kernel::Frame::json("config.providers", &endpoints) {
+                let _ = orchestrator.bus().publish("config.providers", frame).await;
+            }
+        }
         let ride = Arc::new_cyclic(|me| {
             let host = offered(me.clone());
             Self {
@@ -93,6 +126,7 @@ impl Ride {
                 connectors: Connectors::new(root.clone(), me.clone()),
                 runtimes: Mutex::new(HashMap::new()),
                 openings: Mutex::new(HashMap::new()),
+                orchestrator,
                 root,
                 me: me.clone(),
             }
@@ -101,10 +135,22 @@ impl Ride {
         Ok(ride)
     }
 
+    /// The daemon-wide [`ride_kernel::Orchestrator`] shared across the
+    /// workspace and its single client WebSocket link.
+    pub fn orchestrator(&self) -> &ride_kernel::Orchestrator {
+        &self.orchestrator
+    }
+
     /// Agents run on `config` from their next loop on. An agent whose model
     /// `config` no longer has is refused a loop.
     pub fn reload(&self, config: RideConfig) {
         let sources = config.sources.clone();
+        if let Ok(frame) =
+            ride_kernel::Frame::json("config.providers", &config.provider_endpoints())
+        {
+            let bus = self.orchestrator.bus();
+            let _ = futures::executor::block_on(bus.publish("config.providers", frame));
+        }
         self.settings.reload(config);
         self.connectors.reconcile(sources);
         let _ = self.reloads.send(());
@@ -128,5 +174,107 @@ impl Ride {
         )
         .await
         .unwrap()
+    }
+}
+
+#[cfg(test)]
+mod wasm_ai_tests {
+    use super::*;
+    use futures::StreamExt;
+    use futures::future::BoxFuture;
+    use futures::stream::{self, BoxStream};
+    use ride_kernel::{
+        AuthStyle, Bus, BusModule, Capability, ContentBlock, Frame, ModelConfig, ModuleManifest,
+        Prompt, PromptDelta, ProviderConfig, Role,
+    };
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn ride_ai_wasm_component_loads_and_streams_through_kernel_bus() {
+        let Some(bytes) = builtin_ai_wasm_bytes(Path::new(".")) else {
+            return;
+        };
+        let wasm = ride_kernel::WasmRuntime::new().unwrap();
+        let ai_wasm = wasm.load_module(&bytes).expect("ride_ai.wasm loads");
+        assert_eq!(ai_wasm.manifest().name, "ride-ai");
+
+        struct MockSseService;
+
+        impl BusModule for MockSseService {
+            fn manifest(&self) -> ModuleManifest {
+                ModuleManifest::new("mock-sse")
+                    .with_capability(Capability::service("http.sse.stream"))
+            }
+
+            fn open(
+                &self,
+                _bus: &Bus,
+                _target: &str,
+                input: Frame,
+            ) -> BoxFuture<'_, Result<BoxStream<'static, Result<Frame, String>>, String>>
+            {
+                Box::pin(async move {
+                    let req: crate::agent_runtime::HttpSseRequest = input.decode()?;
+                    assert_eq!(req.url, "https://wasm.ai/v1/chat/completions");
+                    let chunk = json!({
+                        "choices": [{
+                            "delta": { "content": "from ride_ai.wasm component!" }
+                        }]
+                    })
+                    .to_string();
+                    Ok(stream::iter([
+                        Ok(Frame::new("sse", chunk.into_bytes())),
+                        Ok(Frame::new("sse", b"[DONE]".to_vec())),
+                    ])
+                    .boxed())
+                })
+            }
+        }
+
+        let orchestrator = ride_kernel::Orchestrator::new()
+            .with_module(ai_wasm)
+            .with_module(MockSseService);
+        let bus = orchestrator.bus();
+
+        let mut endpoints = std::collections::BTreeMap::new();
+        endpoints.insert(
+            "wasm-provider".to_string(),
+            ProviderConfig {
+                api_type: ride_kernel::ApiType::OpenAiChatComplete,
+                base_url: "https://wasm.ai/v1".into(),
+                api_key: "k".into(),
+                auth_style: AuthStyle::Bearer,
+            },
+        );
+        bus.publish(
+            "config.providers",
+            Frame::json("config.providers", &endpoints).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let provider = bus.provider_named("ai.stream", "wasm-provider");
+        let deltas: Vec<_> = provider
+            .stream(
+                &ModelConfig {
+                    id: "m".into(),
+                    max_output_tokens: 32,
+                    effort: None,
+                },
+                "session-wasm",
+                vec![Prompt::new(
+                    Role::User,
+                    vec![ContentBlock::Text { text: "hi".into() }],
+                )],
+                vec![],
+            )
+            .map(Result::unwrap)
+            .collect()
+            .await;
+
+        assert_eq!(
+            deltas,
+            vec![PromptDelta::Text("from ride_ai.wasm component!".into())]
+        );
     }
 }

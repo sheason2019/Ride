@@ -7,9 +7,9 @@ license.workspace = true
 description = "Daemon assembly + machine-wide lifecycle for ride (shared by CLI and GUI)"
 
 [dependencies]
+ride-kernel = { path = "../ride-kernel" }
 ride-runtime = { path = "../ride-runtime" }
 ride-agent = { path = "../ride-agent" }
-ride-ai = { path = "../ride-ai" }
 chrono = { workspace = true }
 schemars = "0.8"
 async-stream = "0.3"

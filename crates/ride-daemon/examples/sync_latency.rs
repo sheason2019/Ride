@@ -183,7 +183,7 @@ async fn one_round(client: &DaemonClient, text: &str) -> Option<Duration> {
         .prompts
         .chat(
             BENCH_ID,
-            &[ride_ai::ContentBlock::Text { text: text.into() }],
+            &[ride_kernel::ContentBlock::Text { text: text.into() }],
         )
         .await
         .ok()?;

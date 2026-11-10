@@ -279,7 +279,7 @@ pub(crate) async fn agent_record(store: &Store, id: &str) -> Result<agents::Mode
 mod tests {
     use super::*;
     use crate::agent_runtime::Prompt;
-    use ride_ai::{ContentBlock, Role};
+    use ride_kernel::{ContentBlock, Role};
 
     async fn create(ride: &Ride, name: &str, parent: Option<&str>) -> Arc<AgentRuntime> {
         let id = ride
@@ -331,7 +331,7 @@ mod tests {
         let other = create("other", None).await;
         for id in [&parent, &child, &other] {
             let content = vec![ContentBlock::Text { text: "x".into() }];
-            let prompt = Prompt::Provider(ride_ai::Prompt::new(Role::ToolResult, content));
+            let prompt = Prompt::Provider(ride_kernel::Prompt::new(Role::ToolResult, content));
             let agent = ride.agent(id).await.unwrap();
             agent
                 .history()

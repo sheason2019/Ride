@@ -32,8 +32,8 @@ use axum::extract::State;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
-use ride_ai::{ApiType, ContentBlock, ProviderConfig, Role};
 use ride_daemon::{Daemon, DaemonClient, DaemonConfig, RidePaths};
+use ride_kernel::{ApiType, ContentBlock, ProviderConfig, Role};
 use ride_runtime::Conversation;
 use ride_runtime::config::{Model, Provider, RideConfig};
 use ride_runtime::store::model::prompts::Model as Record;
@@ -173,7 +173,7 @@ async fn a_message_walked_across_the_timer_pass_is_answered_once() {
             api_type: ApiType::OpenAiChatComplete,
             base_url: format!("http://{provider_addr}"),
             api_key: "stub".into(),
-            auth_style: ride_ai::AuthStyle::XApiKey,
+            auth_style: ride_kernel::AuthStyle::XApiKey,
         },
         models: [("stub-model".into(), Model::default())].into(),
     };
@@ -310,7 +310,7 @@ async fn a_message_sent_alone_is_answered_once() {
             api_type: ApiType::OpenAiChatComplete,
             base_url: format!("http://{provider_addr}"),
             api_key: "stub".into(),
-            auth_style: ride_ai::AuthStyle::XApiKey,
+            auth_style: ride_kernel::AuthStyle::XApiKey,
         },
         models: [("stub-model".into(), Model::default())].into(),
     };

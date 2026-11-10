@@ -41,7 +41,7 @@ use axum::Router;
 use axum::routing::{get, post};
 use futures::stream::BoxStream;
 use futures::{Stream, StreamExt};
-use ride_ai::ContentBlock;
+use ride_kernel::ContentBlock;
 use ride_runtime::tools::{Caller, ToolEvent, ToolOutputDelta};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

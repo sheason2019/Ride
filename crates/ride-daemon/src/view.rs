@@ -7,17 +7,17 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use ride_ai::{ContentBlock, ToolResult};
+use ride_kernel::{ContentBlock, ToolResult};
 use ride_runtime::say::{TextSegment, split_say_segments};
 use ride_runtime::store::model::prompts;
 
 use crate::media::MediaStat;
 
 /// One row of the chat, as a screen draws it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatRow {
     pub id: String,
     pub role: String,
@@ -106,7 +106,7 @@ pub fn take_back_line(item: &ride_runtime::InboxItem) -> InboxLine {
 }
 
 /// One image a row draws: its reference, and the size reserved for it.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ChatImage {
     pub url: String,
     pub width: Option<u32>,
@@ -114,7 +114,7 @@ pub struct ChatImage {
 }
 
 /// Who sent a message, as the values a screen formats.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SenderView {
     /// A client's connect id, an agent's name, or `channel:id`.
     pub label: String,
@@ -124,7 +124,7 @@ pub struct SenderView {
 /// One piece of a row: text, dialogue, a thought, a call, a question, an
 /// image, a notice or a control. One struct, with only the fields its kind
 /// uses: a screen switches on `kind` and reads what it needs.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ChatPart {
     pub kind: String,
     pub text: Option<String>,
@@ -239,7 +239,7 @@ pub fn conversation_avatars(
 }
 
 /// One question a call asks, as a screen shows it.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AskQuestionView {
     pub header: String,
     pub question: String,
@@ -250,14 +250,14 @@ pub struct AskQuestionView {
 }
 
 /// One option a question offers.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AskOptionView {
     pub label: String,
     pub description: String,
 }
 
 /// One question's answer, as the human gave it.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AskAnswerView {
     /// The question's position in the call: repeated texts cannot answer each
     /// other.
@@ -1204,7 +1204,7 @@ fn sender(record: &prompts::Model) -> Option<(SenderView, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ride_ai::{ImageSource, Prompt as AiPrompt, Role, Thinking, ToolCall};
+    use ride_kernel::{ImageSource, Prompt as AiPrompt, Role, Thinking, ToolCall};
     use ride_runtime::store::model::prompts;
     use ride_runtime::{Notice, Prompt, Sender, SenderInfo, State};
     use serde_json::json;

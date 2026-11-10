@@ -4,7 +4,7 @@ use crate::tools::{Context, ToolEvent, TypedTool, json, once};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use futures::stream::BoxStream;
-use ride_ai::{ContentBlock, ImageSource, Role};
+use ride_kernel::{ContentBlock, ImageSource, Role};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;

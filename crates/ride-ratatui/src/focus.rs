@@ -249,9 +249,9 @@ mod tests {
         let view = replica.view().clone();
         view.inbox_append(&ride_runtime::InboxEntry {
             id: uuid::Uuid::from_u128(9),
-            role: ride_ai::Role::User,
+            role: ride_kernel::Role::User,
             control: None,
-            content: vec![ride_ai::ContentBlock::Text {
+            content: vec![ride_kernel::ContentBlock::Text {
                 text: "waiting".into(),
             }],
             sent_at: chrono::Utc::now(),

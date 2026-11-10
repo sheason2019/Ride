@@ -5,7 +5,7 @@
 //! repository, comes first and is overruled by everything under it.
 
 use futures::stream::BoxStream;
-use ride_ai::ContentBlock;
+use ride_kernel::ContentBlock;
 use ride_runtime::docs::skills_at;
 use ride_runtime::tools::{ToolEvent, TypedTool};
 use schemars::JsonSchema;

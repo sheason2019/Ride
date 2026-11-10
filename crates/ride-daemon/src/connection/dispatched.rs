@@ -25,7 +25,7 @@ const BUDGET: Duration = MAX_TIMEOUT.saturating_add(Duration::from_secs(10));
 pub(crate) const TARGET_FIELD: &str = "machine";
 
 pub(crate) struct Dispatched {
-    spec: ride_ai::Tool,
+    spec: ride_kernel::ToolSpec,
     machines: Machines,
     caller: Caller,
 }
@@ -45,7 +45,7 @@ impl Dispatched {
 }
 
 impl Tool for Dispatched {
-    fn spec(&self) -> ride_ai::Tool {
+    fn spec(&self) -> ride_kernel::ToolSpec {
         self.spec.clone()
     }
 

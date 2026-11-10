@@ -9,7 +9,7 @@
 use crate::store::model;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ride_agent::{Body, Entry};
-use ride_ai::{ContentBlock, ImageSource};
+use ride_kernel::{ContentBlock, ImageSource};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
@@ -20,7 +20,7 @@ pub use ride_agent::{Compaction, Control, ControlAction, Notice};
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Prompt {
     /// A prompt as the provider is sent it.
-    Provider(ride_ai::Prompt),
+    Provider(ride_kernel::Prompt),
     Compaction(Compaction),
     Control(Control),
     Notice(Notice),
@@ -179,9 +179,9 @@ impl SenderInfo {
 }
 
 /// What the model reads of `entry`: a prompt after its sender's line.
-pub(crate) fn render(entry: &Entry<SenderInfo>) -> Option<ride_ai::Prompt> {
+pub(crate) fn render(entry: &Entry<SenderInfo>) -> Option<ride_kernel::Prompt> {
     match (&entry.body, &entry.meta) {
-        (Body::Provider(prompt), Some(sender)) => Some(ride_ai::Prompt::new(
+        (Body::Provider(prompt), Some(sender)) => Some(ride_kernel::Prompt::new(
             prompt.role,
             read(Some(sender), &prompt.content),
         )),
@@ -289,7 +289,7 @@ pub(crate) fn compacts(record: &model::prompts::Model) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ride_ai::Role;
+    use ride_kernel::Role;
 
     fn text(text: &str) -> Vec<ContentBlock> {
         vec![ContentBlock::Text { text: text.into() }]
@@ -313,7 +313,7 @@ mod tests {
     }
 
     fn provider(role: Role, content: Vec<ContentBlock>) -> Prompt {
-        Prompt::Provider(ride_ai::Prompt { role, content })
+        Prompt::Provider(ride_kernel::Prompt { role, content })
     }
 
     #[test]

@@ -1,12 +1,10 @@
-use reqwest_eventsource::Error as EventSourceError;
 use thiserror::Error;
 
 #[derive(Error, Debug)]
 pub enum ProviderError {
-    /// The request failed, was refused, or its stream broke. A refusal carries
-    /// the response, whose status and body are the caller's to read.
-    #[error(transparent)]
-    Sse(#[from] Box<EventSourceError>),
+    /// A transport error reported across the kernel bus.
+    #[error("{0}")]
+    Transport(String),
 
     /// An event of the reply did not parse.
     #[error("unparsable event: {0}")]

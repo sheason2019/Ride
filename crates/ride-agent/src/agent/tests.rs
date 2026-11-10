@@ -121,6 +121,7 @@ fn answering() -> Arc<AgentConfig<()>> {
         render: ride_kernel::render,
         resolve_image: None,
         place_image: None,
+        runtime_guard: None,
     })
 }
 
@@ -449,6 +450,7 @@ async fn a_kernel_folds_history_across_passes_through_its_provider_module() {
         render: ride_kernel::render,
         resolve_image: None,
         place_image: None,
+        runtime_guard: None,
     });
     let (events, mut heard) = broadcast::channel(64);
     let store = Memory::with_boot(seed);
@@ -471,4 +473,103 @@ async fn a_kernel_folds_history_across_passes_through_its_provider_module() {
             content: text("final folded summary"),
         })]
     );
+}
+
+#[tokio::test]
+async fn an_orchestrator_runs_agent_loop_as_a_declarative_bus_module() {
+    use crate::AgentLoopModule;
+    use ride_kernel::{Bundle, Bus, BusModule, Capability, Frame, ModuleManifest, Orchestrator};
+
+    struct DeclarativeAiAndStore {
+        changes: Arc<Mutex<usize>>,
+        events: broadcast::Sender<Event>,
+    }
+
+    impl BusModule for DeclarativeAiAndStore {
+        fn manifest(&self) -> ModuleManifest {
+            ModuleManifest::new("ai-and-store")
+                .with_capability(Capability::provider("ai.stream"))
+                .with_subscriptions(["agent.boot", "agent.change", "agent.event"])
+        }
+
+        fn open(
+            &self,
+            _bus: &Bus,
+            _target: &str,
+            _input: Frame,
+        ) -> BoxFuture<'_, Result<BoxStream<'static, Result<Frame, String>>, String>> {
+            Box::pin(async {
+                let frame = Frame::json("delta", &PromptDelta::Text("orchestrated reply".into()))?;
+                Ok(stream::once(async move { Ok(frame) }).boxed())
+            })
+        }
+
+        fn on_event(
+            &self,
+            _bus: &Bus,
+            topic: &str,
+            event: Frame,
+        ) -> BoxFuture<'_, Result<Frame, String>> {
+            if topic == "agent.change" {
+                *self.changes.lock().unwrap() += 1;
+            } else if topic == "agent.event"
+                && let Ok(ev) = event.decode::<Event>()
+            {
+                let _ = self.events.send(ev);
+            }
+            Box::pin(async move { Ok(event) })
+        }
+    }
+
+    let changes = Arc::new(Mutex::new(0usize));
+    let (events, mut heard) = broadcast::channel(64);
+    let orchestrator = Orchestrator::new();
+    let bus = orchestrator.bus();
+
+    let config = Arc::new(AgentConfig {
+        provider: bus.provider("ai.stream"),
+        session: "s".into(),
+        model: ModelConfig {
+            id: "wit".into(),
+            max_output_tokens: 64,
+            effort: None,
+        },
+        system_prompt: None,
+        tools: vec![],
+        compaction: CompactionConfig {
+            instructions: "fold".into(),
+            context_window: None,
+        },
+        render: ride_kernel::render,
+        resolve_image: None,
+        place_image: None,
+        runtime_guard: None,
+    });
+    let loop_module = Arc::new(AgentLoopModule::new(move || {
+        std::future::ready(Ok(config.clone()))
+    }));
+    let mut bundle = Bundle::new("full-bundle", "0.1.0").with_module(DeclarativeAiAndStore {
+        changes: changes.clone(),
+        events,
+    });
+    bundle.add_shared(loop_module.clone());
+    orchestrator.mount_bundle(bundle);
+
+    // Drive the Agent Loop entirely through the kernel bus!
+    let send_frame = Frame::json("", &prompt("hello bus")).unwrap();
+    bus.call("agent.send", send_frame).await.unwrap();
+
+    until(&mut heard, Status::Answering).await;
+    until(&mut heard, Status::Idle).await;
+
+    let agent = loop_module.handle().expect("agent booted");
+    let text = |s: &str| vec![ContentBlock::Text { text: s.into() }];
+    assert_eq!(
+        bodies(&agent).await,
+        [
+            Body::Provider(Prompt::new(Role::User, text("hello bus"))),
+            Body::Provider(Prompt::new(Role::Assistant, text("orchestrated reply"))),
+        ]
+    );
+    assert!(*changes.lock().unwrap() >= 2);
 }

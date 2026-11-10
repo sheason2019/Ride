@@ -3,7 +3,7 @@
 
 use futures::stream::{self, BoxStream, StreamExt};
 use ride_agent::Answer;
-use ride_ai::ContentBlock;
+use ride_kernel::ContentBlock;
 use ride_runtime::Ride;
 use ride_runtime::tools::{ToolEvent, TypedTool};
 use schemars::JsonSchema;

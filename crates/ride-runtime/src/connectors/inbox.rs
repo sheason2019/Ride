@@ -8,7 +8,7 @@ use crate::agent_runtime::{InboxItem, Sender, SenderInfo};
 use crate::config::SourceConfig;
 use crate::ride::Ride;
 use futures::future::BoxFuture;
-use ride_ai::ContentBlock;
+use ride_kernel::ContentBlock;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::path::Path;

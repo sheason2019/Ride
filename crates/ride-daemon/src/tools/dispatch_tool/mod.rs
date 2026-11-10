@@ -15,7 +15,7 @@ use files::{
 };
 use futures::stream::{self, BoxStream, StreamExt};
 use ride_agent::Answer;
-use ride_ai::{ContentBlock, ImageSource};
+use ride_kernel::{ContentBlock, ImageSource};
 use ride_runtime::tools::{Caller, Tool, ToolEvent, ToolOutputDelta, TypedTool};
 use serde::{Deserialize, Serialize};
 use std::future::Future;

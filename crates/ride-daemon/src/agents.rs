@@ -17,7 +17,7 @@ use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use futures::StreamExt;
 use reqwest::Method;
-use ride_ai::Usage;
+use ride_kernel::Usage;
 use ride_runtime::store::model::agents;
 use ride_runtime::{Ride, RideConfig, RideConfigPatch, RideError, Spent, Status};
 use serde::{Deserialize, Serialize};

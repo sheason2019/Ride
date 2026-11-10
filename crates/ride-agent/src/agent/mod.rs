@@ -10,12 +10,104 @@ mod tests;
 
 use futures::future::BoxFuture;
 use ride_kernel::{
-    AgentError, Ask, ConfigModule, EngineModule, Entry, Module, Status, ToolResult, Usage, View,
+    AgentError, Ask, Bus, BusModule, Capability, ConfigModule, EngineModule, Entry, Frame, Module,
+    ModuleManifest, Status, ToolResult, Usage, View,
 };
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use std::sync::{Arc, OnceLock};
 use task::Task;
 use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::sync::{oneshot, watch};
 use uuid::Uuid;
+
+/// The Agent Loop as a declarative [`BusModule`] on the kernel [`Bus`].
+///
+/// It declares `agent.boot`, `agent.send`, `agent.interrupt`, `agent.status`,
+/// `agent.context`, and `agent.close` in its [`ModuleManifest`], and drives the
+/// underlying [`Agent`] task over the bus's lifecycle and provider/tool routes.
+pub struct AgentLoopModule<M> {
+    config: Arc<dyn ConfigModule<M>>,
+    agent: OnceLock<Agent<M>>,
+}
+
+impl<M: Clone + Serialize + DeserializeOwned + Send + Sync + 'static> AgentLoopModule<M> {
+    pub fn new(config: impl ConfigModule<M>) -> Self {
+        Self {
+            config: Arc::new(config),
+            agent: OnceLock::new(),
+        }
+    }
+
+    pub fn handle(&self) -> Option<Agent<M>> {
+        self.agent.get().cloned()
+    }
+
+    pub async fn boot(&self, bus: &Bus) -> Result<Agent<M>, AgentError> {
+        if let Some(agent) = self.agent.get() {
+            return Ok(agent.clone());
+        }
+        let mut lifecycle = bus.lifecycle::<M>();
+        let mut seed = Vec::new();
+        lifecycle
+            .on_boot(&mut seed)
+            .await
+            .map_err(AgentError::Unrecorded)?;
+        let config = self.config.clone();
+        let cfg: Box<dyn ConfigModule<M>> = Box::new(move || config.configure());
+        let agent = Engine.boot(seed, cfg, Box::new(lifecycle)).await?;
+        let _ = self.agent.set(agent.clone());
+        Ok(agent)
+    }
+}
+
+impl<M: Clone + Serialize + DeserializeOwned + Send + Sync + 'static> BusModule
+    for AgentLoopModule<M>
+{
+    fn manifest(&self) -> ModuleManifest {
+        ModuleManifest::new("ride-agent-loop").with_capabilities([
+            Capability::agent("agent.boot"),
+            Capability::agent("agent.send"),
+            Capability::agent("agent.interrupt"),
+            Capability::agent("agent.status"),
+            Capability::agent("agent.context"),
+            Capability::agent("agent.close"),
+        ])
+    }
+
+    fn call(&self, bus: &Bus, target: &str, input: Frame) -> BoxFuture<'_, Result<Frame, String>> {
+        let bus = bus.clone();
+        let target = target.to_string();
+        Box::pin(async move {
+            let agent = self.boot(&bus).await.map_err(|err| err.to_string())?;
+            match target.as_str() {
+                "agent.boot" => Frame::json("agent.boot", &agent.status()),
+                "agent.send" => {
+                    let ask: Ask<M> = input.decode()?;
+                    let id = if input.head.is_empty() {
+                        agent.send(ask).await
+                    } else {
+                        let as_id = Uuid::parse_str(&input.head).map_err(|err| err.to_string())?;
+                        agent.send_as(ask, as_id).await
+                    }
+                    .map_err(|err| err.to_string())?;
+                    Frame::json("agent.send", &id)
+                }
+                "agent.interrupt" => {
+                    let stopped = agent.interrupt().await;
+                    Frame::json("agent.interrupt", &stopped)
+                }
+                "agent.status" => Frame::json("agent.status", &agent.status()),
+                "agent.context" => Frame::json("agent.context", &agent.context()),
+                "agent.close" => {
+                    agent.close().await;
+                    Ok(Frame::empty())
+                }
+                other => Err(format!("unknown agent route: {other}")),
+            }
+        })
+    }
+}
 
 /// The execution engine a [`ride_kernel::Kernel`] boots into a running [`Agent`].
 pub struct Engine;

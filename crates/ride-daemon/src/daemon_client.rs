@@ -18,7 +18,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::AbortHandle;
 use uuid::Uuid;
 
-use ride_ai::ContentBlock;
+use ride_kernel::ContentBlock;
 
 use crate::agents::{AgentChange, AgentInfo, Agents, ModelEntry};
 use crate::bundles::Bundles;
@@ -81,18 +81,61 @@ pub struct DaemonClient {
 struct Running {
     url: String,
     state: Arc<State>,
+    orchestrator: ride_kernel::Orchestrator,
     /// The agent to follow, to the task that follows the streams.
     selects: mpsc::UnboundedSender<Option<String>>,
     /// The selected agent's screen as it moves, for a screen that draws it
     /// itself.
     screens: Mutex<Option<mpsc::UnboundedReceiver<Part>>>,
     dispatch: AbortHandle,
+    link: AbortHandle,
     streams: AbortHandle,
+}
+
+/// Built-in `Client`-targeted Loro CRDT synchronization module mounted in every
+/// [`DaemonClient`]'s client orchestrator.
+struct ClientLoroSyncModule {
+    prompts: Prompts,
+}
+
+impl ride_kernel::BusModule for ClientLoroSyncModule {
+    fn manifest(&self) -> ride_kernel::ModuleManifest {
+        ride_kernel::ModuleManifest::client("ride-client-loro-sync")
+            .with_capability(ride_kernel::Capability::sync("sync.loro"))
+            .with_subscriptions([
+                "link.open",
+                "link.frame:loro.update",
+                "link.frame:loro.ready",
+            ])
+    }
+
+    fn call(
+        &self,
+        _bus: &ride_kernel::Bus,
+        target: &str,
+        input: ride_kernel::Frame,
+    ) -> futures::future::BoxFuture<'_, Result<ride_kernel::Frame, String>> {
+        let target = target.to_string();
+        Box::pin(async move {
+            match target.as_str() {
+                "sync.loro" => {
+                    if let Some(replica) = self.prompts.replica_of(&input.head) {
+                        let vv = replica.view().version_now().encode();
+                        Ok(ride_kernel::Frame::new("loro.vv", vv))
+                    } else {
+                        Ok(ride_kernel::Frame::empty())
+                    }
+                }
+                other => Err(format!("unknown client sync route: {other}")),
+            }
+        })
+    }
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
         self.dispatch.abort();
+        self.link.abort();
         self.streams.abort();
     }
 }
@@ -229,6 +272,10 @@ impl DaemonClient {
             Prompts::new(session.clone(), cache.clone()),
             Health::new(session.clone()),
         );
+        let orchestrator =
+            ride_kernel::Orchestrator::for_client().with_module(ClientLoroSyncModule {
+                prompts: prompts.clone(),
+            });
         let mut state = State::default();
         state.cache = Some(cache.clone());
         state.seed();
@@ -250,9 +297,11 @@ impl DaemonClient {
         let running = Running {
             url,
             state,
+            orchestrator: orchestrator.clone(),
             selects,
             screens: Mutex::new(Some(raw_screens)),
-            dispatch: tokio::spawn(serve_dispatch(session)).abort_handle(),
+            dispatch: tokio::spawn(serve_dispatch(session.clone())).abort_handle(),
+            link: tokio::spawn(serve_link(session, orchestrator)).abort_handle(),
             streams: tokio::spawn(follow).abort_handle(),
         };
         Self {
@@ -270,6 +319,12 @@ impl DaemonClient {
     /// Where the daemon this client talks to is reached.
     pub fn url(&self) -> &str {
         &self.running.url
+    }
+
+    /// The client-side module orchestrator (`ModuleTarget::Client`) bound to
+    /// the active WebSocket link.
+    pub fn orchestrator(&self) -> &ride_kernel::Orchestrator {
+        &self.running.orchestrator
     }
 
     /// The workspace's agents in listing order; `None` until the agents'
@@ -915,6 +970,36 @@ async fn serve_dispatch(session: Arc<Session>) {
     }
 }
 
+/// Maintains the single shared duplex WebSocket link (`/api/link`) between this
+/// client's [`ride_kernel::Orchestrator`] (`ModuleTarget::Client`) and the
+/// daemon's [`ride_kernel::Orchestrator`] (`ModuleTarget::Kernel`).
+async fn serve_link(session: Arc<Session>, orchestrator: ride_kernel::Orchestrator) {
+    let bus = orchestrator.bus();
+    loop {
+        if let Ok((mut inbound, egress)) = session.socket::<ride_kernel::Frame>("/api/link").await {
+            let (link_tx, mut link_rx) = mpsc::unbounded_channel::<ride_kernel::Frame>();
+            orchestrator.attach_link(link_tx);
+            let writer = tokio::spawn(async move {
+                while let Some(frame) = link_rx.recv().await {
+                    let Ok(text) = serde_json::to_string(&frame) else {
+                        continue;
+                    };
+                    if egress.send(text).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            let _ = bus.link_open(ride_kernel::Frame::empty()).await;
+            while let Some(Ok(frame)) = inbound.next().await {
+                let _ = bus.link_receive(frame).await;
+            }
+            writer.abort();
+            let _ = bus.link_close().await;
+        }
+        tokio::time::sleep(REOPEN).await;
+    }
+}
+
 /// The feed's path, declaring where this process's tools run and which
 /// machine it is.
 ///
@@ -1069,7 +1154,7 @@ async fn next_step(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ride_ai::{ContentBlock, Role};
+    use ride_kernel::{ContentBlock, Role};
     use ride_runtime::Prompt;
     use ride_runtime::store::model::prompts;
 
@@ -1079,7 +1164,7 @@ mod tests {
             parent_id: None,
             created_at: Default::default(),
             sender: None,
-            prompt: Prompt::Provider(ride_ai::Prompt {
+            prompt: Prompt::Provider(ride_kernel::Prompt {
                 role: Role::User,
                 content: vec![ContentBlock::Text { text: "hi".into() }],
             }),

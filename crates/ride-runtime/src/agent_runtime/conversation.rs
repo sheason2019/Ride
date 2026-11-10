@@ -45,7 +45,7 @@ use loro::{
     Container, ContainerTrait, ExportMode, LoroDoc, LoroList, LoroMap, LoroText, Subscription,
 };
 use ride_agent::Status;
-use ride_ai::{ContentBlock, ImageSource, PromptDelta, Role, Thinking, ToolCall, ToolResult};
+use ride_kernel::{ContentBlock, ImageSource, PromptDelta, Role, Thinking, ToolCall, ToolResult};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -362,7 +362,7 @@ impl Conversation {
         let super::Prompt::Provider(prompt) = &record.prompt else {
             return Ok(());
         };
-        if prompt.role != ride_ai::Role::ToolResult {
+        if prompt.role != ride_kernel::Role::ToolResult {
             return Ok(());
         }
         let answering: Vec<String> = prompt
@@ -1083,7 +1083,7 @@ impl Conversation {
 
     /// Adds `usage` to the conversation's total, once the request that
     /// reported it is a record.
-    fn add_spent(&self, usage: ride_ai::Usage) -> Result<(), RideError> {
+    fn add_spent(&self, usage: ride_kernel::Usage) -> Result<(), RideError> {
         let map = self.doc.get_map(SPENT);
         fn add(map: &LoroMap, key: &str, count: Option<u32>) -> Result<(), RideError> {
             let Some(count) = count else {
@@ -1625,7 +1625,7 @@ fn prompt_of(map: &LoroMap) -> Option<super::Prompt> {
     let prompt = map_at(map, "prompt")?;
     let kind = string_at(&prompt, "kind")?;
     Some(match kind.as_str() {
-        "provider" => super::Prompt::Provider(ride_ai::Prompt {
+        "provider" => super::Prompt::Provider(ride_kernel::Prompt {
             role: role_at(&prompt)?,
             content: blocks_of(map),
         }),
@@ -1664,12 +1664,12 @@ fn control_action(prompt: &LoroMap) -> Option<super::ControlAction> {
 }
 
 /// The role a provider prompt was sent with.
-fn role_at(prompt: &LoroMap) -> Option<ride_ai::Role> {
+fn role_at(prompt: &LoroMap) -> Option<ride_kernel::Role> {
     Some(match string_at(prompt, "role")?.as_str() {
-        "user" => ride_ai::Role::User,
-        "assistant" => ride_ai::Role::Assistant,
-        "tool" | "tool_result" => ride_ai::Role::ToolResult,
-        "system" => ride_ai::Role::System,
+        "user" => ride_kernel::Role::User,
+        "assistant" => ride_kernel::Role::Assistant,
+        "tool" | "tool_result" => ride_kernel::Role::ToolResult,
+        "system" => ride_kernel::Role::System,
         _ => return None,
     })
 }
@@ -2134,7 +2134,7 @@ fn corrupt(err: loro::LoroError) -> RideError {
 mod tests {
     use super::*;
     use crate::agent_runtime::{Prompt, State};
-    use ride_ai::{ContentBlock, Role};
+    use ride_kernel::{ContentBlock, Role};
 
     /// A diff past one frame, owed by two peers, crosses as pieces that lose
     /// nothing and repeat nothing: a copy standing at the base reaches the
@@ -2214,7 +2214,7 @@ mod tests {
             parent_id: None,
             created_at: DateTime::<Utc>::from_timestamp_millis(n as i64).unwrap(),
             sender: None,
-            prompt: Prompt::Provider(ride_ai::Prompt::new(
+            prompt: Prompt::Provider(ride_kernel::Prompt::new(
                 Role::User,
                 vec![ContentBlock::Text {
                     text: format!("record {n}"),
@@ -2245,7 +2245,7 @@ mod tests {
     fn a_call(n: u128, call: &str) -> prompts::Model {
         prompts::Model {
             id: Uuid::from_u128(n),
-            prompt: Prompt::Provider(ride_ai::Prompt::new(
+            prompt: Prompt::Provider(ride_kernel::Prompt::new(
                 Role::Assistant,
                 vec![ContentBlock::ToolCall(ToolCall {
                     id: call.into(),
@@ -2261,7 +2261,7 @@ mod tests {
     fn an_answer(n: u128, call: &str) -> prompts::Model {
         prompts::Model {
             id: Uuid::from_u128(n),
-            prompt: Prompt::Provider(ride_ai::Prompt::new(
+            prompt: Prompt::Provider(ride_kernel::Prompt::new(
                 Role::ToolResult,
                 vec![ContentBlock::ToolResult(ToolResult {
                     tool_use_id: call.into(),
@@ -2286,9 +2286,9 @@ mod tests {
         at: chrono::DateTime<chrono::Utc>,
     ) -> prompts::Model {
         let mut record = record(3);
-        record.prompt = Prompt::Provider(ride_ai::Prompt::new(
+        record.prompt = Prompt::Provider(ride_kernel::Prompt::new(
             Role::ToolResult,
-            vec![ContentBlock::ToolResult(ride_ai::ToolResult {
+            vec![ContentBlock::ToolResult(ride_kernel::ToolResult {
                 tool_use_id: tool_use_id.into(),
                 name: name.into(),
                 content: Vec::new(),
@@ -2305,7 +2305,7 @@ mod tests {
         prompts::Model {
             id: Uuid::from_u128(n),
             parent_id: Some(Uuid::from_u128(parent)),
-            prompt: Prompt::Provider(ride_ai::Prompt::new(
+            prompt: Prompt::Provider(ride_kernel::Prompt::new(
                 Role::ToolResult,
                 vec![ContentBlock::Text {
                     text: format!("result {n}"),
@@ -2325,9 +2325,9 @@ mod tests {
         let conversation = Conversation::open(dir.path()).await.unwrap();
         conversation.append(&record(1)).await.unwrap();
         let mut answer = record(2);
-        answer.prompt = Prompt::Provider(ride_ai::Prompt::new(
+        answer.prompt = Prompt::Provider(ride_kernel::Prompt::new(
             Role::Assistant,
-            vec![ContentBlock::ToolCall(ride_ai::ToolCall {
+            vec![ContentBlock::ToolCall(ride_kernel::ToolCall {
                 id: "c1".into(),
                 name: "bash".into(),
                 input: serde_json::json!({}),
@@ -2379,9 +2379,9 @@ mod tests {
         let conversation = Conversation::open(dir.path()).await.unwrap();
         conversation.append(&record(1)).await.unwrap();
         let mut answer = record(2);
-        answer.prompt = Prompt::Provider(ride_ai::Prompt::new(
+        answer.prompt = Prompt::Provider(ride_kernel::Prompt::new(
             Role::Assistant,
-            vec![ContentBlock::ToolCall(ride_ai::ToolCall {
+            vec![ContentBlock::ToolCall(ride_kernel::ToolCall {
                 id: "c1".into(),
                 name: "bash".into(),
                 input: serde_json::json!({}),
@@ -2389,9 +2389,9 @@ mod tests {
         ));
         conversation.append(&answer).await.unwrap();
         let mut result = tool_result(3, 2);
-        result.prompt = Prompt::Provider(ride_ai::Prompt::new(
+        result.prompt = Prompt::Provider(ride_kernel::Prompt::new(
             Role::ToolResult,
-            vec![ContentBlock::ToolResult(ride_ai::ToolResult {
+            vec![ContentBlock::ToolResult(ride_kernel::ToolResult {
                 tool_use_id: "c1".into(),
                 name: "bash".into(),
                 content: vec![ContentBlock::Text {
@@ -2461,7 +2461,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_draft_a_stopped_process_left_is_folded_into_its_record() {
-        use ride_ai::PromptDelta;
+        use ride_kernel::PromptDelta;
 
         let dir = tempfile::tempdir().unwrap();
         let conversation = Conversation::open(dir.path()).await.unwrap();
@@ -2554,7 +2554,7 @@ mod tests {
     #[tokio::test]
     async fn an_inline_image_never_reaches_the_document() {
         use crate::agent_runtime::{Prompt as RuntimePrompt, Sender, SenderInfo};
-        use ride_ai::{ContentBlock, ImageSource, Role};
+        use ride_kernel::{ContentBlock, ImageSource, Role};
 
         let dir = tempfile::tempdir().unwrap();
         let conversation = Conversation::open(dir.path()).await.unwrap();
@@ -2567,7 +2567,7 @@ mod tests {
                     from: Sender::Anonymous,
                     sent_at: Utc::now(),
                 }),
-                prompt: RuntimePrompt::Provider(ride_ai::Prompt::new(
+                prompt: RuntimePrompt::Provider(ride_kernel::Prompt::new(
                     Role::User,
                     vec![
                         ContentBlock::Text {

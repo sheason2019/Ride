@@ -12,7 +12,7 @@ crate-type = ["cdylib", "staticlib", "lib"]
 [dependencies]
 flutter_rust_bridge = "=2.13.0"
 ride-runtime = { path = "../../ride-runtime" }
-ride-ai = { path = "../../ride-ai" }
+ride-kernel = { path = "../../ride-kernel" }
 ride-daemon = { path = "../../ride-daemon" }
 chrono = { workspace = true }
 serde = { version = "1", features = ["derive"] }

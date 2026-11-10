@@ -28,9 +28,9 @@ use axum::extract::State;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
-use ride_ai::{ApiType, ContentBlock, ProviderConfig, Role};
 use ride_daemon::view::InboxLine;
 use ride_daemon::{Daemon, DaemonClient, DaemonConfig, RidePaths};
+use ride_kernel::{ApiType, ContentBlock, ProviderConfig, Role};
 use ride_runtime::Status;
 use ride_runtime::config::{Model, Provider, RideConfig};
 use ride_runtime::store::model::prompts::Model as Record;
@@ -200,7 +200,7 @@ async fn an_interrupt_leaves_no_consumed_message_in_both_segments() {
             api_type: ApiType::OpenAiChatComplete,
             base_url: format!("http://{provider_addr}"),
             api_key: "stub".into(),
-            auth_style: ride_ai::AuthStyle::XApiKey,
+            auth_style: ride_kernel::AuthStyle::XApiKey,
         },
         models: [("stub-model".into(), Model::default())].into(),
     };

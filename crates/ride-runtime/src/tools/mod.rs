@@ -17,7 +17,7 @@ use futures::FutureExt;
 use futures::future::BoxFuture;
 use futures::stream::{self, BoxStream, StreamExt};
 use ride_agent::Answer;
-use ride_ai::ContentBlock;
+use ride_kernel::ContentBlock;
 use serde::Serialize;
 use serde_json::Value;
 use std::future::Future;
@@ -122,7 +122,7 @@ struct Externalizing {
 }
 
 impl ride_agent::Tool for Externalizing {
-    fn spec(&self) -> ride_ai::Tool {
+    fn spec(&self) -> ride_kernel::ToolSpec {
         self.tool.spec()
     }
 
@@ -181,7 +181,7 @@ struct InPlace {
 }
 
 impl ride_agent::Tool for InPlace {
-    fn spec(&self) -> ride_ai::Tool {
+    fn spec(&self) -> ride_kernel::ToolSpec {
         self.tool.spec()
     }
 
@@ -245,7 +245,7 @@ mod tests {
     #[tokio::test]
     async fn the_narrator_stores_the_images_the_user_sent_as_media() {
         use crate::agent_runtime::{Prompt as RuntimePrompt, Sender, SenderInfo};
-        use ride_ai::{ContentBlock, ImageSource, Role};
+        use ride_kernel::{ContentBlock, ImageSource, Role};
 
         let ride = Ride::bare().await;
         let story = ride.create_narrator("One", None, None).await.unwrap();
@@ -287,7 +287,7 @@ mod tests {
                     from: Sender::Anonymous,
                     sent_at: chrono::Utc::now(),
                 }),
-                RuntimePrompt::Provider(ride_ai::Prompt::new(Role::User, content)),
+                RuntimePrompt::Provider(ride_kernel::Prompt::new(Role::User, content)),
             )
             .await
             .unwrap();

@@ -20,8 +20,8 @@ use axum::extract::State;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
-use ride_ai::{ApiType, ContentBlock, ProviderConfig};
 use ride_daemon::{Daemon, DaemonClient, DaemonConfig, RidePaths};
+use ride_kernel::{ApiType, ContentBlock, ProviderConfig};
 use ride_runtime::Status;
 use ride_runtime::config::{Model, Provider, RideConfig};
 
@@ -58,7 +58,7 @@ fn daemon_config(home: &std::path::Path, provider: &SocketAddr) -> DaemonConfig 
             api_type: ApiType::OpenAiChatComplete,
             base_url: format!("http://{provider}"),
             api_key: "stub".into(),
-            auth_style: ride_ai::AuthStyle::XApiKey,
+            auth_style: ride_kernel::AuthStyle::XApiKey,
         },
         models: [("stub-model".into(), Model::default())].into(),
     };

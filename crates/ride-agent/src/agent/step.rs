@@ -576,6 +576,7 @@ mod compaction_tests {
             render: ride_kernel::render,
             resolve_image: None,
             place_image: None,
+            runtime_guard: None,
         }
     }
 

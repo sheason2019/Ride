@@ -9,7 +9,7 @@ use crate::agent_runtime::{
 use crate::tools::{Context, ToolEvent, TypedTool, json, once};
 use futures::stream::BoxStream;
 use ride_agent::{Answer, Status};
-use ride_ai::ContentBlock;
+use ride_kernel::ContentBlock;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;

@@ -112,6 +112,7 @@ pub struct Daemon {
     /// The daemon's own client: the feed through which the server runs its
     /// own dispatch tools, held for as long as the daemon serves.
     _own_client: OwnClient,
+    orchestrator: ride_kernel::Orchestrator,
     pub port: u16,
 }
 
@@ -163,6 +164,7 @@ impl Daemon {
         auth.admit(config.remote_secret).await?;
         // The inboxes move whether or not a stream is open to carry them.
         prompts::serve_inboxes(workspace.clone());
+        let orchestrator = workspace.orchestrator().clone();
         // The workspace's domains share one state and one auth layer; every
         // other router brings its own. A reload reaches the auth as well.
         let app = agents::routes()
@@ -171,6 +173,7 @@ impl Daemon {
             .merge(prompts::routes())
             .merge(media::routes())
             .merge(bundles::routes())
+            .route("/api/link", axum::routing::get(link_ws))
             .route_layer(axum::middleware::from_fn_with_state(
                 auth.clone(),
                 auth_middleware,
@@ -187,10 +190,17 @@ impl Daemon {
             _claim: claim,
             holder: paths.daemon_holder(),
             _own_client,
+            orchestrator,
             port: addr.port(),
         };
         daemon.announce();
         Ok(daemon)
+    }
+
+    /// The daemon-wide [`ride_kernel::Orchestrator`] shared across the
+    /// workspace and its single client WebSocket link (`/api/link`).
+    pub fn orchestrator(&self) -> &ride_kernel::Orchestrator {
+        &self.orchestrator
     }
 
     /// URL of the daemon running under `paths`, once it is listening.
@@ -378,4 +388,60 @@ async fn serve(
     .abort_handle();
 
     Ok((bound, server))
+}
+
+/// The single shared duplex WebSocket link (`/api/link`) between the daemon's
+/// `Kernel` orchestrator and a client's `Client` orchestrator, with built-in
+/// `PING_EVERY` / `QUIET_AFTER` heartbeat keepalive.
+async fn link_ws(
+    axum::extract::State(workspace): axum::extract::State<std::sync::Arc<ride_runtime::Ride>>,
+    upgrade: axum::extract::ws::WebSocketUpgrade,
+) -> axum::response::Response {
+    use axum::extract::ws::Message;
+    use futures::{SinkExt, StreamExt};
+
+    upgrade
+        .max_message_size(crate::http::MAX_SOCKET_FRAME_BYTES)
+        .max_frame_size(crate::http::MAX_SOCKET_FRAME_BYTES)
+        .on_upgrade(move |socket| async move {
+            let (mut out, mut input) = socket.split();
+            let (link_tx, mut link_rx) =
+                tokio::sync::mpsc::unbounded_channel::<ride_kernel::Frame>();
+            workspace.orchestrator().attach_link(link_tx);
+            let bus = workspace.orchestrator().bus();
+            let _ = bus.link_open(ride_kernel::Frame::empty()).await;
+            let mut beat = tokio::time::interval(crate::http::sse::PING_EVERY);
+            beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut heard = std::time::Instant::now();
+            loop {
+                tokio::select! {
+                    _ = beat.tick() => {
+                        if heard.elapsed() >= crate::http::sse::QUIET_AFTER
+                            || out.send(Message::Ping(Vec::new().into())).await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Some(outbound) = link_rx.recv() => {
+                        let Ok(text) = serde_json::to_string(&outbound) else {
+                            continue;
+                        };
+                        if out.send(Message::Text(text.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    frame = input.next() => {
+                        let Some(Ok(message)) = frame else { break };
+                        heard = std::time::Instant::now();
+                        let Message::Text(text) = message else { continue };
+                        let Ok(inbound) = serde_json::from_str::<ride_kernel::Frame>(&text) else {
+                            continue;
+                        };
+                        let _ = bus.link_receive(inbound).await;
+                    }
+                }
+            }
+            let _ = bus.link_close().await;
+            let _ = out.close().await;
+        })
 }

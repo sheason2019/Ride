@@ -1,10 +1,9 @@
 use chrono::{DateTime, Utc};
-use ratatui::style::Style;
-use ratatui::text::{Line, Span};
+use ratatui::text::Line;
 use ride_daemon::view::ChatPart;
 
-use crate::text::{CONTENT_PAD, LEAD, blank_line, format_elapsed};
-use crate::theme::{BG, MD_THINKING, THINKING_FG};
+use crate::component::{compile, thinking_node};
+use crate::text::format_elapsed;
 
 /// The time a thought has taken, worked out from when it began and when it
 /// gave way: while its record is still being written, the clock of the
@@ -31,30 +30,14 @@ fn elapsed_label(part: &ChatPart, writing: bool) -> Option<String> {
 }
 
 pub fn lines(part: &ChatPart, width: usize, open: bool, writing: bool) -> Vec<Line<'static>> {
-    let style = Style::new().fg(THINKING_FG).bg(BG);
-    let arrow = if open { "▾" } else { "▸" };
-    let title = match elapsed_label(part, writing) {
-        Some(elapsed) => format!("{}{arrow} THINKING · {elapsed}", " ".repeat(CONTENT_PAD)),
-        None => format!("{}{arrow} THINKING", " ".repeat(CONTENT_PAD)),
-    };
-    let mut out = vec![Line::from(Span::styled(title, style))];
-    if open {
-        let body = crate::markdown::render_lines_at(
-            part.text.as_deref().unwrap_or_default(),
-            width,
-            MD_THINKING,
-            CONTENT_PAD + LEAD,
-        );
-        let body: Vec<_> = body
-            .into_iter()
-            .filter(|line| !line.spans.is_empty())
-            .collect();
-        if !body.is_empty() {
-            out.push(blank_line(width));
-            out.extend(body);
-        }
-    }
-    out
+    let elapsed = elapsed_label(part, writing);
+    let node = thinking_node(
+        part.text.as_deref().unwrap_or_default(),
+        elapsed.as_deref(),
+        part.block.unwrap_or(0) as usize,
+        open,
+    );
+    compile(&node, width).lines
 }
 
 #[cfg(test)]

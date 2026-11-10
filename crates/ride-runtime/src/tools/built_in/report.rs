@@ -5,7 +5,7 @@
 use crate::agent_runtime::{InboxItem, Sender, SenderInfo};
 use crate::tools::{Context, ToolEvent, TypedTool, once};
 use futures::stream::BoxStream;
-use ride_ai::ContentBlock;
+use ride_kernel::ContentBlock;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;

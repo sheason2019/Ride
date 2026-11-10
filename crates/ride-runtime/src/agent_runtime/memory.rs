@@ -68,7 +68,7 @@ impl History {
 mod tests {
     use super::*;
     use crate::{Compaction, Prompt, Ride};
-    use ride_ai::{ContentBlock, Role};
+    use ride_kernel::{ContentBlock, Role};
 
     fn text(body: &str) -> Vec<ContentBlock> {
         vec![ContentBlock::Text { text: body.into() }]
@@ -84,7 +84,7 @@ mod tests {
             .append(
                 Uuid::now_v7(),
                 None,
-                Prompt::Provider(ride_ai::Prompt::new(
+                Prompt::Provider(ride_kernel::Prompt::new(
                     Role::User,
                     text("原始细节".repeat(100).as_str()),
                 )),
@@ -139,7 +139,7 @@ mod tests {
             .append(
                 Uuid::now_v7(),
                 None,
-                Prompt::Provider(ride_ai::Prompt::new(Role::User, text("character"))),
+                Prompt::Provider(ride_kernel::Prompt::new(Role::User, text("character"))),
             )
             .await
             .unwrap();

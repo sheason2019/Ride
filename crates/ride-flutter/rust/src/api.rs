@@ -6,10 +6,10 @@ use std::sync::{Arc, Mutex};
 
 use crate::frb_generated::StreamSink;
 use flutter_rust_bridge::frb;
-use ride_ai::ContentBlock;
 use ride_daemon::DaemonClient;
 use ride_daemon::http::ApiError;
 use ride_daemon::view::{ChatImage, ChatPart, ChatRow, SenderView};
+use ride_kernel::ContentBlock;
 use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
@@ -323,7 +323,7 @@ impl Gui {
     /// offers.
     #[frb(sync)]
     pub fn efforts(&self) -> Vec<String> {
-        ride_ai::Effort::ALL
+        ride_kernel::Effort::ALL
             .iter()
             .map(|effort| effort.name().to_string())
             .collect()
@@ -333,7 +333,7 @@ impl Gui {
     /// them, and the one a new provider starts on.
     #[frb(sync)]
     pub fn api_types(&self) -> Vec<String> {
-        ride_ai::ApiType::ALL
+        ride_kernel::ApiType::ALL
             .iter()
             .map(|api| api.name().to_string())
             .collect()
@@ -341,7 +341,7 @@ impl Gui {
 
     #[frb(sync)]
     pub fn default_api_type(&self) -> String {
-        ride_ai::ApiType::default().name().to_string()
+        ride_kernel::ApiType::default().name().to_string()
     }
 
     /// Whether `path` is a media path that stays under its owner.

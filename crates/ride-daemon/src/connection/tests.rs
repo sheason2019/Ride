@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
-use ride_ai::ContentBlock;
+use ride_kernel::ContentBlock;
 use ride_runtime::tools::{Caller, ToolOutputDelta};
 use serde_json::json;
 use tokio::sync::mpsc::UnboundedReceiver;

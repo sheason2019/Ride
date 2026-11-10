@@ -28,13 +28,16 @@ use crate::store::{AGENT, Store};
 use crate::tools::{Caller, Offered};
 use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
-use journal::{Journal, Watchers};
-use ride_agent::{Agent, Engine};
-use ride_ai::{ContentBlock, Effort, Usage};
+pub(crate) use journal::HttpSseModule;
+#[cfg(test)]
+pub(crate) use journal::HttpSseRequest;
+use journal::RuntimeHost;
+use ride_agent::{Agent, AgentLoopModule};
 use ride_kernel::{
-    AgentConfig, AgentError, Ask, CompactionConfig, ConfigModule, Kernel, PlaceImage, ResolveImage,
-    Status,
+    AgentConfig, AgentError, Ask, Bundle, CompactionConfig, ConfigModule, Orchestrator, PlaceImage,
+    ProviderModule, ResolveImage, Status, ToolBusModule, WasmRuntime,
 };
+use ride_kernel::{ContentBlock, Effort, Usage};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Weak};
 use tokio::sync::broadcast;
@@ -75,6 +78,7 @@ pub struct AgentRuntime {
     configure: Configure,
     changes: broadcast::Sender<String>,
     agent: Agent<SenderInfo>,
+    orchestrator: Orchestrator,
     /// What the agent does, for its watchers.
     events: broadcast::Sender<AgentRuntimeEvent>,
     /// Subscription that listens for client wishes (`Interrupted`, `Compacting`)
@@ -127,6 +131,18 @@ impl AgentRuntime {
             eprintln!("warning: agent {id} could not release its taken turns: {err}");
         }
         let events = broadcast::channel(UPDATES).0;
+        let host = RuntimeHost {
+            agent_id: id.to_string(),
+            history: history.clone(),
+            events: events.clone(),
+            changes: changes.clone(),
+            ride: ride.clone(),
+        };
+        let wasm = WasmRuntime::new().map_err(RideError::Corrupt)?;
+        let orchestrator = Orchestrator::new();
+        if let Some(ride_arc) = ride.upgrade() {
+            ride_arc.orchestrator().share_link(&orchestrator);
+        }
         let configure = Configure {
             id: id.to_string(),
             store: store.clone(),
@@ -135,24 +151,21 @@ impl AgentRuntime {
             tools,
             history: history.clone(),
             ride,
+            wasm: wasm.clone(),
+            bus: orchestrator.bus(),
         };
-        let journal = Journal {
-            agent_id: id.to_string(),
-            history: history.clone(),
-        };
-        let watchers = Watchers {
-            agent_id: id.to_string(),
-            history: history.clone(),
-            events: events.clone(),
-            changes: changes.clone(),
-        };
-        let agent = Kernel::new()
-            .with_config(configure.clone())
-            .with_module(journal)
-            .with_module(watchers)
-            .with_engine(Engine)
-            .start()
-            .await?;
+        let loop_module = Arc::new(AgentLoopModule::new(configure.clone()));
+        let mut bundle = Bundle::new(id, ride_kernel::PROTOCOL_VERSION).with_module(host);
+        bundle.add_shared(loop_module.clone());
+        let user_bundle = wasm
+            .load_bundle_dir(&home.join("bundle"))
+            .await
+            .map_err(RideError::Corrupt)?;
+        for module in user_bundle.modules() {
+            bundle.add_shared(module.clone());
+        }
+        orchestrator.mount_bundle(bundle);
+        let agent = loop_module.boot(&orchestrator.bus()).await?;
         let wanted = wanted(&agent, &history);
         Ok(Self {
             id: id.to_string(),
@@ -163,6 +176,7 @@ impl AgentRuntime {
             configure,
             changes,
             agent,
+            orchestrator,
             events,
             _wanted: wanted,
         })
@@ -170,6 +184,16 @@ impl AgentRuntime {
 
     pub fn history(&self) -> &History {
         &self.history
+    }
+
+    /// The Wasmtime runtime for this agent.
+    pub fn wasm(&self) -> &WasmRuntime {
+        &self.configure.wasm
+    }
+
+    /// The kernel orchestrator routing all modules in this agent's bundle.
+    pub fn orchestrator(&self) -> &Orchestrator {
+        &self.orchestrator
     }
 
     /// The id the workspace knows this agent by.
@@ -458,6 +482,8 @@ struct Configure {
     tools: Offered,
     history: History,
     ride: Weak<Ride>,
+    wasm: WasmRuntime,
+    bus: ride_kernel::Bus,
 }
 
 impl ConfigModule<SenderInfo> for Configure {
@@ -482,12 +508,11 @@ impl Configure {
             id: self.id.clone(),
         })?;
         let config = self.settings.config();
-        let (provider, model) =
-            config
-                .model(&model_name)
-                .ok_or_else(|| RideError::UnknownModel {
-                    model: model_name.clone(),
-                })?;
+        let (provider_name, _provider, model) = config
+            .model_with_provider_name(&model_name)
+            .ok_or_else(|| RideError::UnknownModel {
+                model: model_name.clone(),
+            })?;
         let caller = Caller {
             agent_id: self.id.clone(),
             vision: model.sees_images(),
@@ -495,10 +520,18 @@ impl Configure {
             narrator: row.is_narrator(),
             cwd: None,
         };
+        let run_orch = Orchestrator::new();
+        for tool in (self.tools)(caller, self.history.clone()) {
+            run_orch.mount_module(Arc::new(ToolBusModule::new(tool)));
+        }
+        let run_bus = run_orch.bus();
+        let provider: Arc<dyn ProviderModule> = self.bus.provider_named("ai.stream", provider_name);
+        let mut tools = run_bus.tools();
+        tools.extend(self.bus.tools());
         Ok(Arc::new(AgentConfig {
-            provider: Arc::new(ride_ai::Protocol::new(&provider.endpoint)),
-            session: caller.agent_id.clone(),
-            model: ride_ai::ModelConfig {
+            provider,
+            session: self.id.clone(),
+            model: ride_kernel::ModelConfig {
                 effort: row
                     .effort
                     .as_deref()
@@ -507,7 +540,7 @@ impl Configure {
                 ..model.config(&model_name)
             },
             system_prompt: Some(system_prompt),
-            tools: (self.tools)(caller, self.history.clone()),
+            tools,
             compaction: CompactionConfig {
                 instructions: prompts::COMPACTION.to_string(),
                 context_window: model.context_length,
@@ -515,6 +548,7 @@ impl Configure {
             render: prompt::render,
             resolve_image: Some(self.image_resolver()),
             place_image: (!model.sees_images()).then(|| self.image_placer()),
+            runtime_guard: Some(Arc::new(run_orch)),
         }))
     }
 

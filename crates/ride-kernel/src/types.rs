@@ -234,7 +234,7 @@ impl PromptDelta {
 
 /// A tool as the model sees it. Names and descriptions are borrowed for
 /// built-ins and owned for tools offered from elsewhere.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Tool {
     pub name: Cow<'static, str>,
     pub description: Cow<'static, str>,
@@ -292,6 +292,78 @@ pub struct ModelConfig {
     /// default in place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<Effort>,
+}
+
+/// The wire protocol an endpoint speaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ApiType {
+    #[serde(rename = "openai_chat_complete")]
+    OpenAiChatComplete,
+    /// OpenAI responses, for reasoning models: a reply's reasoning comes back
+    /// encrypted and is sent back with the conversation.
+    #[serde(rename = "openai_responses")]
+    OpenAiResponses,
+    #[serde(rename = "anthropic_messages")]
+    AnthropicMessages,
+}
+
+impl ApiType {
+    /// Every wire protocol, in the order a form offers them.
+    pub const ALL: [Self; 3] = [
+        Self::OpenAiChatComplete,
+        Self::OpenAiResponses,
+        Self::AnthropicMessages,
+    ];
+
+    /// The protocol's own name, as config stores it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::OpenAiChatComplete => "openai_chat_complete",
+            Self::OpenAiResponses => "openai_responses",
+            Self::AnthropicMessages => "anthropic_messages",
+        }
+    }
+}
+
+impl Default for ApiType {
+    fn default() -> Self {
+        Self::OpenAiChatComplete
+    }
+}
+
+/// One endpoint, as the user writes it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderConfig {
+    #[serde(rename = "apiType")]
+    pub api_type: ApiType,
+    pub base_url: String,
+    pub api_key: String,
+    /// How the endpoint reads the API key: `x-api-key`, like the official
+    /// Anthropic API, or `Authorization: Bearer`, like gateways that only
+    /// accept the latter. Absent from config means `x-api-key`.
+    #[serde(
+        rename = "authHeader",
+        default,
+        skip_serializing_if = "AuthStyle::is_default"
+    )]
+    pub auth_style: AuthStyle,
+}
+
+/// The header an endpoint reads its API key off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum AuthStyle {
+    #[default]
+    #[serde(rename = "x_api_key")]
+    XApiKey,
+    #[serde(rename = "bearer")]
+    Bearer,
+}
+
+impl AuthStyle {
+    /// Whether serializing this style adds nothing to config.
+    pub fn is_default(&self) -> bool {
+        *self == Self::XApiKey
+    }
 }
 
 #[cfg(test)]

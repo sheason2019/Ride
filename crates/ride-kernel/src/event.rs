@@ -43,7 +43,8 @@ pub struct View<'a, M> {
 
 /// What is asked of an agent. It is queued, and taken in in the order it
 /// was asked.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum Ask<M> {
     /// A user's prompt, and the host's own about it.
     Prompt(Vec<ContentBlock>, Option<M>),
@@ -58,7 +59,7 @@ pub enum Ask<M> {
 /// conversation document's inbox carries `from_inbox`, so a take-back that
 /// removed its entry there can drop it from the queue — the document, not
 /// the queue, is what says it waits.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Queued<M> {
     pub id: Uuid,
     pub ask: Ask<M>,
@@ -66,7 +67,8 @@ pub struct Queued<M> {
 }
 
 /// What happens to an agent, in the order it happens.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum Event {
     /// The oldest of the inbox, the one `id` names, was taken in. A prompt is
     /// recorded first.
@@ -111,3 +113,43 @@ impl<M> Clone for Change<'_, M> {
 }
 
 impl<M> Copy for Change<'_, M> {}
+
+/// An owned, serializable [`Change`] for crossing process or Wasm module
+/// boundaries.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ChangeRecord<M> {
+    Appended {
+        entry: Entry<M>,
+        after: Option<Uuid>,
+    },
+    Rewritten {
+        entry: Entry<M>,
+    },
+}
+
+impl<M: Clone> From<Change<'_, M>> for ChangeRecord<M> {
+    fn from(change: Change<'_, M>) -> Self {
+        match change {
+            Change::Appended { entry, after } => Self::Appended {
+                entry: entry.clone(),
+                after,
+            },
+            Change::Rewritten(entry) => Self::Rewritten {
+                entry: entry.clone(),
+            },
+        }
+    }
+}
+
+impl<M> ChangeRecord<M> {
+    pub fn as_change(&self) -> Change<'_, M> {
+        match self {
+            Self::Appended { entry, after } => Change::Appended {
+                entry,
+                after: *after,
+            },
+            Self::Rewritten { entry } => Change::Rewritten(entry),
+        }
+    }
+}

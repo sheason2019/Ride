@@ -12,7 +12,7 @@ use crate::store::{
 };
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use ride_ai::{ContentBlock, ImageSource};
+use ride_kernel::{ContentBlock, ImageSource};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 

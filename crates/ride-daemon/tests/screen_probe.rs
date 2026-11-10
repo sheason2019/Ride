@@ -83,7 +83,7 @@ async fn the_selected_stream_reaches_the_screen_as_the_app_listens() {
     // A message the app sends: the inbox of the document takes it, the
     // daemon hears of the write, and the stream says so. The screen draws
     // the inbox from the live part.
-    let text = [ride_ai::ContentBlock::Text {
+    let text = [ride_kernel::ContentBlock::Text {
         text: "where does the stream go".into(),
     }];
     client.prompts.chat(&id, &text).await.expect("the send");
@@ -145,7 +145,7 @@ async fn the_selected_stream_moves_the_history_a_reader_reads() {
     // on, so nothing takes it in and it stays where it landed — and what the
     // stream has to carry is that arrival.
     let before = client.prompts.view_of(&id).map(|view| view.inbox_count());
-    let text = [ride_ai::ContentBlock::Text { text: "hi".into() }];
+    let text = [ride_kernel::ContentBlock::Text { text: "hi".into() }];
     client.prompts.chat(&id, &text).await.expect("the send");
 
     until_history_moves(&history).await;

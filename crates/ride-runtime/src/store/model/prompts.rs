@@ -36,8 +36,8 @@ pub struct Model {
 
 impl Model {
     /// What the provider counted of the request that wrote it, if anything.
-    pub fn usage(&self) -> Option<ride_ai::Usage> {
-        let usage = ride_ai::Usage {
+    pub fn usage(&self) -> Option<ride_kernel::Usage> {
+        let usage = ride_kernel::Usage {
             input_tokens: self.input_tokens,
             output_tokens: self.output_tokens,
             cache_read_tokens: self.cache_read_tokens,

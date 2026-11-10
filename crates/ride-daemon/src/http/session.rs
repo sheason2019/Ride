@@ -356,7 +356,7 @@ impl Session {
     }
 
     /// Open a WebSocket stream at `path` and read it to its end.
-    async fn socket<T: DeserializeOwned + Send + 'static>(
+    pub(crate) async fn socket<T: DeserializeOwned + Send + 'static>(
         &self,
         path: &str,
     ) -> Result<(SseStream<T>, tokio::sync::mpsc::Sender<String>), ApiError> {

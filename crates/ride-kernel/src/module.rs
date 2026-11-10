@@ -86,6 +86,9 @@ pub struct AgentConfig<M> {
     /// images for it. One of this and [`Self::resolve_image`] is set: a model
     /// either sees images, or is told where they are.
     pub place_image: Option<PlaceImage>,
+    /// Optional reference keeping per-run module orchestrators alive for the
+    /// duration of the run.
+    pub runtime_guard: Option<Arc<dyn std::any::Any + Send + Sync>>,
 }
 
 impl<M> AgentConfig<M> {

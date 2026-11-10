@@ -8,9 +8,9 @@ use crate::chat::tool_card::ToolView;
 use crate::chat::user_prompt;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ride_ai::{Role, ToolResult};
 use ride_daemon::prompts::Replica;
 use ride_daemon::view::{self, ChatPart, ChatRow};
+use ride_kernel::{Role, ToolResult};
 use ride_runtime::store::model::prompts;
 use ride_runtime::{Prompt, State};
 
@@ -47,6 +47,16 @@ impl From<Vec<Line<'static>>> for RenderedRow {
             lines: lines.into(),
             thinking_headers: Arc::default(),
             tool_headers: Arc::default(),
+        }
+    }
+}
+
+impl From<crate::component::CompiledTui> for RenderedRow {
+    fn from(compiled: crate::component::CompiledTui) -> Self {
+        Self {
+            lines: compiled.lines.into(),
+            thinking_headers: compiled.thinking_headers.into(),
+            tool_headers: compiled.tool_headers.into(),
         }
     }
 }
@@ -106,6 +116,8 @@ pub struct HistoryList {
     /// The same for the cards of tool calls.
     tool_overrides: HashMap<(usize, usize), bool>,
     tool_headers: Vec<(usize, usize, usize)>,
+    /// Declarative `RatatuiModule` registry for custom row and part rendering.
+    registry: crate::component::RatatuiRegistry,
 }
 
 impl Default for HistoryList {
@@ -126,11 +138,21 @@ impl Default for HistoryList {
             thinking_headers: Vec::new(),
             tool_overrides: HashMap::new(),
             tool_headers: Vec::new(),
+            registry: crate::component::RatatuiRegistry::new(),
         }
     }
 }
 
 impl HistoryList {
+    /// Registers a declarative [`crate::component::RatatuiModule`] into this list.
+    pub fn register_module(&mut self, module: impl crate::component::RatatuiModule) {
+        self.registry.register(module);
+        for slot in self.slots.iter_mut().flatten() {
+            slot.rendered = None;
+        }
+        self.dirty = true;
+    }
+
     /// Render mode is part of the cache identity.
     pub fn set_story(&mut self, is_story: bool) {
         if self.is_story != is_story {
@@ -273,6 +295,7 @@ impl HistoryList {
             let folds = Folds {
                 thinking: &self.thinking_overrides,
                 tool: &self.tool_overrides,
+                registry: &self.registry,
             };
             let gap = self.gap;
 
@@ -643,6 +666,7 @@ fn push_rendered(
 struct Folds<'a> {
     thinking: &'a HashMap<(usize, usize), bool>,
     tool: &'a HashMap<(usize, usize), bool>,
+    registry: &'a crate::component::RatatuiRegistry,
 }
 
 impl Folds<'_> {
@@ -664,6 +688,9 @@ fn row_lines(
     user_text: Option<&str>,
     folds: &Folds<'_>,
 ) -> RenderedRow {
+    if let Some(node) = folds.registry.render_row(row) {
+        return crate::component::compile(&node, width).into();
+    }
     match row.role.as_str() {
         "compaction" => {
             let text = row
@@ -737,6 +764,43 @@ fn answer_lines(
     let mut first = true;
     let mut marked_reply = false;
     for part in &row.parts {
+        let block_idx = part.block.unwrap_or(0) as usize;
+        let is_thinking = part.kind == "thinking";
+        let opened = folds.is_open(key, block_idx, is_thinking);
+        if let Some(node) = folds
+            .registry
+            .render_part(part, row.live, opened)
+            .or_else(|| {
+                (part.kind == "tui")
+                    .then(|| part.text.as_deref())
+                    .flatten()
+                    .and_then(|json| serde_json::from_str::<crate::component::TuiNode>(json).ok())
+            })
+        {
+            let compiled = crate::component::compile(&node, width);
+            if compiled.lines.is_empty() {
+                continue;
+            }
+            if !first {
+                out_lines.push(blank_line(width));
+            }
+            first = false;
+            let base = out_lines.len();
+            thinking_headers.extend(
+                compiled
+                    .thinking_headers
+                    .into_iter()
+                    .map(|(line, b)| (base + line, b)),
+            );
+            tool_headers.extend(
+                compiled
+                    .tool_headers
+                    .into_iter()
+                    .map(|(line, b)| (base + line, b)),
+            );
+            out_lines.extend(compiled.lines);
+            continue;
+        }
         let lines: Vec<Line<'static>> = match part.kind.as_str() {
             "markdown" => {
                 let has_text = part
@@ -750,10 +814,7 @@ fn answer_lines(
                 markdown_lines(part, width, is_story, is_lead)
             }
             "say" => say_lines(part, row.live, width),
-            "thinking" => {
-                let opened = folds.is_open(key, part.block.unwrap_or(0) as usize, true);
-                crate::chat::thinking_block::lines(part, width, opened, row.live)
-            }
+            "thinking" => crate::chat::thinking_block::lines(part, width, opened, row.live),
             "tool" => tool_lines(part, key, width, folds),
             "ask" => ask_lines(part, width),
             "image" => vec![placeholder("[image]")],
@@ -919,7 +980,7 @@ fn notice_lines(text: &str, width: usize) -> RenderedRow {
 pub(crate) mod fixtures {
     use super::*;
     use chrono::{DateTime, Utc};
-    use ride_ai::ContentBlock;
+    use ride_kernel::ContentBlock;
     use ride_runtime::store::model::prompts;
     use uuid::Uuid;
 
@@ -958,7 +1019,7 @@ pub(crate) mod fixtures {
     }
 
     pub fn provider(role: Role, content: Vec<ContentBlock>) -> Prompt {
-        Prompt::Provider(ride_ai::Prompt { role, content })
+        Prompt::Provider(ride_kernel::Prompt { role, content })
     }
 
     /// `record`, still being written.
@@ -972,7 +1033,7 @@ pub(crate) mod fixtures {
 mod tests {
     use super::fixtures::*;
     use super::*;
-    use ride_ai::{ContentBlock, ToolCall};
+    use ride_kernel::{ContentBlock, ToolCall};
     use ride_runtime::store::model::prompts;
     use ride_runtime::{Notice, Sender, SenderInfo};
 
@@ -1270,7 +1331,7 @@ mod tests {
     }
 
     fn thinking(text: &str) -> ContentBlock {
-        ContentBlock::Thinking(ride_ai::Thinking {
+        ContentBlock::Thinking(ride_kernel::Thinking {
             text: text.into(),
             signature: None,
         })

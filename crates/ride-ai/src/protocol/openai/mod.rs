@@ -3,24 +3,23 @@
 
 mod types;
 
-use super::sse;
-use crate::config::{ModelConfig, ProviderConfig};
+use super::{ToolCalls, parse_frame, parse_frames};
+use crate::config::ModelConfig;
 use crate::error::ProviderError;
 use crate::types::{Prompt, PromptDelta, Tool};
-use futures::stream::BoxStream;
 use types::{Chunk, Request};
 
-/// Stream the reply to `prompts` under `tools` from `endpoint`.
-pub(super) fn stream(
-    http: &reqwest::Client,
-    endpoint: &ProviderConfig,
-    model: &ModelConfig,
-    prompts: &[Prompt],
-    tools: &[Tool],
-) -> BoxStream<'static, Result<PromptDelta, ProviderError>> {
-    let request = http
-        .post(format!("{}/chat/completions", endpoint.base_url))
-        .bearer_auth(&endpoint.api_key)
-        .json(&Request::new(model, prompts, tools));
-    sse::<Chunk>(request)
+pub(super) fn body(model: &ModelConfig, prompts: &[Prompt], tools: &[Tool]) -> serde_json::Value {
+    serde_json::to_value(Request::new(model, prompts, tools)).expect("request serializes")
+}
+
+pub(super) fn parse(frames: &[String]) -> Result<Vec<PromptDelta>, ProviderError> {
+    parse_frames::<Chunk>(frames)
+}
+
+pub(super) fn step(
+    calls: &mut ToolCalls,
+    data: &str,
+) -> Result<Option<Vec<PromptDelta>>, ProviderError> {
+    parse_frame::<Chunk>(calls, data)
 }

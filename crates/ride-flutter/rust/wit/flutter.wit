@@ -1,0 +1,43 @@
+package ride:flutter@0.1.0;
+
+/// Declarative A2UI surface contracts and selectors of `ride:flutter@0.1.0`
+/// targeting WASIp3.
+///
+/// Flutter modules are strictly isolated to the GUI client (`target == flutter`)
+/// and never loaded by the kernel or Ratatui hosts.
+interface types {
+    /// Declarative selector matching chat rows or parts that this Flutter module renders.
+    record view-selector {
+        /// Matches `ChatRow.role`.
+        role: option<string>,
+        /// Matches `ChatPart.kind`.
+        part-kind: option<string>,
+        /// Matches `ChatPart.name` for tool calls.
+        tool-name: option<string>,
+    }
+
+    /// Pure declarative manifest of a Flutter GUI module.
+    record flutter-manifest {
+        name: string,
+        version: string,
+        /// Row and part selectors this GUI module renders as A2UI surfaces.
+        selectors: list<view-selector>,
+    }
+
+    /// An A2UI declarative component surface tree serialized as JSON.
+    type a2ui-surface-json = string;
+}
+
+/// The world implemented by every Flutter GUI module (`target == flutter`).
+world flutter-module {
+    use types.{flutter-manifest, a2ui-surface-json};
+
+    /// Pure declarative self-description of which rows/parts this GUI module renders.
+    export manifest: func() -> flutter-manifest;
+
+    /// Declaratively projects a whole `ChatRow` (JSON) into an A2UI surface.
+    export view-row: async func(row-json: string) -> result<option<a2ui-surface-json>, string>;
+
+    /// Declaratively projects a single `ChatPart` (JSON) into an A2UI surface.
+    export view-part: async func(part-json: string, live: bool) -> result<option<a2ui-surface-json>, string>;
+}

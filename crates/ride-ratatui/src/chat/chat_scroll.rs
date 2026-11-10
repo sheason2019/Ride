@@ -134,7 +134,7 @@ mod tests {
         if !answer.is_empty() {
             let mut record = fixtures::assistant(99, vec![]);
             if let ride_runtime::Prompt::Provider(prompt) = &mut record.prompt {
-                prompt.content.push(ride_ai::ContentBlock::Text {
+                prompt.content.push(ride_kernel::ContentBlock::Text {
                     text: answer.into(),
                 });
             }
