@@ -38,12 +38,13 @@ pub struct ToolView<'a> {
     pub arguments: Option<&'a str>,
     pub output: Option<&'a str>,
     pub stderr: Option<&'a str>,
-    pub exit_code: Option<i32>,
-    pub cut: bool,
     pub reference_images: u32,
     /// The anchor the call ran on, when it named one.
     pub anchor: Option<&'a str>,
     pub budget_ms: Option<u64>,
+    /// When the running call began, as the view said: what a live count of
+    /// its time is counted from, so the number walks while the call does.
+    pub since: Option<chrono::DateTime<chrono::Utc>>,
     pub elapsed_ms: Option<i64>,
     pub running: bool,
     pub unfinished: bool,
@@ -63,11 +64,14 @@ impl<'a> From<&'a ChatPart> for ToolView<'a> {
             arguments: part.arguments.as_deref(),
             output: part.output.as_deref(),
             stderr: part.stderr.as_deref(),
-            exit_code: part.exit_code,
-            cut: part.cut,
             reference_images: part.reference_images,
             anchor: part.connection.as_deref(),
             budget_ms: part.budget_ms,
+            since: part
+                .since
+                .as_deref()
+                .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                .map(|at| at.with_timezone(&chrono::Utc)),
             elapsed_ms: part.elapsed_ms,
             running: part.running,
             unfinished: part.unfinished,
@@ -125,17 +129,30 @@ impl ToolView<'_> {
         // The tail is built first: a header that does not leave room for it
         // pushes it off the row, and what stands to its right is never seen.
         let mut tail = String::new();
-        if let Some(ms) = self.elapsed_ms.filter(|ms| *ms > 0) {
+        // A running call's clock is the screen's, not a snapshot the daemon
+        // sent once: the count walks with every redraw.
+        let live = self
+            .running
+            .then(|| {
+                self.since.map(|since| {
+                    chrono::Utc::now()
+                        .signed_duration_since(since)
+                        .num_milliseconds()
+                })
+            })
+            .flatten();
+        let settled = self.elapsed_ms.filter(|ms| *ms > 0);
+        if let Some(ms) = live.or(settled).filter(|ms| *ms > 0) {
             tail.push_str(&format_elapsed(ms));
         }
         if self.failed {
-            let ending = match self.exit_code {
-                Some(code) => format!("exit {code}"),
-                None => "failed".to_string(),
-            };
-            tail.push_str(&format!(" ✗ {ending}"));
+            tail.push_str(" ✗");
         } else if self.unfinished {
             tail.push_str(" · unfinished");
+        } else if !self.running {
+            // A settled call says how it went either way: a failure names
+            // its exit, a success shows its check.
+            tail.push_str(" ✓");
         }
         if self.reference_images > 0 {
             tail.push_str(&format!(" · {} images", self.reference_images));
@@ -311,24 +328,10 @@ fn answer_lines(call: &ToolView, width: usize) -> Vec<Line<'static>> {
     if !stderr.is_empty() {
         out.extend(preview_lines(stderr, err_body, newest, width));
     }
-    if let Some(ending) = ending(call) {
-        out.push(line_of(ending, warn));
-    }
     if call.unfinished {
         out.push(line_of("unfinished".to_string(), warn));
     }
     out
-}
-
-fn ending(call: &ToolView) -> Option<String> {
-    if call.cut {
-        return Some("cut at its budget".to_string());
-    }
-    match call.exit_code {
-        Some(0) => None,
-        Some(code) => Some(format!("exit {code}")),
-        None => None,
-    }
 }
 
 fn line_of(text: String, style: Style) -> Line<'static> {
@@ -413,11 +416,10 @@ mod tests {
             arguments: None,
             output: None,
             stderr: None,
-            exit_code: None,
-            cut: false,
             reference_images: 0,
             anchor: None,
             budget_ms: None,
+            since: None,
             elapsed_ms: None,
             running: false,
             unfinished: false,
@@ -432,7 +434,6 @@ mod tests {
         let mut tool = view("read", "read");
         tool.target = Some("/a/very/long/path/that/keeps/going/and/going/for/a/while/notes.md");
         tool.elapsed_ms = Some(17);
-        tool.exit_code = Some(0);
         let width = 40;
         let lines = tool.lines(width, false);
         let text = text_of(&lines);
@@ -468,7 +469,6 @@ mod tests {
         let mut tool = view("bash", "run");
         tool.target = Some("make");
         tool.elapsed_ms = Some(8_400);
-        tool.exit_code = Some(3);
         tool.failed = true;
         tool.stderr = Some("boom");
         let lines = tool.lines(80, false);
@@ -476,8 +476,52 @@ mod tests {
         let text = text_of(&lines);
         assert!(text.contains("run") && text.contains("make"), "{text}");
         assert!(text.contains("8.4s"), "{text}");
-        assert!(text.contains("exit 3"), "{text}");
+        assert!(text.contains("✗"), "the failure shows its mark: {text}");
+        assert!(
+            !text.contains("exit"),
+            "the code is not the reader's: {text}"
+        );
         assert!(!text.contains("boom"), "the answer stays folded: {text}");
+    }
+
+    /// A running call's clock is the screen's own: given its start, the
+    /// number walks with every redraw instead of sitting at the snapshot
+    /// the daemon last sent.
+    #[test]
+    fn a_running_calls_clock_walks_with_the_screen() {
+        let mut tool = view("bash", "run");
+        tool.target = Some("make");
+        tool.running = true;
+        tool.since = Some(chrono::Utc::now() - chrono::Duration::seconds(9));
+        let text = text_of(&tool.lines(80, false));
+        assert!(text.contains("9.0s"), "the live count is drawn: {text}");
+    }
+
+    /// A settled call says how it went either way: a check for success, a
+    /// cross for failure — no exit code, which is not the reader's.
+    #[test]
+    fn a_settled_call_shows_its_verdict_either_way() {
+        let mut ok = view("bash", "run");
+        ok.target = Some("date");
+        ok.elapsed_ms = Some(1_700);
+        let ok_text = text_of(&ok.lines(80, false));
+        assert!(
+            ok_text.contains("\u{2713}"),
+            "a success shows its check: {ok_text}"
+        );
+
+        let mut failed = view("bash", "run");
+        failed.target = Some("date");
+        failed.failed = true;
+        let failed_text = text_of(&failed.lines(80, false));
+        assert!(
+            failed_text.contains("\u{2717}"),
+            "a failure shows its cross: {failed_text}"
+        );
+        assert!(
+            !failed_text.contains("exit"),
+            "no code is the reader's: {failed_text}"
+        );
     }
 
     #[test]
@@ -485,7 +529,6 @@ mod tests {
         let mut tool = view("bash", "run");
         tool.target = Some("make");
         tool.output = Some("done\n");
-        tool.exit_code = Some(0);
         let text = text_of(&tool.lines(80, true));
         assert!(text.contains("done"), "{text}");
     }
@@ -508,14 +551,14 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_command_shows_its_exit_code() {
+    fn a_failed_command_shows_its_mark_not_its_code() {
         let mut tool = view("bash", "run");
         tool.target = Some("false");
         tool.stderr = Some("boom");
-        tool.exit_code = Some(3);
         tool.failed = true;
         let text = text_of(&tool.lines(80, true));
-        assert!(text.contains("boom") && text.contains("exit 3"), "{text}");
+        assert!(text.contains("boom") && text.contains("✗"), "{text}");
+        assert!(!text.contains("exit"), "no code is the reader's: {text}");
     }
 
     #[test]
@@ -524,7 +567,6 @@ mod tests {
         tool.target = Some("seq");
         let output: String = (1..=40).map(|i| format!("line {i}\n")).collect();
         tool.output = Some(&output);
-        tool.exit_code = Some(0);
         let text = text_of(&tool.lines(100, true));
         assert!(text.contains("… +24 earlier"), "missing head note: {text}");
         assert!(text.contains("line 40"), "newest line missing: {text}");
@@ -570,7 +612,6 @@ mod tests {
         let mut ok = view("bash", "run");
         ok.target = Some("date");
         ok.output = Some("ok\nsecond\n");
-        ok.exit_code = Some(0);
         let mut failed = view("bash", "run");
         failed.target = Some("date");
         failed.output = Some("transport: connection refused");
