@@ -215,7 +215,7 @@ impl App {
                 .as_ref()
                 .is_some_and(|s| s.kind() == SessionKind::Narrator),
         );
-        let queue_h = inbox::height(&self.chat.inbox());
+        let queue_h = inbox::height(&self.chat.inbox(), self.term_size.width as usize);
         self.layout.msg_view_width = size.width.max(1) as usize;
 
         let editor_h = if self.model_selector.is_open() {
@@ -285,7 +285,7 @@ impl App {
     /// Freezes the composer's height where it stands, for one beat: see
     /// [`App::held_editor`].
     fn hold_editor_height(&mut self, now: std::time::Instant) {
-        let queue_h = inbox::height(&self.chat.inbox());
+        let queue_h = inbox::height(&self.chat.inbox(), self.term_size.width as usize);
         let height =
             self.composer
                 .total_height(self.term_size.width, self.term_size.height, queue_h);

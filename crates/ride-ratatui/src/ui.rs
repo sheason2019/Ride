@@ -51,7 +51,7 @@ fn draw_chat(frame: &mut Frame, app: &App) {
 
     frame.render_widget(Paragraph::new("").style(Style::default().bg(BG)), area);
 
-    let queue_h = inbox::height(&app.chat.inbox());
+    let queue_h = inbox::height(&app.chat.inbox(), area.width as usize);
 
     let editor_h = if app.model_selector.is_open() {
         app.model_selector.height()

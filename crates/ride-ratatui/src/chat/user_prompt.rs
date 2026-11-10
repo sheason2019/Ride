@@ -9,9 +9,19 @@ use crate::theme::{BG, RIDE_ORANGE};
 /// then what they said, opening on a filled diamond where a reply
 /// opens on its circle.
 pub fn lines(body: &str, info_label: Option<String>, width: usize) -> Vec<Line<'static>> {
+    styled(body, info_label, Style::new().fg(RIDE_ORANGE), width)
+}
+
+/// The same message in any colour: the chat reads it in the user's own,
+/// the inbox reads it dimmed while it waits to be taken in.
+pub fn styled(
+    body: &str,
+    info_label: Option<String>,
+    accent: Style,
+    width: usize,
+) -> Vec<Line<'static>> {
     let mut out = Vec::new();
     if let Some(label) = info_label {
-        let accent = Style::new().fg(RIDE_ORANGE);
         // Chrome carries no background: the lead's blank, then the label,
         // no trailing fill.
         out.push(Line::from(vec![
@@ -21,7 +31,7 @@ pub fn lines(body: &str, info_label: Option<String>, width: usize) -> Vec<Line<'
     }
     // The whole message reads in the mark's colour — the user's side of
     // the talk — set against the white a reply answers in.
-    let side = Style::new().fg(RIDE_ORANGE).bg(BG);
+    let side = accent.bg(BG);
     out.extend(with_lead(
         wrapped(body, body_width(width), side, 0),
         Some(("◆", side)),
