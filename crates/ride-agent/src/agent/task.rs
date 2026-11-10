@@ -9,7 +9,7 @@
 
 use super::step::{self, Made, Step};
 use super::{AgentConfig, Command, Status, View};
-use crate::entry::{self, Body, Compaction, Entry, Notice, State};
+use crate::entry::{self, Body, Entry, Notice, State};
 use crate::error::AgentError;
 use crate::event::{Ask, Change, Event, Queued};
 use crate::slot::{Observer, Store};
@@ -81,12 +81,12 @@ struct Open {
 impl<M> Run<M> {
     /// The answer or the summary being written, as far as it got, in
     /// `state`: none until anything of it came.
+    /// The answer being written, as far as it got, in `state`: none until
+    /// anything of it came. A summary is not written this way: it is folded
+    /// whole and kept in one record, so a run that folds one has no head.
     fn written(&self, state: State) -> Option<Entry<M>> {
         let open = self.open.as_ref()?;
-        let body = match self.kind {
-            Kind::Compact => Body::Compaction(Compaction::of(self.answer.clone())),
-            _ => Body::Provider(Prompt::new(Role::Assistant, self.answer.clone())),
-        };
+        let body = Body::Provider(Prompt::new(Role::Assistant, self.answer.clone()));
         Some(Entry {
             id: open.id,
             at: open.at,
@@ -362,6 +362,16 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
                     self.settle(open).await?;
                 }
             }
+            Made::Compacted { summary, usage } => {
+                // The whole summary at once: a folded one is not streamed, so
+                // the history it replaces changes in one record and no screen
+                // ever reads half of it. Its counts are of the requests that
+                // wrote it, which is what the summary leaves the agent
+                // standing on.
+                let mut entry = Entry::new(Body::Compaction(summary), None);
+                entry.usage = (!usage.is_empty()).then_some(usage);
+                self.record(entry).await?;
+            }
         }
         Ok(())
     }
@@ -484,22 +494,23 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
                 self.after_round().await
             }
             Kind::Compact => {
-                if Compaction::of(run.answer.clone()).content.is_empty() {
-                    return Err(AgentError::EmptySummary);
-                }
-                self.end(State::Done).await?;
                 self.set_status(Status::Answering);
                 self.proceed().await
             }
         }
     }
 
-    /// Compacts a history that outgrew the context window, or goes on.
+    /// Compacts a history that outgrew the context window, or goes on. The
+    /// window a piece is folded within is smaller than the window a request
+    /// is answered within, and the count is the provider's of an earlier
+    /// request: what came after that request has not been counted at all.
+    /// The tenth kept back is what stands for it.
     async fn after_round(&mut self) -> Result<(), AgentError> {
         let config = self.config();
         let prompt_tokens = self.run().usage.prompt_tokens();
         let full = (config.compaction.context_window).is_some_and(|window| {
-            prompt_tokens.is_some_and(|tokens| tokens + config.model.max_output_tokens >= window)
+            let room = window.saturating_sub(window / 10);
+            prompt_tokens.is_some_and(|tokens| tokens + config.model.max_output_tokens >= room)
         });
         if full {
             self.compact();
@@ -553,33 +564,17 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
     }
 
     /// Starts replacing the history with a summary the model writes of it,
-    /// streamed like an answer.
+    /// folded a piece at a time so that no single request carries the whole
+    /// history: one that outgrew the window would be refused whole, and the
+    /// history would never be folded at all.
     fn compact(&mut self) {
         self.set_status(Status::Compacting);
         let config = self.config();
-        let mut request = config.request(&self.history);
-        // The host's render preserves provider-specific tool structure. Put
-        // anchors inside tool results rather than adding bare tool messages.
-        let offset = usize::from(config.system_prompt.is_some());
-        for (prompt, entry) in request[offset..].iter_mut().zip(
-            self.history
-                .iter()
-                .filter(|entry| (config.render)(entry).is_some()),
-        ) {
-            mark_prompt(prompt, entry);
-        }
-        request.push(Prompt::new(
-            Role::User,
-            vec![ContentBlock::Text {
-                text: config.compaction.instructions.clone(),
-            }],
-        ));
-        // The tools go along: a history with tool calls in it is refused
-        // without them.
         let specs = self.run().specs.clone();
+        let history: Arc<[Entry<M>]> = self.history.clone().into();
         let run = self.run();
         run.usage = Usage::default();
-        run.step = step::answer(config, specs, request);
+        run.step = step::compact(config, specs, history);
         run.kind = Kind::Compact;
     }
 
@@ -707,86 +702,6 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
 
     fn config(&mut self) -> Arc<AgentConfig<M>> {
         self.run().config.clone().expect("the run is configured")
-    }
-}
-
-/// Annotate only the copy sent to compact, preserving the stored prompt and
-/// provider-specific tool/ signed-thinking structure.
-fn mark_prompt<M>(prompt: &mut Prompt, entry: &Entry<M>) {
-    let kind = if matches!(entry.body, Body::Compaction(_)) {
-        "checkpoint"
-    } else {
-        "original"
-    };
-    let begin = ContentBlock::Text {
-        text: format!(
-            "BEGIN PROMPT [record:{}] kind={kind} at={}",
-            entry.id,
-            entry.at.to_rfc3339()
-        ),
-    };
-    let end = ContentBlock::Text {
-        text: format!("END PROMPT [record:{}]", entry.id),
-    };
-    if prompt.role == Role::ToolResult {
-        if let Some(ContentBlock::ToolResult(first)) = prompt.content.first_mut() {
-            first.content.insert(0, begin);
-        }
-        if let Some(ContentBlock::ToolResult(last)) = prompt.content.last_mut() {
-            last.content.push(end);
-        }
-    } else {
-        // Signed thinking must remain first for providers enforcing it.
-        let start = prompt
-            .content
-            .iter()
-            .take_while(|block| matches!(block, ContentBlock::Thinking(_)))
-            .count();
-        prompt.content.insert(start, begin);
-        prompt.content.push(end);
-    }
-}
-
-#[cfg(test)]
-mod compaction_tests {
-    use super::*;
-
-    #[test]
-    fn boundaries_are_only_added_to_the_compaction_copy() {
-        let entry = Entry::<()>::new(
-            Body::Provider(Prompt::new(
-                Role::User,
-                vec![ContentBlock::Text {
-                    text: "original".into(),
-                }],
-            )),
-            None,
-        );
-        let mut prompt = crate::entry::render(&entry).unwrap();
-        mark_prompt(&mut prompt, &entry);
-        assert!(
-            matches!(&prompt.content[0], ContentBlock::Text { text } if text.contains(&format!("BEGIN PROMPT [record:{}]", entry.id)))
-        );
-        assert!(
-            matches!(&prompt.content[2], ContentBlock::Text { text } if text.contains("END PROMPT"))
-        );
-        assert_eq!(crate::entry::render(&entry).unwrap().content.len(), 1);
-        let results = vec![ToolResult {
-            tool_use_id: "call".into(),
-            name: "tool".into(),
-            content: vec![ContentBlock::Text {
-                text: "result".into(),
-            }],
-            is_error: false,
-            ..Default::default()
-        }];
-        let entry = Entry::<()>::new(Body::Provider(Prompt::tool_results(results)), None);
-        let mut prompt = crate::entry::render(&entry).unwrap();
-        mark_prompt(&mut prompt, &entry);
-        assert_eq!(prompt.content.len(), 1);
-        assert!(
-            matches!(&prompt.content[0], ContentBlock::ToolResult(result) if result.content.len() == 3)
-        );
     }
 }
 
