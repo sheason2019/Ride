@@ -44,7 +44,7 @@ impl<'a> Request<'a> {
             model: &model.id,
             max_output_tokens: model.max_output_tokens,
             instructions,
-            input: mend_broken_calls(prompts.iter().flat_map(Vec::<Item>::from).collect()),
+            input: mend_broken_calls(prompts.iter().flat_map(Item::from_prompt).collect()),
             tools: tools.iter().map(FunctionTool::from).collect(),
             stream: true,
             store: false,
@@ -94,10 +94,10 @@ enum WireRole {
     Assistant,
 }
 
-impl<'a> From<&'a Prompt> for Vec<Item<'a>> {
+impl<'a> Item<'a> {
     /// The items a prompt is. A system prompt is the instructions, no item, and
     /// a user prompt with nothing to send is none either.
-    fn from(prompt: &'a Prompt) -> Self {
+    fn from_prompt(prompt: &'a Prompt) -> Vec<Self> {
         let blocks = &prompt.content;
         match prompt.role {
             Role::System => vec![],

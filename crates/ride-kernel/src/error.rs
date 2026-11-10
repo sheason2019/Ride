@@ -1,4 +1,4 @@
-use ride_ai::ProviderError;
+use std::error::Error;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AgentError {
@@ -9,7 +9,7 @@ pub enum AgentError {
     Closed,
 
     #[error(transparent)]
-    Provider(#[from] ProviderError),
+    Provider(Box<dyn Error + Send + Sync>),
 
     #[error("the compaction summary came back empty")]
     EmptySummary,

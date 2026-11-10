@@ -8,119 +8,41 @@ mod task;
 #[cfg(test)]
 mod tests;
 
-use crate::entry::Entry;
-use crate::error::AgentError;
-use crate::event::{Ask, Queued};
-use crate::slot::{Observer, Store};
-use crate::tool::Tool;
-use futures::FutureExt;
 use futures::future::BoxFuture;
-use ride_ai::{ContentBlock, ImageSource, ModelConfig, Prompt, Protocol, Role, ToolResult, Usage};
-use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
-use std::future::Future;
-use std::sync::Arc;
+use ride_kernel::{
+    AgentError, Ask, ConfigModule, EngineModule, Entry, Module, Status, ToolResult, Usage, View,
+};
 use task::Task;
 use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::sync::{oneshot, watch};
 use uuid::Uuid;
 
-/// What a run runs with, from its start to its end.
-pub struct AgentConfig<M> {
-    pub protocol: Protocol,
-    pub model: ModelConfig,
-    /// Who this run is, as a UUID: the agent's id, or a narrator's. Sent with
-    /// every request as its session, so a gateway that routes by one routes
-    /// by the conversation. It is a UUID because a gateway may read it as a
-    /// request id and hold it to a length — GLM refuses one under six
-    /// characters, and `ride` is four.
-    pub session: String,
-    pub system_prompt: Option<String>,
-    pub tools: Vec<Box<dyn Tool>>,
-    pub compaction: CompactionConfig,
-    /// What the model reads of an entry; `None` for one it never reads.
-    pub render: fn(&Entry<M>) -> Option<Prompt>,
-    /// Reads what an image a request carries names, for the model: a handle it
-    /// resolves becomes the bytes it names, and one it leaves (`None`) goes as
-    /// it is. Without one, every image goes as it is.
-    pub resolve_image: Option<ResolveImage>,
-    /// Where an image a model cannot see is kept, for the model: a handle it
-    /// places becomes a path the model can hand to a tool that looks at
-    /// images for it. One of this and [`Self::resolve_image`] is set: a model
-    /// either sees images, or is told where they are.
-    pub place_image: Option<PlaceImage>,
-}
+/// The execution engine a [`ride_kernel::Kernel`] boots into a running [`Agent`].
+pub struct Engine;
 
-/// Reads the image a request's `url` names, for the model to see it. The
-/// history keeps a reference; the bytes are read only as a request goes out.
-pub type ResolveImage =
-    Arc<dyn Fn(String) -> BoxFuture<'static, Option<ImageSource>> + Send + Sync>;
+impl<M: Clone + Send + Sync + 'static> EngineModule<M> for Engine {
+    type Handle = Agent<M>;
 
-/// Names the file an image a request's `url` is kept in, for the model to
-/// point a tool at: the path on the machine the tools run on, or `None` for
-/// a handle this keeper does not know.
-pub type PlaceImage = Arc<dyn Fn(String) -> BoxFuture<'static, Option<String>> + Send + Sync>;
-
-impl<M> AgentConfig<M> {
-    /// The prompts a request sends: the system prompt, then the history.
-    fn request(&self, history: &[Entry<M>]) -> Vec<Prompt> {
-        let system = self.system_prompt.iter().map(|text| {
-            Prompt::new(
-                Role::System,
-                vec![ContentBlock::Text { text: text.clone() }],
-            )
-        });
-        system
-            .chain(history.iter().filter_map(self.render))
-            .collect()
+    fn boot(
+        self,
+        seed: Vec<Entry<M>>,
+        config: Box<dyn ConfigModule<M>>,
+        module: Box<dyn Module<M>>,
+    ) -> BoxFuture<'static, Result<Self::Handle, AgentError>> {
+        Box::pin(async move {
+            let (status, statuses) = watch::channel(Status::Idle);
+            let (context, contexts) = watch::channel(None);
+            let mut task = Task::new(seed, config, module, status, context);
+            task.recover().await?;
+            let (commands, asked) = mpsc::unbounded_channel();
+            tokio::spawn(task.serve(asked));
+            Ok(Agent {
+                commands,
+                status: statuses,
+                context: contexts,
+            })
+        })
     }
-}
-
-/// How an agent folds its history when it outgrows the context window.
-pub struct CompactionConfig {
-    /// The request the summary answers.
-    pub instructions: String,
-    /// The model's context window, in tokens. Once a request, with room left
-    /// for an answer, fills it, the history is compacted. Without one, the
-    /// history is compacted only when asked, and one that outgrows the window
-    /// fails.
-    pub context_window: Option<u32>,
-}
-
-/// What an agent is doing. A run that stopped early leaves why, until the
-/// agent is asked for something again or its history is replaced.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Status {
-    Idle,
-    Answering,
-    Compacting,
-    Interrupted,
-    Failed(String),
-}
-
-impl Status {
-    /// Whether a run is in flight.
-    pub fn is_busy(&self) -> bool {
-        matches!(self, Status::Answering | Status::Compacting)
-    }
-
-    fn stopped(&self) -> bool {
-        matches!(self, Status::Interrupted | Status::Failed(_))
-    }
-}
-
-/// The agent as it is, between two changes.
-pub struct View<'a, M> {
-    /// From the last compaction on.
-    pub history: &'a [Entry<M>],
-    /// The answer or the summary being written, as far as it got: recorded
-    /// as the head after `history` when it started, which it joins whole
-    /// once it ends.
-    pub writing: Option<&'a Entry<M>>,
-    /// Oldest first, each with the id its send gave it.
-    pub queue: &'a VecDeque<Queued<M>>,
-    pub status: &'a Status,
 }
 
 /// A live agent. Its clones are the same agent, which runs whenever it is
@@ -150,51 +72,19 @@ enum Command<M> {
 type Inspect<M> = Box<dyn FnOnce(&View<'_, M>) + Send>;
 
 impl<M: Clone + Send + Sync + 'static> Agent<M> {
-    /// An agent that goes on from `seed`, a history already kept in `store`,
-    /// once what a run cut off with its process left is settled: the answer
-    /// it was writing ends cut, as interrupted, and the tool calls the
-    /// history leaves unanswered are answered. Each run is on
-    /// the config `configure` gives as it starts; a run it gives none fails.
-    /// What happens is told to `observer`. The agent is a Tokio task, so this
-    /// is called inside a Tokio runtime.
-    pub async fn spawn<C, F>(
-        seed: Vec<Entry<M>>,
-        configure: C,
-        store: impl Store<M>,
-        observer: impl Observer,
-    ) -> Result<Self, AgentError>
-    where
-        C: Fn() -> F + Send + 'static,
-        F: Future<Output = Result<Arc<AgentConfig<M>>, String>> + Send + 'static,
-    {
-        let (status, statuses) = watch::channel(Status::Idle);
-        let (context, contexts) = watch::channel(None);
-        let configure = Box::new(move || configure().boxed());
-        let (store, observer) = (Box::new(store), Box::new(observer));
-        let mut task = Task::new(seed, configure, store, observer, status, context);
-        task.recover().await?;
-        let (commands, asked) = mpsc::unbounded_channel();
-        tokio::spawn(task.serve(asked));
-        Ok(Self {
-            commands,
-            status: statuses,
-            context: contexts,
-        })
-    }
-
     /// Puts `ask` in the inbox: it is taken in after whatever came before it,
-    /// under the id this returns, which its [`Event::TookIn`] names when the
-    /// take-in comes. An agent whose run stopped early goes on. Refused once
-    /// the agent is closed.
+    /// under the id this returns, which its [`ride_kernel::Event::TookIn`]
+    /// names when the take-in comes. An agent whose run stopped early goes on.
+    /// Refused once the agent is closed.
     pub async fn send(&self, ask: Ask<M>) -> Result<Uuid, AgentError> {
         let sent = self.ask(|reply| Command::Send(ask, None, reply)).await;
         sent.unwrap_or(Err(AgentError::Closed))
     }
 
     /// Puts `ask` in the inbox under the id `as_id` names, which its
-    /// [`Event::TookIn`] names when the take-in comes: what a sender that
-    /// keeps the message elsewhere under an id of its own uses, so the two
-    /// tell of one message. [`Self::send`] makes an id instead.
+    /// [`ride_kernel::Event::TookIn`] names when the take-in comes: what a
+    /// sender that keeps the message elsewhere under an id of its own uses, so
+    /// the two tell of one message. [`Self::send`] makes an id instead.
     pub async fn send_as(&self, ask: Ask<M>, as_id: Uuid) -> Result<Uuid, AgentError> {
         let sent = self
             .ask(|reply| Command::Send(ask, Some(as_id), reply))

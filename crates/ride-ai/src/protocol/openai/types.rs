@@ -38,7 +38,7 @@ impl<'a> Request<'a> {
                 prompts
                     .iter()
                     .filter(|p| !p.content.is_empty())
-                    .flat_map(Vec::<Message>::from)
+                    .flat_map(Message::from_prompt)
                     .collect(),
             ),
             tools: tools.iter().map(FunctionTool::from).collect(),
@@ -182,8 +182,8 @@ enum Message<'a> {
     },
 }
 
-impl<'a> From<&'a Prompt> for Vec<Message<'a>> {
-    fn from(prompt: &'a Prompt) -> Self {
+impl<'a> Message<'a> {
+    fn from_prompt(prompt: &'a Prompt) -> Vec<Self> {
         let blocks = &prompt.content;
         match prompt.role {
             Role::System => vec![Message::System {

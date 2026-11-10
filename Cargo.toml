@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/ride-kernel",
     "crates/ride-ai",
     "crates/ride-daemon",
     "crates/ride-agent",

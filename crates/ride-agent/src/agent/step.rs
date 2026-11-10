@@ -1,14 +1,15 @@
 //! The steps a run is made of. Each is a stream of what it makes, which the
 //! agent takes as it comes; dropping it stops the step where it is.
 
-use super::{AgentConfig, PlaceImage, ResolveImage};
 use crate::entry::{Body, Compaction, Entry};
-use crate::error::AgentError;
 use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
 use futures::stream::{self, BoxStream};
 use futures::{StreamExt, TryStreamExt};
-use ride_ai::{ContentBlock, ImageSource, Prompt, PromptDelta, Role, ToolCall, ToolResult, Usage};
+use ride_kernel::{
+    AgentConfig, AgentError, ContentBlock, ImageSource, PlaceImage, Prompt, PromptDelta,
+    ResolveImage, Role, ToolCall, ToolResult, ToolSpec, Usage,
+};
 use std::sync::Arc;
 
 pub(super) enum Made<M> {
@@ -45,19 +46,19 @@ pub(super) fn configure<M: 'static>(
 /// is read first, so the model sees bytes and the history keeps references.
 pub(super) fn answer<M: 'static>(
     config: Arc<AgentConfig<M>>,
-    specs: Arc<[ride_ai::Tool]>,
+    specs: Arc<[ToolSpec]>,
     request: Vec<Prompt>,
 ) -> Step<M> {
     let setup = async move {
         let request = resolve_images(&config, request).await;
         config
-            .protocol
+            .provider
             .stream(&config.model, &config.session, request, specs.to_vec())
     };
     stream::once(setup)
         .flatten()
         .map_ok(Made::Delta)
-        .err_into()
+        .map_err(AgentError::Provider)
         .boxed()
 }
 
@@ -67,7 +68,7 @@ pub(super) fn answer<M: 'static>(
 /// streamed — a screen shows the one record it ends as.
 pub(super) fn compact<M: Send + Sync + 'static>(
     config: Arc<AgentConfig<M>>,
-    specs: Arc<[ride_ai::Tool]>,
+    specs: Arc<[ToolSpec]>,
     history: Arc<[Entry<M>]>,
 ) -> Step<M> {
     let fold = async move {
@@ -305,17 +306,17 @@ fn fold_request<M>(
 /// The text one pass's answer makes, read whole: a summary is not streamed.
 async fn summarise<M>(
     config: &AgentConfig<M>,
-    specs: Arc<[ride_ai::Tool]>,
+    specs: Arc<[ToolSpec]>,
     request: Vec<Prompt>,
     counted: &mut Usage,
 ) -> Result<Vec<ContentBlock>, AgentError> {
     let request = resolve_images(config, request).await;
     let mut reply = config
-        .protocol
+        .provider
         .stream(&config.model, &config.session, request, specs.to_vec());
     let mut text = String::new();
     while let Some(delta) = reply.next().await {
-        match delta? {
+        match delta.map_err(AgentError::Provider)? {
             PromptDelta::Text(more) => text.push_str(&more),
             PromptDelta::Usage(usage) => counted.merge(usage),
             // A summary calls no tool: whatever else the reply carries is not
@@ -440,7 +441,7 @@ async fn resolve_source(resolve: &ResolveImage, source: &mut ImageSource) {
 /// `calls`, one after another, as each returns.
 pub(super) fn tools<M: Send + Sync + 'static>(
     config: Arc<AgentConfig<M>>,
-    specs: Arc<[ride_ai::Tool]>,
+    specs: Arc<[ToolSpec]>,
     calls: Vec<ToolCall>,
 ) -> Step<M> {
     stream::iter(calls)
@@ -464,7 +465,7 @@ pub(super) fn tools<M: Send + Sync + 'static>(
 
 async fn call_tool<M>(
     config: &AgentConfig<M>,
-    specs: &[ride_ai::Tool],
+    specs: &[ToolSpec],
     ToolCall { id, name, input }: ToolCall,
     started_at: DateTime<Utc>,
 ) -> ToolResult {
@@ -540,17 +541,26 @@ mod tests {
 #[cfg(test)]
 mod compaction_tests {
     use super::*;
-    use crate::agent::CompactionConfig;
-    use ride_ai::{ApiType, ModelConfig, ProviderConfig, ToolResult};
+    use ride_kernel::{CompactionConfig, ModelConfig, ProviderModule, ToolResult};
+
+    struct StubProvider;
+
+    impl ProviderModule for StubProvider {
+        fn stream(
+            &self,
+            _: &ModelConfig,
+            _: &str,
+            _: Vec<Prompt>,
+            _: Vec<ToolSpec>,
+        ) -> BoxStream<'static, Result<PromptDelta, Box<dyn std::error::Error + Send + Sync>>>
+        {
+            stream::empty().boxed()
+        }
+    }
 
     fn config(context_window: Option<u32>, max_output_tokens: u32) -> AgentConfig<()> {
         AgentConfig {
-            protocol: ride_ai::Protocol::new(&ProviderConfig {
-                api_type: ApiType::default(),
-                base_url: "http://127.0.0.1:9".into(),
-                api_key: "stub".into(),
-                auth_style: ride_ai::AuthStyle::XApiKey,
-            }),
+            provider: Arc::new(StubProvider),
             session: "s".into(),
             model: ModelConfig {
                 id: "stub".into(),
@@ -563,7 +573,7 @@ mod compaction_tests {
                 instructions: "fold it".into(),
                 context_window,
             },
-            render: crate::entry::render,
+            render: ride_kernel::render,
             resolve_image: None,
             place_image: None,
         }
@@ -653,7 +663,7 @@ mod compaction_tests {
     #[test]
     fn boundaries_are_only_added_to_the_compaction_copy() {
         let only = entry(said("original"));
-        let mut prompt = crate::entry::render(&only).unwrap();
+        let mut prompt = ride_kernel::render(&only).unwrap();
         mark_prompt(&mut prompt, &only);
         assert!(
             matches!(&prompt.content[0], ContentBlock::Text { text } if text.contains(&format!("BEGIN PROMPT [record:{}]", only.id)))
@@ -661,10 +671,10 @@ mod compaction_tests {
         assert!(
             matches!(&prompt.content[2], ContentBlock::Text { text } if text.contains("END PROMPT"))
         );
-        assert_eq!(crate::entry::render(&only).unwrap().content.len(), 1);
+        assert_eq!(ride_kernel::render(&only).unwrap().content.len(), 1);
 
         let results = entry(answers("call", "result"));
-        let mut prompt = crate::entry::render(&results).unwrap();
+        let mut prompt = ride_kernel::render(&results).unwrap();
         mark_prompt(&mut prompt, &results);
         assert_eq!(prompt.content.len(), 1);
         assert!(
@@ -693,12 +703,12 @@ mod compaction_tests {
     fn a_record_is_worth_what_all_of_it_holds() {
         // A tool's answer lies nested in its result, and a call's arguments in
         // its call: counting only the text on top reads both as nothing.
-        let small = crate::entry::render(&entry(answers("call", "y"))).unwrap();
-        let big = crate::entry::render(&entry(answers("call", &"y".repeat(8_000)))).unwrap();
+        let small = ride_kernel::render(&entry(answers("call", "y"))).unwrap();
+        let big = ride_kernel::render(&entry(answers("call", &"y".repeat(8_000)))).unwrap();
         assert!(counted_tokens(&big) > counted_tokens(&small) + 1_000);
 
         let call = |input| {
-            crate::entry::render(&entry(Body::Provider(Prompt::new(
+            ride_kernel::render(&entry(Body::Provider(Prompt::new(
                 Role::Assistant,
                 vec![ContentBlock::ToolCall(ToolCall {
                     id: "call".into(),

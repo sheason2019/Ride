@@ -1,10 +1,16 @@
 use super::*;
 use crate::entry::{Body, Compaction, Notice, State};
-use crate::event::{Change, Event};
 use chrono::{DateTime, Utc};
+use futures::StreamExt;
 use futures::future::{BoxFuture, pending};
-use ride_ai::{ApiType, ContentBlock, ModelConfig, Protocol, ProviderConfig, Thinking, ToolCall};
+use futures::stream::{self, BoxStream};
+use ride_kernel::{
+    AgentConfig, Change, CompactionConfig, ContentBlock, Event, Kernel, ModelConfig, Module,
+    Prompt, PromptDelta, ProviderModule, Role, Thinking, ToolCall, ToolSpec,
+};
 use serde_json::json;
+use std::collections::VecDeque;
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 
@@ -17,12 +23,20 @@ enum Kept {
 
 #[derive(Clone, Default)]
 struct Memory {
+    boot: Vec<Entry<()>>,
     kept: Arc<Mutex<Vec<Kept>>>,
     /// The moments the thoughts it kept ended, in the order they were kept.
     thinking_ends: Arc<Mutex<Vec<Option<DateTime<Utc>>>>>,
 }
 
 impl Memory {
+    fn with_boot(seed: Vec<Entry<()>>) -> Self {
+        Self {
+            boot: seed,
+            ..Self::default()
+        }
+    }
+
     fn kept(&self) -> Vec<Kept> {
         self.kept.lock().unwrap().clone()
     }
@@ -32,8 +46,18 @@ impl Memory {
     }
 }
 
-impl Store<()> for Memory {
-    fn record<'a>(&'a mut self, change: Change<'a, ()>) -> BoxFuture<'a, Result<(), String>> {
+impl Module<()> for Memory {
+    fn on_boot<'a>(
+        &'a mut self,
+        seed: &'a mut Vec<Entry<()>>,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        if !self.boot.is_empty() {
+            *seed = std::mem::take(&mut self.boot);
+        }
+        Box::pin(async { Ok(()) })
+    }
+
+    fn on_change<'a>(&'a mut self, change: Change<'a, ()>) -> BoxFuture<'a, Result<(), String>> {
         let ended = match &change {
             Change::Appended { entry, .. } | Change::Rewritten(entry) => entry.thinking_ended_at,
         };
@@ -63,16 +87,25 @@ fn prompt(text: &str) -> Ask<()> {
     Ask::Prompt(vec![ContentBlock::Text { text: text.into() }], None)
 }
 
+struct RefusingProvider;
+
+impl ProviderModule for RefusingProvider {
+    fn stream(
+        &self,
+        _: &ModelConfig,
+        _: &str,
+        _: Vec<Prompt>,
+        _: Vec<ToolSpec>,
+    ) -> BoxStream<'static, Result<PromptDelta, Box<dyn std::error::Error + Send + Sync>>> {
+        stream::once(async { Err("unreachable".into()) }).boxed()
+    }
+}
+
 /// A config that gets a run as far as taking the asks in: the answer it then
-/// asks the unreachable endpoint for fails, but the take-ins are out by then.
+/// asks the refusing provider for fails, but the take-ins are out by then.
 fn answering() -> Arc<AgentConfig<()>> {
     Arc::new(AgentConfig {
-        protocol: Protocol::new(&ProviderConfig {
-            api_type: ApiType::default(),
-            base_url: "http://127.0.0.1:9".into(),
-            api_key: "stub".into(),
-            auth_style: ride_ai::AuthStyle::XApiKey,
-        }),
+        provider: Arc::new(RefusingProvider),
         session: "00000000-0000-0000-0000-000000000001".into(),
         model: ModelConfig {
             id: "stub".into(),
@@ -85,7 +118,7 @@ fn answering() -> Arc<AgentConfig<()>> {
             instructions: "shorten".into(),
             context_window: None,
         },
-        render: crate::entry::render,
+        render: ride_kernel::render,
         resolve_image: None,
         place_image: None,
     })
@@ -114,7 +147,12 @@ async fn bodies(agent: &Agent<()>) -> Vec<Body> {
 async fn a_run_that_fails_notes_why_and_leaves_the_queue() {
     let store = Memory::default();
     let (events, mut heard) = broadcast::channel(64);
-    let agent = Agent::spawn(vec![], unconfigured, store.clone(), events)
+    let agent = Kernel::new()
+        .with_config(unconfigured)
+        .with_module(store.clone())
+        .with_module(events)
+        .with_engine(Engine)
+        .start()
         .await
         .unwrap();
     agent.send(prompt("hi")).await.unwrap();
@@ -135,7 +173,12 @@ async fn a_run_that_fails_notes_why_and_leaves_the_queue() {
 
 #[tokio::test]
 async fn an_interrupt_settles_the_run_and_leaves_the_queue() {
-    let agent = Agent::spawn(vec![], stuck, (), ()).await.unwrap();
+    let agent = Kernel::new()
+        .with_config(stuck)
+        .with_engine(Engine)
+        .start()
+        .await
+        .unwrap();
     agent.send(prompt("hi")).await.unwrap();
     assert!(agent.status().is_busy());
     assert!(agent.interrupt().await);
@@ -150,14 +193,13 @@ async fn an_interrupt_settles_the_run_and_leaves_the_queue() {
 async fn a_taken_in_ask_is_told_by_the_id_its_send_gave_it() {
     let (events, mut heard) = broadcast::channel(64);
     let config = answering();
-    let agent = Agent::spawn(
-        vec![],
-        move || std::future::ready(Ok(config.clone())),
-        (),
-        events,
-    )
-    .await
-    .unwrap();
+    let agent = Kernel::new()
+        .with_config(move || std::future::ready(Ok(config.clone())))
+        .with_module(events)
+        .with_engine(Engine)
+        .start()
+        .await
+        .unwrap();
     let sent = agent.send(prompt("hi")).await.unwrap();
 
     // The take-in the run makes names the id its send gave.
@@ -179,14 +221,13 @@ async fn a_taken_in_ask_is_told_by_the_id_its_send_gave_it() {
 async fn a_taken_in_ask_is_told_by_the_id_its_sender_named() {
     let (events, mut heard) = broadcast::channel(64);
     let config = answering();
-    let agent = Agent::spawn(
-        vec![],
-        move || std::future::ready(Ok(config.clone())),
-        (),
-        events,
-    )
-    .await
-    .unwrap();
+    let agent = Kernel::new()
+        .with_config(move || std::future::ready(Ok(config.clone())))
+        .with_module(events)
+        .with_engine(Engine)
+        .start()
+        .await
+        .unwrap();
     // The sender keeps the message elsewhere under an id of its own: the
     // take-in names that one, so the two tell of one message.
     let named = uuid::Uuid::now_v7();
@@ -216,8 +257,12 @@ async fn a_history_that_owes_tool_results_is_answered_first() {
         None,
     );
     let after = Some(answer.id);
-    let store = Memory::default();
-    let agent = Agent::spawn(vec![answer], stuck, store.clone(), ())
+    let store = Memory::with_boot(vec![answer]);
+    let agent = Kernel::new()
+        .with_config(stuck)
+        .with_module(store.clone())
+        .with_engine(Engine)
+        .start()
         .await
         .unwrap();
 
@@ -243,8 +288,12 @@ async fn an_answer_left_being_written_ends_cut_as_interrupted_and_is_answered() 
     );
     answer.state = State::Writing;
     let id = answer.id;
-    let store = Memory::default();
-    let agent = Agent::spawn(vec![answer], stuck, store.clone(), ())
+    let store = Memory::with_boot(vec![answer]);
+    let agent = Kernel::new()
+        .with_config(stuck)
+        .with_module(store.clone())
+        .with_engine(Engine)
+        .start()
         .await
         .unwrap();
 
@@ -277,8 +326,12 @@ async fn a_thought_the_interruption_left_open_ends_when_the_run_is_cut() {
     answer.state = State::Writing;
     answer.thinking_started_at = Some(Utc::now() - chrono::Duration::seconds(4));
     let id = answer.id;
-    let store = Memory::default();
-    let agent = Agent::spawn(vec![answer], stuck, store.clone(), ())
+    let store = Memory::with_boot(vec![answer]);
+    let agent = Kernel::new()
+        .with_config(stuck)
+        .with_module(store.clone())
+        .with_engine(Engine)
+        .start()
         .await
         .unwrap();
 
@@ -298,20 +351,29 @@ async fn a_summary_cut_short_replaces_nothing_and_is_not_read() {
     let asked = Entry::new(Body::Provider(Prompt::new(Role::User, text("hi"))), None);
     let mut summary = Entry::new(Body::Compaction(Compaction { content: text("s") }), None);
     summary.state = State::Writing;
-    let agent = Agent::spawn(vec![asked.clone(), summary], stuck, (), ())
+    let agent = Kernel::new()
+        .with_config(stuck)
+        .with_module(Memory::with_boot(vec![asked.clone(), summary]))
+        .with_engine(Engine)
+        .start()
         .await
         .unwrap();
 
     let history = agent.inspect(|agent| agent.history.to_vec()).await.unwrap();
     assert_eq!(history.len(), 3, "the prompt, the summary cut, the notice");
     assert_eq!(history[0], asked);
-    let read: Vec<_> = history.iter().filter_map(crate::entry::render).collect();
+    let read: Vec<_> = history.iter().filter_map(ride_kernel::render).collect();
     assert_eq!(read, [Prompt::new(Role::User, text("hi"))]);
 }
 
 #[tokio::test]
 async fn a_closed_agent_takes_nothing_more() {
-    let agent = Agent::spawn(vec![], stuck, (), ()).await.unwrap();
+    let agent = Kernel::new()
+        .with_config(stuck)
+        .with_engine(Engine)
+        .start()
+        .await
+        .unwrap();
     agent.send(prompt("hi")).await.unwrap();
     agent.close().await;
     assert_eq!(agent.status(), Status::Interrupted);
@@ -319,4 +381,94 @@ async fn a_closed_agent_takes_nothing_more() {
         agent.send(prompt("late")).await,
         Err(AgentError::Closed)
     ));
+}
+
+struct ScriptedProvider {
+    replies: Mutex<VecDeque<String>>,
+}
+
+impl ProviderModule for ScriptedProvider {
+    fn stream(
+        &self,
+        _: &ModelConfig,
+        _: &str,
+        _: Vec<Prompt>,
+        _: Vec<ToolSpec>,
+    ) -> BoxStream<'static, Result<PromptDelta, Box<dyn std::error::Error + Send + Sync>>> {
+        let text = self
+            .replies
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| "done".into());
+        stream::iter([
+            Ok(PromptDelta::Text(text)),
+            Ok(PromptDelta::Usage(ride_kernel::Usage {
+                input_tokens: Some(10),
+                output_tokens: Some(5),
+                ..Default::default()
+            })),
+        ])
+        .boxed()
+    }
+}
+
+#[tokio::test]
+async fn a_kernel_folds_history_across_passes_through_its_provider_module() {
+    let text = |s: &str| vec![ContentBlock::Text { text: s.into() }];
+    let seed = vec![
+        Entry::new(
+            Body::Provider(Prompt::new(Role::User, text(&"a".repeat(3_000)))),
+            None,
+        ),
+        Entry::new(
+            Body::Provider(Prompt::new(Role::Assistant, text(&"b".repeat(3_000)))),
+            None,
+        ),
+    ];
+    let provider = Arc::new(ScriptedProvider {
+        replies: Mutex::new(VecDeque::from([
+            "first pass checkpoint".to_string(),
+            "final folded summary".to_string(),
+        ])),
+    });
+    let config = Arc::new(AgentConfig {
+        provider,
+        session: "s".into(),
+        model: ModelConfig {
+            id: "stub".into(),
+            max_output_tokens: 200,
+            effort: None,
+        },
+        system_prompt: None,
+        tools: vec![],
+        compaction: CompactionConfig {
+            instructions: "fold".into(),
+            context_window: Some(2_000),
+        },
+        render: ride_kernel::render,
+        resolve_image: None,
+        place_image: None,
+    });
+    let (events, mut heard) = broadcast::channel(64);
+    let store = Memory::with_boot(seed);
+    let agent = Kernel::new()
+        .with_config(move || std::future::ready(Ok(config.clone())))
+        .with_module(store.clone())
+        .with_module(events)
+        .with_engine(Engine)
+        .start()
+        .await
+        .unwrap();
+
+    agent.send(Ask::Compaction).await.unwrap();
+    until(&mut heard, Status::Compacting).await;
+    until(&mut heard, Status::Idle).await;
+
+    assert_eq!(
+        bodies(&agent).await,
+        [Body::Compaction(Compaction {
+            content: text("final folded summary"),
+        })]
+    );
 }

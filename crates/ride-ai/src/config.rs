@@ -1,6 +1,7 @@
 //! What the caller configures: the endpoint a client talks to, and the model it
 //! asks that endpoint for.
 
+pub use ride_kernel::{Effort, ModelConfig};
 use serde::{Deserialize, Serialize};
 
 /// The wire protocol an endpoint speaks.
@@ -73,59 +74,6 @@ impl AuthStyle {
     pub fn is_default(&self) -> bool {
         *self == Self::XApiKey
     }
-}
-
-/// How much work a model is asked to put into thinking before it answers.
-/// Endpoints name the same ladder differently; each protocol maps these onto
-/// its own field.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Effort {
-    Low,
-    Medium,
-    High,
-    #[serde(rename = "xhigh")]
-    XHigh,
-    Max,
-}
-
-impl Effort {
-    /// Every level, lowest first.
-    pub const ALL: [Self; 5] = [Self::Low, Self::Medium, Self::High, Self::XHigh, Self::Max];
-
-    /// The level `name` spells, as config and agent rows store it.
-    pub fn from_name(name: &str) -> Option<Self> {
-        Some(match name {
-            "low" => Self::Low,
-            "medium" => Self::Medium,
-            "high" => Self::High,
-            "xhigh" => Self::XHigh,
-            "max" => Self::Max,
-            _ => return None,
-        })
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Low => "low",
-            Self::Medium => "medium",
-            Self::High => "high",
-            Self::XHigh => "xhigh",
-            Self::Max => "max",
-        }
-    }
-}
-
-/// One model an endpoint serves.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ModelConfig {
-    /// The name the endpoint knows the model by.
-    pub id: String,
-    pub max_output_tokens: u32,
-    /// The effort the endpoint is asked for; none leaves the model's own
-    /// default in place.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<Effort>,
 }
 
 #[cfg(test)]

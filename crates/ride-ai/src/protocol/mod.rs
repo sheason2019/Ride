@@ -13,10 +13,11 @@ use crate::error::ProviderError;
 use crate::types::{
     ContentBlock, ImageSource, Prompt, PromptDelta, Tool, ToolCall, ToolCallArgument, ToolCallStart,
 };
-use futures::StreamExt;
 use futures::stream::BoxStream;
+use futures::{StreamExt, TryStreamExt};
 use reqwest_eventsource::retry::Never;
 use reqwest_eventsource::{Error as EventSourceError, Event, EventSource};
+use ride_kernel::ProviderModule;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -62,6 +63,20 @@ impl Protocol {
                 anthropic::stream(&self.http, endpoint, model, session, &prompts, &tools)
             }
         }
+    }
+}
+
+impl ProviderModule for Protocol {
+    fn stream(
+        &self,
+        model: &ModelConfig,
+        session: &str,
+        prompts: Vec<Prompt>,
+        tools: Vec<Tool>,
+    ) -> BoxStream<'static, Result<PromptDelta, Box<dyn std::error::Error + Send + Sync>>> {
+        Protocol::stream(self, model, session, prompts, tools)
+            .map_err(|err| -> Box<dyn std::error::Error + Send + Sync> { Box::new(err) })
+            .boxed()
     }
 }
 

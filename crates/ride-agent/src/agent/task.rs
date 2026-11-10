@@ -7,26 +7,22 @@
 //! summary is kept from its first increment on, as the head being written,
 //! so a process that ends meanwhile loses at most its last second.
 
+use super::Command;
 use super::step::{self, Made, Step};
-use super::{AgentConfig, Command, Status, View};
 use crate::entry::{self, Body, Entry, Notice, State};
-use crate::error::AgentError;
-use crate::event::{Ask, Change, Event, Queued};
-use crate::slot::{Observer, Store};
 use chrono::{DateTime, Utc};
-use futures::future::{BoxFuture, pending};
+use futures::future::pending;
 use futures::{FutureExt, StreamExt};
-use ride_ai::{ContentBlock, Prompt, PromptDelta, Role, ToolCall, ToolResult, Usage};
+use ride_kernel::{
+    AgentConfig, AgentError, Ask, Change, ConfigModule, ContentBlock, Event, Module, Prompt,
+    PromptDelta, Queued, Role, Status, ToolCall, ToolResult, ToolSpec, Usage, View,
+};
 use std::collections::VecDeque;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::watch;
 use uuid::Uuid;
-
-/// What a run is configured from, as it starts.
-pub(super) type Configure<M> =
-    Box<dyn Fn() -> BoxFuture<'static, Result<Arc<AgentConfig<M>>, String>> + Send>;
 
 pub(super) struct Task<M> {
     /// From the last compaction on.
@@ -40,9 +36,8 @@ pub(super) struct Task<M> {
     context: watch::Sender<Option<Usage>>,
     /// Whether nothing more is sent or reset.
     closed: bool,
-    configure: Configure<M>,
-    store: Box<dyn Store<M>>,
-    observer: Box<dyn Observer>,
+    configure: Box<dyn ConfigModule<M>>,
+    module: Box<dyn Module<M>>,
     run: Option<Run<M>>,
 }
 
@@ -51,7 +46,7 @@ struct Run<M> {
     /// What it runs with, once configured.
     config: Option<Arc<AgentConfig<M>>>,
     /// `config.tools` as the model sees them, in their order.
-    specs: Arc<[ride_ai::Tool]>,
+    specs: Arc<[ToolSpec]>,
     kind: Kind,
     step: Step<M>,
     /// The answer, or the summary, being written.
@@ -111,9 +106,8 @@ enum Kind {
 impl<M: Clone + Send + Sync + 'static> Task<M> {
     pub(super) fn new(
         history: Vec<Entry<M>>,
-        configure: Configure<M>,
-        store: Box<dyn Store<M>>,
-        observer: Box<dyn Observer>,
+        configure: Box<dyn ConfigModule<M>>,
+        module: Box<dyn Module<M>>,
         status: watch::Sender<Status>,
         context: watch::Sender<Option<Usage>>,
     ) -> Self {
@@ -125,8 +119,7 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
             context,
             closed: false,
             configure,
-            store,
-            observer,
+            module,
             run: None,
         }
     }
@@ -301,7 +294,7 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
             config: None,
             specs: Vec::new().into(),
             kind: Kind::Configure,
-            step: step::configure((self.configure)()),
+            step: step::configure(self.configure.configure()),
             answer: Vec::new(),
             open: None,
             result: None,
@@ -397,7 +390,7 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
             changed.then_some((open.id, open.thinking_started_at, open.thinking_ended_at))
         };
         if let Some((id, started_at, ended_at)) = times {
-            self.observer.observe(&Event::Thinking {
+            self.module.on_event(&Event::Thinking {
                 id,
                 started_at,
                 ended_at,
@@ -417,7 +410,7 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
         if let Some(usage) = counted.filter(|usage| usage.reports_a_count()) {
             self.set_context(Some(usage));
         }
-        self.observer.observe(&Event::Delta(delta.clone()));
+        self.module.on_event(&Event::Delta(delta.clone()));
         delta.fold_into(&mut self.run().answer);
         Ok(())
     }
@@ -438,11 +431,11 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
             entry: &entry,
             after,
         };
-        if let Err(err) = self.store.record(change).await {
+        if let Err(err) = self.module.on_change(change).await {
             self.run().open = None;
             return Err(AgentError::Unrecorded(err));
         }
-        self.observer.observe(&Event::Recorded);
+        self.module.on_event(&Event::Recorded);
         Ok(())
     }
 
@@ -542,7 +535,7 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
                 Ask::Compaction => {}
             }
             self.queue.pop_front();
-            self.observer.observe(&Event::TookIn(queued.id));
+            self.module.on_event(&Event::TookIn(queued.id));
             if compaction && entry::any_read(&self.history) {
                 self.compact();
                 return Ok(());
@@ -638,8 +631,8 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
             entry: &entry,
             after: self.head(),
         };
-        self.store
-            .record(change)
+        self.module
+            .on_change(change)
             .await
             .map_err(AgentError::Unrecorded)?;
         self.join(entry);
@@ -649,8 +642,8 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
     /// Records `entry`, the head being written, as it ended, once the store
     /// keeps it; it joins the history.
     async fn settle(&mut self, entry: Entry<M>) -> Result<(), AgentError> {
-        self.store
-            .record(Change::Rewritten(&entry))
+        self.module
+            .on_change(Change::Rewritten(&entry))
             .await
             .map_err(AgentError::Unrecorded)?;
         self.join(entry);
@@ -675,20 +668,20 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
         self.set_context(entry::context(&self.history));
         // The listing reads the context after it has heard the record, so
         // this goes out only once the new head and its context are in place.
-        self.observer.observe(&Event::Recorded);
+        self.module.on_event(&Event::Recorded);
     }
 
     fn set_status(&mut self, status: Status) {
         if *self.status.borrow() != status {
             self.status.send_replace(status.clone());
-            self.observer.observe(&Event::Status(status));
+            self.module.on_event(&Event::Status(status));
         }
     }
 
     fn set_context(&mut self, context: Option<Usage>) {
         if *self.context.borrow() != context {
             self.context.send_replace(context);
-            self.observer.observe(&Event::Context(context));
+            self.module.on_event(&Event::Context(context));
         }
     }
 
@@ -713,17 +706,10 @@ mod join_tests {
     fn a_settled_record_keeps_its_place_in_the_history() {
         let (status, _statuses) = watch::channel(Status::Idle);
         let (context, _contexts) = watch::channel::<Option<Usage>>(None);
-        let configure: Configure<()> = Box::new(|| {
+        let configure: Box<dyn ConfigModule<()>> = Box::new(|| {
             async { Err::<Arc<AgentConfig<()>>, String>("unused".to_string()) }.boxed()
         });
-        let mut task = Task::new(
-            vec![],
-            configure,
-            Box::new(()),
-            Box::new(()),
-            status,
-            context,
-        );
+        let mut task = Task::new(vec![], configure, Box::new(()), status, context);
 
         // A call's result is appended as it starts, with empty content, and
         // settled with the answer once it returns. Both are the same record.

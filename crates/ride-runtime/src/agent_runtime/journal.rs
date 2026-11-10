@@ -1,25 +1,40 @@
-//! Where an agent plugs into ride: its [`Journal`] keeps what it records in
-//! its [`History`], and its [`Watchers`] hear what it does — writing what the
-//! answer streams into its draft as it goes, before anyone is told of it.
+//! Where an agent plugs into ride: its [`Journal`] loads its history on boot
+//! and keeps what it records in its [`History`], and its [`Watchers`] hear
+//! what it does — writing what the answer streams into its draft as it goes,
+//! before anyone is told of it.
 
 use super::prompt::{self, SenderInfo};
 use super::{AgentRuntimeEvent, History};
 use crate::error::RideError;
 use futures::future::BoxFuture;
-use ride_agent::{Change, Event, Observer, Store};
-use ride_ai::PromptDelta;
+use ride_kernel::{Change, Entry, Event, Module, PromptDelta, Status};
 use tokio::sync::broadcast;
 
-/// An agent's history, kept as one conversation: an entry is added after the
-/// one before it and becomes its end; a rewrite is written over a record; a
-/// reset ends the conversation at the record the agent keeps last.
+/// An agent's history, kept as one conversation: loaded on boot from the last
+/// compaction on, each entry added after the one before it, and a rewrite
+/// written over the record of its id.
 pub(super) struct Journal {
     pub(super) agent_id: String,
     pub(super) history: History,
 }
 
-impl Store<SenderInfo> for Journal {
-    fn record<'a>(
+impl Module<SenderInfo> for Journal {
+    fn on_boot<'a>(
+        &'a mut self,
+        seed: &'a mut Vec<Entry<SenderInfo>>,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let context = self
+                .history
+                .context()
+                .await
+                .map_err(|err| err.to_string())?;
+            *seed = prompt::entries(&context);
+            Ok(())
+        })
+    }
+
+    fn on_change<'a>(
         &'a mut self,
         change: Change<'a, SenderInfo>,
     ) -> BoxFuture<'a, Result<(), String>> {
@@ -73,8 +88,8 @@ impl Watchers {
     }
 }
 
-impl Observer for Watchers {
-    fn observe(&self, event: &Event) {
+impl Module<SenderInfo> for Watchers {
+    fn on_event(&mut self, event: &Event) {
         if let Err(err) = self.stream(event) {
             eprintln!(
                 "warning: agent {} could not keep what it is writing: {err}",
@@ -93,7 +108,7 @@ impl Observer for Watchers {
                 // outlives the next one that starts.
                 // Written here, in the order the run reported it: no task
                 // of its own, so no two words of a run can land reversed.
-                if !matches!(status, ride_agent::Status::Compacting) {
+                if !matches!(status, Status::Compacting) {
                     let _ = self.history.set_state(status);
                 }
                 Some(AgentRuntimeEvent::Status(status.clone()))

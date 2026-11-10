@@ -1,8 +1,45 @@
-use crate::agent::Status;
 use crate::entry::{Control, Entry};
+use crate::types::{ContentBlock, PromptDelta, Usage};
 use chrono::{DateTime, Utc};
-use ride_ai::{ContentBlock, PromptDelta, Usage};
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use uuid::Uuid;
+
+/// What an agent is doing. A run that stopped early leaves why, until the
+/// agent is asked for something again or its history is replaced.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Idle,
+    Answering,
+    Compacting,
+    Interrupted,
+    Failed(String),
+}
+
+impl Status {
+    /// Whether a run is in flight.
+    pub fn is_busy(&self) -> bool {
+        matches!(self, Status::Answering | Status::Compacting)
+    }
+
+    pub fn stopped(&self) -> bool {
+        matches!(self, Status::Interrupted | Status::Failed(_))
+    }
+}
+
+/// The agent as it is, between two changes.
+pub struct View<'a, M> {
+    /// From the last compaction on.
+    pub history: &'a [Entry<M>],
+    /// The answer or the summary being written, as far as it got: recorded
+    /// as the head after `history` when it started, which it joins whole
+    /// once it ends.
+    pub writing: Option<&'a Entry<M>>,
+    /// Oldest first, each with the id its send gave it.
+    pub queue: &'a VecDeque<Queued<M>>,
+    pub status: &'a Status,
+}
 
 /// What is asked of an agent. It is queued, and taken in in the order it
 /// was asked.
@@ -54,7 +91,7 @@ pub enum Event {
     Context(Option<Usage>),
 }
 
-/// A change to what an agent keeps, as its store is told it.
+/// A change to what an agent keeps, as its modules are told it.
 pub enum Change<'a, M> {
     /// `entry` joined the history, after the entry `after`. An answer or a
     /// summary joins as it starts being written.
@@ -66,3 +103,11 @@ pub enum Change<'a, M> {
     /// joins the history whole.
     Rewritten(&'a Entry<M>),
 }
+
+impl<M> Clone for Change<'_, M> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<M> Copy for Change<'_, M> {}

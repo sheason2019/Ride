@@ -12,6 +12,7 @@ mod types;
 pub use config::{ApiType, AuthStyle, Effort, ModelConfig, ProviderConfig};
 pub use error::ProviderError;
 pub use protocol::Protocol;
+pub use ride_kernel::ProviderModule;
 pub use types::{
     ContentBlock, FinishReason, ImageSource, Prompt, PromptDelta, Role, Thinking, Tool, ToolCall,
     ToolCallArgument, ToolCallStart, ToolResult, Usage,

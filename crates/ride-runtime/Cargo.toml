@@ -10,6 +10,7 @@ description = "The ride workspace runtime: agents, their history and the tools t
 chrono = { workspace = true }
 schemars = "0.8"
 jsonschema = "0.28"
+ride-kernel = { path = "../ride-kernel" }
 ride-agent = { path = "../ride-agent" }
 ride-ai = { path = "../ride-ai" }
 futures = "0.3"

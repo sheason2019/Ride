@@ -27,11 +27,14 @@ use crate::store::model::agents;
 use crate::store::{AGENT, Store};
 use crate::tools::{Caller, Offered};
 use chrono::{DateTime, Utc};
+use futures::future::BoxFuture;
 use journal::{Journal, Watchers};
-use ride_agent::{
-    Agent, AgentConfig, AgentError, Ask, CompactionConfig, PlaceImage, ResolveImage, Status,
-};
+use ride_agent::{Agent, Engine};
 use ride_ai::{ContentBlock, Effort, Usage};
+use ride_kernel::{
+    AgentConfig, AgentError, Ask, CompactionConfig, ConfigModule, Kernel, PlaceImage, ResolveImage,
+    Status,
+};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Weak};
 use tokio::sync::broadcast;
@@ -123,7 +126,6 @@ impl AgentRuntime {
         if let Err(err) = history.inbox_release_taken().await {
             eprintln!("warning: agent {id} could not release its taken turns: {err}");
         }
-        let context = history.context().await?;
         let events = broadcast::channel(UPDATES).0;
         let configure = Configure {
             id: id.to_string(),
@@ -144,15 +146,13 @@ impl AgentRuntime {
             events: events.clone(),
             changes: changes.clone(),
         };
-        let run_config = {
-            let configure = configure.clone();
-            move || {
-                let configure = configure.clone();
-                async move { configure.config().await.map_err(|err| err.to_string()) }
-            }
-        };
-        let seed = prompt::entries(&context);
-        let agent = Agent::spawn(seed, run_config, journal, watchers).await?;
+        let agent = Kernel::new()
+            .with_config(configure.clone())
+            .with_module(journal)
+            .with_module(watchers)
+            .with_engine(Engine)
+            .start()
+            .await?;
         let wanted = wanted(&agent, &history);
         Ok(Self {
             id: id.to_string(),
@@ -460,6 +460,13 @@ struct Configure {
     ride: Weak<Ride>,
 }
 
+impl ConfigModule<SenderInfo> for Configure {
+    fn configure(&self) -> BoxFuture<'static, Result<Arc<AgentConfig<SenderInfo>>, String>> {
+        let configure = self.clone();
+        Box::pin(async move { configure.config().await.map_err(|err| err.to_string()) })
+    }
+}
+
 impl Configure {
     async fn config(&self) -> Result<Arc<AgentConfig<SenderInfo>>, RideError> {
         let row = record_at(&self.store, &self.home).await?;
@@ -489,7 +496,7 @@ impl Configure {
             cwd: None,
         };
         Ok(Arc::new(AgentConfig {
-            protocol: ride_ai::Protocol::new(&provider.endpoint),
+            provider: Arc::new(ride_ai::Protocol::new(&provider.endpoint)),
             session: caller.agent_id.clone(),
             model: ride_ai::ModelConfig {
                 effort: row
