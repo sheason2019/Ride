@@ -43,10 +43,6 @@ wit_bindgen::generate!({
         serde::Serialize,
         serde::Deserialize,
     ],
-    additional_type_attributes: {
-        "ride:kernel/types@0.1.0/module-target": [#[serde(rename_all = "snake_case")]],
-        "ride:kernel/types@0.1.0/module-phase": [#[serde(rename_all = "snake_case")]],
-    },
 });
 
 mod ui_wit {
@@ -60,9 +56,6 @@ mod ui_wit {
             serde::Serialize,
             serde::Deserialize,
         ],
-        additional_type_attributes: {
-            "ride:kernel/ui@0.1.0/menu-kind": [#[serde(rename_all = "snake_case")]],
-        },
     });
 }
 

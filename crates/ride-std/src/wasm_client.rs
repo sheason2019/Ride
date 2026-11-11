@@ -253,6 +253,17 @@ fn unpacked_withdrawn(item: InboxItem) -> WithdrawnView {
     }
 }
 
+fn menu_kind_slug(kind: crate::MenuKind) -> &'static str {
+    match kind {
+        crate::MenuKind::Help => "help",
+        crate::MenuKind::Reload => "reload",
+        crate::MenuKind::Exit => "exit",
+        crate::MenuKind::New => "new",
+        crate::MenuKind::Models => "models",
+        crate::MenuKind::Daemon => "daemon",
+    }
+}
+
 pub async fn handle_call(target: String, input: Frame) -> Result<Frame, BusError> {
     match target.as_str() {
         "__ride_pump" => {
@@ -264,25 +275,13 @@ pub async fn handle_call(target: String, input: Frame) -> Result<Frame, BusError
             let api_types: Vec<&'static str> = ApiType::ALL.iter().map(|a| a.name()).collect();
             let menu = Menu::default();
             let slash_count = slash::commands().len();
-            let items: Vec<Value> = menu
-                .items
-                .iter()
-                .map(|it| {
-                    json!({
-                        "name": it.name,
-                        "usage": it.usage,
-                        "description": it.description,
-                        "kind": format!("{:?}", it.kind),
-                    })
-                })
-                .collect();
             Frame::json(
                 "client.meta",
                 &json!({
                     "efforts": efforts,
                     "api_types": api_types,
                     "default_api_type": ApiType::default().name(),
-                    "menu_items": items,
+                    "menu_items": menu.items,
                     "slash_count": slash_count,
                 }),
             )
@@ -291,22 +290,11 @@ pub async fn handle_call(target: String, input: Frame) -> Result<Frame, BusError
             let menu = Menu::default();
             let items: Vec<_> = menu.matching(&input.head).into_iter().cloned().collect();
             let raw_json = serde_json::to_string(&items).unwrap_or_else(|_| "[]".into());
-            let host_items: Vec<Value> = items
-                .iter()
-                .map(|it| {
-                    json!({
-                        "name": it.name,
-                        "usage": it.usage,
-                        "description": it.description,
-                        "kind": format!("{:?}", it.kind),
-                    })
-                })
-                .collect();
             Frame::json(
                 "client.menu_matching",
                 &json!({
                     "raw_json": raw_json,
-                    "items": host_items,
+                    "items": items,
                 }),
             )
         }
@@ -319,16 +307,16 @@ pub async fn handle_call(target: String, input: Frame) -> Result<Frame, BusError
             let req: Req = input.decode()?;
             let menu = Menu::default();
             let resolved = menu.answer(&req.line, req.selected).map(|ans| {
-                let raw_json = serde_json::to_string(&ans).unwrap_or_default();
-                let host_ans = json!({
+                let raw_json = serde_json::to_string(&json!({
                     "name": ans.name,
                     "args": ans.args,
                     "line": ans.line,
-                    "kind": ans.kind.map(|k| format!("{k:?}")),
-                });
+                    "kind": ans.kind.map(menu_kind_slug),
+                }))
+                .unwrap_or_default();
                 json!({
                     "raw_json": raw_json,
-                    "answer": host_ans,
+                    "answer": ans,
                 })
             });
             Frame::json("client.resolve_slash", &resolved)
