@@ -839,10 +839,10 @@ fn open_agents_stream() -> Result<wit_bindgen::StreamReader<Result<Frame, BusErr
     crate::rt::spawn(async move {
         while let Some(item) = stream.next().await {
             let out = match item {
-                Ok(change) => Frame::json("ok", &change).unwrap_or_default(),
-                Err(err) => Frame::json("err", &from_api_err(err)).unwrap_or_default(),
+                Ok(change) => Frame::json("ok", &change),
+                Err(err) => Err(from_api_err(err)),
             };
-            if writer.write_one(Ok(out)).await.is_some() {
+            if writer.write_one(out).await.is_some() {
                 break;
             }
         }
@@ -859,10 +859,10 @@ fn open_prompts_stream(
     crate::rt::spawn(async move {
         while let Some(item) = stream.next().await {
             let out = match item {
-                Ok(frame) => Frame::json("ok", &frame).unwrap_or_default(),
-                Err(err) => Frame::json("err", &from_api_err(err)).unwrap_or_default(),
+                Ok(frame) => Frame::json("ok", &frame),
+                Err(err) => Err(from_api_err(err)),
             };
-            if writer.write_one(Ok(out)).await.is_some() {
+            if writer.write_one(out).await.is_some() {
                 break;
             }
         }

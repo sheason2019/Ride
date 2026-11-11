@@ -20,8 +20,8 @@ pub use host::bindings::ride::kernel::types::{
 };
 pub use host::ui_bindings::ride::kernel::ui::{
     AgentView, AskAnswerView, AskOptionView, AskQuestionView, AttachmentInput, ChatImage, ChatPart,
-    ChatRow, InboxLine, ModelView, NarratorView, ResourceSnapshot, RowSlot, SenderView,
-    WithdrawnView,
+    ChatRow, InboxLine, MenuAnswer, MenuItem, MenuKind, ModelView, NarratorView, ResourceSnapshot,
+    RowSlot, SenderView, WithdrawnView,
 };
 pub(crate) use host::wasm_executor;
 pub use host::{WasmModule, WasmRuntime, bindings, ui_bindings};
@@ -42,36 +42,6 @@ impl Default for ModulePhase {
     fn default() -> Self {
         Self::Extension
     }
-}
-
-/// Which side handles a slash menu item.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MenuKind {
-    Help,
-    Reload,
-    Exit,
-    New,
-    Models,
-    Daemon,
-}
-
-/// One entry in the slash command completion menu.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct MenuItem {
-    pub name: String,
-    pub usage: String,
-    pub description: String,
-    pub kind: MenuKind,
-}
-
-/// Resolved slash command and arguments from an input line.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct MenuAnswer {
-    pub name: String,
-    pub args: String,
-    pub line: String,
-    pub kind: Option<MenuKind>,
 }
 
 /// A distributable bundle manifest, kept host-side: the WIT bus only routes.
@@ -535,6 +505,17 @@ impl RouteEntry {
             pattern => pattern == target,
         }
     }
+
+    /// Exact names beat prefix wildcards, which beat the global `*`.
+    fn specificity(&self) -> u8 {
+        if self.pattern == "*" {
+            0
+        } else if self.pattern.ends_with(".*") {
+            1
+        } else {
+            2
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -753,19 +734,21 @@ fn phase_rank(phase: ModulePhase) -> u8 {
 fn chain_for(table: &RoutingTable, target: &str) -> Vec<ChainStep> {
     let mut steps = Vec::new();
     for entry in &table.modules {
-        for route in &entry.routes {
-            if route.matches(target) {
-                steps.push(ChainStep {
-                    module: entry.module.clone(),
-                    local_target: route
-                        .local_target
-                        .clone()
-                        .unwrap_or_else(|| target.to_string()),
-                    phase: entry.manifest.phase,
-                    order: entry.order,
-                });
-                break;
-            }
+        if let Some(best) = entry
+            .routes
+            .iter()
+            .filter(|route| route.matches(target))
+            .max_by_key(|route| route.specificity())
+        {
+            steps.push(ChainStep {
+                module: entry.module.clone(),
+                local_target: best
+                    .local_target
+                    .clone()
+                    .unwrap_or_else(|| target.to_string()),
+                phase: entry.manifest.phase,
+                order: entry.order,
+            });
         }
     }
     steps.sort_by_key(|step| (phase_rank(step.phase), step.order));
@@ -1141,6 +1124,9 @@ mod host {
 
     pub struct HostState {
         bus: Bus,
+        /// The bus each active onion chain entered this module through, with
+        /// the number of live re-entries of the same chain (nested calls).
+        chain_buses: HashMap<u64, (Bus, usize)>,
         module_name: String,
         wasi: WasiCtx,
         table: ResourceTable,
@@ -1176,6 +1162,7 @@ mod host {
             }
             Self {
                 bus,
+                chain_buses: HashMap::new(),
                 module_name: module_name.into(),
                 wasi: builder.build(),
                 table: ResourceTable::new(),
@@ -1184,6 +1171,47 @@ mod host {
 
         fn bus<T>(accessor: &Accessor<T, HasSelf<Self>>) -> Bus {
             accessor.with(|mut access| access.get().bus.clone())
+        }
+
+        fn bus_for<T>(accessor: &Accessor<T, HasSelf<Self>>, chain_id: u64) -> Bus {
+            accessor.with(|mut access| {
+                let state = access.get();
+                state
+                    .chain_buses
+                    .get(&chain_id)
+                    .map(|(bus, _)| bus.clone())
+                    .unwrap_or_else(|| state.bus.clone())
+            })
+        }
+
+        fn ensure_bus(&mut self, bus: Bus) {
+            if self.bus.upgrade().is_err() {
+                self.bus = bus;
+            }
+        }
+
+        fn register_bus(&mut self, chain_id: u64, bus: Bus) {
+            self.ensure_bus(bus.clone());
+            if chain_id == 0 {
+                return;
+            }
+            if let Some((_, refs)) = self.chain_buses.get_mut(&chain_id) {
+                *refs += 1;
+            } else {
+                self.chain_buses.insert(chain_id, (bus, 1));
+            }
+        }
+
+        fn unregister_bus(&mut self, chain_id: u64) {
+            if chain_id == 0 {
+                return;
+            }
+            if let Some((_, refs)) = self.chain_buses.get_mut(&chain_id) {
+                *refs = refs.saturating_sub(1);
+                if *refs == 0 {
+                    self.chain_buses.remove(&chain_id);
+                }
+            }
         }
 
         fn module_name<T>(accessor: &Accessor<T, HasSelf<Self>>) -> String {
@@ -1211,7 +1239,7 @@ mod host {
             input: Frame,
         ) -> Result<Frame, BusError> {
             ctx.caller = HostState::module_name(accessor);
-            HostState::bus(accessor)
+            HostState::bus_for(accessor, ctx.chain_id)
                 .call_with(ctx, &target, input)
                 .await
         }
@@ -1222,7 +1250,9 @@ mod host {
             input: Frame,
         ) -> Result<Frame, BusError> {
             ctx.caller = HostState::module_name(accessor);
-            HostState::bus(accessor).next(ctx, input).await
+            HostState::bus_for(accessor, ctx.chain_id)
+                .next(ctx, input)
+                .await
         }
 
         async fn open(
@@ -1232,7 +1262,7 @@ mod host {
             input: Frame,
         ) -> Result<StreamReader<Result<Frame, BusError>>, BusError> {
             ctx.caller = HostState::module_name(accessor);
-            let stream = HostState::bus(accessor)
+            let stream = HostState::bus_for(accessor, ctx.chain_id)
                 .open_with(ctx, &target, input)
                 .await?;
             accessor
@@ -1246,7 +1276,9 @@ mod host {
             input: Frame,
         ) -> Result<StreamReader<Result<Frame, BusError>>, BusError> {
             ctx.caller = HostState::module_name(accessor);
-            let stream = HostState::bus(accessor).next_open(ctx, input).await?;
+            let stream = HostState::bus_for(accessor, ctx.chain_id)
+                .next_open(ctx, input)
+                .await?;
             accessor
                 .with(|mut access| StreamReader::new(&mut access, FrameProducer { stream }))
                 .map_err(|err| BusError::internal(err.to_string()))
@@ -1259,7 +1291,9 @@ mod host {
             event: Frame,
         ) {
             ctx.caller = HostState::module_name(accessor);
-            HostState::bus(accessor).emit(ctx, &topic, event).await;
+            HostState::bus_for(accessor, ctx.chain_id)
+                .emit(ctx, &topic, event)
+                .await;
         }
     }
 
@@ -1616,7 +1650,10 @@ mod host {
                                         input,
                                         reply,
                                     } => {
-                                        accessor.with(|mut access| access.get().bus = bus);
+                                        let chain_id = ctx.chain_id;
+                                        accessor.with(|mut access| {
+                                            access.get().register_bus(chain_id, bus)
+                                        });
                                         let inst = instance.clone();
                                         let module_name = module_name.clone();
                                         let _ = accessor.spawn(async move |acc| {
@@ -1627,6 +1664,9 @@ mod host {
                                                     BusError::trapped(&module_name, err.to_string())
                                                 })
                                                 .and_then(|inner| inner);
+                                            acc.with(|mut access| {
+                                                access.get().unregister_bus(chain_id)
+                                            });
                                             let _ = reply.send(res);
                                             Ok(())
                                         });
@@ -1639,7 +1679,10 @@ mod host {
                                         tx,
                                         ready,
                                     } => {
-                                        accessor.with(|mut access| access.get().bus = bus);
+                                        let chain_id = ctx.chain_id;
+                                        accessor.with(|mut access| {
+                                            access.get().register_bus(chain_id, bus)
+                                        });
                                         let inst = instance.clone();
                                         let module_name = module_name.clone();
                                         let _ = accessor.spawn(async move |acc| {
@@ -1681,6 +1724,9 @@ mod host {
                                                     let _ = ready.send(Err(err));
                                                 }
                                             }
+                                            acc.with(|mut access| {
+                                                access.get().unregister_bus(chain_id)
+                                            });
                                             Ok(())
                                         });
                                     }
@@ -1691,7 +1737,10 @@ mod host {
                                         event,
                                         reply,
                                     } => {
-                                        accessor.with(|mut access| access.get().bus = bus);
+                                        let chain_id = ctx.chain_id;
+                                        accessor.with(|mut access| {
+                                            access.get().register_bus(chain_id, bus)
+                                        });
                                         let inst = instance.clone();
                                         let module_name = module_name.clone();
                                         let _ = accessor.spawn(async move |acc| {
@@ -1701,6 +1750,9 @@ mod host {
                                                 .map_err(|err| {
                                                     BusError::trapped(&module_name, err.to_string())
                                                 });
+                                            acc.with(|mut access| {
+                                                access.get().unregister_bus(chain_id)
+                                            });
                                             let _ = reply.send(());
                                             Ok(())
                                         });
@@ -1817,7 +1869,6 @@ mod host {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
     use std::sync::Mutex;
 
     #[test]
@@ -2061,21 +2112,26 @@ mod tests {
         fn manifest(&self) -> ModuleManifest {
             ModuleManifest::new(self.name)
                 .with_phase(ModulePhase::Core)
+                .with_route("*")
                 .with_capability(Capability::tool("search", r#"{"type":"object"}"#))
         }
 
         fn call(
             &self,
-            _bus: &Bus,
-            _ctx: CallContext,
+            bus: &Bus,
+            ctx: CallContext,
             target: &str,
-            _input: Frame,
+            input: Frame,
         ) -> BoxFuture<'_, Result<Frame, BusError>> {
             let name = self.name;
             let target = target.to_string();
             let seen = self.seen.clone();
+            let bus = bus.clone();
             Box::pin(async move {
                 seen.lock().unwrap().push(target.clone());
+                if target != "search" {
+                    return bus.next(ctx, input).await;
+                }
                 Ok(Frame::new("tool", format!("{name}:{target}").into_bytes()))
             })
         }
@@ -2123,11 +2179,20 @@ mod tests {
         let bare = bus.call("search", Frame::empty()).await.unwrap();
         assert_eq!(bare.decode::<String>().unwrap(), "alpha-plugin:search");
 
+        // The modules also declare a global `*` route; an exact tool route
+        // must win over it, and a target only the wildcard matches must flow
+        // through `bus.next` rather than being misread as a tool call.
+        let other = bus.call("other.op", Frame::empty()).await;
+        assert!(other.is_err());
+
         assert_eq!(
             alpha_seen.lock().unwrap().as_slice(),
-            &["search", "search", "search"]
+            &["search", "search", "search", "other.op"]
         );
-        assert_eq!(beta_seen.lock().unwrap().as_slice(), &["search"]);
+        assert_eq!(
+            beta_seen.lock().unwrap().as_slice(),
+            &["search", "other.op"]
+        );
     }
 
     // ---- Target scoping and the duplex link ----
@@ -2278,7 +2343,7 @@ mod tests {
     }
 
     #[test]
-    fn json_menu_kind_uses_snake_case() {
+    fn json_menu_kind_round_trips() {
         let item = MenuItem {
             name: "help".into(),
             usage: "/help".into(),
@@ -2286,7 +2351,6 @@ mod tests {
             kind: MenuKind::Help,
         };
         let value = serde_json::to_value(&item).unwrap();
-        assert_eq!(value["kind"], json!("help"));
         let decoded: MenuItem = serde_json::from_value(value).unwrap();
         assert_eq!(decoded.kind, MenuKind::Help);
     }

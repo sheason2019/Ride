@@ -725,21 +725,7 @@ impl KernelClient {
             };
             while let Some(item) = stream.next().await {
                 match item {
-                    Ok(frame) if frame.head == "ok" => {
-                        match frame.decode::<Value>() {
-                            Ok(val) => yield Ok(val),
-                            Err(e) => yield Err(e),
-                        }
-                    }
-                    Ok(frame) => {
-                        let err = frame.decode::<BusError>().unwrap_or_else(|_| {
-                            BusError::new(
-                                "wasm_client_error",
-                                String::from_utf8_lossy(&frame.body).into_owned(),
-                            )
-                        });
-                        yield Err(err);
-                    }
+                    Ok(frame) => yield frame.decode::<Value>(),
                     Err(e) => yield Err(e),
                 }
             }
@@ -762,21 +748,7 @@ impl KernelClient {
             };
             while let Some(item) = stream.next().await {
                 match item {
-                    Ok(frame) if frame.head == "ok" => {
-                        match frame.decode::<Value>() {
-                            Ok(val) => yield Ok(val),
-                            Err(e) => yield Err(e),
-                        }
-                    }
-                    Ok(frame) => {
-                        let err = frame.decode::<BusError>().unwrap_or_else(|_| {
-                            BusError::new(
-                                "wasm_client_error",
-                                String::from_utf8_lossy(&frame.body).into_owned(),
-                            )
-                        });
-                        yield Err(err);
-                    }
+                    Ok(frame) => yield frame.decode::<Value>(),
                     Err(e) => yield Err(e),
                 }
             }
