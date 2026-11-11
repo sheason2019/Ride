@@ -314,13 +314,13 @@ async fn a_client_takes_over_when_the_daemon_hosting_its_home_stops() {
     list.wait_for(|agents| agents.as_ref().is_some_and(|a| a.len() == 2))
         .await
         .expect("both agents listed by the new daemon");
-    assert_eq!(client.errors().borrow().daemon(), None);
+    assert_eq!(*client.errors().borrow(), None);
 }
 
 #[tokio::test]
 async fn daemon_and_client_modules_sync_over_the_single_shared_link_socket() {
     use futures::future::BoxFuture;
-    use ride_kernel::{Bus, BusModule, Capability, ModuleManifest};
+    use ride_kernel::{Bus, BusModule, CallContext, Capability, ModuleManifest};
     use std::sync::{Arc, Mutex};
 
     struct DaemonEchoModule;
@@ -335,15 +335,15 @@ async fn daemon_and_client_modules_sync_over_the_single_shared_link_socket() {
         fn on_event(
             &self,
             bus: &Bus,
+            _ctx: CallContext,
             _topic: &str,
             event: Frame,
-        ) -> BoxFuture<'_, Result<Frame, String>> {
+        ) -> BoxFuture<'_, ()> {
             let bus = bus.clone();
             Box::pin(async move {
                 let mut reply = b"pong:".to_vec();
                 reply.extend_from_slice(&event.body);
                 let _ = bus.link_send(Frame::new("daemon.pong", reply));
-                Ok(event)
             })
         }
     }

@@ -20,6 +20,23 @@ pub enum ApiError {
     Other(String),
 }
 
+impl From<crate::BusError> for ApiError {
+    fn from(err: crate::BusError) -> Self {
+        match err.status {
+            Some(status) => ApiError::Api {
+                status,
+                failure: Failure {
+                    code: err.code,
+                    message: err.message,
+                    status: Some(status),
+                    detail: err.detail,
+                },
+            },
+            None => ApiError::Other(err.message),
+        }
+    }
+}
+
 impl ApiError {
     pub fn status(&self) -> Option<u16> {
         match self {

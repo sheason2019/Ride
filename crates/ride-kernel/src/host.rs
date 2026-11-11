@@ -9,8 +9,8 @@
 
 pub use crate::wasm::ResourceSnapshot;
 use crate::wasm::{
-    Bus, BusModule, Capability, ClientFailure, Frame, ModuleManifest, ModuleTarget, Orchestrator,
-    WasmRuntime,
+    Bus, BusError, BusModule, CallContext, Frame, ModuleManifest, ModulePhase, ModuleTarget,
+    Orchestrator, WasmRuntime,
 };
 use axum::Router;
 use axum::body::Body;
@@ -235,20 +235,27 @@ impl BusModule for HttpHostModule {
     fn manifest(&self) -> ModuleManifest {
         ModuleManifest::new("ride-kernel-http")
             .with_target(self.target)
-            .with_capabilities([
-                Capability::service("http.sse"),
-                Capability::service("http.sse.stream"),
-                Capability::service("http.fetch"),
-                Capability::service("http.stream.open"),
-                Capability::service("http.stream.chunk"),
-                Capability::service("http.stream.end"),
-                Capability::service("ws.open"),
-                Capability::service("ws.send"),
-                Capability::service("ws.close"),
+            .with_phase(ModulePhase::Core)
+            .with_routes([
+                "http.sse",
+                "http.sse.stream",
+                "http.fetch",
+                "http.stream.open",
+                "http.stream.chunk",
+                "http.stream.end",
+                "ws.open",
+                "ws.send",
+                "ws.close",
             ])
     }
 
-    fn call(&self, _bus: &Bus, target: &str, input: Frame) -> BoxFuture<'_, Result<Frame, String>> {
+    fn call(
+        &self,
+        _bus: &Bus,
+        _ctx: CallContext,
+        target: &str,
+        input: Frame,
+    ) -> BoxFuture<'_, Result<Frame, BusError>> {
         let client = self.client.clone();
         let socket = self.socket.clone();
         let post_streams = self.post_streams.clone();
@@ -271,7 +278,7 @@ impl BusModule for HttpHostModule {
                             Ok(SseEvent::Open) => continue,
                             Ok(SseEvent::Message(msg)) => frames.push(msg.data),
                             Err(EventSourceError::StreamEnded) => break,
-                            Err(err) => return Err(err.to_string()),
+                            Err(err) => return Err(BusError::internal(err.to_string())),
                         }
                     }
                     Frame::json("http.sse", &frames)
@@ -386,7 +393,9 @@ impl BusModule for HttpHostModule {
                         .remove(&input.head);
                     Ok(Frame::empty())
                 }
-                other => Err(format!("unknown http host service `{other}`")),
+                other => Err(BusError::not_found(format!(
+                    "unknown http host service `{other}`"
+                ))),
             }
         })
     }
@@ -394,9 +403,10 @@ impl BusModule for HttpHostModule {
     fn open(
         &self,
         _bus: &Bus,
+        _ctx: CallContext,
         target: &str,
         input: Frame,
-    ) -> BoxFuture<'_, Result<BoxStream<'static, Result<Frame, String>>, String>> {
+    ) -> BoxFuture<'_, Result<BoxStream<'static, Result<Frame, BusError>>, BusError>> {
         let client = self.client.clone();
         let socket = self.socket.clone();
         let ws_outbounds = self.ws_outbounds.clone();
@@ -410,7 +420,8 @@ impl BusModule for HttpHostModule {
                         for (k, v) in &req.headers {
                             builder = builder.header(k, v);
                         }
-                        let mut events = EventSource::new(builder).map_err(|e| e.to_string())?;
+                        let mut events = EventSource::new(builder)
+                            .map_err(|e| BusError::internal(e.to_string()))?;
                         events.set_retry_policy(Box::new(Never));
                         let mut events = std::pin::pin!(events);
                         while let Some(ev) = events.next().await {
@@ -420,11 +431,11 @@ impl BusModule for HttpHostModule {
                                     yield Frame::new("sse", msg.data.into_bytes());
                                 }
                                 Err(EventSourceError::StreamEnded) => break,
-                                Err(err) => Err(err.to_string())?,
+                                Err(err) => Err(BusError::internal(err.to_string()))?,
                             }
                         }
                     };
-                    Ok(Box::pin(stream) as BoxStream<'static, Result<Frame, String>>)
+                    Ok(Box::pin(stream) as BoxStream<'static, Result<Frame, BusError>>)
                 }
                 "ws.open" => {
                     let req: WireWsConnect = input.decode()?;
@@ -432,8 +443,8 @@ impl BusModule for HttpHostModule {
                         .connect_ws(&req.url, &req.headers)
                         .await
                         .map_err(|(status, msg)| match status {
-                            Some(code) => format!("{code}:{msg}"),
-                            None => msg,
+                            Some(code) => BusError::new("http", msg).with_status(code),
+                            None => BusError::internal(msg),
                         })?;
                     let ws_id = Uuid::new_v4().to_string();
                     ws_outbounds
@@ -466,9 +477,11 @@ impl BusModule for HttpHostModule {
                             }
                         }
                     };
-                    Ok(Box::pin(stream) as BoxStream<'static, Result<Frame, String>>)
+                    Ok(Box::pin(stream) as BoxStream<'static, Result<Frame, BusError>>)
                 }
-                other => Err(format!("unknown http host stream `{other}`")),
+                other => Err(BusError::not_found(format!(
+                    "unknown http host stream `{other}`"
+                ))),
             }
         })
     }
@@ -508,19 +521,26 @@ impl BusModule for SysHostModule {
     fn manifest(&self) -> ModuleManifest {
         ModuleManifest::new("ride-kernel-sys")
             .with_target(self.target)
-            .with_capabilities([
-                Capability::service("sys.sleep"),
-                Capability::service("sys.info"),
-                Capability::service("sys.machine_code"),
-                Capability::service("sys.env"),
-                Capability::service("sys.bash"),
-                Capability::service("sys.stdio"),
-                Capability::service("daemon.embedded"),
-                Capability::service("daemon.running_url"),
+            .with_phase(ModulePhase::Core)
+            .with_routes([
+                "sys.sleep",
+                "sys.info",
+                "sys.machine_code",
+                "sys.env",
+                "sys.bash",
+                "sys.stdio",
+                "daemon.embedded",
+                "daemon.running_url",
             ])
     }
 
-    fn call(&self, _bus: &Bus, target: &str, input: Frame) -> BoxFuture<'_, Result<Frame, String>> {
+    fn call(
+        &self,
+        _bus: &Bus,
+        _ctx: CallContext,
+        target: &str,
+        input: Frame,
+    ) -> BoxFuture<'_, Result<Frame, BusError>> {
         let sampler = self.sampler.clone();
         let target = target.to_string();
         Box::pin(async move {
@@ -576,7 +596,9 @@ impl BusModule for SysHostModule {
                     let url = Daemon::running_url(&paths).unwrap_or_default();
                     Ok(Frame::new("daemon.running_url", url.into_bytes()))
                 }
-                other => Err(format!("unknown sys host service `{other}`")),
+                other => Err(BusError::not_found(format!(
+                    "unknown sys host service `{other}`"
+                ))),
             }
         })
     }
@@ -584,9 +606,10 @@ impl BusModule for SysHostModule {
     fn open(
         &self,
         _bus: &Bus,
+        _ctx: CallContext,
         target: &str,
         input: Frame,
-    ) -> BoxFuture<'_, Result<BoxStream<'static, Result<Frame, String>>, String>> {
+    ) -> BoxFuture<'_, Result<BoxStream<'static, Result<Frame, BusError>>, BusError>> {
         let target = target.to_string();
         Box::pin(async move {
             match target.as_str() {
@@ -598,7 +621,9 @@ impl BusModule for SysHostModule {
                     let req: WireStdioRequest = input.decode()?;
                     run_stdio_stream(req).await
                 }
-                other => Err(format!("unknown sys host stream `{other}`")),
+                other => Err(BusError::not_found(format!(
+                    "unknown sys host stream `{other}`"
+                ))),
             }
         })
     }
@@ -723,7 +748,7 @@ fn pump_pipe(
     })
 }
 
-pub fn run_bash_stream(req: WireBashRequest) -> BoxStream<'static, Result<Frame, String>> {
+pub fn run_bash_stream(req: WireBashRequest) -> BoxStream<'static, Result<Frame, BusError>> {
     let (tx, mut rx) = mpsc::unbounded_channel::<Frame>();
     let abort = tokio::spawn(async move {
         let mut shell = if cfg!(windows) {
@@ -814,7 +839,7 @@ pub fn run_bash_stream(req: WireBashRequest) -> BoxStream<'static, Result<Frame,
 
 async fn run_stdio_stream(
     req: WireStdioRequest,
-) -> Result<BoxStream<'static, Result<Frame, String>>, String> {
+) -> Result<BoxStream<'static, Result<Frame, BusError>>, BusError> {
     let mut child = tokio::process::Command::new(&req.command)
         .args(&req.args)
         .envs(&req.env)
@@ -855,7 +880,10 @@ async fn run_stdio_stream(
         .ok_or_else(|| format!("source `{}` closed during initialize", req.name))?;
     let reply: Value = serde_json::from_str(&first).map_err(|e| e.to_string())?;
     if reply.get("error").is_some() || reply.get("result").is_none() {
-        return Err(format!("source `{}` refused initialize", req.name));
+        return Err(BusError::internal(format!(
+            "source `{}` refused initialize",
+            req.name
+        )));
     }
     let stream = async_stream::try_stream! {
         let _child = child;
@@ -932,7 +960,8 @@ pub async fn serve_wasm_daemon(
     orchestrator
         .bus()
         .call("workspace.open", init_frame)
-        .await?;
+        .await
+        .map_err(|err| err.to_string())?;
     let (bound, server) = serve_orchestrator_http(orchestrator.clone(), bind)
         .await
         .map_err(|e| format!("bind {bind}: {e}"))?;
@@ -1206,25 +1235,28 @@ pub enum DaemonError {
     Wasm(String),
 }
 
-impl From<DaemonError> for ClientFailure {
+impl From<DaemonError> for BusError {
     fn from(err: DaemonError) -> Self {
         match err {
             DaemonError::ConfigParse { path, message } => {
-                ClientFailure::new("config_parse", message).with_detail(path.display().to_string())
+                BusError::new("config_parse", message).with_detail(path.display().to_string())
             }
             DaemonError::Bind { addr, message } => {
-                ClientFailure::new("daemon_bind", message).with_detail(addr.to_string())
+                BusError::new("daemon_bind", message).with_detail(addr.to_string())
             }
             DaemonError::AlreadyRunning(pid) => {
-                let msg = err.to_string();
-                let failure = ClientFailure::new("daemon_running", msg);
+                let message = format!(
+                    "ride daemon is already running{}; stop it first",
+                    pid.map(|pid| format!(" (pid {pid})")).unwrap_or_default()
+                );
+                let failure = BusError::new("daemon_running", message);
                 match pid {
                     Some(pid) => failure.with_detail(pid.to_string()),
                     None => failure,
                 }
             }
-            DaemonError::Wasm(message) => ClientFailure::new("daemon_wasm", message),
-            DaemonError::Io(source) => ClientFailure::new("daemon_io", source.to_string()),
+            DaemonError::Wasm(message) => BusError::new("daemon_wasm", message),
+            DaemonError::Io(source) => BusError::new("daemon_io", source.to_string()),
         }
     }
 }
@@ -1578,25 +1610,23 @@ async fn handle_bus_request(State(state): State<ServerState>, req: Request<Body>
                                     let Some(Ok(msg)) = incoming else { break };
                                     heard = Instant::now();
                                     if let Message::Text(text) = msg {
-                                        let _ = bus
-                                            .publish(
-                                                "http.ws.in",
-                                                Frame::new(&conn_id, text.as_bytes().to_vec()),
-                                            )
-                                            .await;
+                                        bus.emit_simple(
+                                            "http.ws.in",
+                                            Frame::new(&conn_id, text.as_bytes().to_vec()),
+                                        )
+                                        .await;
                                     } else if matches!(msg, Message::Close(_)) {
                                         break;
                                     }
                                 }
                             }
                         }
-                        let _ = bus
-                            .publish("http.ws.close", Frame::new(&conn_id, Vec::new()))
+                        bus.emit_simple("http.ws.close", Frame::new(&conn_id, Vec::new()))
                             .await;
                         let _ = out.close().await;
                     });
             }
-            Err(err) => return error_string_to_response(&err),
+            Err(err) => return bus_error_to_response(&err),
         }
     }
 
@@ -1615,7 +1645,7 @@ async fn handle_bus_request(State(state): State<ServerState>, req: Request<Body>
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         };
         if let Err(err) = bus.call("http.exec.auth", auth_frame).await {
-            return error_string_to_response(&err);
+            return bus_error_to_response(&err);
         }
         let mut bytes = body.into_data_stream();
         let mut buffer = Vec::new();
@@ -1628,7 +1658,7 @@ async fn handle_bus_request(State(state): State<ServerState>, req: Request<Body>
                         return exec_json_response(StatusCode::OK, &resp.body);
                     }
                     Ok(_) => {}
-                    Err(err) => return error_string_to_response(&err),
+                    Err(err) => return bus_error_to_response(&err),
                 }
             }
         }
@@ -1637,7 +1667,7 @@ async fn handle_bus_request(State(state): State<ServerState>, req: Request<Body>
             .await
         {
             Ok(resp) => exec_json_response(StatusCode::OK, &resp.body),
-            Err(err) => error_string_to_response(&err),
+            Err(err) => bus_error_to_response(&err),
         };
     }
 
@@ -1676,7 +1706,7 @@ async fn handle_bus_request(State(state): State<ServerState>, req: Request<Body>
                 .unwrap_or_default();
             (status, header_map, body).into_response()
         }
-        Err(err) => error_string_to_response(&err),
+        Err(err) => bus_error_to_response(&err),
     }
 }
 
@@ -1689,19 +1719,22 @@ fn exec_json_response(status: StatusCode, body: &[u8]) -> Response {
     (status, headers, body.to_vec()).into_response()
 }
 
-fn error_string_to_response(err: &str) -> Response {
-    if let Some((code_str, body)) = err.split_once(':')
-        && let Ok(code) = code_str.parse::<u16>()
-        && let Ok(status) = StatusCode::from_u16(code)
-    {
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            axum::http::header::CONTENT_TYPE,
-            HeaderValue::from_static("application/json"),
-        );
-        return (status, headers, body.to_string()).into_response();
-    }
-    (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response()
+fn bus_error_to_response(err: &BusError) -> Response {
+    let status = err
+        .status()
+        .and_then(|code| StatusCode::from_u16(code).ok())
+        .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        axum::http::header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    (
+        status,
+        headers,
+        serde_json::to_vec(&serde_json::json!({ "error": err })).unwrap_or_default(),
+    )
+        .into_response()
 }
 
 // ---- Native Client HTTP & WebSocket Dialer ----

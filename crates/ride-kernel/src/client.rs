@@ -11,8 +11,8 @@ use crate::host::{
 };
 use crate::wasm::wasm_executor;
 use crate::{
-    AgentView, Bus, ClientFailure, Frame, InboxLine, MenuAnswer, MenuItem, ModelView, NarratorView,
-    Orchestrator, ResourceSnapshot, RowSlot, StreamErrorsView,
+    AgentView, Bus, BusError, Frame, InboxLine, MenuAnswer, MenuItem, ModelView, NarratorView,
+    Orchestrator, ResourceSnapshot, RowSlot,
 };
 use futures::stream::{BoxStream, StreamExt};
 use serde::Deserialize;
@@ -66,30 +66,6 @@ pub fn resource_line(
     )
 }
 
-impl ClientFailure {
-    pub fn invalid(message: impl Into<String>) -> Self {
-        Self::new("invalid_request", message)
-    }
-
-    pub fn is_unreachable(&self) -> bool {
-        self.code == "daemon_unreachable"
-    }
-}
-
-fn decode_failure(raw: String) -> ClientFailure {
-    if let Some(json_str) = raw.strip_prefix("client_err:")
-        && let Ok(parsed) = serde_json::from_str::<ClientFailure>(json_str)
-    {
-        return parsed;
-    }
-    ClientFailure {
-        code: "wasm_client_error".into(),
-        message: raw,
-        status: None,
-        detail: None,
-    }
-}
-
 /// Static capability metadata queried once from `ride_std.wasm`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct ClientMeta {
@@ -109,11 +85,10 @@ fn utility_bus() -> &'static Bus {
     BUS.get_or_init(|| UTILITY.bus())
 }
 
-fn block_call(bus: &Bus, topic: &str, frame: Frame) -> Result<Frame, ClientFailure> {
+fn block_call(bus: &Bus, topic: &str, frame: Frame) -> Result<Frame, BusError> {
     let bus = bus.clone();
     let topic = topic.to_string();
     futures::executor::block_on(async move { bus.call(&topic, frame).await })
-        .map_err(decode_failure)
 }
 
 #[derive(Clone)]
@@ -248,7 +223,7 @@ struct ClientInner {
     models: watch::Receiver<Option<Vec<ModelView>>>,
     models_raw: watch::Receiver<Option<Value>>,
     resources: watch::Receiver<Option<ResourceSnapshot>>,
-    errors: watch::Receiver<StreamErrorsView>,
+    errors: watch::Receiver<Option<BusError>>,
     history: watch::Receiver<Option<ReplicaHandle>>,
     screens: Mutex<Option<mpsc::UnboundedReceiver<Value>>>,
     link_tx: broadcast::Sender<Frame>,
@@ -329,7 +304,7 @@ impl KernelClient {
         let (models_tx, models) = watch::channel(None);
         let (models_raw_tx, models_raw) = watch::channel(None);
         let (resources_tx, resources) = watch::channel(None);
-        let (errors_tx, errors) = watch::channel(StreamErrorsView::default());
+        let (errors_tx, errors) = watch::channel(None);
         let (history_tx, history) = watch::channel(None);
         let (screens_tx, screens_rx) = mpsc::unbounded_channel();
         let (link_tx, _) = broadcast::channel(64);
@@ -341,7 +316,14 @@ impl KernelClient {
                 let Ok(mut stream) = watch_bus.open("client.watch", Frame::empty()).await else {
                     return;
                 };
-                while let Some(Ok(frame)) = stream.next().await {
+                while let Some(item) = stream.next().await {
+                    let frame = match item {
+                        Ok(frame) => frame,
+                        Err(err) => {
+                            let _ = errors_tx.send(Some(err));
+                            break;
+                        }
+                    };
                     match frame.head.as_str() {
                         "agents" => {
                             if let Ok(val) = frame.decode::<Value>() {
@@ -384,8 +366,8 @@ impl KernelClient {
                             }
                         }
                         "errors" => {
-                            if let Ok(view) = frame.decode::<StreamErrorsView>() {
-                                let _ = errors_tx.send(view);
+                            if let Ok(err) = frame.decode::<Option<BusError>>() {
+                                let _ = errors_tx.send(err);
                             }
                         }
                         "history" => {
@@ -507,22 +489,22 @@ impl KernelClient {
         resp.map(|r| (r.raw_json, r.answer))
     }
 
-    pub fn config_issues(raw_config: &str) -> Result<String, ClientFailure> {
+    pub fn config_issues(raw_config: &str) -> Result<String, BusError> {
         let out = block_call(
             utility_bus(),
             "client.config_issues",
             Frame::new("client.config_issues", raw_config.as_bytes().to_vec()),
         )?;
-        String::from_utf8(out.body).map_err(|e| ClientFailure::invalid(e.to_string()))
+        String::from_utf8(out.body).map_err(|e| BusError::invalid(e.to_string()))
     }
 
-    pub fn log_kinds(scope: &str) -> Result<Vec<String>, ClientFailure> {
+    pub fn log_kinds(scope: &str) -> Result<Vec<String>, BusError> {
         let out = block_call(
             utility_bus(),
             "client.log_kinds",
             Frame::new(scope, Vec::new()),
         )?;
-        out.decode().map_err(ClientFailure::invalid)
+        out.decode()
     }
 
     pub fn is_safe_relative(path: &str) -> bool {
@@ -557,24 +539,15 @@ impl KernelClient {
         .unwrap_or_default()
     }
 
-    pub async fn probe(url: &str, token: Option<&str>) -> Result<(), ClientFailure> {
-        let req = Frame::json("client.probe", &json!({ "url": url, "token": token }))
-            .map_err(ClientFailure::invalid)?;
-        utility_bus()
-            .call("client.probe", req)
-            .await
-            .map(|_| ())
-            .map_err(decode_failure)
+    pub async fn probe(url: &str, token: Option<&str>) -> Result<(), BusError> {
+        let req = Frame::json("client.probe", &json!({ "url": url, "token": token }))?;
+        utility_bus().call("client.probe", req).await.map(|_| ())
     }
 
-    pub async fn login(url: &str, secret: &str) -> Result<String, ClientFailure> {
-        let req = Frame::json("client.login", &json!({ "url": url, "secret": secret }))
-            .map_err(ClientFailure::invalid)?;
-        let out = utility_bus()
-            .call("client.login", req)
-            .await
-            .map_err(decode_failure)?;
-        String::from_utf8(out.body).map_err(|e| ClientFailure::invalid(e.to_string()))
+    pub async fn login(url: &str, secret: &str) -> Result<String, BusError> {
+        let req = Frame::json("client.login", &json!({ "url": url, "secret": secret }))?;
+        let out = utility_bus().call("client.login", req).await?;
+        String::from_utf8(out.body).map_err(|e| BusError::invalid(e.to_string()))
     }
 
     pub fn stored_token(home: &Path, url: &str) -> Option<String> {
@@ -587,34 +560,30 @@ impl KernelClient {
         out.decode().ok().flatten()
     }
 
-    pub fn remember_token(home: &Path, url: &str, token: &str) -> Result<(), String> {
+    pub fn remember_token(home: &Path, url: &str, token: &str) -> Result<(), BusError> {
         let req = Frame::json(
             "client.remember_token",
             &json!({ "home": home.to_string_lossy(), "url": url, "token": token }),
         )?;
-        block_call(utility_bus(), "client.remember_token", req)
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        block_call(utility_bus(), "client.remember_token", req).map(|_| ())
     }
 
-    pub fn token_new(home: &Path) -> Result<(), String> {
+    pub fn token_new(home: &Path) -> Result<(), BusError> {
         block_call(
             utility_bus(),
             "client.token_new",
             Frame::new(home.to_string_lossy(), Vec::new()),
         )
         .map(|_| ())
-        .map_err(|e| e.to_string())
     }
 
-    pub fn token_issue(home: &Path, ttl_secs: u64) -> Result<String, String> {
+    pub fn token_issue(home: &Path, ttl_secs: u64) -> Result<String, BusError> {
         let req = Frame::json(
             "client.token_issue",
             &json!({ "home": home.to_string_lossy(), "ttl_secs": ttl_secs }),
         )?;
-        let out =
-            block_call(utility_bus(), "client.token_issue", req).map_err(|e| e.to_string())?;
-        String::from_utf8(out.body).map_err(|e| e.to_string())
+        let out = block_call(utility_bus(), "client.token_issue", req)?;
+        String::from_utf8(out.body).map_err(|e| BusError::invalid(e.to_string()))
     }
 
     // ---- Instance State & Streams ----
@@ -659,7 +628,7 @@ impl KernelClient {
         self.inner.resources.clone()
     }
 
-    pub fn errors(&self) -> watch::Receiver<StreamErrorsView> {
+    pub fn errors(&self) -> watch::Receiver<Option<BusError>> {
         self.inner.errors.clone()
     }
 
@@ -744,13 +713,13 @@ impl KernelClient {
         })
     }
 
-    pub fn agents_stream(&self) -> BoxStream<'static, Result<Value, ClientFailure>> {
+    pub fn agents_stream(&self) -> BoxStream<'static, Result<Value, BusError>> {
         let bus = self.inner.bus.clone();
         Box::pin(async_stream::stream! {
             let mut stream = match bus.open("client.agents_stream", Frame::empty()).await {
                 Ok(s) => s,
                 Err(e) => {
-                    yield Err(decode_failure(e));
+                    yield Err(e);
                     return;
                 }
             };
@@ -759,23 +728,25 @@ impl KernelClient {
                     Ok(frame) if frame.head == "ok" => {
                         match frame.decode::<Value>() {
                             Ok(val) => yield Ok(val),
-                            Err(e) => yield Err(ClientFailure::invalid(e)),
+                            Err(e) => yield Err(e),
                         }
                     }
                     Ok(frame) => {
-                        let raw = String::from_utf8_lossy(&frame.body).into_owned();
-                        yield Err(decode_failure(raw));
+                        let err = frame.decode::<BusError>().unwrap_or_else(|_| {
+                            BusError::new(
+                                "wasm_client_error",
+                                String::from_utf8_lossy(&frame.body).into_owned(),
+                            )
+                        });
+                        yield Err(err);
                     }
-                    Err(e) => yield Err(decode_failure(e)),
+                    Err(e) => yield Err(e),
                 }
             }
         })
     }
 
-    pub fn prompts_stream(
-        &self,
-        agent_id: &str,
-    ) -> BoxStream<'static, Result<Value, ClientFailure>> {
+    pub fn prompts_stream(&self, agent_id: &str) -> BoxStream<'static, Result<Value, BusError>> {
         let bus = self.inner.bus.clone();
         let agent_id = agent_id.to_string();
         Box::pin(async_stream::stream! {
@@ -785,7 +756,7 @@ impl KernelClient {
             {
                 Ok(s) => s,
                 Err(e) => {
-                    yield Err(decode_failure(e));
+                    yield Err(e);
                     return;
                 }
             };
@@ -794,14 +765,19 @@ impl KernelClient {
                     Ok(frame) if frame.head == "ok" => {
                         match frame.decode::<Value>() {
                             Ok(val) => yield Ok(val),
-                            Err(e) => yield Err(ClientFailure::invalid(e)),
+                            Err(e) => yield Err(e),
                         }
                     }
                     Ok(frame) => {
-                        let raw = String::from_utf8_lossy(&frame.body).into_owned();
-                        yield Err(decode_failure(raw));
+                        let err = frame.decode::<BusError>().unwrap_or_else(|_| {
+                            BusError::new(
+                                "wasm_client_error",
+                                String::from_utf8_lossy(&frame.body).into_owned(),
+                            )
+                        });
+                        yield Err(err);
                     }
-                    Err(e) => yield Err(decode_failure(e)),
+                    Err(e) => yield Err(e),
                 }
             }
         })
@@ -809,74 +785,55 @@ impl KernelClient {
 
     // ---- Async Commands & Binary Transfers ----
 
-    pub async fn command(&self, cmd: Value) -> Result<String, ClientFailure> {
-        let req = Frame::json("client.command", &cmd).map_err(ClientFailure::invalid)?;
-        let out = self
-            .inner
-            .bus
-            .call("client.command", req)
-            .await
-            .map_err(decode_failure)?;
-        String::from_utf8(out.body).map_err(|e| ClientFailure::invalid(e.to_string()))
+    pub async fn command(&self, cmd: Value) -> Result<String, BusError> {
+        let req = Frame::json("client.command", &cmd)?;
+        let out = self.inner.bus.call("client.command", req).await?;
+        String::from_utf8(out.body).map_err(|e| BusError::invalid(e.to_string()))
     }
 
-    pub async fn command_json(&self, cmd: Value) -> Result<Value, ClientFailure> {
+    pub async fn command_json(&self, cmd: Value) -> Result<Value, BusError> {
         let text = self.command(cmd).await?;
-        serde_json::from_str(&text).map_err(|e| ClientFailure::invalid(e.to_string()))
+        serde_json::from_str(&text).map_err(|e| BusError::invalid(e.to_string()))
     }
 
-    pub async fn media_path(&self, context: &str, path: &str) -> Result<PathBuf, ClientFailure> {
+    pub async fn media_path(&self, context: &str, path: &str) -> Result<PathBuf, BusError> {
         let req = Frame::json(
             "client.media_path",
             &json!({ "context": context, "path": path }),
-        )
-        .map_err(ClientFailure::invalid)?;
-        let out = self
-            .inner
-            .bus
-            .call("client.media_path", req)
-            .await
-            .map_err(decode_failure)?;
-        let s = String::from_utf8(out.body).map_err(|e| ClientFailure::invalid(e.to_string()))?;
+        )?;
+        let out = self.inner.bus.call("client.media_path", req).await?;
+        let s = String::from_utf8(out.body).map_err(|e| BusError::invalid(e.to_string()))?;
         Ok(PathBuf::from(s))
     }
 
-    pub async fn media_read(&self, context: &str, path: &str) -> Result<Vec<u8>, ClientFailure> {
+    pub async fn media_read(&self, context: &str, path: &str) -> Result<Vec<u8>, BusError> {
         let req = Frame::json(
             "client.media_read",
             &json!({ "context": context, "path": path }),
-        )
-        .map_err(ClientFailure::invalid)?;
-        let out = self
-            .inner
-            .bus
-            .call("client.media_read", req)
-            .await
-            .map_err(decode_failure)?;
+        )?;
+        let out = self.inner.bus.call("client.media_read", req).await?;
         Ok(out.body)
     }
 
-    pub async fn export_story(&self, id: &str) -> Result<Vec<u8>, ClientFailure> {
+    pub async fn export_story(&self, id: &str) -> Result<Vec<u8>, BusError> {
         let out = self
             .inner
             .bus
             .call("client.export_story", Frame::new(id, Vec::new()))
-            .await
-            .map_err(decode_failure)?;
+            .await?;
         Ok(out.body)
     }
 
-    pub async fn export_agent(&self, id: &str) -> Result<Vec<u8>, ClientFailure> {
+    pub async fn export_agent(&self, id: &str) -> Result<Vec<u8>, BusError> {
         let out = self
             .inner
             .bus
             .call("client.export_agent", Frame::new(id, Vec::new()))
-            .await
-            .map_err(decode_failure)?;
+            .await?;
         Ok(out.body)
     }
 
-    pub async fn import_bundle(&self, bytes: Vec<u8>) -> Result<String, ClientFailure> {
+    pub async fn import_bundle(&self, bytes: Vec<u8>) -> Result<String, BusError> {
         let out = self
             .inner
             .bus
@@ -884,31 +841,27 @@ impl KernelClient {
                 "client.import_bundle",
                 Frame::new("client.import_bundle", bytes),
             )
-            .await
-            .map_err(decode_failure)?;
-        String::from_utf8(out.body).map_err(|e| ClientFailure::invalid(e.to_string()))
+            .await?;
+        String::from_utf8(out.body).map_err(|e| BusError::invalid(e.to_string()))
     }
 
-    pub async fn link_send(&self, frame: Frame) -> Result<(), ClientFailure> {
+    pub async fn link_send(&self, frame: Frame) -> Result<(), BusError> {
         self.inner
             .bus
             .call("client.link_send", frame)
             .await
             .map(|_| ())
-            .map_err(decode_failure)
     }
 
-    pub async fn prompts_apply(&self, agent_id: &str, update: &str) -> Result<(), ClientFailure> {
+    pub async fn prompts_apply(&self, agent_id: &str, update: &str) -> Result<(), BusError> {
         let req = Frame::json(
             "client.prompts_apply",
             &json!({ "agent_id": agent_id, "update": update }),
-        )
-        .map_err(ClientFailure::invalid)?;
+        )?;
         self.inner
             .bus
             .call("client.prompts_apply", req)
             .await
             .map(|_| ())
-            .map_err(decode_failure)
     }
 }

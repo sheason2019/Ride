@@ -821,34 +821,34 @@ impl RatatuiWasmRuntime {
         registry: &mut RatatuiRegistry,
     ) -> Result<(), String> {
         let manifest_path = dir.join("bundle.json");
-        let files = if let Ok(raw) = tokio::fs::read_to_string(&manifest_path).await {
+        if let Ok(raw) = tokio::fs::read_to_string(&manifest_path).await {
             let manifest: BundleManifest =
                 serde_json::from_str(&raw).map_err(|err| err.to_string())?;
-            manifest
-                .targets
-                .ratatui
-                .iter()
-                .map(|rel| dir.join(rel))
-                .collect::<Vec<_>>()
-        } else {
-            let ratatui_dir = dir.join("ratatui");
-            let Ok(mut entries) = tokio::fs::read_dir(&ratatui_dir).await else {
-                return Ok(());
-            };
-            let mut paths = Vec::new();
-            while let Some(entry) = entries.next_entry().await.map_err(|err| err.to_string())? {
-                let path = entry.path();
-                if path
-                    .extension()
-                    .and_then(|ext| ext.to_str())
-                    .is_some_and(|ext| ext == "wasm" || ext == "wat")
-                {
-                    paths.push(path);
-                }
+            if manifest.protocol != ride_kernel::PROTOCOL_VERSION {
+                return Err(format!(
+                    "bundle `{}` targets kernel protocol `{}`, expected `{}`",
+                    manifest.name,
+                    manifest.protocol,
+                    ride_kernel::PROTOCOL_VERSION
+                ));
             }
-            paths.sort();
-            paths
+        }
+        let ratatui_dir = dir.join("ratatui");
+        let Ok(mut entries) = tokio::fs::read_dir(&ratatui_dir).await else {
+            return Ok(());
         };
+        let mut files = Vec::new();
+        while let Some(entry) = entries.next_entry().await.map_err(|err| err.to_string())? {
+            let path = entry.path();
+            if path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext == "wasm" || ext == "wat")
+            {
+                files.push(path);
+            }
+        }
+        files.sort();
 
         for path in files {
             let bytes = tokio::fs::read(&path)

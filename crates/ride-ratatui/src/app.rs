@@ -13,8 +13,8 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Alignment, Constraint};
 use ratatui::widgets::Paragraph;
 use ride_kernel::{
-    AgentView, AttachmentInput, ClientFailure, Daemon, DaemonClient, MenuKind, ModelView,
-    NarratorView, StreamErrorsView, WithdrawnView, is_loopback,
+    AgentView, AttachmentInput, BusError, Daemon, DaemonClient, MenuKind, ModelView, NarratorView,
+    WithdrawnView, is_loopback,
 };
 use serde_json::json;
 use std::io::stdout;
@@ -417,8 +417,8 @@ async fn resolve_agent(
     client: &DaemonClient,
     agent_ref: Option<&str>,
 ) -> Result<Option<AgentView>, String> {
-    let agents = first_told(client, client.agent_list(), |e| &e.daemon).await?;
-    let _ = first_told(client, client.models(), |e| &e.daemon).await?;
+    let agents = first_told(client, client.agent_list()).await?;
+    let _ = first_told(client, client.models()).await?;
     let Some(reference) = agent_ref else {
         return Ok(None);
     };
@@ -432,17 +432,16 @@ async fn resolve_agent(
 async fn first_told<T: Clone>(
     client: &DaemonClient,
     mut told: tokio::sync::watch::Receiver<Option<T>>,
-    error: fn(&StreamErrorsView) -> &Option<ClientFailure>,
 ) -> Result<T, String> {
     let mut errors = client.errors();
     tokio::select! {
         heard = told.wait_for(Option::is_some) => {
             heard.ok().and_then(|value| value.clone()).ok_or_else(|| "the client stopped".into())
         }
-        broke = errors.wait_for(|errors| error(errors).is_some()) => {
+        broke = errors.wait_for(Option::is_some) => {
             Err(broke
                 .ok()
-                .and_then(|errors| error(&errors).clone())
+                .and_then(|errors| errors.clone())
                 .map(|failure| failure.to_string())
                 .unwrap_or_default())
         }
@@ -714,7 +713,7 @@ async fn run_terminal(
             }
             Wake::Errors => {
                 let errs = errors.borrow_and_update().clone();
-                if let Some(reason) = errs.daemon() {
+                if let Some(reason) = errs {
                     app.disconnected.open(app.client.url(), reason.to_string());
                     app.mode = AppMode::Disconnected;
                 } else if app.mode == AppMode::Disconnected && !app.disconnected.is_busy() {
@@ -1085,8 +1084,8 @@ async fn resolve_session(
 ) -> Result<Option<SessionInfo>, String> {
     match preferred {
         Some((SessionKind::Narrator, id)) => {
-            let _ = first_told(client, client.models(), |e| &e.daemon).await?;
-            let narrators = first_told(client, client.narrator_list(), |e| &e.daemon).await?;
+            let _ = first_told(client, client.models()).await?;
+            let narrators = first_told(client, client.narrator_list()).await?;
             Ok(narrators
                 .into_iter()
                 .find(|c| c.id == id)
@@ -1102,7 +1101,7 @@ async fn resolve_session(
 /// A slash command has left this client. What it did — an agent made, a
 /// conversation rolled back — shows in the listings and the history as the
 /// document moves; nothing here says it twice.
-fn handle_slashed(app: &mut App, result: Result<(), ClientFailure>) {
+fn handle_slashed(app: &mut App, result: Result<(), BusError>) {
     match result {
         Ok(()) => app.last_error = None,
         Err(err) => app.set_client_error(err),
@@ -1278,7 +1277,7 @@ fn request_take_back(app: &App, bus: &BusHandle) {
                 .await
                 .and_then(|value| {
                     serde_json::from_value::<Option<WithdrawnView>>(value)
-                        .map_err(|err| ClientFailure::invalid(err.to_string()))
+                        .map_err(|err| BusError::invalid(err.to_string()))
                 });
             // The removal the withdraw made stands in this client's copy of
             // the conversation: the inbox loses the line now.
@@ -1500,7 +1499,7 @@ fn handle_picker_delete(app: &mut App, bus: &BusHandle) {
                 .await
                 .and_then(|value| {
                     serde_json::from_value::<Vec<String>>(value)
-                        .map_err(|err| ClientFailure::invalid(err.to_string()))
+                        .map_err(|err| BusError::invalid(err.to_string()))
                 })
         },
         ActionResult::DeleteAgent,
@@ -1527,7 +1526,7 @@ fn request_create_agent(app: &mut App, bus: &BusHandle) {
             .await
             .and_then(|value| {
                 serde_json::from_value::<AgentView>(value["view"].clone())
-                    .map_err(|err| ClientFailure::invalid(err.to_string()))
+                    .map_err(|err| BusError::invalid(err.to_string()))
             });
         ActionResult::AgentCreated(result)
     });
@@ -1736,7 +1735,7 @@ mod tests {
             &mut app,
             ActionResult::Slashed {
                 session_id,
-                result: Err(ClientFailure::invalid("boom")),
+                result: Err(BusError::invalid("boom")),
             },
         );
         assert_eq!(app.last_error.as_deref(), Some("boom"));
@@ -1746,7 +1745,7 @@ mod tests {
             &mut app,
             ActionResult::Interrupt {
                 session_id,
-                result: Err(ClientFailure::invalid("timeout")),
+                result: Err(BusError::invalid("timeout")),
             },
         );
         assert_eq!(app.last_error.as_deref(), Some("interrupt failed: timeout"));
@@ -1815,7 +1814,7 @@ mod tests {
 
         handle_action(
             &mut app,
-            ActionResult::AgentCreated(Err(ClientFailure::invalid("name taken"))),
+            ActionResult::AgentCreated(Err(BusError::invalid("name taken"))),
         );
         assert_eq!(app.mode, AppMode::AgentPicker, "the view stands");
         assert!(app.picker.creating().is_some_and(|f| f.error.is_some()));

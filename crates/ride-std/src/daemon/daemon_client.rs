@@ -11,7 +11,6 @@ use futures::stream::BoxStream;
 use tokio::sync::{broadcast, mpsc, watch};
 use uuid::Uuid;
 
-use crate::Frame as KernelFrame;
 use crate::ai::ContentBlock;
 use crate::daemon::agents::{AgentChange, AgentInfo, Agents, ModelEntry};
 use crate::daemon::bundles::Bundles;
@@ -28,6 +27,7 @@ use crate::daemon::stories::{Stories, StoryInfo};
 use crate::daemon::{DEFAULT_PORT, RidePaths, local_url};
 use crate::ride::kernel::bus;
 use crate::rt::{AbortGuard, sleep, spawn, spawn_abortable, timeout};
+use crate::{CallContext, Frame as KernelFrame};
 
 const REOPEN: Duration = Duration::from_millis(500);
 const PROBE_WAIT: Duration = Duration::from_secs(5);
@@ -105,6 +105,7 @@ impl DaemonClient {
         let paths = RidePaths::default();
         let running = if url.is_none() {
             bus::call(
+                CallContext::default(),
                 "daemon.running_url".into(),
                 KernelFrame::new(paths.root().to_string_lossy().into_owned(), Vec::new()),
             )
@@ -130,6 +131,7 @@ impl DaemonClient {
                 let paths = RidePaths::default();
                 if crate::daemon::is_loopback(base_url) {
                     let _ = bus::call(
+                        CallContext::default(),
                         "daemon.embedded".into(),
                         KernelFrame::new(paths.root().to_string_lossy().into_owned(), Vec::new()),
                     )

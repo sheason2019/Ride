@@ -1,25 +1,30 @@
-//! Declarative WASIp3 protocol `ride:kernel@0.1.0`: WIT-generated [`Capability`],
-//! [`ModuleManifest`], [`BundleManifest`], [`BundleTargets`], [`ModuleTarget`],
-//! and [`Frame`], together with [`Bus`], [`BusModule`], [`Bundle`],
-//! [`Orchestrator`], and Wasmtime 50 Component Model runtime ([`WasmRuntime`]).
+//! Declarative WASIp3 protocol `ride:kernel@0.1.0`: WIT-generated
+//! [`Capability`], [`ModuleManifest`], [`ModuleTarget`], [`ModulePhase`],
+//! [`CallContext`], [`BusError`], and [`Frame`], together with [`Bus`],
+//! [`BusModule`], [`Bundle`], [`Orchestrator`], and the Wasmtime 50 Component
+//! Model runtime ([`WasmRuntime`]). UI view records live in `ui.wit` and are
+//! re-exported from [`ui_bindings`].
 
 use futures::future::BoxFuture;
 use futures::stream::{self, BoxStream, StreamExt};
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, RwLock, Weak};
 use tokio::sync::mpsc::{self, UnboundedSender};
+use uuid::Uuid;
 
 pub use host::bindings::ride::kernel::types::{
-    AgentView, AskAnswerView, AskOptionView, AskQuestionView, AttachmentInput, BundleManifest,
-    BundleTargets, Capability, ChatImage, ChatPart, ChatRow, ClientFailure, Frame, InboxLine,
-    MenuAnswer, MenuItem, MenuKind, ModelView, ModuleManifest, ModuleTarget, NarratorView,
-    ResourceSnapshot, RowSlot, SenderView, StreamErrorsView, WithdrawnView,
+    BusError, CallContext, Capability, Frame, ModuleManifest, ModulePhase, ModuleTarget,
+};
+pub use host::ui_bindings::ride::kernel::ui::{
+    AgentView, AskAnswerView, AskOptionView, AskQuestionView, AttachmentInput, ChatImage, ChatPart,
+    ChatRow, InboxLine, ModelView, NarratorView, ResourceSnapshot, RowSlot, SenderView,
+    WithdrawnView,
 };
 pub(crate) use host::wasm_executor;
-pub use host::{WasmModule, WasmRuntime, bindings};
+pub use host::{WasmModule, WasmRuntime, bindings, ui_bindings};
 
 /// The WIT protocol version of `ride:kernel`.
 pub const PROTOCOL_VERSION: &str = "0.1.0";
@@ -33,15 +38,50 @@ impl Default for ModuleTarget {
     }
 }
 
-impl Default for BundleTargets {
+impl Default for ModulePhase {
     fn default() -> Self {
-        Self {
-            kernel: Vec::new(),
-            client: Vec::new(),
-            ratatui: Vec::new(),
-            flutter: Vec::new(),
-        }
+        Self::Extension
     }
+}
+
+/// Which side handles a slash menu item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MenuKind {
+    Help,
+    Reload,
+    Exit,
+    New,
+    Models,
+    Daemon,
+}
+
+/// One entry in the slash command completion menu.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MenuItem {
+    pub name: String,
+    pub usage: String,
+    pub description: String,
+    pub kind: MenuKind,
+}
+
+/// Resolved slash command and arguments from an input line.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MenuAnswer {
+    pub name: String,
+    pub args: String,
+    pub line: String,
+    pub kind: Option<MenuKind>,
+}
+
+/// A distributable bundle manifest, kept host-side: the WIT bus only routes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BundleManifest {
+    pub name: String,
+    pub version: String,
+    pub protocol: String,
+    #[serde(default)]
+    pub modules: Vec<ModuleManifest>,
 }
 
 impl Default for ResourceSnapshot {
@@ -56,22 +96,7 @@ impl Default for ResourceSnapshot {
     }
 }
 
-impl Default for StreamErrorsView {
-    fn default() -> Self {
-        Self {
-            daemon: None,
-            agent: None,
-        }
-    }
-}
-
-impl StreamErrorsView {
-    pub fn daemon(&self) -> Option<&ClientFailure> {
-        self.daemon.as_ref()
-    }
-}
-
-impl ClientFailure {
+impl BusError {
     pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             code: code.into(),
@@ -79,6 +104,32 @@ impl ClientFailure {
             status: None,
             detail: None,
         }
+    }
+
+    pub fn internal(message: impl Into<String>) -> Self {
+        Self::new("internal", message)
+    }
+
+    pub fn invalid(message: impl Into<String>) -> Self {
+        Self::new("invalid_request", message).with_status(400)
+    }
+
+    pub fn unauthorized(message: impl Into<String>) -> Self {
+        Self::new("unauthorized", message).with_status(401)
+    }
+
+    pub fn not_found(target: impl AsRef<str>) -> Self {
+        Self::new(
+            "not_found",
+            format!("no module provides `{}`", target.as_ref()),
+        )
+        .with_status(404)
+    }
+
+    pub fn trapped(module_name: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::new("module_trapped", message)
+            .with_status(500)
+            .with_detail(module_name)
     }
 
     pub fn with_status(mut self, status: u16) -> Self {
@@ -98,15 +149,59 @@ impl ClientFailure {
     pub fn reason(&self) -> String {
         self.message.clone()
     }
-}
 
-impl std::fmt::Display for ClientFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
+    pub fn is_unreachable(&self) -> bool {
+        self.code == "daemon_unreachable"
     }
 }
 
-impl std::error::Error for ClientFailure {}
+impl From<String> for BusError {
+    fn from(message: String) -> Self {
+        Self::internal(message)
+    }
+}
+
+impl From<&str> for BusError {
+    fn from(message: &str) -> Self {
+        Self::internal(message)
+    }
+}
+
+impl Default for CallContext {
+    fn default() -> Self {
+        Self {
+            trace_id: String::new(),
+            caller: String::new(),
+            chain_id: 0,
+            chain_step: 0,
+            bag: Vec::new(),
+        }
+    }
+}
+
+impl CallContext {
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.bag
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    }
+
+    pub fn set(&mut self, key: impl Into<String>, val: impl Into<String>) {
+        let key = key.into();
+        let val = val.into();
+        if let Some(entry) = self.bag.iter_mut().find(|(k, _)| *k == key) {
+            entry.1 = val;
+        } else {
+            self.bag.push((key, val));
+        }
+    }
+
+    pub fn with(mut self, key: impl Into<String>, val: impl Into<String>) -> Self {
+        self.set(key, val);
+        self
+    }
+}
 
 impl Default for ChatImage {
     fn default() -> Self {
@@ -188,10 +283,6 @@ impl Capability {
         }
     }
 
-    pub fn service(name: impl Into<String>) -> Self {
-        Self::new("service", name, "")
-    }
-
     pub fn agent(name: impl Into<String>) -> Self {
         Self::new("agent", name, "")
     }
@@ -219,6 +310,8 @@ impl ModuleManifest {
             name: name.into(),
             version: PROTOCOL_VERSION.to_string(),
             target: ModuleTarget::Kernel,
+            phase: ModulePhase::Extension,
+            routes: Vec::new(),
             provides: Vec::new(),
             subscribes: Vec::new(),
         }
@@ -230,6 +323,25 @@ impl ModuleManifest {
 
     pub fn with_target(mut self, target: ModuleTarget) -> Self {
         self.target = target;
+        self
+    }
+
+    pub fn with_phase(mut self, phase: ModulePhase) -> Self {
+        self.phase = phase;
+        self
+    }
+
+    pub fn with_route(mut self, route: impl Into<String>) -> Self {
+        self.routes.push(route.into());
+        self
+    }
+
+    pub fn with_routes<I, S>(mut self, routes: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.routes.extend(routes.into_iter().map(Into::into));
         self
     }
 
@@ -264,7 +376,6 @@ impl BundleManifest {
             name: name.into(),
             version: version.into(),
             protocol: PROTOCOL_VERSION.to_string(),
-            targets: BundleTargets::default(),
             modules: Vec::new(),
         }
     }
@@ -291,16 +402,16 @@ impl Frame {
         }
     }
 
-    pub fn json<T: Serialize>(head: impl Into<String>, value: &T) -> Result<Self, String> {
-        let body = serde_json::to_vec(value).map_err(|err| err.to_string())?;
+    pub fn json<T: Serialize>(head: impl Into<String>, value: &T) -> Result<Self, BusError> {
+        let body = serde_json::to_vec(value).map_err(|err| BusError::internal(err.to_string()))?;
         Ok(Self {
             head: head.into(),
             body,
         })
     }
 
-    pub fn decode<T: DeserializeOwned>(&self) -> Result<T, String> {
-        serde_json::from_slice(&self.body).map_err(|err| err.to_string())
+    pub fn decode<T: DeserializeOwned>(&self) -> Result<T, BusError> {
+        serde_json::from_slice(&self.body).map_err(|err| BusError::internal(err.to_string()))
     }
 }
 
@@ -309,31 +420,39 @@ impl Frame {
 pub trait BusModule: Send + Sync + 'static {
     fn manifest(&self) -> ModuleManifest;
 
-    fn call(&self, bus: &Bus, target: &str, input: Frame) -> BoxFuture<'_, Result<Frame, String>> {
-        let _ = (bus, input);
+    fn call(
+        &self,
+        bus: &Bus,
+        ctx: CallContext,
+        target: &str,
+        input: Frame,
+    ) -> BoxFuture<'_, Result<Frame, BusError>> {
+        let _ = (bus, ctx, input);
         let target = target.to_string();
-        Box::pin(async move { Err(format!("unhandled call target `{target}`")) })
+        Box::pin(async move { Err(BusError::not_found(target)) })
     }
 
     fn open(
         &self,
         bus: &Bus,
+        ctx: CallContext,
         target: &str,
         input: Frame,
-    ) -> BoxFuture<'_, Result<BoxStream<'static, Result<Frame, String>>, String>> {
-        let _ = (bus, input);
+    ) -> BoxFuture<'_, Result<BoxStream<'static, Result<Frame, BusError>>, BusError>> {
+        let _ = (bus, ctx, input);
         let target = target.to_string();
-        Box::pin(async move { Err(format!("unhandled stream target `{target}`")) })
+        Box::pin(async move { Err(BusError::not_found(target)) })
     }
 
     fn on_event(
         &self,
         bus: &Bus,
+        ctx: CallContext,
         topic: &str,
         event: Frame,
-    ) -> BoxFuture<'_, Result<Frame, String>> {
-        let _ = (bus, topic);
-        Box::pin(async move { Ok(event) })
+    ) -> BoxFuture<'_, ()> {
+        let _ = (bus, ctx, topic, event);
+        Box::pin(async move {})
     }
 }
 
@@ -400,16 +519,57 @@ impl Bundle {
 
 type LinkSenders = Arc<std::sync::Mutex<Vec<UnboundedSender<Frame>>>>;
 
+/// One route a module declares: an exact name, a `prefix.*` wildcard, or `*`.
+#[derive(Debug, Clone)]
+struct RouteEntry {
+    pattern: String,
+    /// What the module's `call`/`open` receives; `None` passes the real target.
+    local_target: Option<String>,
+}
+
+impl RouteEntry {
+    fn matches(&self, target: &str) -> bool {
+        match self.pattern.as_str() {
+            "*" => target != "__ride_pump",
+            pattern if pattern.ends_with(".*") => target.starts_with(&pattern[..pattern.len() - 1]),
+            pattern => pattern == target,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ModuleEntry {
+    module: Arc<dyn BusModule>,
+    manifest: ModuleManifest,
+    prefix: String,
+    order: usize,
+    routes: Vec<RouteEntry>,
+}
+
+#[derive(Clone)]
+struct ChainStep {
+    module: Arc<dyn BusModule>,
+    local_target: String,
+    phase: ModulePhase,
+    order: usize,
+}
+
+#[derive(Clone)]
+struct ActiveChain {
+    original_target: String,
+    steps: Arc<[ChainStep]>,
+}
+
 #[derive(Default)]
 struct RoutingTable {
     target: ModuleTarget,
-    modules: Vec<Arc<dyn BusModule>>,
-    capabilities: Vec<Capability>,
-    routes: HashMap<String, usize>,
+    modules: Vec<ModuleEntry>,
     topics: HashMap<String, Vec<usize>>,
     link_senders: LinkSenders,
     parent: Option<Bus>,
     children: Vec<Bus>,
+    active_chains: HashMap<u64, ActiveChain>,
+    next_chain_id: u64,
 }
 
 /// The pure microkernel orchestrator.
@@ -507,15 +667,42 @@ impl Orchestrator {
         if manifest.target != table.target {
             return;
         }
-        let idx = table.modules.len();
-        table.modules.push(module);
-        for cap in manifest.provides {
-            table.routes.insert(cap.name.clone(), idx);
-            table.capabilities.push(cap);
+        let order = table.modules.len();
+        let prefix = unique_prefix(&table, &manifest.name);
+        let mut routes = Vec::new();
+        for pattern in &manifest.routes {
+            routes.push(RouteEntry {
+                pattern: pattern.clone(),
+                local_target: None,
+            });
         }
-        for topic in manifest.subscribes {
-            table.topics.entry(topic).or_default().push(idx);
+        for cap in &manifest.provides {
+            if cap.kind == "tool" {
+                routes.push(RouteEntry {
+                    pattern: format!("{prefix}__{}", cap.name),
+                    local_target: Some(cap.name.clone()),
+                });
+                routes.push(RouteEntry {
+                    pattern: cap.name.clone(),
+                    local_target: Some(cap.name.clone()),
+                });
+            } else {
+                routes.push(RouteEntry {
+                    pattern: cap.name.clone(),
+                    local_target: None,
+                });
+            }
         }
+        for topic in &manifest.subscribes {
+            table.topics.entry(topic.clone()).or_default().push(order);
+        }
+        table.modules.push(ModuleEntry {
+            module,
+            manifest,
+            prefix,
+            order,
+            routes,
+        });
     }
 
     pub fn bus(&self) -> Bus {
@@ -525,11 +712,77 @@ impl Orchestrator {
     }
 }
 
+fn sanitize_module_prefix(module_name: &str) -> String {
+    let sanitized: String = module_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = sanitized.trim_matches('_');
+    if trimmed.is_empty() {
+        "module".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn unique_prefix(table: &RoutingTable, module_name: &str) -> String {
+    let base = sanitize_module_prefix(module_name);
+    let mut prefix = base.clone();
+    let mut n = 2;
+    while table.modules.iter().any(|entry| entry.prefix == prefix) {
+        prefix = format!("{base}_{n}");
+        n += 1;
+    }
+    prefix
+}
+
+fn phase_rank(phase: ModulePhase) -> u8 {
+    match phase {
+        ModulePhase::Intercept => 0,
+        ModulePhase::Extension => 1,
+        ModulePhase::Core => 2,
+    }
+}
+
+fn chain_for(table: &RoutingTable, target: &str) -> Vec<ChainStep> {
+    let mut steps = Vec::new();
+    for entry in &table.modules {
+        for route in &entry.routes {
+            if route.matches(target) {
+                steps.push(ChainStep {
+                    module: entry.module.clone(),
+                    local_target: route
+                        .local_target
+                        .clone()
+                        .unwrap_or_else(|| target.to_string()),
+                    phase: entry.manifest.phase,
+                    order: entry.order,
+                });
+                break;
+            }
+        }
+    }
+    steps.sort_by_key(|step| (phase_rank(step.phase), step.order));
+    steps
+}
+
 impl Bus {
-    fn upgrade(&self) -> Result<Arc<RwLock<RoutingTable>>, String> {
+    fn upgrade(&self) -> Result<Arc<RwLock<RoutingTable>>, BusError> {
         self.table
             .upgrade()
-            .ok_or_else(|| "kernel orchestrator is closed".to_string())
+            .ok_or_else(|| BusError::internal("kernel orchestrator is closed"))
+    }
+
+    fn parent(&self) -> Option<Bus> {
+        let table = self.upgrade().ok()?;
+        let table = table.read().expect("orchestrator lock");
+        table.parent.clone()
     }
 
     pub fn target(&self) -> ModuleTarget {
@@ -539,51 +792,217 @@ impl Bus {
     }
 
     pub fn catalog(&self, kind: &str) -> Vec<Capability> {
-        let Ok(table) = self.upgrade() else {
-            return Vec::new();
-        };
-        let (mut own, parent) = {
-            let table = table.read().expect("orchestrator lock");
-            let own: Vec<Capability> = table
-                .capabilities
-                .iter()
-                .filter(|cap| kind.is_empty() || cap.kind == kind)
-                .cloned()
-                .collect();
-            (own, table.parent.clone())
-        };
-        if let Some(parent) = parent {
-            for cap in parent.catalog(kind) {
-                if !own.iter().any(|existing| existing.name == cap.name) {
-                    own.push(cap);
-                }
+        let mut entries = Vec::new();
+        self.collect_catalog(kind, &mut entries);
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for (cap, _) in &entries {
+            if cap.kind == "tool" {
+                *counts.entry(cap.name.clone()).or_default() += 1;
             }
         }
-        own
+        let mut out: Vec<Capability> = Vec::with_capacity(entries.len());
+        for (mut cap, prefix) in entries {
+            if cap.kind == "tool" && counts.get(&cap.name).copied().unwrap_or(0) >= 2 {
+                cap.name = format!("{prefix}__{}", cap.name);
+            }
+            if !out.iter().any(|existing| existing.name == cap.name) {
+                out.push(cap);
+            }
+        }
+        out
     }
 
-    pub async fn call(&self, target: &str, input: Frame) -> Result<Frame, String> {
+    fn collect_catalog(&self, kind: &str, out: &mut Vec<(Capability, String)>) {
+        let Ok(table) = self.upgrade() else {
+            return;
+        };
+        let (modules, parent) = {
+            let table = table.read().expect("orchestrator lock");
+            let modules: Vec<(Capability, String)> = table
+                .modules
+                .iter()
+                .flat_map(|entry| {
+                    entry
+                        .manifest
+                        .provides
+                        .iter()
+                        .filter(|cap| kind.is_empty() || cap.kind == kind)
+                        .map(|cap| (cap.clone(), entry.prefix.clone()))
+                })
+                .collect();
+            (modules, table.parent.clone())
+        };
+        out.extend(modules);
+        if let Some(parent) = parent {
+            parent.collect_catalog(kind, out);
+        }
+    }
+
+    fn chain(&self, chain_id: u64) -> Result<Option<ActiveChain>, BusError> {
+        if chain_id == 0 {
+            return Ok(None);
+        }
+        let table = self.upgrade()?;
+        let table = table.read().expect("orchestrator lock");
+        Ok(table.active_chains.get(&chain_id).cloned())
+    }
+
+    fn begin_chain(&self, target: &str) -> Result<Option<(u64, Arc<[ChainStep]>)>, BusError> {
+        let table = self.upgrade()?;
+        let mut table = table.write().expect("orchestrator lock");
+        let steps = chain_for(&table, target);
+        if steps.is_empty() {
+            return Ok(None);
+        }
+        table.next_chain_id += 1;
+        let chain_id = table.next_chain_id;
+        let steps: Arc<[ChainStep]> = steps.into();
+        table.active_chains.insert(
+            chain_id,
+            ActiveChain {
+                original_target: target.to_string(),
+                steps: steps.clone(),
+            },
+        );
+        Ok(Some((chain_id, steps)))
+    }
+
+    pub async fn call(&self, target: &str, input: Frame) -> Result<Frame, BusError> {
+        self.call_with(CallContext::default(), target, input).await
+    }
+
+    pub async fn call_with(
+        &self,
+        mut ctx: CallContext,
+        target: &str,
+        input: Frame,
+    ) -> Result<Frame, BusError> {
         if target == "link.send" {
             self.link_send(input)?;
             return Ok(Frame::empty());
         }
-        let (module, parent) = {
-            let table = self.upgrade()?;
-            let table = table.read().expect("orchestrator lock");
-            let module = table
-                .routes
-                .get(target)
-                .map(|&idx| table.modules[idx].clone());
-            (module, table.parent.clone())
+        if ctx.trace_id.is_empty() {
+            ctx.trace_id = Uuid::new_v4().to_string();
+        }
+        let Some((chain_id, steps)) = self.begin_chain(target)? else {
+            if let Some(parent) = self.parent() {
+                return Box::pin(parent.call_with(ctx, target, input)).await;
+            }
+            return Err(BusError::not_found(target));
         };
-        match (module, parent) {
-            (Some(module), _) => module.call(self, target, input).await,
-            (None, Some(parent)) => Box::pin(parent.call(target, input)).await,
-            (None, None) => Err(format!("no module provides `{target}`")),
+        let guard = ChainGuard {
+            bus: self.clone(),
+            chain_id,
+        };
+        let step = steps[0].clone();
+        let step_ctx = CallContext {
+            chain_id,
+            chain_step: 1,
+            ..ctx
+        };
+        let out = step
+            .module
+            .call(self, step_ctx, &step.local_target, input)
+            .await;
+        drop(guard);
+        out
+    }
+
+    pub async fn next(&self, ctx: CallContext, input: Frame) -> Result<Frame, BusError> {
+        let Some(chain) = self.chain(ctx.chain_id)? else {
+            return Err(BusError::internal("no active onion chain"));
+        };
+        let idx = ctx.chain_step as usize;
+        if idx < chain.steps.len() {
+            let step = chain.steps[idx].clone();
+            let next_ctx = CallContext {
+                chain_step: ctx.chain_step + 1,
+                ..ctx
+            };
+            step.module
+                .call(self, next_ctx, &step.local_target, input)
+                .await
+        } else if let Some(parent) = self.parent() {
+            parent.call_with(ctx, &chain.original_target, input).await
+        } else {
+            Err(BusError::not_found(&chain.original_target))
         }
     }
 
-    pub fn link_send(&self, frame: Frame) -> Result<(), String> {
+    pub async fn open(
+        &self,
+        target: &str,
+        input: Frame,
+    ) -> Result<BoxStream<'static, Result<Frame, BusError>>, BusError> {
+        self.open_with(CallContext::default(), target, input).await
+    }
+
+    pub async fn open_with(
+        &self,
+        mut ctx: CallContext,
+        target: &str,
+        input: Frame,
+    ) -> Result<BoxStream<'static, Result<Frame, BusError>>, BusError> {
+        if ctx.trace_id.is_empty() {
+            ctx.trace_id = Uuid::new_v4().to_string();
+        }
+        let Some((chain_id, steps)) = self.begin_chain(target)? else {
+            if let Some(parent) = self.parent() {
+                return Box::pin(parent.open_with(ctx, target, input)).await;
+            }
+            return Err(BusError::not_found(target));
+        };
+        let guard = ChainGuard {
+            bus: self.clone(),
+            chain_id,
+        };
+        let step = steps[0].clone();
+        let step_ctx = CallContext {
+            chain_id,
+            chain_step: 1,
+            ..ctx
+        };
+        let inner = step
+            .module
+            .open(self, step_ctx, &step.local_target, input)
+            .await?;
+        Ok(Box::pin(stream::unfold(
+            (inner, guard),
+            |(mut inner, guard)| async move {
+                match inner.next().await {
+                    Some(item) => Some((item, (inner, guard))),
+                    None => None,
+                }
+            },
+        )))
+    }
+
+    pub async fn next_open(
+        &self,
+        ctx: CallContext,
+        input: Frame,
+    ) -> Result<BoxStream<'static, Result<Frame, BusError>>, BusError> {
+        let Some(chain) = self.chain(ctx.chain_id)? else {
+            return Err(BusError::internal("no active onion chain"));
+        };
+        let idx = ctx.chain_step as usize;
+        if idx < chain.steps.len() {
+            let step = chain.steps[idx].clone();
+            let next_ctx = CallContext {
+                chain_step: ctx.chain_step + 1,
+                ..ctx
+            };
+            step.module
+                .open(self, next_ctx, &step.local_target, input)
+                .await
+        } else if let Some(parent) = self.parent() {
+            parent.open_with(ctx, &chain.original_target, input).await
+        } else {
+            Err(BusError::not_found(&chain.original_target))
+        }
+    }
+
+    pub fn link_send(&self, frame: Frame) -> Result<(), BusError> {
         let senders = {
             let table = self.upgrade()?;
             let table = table.read().expect("orchestrator lock");
@@ -599,34 +1018,37 @@ impl Bus {
         if sent {
             Ok(())
         } else {
-            Err("no active websocket link attached to orchestrator".into())
+            Err(BusError::new(
+                "link_unavailable",
+                "no active websocket link attached to orchestrator",
+            ))
         }
     }
 
-    pub async fn link_receive(&self, frame: Frame) -> Result<Frame, String> {
+    pub async fn link_receive(&self, frame: Frame) -> Result<(), BusError> {
         let specific = format!("link.frame:{}", frame.head);
-        let frame = self.publish("link.frame", frame).await?;
-        let frame = self.publish(&specific, frame).await?;
+        self.emit_simple("link.frame", frame.clone()).await;
+        self.emit_simple(&specific, frame.clone()).await;
         for child in self.children() {
             let _ = Box::pin(child.link_receive(frame.clone())).await;
         }
-        Ok(frame)
+        Ok(())
     }
 
-    pub async fn link_open(&self, peer_meta: Frame) -> Result<Frame, String> {
-        let out = self.publish("link.open", peer_meta.clone()).await?;
+    pub async fn link_open(&self, peer_meta: Frame) -> Result<(), BusError> {
+        self.emit_simple("link.open", peer_meta.clone()).await;
         for child in self.children() {
             let _ = Box::pin(child.link_open(peer_meta.clone())).await;
         }
-        Ok(out)
+        Ok(())
     }
 
-    pub async fn link_close(&self) -> Result<Frame, String> {
-        let out = self.publish("link.close", Frame::empty()).await?;
+    pub async fn link_close(&self) -> Result<(), BusError> {
+        self.emit_simple("link.close", Frame::empty()).await;
         for child in self.children() {
             let _ = Box::pin(child.link_close()).await;
         }
-        Ok(out)
+        Ok(())
     }
 
     fn children(&self) -> Vec<Bus> {
@@ -640,43 +1062,44 @@ impl Bus {
         table.children.clone()
     }
 
-    pub async fn open(
-        &self,
-        target: &str,
-        input: Frame,
-    ) -> Result<BoxStream<'static, Result<Frame, String>>, String> {
-        let (module, parent) = {
-            let table = self.upgrade()?;
-            let table = table.read().expect("orchestrator lock");
-            let module = table
-                .routes
-                .get(target)
-                .map(|&idx| table.modules[idx].clone());
-            (module, table.parent.clone())
-        };
-        match (module, parent) {
-            (Some(module), _) => module.open(self, target, input).await,
-            (None, Some(parent)) => Box::pin(parent.open(target, input)).await,
-            (None, None) => Err(format!("no module provides stream `{target}`")),
-        }
-    }
-
-    pub async fn publish(&self, topic: &str, mut event: Frame) -> Result<Frame, String> {
+    pub async fn emit(&self, ctx: CallContext, topic: &str, event: Frame) {
         let subscribers: Vec<Arc<dyn BusModule>> = {
-            let table = self.upgrade()?;
+            let Ok(table) = self.upgrade() else {
+                return;
+            };
             let table = table.read().expect("orchestrator lock");
             table
                 .topics
                 .get(topic)
                 .into_iter()
                 .flatten()
-                .map(|&idx| table.modules[idx].clone())
+                .map(|&idx| table.modules[idx].module.clone())
                 .collect()
         };
         for module in subscribers {
-            event = module.on_event(self, topic, event).await?;
+            module
+                .on_event(self, ctx.clone(), topic, event.clone())
+                .await;
         }
-        Ok(event)
+    }
+
+    pub async fn emit_simple(&self, topic: &str, event: Frame) {
+        self.emit(CallContext::default(), topic, event).await;
+    }
+}
+
+struct ChainGuard {
+    bus: Bus,
+    chain_id: u64,
+}
+
+impl Drop for ChainGuard {
+    fn drop(&mut self) {
+        if let Ok(table) = self.bus.upgrade()
+            && let Ok(mut table) = table.write()
+        {
+            table.active_chains.remove(&self.chain_id);
+        }
     }
 }
 
@@ -704,8 +1127,21 @@ mod host {
         });
     }
 
+    pub mod ui_bindings {
+        wasmtime::component::bindgen!({
+            path: "wit",
+            world: "ui-contract",
+            additional_derives: [
+                PartialEq,
+                serde::Serialize,
+                serde::Deserialize,
+            ],
+        });
+    }
+
     pub struct HostState {
         bus: Bus,
+        module_name: String,
         wasi: WasiCtx,
         table: ResourceTable,
     }
@@ -720,7 +1156,7 @@ mod host {
     }
 
     impl HostState {
-        fn new(bus: Bus) -> Self {
+        fn new(bus: Bus, module_name: impl Into<String>) -> Self {
             let mut builder = WasiCtxBuilder::new();
             builder
                 .allow_blocking_current_thread(true)
@@ -740,6 +1176,7 @@ mod host {
             }
             Self {
                 bus,
+                module_name: module_name.into(),
                 wasi: builder.build(),
                 table: ResourceTable::new(),
             }
@@ -747,6 +1184,10 @@ mod host {
 
         fn bus<T>(accessor: &Accessor<T, HasSelf<Self>>) -> Bus {
             accessor.with(|mut access| access.get().bus.clone())
+        }
+
+        fn module_name<T>(accessor: &Accessor<T, HasSelf<Self>>) -> String {
+            accessor.with(|mut access| access.get().module_name.clone())
         }
     }
 
@@ -765,38 +1206,69 @@ mod host {
 
         async fn call(
             accessor: &Accessor<T, Self>,
+            mut ctx: CallContext,
             target: String,
             input: Frame,
-        ) -> Result<Frame, String> {
-            HostState::bus(accessor).call(&target, input).await
+        ) -> Result<Frame, BusError> {
+            ctx.caller = HostState::module_name(accessor);
+            HostState::bus(accessor)
+                .call_with(ctx, &target, input)
+                .await
+        }
+
+        async fn next(
+            accessor: &Accessor<T, Self>,
+            mut ctx: CallContext,
+            input: Frame,
+        ) -> Result<Frame, BusError> {
+            ctx.caller = HostState::module_name(accessor);
+            HostState::bus(accessor).next(ctx, input).await
         }
 
         async fn open(
             accessor: &Accessor<T, Self>,
+            mut ctx: CallContext,
             target: String,
             input: Frame,
-        ) -> Result<StreamReader<Frame>, String> {
-            let stream = HostState::bus(accessor).open(&target, input).await?;
+        ) -> Result<StreamReader<Result<Frame, BusError>>, BusError> {
+            ctx.caller = HostState::module_name(accessor);
+            let stream = HostState::bus(accessor)
+                .open_with(ctx, &target, input)
+                .await?;
             accessor
                 .with(|mut access| StreamReader::new(&mut access, FrameProducer { stream }))
-                .map_err(|err| err.to_string())
+                .map_err(|err| BusError::internal(err.to_string()))
         }
 
-        async fn publish(
+        async fn next_open(
             accessor: &Accessor<T, Self>,
+            mut ctx: CallContext,
+            input: Frame,
+        ) -> Result<StreamReader<Result<Frame, BusError>>, BusError> {
+            ctx.caller = HostState::module_name(accessor);
+            let stream = HostState::bus(accessor).next_open(ctx, input).await?;
+            accessor
+                .with(|mut access| StreamReader::new(&mut access, FrameProducer { stream }))
+                .map_err(|err| BusError::internal(err.to_string()))
+        }
+
+        async fn emit(
+            accessor: &Accessor<T, Self>,
+            mut ctx: CallContext,
             topic: String,
             event: Frame,
-        ) -> Result<Frame, String> {
-            HostState::bus(accessor).publish(&topic, event).await
+        ) {
+            ctx.caller = HostState::module_name(accessor);
+            HostState::bus(accessor).emit(ctx, &topic, event).await;
         }
     }
 
     struct FrameProducer {
-        stream: BoxStream<'static, Result<Frame, String>>,
+        stream: BoxStream<'static, Result<Frame, BusError>>,
     }
 
     impl<D> StreamProducer<D> for FrameProducer {
-        type Item = Frame;
+        type Item = Result<Frame, BusError>;
         type Buffer = Option<Self::Item>;
 
         fn poll_produce<'a>(
@@ -807,11 +1279,10 @@ mod host {
             finish: bool,
         ) -> Poll<wasmtime::Result<StreamResult>> {
             match self.stream.as_mut().poll_next(cx) {
-                Poll::Ready(Some(Ok(frame))) => {
-                    dst.set_buffer(Some(frame));
+                Poll::Ready(Some(item)) => {
+                    dst.set_buffer(Some(item));
                     Poll::Ready(Ok(StreamResult::Completed))
                 }
-                Poll::Ready(Some(Err(err))) => Poll::Ready(Err(wasmtime::Error::msg(err))),
                 Poll::Ready(None) => Poll::Ready(Ok(StreamResult::Dropped)),
                 Poll::Pending if finish => Poll::Ready(Ok(StreamResult::Cancelled)),
                 Poll::Pending => Poll::Pending,
@@ -820,12 +1291,12 @@ mod host {
     }
 
     struct FrameConsumer {
-        tx: UnboundedSender<Result<Frame, String>>,
+        tx: UnboundedSender<Result<Frame, BusError>>,
         _done: tokio::sync::oneshot::Sender<()>,
     }
 
     impl StreamConsumer<HostState> for FrameConsumer {
-        type Item = Frame;
+        type Item = Result<Frame, BusError>;
 
         fn poll_consume(
             self: Pin<&mut Self>,
@@ -838,7 +1309,7 @@ mod host {
             let mut batch = Vec::with_capacity(count);
             source.read(&mut store, &mut batch)?;
             for item in batch {
-                if self.tx.send(Ok(item)).is_err() {
+                if self.tx.send(item).is_err() {
                     return Poll::Ready(Ok(StreamResult::Dropped));
                 }
             }
@@ -928,7 +1399,8 @@ mod host {
             };
             let dummy_orch = Orchestrator::for_target(expected);
             let manifest = futures::executor::block_on(async {
-                let (mut store, instance) = self.instantiate(&component, dummy_orch.bus()).await?;
+                let (mut store, instance) =
+                    self.instantiate(&component, dummy_orch.bus(), "").await?;
                 instance
                     .call_manifest(&mut store)
                     .await
@@ -970,40 +1442,34 @@ mod host {
                 Bundle::new(name, PROTOCOL_VERSION)
             };
 
-            let (declared, subdir) = match target {
-                ModuleTarget::Kernel => (&bundle.manifest.targets.kernel, "kernel"),
-                ModuleTarget::Client => (&bundle.manifest.targets.client, "client"),
-                ModuleTarget::Ratatui => (&bundle.manifest.targets.ratatui, "ratatui"),
-                ModuleTarget::Flutter => (&bundle.manifest.targets.flutter, "flutter"),
+            let subdir = match target {
+                ModuleTarget::Kernel => "kernel",
+                ModuleTarget::Client => "client",
+                ModuleTarget::Ratatui => "ratatui",
+                ModuleTarget::Flutter => "flutter",
             };
-
-            let files = if !declared.is_empty() {
-                declared.iter().map(|rel| dir.join(rel)).collect::<Vec<_>>()
+            let target_dir = if dir.join(subdir).is_dir() {
+                dir.join(subdir)
+            } else if target == ModuleTarget::Kernel {
+                dir.to_path_buf()
             } else {
-                let target_dir = if dir.join(subdir).is_dir() {
-                    dir.join(subdir)
-                } else if target == ModuleTarget::Kernel {
-                    dir.to_path_buf()
-                } else {
-                    return Ok(bundle);
-                };
-                let Ok(mut entries) = tokio::fs::read_dir(&target_dir).await else {
-                    return Ok(bundle);
-                };
-                let mut paths = Vec::new();
-                while let Some(entry) = entries.next_entry().await.map_err(|err| err.to_string())? {
-                    let path = entry.path();
-                    if path
-                        .extension()
-                        .and_then(|ext| ext.to_str())
-                        .is_some_and(|ext| ext == "wasm" || ext == "wat")
-                    {
-                        paths.push(path);
-                    }
-                }
-                paths.sort();
-                paths
+                return Ok(bundle);
             };
+            let Ok(mut entries) = tokio::fs::read_dir(&target_dir).await else {
+                return Ok(bundle);
+            };
+            let mut files = Vec::new();
+            while let Some(entry) = entries.next_entry().await.map_err(|err| err.to_string())? {
+                let path = entry.path();
+                if path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext == "wasm" || ext == "wat")
+                {
+                    files.push(path);
+                }
+            }
+            files.sort();
 
             for path in files {
                 let bytes = tokio::fs::read(&path)
@@ -1019,13 +1485,14 @@ mod host {
             &self,
             component: &Component,
             bus: Bus,
+            module_name: &str,
         ) -> Result<(Store<HostState>, bindings::Module), String> {
             let mut linker = Linker::new(&self.engine);
             wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(|err| err.to_string())?;
             wasmtime_wasi::p3::add_to_linker(&mut linker).map_err(|err| err.to_string())?;
             bindings::Module::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
                 .map_err(|err| err.to_string())?;
-            let mut store = Store::new(&self.engine, HostState::new(bus));
+            let mut store = Store::new(&self.engine, HostState::new(bus, module_name));
             let instance = bindings::Module::instantiate_async(&mut store, component, &linker)
                 .await
                 .map_err(|err| err.to_string())?;
@@ -1036,22 +1503,25 @@ mod host {
     enum WasmCommand {
         Call {
             bus: Bus,
+            ctx: CallContext,
             target: String,
             input: Frame,
-            reply: tokio::sync::oneshot::Sender<Result<Frame, String>>,
+            reply: tokio::sync::oneshot::Sender<Result<Frame, BusError>>,
         },
         Open {
             bus: Bus,
+            ctx: CallContext,
             target: String,
             input: Frame,
-            tx: UnboundedSender<Result<Frame, String>>,
-            ready: tokio::sync::oneshot::Sender<Result<(), String>>,
+            tx: UnboundedSender<Result<Frame, BusError>>,
+            ready: tokio::sync::oneshot::Sender<Result<(), BusError>>,
         },
         OnEvent {
             bus: Bus,
+            ctx: CallContext,
             topic: String,
             event: Frame,
-            reply: tokio::sync::oneshot::Sender<Result<Frame, String>>,
+            reply: tokio::sync::oneshot::Sender<()>,
         },
     }
 
@@ -1101,14 +1571,22 @@ mod host {
             let runtime = self.runtime.clone();
             let component = self.component.clone();
             let init_bus = bus.clone();
+            let module_name = self.manifest.name.clone();
             let has_pump = self
                 .manifest
-                .provides
+                .routes
                 .iter()
-                .any(|cap| cap.name == "__ride_pump");
+                .any(|route| route == "__ride_pump")
+                || self
+                    .manifest
+                    .provides
+                    .iter()
+                    .any(|cap| cap.name == "__ride_pump");
             let abort = wasm_executor()
                 .spawn(async move {
-                    let Ok((mut store, instance)) = runtime.instantiate(&component, init_bus).await
+                    let Ok((mut store, instance)) = runtime
+                        .instantiate(&component, init_bus, &module_name)
+                        .await
                     else {
                         return;
                     };
@@ -1119,7 +1597,12 @@ mod host {
                                 let inst = instance.clone();
                                 let _ = accessor.spawn(async move |acc| {
                                     let _ = inst
-                                        .call_call(acc, "__ride_pump".into(), Frame::empty())
+                                        .call_call(
+                                            acc,
+                                            CallContext::default(),
+                                            "__ride_pump".into(),
+                                            Frame::empty(),
+                                        )
                                         .await;
                                     Ok(())
                                 });
@@ -1128,17 +1611,21 @@ mod host {
                                 match cmd {
                                     WasmCommand::Call {
                                         bus,
+                                        ctx,
                                         target,
                                         input,
                                         reply,
                                     } => {
                                         accessor.with(|mut access| access.get().bus = bus);
                                         let inst = instance.clone();
+                                        let module_name = module_name.clone();
                                         let _ = accessor.spawn(async move |acc| {
                                             let res = inst
-                                                .call_call(acc, target, input)
+                                                .call_call(acc, ctx, target, input)
                                                 .await
-                                                .map_err(|err| err.to_string())
+                                                .map_err(|err| {
+                                                    BusError::trapped(&module_name, err.to_string())
+                                                })
                                                 .and_then(|inner| inner);
                                             let _ = reply.send(res);
                                             Ok(())
@@ -1146,6 +1633,7 @@ mod host {
                                     }
                                     WasmCommand::Open {
                                         bus,
+                                        ctx,
                                         target,
                                         input,
                                         tx,
@@ -1153,11 +1641,14 @@ mod host {
                                     } => {
                                         accessor.with(|mut access| access.get().bus = bus);
                                         let inst = instance.clone();
+                                        let module_name = module_name.clone();
                                         let _ = accessor.spawn(async move |acc| {
                                             let opened = inst
-                                                .call_open(acc, target, input)
+                                                .call_open(acc, ctx, target, input)
                                                 .await
-                                                .map_err(|err| err.to_string())
+                                                .map_err(|err| {
+                                                    BusError::trapped(&module_name, err.to_string())
+                                                })
                                                 .and_then(|inner| inner);
                                             match opened {
                                                 Ok(reader) => {
@@ -1173,7 +1664,9 @@ mod host {
                                                                 },
                                                             )
                                                         })
-                                                        .map_err(|err| err.to_string());
+                                                        .map_err(|err| {
+                                                            BusError::internal(err.to_string())
+                                                        });
                                                     match piped {
                                                         Ok(()) => {
                                                             let _ = ready.send(Ok(()));
@@ -1193,19 +1686,22 @@ mod host {
                                     }
                                     WasmCommand::OnEvent {
                                         bus,
+                                        ctx,
                                         topic,
                                         event,
                                         reply,
                                     } => {
                                         accessor.with(|mut access| access.get().bus = bus);
                                         let inst = instance.clone();
+                                        let module_name = module_name.clone();
                                         let _ = accessor.spawn(async move |acc| {
-                                            let res = inst
-                                                .call_on_event(acc, topic, event)
+                                            let _ = inst
+                                                .call_on_event(acc, ctx, topic, event)
                                                 .await
-                                                .map_err(|err| err.to_string())
-                                                .and_then(|inner| inner);
-                                            let _ = reply.send(res);
+                                                .map_err(|err| {
+                                                    BusError::trapped(&module_name, err.to_string())
+                                                });
+                                            let _ = reply.send(());
                                             Ok(())
                                         });
                                     }
@@ -1231,9 +1727,10 @@ mod host {
         fn call(
             &self,
             bus: &Bus,
+            ctx: CallContext,
             target: &str,
             input: Frame,
-        ) -> BoxFuture<'_, Result<Frame, String>> {
+        ) -> BoxFuture<'_, Result<Frame, BusError>> {
             let sender = self.sender(bus);
             let bus = bus.clone();
             let target = target.to_string();
@@ -1242,23 +1739,25 @@ mod host {
                 sender
                     .send(WasmCommand::Call {
                         bus,
+                        ctx,
                         target,
                         input,
                         reply: reply_tx,
                     })
-                    .map_err(|_| "wasm module actor stopped".to_string())?;
+                    .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
                 reply_rx
                     .await
-                    .map_err(|_| "wasm module call cancelled".to_string())?
+                    .map_err(|_| BusError::new("module_cancelled", "wasm module call cancelled"))?
             })
         }
 
         fn open(
             &self,
             bus: &Bus,
+            ctx: CallContext,
             target: &str,
             input: Frame,
-        ) -> BoxFuture<'_, Result<BoxStream<'static, Result<Frame, String>>, String>> {
+        ) -> BoxFuture<'_, Result<BoxStream<'static, Result<Frame, BusError>>, BusError>> {
             let sender = self.sender(bus);
             let bus = bus.clone();
             let target = target.to_string();
@@ -1268,15 +1767,16 @@ mod host {
                 sender
                     .send(WasmCommand::Open {
                         bus,
+                        ctx,
                         target,
                         input,
                         tx,
                         ready: ready_tx,
                     })
-                    .map_err(|_| "wasm module actor stopped".to_string())?;
-                ready_rx
-                    .await
-                    .map_err(|_| "wasm module open cancelled".to_string())??;
+                    .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
+                ready_rx.await.map_err(|_| {
+                    BusError::new("module_cancelled", "wasm module open cancelled")
+                })??;
                 Ok(stream::unfold(rx, |mut rx| async move {
                     let item = rx.recv().await?;
                     Some((item, rx))
@@ -1288,25 +1788,27 @@ mod host {
         fn on_event(
             &self,
             bus: &Bus,
+            ctx: CallContext,
             topic: &str,
             event: Frame,
-        ) -> BoxFuture<'_, Result<Frame, String>> {
+        ) -> BoxFuture<'_, ()> {
             let sender = self.sender(bus);
             let bus = bus.clone();
             let topic = topic.to_string();
             Box::pin(async move {
                 let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-                sender
+                if sender
                     .send(WasmCommand::OnEvent {
                         bus,
+                        ctx,
                         topic,
                         event,
                         reply: reply_tx,
                     })
-                    .map_err(|_| "wasm module actor stopped".to_string())?;
-                reply_rx
-                    .await
-                    .map_err(|_| "wasm module event cancelled".to_string())?
+                    .is_ok()
+                {
+                    let _ = reply_rx.await;
+                }
             })
         }
     }
@@ -1315,7 +1817,7 @@ mod host {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{Value, json};
+    use serde_json::json;
     use std::sync::Mutex;
 
     #[test]
@@ -1323,121 +1825,333 @@ mod tests {
         assert_eq!(PROTOCOL_VERSION, "0.1.0");
         assert!(WIT_DEFINITION.contains("package ride:kernel@0.1.0;"));
         assert!(WIT_DEFINITION.contains("interface bus"));
+        assert!(WIT_DEFINITION.contains("next: async func"));
         assert!(WIT_DEFINITION.contains("export manifest: func() -> module-manifest"));
         assert!(!WIT_DEFINITION.contains("register-provider"));
         assert!(!WIT_DEFINITION.contains("register-tool"));
+        assert!(!WIT_DEFINITION.contains("chat-row"));
+        let ui = include_str!("../wit/ui.wit");
+        assert!(ui.contains("world ui-contract"));
+        assert!(ui.contains("record chat-row"));
+        assert!(!ui.contains("package ride:kernel"));
     }
 
-    struct DeclarativeAllInOne {
-        events_seen: Arc<Mutex<Vec<String>>>,
+    // ---- Koa onion middleware ----
+
+    struct Intercept {
+        calls: Arc<Mutex<Vec<String>>>,
     }
 
-    impl BusModule for DeclarativeAllInOne {
+    impl BusModule for Intercept {
         fn manifest(&self) -> ModuleManifest {
-            ModuleManifest::new("all-in-one")
-                .with_capability(Capability::provider("ai.stream"))
-                .with_capability(Capability::tool("echo_tool", r#"{"type":"object"}"#))
-                .with_capability(Capability::http("GET", "/api/health"))
-                .with_subscriptions(["agent.boot", "agent.change", "agent.event"])
+            ModuleManifest::new("intercept")
+                .with_phase(ModulePhase::Intercept)
+                .with_route("*")
+        }
+
+        fn call(
+            &self,
+            bus: &Bus,
+            ctx: CallContext,
+            target: &str,
+            input: Frame,
+        ) -> BoxFuture<'_, Result<Frame, BusError>> {
+            let bus = bus.clone();
+            let target = target.to_string();
+            let calls = self.calls.clone();
+            Box::pin(async move {
+                calls.lock().unwrap().push(format!("intercept:{target}"));
+                assert_eq!(ctx.caller, "tester");
+                match bus.next(ctx.with("intercepted", "yes"), input).await {
+                    Ok(frame) => Ok(frame),
+                    Err(err) => Ok(Frame::new(
+                        "recovered",
+                        format!("{}:{}", err.code, err.message).into_bytes(),
+                    )),
+                }
+            })
+        }
+    }
+
+    struct Extension {
+        calls: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl BusModule for Extension {
+        fn manifest(&self) -> ModuleManifest {
+            ModuleManifest::new("extension")
+                .with_phase(ModulePhase::Extension)
+                .with_route("app.*")
+        }
+
+        fn call(
+            &self,
+            bus: &Bus,
+            ctx: CallContext,
+            target: &str,
+            input: Frame,
+        ) -> BoxFuture<'_, Result<Frame, BusError>> {
+            let bus = bus.clone();
+            let target = target.to_string();
+            let calls = self.calls.clone();
+            Box::pin(async move {
+                calls.lock().unwrap().push(format!(
+                    "extension:{target}:{}",
+                    ctx.get("intercepted").unwrap_or("")
+                ));
+                match bus.next(ctx.clone(), input.clone()).await {
+                    Ok(frame) => Ok(frame),
+                    Err(_) => bus.next(ctx, input).await,
+                }
+            })
+        }
+    }
+
+    struct Core {
+        calls: Arc<Mutex<Vec<String>>>,
+        runs: Arc<Mutex<usize>>,
+    }
+
+    impl BusModule for Core {
+        fn manifest(&self) -> ModuleManifest {
+            ModuleManifest::new("core")
+                .with_phase(ModulePhase::Core)
+                .with_route("app.*")
         }
 
         fn call(
             &self,
             _bus: &Bus,
-            target: &str,
-            input: Frame,
-        ) -> BoxFuture<'_, Result<Frame, String>> {
-            let target = target.to_string();
-            Box::pin(async move {
-                match target.as_str() {
-                    "echo_tool" => {
-                        let args: Value = input.decode()?;
-                        Frame::json(&input.head, &format!("tool:{args}"))
-                    }
-                    "GET /api/health" => Frame::json("200", &json!({"ok": true})),
-                    other => Err(format!("unknown target: {other}")),
-                }
-            })
-        }
-
-        fn open(
-            &self,
-            _bus: &Bus,
+            ctx: CallContext,
             target: &str,
             _input: Frame,
-        ) -> BoxFuture<'_, Result<BoxStream<'static, Result<Frame, String>>, String>> {
+        ) -> BoxFuture<'_, Result<Frame, BusError>> {
             let target = target.to_string();
+            let calls = self.calls.clone();
+            let runs = self.runs.clone();
             Box::pin(async move {
-                let frame = Frame::new("delta", format!("reply from {target}").into_bytes());
-                Ok(stream::once(async move { Ok(frame) }).boxed())
-            })
-        }
-
-        fn on_event(
-            &self,
-            _bus: &Bus,
-            topic: &str,
-            event: Frame,
-        ) -> BoxFuture<'_, Result<Frame, String>> {
-            self.events_seen.lock().unwrap().push(topic.to_string());
-            let topic = topic.to_string();
-            Box::pin(async move {
-                if topic == "agent.boot" {
-                    Frame::json("agent.boot", &vec!["booted"])
-                } else {
-                    Ok(event)
+                calls
+                    .lock()
+                    .unwrap()
+                    .push(format!("core:{target}:step={}", ctx.chain_step));
+                assert_eq!(ctx.get("intercepted"), Some("yes"));
+                assert!(!ctx.trace_id.is_empty());
+                let n = {
+                    let mut runs = runs.lock().unwrap();
+                    *runs += 1;
+                    *runs
+                };
+                if target == "app.run" && n == 1 {
+                    return Err(BusError::new("core_down", "first attempt").with_status(503));
                 }
+                if target == "app.fail" {
+                    return Err(BusError::new("core_down", "always down").with_status(503));
+                }
+                Ok(Frame::new("core_ok", b"done".to_vec()))
             })
         }
     }
 
     #[tokio::test]
-    async fn orchestrator_routes_provider_tool_http_and_lifecycle_from_declarative_bundle() {
-        let events_seen = Arc::new(Mutex::new(Vec::new()));
-        let bundle = Bundle::new("core-bundle", "0.1.0").with_module(DeclarativeAllInOne {
-            events_seen: events_seen.clone(),
-        });
+    async fn koa_onion_middleware_propagates_context_awaits_next_and_catches_downstream_errors() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let runs = Arc::new(Mutex::new(0));
+        let bus = Orchestrator::new()
+            .with_module(Intercept {
+                calls: calls.clone(),
+            })
+            .with_module(Extension {
+                calls: calls.clone(),
+            })
+            .with_module(Core {
+                calls: calls.clone(),
+                runs,
+            })
+            .bus();
 
-        let orchestrator = Orchestrator::new().with_bundle(bundle);
-        let bus = orchestrator.bus();
-
-        assert_eq!(bus.catalog("provider").len(), 1);
-        assert_eq!(bus.catalog("tool").len(), 1);
-        assert_eq!(bus.catalog("http").len(), 1);
-
-        let boot_out = bus.publish("agent.boot", Frame::empty()).await.unwrap();
-        assert_eq!(boot_out.decode::<Vec<String>>().unwrap(), vec!["booted"]);
-        bus.publish("agent.change", Frame::empty()).await.unwrap();
-        bus.publish("agent.event", Frame::empty()).await.unwrap();
-        assert_eq!(
-            events_seen.lock().unwrap().as_slice(),
-            &["agent.boot", "agent.change", "agent.event"]
-        );
-
-        let mut stream = bus.open("ai.stream", Frame::empty()).await.unwrap();
-        let first = stream.next().await.unwrap().unwrap();
-        assert_eq!(first.body, b"reply from ai.stream");
-
-        let tool_resp = bus
-            .call("echo_tool", Frame::json("c1", &json!({"k": "v"})).unwrap())
+        let ctx = CallContext {
+            caller: "tester".into(),
+            ..CallContext::default()
+        };
+        let out = bus
+            .call_with(ctx.clone(), "app.run", Frame::empty())
             .await
             .unwrap();
-        assert_eq!(tool_resp.decode::<String>().unwrap(), r#"tool:{"k":"v"}"#);
+        assert_eq!(out.head, "core_ok");
 
-        let http_resp = bus.call("GET /api/health", Frame::empty()).await.unwrap();
-        assert_eq!(http_resp.head, "200");
-        assert_eq!(http_resp.decode::<Value>().unwrap(), json!({"ok": true}));
+        let recovered = bus
+            .call_with(ctx, "app.fail", Frame::empty())
+            .await
+            .unwrap();
+        assert_eq!(recovered.head, "recovered");
+        assert!(
+            recovered.decode::<String>().unwrap().contains("core_down"),
+            "the intercept caught the downstream error"
+        );
+
+        let log = calls.lock().unwrap();
+        assert!(log.iter().any(|line| line == "intercept:app.run"));
+        assert!(log.iter().any(|line| line == "extension:app.run:yes"));
+        assert!(log.iter().any(|line| line == "core:app.run:step=3"));
+        assert_eq!(
+            log.iter()
+                .filter(|line| line.starts_with("core:app.run"))
+                .count(),
+            2,
+            "the extension retried the same context and re-entered the core"
+        );
+        assert_eq!(
+            log.iter()
+                .filter(|line| line.starts_with("core:app.fail"))
+                .count(),
+            2,
+            "the failing target was retried once before the intercept recovered"
+        );
     }
 
-    #[test]
-    fn kernel_orchestrator_ignores_client_ratatui_and_flutter_targeted_modules() {
+    // ---- Fallible streams ----
+
+    struct FallibleStream;
+
+    impl BusModule for FallibleStream {
+        fn manifest(&self) -> ModuleManifest {
+            ModuleManifest::new("fallible")
+                .with_phase(ModulePhase::Core)
+                .with_route("test.stream")
+        }
+
+        fn open(
+            &self,
+            _bus: &Bus,
+            _ctx: CallContext,
+            _target: &str,
+            _input: Frame,
+        ) -> BoxFuture<'_, Result<BoxStream<'static, Result<Frame, BusError>>, BusError>> {
+            Box::pin(async move {
+                let items = vec![
+                    Ok(Frame::new("one", b"1".to_vec())),
+                    Ok(Frame::new("two", b"2".to_vec())),
+                    Err(BusError::new("mid_stream", "boom").with_status(500)),
+                ];
+                Ok(stream::iter(items).boxed())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn fallible_stream_propagates_mid_stream_bus_error_without_trapping_caller() {
+        let bus = Orchestrator::new().with_module(FallibleStream).bus();
+        let mut stream = bus.open("test.stream", Frame::empty()).await.unwrap();
+        assert_eq!(stream.next().await.unwrap().unwrap().head, "one");
+        assert_eq!(stream.next().await.unwrap().unwrap().head, "two");
+        let err = stream.next().await.unwrap().unwrap_err();
+        assert_eq!(err.code, "mid_stream");
+        assert_eq!(err.status(), Some(500));
+        assert!(stream.next().await.is_none());
+    }
+
+    // ---- Tool name disambiguation ----
+
+    struct ToolModule {
+        name: &'static str,
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl BusModule for ToolModule {
+        fn manifest(&self) -> ModuleManifest {
+            ModuleManifest::new(self.name)
+                .with_phase(ModulePhase::Core)
+                .with_capability(Capability::tool("search", r#"{"type":"object"}"#))
+        }
+
+        fn call(
+            &self,
+            _bus: &Bus,
+            _ctx: CallContext,
+            target: &str,
+            _input: Frame,
+        ) -> BoxFuture<'_, Result<Frame, BusError>> {
+            let name = self.name;
+            let target = target.to_string();
+            let seen = self.seen.clone();
+            Box::pin(async move {
+                seen.lock().unwrap().push(target.clone());
+                Ok(Frame::new("tool", format!("{name}:{target}").into_bytes()))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn colliding_tool_names_auto_disambiguate_with_module_prefix_and_route_cleanly() {
+        let alpha_seen = Arc::new(Mutex::new(Vec::new()));
+        let beta_seen = Arc::new(Mutex::new(Vec::new()));
+        let orchestrator = Orchestrator::new().with_module(ToolModule {
+            name: "alpha-plugin",
+            seen: alpha_seen.clone(),
+        });
+        let bus = orchestrator.bus();
+
+        let solo = bus.catalog("tool");
+        assert_eq!(solo.len(), 1);
+        assert_eq!(solo[0].name, "search");
+
+        let solo_out = bus.call("search", Frame::empty()).await.unwrap();
+        assert_eq!(solo_out.decode::<String>().unwrap(), "alpha-plugin:search");
+
+        orchestrator.mount_module(Arc::new(ToolModule {
+            name: "beta-plugin",
+            seen: beta_seen.clone(),
+        }));
+        let mut names: Vec<String> = bus
+            .catalog("tool")
+            .into_iter()
+            .map(|cap| cap.name)
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["alpha_plugin__search", "beta_plugin__search"]);
+
+        let alpha = bus
+            .call("alpha_plugin__search", Frame::empty())
+            .await
+            .unwrap();
+        assert_eq!(alpha.decode::<String>().unwrap(), "alpha-plugin:search");
+        let beta = bus
+            .call("beta_plugin__search", Frame::empty())
+            .await
+            .unwrap();
+        assert_eq!(beta.decode::<String>().unwrap(), "beta-plugin:search");
+        let bare = bus.call("search", Frame::empty()).await.unwrap();
+        assert_eq!(bare.decode::<String>().unwrap(), "alpha-plugin:search");
+
+        assert_eq!(
+            alpha_seen.lock().unwrap().as_slice(),
+            &["search", "search", "search"]
+        );
+        assert_eq!(beta_seen.lock().unwrap().as_slice(), &["search"]);
+    }
+
+    // ---- Target scoping and the duplex link ----
+
+    #[tokio::test]
+    async fn kernel_orchestrator_ignores_client_ratatui_and_flutter_targeted_modules() {
         struct TargetModule(ModuleTarget);
 
         impl BusModule for TargetModule {
             fn manifest(&self) -> ModuleManifest {
                 ModuleManifest::new("scoped")
                     .with_target(self.0)
-                    .with_capability(Capability::service("scoped.op"))
+                    .with_phase(ModulePhase::Core)
+                    .with_route("scoped.op")
+            }
+
+            fn call(
+                &self,
+                _bus: &Bus,
+                _ctx: CallContext,
+                _target: &str,
+                _input: Frame,
+            ) -> BoxFuture<'_, Result<Frame, BusError>> {
+                Box::pin(async move { Ok(Frame::empty()) })
             }
         }
 
@@ -1445,13 +2159,25 @@ mod tests {
             .with_module(TargetModule(ModuleTarget::Client))
             .with_module(TargetModule(ModuleTarget::Ratatui))
             .with_module(TargetModule(ModuleTarget::Flutter));
-        assert!(kernel_orch.bus().catalog("").is_empty());
+        assert!(
+            kernel_orch
+                .bus()
+                .call("scoped.op", Frame::empty())
+                .await
+                .is_err()
+        );
 
         let client_orch = Orchestrator::for_client()
             .with_module(TargetModule(ModuleTarget::Kernel))
             .with_module(TargetModule(ModuleTarget::Client))
             .with_module(TargetModule(ModuleTarget::Ratatui));
-        assert_eq!(client_orch.bus().catalog("").len(), 1);
+        assert!(
+            client_orch
+                .bus()
+                .call("scoped.op", Frame::empty())
+                .await
+                .is_ok()
+        );
     }
 
     #[tokio::test]
@@ -1461,27 +2187,28 @@ mod tests {
         impl BusModule for DaemonSyncModule {
             fn manifest(&self) -> ModuleManifest {
                 ModuleManifest::new("daemon-sync")
-                    .with_capability(Capability::sync("sync.state"))
+                    .with_phase(ModulePhase::Core)
+                    .with_route("sync.state")
                     .with_subscriptions(["link.open", "link.frame:client.delta"])
             }
 
             fn on_event(
                 &self,
                 bus: &Bus,
+                _ctx: CallContext,
                 topic: &str,
                 event: Frame,
-            ) -> BoxFuture<'_, Result<Frame, String>> {
+            ) -> BoxFuture<'_, ()> {
                 let bus = bus.clone();
                 let topic = topic.to_string();
                 Box::pin(async move {
                     if topic == "link.open" {
-                        bus.link_send(Frame::new("daemon.snapshot", b"v1".to_vec()))?;
+                        let _ = bus.link_send(Frame::new("daemon.snapshot", b"v1".to_vec()));
                     } else if topic == "link.frame:client.delta" {
                         let mut ack = b"ack:".to_vec();
                         ack.extend_from_slice(&event.body);
-                        bus.link_send(Frame::new("daemon.ack", ack))?;
+                        let _ = bus.link_send(Frame::new("daemon.ack", ack));
                     }
-                    Ok(event)
                 })
             }
         }
@@ -1493,16 +2220,18 @@ mod tests {
         impl BusModule for ClientSyncModule {
             fn manifest(&self) -> ModuleManifest {
                 ModuleManifest::client("client-sync")
-                    .with_capability(Capability::sync("sync.state"))
+                    .with_phase(ModulePhase::Core)
+                    .with_route("sync.state")
                     .with_subscriptions(["link.frame:daemon.snapshot", "link.frame:daemon.ack"])
             }
 
             fn on_event(
                 &self,
                 bus: &Bus,
+                _ctx: CallContext,
                 topic: &str,
                 event: Frame,
-            ) -> BoxFuture<'_, Result<Frame, String>> {
+            ) -> BoxFuture<'_, ()> {
                 let bus = bus.clone();
                 let topic = topic.to_string();
                 let log = self.log.clone();
@@ -1510,10 +2239,10 @@ mod tests {
                     let text = String::from_utf8_lossy(&event.body).into_owned();
                     log.lock().unwrap().push(format!("{topic}={text}"));
                     if topic == "link.frame:daemon.snapshot" {
-                        bus.call("link.send", Frame::new("client.delta", b"op2".to_vec()))
-                            .await?;
+                        let _ = bus
+                            .call("link.send", Frame::new("client.delta", b"op2".to_vec()))
+                            .await;
                     }
-                    Ok(event)
                 })
             }
         }
@@ -1546,5 +2275,19 @@ mod tests {
                 "link.frame:daemon.ack=ack:op2",
             ]
         );
+    }
+
+    #[test]
+    fn json_menu_kind_uses_snake_case() {
+        let item = MenuItem {
+            name: "help".into(),
+            usage: "/help".into(),
+            description: "Help".into(),
+            kind: MenuKind::Help,
+        };
+        let value = serde_json::to_value(&item).unwrap();
+        assert_eq!(value["kind"], json!("help"));
+        let decoded: MenuItem = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded.kind, MenuKind::Help);
     }
 }

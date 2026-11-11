@@ -1,9 +1,9 @@
 //! Pure WIT-backed async runtime, timers, wire envelopes, and host capability
 //! calls inside `ride_std.wasm` (zero native-mode compatibility shims).
 
-use crate::Frame;
+pub use crate::ResourceSnapshot;
 use crate::ride::kernel::bus;
-pub use crate::ride::kernel::types::ResourceSnapshot;
+use crate::{CallContext, Frame};
 use futures::FutureExt;
 use futures::future::{AbortHandle, Abortable, BoxFuture, Either};
 use futures::stream::{BoxStream, FuturesUnordered, StreamExt};
@@ -152,6 +152,7 @@ pub async fn sleep(dur: Duration) {
         return;
     }
     let _ = bus::call(
+        CallContext::default(),
         "sys.sleep".into(),
         Frame::new(dur.as_millis().to_string(), Vec::new()),
     )
@@ -174,14 +175,19 @@ pub fn sse_stream(req: HttpSseRequest) -> BoxStream<'static, Result<Frame, Strin
     Box::pin(async_stream::try_stream! {
         let body = serde_json::to_vec(&req).map_err(|e| e.to_string())?;
         let in_frame = Frame::new(req.url, body);
-        match bus::open("http.sse.stream".into(), in_frame.clone()).await {
+        match bus::open(CallContext::default(), "http.sse.stream".into(), in_frame.clone()).await {
             Ok(mut reader) => {
-                while let Some(frame) = reader.next().await {
-                    yield frame;
+                while let Some(item) = reader.next().await {
+                    match item {
+                        Ok(frame) => yield frame,
+                        Err(err) => Err(err.to_string())?,
+                    }
                 }
             }
             Err(_) => {
-                let resp = bus::call("http.sse".into(), in_frame).await?;
+                let resp = bus::call(CallContext::default(), "http.sse".into(), in_frame)
+                    .await
+                    .map_err(|err| err.to_string())?;
                 let frames: Vec<String> =
                     serde_json::from_slice(&resp.body).map_err(|e| e.to_string())?;
                 for data in frames {
@@ -195,9 +201,18 @@ pub fn sse_stream(req: HttpSseRequest) -> BoxStream<'static, Result<Frame, Strin
 pub fn bash_stream(req: WireBashRequest) -> BoxStream<'static, Result<Frame, String>> {
     Box::pin(async_stream::try_stream! {
         let body = serde_json::to_vec(&req).map_err(|e| e.to_string())?;
-        let mut reader = bus::open("sys.bash".into(), Frame::new("sys.bash", body)).await?;
-        while let Some(frame) = reader.next().await {
-            yield frame;
+        let mut reader = bus::open(
+            CallContext::default(),
+            "sys.bash".into(),
+            Frame::new("sys.bash", body),
+        )
+        .await
+        .map_err(|err| err.to_string())?;
+        while let Some(item) = reader.next().await {
+            match item {
+                Ok(frame) => yield frame,
+                Err(err) => Err(err.to_string())?,
+            }
         }
     })
 }
@@ -206,24 +221,34 @@ pub async fn stdio_stream(
     req: WireStdioRequest,
 ) -> Result<BoxStream<'static, Result<Frame, String>>, String> {
     let body = serde_json::to_vec(&req).map_err(|e| e.to_string())?;
-    let mut reader = bus::open("sys.stdio".into(), Frame::new(req.name, body)).await?;
+    let mut reader = bus::open(
+        CallContext::default(),
+        "sys.stdio".into(),
+        Frame::new(req.name, body),
+    )
+    .await
+    .map_err(|err| err.to_string())?;
     let stream = async_stream::stream! {
-        while let Some(frame) = reader.next().await {
-            yield Ok(frame);
+        while let Some(item) = reader.next().await {
+            match item {
+                Ok(frame) => yield Ok(frame),
+                Err(err) => yield Err(err.to_string()),
+            }
         }
     };
     Ok(Box::pin(stream))
 }
 
 pub async fn sys_info() -> ResourceSnapshot {
-    let Ok(resp) = bus::call("sys.info".into(), Frame::empty()).await else {
+    let Ok(resp) = bus::call(CallContext::default(), "sys.info".into(), Frame::empty()).await
+    else {
         return ResourceSnapshot::default();
     };
     serde_json::from_slice(&resp.body).unwrap_or_default()
 }
 
 pub async fn refresh_host_env() {
-    if let Ok(resp) = bus::call("sys.env".into(), Frame::empty()).await
+    if let Ok(resp) = bus::call(CallContext::default(), "sys.env".into(), Frame::empty()).await
         && let Ok(env) = serde_json::from_slice::<WireSysEnv>(&resp.body)
     {
         crate::daemon::connection::set_host_env(env.machine_code, env.cwd, env.os, env.arch);

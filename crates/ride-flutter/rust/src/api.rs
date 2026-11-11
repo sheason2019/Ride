@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use crate::frb_generated::StreamSink;
 use flutter_rust_bridge::frb;
 use futures::StreamExt;
-use ride_kernel::{ChatImage, ChatPart, ChatRow, ClientFailure, DaemonClient, SenderView};
+use ride_kernel::{BusError, ChatImage, ChatPart, ChatRow, DaemonClient, SenderView};
 use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
@@ -42,8 +42,8 @@ impl Failure {
     }
 }
 
-impl From<ClientFailure> for Failure {
-    fn from(failure: ClientFailure) -> Self {
+impl From<BusError> for Failure {
+    fn from(failure: BusError) -> Self {
         Self {
             code: failure.code,
             message: failure.message,
@@ -55,7 +55,7 @@ impl From<ClientFailure> for Failure {
 
 impl From<ride_kernel::DaemonError> for Failure {
     fn from(err: ride_kernel::DaemonError) -> Self {
-        Failure::from(ClientFailure::from(err))
+        Failure::from(BusError::from(err))
     }
 }
 

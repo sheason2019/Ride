@@ -14,15 +14,15 @@ use crate::daemon::http::{ApiError, Failure};
 use crate::daemon::narrators::NarratorInfo;
 use crate::daemon::prompts::Replica;
 use crate::daemon::{DaemonClient, RidePaths, view};
-use crate::ride::kernel::types::{
-    AgentView, AttachmentInput, Capability, ClientFailure, InboxLine, ModelView, ModuleTarget,
-    NarratorView, RowSlot, StreamErrorsView, WithdrawnView,
-};
 use crate::runtime::store::model::prompts;
 use crate::runtime::{
     ControlAction, Conversation, InboxEntry, InboxItem, LogFilter, LogKind, LogScope, Prompt,
     RideConfig, RideConfigPatch, State, Status, content_path, is_safe_relative, prompt_blocks,
     slash,
+};
+use crate::{
+    AgentView, AttachmentInput, BusError, InboxLine, ModelView, ModulePhase, ModuleTarget,
+    NarratorView, RowSlot, WithdrawnView,
 };
 use crate::{Frame, ModuleManifest, wit_stream};
 use futures::StreamExt;
@@ -40,23 +40,21 @@ static FIXTURES: LazyLock<Mutex<HashMap<u64, Replica>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static NEXT_FIXTURE_ID: AtomicU64 = AtomicU64::new(1);
 
-fn current_client() -> Result<DaemonClient, String> {
+fn current_client() -> Result<DaemonClient, BusError> {
     CLIENT
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .clone()
         .ok_or_else(|| {
-            encode_failure(ClientFailure {
-                code: "client_uninitialized".into(),
-                message: "client Wasm instance has not been initialized".into(),
-                status: None,
-                detail: None,
-            })
+            BusError::new(
+                "client_uninitialized",
+                "client Wasm instance has not been initialized",
+            )
         })
 }
 
-fn to_client_failure(f: Failure) -> ClientFailure {
-    ClientFailure {
+fn to_bus_error(f: Failure) -> BusError {
+    BusError {
         code: f.code,
         message: f.message,
         status: f.status,
@@ -64,30 +62,12 @@ fn to_client_failure(f: Failure) -> ClientFailure {
     }
 }
 
-fn from_api_err(err: ApiError) -> String {
-    encode_failure(to_client_failure(err.failure()))
+fn from_api_err(err: ApiError) -> BusError {
+    to_bus_error(err.failure())
 }
 
-fn invalid_err(msg: impl Into<String>) -> String {
-    encode_failure(ClientFailure {
-        code: "invalid_request".into(),
-        message: msg.into(),
-        status: None,
-        detail: None,
-    })
-}
-
-fn encode_failure(failure: ClientFailure) -> String {
-    let raw = serde_json::to_string(&failure).unwrap_or_else(|_| failure.message.clone());
-    format!("client_err:{raw}")
-}
-
-fn cap(kind: &str, name: &str) -> Capability {
-    Capability {
-        kind: kind.into(),
-        name: name.into(),
-        meta: String::new(),
-    }
+fn invalid_err(msg: impl Into<String>) -> BusError {
+    BusError::invalid(msg)
 }
 
 pub fn build_manifest() -> ModuleManifest {
@@ -95,45 +75,47 @@ pub fn build_manifest() -> ModuleManifest {
         name: "ride-std-client".into(),
         version: "0.1.0".into(),
         target: ModuleTarget::Client,
-        provides: vec![
-            cap("service", "__ride_pump"),
-            cap("service", "client.meta"),
-            cap("service", "client.menu_matching"),
-            cap("service", "client.resolve_slash"),
-            cap("service", "client.config_issues"),
-            cap("service", "client.log_kinds"),
-            cap("service", "client.is_safe_relative"),
-            cap("service", "client.token_count"),
-            cap("service", "client.content_path"),
-            cap("service", "client.probe"),
-            cap("service", "client.login"),
-            cap("service", "client.stored_token"),
-            cap("service", "client.remember_token"),
-            cap("service", "client.token_new"),
-            cap("service", "client.token_issue"),
-            cap("service", "client.fixture.create"),
-            cap("service", "client.fixture.set_state"),
-            cap("service", "client.fixture.slot_at"),
-            cap("service", "client.init"),
-            cap("service", "client.select"),
-            cap("service", "client.unselect"),
-            cap("service", "client.rescreen"),
-            cap("service", "client.refresh_pending"),
-            cap("service", "client.slot_at"),
-            cap("service", "client.media_size"),
-            cap("service", "client.media_path"),
-            cap("service", "client.media_read"),
-            cap("service", "client.export_story"),
-            cap("service", "client.export_agent"),
-            cap("service", "client.import_bundle"),
-            cap("service", "client.link_send"),
-            cap("service", "client.prompts_apply"),
-            cap("service", "client.command"),
-            cap("service", "client.watch"),
-            cap("service", "client.watch_row"),
-            cap("service", "client.agents_stream"),
-            cap("service", "client.prompts_stream"),
+        phase: ModulePhase::Core,
+        routes: vec![
+            "__ride_pump".into(),
+            "client.meta".into(),
+            "client.menu_matching".into(),
+            "client.resolve_slash".into(),
+            "client.config_issues".into(),
+            "client.log_kinds".into(),
+            "client.is_safe_relative".into(),
+            "client.token_count".into(),
+            "client.content_path".into(),
+            "client.probe".into(),
+            "client.login".into(),
+            "client.stored_token".into(),
+            "client.remember_token".into(),
+            "client.token_new".into(),
+            "client.token_issue".into(),
+            "client.fixture.create".into(),
+            "client.fixture.set_state".into(),
+            "client.fixture.slot_at".into(),
+            "client.init".into(),
+            "client.select".into(),
+            "client.unselect".into(),
+            "client.rescreen".into(),
+            "client.refresh_pending".into(),
+            "client.slot_at".into(),
+            "client.media_size".into(),
+            "client.media_path".into(),
+            "client.media_read".into(),
+            "client.export_story".into(),
+            "client.export_agent".into(),
+            "client.import_bundle".into(),
+            "client.link_send".into(),
+            "client.prompts_apply".into(),
+            "client.command".into(),
+            "client.watch".into(),
+            "client.watch_row".into(),
+            "client.agents_stream".into(),
+            "client.prompts_stream".into(),
         ],
+        provides: Vec::new(),
         subscribes: Vec::new(),
     }
 }
@@ -271,7 +253,7 @@ fn unpacked_withdrawn(item: InboxItem) -> WithdrawnView {
     }
 }
 
-pub async fn handle_call(target: String, input: Frame) -> Result<Frame, String> {
+pub async fn handle_call(target: String, input: Frame) -> Result<Frame, BusError> {
     match target.as_str() {
         "__ride_pump" => {
             crate::rt::pump_forever().await;
@@ -587,26 +569,30 @@ pub async fn handle_call(target: String, input: Frame) -> Result<Frame, String> 
             let out = handle_command(cmd).await?;
             Ok(Frame::new("client.command", out.into_bytes()))
         }
-        other => Err(format!("unknown ride-std-client service `{other}`")),
+        other => Err(BusError::not_found(format!(
+            "unknown ride-std-client service `{other}`"
+        ))),
     }
 }
 
 pub async fn handle_open(
     target: String,
     input: Frame,
-) -> Result<wit_bindgen::StreamReader<Frame>, String> {
+) -> Result<wit_bindgen::StreamReader<Result<Frame, BusError>>, BusError> {
     match target.as_str() {
         "client.watch" => open_client_watch(),
         "client.watch_row" => open_watch_row(input),
         "client.agents_stream" => open_agents_stream(),
         "client.prompts_stream" => open_prompts_stream(input.head),
-        other => Err(format!("unknown ride-std-client stream `{other}`")),
+        other => Err(BusError::not_found(format!(
+            "unknown ride-std-client stream `{other}`"
+        ))),
     }
 }
 
-fn open_client_watch() -> Result<wit_bindgen::StreamReader<Frame>, String> {
+fn open_client_watch() -> Result<wit_bindgen::StreamReader<Result<Frame, BusError>>, BusError> {
     let client = current_client()?;
-    let (mut writer, reader) = wit_stream::new::<Frame>();
+    let (mut writer, reader) = wit_stream::new::<Result<Frame, BusError>>();
     let mut agents = client.agent_list();
     let mut stories = client.story_list();
     let mut narrators = client.narrator_list();
@@ -687,10 +673,11 @@ fn open_client_watch() -> Result<wit_bindgen::StreamReader<Frame>, String> {
                 }
                 Ok(()) = errors.changed() => {
                     let err = errors.borrow_and_update().clone();
-                    let view = StreamErrorsView {
-                        daemon: err.daemon().cloned().map(to_client_failure),
-                        agent: err.agent.map(to_client_failure),
-                    };
+                    let view: Option<BusError> = err
+                        .daemon()
+                        .cloned()
+                        .or(err.agent.clone())
+                        .map(to_bus_error);
                     if write_json(&mut writer, "errors", &view).await.is_err() {
                         break;
                     }
@@ -760,14 +747,14 @@ fn open_client_watch() -> Result<wit_bindgen::StreamReader<Frame>, String> {
 }
 
 async fn write_json<T: Serialize>(
-    writer: &mut wit_bindgen::StreamWriter<Frame>,
+    writer: &mut wit_bindgen::StreamWriter<Result<Frame, BusError>>,
     head: &str,
     val: &T,
 ) -> Result<(), ()> {
     let Ok(frame) = Frame::json(head, val) else {
         return Ok(());
     };
-    if writer.write_one(frame).await.is_some() {
+    if writer.write_one(Ok(frame)).await.is_some() {
         Err(())
     } else {
         Ok(())
@@ -775,7 +762,7 @@ async fn write_json<T: Serialize>(
 }
 
 async fn write_agents(
-    writer: &mut wit_bindgen::StreamWriter<Frame>,
+    writer: &mut wit_bindgen::StreamWriter<Result<Frame, BusError>>,
     list: &[AgentInfo],
 ) -> Result<(), ()> {
     let views: Vec<AgentView> = list.iter().map(to_agent_view).collect();
@@ -783,7 +770,7 @@ async fn write_agents(
 }
 
 async fn write_narrators(
-    writer: &mut wit_bindgen::StreamWriter<Frame>,
+    writer: &mut wit_bindgen::StreamWriter<Result<Frame, BusError>>,
     list: &[NarratorInfo],
 ) -> Result<(), ()> {
     let views: Vec<NarratorView> = list.iter().map(to_narrator_view).collect();
@@ -791,14 +778,16 @@ async fn write_narrators(
 }
 
 async fn write_models(
-    writer: &mut wit_bindgen::StreamWriter<Frame>,
+    writer: &mut wit_bindgen::StreamWriter<Result<Frame, BusError>>,
     list: &[ModelEntry],
 ) -> Result<(), ()> {
     let views: Vec<ModelView> = list.iter().map(to_model_view).collect();
     write_json(writer, "models", &json!({ "views": views, "raw": list })).await
 }
 
-fn open_watch_row(input: Frame) -> Result<wit_bindgen::StreamReader<Frame>, String> {
+fn open_watch_row(
+    input: Frame,
+) -> Result<wit_bindgen::StreamReader<Result<Frame, BusError>>, BusError> {
     #[derive(Deserialize)]
     struct Req {
         agent_id: String,
@@ -812,11 +801,11 @@ fn open_watch_row(input: Frame) -> Result<wit_bindgen::StreamReader<Frame>, Stri
         let _ = tx_row.send(());
     });
     let mut history = client.history();
-    let (mut writer, reader) = wit_stream::new::<Frame>();
+    let (mut writer, reader) = wit_stream::new::<Result<Frame, BusError>>();
     crate::rt::spawn(async move {
         let _watched = watched;
         if writer
-            .write_one(Frame::new("tick", Vec::new()))
+            .write_one(Ok(Frame::new("tick", Vec::new())))
             .await
             .is_some()
         {
@@ -826,13 +815,13 @@ fn open_watch_row(input: Frame) -> Result<wit_bindgen::StreamReader<Frame>, Stri
             tokio::select! {
                 Some(()) = rx.recv() => {
                     while rx.try_recv().is_ok() {}
-                    if writer.write_one(Frame::new("tick", Vec::new())).await.is_some() {
+                    if writer.write_one(Ok(Frame::new("tick", Vec::new()))).await.is_some() {
                         break;
                     }
                 }
                 res = history.changed() => {
                     if res.is_err()
-                        || writer.write_one(Frame::new("tick", Vec::new())).await.is_some()
+                        || writer.write_one(Ok(Frame::new("tick", Vec::new()))).await.is_some()
                     {
                         break;
                     }
@@ -843,17 +832,17 @@ fn open_watch_row(input: Frame) -> Result<wit_bindgen::StreamReader<Frame>, Stri
     Ok(reader)
 }
 
-fn open_agents_stream() -> Result<wit_bindgen::StreamReader<Frame>, String> {
+fn open_agents_stream() -> Result<wit_bindgen::StreamReader<Result<Frame, BusError>>, BusError> {
     let client = current_client()?;
     let mut stream = client.agents.changes();
-    let (mut writer, reader) = wit_stream::new::<Frame>();
+    let (mut writer, reader) = wit_stream::new::<Result<Frame, BusError>>();
     crate::rt::spawn(async move {
         while let Some(item) = stream.next().await {
             let out = match item {
                 Ok(change) => Frame::json("ok", &change).unwrap_or_default(),
-                Err(err) => Frame::new("err", from_api_err(err).into_bytes()),
+                Err(err) => Frame::json("err", &from_api_err(err)).unwrap_or_default(),
             };
-            if writer.write_one(out).await.is_some() {
+            if writer.write_one(Ok(out)).await.is_some() {
                 break;
             }
         }
@@ -861,17 +850,19 @@ fn open_agents_stream() -> Result<wit_bindgen::StreamReader<Frame>, String> {
     Ok(reader)
 }
 
-fn open_prompts_stream(agent_id: String) -> Result<wit_bindgen::StreamReader<Frame>, String> {
+fn open_prompts_stream(
+    agent_id: String,
+) -> Result<wit_bindgen::StreamReader<Result<Frame, BusError>>, BusError> {
     let client = current_client()?;
     let mut stream = client.prompts.events(&agent_id);
-    let (mut writer, reader) = wit_stream::new::<Frame>();
+    let (mut writer, reader) = wit_stream::new::<Result<Frame, BusError>>();
     crate::rt::spawn(async move {
         while let Some(item) = stream.next().await {
             let out = match item {
                 Ok(frame) => Frame::json("ok", &frame).unwrap_or_default(),
-                Err(err) => Frame::new("err", from_api_err(err).into_bytes()),
+                Err(err) => Frame::json("err", &from_api_err(err)).unwrap_or_default(),
             };
-            if writer.write_one(out).await.is_some() {
+            if writer.write_one(Ok(out)).await.is_some() {
                 break;
             }
         }
@@ -879,7 +870,7 @@ fn open_prompts_stream(agent_id: String) -> Result<wit_bindgen::StreamReader<Fra
     Ok(reader)
 }
 
-async fn handle_command(command: Value) -> Result<String, String> {
+async fn handle_command(command: Value) -> Result<String, BusError> {
     let client = current_client()?;
     let kind = command["type"].as_str().unwrap_or_default();
     match kind {
@@ -1201,7 +1192,7 @@ async fn handle_command(command: Value) -> Result<String, String> {
     }
 }
 
-fn req_str<'a>(val: &'a Value, key: &str) -> Result<&'a str, String> {
+fn req_str<'a>(val: &'a Value, key: &str) -> Result<&'a str, BusError> {
     val[key]
         .as_str()
         .map(str::trim)
@@ -1209,7 +1200,7 @@ fn req_str<'a>(val: &'a Value, key: &str) -> Result<&'a str, String> {
         .ok_or_else(|| invalid_err(format!("`{key}` is needed")))
 }
 
-fn parse_prompt_content(command: &Value) -> Result<Vec<ContentBlock>, String> {
+fn parse_prompt_content(command: &Value) -> Result<Vec<ContentBlock>, BusError> {
     let text = command["text"].as_str().unwrap_or_default();
     let mut images = Vec::new();
     for image in command["attachments"].as_array().into_iter().flatten() {
@@ -1232,7 +1223,7 @@ struct FixtureCreateReq {
     inbox: Vec<InboxEntry>,
 }
 
-fn handle_fixture_create(input: Frame) -> Result<Frame, String> {
+fn handle_fixture_create(input: Frame) -> Result<Frame, BusError> {
     let req: FixtureCreateReq = input.decode()?;
     let conv = Conversation::from_records(&req.records).map_err(|e| e.to_string())?;
     if let Some(st) = &req.state {
@@ -1260,7 +1251,7 @@ fn handle_fixture_create(input: Frame) -> Result<Frame, String> {
     Frame::json("client.fixture.create", &summary)
 }
 
-fn handle_fixture_set_state(input: Frame) -> Result<Frame, String> {
+fn handle_fixture_set_state(input: Frame) -> Result<Frame, BusError> {
     #[derive(Deserialize)]
     struct Req {
         doc_id: u64,
@@ -1283,7 +1274,7 @@ fn handle_fixture_set_state(input: Frame) -> Result<Frame, String> {
     )
 }
 
-fn handle_fixture_slot_at(input: Frame) -> Result<Frame, String> {
+fn handle_fixture_slot_at(input: Frame) -> Result<Frame, BusError> {
     #[derive(Deserialize)]
     struct Req {
         doc_id: u64,

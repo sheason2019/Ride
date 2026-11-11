@@ -14,10 +14,11 @@ use crate::daemon::{
     WorkspaceOpenInit, agents, bundles, media, narrators, prompts, stories, tools,
 };
 use crate::ride::kernel::bus;
-use crate::ride::kernel::types::{Capability, ModuleTarget};
 use crate::rt::{HttpSseRequest, WireHttpRequest, WireHttpResponse, WireWsOpen};
 use crate::runtime::Ride;
-use crate::{Frame, ModuleManifest, wit_stream};
+use crate::{
+    BusError, CallContext, Capability, Frame, ModuleManifest, ModulePhase, ModuleTarget, wit_stream,
+};
 use base64::Engine;
 use futures::StreamExt;
 use serde_json::json;
@@ -45,29 +46,20 @@ static STATE: LazyLock<RwLock<Option<Arc<HostedDaemonState>>>> =
 static WS_INBOUND: LazyLock<Mutex<HashMap<String, UnboundedSender<String>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn daemon_state() -> Result<Arc<HostedDaemonState>, String> {
+fn daemon_state() -> Result<Arc<HostedDaemonState>, BusError> {
     STATE
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .clone()
-        .ok_or_else(|| "503:workspace not opened".to_string())
+        .ok_or_else(|| BusError::new("unavailable", "workspace not opened").with_status(503))
 }
 
 pub fn build_manifest() -> ModuleManifest {
     let mut provides = vec![
-        cap("service", "__ride_pump"),
-        cap("service", "workspace.open"),
-        cap("service", "http.handle"),
-        cap("service", "http.exec.auth"),
-        cap("service", "http.exec.line"),
-        cap("service", "http.exec.eof"),
-        cap("service", "http.ws"),
         cap("provider", "ai.stream"),
         cap("provider", "ai.openai_chat_complete"),
         cap("provider", "ai.openai_responses"),
         cap("provider", "ai.anthropic_messages"),
-        cap("service", "ai.configure"),
-        cap("service", "ai.api_types"),
     ];
     for name in crate::ai::provider_names() {
         provides.push(cap("provider", &format!("ai.provider.{name}")));
@@ -76,6 +68,18 @@ pub fn build_manifest() -> ModuleManifest {
         name: "ride-std".into(),
         version: "0.1.0".into(),
         target: ModuleTarget::Kernel,
+        phase: ModulePhase::Core,
+        routes: vec![
+            "__ride_pump".into(),
+            "workspace.open".into(),
+            "http.handle".into(),
+            "http.exec.auth".into(),
+            "http.exec.line".into(),
+            "http.exec.eof".into(),
+            "http.ws".into(),
+            "ai.configure".into(),
+            "ai.api_types".into(),
+        ],
         provides,
         subscribes: vec![
             "config.providers".into(),
@@ -93,7 +97,7 @@ fn cap(kind: &str, name: &str) -> Capability {
     }
 }
 
-pub async fn handle_call(target: String, input: Frame) -> Result<Frame, String> {
+pub async fn handle_call(target: String, input: Frame) -> Result<Frame, BusError> {
     match target.as_str() {
         "__ride_pump" => {
             crate::rt::pump_forever().await;
@@ -132,7 +136,7 @@ pub async fn handle_call(target: String, input: Frame) -> Result<Frame, String> 
             state
                 .auth
                 .authorize(&req.method, &req.headers)
-                .map_err(|reason| format!("401:{reason}"))?;
+                .map_err(BusError::unauthorized)?;
             Ok(Frame {
                 head: "ok".into(),
                 body: Vec::new(),
@@ -176,11 +180,13 @@ pub async fn handle_call(target: String, input: Frame) -> Result<Frame, String> 
                 body,
             })
         }
-        other => Err(format!("unknown ride-std service `{other}`")),
+        other => Err(BusError::not_found(format!(
+            "unknown ride-std service `{other}`"
+        ))),
     }
 }
 
-pub async fn handle_on_event(topic: String, event: Frame) -> Result<Frame, String> {
+pub async fn handle_on_event(topic: String, event: Frame) {
     match topic.as_str() {
         "config.providers" => {
             if let Ok(map) = serde_json::from_slice::<BTreeMap<String, ProviderConfig>>(&event.body)
@@ -207,13 +213,12 @@ pub async fn handle_on_event(topic: String, event: Frame) -> Result<Frame, Strin
         }
         _ => {}
     }
-    Ok(event)
 }
 
 pub async fn handle_open(
     target: String,
     input: Frame,
-) -> Result<wit_bindgen::StreamReader<Frame>, String> {
+) -> Result<wit_bindgen::StreamReader<Result<Frame, BusError>>, BusError> {
     if target == "http.ws" {
         let open_req: WireWsOpen =
             serde_json::from_slice(&input.body).map_err(|e| e.to_string())?;
@@ -222,10 +227,12 @@ pub async fn handle_open(
     if target.starts_with("ai.") {
         return open_ai_stream(&target, input).await;
     }
-    Err(format!("unknown ride-std stream `{target}`"))
+    Err(BusError::not_found(format!(
+        "unknown ride-std stream `{target}`"
+    )))
 }
 
-async fn open_workspace(init: WorkspaceOpenInit) -> Result<(), String> {
+async fn open_workspace(init: WorkspaceOpenInit) -> Result<(), BusError> {
     connection::set_host_identity(init.machine_code.clone(), init.host_os, init.host_arch);
     let paths = crate::daemon::RidePaths::new(init.config.home.clone());
     let root = paths.root().to_path_buf();
@@ -269,7 +276,7 @@ async fn dispatch_http(req: WireHttpRequest) -> ServerResponse {
         .unwrap_or_default();
     let state = match daemon_state() {
         Ok(s) => s,
-        Err(msg) => return ServerResponse::text(503, msg),
+        Err(msg) => return ServerResponse::text(503, msg.message),
     };
 
     // Public challenge-response auth endpoints
@@ -359,12 +366,14 @@ async fn dispatch_http(req: WireHttpRequest) -> ServerResponse {
     }
 }
 
-async fn open_ws(req: WireWsOpen) -> Result<wit_bindgen::StreamReader<Frame>, String> {
+async fn open_ws(
+    req: WireWsOpen,
+) -> Result<wit_bindgen::StreamReader<Result<Frame, BusError>>, BusError> {
     let state = daemon_state()?;
     state
         .auth
         .authorize("GET", &req.headers)
-        .map_err(|reason| format!("401:{reason}"))?;
+        .map_err(BusError::unauthorized)?;
 
     let (in_tx, in_rx) = unbounded_channel::<String>();
     let conn_id = req.conn_id.clone();
@@ -398,7 +407,7 @@ async fn open_ws(req: WireWsOpen) -> Result<wit_bindgen::StreamReader<Frame>, St
                 .await
                 .map_err(ServeError::into_ws_error)?
             } else {
-                return Err("404:not found".into());
+                return Err(BusError::not_found("not found"));
             }
         }
     };
@@ -408,7 +417,7 @@ async fn open_ws(req: WireWsOpen) -> Result<wit_bindgen::StreamReader<Frame>, St
         .unwrap_or_else(|e| e.into_inner())
         .insert(conn_id.clone(), in_tx);
 
-    let (mut writer, reader) = wit_stream::new::<Frame>();
+    let (mut writer, reader) = wit_stream::new::<Result<Frame, BusError>>();
     crate::rt::spawn(async move {
         let mut closed_probe = WS_INBOUND
             .lock()
@@ -422,7 +431,7 @@ async fn open_ws(req: WireWsOpen) -> Result<wit_bindgen::StreamReader<Frame>, St
                 head: "ws".into(),
                 body: text.into_bytes(),
             };
-            if writer.write_one(frame).await.is_some() {
+            if writer.write_one(Ok(frame)).await.is_some() {
                 break;
             }
             closed_probe = WS_INBOUND
@@ -441,7 +450,7 @@ async fn open_ws(req: WireWsOpen) -> Result<wit_bindgen::StreamReader<Frame>, St
 async fn open_ai_stream(
     target: &str,
     input: Frame,
-) -> Result<wit_bindgen::StreamReader<Frame>, String> {
+) -> Result<wit_bindgen::StreamReader<Result<Frame, BusError>>, BusError> {
     let req: ProviderStreamRequest =
         serde_json::from_slice(&input.body).map_err(|err| err.to_string())?;
     let provider_name = if !req.provider.is_empty() {
@@ -463,12 +472,25 @@ async fn open_ai_stream(
         body: serde_json::to_vec(&sse_req).map_err(|err| err.to_string())?,
     };
 
-    let (mut writer, reader) = wit_stream::new::<Frame>();
-    match bus::open("http.sse.stream".into(), req_frame.clone()).await {
+    let (mut writer, reader) = wit_stream::new::<Result<Frame, BusError>>();
+    match bus::open(
+        CallContext::default(),
+        "http.sse.stream".into(),
+        req_frame.clone(),
+    )
+    .await
+    {
         Ok(mut sse_reader) => {
             crate::rt::spawn(async move {
                 let mut calls = ToolCalls::default();
-                while let Some(frame) = sse_reader.next().await {
+                while let Some(item) = sse_reader.next().await {
+                    let frame = match item {
+                        Ok(frame) => frame,
+                        Err(err) => {
+                            let _ = writer.write_one(Err(err)).await;
+                            return;
+                        }
+                    };
                     let Ok(data) = String::from_utf8(frame.body) else {
                         continue;
                     };
@@ -480,7 +502,7 @@ async fn open_ai_stream(
                                         head: "delta".into(),
                                         body,
                                     };
-                                    if writer.write_one(out).await.is_some() {
+                                    if writer.write_one(Ok(out)).await.is_some() {
                                         return;
                                     }
                                 }
@@ -496,7 +518,7 @@ async fn open_ai_stream(
                             head: "delta".into(),
                             body,
                         };
-                        if writer.write_one(out).await.is_some() {
+                        if writer.write_one(Ok(out)).await.is_some() {
                             return;
                         }
                     }
@@ -504,7 +526,7 @@ async fn open_ai_stream(
             });
         }
         Err(_) => {
-            let resp = bus::call("http.sse".into(), req_frame).await?;
+            let resp = bus::call(CallContext::default(), "http.sse".into(), req_frame).await?;
             let raw_frames: Vec<String> =
                 serde_json::from_slice(&resp.body).map_err(|err| err.to_string())?;
             let deltas = protocol
@@ -517,7 +539,7 @@ async fn open_ai_stream(
                             head: "delta".into(),
                             body,
                         };
-                        if writer.write_one(out).await.is_some() {
+                        if writer.write_one(Ok(out)).await.is_some() {
                             return;
                         }
                     }

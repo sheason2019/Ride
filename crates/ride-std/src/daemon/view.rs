@@ -11,12 +11,12 @@ use serde_json::Value;
 
 use crate::ai::{ContentBlock, ToolResult};
 use crate::daemon::media::MediaStat;
-pub use crate::ride::kernel::types::{
+use crate::runtime::say::{TextSegment, split_say_segments};
+use crate::runtime::store::model::prompts;
+pub use crate::{
     AskAnswerView, AskOptionView, AskQuestionView, ChatImage, ChatPart, ChatRow, InboxLine,
     SenderView,
 };
-use crate::runtime::say::{TextSegment, split_say_segments};
-use crate::runtime::store::model::prompts;
 
 /// What content reads as on one line: its text, each image as `[image]`.
 fn blocks_text(blocks: &[ContentBlock]) -> String {

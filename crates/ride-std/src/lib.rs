@@ -44,17 +44,141 @@ wit_bindgen::generate!({
         serde::Deserialize,
     ],
     additional_type_attributes: {
-        "ride:kernel/types@0.1.0/menu-kind": [#[serde(rename_all = "snake_case")]],
         "ride:kernel/types@0.1.0/module-target": [#[serde(rename_all = "snake_case")]],
+        "ride:kernel/types@0.1.0/module-phase": [#[serde(rename_all = "snake_case")]],
     },
 });
 
-pub use ride::kernel::types::{
-    AgentView, AskAnswerView, AskOptionView, AskQuestionView, AttachmentInput, BundleManifest,
-    BundleTargets, Capability, ChatImage, ChatPart, ChatRow, ClientFailure, InboxLine, MenuAnswer,
-    MenuItem, MenuKind, ModelView, ModuleTarget, NarratorView, ResourceSnapshot, RowSlot,
-    SenderView, StreamErrorsView, WithdrawnView,
+mod ui_wit {
+    wit_bindgen::generate!({
+        path: "../ride-kernel/wit",
+        world: "ui-contract",
+        generate_all,
+        generate_unused_types: true,
+        additional_derives: [
+            PartialEq,
+            serde::Serialize,
+            serde::Deserialize,
+        ],
+        additional_type_attributes: {
+            "ride:kernel/ui@0.1.0/menu-kind": [#[serde(rename_all = "snake_case")]],
+        },
+    });
+}
+
+pub use ride::kernel::types::{Capability, ModulePhase, ModuleTarget};
+pub use ui_wit::ride::kernel::ui::{
+    AgentView, AskAnswerView, AskOptionView, AskQuestionView, AttachmentInput, ChatImage, ChatPart,
+    ChatRow, InboxLine, MenuAnswer, MenuItem, MenuKind, ModelView, NarratorView, ResourceSnapshot,
+    RowSlot, SenderView, WithdrawnView,
 };
+
+impl BusError {
+    pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+            status: None,
+            detail: None,
+        }
+    }
+
+    pub fn internal(message: impl Into<String>) -> Self {
+        Self::new("internal", message)
+    }
+
+    pub fn invalid(message: impl Into<String>) -> Self {
+        Self::new("invalid_request", message).with_status(400)
+    }
+
+    pub fn unauthorized(message: impl Into<String>) -> Self {
+        Self::new("unauthorized", message).with_status(401)
+    }
+
+    pub fn not_found(target: impl AsRef<str>) -> Self {
+        Self::new(
+            "not_found",
+            format!("no module provides `{}`", target.as_ref()),
+        )
+        .with_status(404)
+    }
+
+    pub fn trapped(module_name: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::new("module_trapped", message)
+            .with_status(500)
+            .with_detail(module_name)
+    }
+
+    pub fn with_status(mut self, status: u16) -> Self {
+        self.status = Some(status);
+        self
+    }
+
+    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    pub fn status(&self) -> Option<u16> {
+        self.status
+    }
+
+    pub fn reason(&self) -> String {
+        self.message.clone()
+    }
+
+    pub fn is_unreachable(&self) -> bool {
+        self.code == "daemon_unreachable"
+    }
+}
+
+impl From<String> for BusError {
+    fn from(message: String) -> Self {
+        Self::internal(message)
+    }
+}
+
+impl From<&str> for BusError {
+    fn from(message: &str) -> Self {
+        Self::internal(message)
+    }
+}
+
+impl Default for CallContext {
+    fn default() -> Self {
+        Self {
+            trace_id: String::new(),
+            caller: String::new(),
+            chain_id: 0,
+            chain_step: 0,
+            bag: Vec::new(),
+        }
+    }
+}
+
+impl CallContext {
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.bag
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    }
+
+    pub fn set(&mut self, key: impl Into<String>, val: impl Into<String>) {
+        let key = key.into();
+        let val = val.into();
+        if let Some(entry) = self.bag.iter_mut().find(|(k, _)| *k == key) {
+            entry.1 = val;
+        } else {
+            self.bag.push((key, val));
+        }
+    }
+
+    pub fn with(mut self, key: impl Into<String>, val: impl Into<String>) -> Self {
+        self.set(key, val);
+        self
+    }
+}
 
 impl Default for ResourceSnapshot {
     fn default() -> Self {
@@ -160,16 +284,16 @@ impl Frame {
         }
     }
 
-    pub fn json<T: serde::Serialize>(head: impl Into<String>, value: &T) -> Result<Self, String> {
-        let body = serde_json::to_vec(value).map_err(|err| err.to_string())?;
+    pub fn json<T: serde::Serialize>(head: impl Into<String>, value: &T) -> Result<Self, BusError> {
+        let body = serde_json::to_vec(value).map_err(|err| BusError::internal(err.to_string()))?;
         Ok(Self {
             head: head.into(),
             body,
         })
     }
 
-    pub fn decode<T: serde::de::DeserializeOwned>(&self) -> Result<SelfType<T>, String> {
-        serde_json::from_slice(&self.body).map_err(|err| err.to_string())
+    pub fn decode<T: serde::de::DeserializeOwned>(&self) -> Result<SelfType<T>, BusError> {
+        serde_json::from_slice(&self.body).map_err(|err| BusError::internal(err.to_string()))
     }
 }
 
@@ -185,7 +309,7 @@ impl Guest for StdComponent {
         }
     }
 
-    async fn call(target: String, input: Frame) -> Result<Frame, String> {
+    async fn call(_ctx: CallContext, target: String, input: Frame) -> Result<Frame, BusError> {
         if target.starts_with("client.")
             || (target == "__ride_pump" && ride::kernel::bus::host_target() == ModuleTarget::Client)
         {
@@ -196,9 +320,10 @@ impl Guest for StdComponent {
     }
 
     async fn open(
+        _ctx: CallContext,
         target: String,
         input: Frame,
-    ) -> Result<wit_bindgen::StreamReader<Frame>, String> {
+    ) -> Result<wit_bindgen::StreamReader<Result<Frame, BusError>>, BusError> {
         if target.starts_with("client.") {
             wasm_client::handle_open(target, input).await
         } else {
@@ -206,8 +331,8 @@ impl Guest for StdComponent {
         }
     }
 
-    async fn on_event(topic: String, event: Frame) -> Result<Frame, String> {
-        wasm_server::handle_on_event(topic, event).await
+    async fn on_event(_ctx: CallContext, topic: String, event: Frame) {
+        wasm_server::handle_on_event(topic, event).await;
     }
 }
 

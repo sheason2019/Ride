@@ -18,12 +18,12 @@ use uuid::Uuid;
 
 use super::sse::SseStream;
 use super::{ApiError, Failure};
-use crate::Frame;
 use crate::daemon::RidePaths;
 use crate::daemon::connection::{CONNECT_ID_HEADER, connect_id};
 use crate::daemon::credential::{ACCESS_TTL, SESSION_COOKIE, TokenIssuer};
 use crate::ride::kernel::bus;
 use crate::rt::{WireHttpRequest, WireHttpResponse, WireWsConnect};
+use crate::{CallContext, Frame};
 
 pub const MAX_SOCKET_FRAME_BYTES: usize = 1024 * 1024 * 1024;
 const RENEW_BEFORE: Duration = Duration::from_secs(60);
@@ -43,10 +43,14 @@ pub struct WsEgress {
 }
 
 impl WsEgress {
-    pub async fn send(&self, text: String) -> Result<(), String> {
-        bus::call("ws.send".into(), Frame::new(&self.ws_id, text.into_bytes()))
-            .await
-            .map(drop)
+    pub async fn send(&self, text: String) -> Result<(), crate::BusError> {
+        bus::call(
+            CallContext::default(),
+            "ws.send".into(),
+            Frame::new(&self.ws_id, text.into_bytes()),
+        )
+        .await
+        .map(drop)
     }
 }
 
@@ -133,11 +137,9 @@ impl Session {
             headers: headers.to_vec(),
             body_b64: base64::engine::general_purpose::STANDARD.encode(body.unwrap_or_default()),
         };
-        let req = Frame::json("http.fetch", &wire).map_err(ApiError::Transport)?;
-        let resp = bus::call("http.fetch".into(), req)
-            .await
-            .map_err(ApiError::Transport)?;
-        let decoded: WireHttpResponse = resp.decode().map_err(ApiError::Transport)?;
+        let req = Frame::json("http.fetch", &wire)?;
+        let resp = bus::call(CallContext::default(), "http.fetch".into(), req).await?;
+        let decoded: WireHttpResponse = resp.decode()?;
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(decoded.body_b64.as_bytes())
             .map_err(|e| ApiError::Transport(e.to_string()))?;
@@ -300,23 +302,14 @@ impl Session {
         let token = self.session_token()?;
         let url = self.socket_url(path);
         let headers = Self::signed_headers(&token);
-        let req =
-            Frame::json("ws.open", &WireWsConnect { url, headers }).map_err(ApiError::Other)?;
-        let mut reader = bus::open("ws.open".into(), req).await.map_err(|msg| {
-            if let Some((code_str, body)) = msg.split_once(':')
-                && let Ok(status) = code_str.parse::<u16>()
-            {
-                return ApiError::Api {
-                    status,
-                    failure: Failure::from_http(status, body),
-                };
-            }
-            ApiError::Other(msg)
-        })?;
+        let req = Frame::json("ws.open", &WireWsConnect { url, headers })?;
+        let mut reader = bus::open(CallContext::default(), "ws.open".into(), req)
+            .await
+            .map_err(ApiError::from)?;
         let first = reader
             .next()
             .await
-            .ok_or_else(|| ApiError::Other("socket closed before open".into()))?;
+            .ok_or_else(|| ApiError::Other("socket closed before open".into()))??;
         if first.head != "open" {
             return Err(ApiError::Other(
                 String::from_utf8_lossy(&first.body).into_owned(),
@@ -325,7 +318,14 @@ impl Session {
         let ws_id = String::from_utf8_lossy(&first.body).into_owned();
         let egress = WsEgress { ws_id };
         let stream = async_stream::stream! {
-            while let Some(frame) = reader.next().await {
+            while let Some(item) = reader.next().await {
+                let frame = match item {
+                    Ok(frame) => frame,
+                    Err(err) => {
+                        yield Err(ApiError::from(err));
+                        break;
+                    }
+                };
                 match frame.head.as_str() {
                     "text" => {
                         let Ok(text) = String::from_utf8(frame.body) else { continue };
@@ -393,7 +393,7 @@ impl Session {
                 if let Credential::Key(paths) = &session.credential
                     && (fresh || attempt % TAKEOVER_EVERY == 0)
                 {
-                    let _ = bus::call(
+                    let _ = bus::call(CallContext::default(),
                         "daemon.embedded".into(),
                         Frame::new(paths.root().to_string_lossy().into_owned(), Vec::new()),
                     )
@@ -418,13 +418,12 @@ impl Session {
             headers,
             body_b64: String::new(),
         };
-        let open_req = Frame::json("http.stream.open", &wire).map_err(ApiError::Transport)?;
-        let opened = bus::call("http.stream.open".into(), open_req)
-            .await
-            .map_err(ApiError::Transport)?;
+        let open_req = Frame::json("http.stream.open", &wire)?;
+        let opened = bus::call(CallContext::default(), "http.stream.open".into(), open_req).await?;
         let stream_id = opened.head;
         while let Some(Ok(chunk)) = chunks.next().await {
             if bus::call(
+                CallContext::default(),
                 "http.stream.chunk".into(),
                 Frame::new(&stream_id, chunk.to_vec()),
             )
@@ -434,10 +433,13 @@ impl Session {
                 break;
             }
         }
-        let resp = bus::call("http.stream.end".into(), Frame::new(&stream_id, Vec::new()))
-            .await
-            .map_err(ApiError::Transport)?;
-        let decoded: WireHttpResponse = resp.decode().map_err(ApiError::Transport)?;
+        let resp = bus::call(
+            CallContext::default(),
+            "http.stream.end".into(),
+            Frame::new(&stream_id, Vec::new()),
+        )
+        .await?;
+        let decoded: WireHttpResponse = resp.decode()?;
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(decoded.body_b64.as_bytes())
             .map_err(|e| ApiError::Transport(e.to_string()))?;

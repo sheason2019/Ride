@@ -2,8 +2,8 @@
 //! them in. Running one is a command like any other: it is written into the
 //! agent's store and answered there.
 
-pub use crate::ride::kernel::types::{MenuAnswer as Answer, MenuItem, MenuKind};
 use crate::runtime::slash::{Builtin, Command};
+pub use crate::{MenuAnswer as Answer, MenuItem, MenuKind};
 use serde::Serialize;
 
 /// The slash menu: help, the daemon's commands, then reload and exit. Help,
