@@ -1,8 +1,8 @@
 use crate::session::SessionInfo;
-use ride_daemon::DaemonClient;
-use ride_daemon::agents::{AgentInfo, ModelEntry};
-use ride_daemon::http::ApiError;
-use ride_runtime::InboxItem;
+use ride_std::DaemonClient;
+use ride_std::InboxItem;
+use ride_std::agents::{AgentInfo, ModelEntry};
+use ride_std::http::ApiError;
 
 use crossterm::event::{Event, EventStream, KeyEvent, KeyEventKind, MouseEvent, MouseEventKind};
 use futures::future::{self, BoxFuture, FutureExt};

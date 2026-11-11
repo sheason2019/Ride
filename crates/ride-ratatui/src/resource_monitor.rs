@@ -1,4 +1,5 @@
-use ride_daemon::health::{ResourceSampler, ResourceSnapshot, resource_line};
+use ride_kernel::host::ResourceSampler;
+use ride_std::health::{ResourceSnapshot, resource_line};
 use std::time::{Duration, Instant};
 
 pub const RESOURCE_REFRESH: Duration = Duration::from_secs(1);
@@ -31,7 +32,14 @@ impl ResourceMonitor {
             return;
         }
         self.last_refresh = Instant::now();
-        self.client = self.sampler.refresh();
+        let snap = self.sampler.refresh();
+        self.client = ResourceSnapshot {
+            pid: snap.pid,
+            process_cpu_pct: snap.process_cpu_pct,
+            process_mem_bytes: snap.process_mem_bytes,
+            host_cpu_pct: snap.host_cpu_pct,
+            host_mem_used_bytes: snap.host_mem_used_bytes,
+        };
         self.rebuild_line();
     }
 

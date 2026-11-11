@@ -1,4 +1,4 @@
-use ride_daemon::agents::{AgentInfo, time_label};
+use ride_std::agents::{AgentInfo, time_label};
 
 use ratatui::style::Style;
 use ratatui::text::Span;
@@ -45,8 +45,8 @@ impl AgentRow {
 #[cfg(test)]
 pub(crate) mod fixtures {
     use super::*;
-    use ride_runtime::Status;
-    use ride_runtime::store::model::agents;
+    use ride_std::Status;
+    use ride_std::store::model::agents;
 
     pub fn agent(id: &str, status: Status) -> AgentInfo {
         AgentInfo {
@@ -83,7 +83,7 @@ pub(crate) mod fixtures {
 mod tests {
     use super::fixtures::agent;
     use super::*;
-    use ride_runtime::Status;
+    use ride_std::Status;
 
     /// Each row as its left side, then ` | ` and its right side.
     fn rows_text(item: &Item) -> Vec<String> {

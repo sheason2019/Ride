@@ -44,7 +44,7 @@ struct ConnectArgs {
 
 #[derive(Debug, Args)]
 struct DaemonArgs {
-    #[arg(long, default_value_t = ride_daemon::DEFAULT_PORT)]
+    #[arg(long, default_value_t = ride_std::DEFAULT_PORT)]
     port: u16,
 
     /// Address to listen on. Behind a reverse proxy or frp, bind loopback.
@@ -58,6 +58,7 @@ struct DaemonArgs {
 
 impl Cli {
     pub async fn run(self) -> Result<(), Box<dyn std::error::Error>> {
+        ride_std::install_kernel_host!();
         match self.command.unwrap_or(Command::Connect(self.connect)) {
             Command::Connect(args) => Self::connect(args).await,
             Command::Daemon(args) => Self::daemon(args).await,
@@ -73,17 +74,17 @@ impl Cli {
     async fn sign_in(
         typed: &str,
     ) -> Result<(Option<String>, Option<String>), Box<dyn std::error::Error>> {
-        let url = ride_daemon::daemon_url(typed)?;
-        match ride_daemon::DaemonClient::probe(&url, None).await {
+        let url = ride_std::daemon_url(typed)?;
+        match ride_std::DaemonClient::probe(&url, None).await {
             Err(e) if e.status() == Some(401) => {}
             _ => return Ok((Some(url), None)),
         }
         // A stored token goes first: only one the daemon refuses for itself
         // — it expired — falls through to the secret, and one that cannot
         // be asked about (the daemon is away) is still the best to hold.
-        let home = ride_daemon::RidePaths::default().root().to_path_buf();
-        if let Some(token) = ride_daemon::credential::stored_token(&home, &url) {
-            match ride_daemon::DaemonClient::probe(&url, Some(&token)).await {
+        let home = ride_std::RidePaths::default().root().to_path_buf();
+        if let Some(token) = ride_std::credential::stored_token(&home, &url) {
+            match ride_std::DaemonClient::probe(&url, Some(&token)).await {
                 Err(e) if e.status() == Some(401) => {}
                 _ => return Ok((Some(url), Some(token))),
             }
@@ -92,22 +93,22 @@ impl Cli {
             Ok(secret) if !secret.is_empty() => secret,
             _ => rpassword::prompt_password(format!("Secret for {url}: "))?,
         };
-        let token = ride_daemon::DaemonClient::login(&url, &secret)
+        let token = ride_std::DaemonClient::login(&url, &secret)
             .await
             .map_err(|e| e.reason())?;
         // The sign-in outlives this run: the next connect, this machine's
         // GUI included, starts from it. One that cannot be written down is
         // no reason to drop the connection it was for.
-        let _ = ride_daemon::credential::remember_token(&home, &url, &token);
+        let _ = ride_std::credential::remember_token(&home, &url, &token);
         Ok((Some(url), Some(token)))
     }
 
     async fn reload() -> Result<(), Box<dyn std::error::Error>> {
-        let models = ride_daemon::DaemonClient::connect(None)
+        let models = ride_std::DaemonClient::connect(None)
             .agents
             .reload()
             .await?;
-        let summary = ride_daemon::agents::ModelEntry::summary(&models);
+        let summary = ride_std::agents::ModelEntry::summary(&models);
         println!("reloaded config.json: {summary}");
         Ok(())
     }
@@ -123,9 +124,9 @@ impl Cli {
     async fn daemon(args: DaemonArgs) -> Result<(), Box<dyn std::error::Error>> {
         let home = args
             .home
-            .unwrap_or_else(|| ride_daemon::RidePaths::default().root().to_path_buf());
-        let config = ride_daemon::DaemonConfig::load(home.clone())?;
-        let daemon = ride_daemon::Daemon::new(ride_daemon::DaemonConfig {
+            .unwrap_or_else(|| ride_std::RidePaths::default().root().to_path_buf());
+        let config = ride_std::DaemonConfig::load(home.clone())?;
+        let daemon = ride_std::Daemon::new(ride_std::DaemonConfig {
             home: home.clone(),
             bind: args.bind,
             port: args.port,

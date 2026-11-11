@@ -6,12 +6,12 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::Span;
 use ratatui::widgets::Paragraph;
-use ride_daemon::agents::ModelEntry;
+use ride_std::agents::ModelEntry;
 
 use crate::focus::Outcome;
 use crate::framed_list::{FramedList, Item, Row};
 use crate::theme::{BG, MUTED_FG, TEXT_FG};
-use ride_daemon::agents::token_count;
+use ride_std::agents::token_count;
 
 /// The most models shown at once; the rest scroll.
 const MAX_VISIBLE: usize = 10;

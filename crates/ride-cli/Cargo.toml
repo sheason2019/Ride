@@ -14,7 +14,8 @@ path = "src/main.rs"
 # daemon/transport lives in `ride-daemon`.
 clap = { version = "4", features = ["derive"] }
 rpassword = "7"
-ride-daemon = { path = "../ride-daemon" }
+ride-kernel = { path = "../ride-kernel" }
+ride-std = { path = "../ride-std" }
 ride-ratatui = { path = "../ride-ratatui" }
 
 [dependencies.tokio]

@@ -11,12 +11,12 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Alignment, Constraint};
 use ratatui::widgets::Paragraph;
-use ride_daemon::agents::{AgentInfo, ModelEntry};
-use ride_daemon::commands::{self, MenuKind};
-use ride_daemon::http::ApiError;
-use ride_daemon::narrators::NarratorInfo;
-use ride_daemon::{DaemonClient, Failure, StreamErrors};
-use ride_kernel::ContentBlock;
+use ride_std::ContentBlock;
+use ride_std::agents::{AgentInfo, ModelEntry};
+use ride_std::commands::{self, MenuKind};
+use ride_std::http::ApiError;
+use ride_std::narrators::NarratorInfo;
+use ride_std::{DaemonClient, Failure, StreamErrors};
 use std::io::stdout;
 use std::time::Duration;
 
@@ -100,9 +100,8 @@ pub struct App {
 
 impl App {
     fn new(client: DaemonClient, agent: Option<AgentInfo>) -> Self {
-        // The working directory and branch are this machine's only: a remote
-        // daemon's are not known here.
-        let local = ride_daemon::is_loopback(client.url());
+        ride_std::install_kernel_host!();
+        let local = ride_std::is_loopback(client.url());
         let pending_model = agent.as_ref().and_then(|a| a.record.model.clone());
         let mut app = Self {
             chat: Chat::new(client.history()),
@@ -251,8 +250,8 @@ impl App {
     pub fn busy_label(&self) -> Option<&'static str> {
         match self.chat.state() {
             Some(state) => match state {
-                ride_runtime::Status::Answering => Some("answering"),
-                ride_runtime::Status::Compacting => Some("compacting"),
+                ride_std::Status::Answering => Some("answering"),
+                ride_std::Status::Compacting => Some("compacting"),
                 _ => None,
             },
             None => self
@@ -361,11 +360,10 @@ async fn start_session(
     token: Option<String>,
     agent_ref: Option<&str>,
 ) -> Result<App, Box<dyn std::error::Error>> {
-    // A URL is a complete destination; only no URL at all means this
-    // machine's embedded daemon.
+    ride_std::install_kernel_host!();
     let empty = url.as_deref().is_none_or(str::is_empty);
     let local = if empty {
-        Some(ride_daemon::Daemon::embedded().await?)
+        Some(ride_std::Daemon::embedded().await?)
     } else {
         None
     };
@@ -1017,7 +1015,7 @@ fn handle_action(app: &mut App, act: ActionResult) {
                 app.client = client;
                 app.session = session;
                 // The machine's cwd and branch are only the local daemon's.
-                let local = ride_daemon::is_loopback(app.client.url());
+                let local = ride_std::is_loopback(app.client.url());
                 app.cwd_display = if local { cwd_display() } else { String::new() };
                 app.git_branch = if local { git_branch() } else { None };
                 app.picker = AgentPicker::default();
@@ -1224,7 +1222,7 @@ fn content_of(
     staged: &[crate::composer::attachments::StagedAttachment],
 ) -> Result<Vec<ContentBlock>, String> {
     let images = crate::composer::attachments::payloads(staged).map_err(|e| e.to_string())?;
-    Ok(ride_runtime::prompt_blocks(submitted, &images))
+    Ok(ride_std::prompt_blocks(submitted, &images))
 }
 
 fn request_interrupt(app: &App, bus: &BusHandle) {
@@ -1276,7 +1274,7 @@ fn send_slash(app: &App, line: String, bus: &BusHandle) {
     };
     let client = app.client.clone();
     let agent_id = session.id().to_string();
-    let Some((name, args)) = ride_runtime::slash::parse(&line) else {
+    let Some((name, args)) = ride_std::slash::parse(&line) else {
         return;
     };
     let args = args.to_string();
@@ -1286,12 +1284,12 @@ fn send_slash(app: &App, line: String, bus: &BusHandle) {
             // A summary is a turn the agent takes in, so it waits in the
             // inbox the way a message does.
             "compact" => client.prompts.compact(&agent_id).await,
-            "models" => match ride_runtime::slash::first_arg(&args) {
+            "models" => match ride_std::slash::first_arg(&args) {
                 Some(model) => client.prompts.set_model(&agent_id, model).await,
                 None => Ok(()),
             },
             "effort" => {
-                let effort = ride_runtime::slash::first_arg(&args);
+                let effort = ride_std::slash::first_arg(&args);
                 let effort = match effort {
                     Some("default") | None => None,
                     other => other,
@@ -1301,7 +1299,7 @@ fn send_slash(app: &App, line: String, bus: &BusHandle) {
             // A new agent is a request of its own, and the listing changes
             // as the daemon writes it down.
             "new" => {
-                let name = ride_runtime::slash::first_arg(&args);
+                let name = ride_std::slash::first_arg(&args);
                 client
                     .agents
                     .create(name.unwrap_or("agent"), model.as_deref(), None)
@@ -1412,7 +1410,7 @@ fn dispatch_slash(app: &mut App, bus: &BusHandle) -> bool {
             None => app.set_client_error("The models are not read yet."),
         },
         MenuKind::Models if app.session.is_none() => {
-            if let Some(model) = ride_runtime::slash::first_arg(&answer.args) {
+            if let Some(model) = ride_std::slash::first_arg(&answer.args) {
                 app.pending_model = Some(model.to_string());
                 if app.chat.row_len() == 0 {
                     show_help_card(app);
@@ -1492,8 +1490,7 @@ fn switch_to_session(app: &mut App, session: SessionInfo) {
 
 #[cfg(test)]
 pub(crate) fn test_app() -> App {
-    let mut agent =
-        crate::agent_picker::agent_row::fixtures::agent("a1", ride_runtime::Status::Idle);
+    let mut agent = crate::agent_picker::agent_row::fixtures::agent("a1", ride_std::Status::Idle);
     agent.record.name = "alice".into();
     let mut app = App::new(DaemonClient::new("http://127.0.0.1:9"), Some(agent));
     app.cwd_display = String::new();
@@ -1505,7 +1502,7 @@ pub(crate) fn test_app() -> App {
 mod tests {
     use super::*;
     use crate::agent_picker::agent_row::fixtures::agent;
-    use ride_runtime::Status;
+    use ride_std::Status;
 
     #[tokio::test]
     async fn legacy_esc_prefix_merges_into_alt() {
@@ -1898,10 +1895,10 @@ mod tests {
 
         // The listing row still says idle; the document says a run is on.
         let mut app = test_app();
-        let replica = ride_daemon::prompts::history_of(&[fixtures::user(1, "one")]);
+        let replica = ride_std::prompts::history_of(&[fixtures::user(1, "one")]);
         replica
             .view()
-            .set_state(&ride_runtime::Status::Answering)
+            .set_state(&ride_std::Status::Answering)
             .unwrap();
         let (_, rx) = tokio::sync::watch::channel(Some(replica));
         app.chat = crate::chat::Chat::new(rx);
@@ -1910,10 +1907,7 @@ mod tests {
 
         // The run ends in the document, and the badge follows it there.
         let replica = app.chat.replica().clone().expect("a copy");
-        replica
-            .view()
-            .set_state(&ride_runtime::Status::Idle)
-            .unwrap();
+        replica.view().set_state(&ride_std::Status::Idle).unwrap();
         assert!(!app.is_agent_busy());
         assert_eq!(app.busy_label(), None);
     }

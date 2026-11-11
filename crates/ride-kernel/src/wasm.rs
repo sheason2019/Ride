@@ -879,10 +879,11 @@ mod host {
     use std::pin::Pin;
     use std::task::{Context, Poll};
     use wasmtime::component::{
-        Accessor, Component, Destination, HasSelf, Linker, Source, StreamConsumer, StreamProducer,
-        StreamReader, StreamResult,
+        Accessor, Component, Destination, HasSelf, Linker, ResourceTable, Source, StreamConsumer,
+        StreamProducer, StreamReader, StreamResult,
     };
     use wasmtime::{Config, Engine, Store, StoreContextMut};
+    use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
     pub mod bindings {
         wasmtime::component::bindgen!({
@@ -946,9 +947,45 @@ mod host {
 
     pub struct HostState {
         bus: Bus,
+        wasi: WasiCtx,
+        table: ResourceTable,
+    }
+
+    impl WasiView for HostState {
+        fn ctx(&mut self) -> WasiCtxView<'_> {
+            WasiCtxView {
+                ctx: &mut self.wasi,
+                table: &mut self.table,
+            }
+        }
     }
 
     impl HostState {
+        fn new(bus: Bus) -> Self {
+            let mut builder = WasiCtxBuilder::new();
+            builder
+                .allow_blocking_current_thread(true)
+                .inherit_env()
+                .inherit_stdout()
+                .inherit_stderr();
+            for (host, guest) in [
+                ("/var", "/var"),
+                ("/tmp", "/tmp"),
+                ("/etc", "/etc"),
+                ("/", "/"),
+                (".", "."),
+            ] {
+                if Path::new(host).is_dir() {
+                    let _ = builder.preopened_dir(host, guest, FsPerms::ReadWrite);
+                }
+            }
+            Self {
+                bus,
+                wasi: builder.build(),
+                table: ResourceTable::new(),
+            }
+        }
+
         fn bus<T>(accessor: &Accessor<T, HasSelf<Self>>) -> Bus {
             accessor.with(|mut access| access.get().bus.clone())
         }
@@ -1060,6 +1097,7 @@ mod host {
     #[derive(Clone)]
     pub struct WasmRuntime {
         engine: Engine,
+        component_cache: Arc<std::sync::Mutex<std::collections::HashMap<u64, Component>>>,
     }
 
     impl Default for WasmRuntime {
@@ -1074,7 +1112,10 @@ mod host {
             config.wasm_component_model(true);
             config.wasm_component_model_async(true);
             let engine = Engine::new(&config).map_err(|err| err.to_string())?;
-            Ok(Self { engine })
+            Ok(Self {
+                engine,
+                component_cache: Arc::default(),
+            })
         }
 
         pub fn bare() -> Self {
@@ -1096,21 +1137,65 @@ mod host {
             bytes: impl AsRef<[u8]>,
         ) -> Result<WasmModule, String> {
             let raw = bytes.as_ref();
-            let encoded = if wasmparser::Parser::is_core_wasm(raw) {
-                Some(
-                    wit_component::ComponentEncoder::default()
-                        .validate(true)
-                        .module(raw)
-                        .map_err(|err| err.to_string())?
-                        .encode()
-                        .map_err(|err| err.to_string())?,
-                )
-            } else {
-                None
+            let hash = {
+                use std::hash::{Hash, Hasher};
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                raw.hash(&mut hasher);
+                hasher.finish()
             };
-            let component_bytes = encoded.as_deref().unwrap_or(raw);
-            let component =
-                Component::new(&self.engine, component_bytes).map_err(|err| err.to_string())?;
+            let component = {
+                let mut cache = self
+                    .component_cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if let Some(comp) = cache.get(&hash).cloned() {
+                    comp
+                } else {
+                    let cwasm_path =
+                        std::env::temp_dir().join(format!("ride-wasm-v50-{hash:016x}.cwasm"));
+                    let comp = if raw.len() > 256 * 1024
+                        && cwasm_path.is_file()
+                        && let Ok(loaded) =
+                            unsafe { Component::deserialize_file(&self.engine, &cwasm_path) }
+                    {
+                        loaded
+                    } else {
+                        let encoded = if wasmparser::Parser::is_core_wasm(raw) {
+                            let mut encoder = wit_component::ComponentEncoder::default();
+                            encoder
+                                .validate(true)
+                                .module(raw)
+                                .map_err(|err| err.to_string())?;
+                            if imports_wasip1(raw) {
+                                encoder
+                                    .adapter(
+                                        wasi_preview1_component_adapter_provider::WASI_SNAPSHOT_PREVIEW1_ADAPTER_NAME,
+                                        wasi_preview1_component_adapter_provider::WASI_SNAPSHOT_PREVIEW1_REACTOR_ADAPTER,
+                                    )
+                                    .map_err(|err| err.to_string())?;
+                            }
+                            Some(encoder.encode().map_err(|err| err.to_string())?)
+                        } else {
+                            None
+                        };
+                        let component_bytes = encoded.as_deref().unwrap_or(raw);
+                        let comp = Component::new(&self.engine, component_bytes)
+                            .map_err(|err| err.to_string())?;
+                        if raw.len() > 256 * 1024
+                            && let Ok(serialized) = comp.serialize()
+                        {
+                            let tmp =
+                                cwasm_path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
+                            if std::fs::write(&tmp, serialized).is_ok() {
+                                let _ = std::fs::rename(&tmp, &cwasm_path);
+                            }
+                        }
+                        comp
+                    };
+                    cache.insert(hash, comp.clone());
+                    comp
+                }
+            };
             let dummy_orch = Orchestrator::for_target(expected);
             let wit_manifest = futures::executor::block_on(async {
                 let (mut store, instance) = self.instantiate(&component, dummy_orch.bus()).await?;
@@ -1130,8 +1215,7 @@ mod host {
                 runtime: self.clone(),
                 component,
                 manifest,
-                state: Arc::new(tokio::sync::Mutex::new(None)),
-                events: Arc::new(RwLock::new(Vec::new())),
+                actor: std::sync::Mutex::new(None),
             })
         }
 
@@ -1212,14 +1296,55 @@ mod host {
             bus: Bus,
         ) -> Result<(Store<HostState>, bindings::Module), String> {
             let mut linker = Linker::new(&self.engine);
+            wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(|err| err.to_string())?;
             bindings::Module::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
                 .map_err(|err| err.to_string())?;
-            let mut store = Store::new(&self.engine, HostState { bus });
+            let mut store = Store::new(&self.engine, HostState::new(bus));
             let instance = bindings::Module::instantiate_async(&mut store, component, &linker)
                 .await
                 .map_err(|err| err.to_string())?;
             Ok((store, instance))
         }
+    }
+
+    fn imports_wasip1(raw: &[u8]) -> bool {
+        for payload in wasmparser::Parser::new(0).parse_all(raw).flatten() {
+            if let wasmparser::Payload::ImportSection(reader) = payload {
+                for import in reader.into_imports().flatten() {
+                    if import.module == "wasi_snapshot_preview1" {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    enum WasmCommand {
+        Call {
+            bus: Bus,
+            target: String,
+            input: Frame,
+            reply: tokio::sync::oneshot::Sender<Result<Frame, String>>,
+        },
+        Open {
+            bus: Bus,
+            target: String,
+            input: Frame,
+            tx: UnboundedSender<Result<Frame, String>>,
+            ready: tokio::sync::oneshot::Sender<Result<(), String>>,
+        },
+        OnEvent {
+            bus: Bus,
+            topic: String,
+            event: Frame,
+            reply: tokio::sync::oneshot::Sender<Result<Frame, String>>,
+        },
+    }
+
+    struct ActorHandle {
+        tx: UnboundedSender<WasmCommand>,
+        _abort: AbortOnDrop,
     }
 
     struct AbortOnDrop(tokio::task::AbortHandle);
@@ -1230,34 +1355,151 @@ mod host {
         }
     }
 
-    /// A compiled WASIp3 component implementing `ride:kernel/module@0.1.0`.
+    /// A compiled WASIp3 component implementing `ride:kernel/module@0.1.0`,
+    /// backed by a single persistent `Store::run_concurrent` event loop.
     pub struct WasmModule {
         runtime: WasmRuntime,
         component: Component,
         manifest: ModuleManifest,
-        state: Arc<tokio::sync::Mutex<Option<(Store<HostState>, bindings::Module)>>>,
-        events: Arc<RwLock<Vec<(String, Frame)>>>,
+        actor: std::sync::Mutex<Option<ActorHandle>>,
     }
 
     impl WasmModule {
-        async fn with_instance<F, R>(&self, bus: &Bus, f: F) -> Result<R, String>
-        where
-            F: for<'a> FnOnce(
-                &'a mut Store<HostState>,
-                &'a bindings::Module,
-            ) -> BoxFuture<'a, Result<R, String>>,
-        {
-            let mut guard = self.state.lock().await;
-            if guard.is_none() {
-                *guard = Some(
-                    self.runtime
-                        .instantiate(&self.component, bus.clone())
-                        .await?,
-                );
+        fn sender(&self, bus: &Bus) -> UnboundedSender<WasmCommand> {
+            let mut guard = self.actor.lock().expect("wasm actor lock");
+            if let Some(handle) = guard.as_ref()
+                && !handle.tx.is_closed()
+            {
+                return handle.tx.clone();
             }
-            let (store, instance) = guard.as_mut().expect("wasm module instantiated");
-            store.data_mut().bus = bus.clone();
-            f(store, instance).await
+            let (tx, mut rx) = mpsc::unbounded_channel::<WasmCommand>();
+            let runtime = self.runtime.clone();
+            let component = self.component.clone();
+            let init_bus = bus.clone();
+            let has_pump = self
+                .manifest
+                .provides
+                .iter()
+                .any(|cap| cap.name == "__ride_pump");
+            let abort = tokio::spawn(async move {
+                let Ok((mut store, instance)) = runtime.instantiate(&component, init_bus).await
+                else {
+                    return;
+                };
+                let instance = Arc::new(instance);
+                let _ = store
+                    .run_concurrent(async move |accessor| {
+                        if has_pump {
+                            let inst = instance.clone();
+                            let _ = accessor.spawn(async move |acc| {
+                                let _ = inst
+                                    .call_call(
+                                        acc,
+                                        "__ride_pump".into(),
+                                        to_wit_frame(Frame::empty()),
+                                    )
+                                    .await;
+                                Ok(())
+                            });
+                        }
+                        while let Some(cmd) = rx.recv().await {
+                            match cmd {
+                                WasmCommand::Call {
+                                    bus,
+                                    target,
+                                    input,
+                                    reply,
+                                } => {
+                                    accessor.with(|mut access| access.get().bus = bus);
+                                    let inst = instance.clone();
+                                    let _ = accessor.spawn(async move |acc| {
+                                        let res = inst
+                                            .call_call(acc, target, to_wit_frame(input))
+                                            .await
+                                            .map_err(|err| err.to_string())
+                                            .and_then(|inner| inner)
+                                            .map(from_wit_frame);
+                                        let _ = reply.send(res);
+                                        Ok(())
+                                    });
+                                }
+                                WasmCommand::Open {
+                                    bus,
+                                    target,
+                                    input,
+                                    tx,
+                                    ready,
+                                } => {
+                                    accessor.with(|mut access| access.get().bus = bus);
+                                    let inst = instance.clone();
+                                    let _ = accessor.spawn(async move |acc| {
+                                        let opened = inst
+                                            .call_open(acc, target, to_wit_frame(input))
+                                            .await
+                                            .map_err(|err| err.to_string())
+                                            .and_then(|inner| inner);
+                                        match opened {
+                                            Ok(reader) => {
+                                                let (done_tx, done_rx) =
+                                                    tokio::sync::oneshot::channel();
+                                                let piped = acc
+                                                    .with(|mut access| {
+                                                        reader.pipe(
+                                                            &mut access,
+                                                            FrameConsumer {
+                                                                tx: tx.clone(),
+                                                                _done: done_tx,
+                                                            },
+                                                        )
+                                                    })
+                                                    .map_err(|err| err.to_string());
+                                                match piped {
+                                                    Ok(()) => {
+                                                        let _ = ready.send(Ok(()));
+                                                        let _ = done_rx.await;
+                                                    }
+                                                    Err(err) => {
+                                                        let _ = ready.send(Err(err));
+                                                    }
+                                                }
+                                            }
+                                            Err(err) => {
+                                                let _ = ready.send(Err(err));
+                                            }
+                                        }
+                                        Ok(())
+                                    });
+                                }
+                                WasmCommand::OnEvent {
+                                    bus,
+                                    topic,
+                                    event,
+                                    reply,
+                                } => {
+                                    accessor.with(|mut access| access.get().bus = bus);
+                                    let inst = instance.clone();
+                                    let _ = accessor.spawn(async move |acc| {
+                                        let res = inst
+                                            .call_on_event(acc, topic, to_wit_frame(event))
+                                            .await
+                                            .map_err(|err| err.to_string())
+                                            .and_then(|inner| inner)
+                                            .map(from_wit_frame);
+                                        let _ = reply.send(res);
+                                        Ok(())
+                                    });
+                                }
+                            }
+                        }
+                    })
+                    .await;
+            })
+            .abort_handle();
+            *guard = Some(ActorHandle {
+                tx: tx.clone(),
+                _abort: AbortOnDrop(abort),
+            });
+            tx
         }
     }
 
@@ -1272,24 +1514,22 @@ mod host {
             target: &str,
             input: Frame,
         ) -> BoxFuture<'_, Result<Frame, String>> {
+            let sender = self.sender(bus);
             let bus = bus.clone();
             let target = target.to_string();
             Box::pin(async move {
-                self.with_instance(&bus, |store, instance| {
-                    Box::pin(async move {
-                        let out = store
-                            .run_concurrent(async |accessor| {
-                                instance
-                                    .call_call(accessor, target, to_wit_frame(input))
-                                    .await
-                            })
-                            .await
-                            .map_err(|err| err.to_string())?
-                            .map_err(|err| err.to_string())??;
-                        Ok(from_wit_frame(out))
+                let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+                sender
+                    .send(WasmCommand::Call {
+                        bus,
+                        target,
+                        input,
+                        reply: reply_tx,
                     })
-                })
-                .await
+                    .map_err(|_| "wasm module actor stopped".to_string())?;
+                reply_rx
+                    .await
+                    .map_err(|_| "wasm module call cancelled".to_string())?
             })
         }
 
@@ -1299,58 +1539,27 @@ mod host {
             target: &str,
             input: Frame,
         ) -> BoxFuture<'_, Result<BoxStream<'static, Result<Frame, String>>, String>> {
-            let runtime = self.runtime.clone();
-            let component = self.component.clone();
-            let replay = self.events.read().expect("events lock").clone();
+            let sender = self.sender(bus);
             let bus = bus.clone();
             let target = target.to_string();
             Box::pin(async move {
-                let (mut store, instance) = runtime.instantiate(&component, bus).await?;
                 let (tx, rx) = mpsc::unbounded_channel();
-                let handle = tokio::spawn(async move {
-                    let pipe_tx = tx.clone();
-                    let outcome = store
-                        .run_concurrent(async move |accessor| {
-                            for (topic, event) in replay {
-                                let _ = instance
-                                    .call_on_event(accessor, topic, to_wit_frame(event))
-                                    .await;
-                            }
-                            let reader = instance
-                                .call_open(accessor, target, to_wit_frame(input))
-                                .await
-                                .map_err(|err| err.to_string())??;
-                            let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-                            accessor
-                                .with(|mut access| {
-                                    reader.pipe(
-                                        &mut access,
-                                        FrameConsumer {
-                                            tx: pipe_tx,
-                                            _done: done_tx,
-                                        },
-                                    )
-                                })
-                                .map_err(|err| err.to_string())?;
-                            let _ = done_rx.await;
-                            Ok::<(), String>(())
-                        })
-                        .await;
-                    match outcome {
-                        Ok(Ok(())) => {}
-                        Ok(Err(err)) => {
-                            let _ = tx.send(Err(err));
-                        }
-                        Err(err) => {
-                            let _ = tx.send(Err(err.to_string()));
-                        }
-                    }
-                })
-                .abort_handle();
-                let guard = AbortOnDrop(handle);
-                Ok(stream::unfold((rx, guard), |(mut rx, guard)| async move {
+                let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+                sender
+                    .send(WasmCommand::Open {
+                        bus,
+                        target,
+                        input,
+                        tx,
+                        ready: ready_tx,
+                    })
+                    .map_err(|_| "wasm module actor stopped".to_string())?;
+                ready_rx
+                    .await
+                    .map_err(|_| "wasm module open cancelled".to_string())??;
+                Ok(stream::unfold(rx, |mut rx| async move {
                     let item = rx.recv().await?;
-                    Some((item, (rx, guard)))
+                    Some((item, rx))
                 })
                 .boxed())
             })
@@ -1362,32 +1571,22 @@ mod host {
             topic: &str,
             event: Frame,
         ) -> BoxFuture<'_, Result<Frame, String>> {
-            {
-                let mut guard = self.events.write().expect("events lock");
-                if let Some(existing) = guard.iter_mut().find(|(t, _)| t == topic) {
-                    existing.1 = event.clone();
-                } else {
-                    guard.push((topic.to_string(), event.clone()));
-                }
-            }
+            let sender = self.sender(bus);
             let bus = bus.clone();
             let topic = topic.to_string();
             Box::pin(async move {
-                self.with_instance(&bus, |store, instance| {
-                    Box::pin(async move {
-                        let out = store
-                            .run_concurrent(async |accessor| {
-                                instance
-                                    .call_on_event(accessor, topic, to_wit_frame(event))
-                                    .await
-                            })
-                            .await
-                            .map_err(|err| err.to_string())?
-                            .map_err(|err| err.to_string())??;
-                        Ok(from_wit_frame(out))
+                let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+                sender
+                    .send(WasmCommand::OnEvent {
+                        bus,
+                        topic,
+                        event,
+                        reply: reply_tx,
                     })
-                })
-                .await
+                    .map_err(|_| "wasm module actor stopped".to_string())?;
+                reply_rx
+                    .await
+                    .map_err(|_| "wasm module event cancelled".to_string())?
             })
         }
     }

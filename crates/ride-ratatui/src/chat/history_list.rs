@@ -8,11 +8,11 @@ use crate::chat::tool_card::ToolView;
 use crate::chat::user_prompt;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ride_daemon::prompts::Replica;
-use ride_daemon::view::{self, ChatPart, ChatRow};
-use ride_kernel::{Role, ToolResult};
-use ride_runtime::store::model::prompts;
-use ride_runtime::{Prompt, State};
+use ride_std::prompts::Replica;
+use ride_std::store::model::prompts;
+use ride_std::view::{self, ChatPart, ChatRow};
+use ride_std::{Prompt, State};
+use ride_std::{Role, ToolResult};
 
 use crate::text::{
     CONTENT_PAD, LEAD, blank_line, body_width, lead_span, with_edge, with_lead, wrapped,
@@ -99,7 +99,7 @@ pub struct HistoryList {
     first_loaded: usize,
     /// Extra lines requested above `first_loaded` by an upward scroll.
     extra_above: usize,
-    doc_view: Option<ride_runtime::Conversation>,
+    doc_view: Option<ride_std::Conversation>,
     /// Ordered visible rows in `first_loaded..total` with their line ranges and rendered buffers:
     /// keyed by the row's place in the document's order, which only ever
     /// grows or loses its tail — a key stays the row's while it lives.
@@ -545,7 +545,7 @@ fn ensure_slot_rendered(
     total: usize,
     width: usize,
     is_story: bool,
-    sizes: &HashMap<String, ride_daemon::media::MediaStat>,
+    sizes: &HashMap<String, ride_std::media::MediaStat>,
     kinds: &HashMap<String, &'static str>,
     avatars: &HashMap<String, String>,
     folds: &Folds<'_>,
@@ -980,8 +980,8 @@ fn notice_lines(text: &str, width: usize) -> RenderedRow {
 pub(crate) mod fixtures {
     use super::*;
     use chrono::{DateTime, Utc};
-    use ride_kernel::ContentBlock;
-    use ride_runtime::store::model::prompts;
+    use ride_std::ContentBlock;
+    use ride_std::store::model::prompts;
     use uuid::Uuid;
 
     /// A stable test id: uuid order follows the number.
@@ -1019,7 +1019,7 @@ pub(crate) mod fixtures {
     }
 
     pub fn provider(role: Role, content: Vec<ContentBlock>) -> Prompt {
-        Prompt::Provider(ride_kernel::Prompt { role, content })
+        Prompt::Provider(ride_std::kernel_types::Prompt { role, content })
     }
 
     /// `record`, still being written.
@@ -1033,16 +1033,16 @@ pub(crate) mod fixtures {
 mod tests {
     use super::fixtures::*;
     use super::*;
-    use ride_kernel::{ContentBlock, ToolCall};
-    use ride_runtime::store::model::prompts;
-    use ride_runtime::{Notice, Sender, SenderInfo};
+    use ride_std::store::model::prompts;
+    use ride_std::{ContentBlock, ToolCall};
+    use ride_std::{Notice, Sender, SenderInfo};
 
     /// The id of the answer being written.
     const WRITING: u128 = 99;
 
     fn history(records: &[prompts::Model], answer: &str) -> Replica {
         if answer.is_empty() {
-            return ride_daemon::prompts::history_of(records);
+            return ride_std::prompts::history_of(records);
         }
         let writing = with_answer(assistant(WRITING, vec![]), answer);
         history_with(records, &writing)
@@ -1054,7 +1054,7 @@ mod tests {
     fn history_with(records: &[prompts::Model], writing: &prompts::Model) -> Replica {
         let mut all = records.to_vec();
         all.push(writing.clone());
-        ride_daemon::prompts::history_of(&all)
+        ride_std::prompts::history_of(&all)
     }
 
     /// The answer being written, with `answer` its words so far.
@@ -1123,7 +1123,7 @@ mod tests {
                 input: serde_json::json!({ "command": "echo hi" }),
             })],
         );
-        let outcome = ride_daemon::tools::BashOutcome {
+        let outcome = ride_std::tools::BashOutcome {
             exit_code: 0,
             stdout: "hi\n".into(),
             stderr: String::new(),
@@ -1190,7 +1190,7 @@ mod tests {
                 input: serde_json::json!({ "command": "echo hi" }),
             })],
         );
-        let outcome = ride_daemon::tools::BashOutcome {
+        let outcome = ride_std::tools::BashOutcome {
             exit_code: 0,
             stdout: "done\n".into(),
             stderr: String::new(),
@@ -1331,7 +1331,7 @@ mod tests {
     }
 
     fn thinking(text: &str) -> ContentBlock {
-        ContentBlock::Thinking(ride_kernel::Thinking {
+        ContentBlock::Thinking(ride_std::Thinking {
             text: text.into(),
             signature: None,
         })
@@ -1417,10 +1417,8 @@ mod tests {
         assert!(all_text(&buf).contains("initial continuation"));
         assert!(buf.toggle_thinking_at(0));
         rebuild(&mut buf, &history);
-        history = ride_daemon::prompts::history_of(&[assistant(
-            1,
-            vec![thinking("initial continuation")],
-        )]);
+        history =
+            ride_std::prompts::history_of(&[assistant(1, vec![thinking("initial continuation")])]);
         rebuild(&mut buf, &history);
         assert!(!all_text(&buf).contains("initial"));
         assert!(buf.toggle_thinking_at(0));
@@ -1477,7 +1475,7 @@ mod tests {
                 ));
             }
         }
-        let replica = ride_daemon::prompts::history_of(&records);
+        let replica = ride_std::prompts::history_of(&records);
         let mut buf = HistoryList::default();
         // Cold open with a 30-line viewport: only the tail rows needed to fill
         // the viewport are decoded from Loro, leaving earlier rows untouched.

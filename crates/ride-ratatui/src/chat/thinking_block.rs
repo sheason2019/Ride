@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use ratatui::text::Line;
-use ride_daemon::view::ChatPart;
+use ride_std::view::ChatPart;
 
 use crate::component::{compile, thinking_node};
 use crate::text::format_elapsed;

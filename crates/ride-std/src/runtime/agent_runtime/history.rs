@@ -1,0 +1,541 @@
+//! An agent's history as it is kept: its conversation, one Loro document per
+//! agent under the agent's own directory. The conversation is the whole
+//! truth — there is no head to point at it, so a rewind ends it at a record
+//! and a fork copies what it holds up to one.
+//!
+//! Every read is taken from the document, oldest first. The document is
+//! linear: a record's place is the one before it in the list, and what came
+//! after a rewind is gone.
+
+use super::conversation::Conversation;
+use super::prompt;
+use crate::kernel_types::Usage;
+use crate::runtime::error::RideError;
+use crate::runtime::store::model::prompts;
+use serde::{Deserialize, Serialize};
+use std::ops::Deref;
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+
+/// What an agent's requests were counted, added up: each none where no
+/// request reported it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Spent {
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub cache_read_tokens: Option<u64>,
+    pub cache_write_tokens: Option<u64>,
+}
+
+impl Spent {
+    /// Adds in what one request was counted.
+    pub fn add(&mut self, usage: Usage) {
+        fn add(total: &mut Option<u64>, count: Option<u32>) {
+            if let Some(count) = count {
+                *total = Some(total.unwrap_or(0) + u64::from(count));
+            }
+        }
+        add(&mut self.input_tokens, usage.input_tokens);
+        add(&mut self.output_tokens, usage.output_tokens);
+        add(&mut self.cache_read_tokens, usage.cache_read_tokens);
+        add(&mut self.cache_write_tokens, usage.cache_write_tokens);
+    }
+}
+
+/// The history of one agent.
+#[derive(Clone)]
+pub struct History {
+    agent_id: String,
+    conversation: Conversation,
+}
+
+impl Deref for History {
+    type Target = Conversation;
+
+    fn deref(&self) -> &Self::Target {
+        &self.conversation
+    }
+}
+
+impl History {
+    /// The directory an agent's conversation is kept in, inside its own
+    /// directory.
+    pub(crate) fn conversation(home: &Path) -> PathBuf {
+        home.join("conversation")
+    }
+
+    /// Opens agent `agent_id`'s history, kept under `home`, or an empty one
+    /// if it has none yet.
+    pub async fn open(home: &Path, agent_id: &str) -> Result<Self, RideError> {
+        Ok(Self {
+            agent_id: agent_id.to_string(),
+            conversation: Conversation::open(Self::conversation(home)).await?,
+        })
+    }
+
+    /// Writes `snapshot` as the whole conversation kept under `home`: what an
+    /// import of a save leaves, its log, cast and self included.
+    pub(crate) async fn write_snapshot(home: &Path, snapshot: &[u8]) -> Result<(), RideError> {
+        Conversation::write_snapshot(Self::conversation(home), snapshot).await
+    }
+
+    /// The whole conversation as a document, history and all: what a client
+    /// that holds none reads. Exporting a long one is heavy, so it runs off
+    /// the runtime — a worker held here carries no stream frame until it
+    /// returns.
+    pub async fn snapshot(&self) -> Result<Vec<u8>, RideError> {
+        self.conversation.snapshot()
+    }
+
+    /// Takes the message `id` out of the conversation's inbox, without
+    /// waiting: what the take-in of it brings. The take-in cannot
+    /// wait on a disk write, so the write is kept the way a streaming
+    /// increment is; nothing taken out when there was no such entry.
+    pub fn inbox_taken(&self, id: &str) {
+        if let Err(err) = self.conversation.inbox_take_out(id) {
+            eprintln!(
+                "warning: agent {} could not take an inbox entry out: {err}",
+                self.agent_id
+            );
+        }
+    }
+
+    /// At most `limit` records of the conversation, oldest first: those just
+    /// before `before`, or the last ones without it.
+    pub async fn page(
+        &self,
+        before: Option<Uuid>,
+        limit: u32,
+    ) -> Result<Vec<prompts::Model>, RideError> {
+        let entries = self.conversation.entries();
+        let end = match before {
+            Some(record) => entries
+                .iter()
+                .position(|entry| entry.id == record)
+                .ok_or_else(|| self.unknown(record))?,
+            None => entries.len(),
+        };
+        let start = end.saturating_sub(limit as usize);
+        Ok(entries[start..end].to_vec())
+    }
+
+    /// What the agent goes on from: its conversation from the last compaction
+    /// on, or all of it before the first, oldest first.
+    pub(crate) async fn context(&self) -> Result<Vec<prompts::Model>, RideError> {
+        Ok(context_of(&self.conversation.entries()))
+    }
+
+    /// Adds `record` and makes it the conversation's end.
+    pub(crate) async fn insert(&self, record: prompts::Model) -> Result<(), RideError> {
+        self.conversation.append(&record).await
+    }
+
+    /// Writes `record`'s prompt, counts and state over the record of its id:
+    /// the answer being written.
+    pub(crate) async fn rewrite(&self, record: prompts::Model) -> Result<(), RideError> {
+        self.conversation.rewrite(&record).await
+    }
+
+    /// Adds the record `id`, sent by `sender`, after the end, and makes it
+    /// the end.
+    #[cfg(test)]
+    pub(crate) async fn append(
+        &self,
+        id: Uuid,
+        sender: Option<super::SenderInfo>,
+        prompt: super::Prompt,
+    ) -> Result<prompts::Model, RideError> {
+        let record = prompts::Model {
+            id,
+            parent_id: self.head().await?,
+            created_at: chrono::Utc::now(),
+            sender,
+            prompt,
+            input_tokens: None,
+            output_tokens: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            state: Default::default(),
+            thinking_started_at: None,
+            thinking_ended_at: None,
+        };
+        self.insert(record.clone()).await?;
+        Ok(record)
+    }
+
+    /// The record the conversation ends at.
+    #[cfg(test)]
+    pub(crate) async fn head(&self) -> Result<Option<Uuid>, RideError> {
+        let last = self.conversation.row_count().checked_sub(1);
+        Ok(last
+            .and_then(|at| self.conversation.record_at(at))
+            .map(|record| record.id))
+    }
+
+    pub(super) fn unknown(&self, record: Uuid) -> RideError {
+        RideError::UnknownRecord {
+            agent_id: self.agent_id.clone(),
+            id: record,
+        }
+    }
+}
+
+/// What an agent goes on from: from the last compaction on, or all of it
+/// before the first, oldest first.
+fn context_of(entries: &[prompts::Model]) -> Vec<prompts::Model> {
+    let start = entries.iter().rposition(prompt::compacts).unwrap_or(0);
+    entries[start..].to_vec()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::AgentRuntime;
+    use super::super::prompt::{Compaction, Prompt};
+    use super::*;
+    use crate::kernel_types::{ContentBlock, Role};
+    use crate::runtime::ride::Ride;
+    use std::sync::Arc;
+
+    async fn agent(ride: &Ride, name: &str) -> Arc<AgentRuntime> {
+        let id = ride.create_agent(name, None, None, None).await.unwrap().id;
+        ride.agent(&id).await.unwrap()
+    }
+
+    fn text(body: &str) -> Vec<ContentBlock> {
+        vec![ContentBlock::Text { text: body.into() }]
+    }
+
+    async fn append(agent: &AgentRuntime, prompt: Prompt) -> prompts::Model {
+        agent
+            .history()
+            .append(Uuid::now_v7(), None, prompt)
+            .await
+            .unwrap()
+    }
+
+    async fn push_as(agent: &AgentRuntime, role: Role, body: &str) -> prompts::Model {
+        let prompt = Prompt::Provider(crate::kernel_types::Prompt::new(role, text(body)));
+        append(agent, prompt).await
+    }
+
+    async fn push(agent: &AgentRuntime, body: &str) -> prompts::Model {
+        push_as(agent, Role::ToolResult, body).await
+    }
+
+    async fn chain(agent: &AgentRuntime) -> Vec<prompts::Model> {
+        agent.history().entries()
+    }
+
+    /// A workspace whose only model answers from an address nothing serves:
+    /// enough for a send to be taken in, whose run then fails.
+    async fn ride_with_a_model() -> Arc<Ride> {
+        let ride = Ride::bare().await;
+        let provider = crate::runtime::config::Provider {
+            endpoint: crate::kernel_types::ProviderConfig {
+                api_type: crate::kernel_types::ApiType::OpenAiChatComplete,
+                base_url: "http://127.0.0.1:1".into(),
+                api_key: "stub".into(),
+                auth_style: crate::kernel_types::AuthStyle::XApiKey,
+            },
+            models: [(
+                "stub-model".to_string(),
+                crate::runtime::config::Model::default(),
+            )]
+            .into(),
+        };
+        let mut config = crate::runtime::config::RideConfig::default();
+        config.providers.insert("stub".into(), provider);
+        ride.settings.reload(config);
+        ride
+    }
+
+    fn inbox_entry(n: u128, body: &str) -> super::super::InboxEntry {
+        super::super::InboxEntry {
+            id: Uuid::from_u128(n),
+            role: crate::kernel_types::Role::User,
+            control: None,
+            content: text(body),
+            sent_at: chrono::Utc::now(),
+            taken: None,
+            sender: None,
+        }
+    }
+
+    /// Appends `entry` to the agent's inbox the way a client does: a write on
+    /// a copy of its own, imported here as the update it exported.
+    async fn append_as_a_client(
+        agent: &AgentRuntime,
+        entry: &super::super::InboxEntry,
+    ) -> Result<(), crate::runtime::error::RideError> {
+        let view =
+            super::super::Conversation::open_snapshot(&agent.history().snapshot().await.unwrap())
+                .unwrap();
+        let update = view.inbox_append(entry).unwrap();
+        agent.history().apply_remote(&update).await
+    }
+
+    /// The take-in of a message under the entry's own id is the write
+    /// that takes the entry out of the document's inbox: the message is a
+    /// record from there on, and no pass of the daemon takes it in again.
+    #[tokio::test]
+    async fn a_take_in_takes_the_document_s_entry_out() {
+        let ride = ride_with_a_model().await;
+        let id = ride
+            .create_agent("alice", Some("stub-model"), None, None)
+            .await
+            .unwrap()
+            .id;
+        let alice = ride.agent(&id).await.unwrap();
+        let entry = inbox_entry(7, "hello");
+        append_as_a_client(&alice, &entry).await.unwrap();
+        assert_eq!(alice.history().inbox_entries(), [entry.clone()]);
+
+        // The daemon hands the message over under the entry's own id.
+        alice
+            .send_as(
+                super::super::InboxItem::Prompt(text("hello")),
+                None,
+                entry.id,
+            )
+            .await
+            .unwrap();
+
+        // The take-in takes the entry out. The run it starts fails on the
+        // address nothing serves, which is no part of what is checked here.
+        let gone = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !alice.history().inbox_entries().is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        assert!(gone.is_ok(), "the take-in took the entry out");
+    }
+
+    /// A message the agent will not take stays where it is, waiting for the
+    /// next
+    /// pass: the inbox is the truth of what has yet to be taken in.
+    #[tokio::test]
+    async fn a_message_the_agent_refuses_waits_to_be_sent() {
+        // No model anywhere in this workspace: the agent refuses.
+        let ride = Ride::bare().await;
+        let alice = agent(&ride, "alice").await;
+        let entry = inbox_entry(7, "hello");
+        append_as_a_client(&alice, &entry).await.unwrap();
+        assert_eq!(alice.history().inbox_entries(), [entry.clone()]);
+
+        assert!(
+            alice
+                .send_as(
+                    super::super::InboxItem::Prompt(text("hello")),
+                    None,
+                    entry.id,
+                )
+                .await
+                .is_err(),
+            "no model to run on"
+        );
+        assert_eq!(alice.history().inbox_entries(), [entry]);
+    }
+
+    #[tokio::test]
+    async fn an_answers_counts_are_kept_and_count_the_context_it_goes_on_from() {
+        let ride = Ride::bare().await;
+        let alice = agent(&ride, "alice").await;
+        let usage = crate::kernel_types::Usage {
+            input_tokens: Some(1200),
+            output_tokens: Some(30),
+            cache_read_tokens: Some(0),
+            cache_write_tokens: None,
+        };
+        let asked = push_as(&alice, Role::User, "hello").await;
+        let answer = prompts::Model {
+            id: Uuid::now_v7(),
+            parent_id: Some(asked.id),
+            created_at: chrono::Utc::now(),
+            sender: None,
+            prompt: Prompt::Provider(crate::kernel_types::Prompt::new(
+                Role::Assistant,
+                text("hi"),
+            )),
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            cache_read_tokens: usage.cache_read_tokens,
+            cache_write_tokens: usage.cache_write_tokens,
+            state: Default::default(),
+            thinking_started_at: None,
+            thinking_ended_at: None,
+        };
+        alice.history().insert(answer.clone()).await.unwrap();
+        push(&alice, "after").await;
+        assert_eq!(alice.context(), None, "the running agent never saw it");
+
+        // The counts the answer was sent with are the record's, read back off
+        // the chain it sits in.
+        let held = chain(&alice).await;
+        let kept = held
+            .iter()
+            .find(|record| record.id == answer.id)
+            .expect("the answer is a record");
+        assert_eq!(kept.usage(), Some(usage));
+    }
+
+    #[tokio::test]
+    async fn what_was_spent_adds_up_the_whole_chain_but_what_is_being_written() {
+        let ride = Ride::bare().await;
+        let alice = agent(&ride, "alice").await;
+        assert_eq!(alice.history().spent(), Spent::default());
+        let counted = |input, cache_read, state| {
+            let id = Uuid::now_v7();
+            move |parent_id| prompts::Model {
+                id,
+                parent_id,
+                created_at: chrono::Utc::now(),
+                sender: None,
+                prompt: Prompt::Provider(crate::kernel_types::Prompt::new(
+                    Role::Assistant,
+                    text("a"),
+                )),
+                input_tokens: Some(input),
+                output_tokens: None,
+                cache_read_tokens: cache_read,
+                cache_write_tokens: None,
+                state,
+                thinking_started_at: None,
+                thinking_ended_at: None,
+            }
+        };
+        let asked = push_as(&alice, Role::User, "hi").await;
+        let first = counted(100, Some(900), super::super::State::Done)(Some(asked.id));
+        alice.history().insert(first.clone()).await.unwrap();
+        let cut = counted(10, None, super::super::State::Cut)(Some(first.id));
+        alice.history().insert(cut.clone()).await.unwrap();
+        let writing = counted(1, Some(1), super::super::State::Writing)(Some(cut.id));
+        alice.history().insert(writing).await.unwrap();
+
+        let spent = alice.history().spent();
+        assert_eq!(spent.input_tokens, Some(110));
+        assert_eq!(spent.cache_read_tokens, Some(900));
+        assert_eq!(spent.output_tokens, None, "none was reported");
+    }
+
+    #[tokio::test]
+    async fn an_answer_streams_into_the_document_as_it_is_written() {
+        use crate::kernel_types::{PromptDelta, Thinking, ToolCall};
+        use serde_json::json;
+
+        let ride = Ride::bare().await;
+        let alice = agent(&ride, "alice").await;
+        let asked = push_as(&alice, Role::User, "ask").await;
+        let answer = prompts::Model {
+            id: Uuid::now_v7(),
+            parent_id: Some(asked.id),
+            created_at: chrono::Utc::now(),
+            sender: None,
+            prompt: Prompt::Provider(crate::kernel_types::Prompt::new(Role::Assistant, vec![])),
+            input_tokens: None,
+            output_tokens: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            state: super::super::State::Writing,
+            thinking_started_at: None,
+            thinking_ended_at: None,
+        };
+        let history = alice.history();
+        // The row joins as being written: what streams in from here on is
+        // its content.
+        history.insert(answer.clone()).await.unwrap();
+        for delta in [
+            PromptDelta::Text("hel".into()),
+            PromptDelta::Text("lo".into()),
+            PromptDelta::Thinking(Thinking {
+                text: "why".into(),
+                signature: Some("sig".into()),
+            }),
+            PromptDelta::ToolCallStop(ToolCall {
+                id: "c1".into(),
+                name: "bash".into(),
+                input: json!({}),
+            }),
+            PromptDelta::Text("again".into()),
+        ] {
+            assert!(history.draft_apply(&delta).unwrap());
+        }
+        history
+            .draft_thinking(None, Some(chrono::Utc::now()))
+            .unwrap();
+
+        let snapshot = history.snapshot().await.unwrap();
+        let view = crate::runtime::agent_runtime::Conversation::open_snapshot(&snapshot).unwrap();
+        let last = view.row_count().checked_sub(1).expect("a place");
+        let draft = view.record_at(last).expect("the answer is there");
+        assert_eq!(draft.id, answer.id);
+        assert_eq!(draft.state, super::super::State::Writing);
+        assert_eq!(
+            draft.prompt,
+            Prompt::Provider(crate::kernel_types::Prompt::new(
+                Role::Assistant,
+                vec![
+                    ContentBlock::Text {
+                        text: "hello".into()
+                    },
+                    ContentBlock::Thinking(Thinking {
+                        text: "why".into(),
+                        signature: Some("sig".into()),
+                    }),
+                    ContentBlock::ToolCall(ToolCall {
+                        id: "c1".into(),
+                        name: "bash".into(),
+                        input: json!({}),
+                    }),
+                    ContentBlock::Text {
+                        text: "again".into()
+                    },
+                ],
+            ))
+        );
+        assert!(draft.thinking_ended_at.is_some());
+
+        // The answer settles: what it streamed is the record it is.
+        let mut settled = draft.clone();
+        settled.state = super::super::State::Done;
+        history.rewrite(settled).await.unwrap();
+        let after = history.snapshot().await.unwrap();
+        let view = crate::runtime::agent_runtime::Conversation::open_snapshot(&after).unwrap();
+        let written = view.record_at(view.row_count() - 1).unwrap();
+        assert_eq!(written.state, super::super::State::Done);
+        assert_eq!(written.prompt, draft.prompt, "what streamed is kept");
+    }
+
+    #[tokio::test]
+    async fn the_context_starts_at_the_last_compaction() {
+        let ride = Ride::bare().await;
+        let alice = agent(&ride, "alice").await;
+        let first = push(&alice, "one").await;
+        let context = alice.history().context().await.unwrap();
+        assert_eq!(context, std::slice::from_ref(&first));
+
+        let compaction = Prompt::Compaction(Compaction {
+            content: text("summary"),
+        });
+        let summary = append(&alice, compaction).await;
+        let after = push(&alice, "two").await;
+        let context = alice.history().context().await.unwrap();
+        assert_eq!(context, [summary, after]);
+    }
+
+    #[tokio::test]
+    async fn a_summary_rewritten_cut_is_no_place_the_context_starts() {
+        let ride = Ride::bare().await;
+        let alice = agent(&ride, "alice").await;
+        let first = push(&alice, "one").await;
+        let compaction = Prompt::Compaction(Compaction {
+            content: text("half a sum"),
+        });
+        let mut cut = append(&alice, compaction).await;
+        cut.state = super::super::State::Cut;
+        alice.history().rewrite(cut.clone()).await.unwrap();
+        let after = push(&alice, "two").await;
+        let context = alice.history().context().await.unwrap();
+        assert_eq!(context, [first, cut, after]);
+    }
+}

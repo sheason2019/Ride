@@ -109,8 +109,8 @@ mod tests {
     use super::*;
     use crate::chat::history_list::HistoryList;
     use crate::chat::history_list::{Rows, fixtures};
-    use ride_daemon::prompts::Replica;
-    use ride_runtime::store::model::prompts;
+    use ride_std::prompts::Replica;
+    use ride_std::store::model::prompts;
 
     fn msg(id: u128, text: &str) -> prompts::Model {
         fixtures::user(id, text)
@@ -130,15 +130,15 @@ mod tests {
     }
 
     fn history_of(records: &[prompts::Model], answer: &str) -> Replica {
-        let history = ride_daemon::prompts::history_of(records);
+        let history = ride_std::prompts::history_of(records);
         if !answer.is_empty() {
             let mut record = fixtures::assistant(99, vec![]);
-            if let ride_runtime::Prompt::Provider(prompt) = &mut record.prompt {
-                prompt.content.push(ride_kernel::ContentBlock::Text {
+            if let ride_std::Prompt::Provider(prompt) = &mut record.prompt {
+                prompt.content.push(ride_std::ContentBlock::Text {
                     text: answer.into(),
                 });
             }
-            record.state = ride_runtime::State::Writing;
+            record.state = ride_std::State::Writing;
         }
         history
     }

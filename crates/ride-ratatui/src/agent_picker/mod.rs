@@ -3,7 +3,7 @@ use crossterm::event::{KeyCode, KeyEvent};
 use std::cell::Cell;
 
 use ratatui::text::Line;
-use ride_daemon::agents::AgentInfo;
+use ride_std::agents::AgentInfo;
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -459,8 +459,8 @@ mod tests {
 
     use crate::app::test_app;
     use agent_row::fixtures::agent;
-    use ride_daemon::agents::AgentChange;
-    use ride_runtime::Status;
+    use ride_std::Status;
+    use ride_std::agents::AgentChange;
 
     #[tokio::test]
     async fn the_picker_lists_a_new_agent_row_under_the_agents() {
@@ -547,11 +547,11 @@ mod key_tests {
         assert!(picker.confirm().is_some());
     }
 
-    fn listed_agent(id: &str, work: &str) -> ride_daemon::agents::AgentInfo {
+    fn listed_agent(id: &str, work: &str) -> ride_std::agents::AgentInfo {
         let status = if work == "idle" {
-            ride_runtime::Status::Idle
+            ride_std::Status::Idle
         } else {
-            ride_runtime::Status::Answering
+            ride_std::Status::Answering
         };
         agent_row::fixtures::agent(id, status)
     }

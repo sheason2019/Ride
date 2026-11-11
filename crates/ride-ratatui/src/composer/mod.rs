@@ -11,9 +11,9 @@ use crate::paste_burst::CharDecision;
 use crate::theme::*;
 use crate::ui;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ride_daemon::commands::{self, Menu};
-use ride_kernel::{ContentBlock, ImageSource};
-use ride_runtime::InboxItem;
+use ride_std::InboxItem;
+use ride_std::commands::{self, Menu};
+use ride_std::{ContentBlock, ImageSource};
 use std::time::Instant;
 use unicode_width::UnicodeWidthStr;
 
@@ -486,7 +486,7 @@ impl Composer {
     /// prompt's text, its images staged again; a compaction as the command
     /// that asks for one.
     pub fn take_back(&mut self, item: InboxItem) -> Result<(), attachments::AttachmentError> {
-        let text = ride_daemon::view::take_back_line(&item).text;
+        let text = ride_std::view::take_back_line(&item).text;
         if !text.is_empty() {
             self.insert(&text);
         }
@@ -791,7 +791,7 @@ mod regression_tests {
         let mut e = Composer::default();
         e.insert("/");
         // Every command matches a bare slash, and the count rides under them.
-        let offered = ride_runtime::slash::commands()
+        let offered = ride_std::slash::commands()
             .len()
             .min(SLASH_MAX_ROWS as usize);
         assert_eq!(
@@ -916,7 +916,7 @@ mod key_tests {
     /// badge reads, and it is the status' own shape said as one flag.
     fn mark_busy(app: &mut crate::app::App) {
         if let Some(crate::session::SessionInfo::Agent(agent)) = app.session.as_mut() {
-            agent.status = ride_runtime::Status::Answering;
+            agent.status = ride_std::Status::Answering;
             agent.busy = true;
         }
     }

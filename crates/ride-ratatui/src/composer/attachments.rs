@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 /// The cap the domain reads attachments under, in bytes.
-const MAX_IMAGE_BYTES: usize = ride_runtime::MAX_MEDIA_BYTES;
+const MAX_IMAGE_BYTES: usize = ride_std::MAX_MEDIA_BYTES;
 
 /// Why an image could not be staged as an attachment.
 #[derive(Debug, thiserror::Error)]
@@ -81,7 +81,7 @@ fn media_type_for(path: &Path) -> Result<String, AttachmentError> {
     let mut head = [0u8; 256];
     let mut file = std::fs::File::open(path)?;
     let read = file.read(&mut head)?;
-    ride_runtime::image_type(&head[..read])
+    ride_std::image_type(&head[..read])
         .map(str::to_string)
         .ok_or(AttachmentError::UnsupportedImage)
 }

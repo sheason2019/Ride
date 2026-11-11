@@ -148,7 +148,7 @@ mod tests {
         use crate::chat::history_list::fixtures;
 
         let mut app = test_app();
-        let history = ride_daemon::prompts::history_of(&[
+        let history = ride_std::prompts::history_of(&[
             fixtures::user(1, "first message"),
             fixtures::user(2, "second message"),
             fixtures::user(3, "third message"),
@@ -245,13 +245,13 @@ mod tests {
         use crate::chat::history_list::fixtures;
 
         let mut app = test_app();
-        let replica = ride_daemon::prompts::history_of(&[fixtures::user(1, "sent")]);
+        let replica = ride_std::prompts::history_of(&[fixtures::user(1, "sent")]);
         let view = replica.view().clone();
-        view.inbox_append(&ride_runtime::InboxEntry {
+        view.inbox_append(&ride_std::InboxEntry {
             id: uuid::Uuid::from_u128(9),
-            role: ride_kernel::Role::User,
+            role: ride_std::Role::User,
             control: None,
-            content: vec![ride_kernel::ContentBlock::Text {
+            content: vec![ride_std::ContentBlock::Text {
                 text: "waiting".into(),
             }],
             sent_at: chrono::Utc::now(),

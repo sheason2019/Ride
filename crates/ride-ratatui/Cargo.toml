@@ -25,13 +25,7 @@ uuid = { version = "1", features = ["v4"] }
 crossterm = { version = "0.29", features = ["event-stream"] }
 # `rt` is for `#[tokio::test]`; the app itself only needs sync/time/macros.
 tokio = { version = "1", features = ["sync", "time", "macros", "rt"] }
-# The domain object this UI drives. `ride-runtime` never depends back, so the
-# edge is one-way and `ride-flutter` can sit beside this crate talking to
-# `ride-runtime` itself.
-ride-runtime = { path = "../ride-runtime" }
-# The transport host: HTTP/SSE client + machine runtime. The UI consumes its
-# public API only; it does not own the daemon.
-ride-daemon = { path = "../ride-daemon" }
+ride-std = { path = "../ride-std" }
 [target.'cfg(target_os = "macos")'.dependencies]
 # Direct pasteboard access for raw image bytes in the editor.
 objc2 = "0.6"

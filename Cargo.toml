@@ -1,11 +1,7 @@
 [workspace]
 members = [
     "crates/ride-kernel",
-    "crates/ride-ai",
-    "crates/ride-daemon",
-    "crates/ride-agent",
-
-    "crates/ride-runtime",
+    "crates/ride-std",
     "crates/ride-ratatui",
     "crates/ride-cli",
     "crates/ride-flutter/rust",
@@ -20,3 +16,12 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+
+[profile.test.package.wasmtime]
+opt-level = 2
+
+[profile.test.package.cranelift-codegen]
+opt-level = 2
+
+[profile.test.package.wit-component]
+opt-level = 2

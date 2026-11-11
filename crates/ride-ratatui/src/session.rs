@@ -1,5 +1,5 @@
-use ride_daemon::agents::AgentInfo;
-use ride_daemon::narrators::NarratorInfo;
+use ride_std::agents::AgentInfo;
+use ride_std::narrators::NarratorInfo;
 
 /// The kind of an existing conversation. A new session always creates an
 /// agent.

@@ -6,7 +6,7 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::Span;
 use ratatui::widgets::Paragraph;
-use ride_daemon::narrators::NarratorInfo;
+use ride_std::narrators::NarratorInfo;
 
 use crate::focus::{AppMode, Outcome};
 use crate::framed_list::{FramedList, Item, Row};
@@ -145,7 +145,7 @@ pub(crate) mod fixtures {
     pub fn narrator(id: &str) -> NarratorInfo {
         let created_at = chrono::DateTime::from_timestamp_millis(0).unwrap();
         NarratorInfo {
-            record: ride_runtime::store::model::agents::Model {
+            record: ride_std::store::model::agents::Model {
                 id: id.into(),
                 name: id.into(),
                 model: Some("test-model".into()),
@@ -154,11 +154,11 @@ pub(crate) mod fixtures {
                 parent_id: None,
                 description: None,
                 avatar: None,
-                role: ride_runtime::store::model::agents::NARRATOR_ROLE.into(),
+                role: ride_std::store::model::agents::NARRATOR_ROLE.into(),
                 story_id: Some(id.into()),
                 archived: false,
             },
-            story: ride_runtime::store::model::stories::Model {
+            story: ride_std::store::model::stories::Model {
                 id: id.into(),
                 name: id.into(),
                 description: Some("A curious traveller".into()),
@@ -168,7 +168,7 @@ pub(crate) mod fixtures {
                 published_at: Some(created_at.into()),
             },
             characters: vec![],
-            status: ride_runtime::Status::Idle,
+            status: ride_std::Status::Idle,
             busy: false,
             failed: None,
             interrupted: false,

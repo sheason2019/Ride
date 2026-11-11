@@ -73,7 +73,7 @@ pub fn forget_daemon(url: String) -> Result<String, Failure> {
 }
 
 fn root() -> PathBuf {
-    ride_daemon::RidePaths::default().root().to_path_buf()
+    ride_std::RidePaths::default().root().to_path_buf()
 }
 
 fn pref_path(root: &Path, name: &str) -> PathBuf {

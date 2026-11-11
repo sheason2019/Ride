@@ -6,6 +6,7 @@
 mod entry;
 mod error;
 mod event;
+pub mod host;
 mod module;
 mod types;
 pub mod wasm;

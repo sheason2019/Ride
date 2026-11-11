@@ -6,10 +6,10 @@ use std::sync::{Arc, Mutex};
 
 use crate::frb_generated::StreamSink;
 use flutter_rust_bridge::frb;
-use ride_daemon::DaemonClient;
-use ride_daemon::http::ApiError;
-use ride_daemon::view::{ChatImage, ChatPart, ChatRow, SenderView};
-use ride_kernel::ContentBlock;
+use ride_std::ContentBlock;
+use ride_std::DaemonClient;
+use ride_std::http::ApiError;
+use ride_std::view::{ChatImage, ChatPart, ChatRow, SenderView};
 use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
@@ -44,8 +44,8 @@ impl Failure {
     }
 }
 
-impl From<ride_daemon::Failure> for Failure {
-    fn from(failure: ride_daemon::Failure) -> Self {
+impl From<ride_std::Failure> for Failure {
+    fn from(failure: ride_std::Failure) -> Self {
         Self {
             code: failure.code,
             message: failure.message,
@@ -122,7 +122,8 @@ pub fn save_pref(name: String, value: String) -> Result<(), Failure> {
 /// them alone. First call wins; call it before the first daemon client.
 #[frb(sync)]
 pub fn declare_machine(identifier: String) {
-    ride_daemon::declare_machine(identifier);
+    ride_std::install_kernel_host!();
+    ride_std::declare_machine(identifier);
 }
 
 /// Puts `url` at the front of the daemon history; answers it as JSON.
@@ -141,13 +142,13 @@ pub fn forget_daemon(url: String) -> Result<String, Failure> {
 /// machine it names implies.
 #[frb(sync)]
 pub fn daemon_url(raw: String) -> Result<String, Failure> {
-    ride_daemon::daemon_url(&raw).map_err(Failure::invalid)
+    ride_std::daemon_url(&raw).map_err(Failure::invalid)
 }
 
 /// Whether `url` names this machine.
 #[frb(sync)]
 pub fn daemon_is_loopback(url: String) -> bool {
-    ride_daemon::is_loopback(&url)
+    ride_std::is_loopback(&url)
 }
 
 /// The token `url` was last issued, when this client keeps one.
@@ -158,11 +159,12 @@ pub fn daemon_token(url: String) -> Result<Option<String>, Failure> {
 
 /// Starts a GUI on a daemon: one embedded here when no URL is given.
 pub async fn start(url: Option<String>, token: Option<String>) -> Result<Gui, Failure> {
+    ride_std::install_kernel_host!();
     let base = match url {
         Some(url) if !url.is_empty() => url,
-        _ => ride_daemon::Daemon::embedded()
+        _ => ride_std::Daemon::embedded()
             .await
-            .map_err(|err| Failure::from(ride_daemon::Failure::from(err)))?,
+            .map_err(|err| Failure::from(ride_std::Failure::from(err)))?,
     };
     let client = match token {
         Some(token) if !token.is_empty() => DaemonClient::with_token(base, token),
@@ -181,15 +183,15 @@ pub async fn start(url: Option<String>, token: Option<String>) -> Result<Gui, Fa
     })
 }
 
-/// Whether a daemon answers at `url`, and whether `token` is accepted.
 pub async fn probe(url: String, token: Option<String>) -> Result<(), Failure> {
+    ride_std::install_kernel_host!();
     DaemonClient::probe(&url, token.as_deref())
         .await
         .map_err(|err| Failure::from(err.failure()))
 }
 
-/// The token a daemon at `url` issues for its secret.
 pub async fn login(url: String, secret: String) -> Result<String, Failure> {
+    ride_std::install_kernel_host!();
     DaemonClient::login(&url, &secret)
         .await
         .map_err(|err| Failure::from(err.failure()))
@@ -314,7 +316,7 @@ impl Gui {
     /// the same list the daemon refuses a save on.
     #[frb(sync)]
     pub fn config_issues(&self, config: String) -> Result<String, Failure> {
-        let config: ride_runtime::RideConfig = serde_json::from_str(&config)
+        let config: ride_std::RideConfig = serde_json::from_str(&config)
             .map_err(|err| Failure::invalid(format!("config: {err}")))?;
         serde_json::to_string(&config.issues()).map_err(|err| Failure::invalid(err.to_string()))
     }
@@ -323,7 +325,7 @@ impl Gui {
     /// offers.
     #[frb(sync)]
     pub fn efforts(&self) -> Vec<String> {
-        ride_kernel::Effort::ALL
+        ride_std::Effort::ALL
             .iter()
             .map(|effort| effort.name().to_string())
             .collect()
@@ -333,7 +335,7 @@ impl Gui {
     /// them, and the one a new provider starts on.
     #[frb(sync)]
     pub fn api_types(&self) -> Vec<String> {
-        ride_kernel::ApiType::ALL
+        ride_std::ApiType::ALL
             .iter()
             .map(|api| api.name().to_string())
             .collect()
@@ -341,19 +343,19 @@ impl Gui {
 
     #[frb(sync)]
     pub fn default_api_type(&self) -> String {
-        ride_kernel::ApiType::default().name().to_string()
+        ride_std::ApiType::default().name().to_string()
     }
 
     /// Whether `path` is a media path that stays under its owner.
     #[frb(sync)]
     pub fn media_ok(&self, path: String) -> bool {
-        ride_runtime::is_safe_relative(&path)
+        ride_std::is_safe_relative(&path)
     }
 
     /// The kinds a log entry of `scope` may have, in menu order.
     #[frb(sync)]
     pub fn log_kinds(&self, scope: String) -> Result<Vec<String>, Failure> {
-        let kinds = ride_runtime::LogScope::kinds_for(&scope)
+        let kinds = ride_std::LogScope::kinds_for(&scope)
             .ok_or_else(|| Failure::invalid(format!("unknown log scope `{scope}`")))?;
         Ok(kinds
             .into_iter()
@@ -365,7 +367,7 @@ impl Gui {
     /// screen offers while the name is being typed.
     #[frb(sync)]
     pub fn menu_matching(&self, input: String) -> String {
-        let menu = ride_daemon::commands::Menu::default();
+        let menu = ride_std::commands::Menu::default();
         serde_json::to_string(&menu.matching(&input)).expect("menu items are JSON")
     }
 
@@ -374,7 +376,7 @@ impl Gui {
     /// the line is no command line.
     #[frb(sync)]
     pub fn resolve_slash(&self, line: String, selected: u32) -> Option<String> {
-        let menu = ride_daemon::commands::Menu::default();
+        let menu = ride_std::commands::Menu::default();
         let answer = menu.answer(&line, selected as usize)?;
         Some(serde_json::to_string(&answer).expect("an answer is JSON"))
     }
@@ -556,7 +558,7 @@ impl Gui {
             }
             "control" => {
                 let id = self.agent()?;
-                let action: ride_runtime::ControlAction =
+                let action: ride_std::ControlAction =
                     serde_json::from_value(command["action"].clone())?;
                 inner.client.prompts.control(&id, action).await?;
                 Ok("{}".into())
@@ -567,8 +569,8 @@ impl Gui {
                 // A slash line names what a client does to its agent, so the
                 // client is what runs it: each command is the request it
                 // stands for, never a line sent to the daemon to read.
-                if let Some((name, args)) = ride_runtime::slash::parse(line) {
-                    let first = ride_runtime::slash::first_arg(args);
+                if let Some((name, args)) = ride_std::slash::parse(line) {
+                    let first = ride_std::slash::first_arg(args);
                     match name.as_str() {
                         // A summary is a turn the agent takes in.
                         "compact" => inner.client.prompts.compact(&id).await?,
@@ -661,11 +663,11 @@ impl Gui {
                 let kind = command["kind"]
                     .as_str()
                     .map(|kind| {
-                        ride_runtime::LogKind::parse(kind)
+                        ride_std::LogKind::parse(kind)
                             .ok_or_else(|| Failure::invalid(format!("unknown log kind `{kind}`")))
                     })
                     .transpose()?;
-                let filter = ride_runtime::LogFilter {
+                let filter = ride_std::LogFilter {
                     scope,
                     kind,
                     query: command["query"].as_str().map(str::to_string),
@@ -692,7 +694,7 @@ impl Gui {
                 Ok(json!({ "models": models }).to_string())
             }
             "save_config" => {
-                let patch: ride_runtime::RideConfigPatch =
+                let patch: ride_std::RideConfigPatch =
                     serde_json::from_value(command["config"].clone())?;
                 let models = inner.client.agents.save_config(&patch).await?;
                 Ok(json!({"models": models}).to_string())
@@ -785,8 +787,8 @@ fn emit_text(inner: &Inner, line: String) {
 }
 
 /// The log scope `name` names; a character scope carries `character`.
-fn log_scope(name: &str, character: Option<&str>) -> Result<ride_runtime::LogScope, Failure> {
-    ride_runtime::LogScope::parse(name, character).ok_or_else(|| {
+fn log_scope(name: &str, character: Option<&str>) -> Result<ride_std::LogScope, Failure> {
+    ride_std::LogScope::parse(name, character).ok_or_else(|| {
         Failure::invalid(match name {
             "character" => "a character log names a character".to_string(),
             other => format!("unknown log scope `{other}`"),
@@ -813,11 +815,11 @@ fn prompt_content(command: &Value) -> Result<Vec<ContentBlock>, Failure> {
         let data = required(image, "data")?;
         images.push((media_type.to_string(), data.to_string()));
     }
-    Ok(ride_runtime::prompt_blocks(text, &images))
+    Ok(ride_std::prompt_blocks(text, &images))
 }
 
-fn inbox_json(item: &ride_runtime::InboxItem) -> Value {
-    serde_json::to_value(ride_daemon::view::take_back_line(item)).unwrap_or(Value::Null)
+fn inbox_json(item: &ride_std::InboxItem) -> Value {
+    serde_json::to_value(ride_std::view::take_back_line(item)).unwrap_or(Value::Null)
 }
 
 // ---- the chat as a screen reads it ----
@@ -849,8 +851,7 @@ impl RowView {
     fn shaped(&self) -> Option<ChatRow> {
         let narrators = self.client.narrator_list();
         let held_narrators = narrators.borrow();
-        let avatars =
-            ride_daemon::view::conversation_avatars(&self.agent, held_narrators.as_deref())?;
+        let avatars = ride_std::view::conversation_avatars(&self.agent, held_narrators.as_deref())?;
         let history = self.client.history();
         let held = history.borrow();
         self.client
