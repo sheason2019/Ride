@@ -1,6 +1,7 @@
 //! The file calls: read, write, edit, grep and glob, each with its input and
 //! its outcome.
 
+use crate::host_fs::unmap_host_path;
 use base64::Engine;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -242,14 +243,14 @@ pub fn resolve(cwd: Option<&Path>, path: &str) -> Result<PathBuf, FileError> {
         return Ok(path.to_path_buf());
     };
     if !cwd.is_dir() {
-        return Err(FileError::MissingDir(cwd.to_path_buf()));
+        return Err(FileError::MissingDir(unmap_host_path(cwd)));
     }
     Ok(cwd.join(path))
 }
 
 fn missing(path: &Path, err: std::io::Error) -> FileError {
     if err.kind() == std::io::ErrorKind::NotFound {
-        FileError::Missing(path.to_path_buf())
+        FileError::Missing(unmap_host_path(path))
     } else {
         FileError::Io(err)
     }
@@ -279,13 +280,13 @@ pub fn read(input: &ReadInput) -> Result<ReadOutcome, FileError> {
     let path = Path::new(&input.path);
     let meta = std::fs::metadata(path).map_err(|err| missing(path, err))?;
     if meta.is_dir() {
-        return Err(FileError::IsDirectory(path.to_path_buf()));
+        return Err(FileError::IsDirectory(unmap_host_path(path)));
     }
     let head = head(path)?;
     if let Some(media_type) = image_type(&head) {
         if meta.len() > MAX_IMAGE_BYTES as u64 {
             return Err(FileError::ImageTooLarge {
-                path: path.to_path_buf(),
+                path: unmap_host_path(path),
                 bytes: meta.len(),
             });
         }
@@ -295,7 +296,7 @@ pub fn read(input: &ReadInput) -> Result<ReadOutcome, FileError> {
         }));
     }
     if is_binary(&head) {
-        return Err(FileError::Binary(path.to_path_buf()));
+        return Err(FileError::Binary(unmap_host_path(path)));
     }
     let start = input.offset.unwrap_or(1).max(1) - 1;
     let limit = input
@@ -408,7 +409,7 @@ pub fn write(input: &WriteInput) -> Result<WriteOutcome, FileError> {
     let existed = path.exists();
     std::fs::write(path, &input.content)?;
     Ok(WriteOutcome {
-        path: path.display().to_string(),
+        path: unmap_host_path(path).display().to_string(),
         bytes: input.content.len(),
         created: !existed,
     })
@@ -424,7 +425,7 @@ pub fn edit(input: &EditInput) -> Result<EditOutcome, FileError> {
     let raw = std::fs::read_to_string(path).map_err(|err| missing(path, err))?;
     if raw.len() > MAX_EDIT_BYTES {
         return Err(FileError::EditTooLarge {
-            path: path.to_path_buf(),
+            path: unmap_host_path(path),
             bytes: raw.len(),
             cap_mb: MAX_EDIT_BYTES / 1024 / 1024,
         });
@@ -442,14 +443,14 @@ pub fn edit(input: &EditInput) -> Result<EditOutcome, FileError> {
     let count = haystack.matches(&old).count();
     if count == 0 {
         return Err(FileError::NotFound {
-            path: path.to_path_buf(),
+            path: unmap_host_path(path),
             lines: raw.lines().count(),
             bytes: raw.len(),
         });
     }
     if count > 1 && !input.replace_all {
         return Err(FileError::Ambiguous {
-            path: path.to_path_buf(),
+            path: unmap_host_path(path),
             count,
         });
     }
@@ -467,7 +468,7 @@ pub fn edit(input: &EditInput) -> Result<EditOutcome, FileError> {
     };
     std::fs::write(path, edited)?;
     Ok(EditOutcome {
-        path: path.display().to_string(),
+        path: unmap_host_path(path).display().to_string(),
         replacements: if input.replace_all { count } else { 1 },
         line,
     })
@@ -514,7 +515,7 @@ pub fn grep(input: &GrepInput) -> Result<GrepOutcome, FileError> {
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
-        let file = path.display().to_string();
+        let file = unmap_host_path(&path).display().to_string();
         let mut hits = text
             .lines()
             .enumerate()
@@ -569,7 +570,7 @@ pub fn glob(input: &GlobInput) -> Result<GlobOutcome, FileError> {
             truncated = true;
             break;
         }
-        files.push(path.display().to_string());
+        files.push(unmap_host_path(&path).display().to_string());
     }
     Ok(GlobOutcome { files, truncated })
 }

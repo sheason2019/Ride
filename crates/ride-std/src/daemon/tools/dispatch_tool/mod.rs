@@ -149,7 +149,8 @@ impl TypedTool for Bash {
             if let Some(cwd) = &fs_cwd
                 && !cwd.is_dir()
             {
-                yield ToolEvent::Done(Err(format!("directory {} does not exist", cwd.display()).into()));
+                let shown = crate::host_fs::unmap_host_path(self.cwd.as_deref().unwrap_or(cwd));
+                yield ToolEvent::Done(Err(format!("directory {} does not exist", shown.display()).into()));
                 return;
             }
             let budget = Self::budget(&input);
@@ -223,7 +224,9 @@ impl TypedTool for Read {
         once(async move {
             let mut input = input;
             let resolved = files::resolve(cwd.as_deref(), &input.path)?;
-            let path = resolved.display().to_string();
+            let path = crate::host_fs::unmap_host_path(&resolved)
+                .display()
+                .to_string();
             input.path = host_fs_path(&resolved).display().to_string();
             let ImagePayload { media_type, data } =
                 match blocking(move || files::read(&input)).await? {

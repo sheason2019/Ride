@@ -571,14 +571,15 @@ impl BusModule for SysHostModule {
 
     fn call(
         &self,
-        _bus: &Bus,
-        _ctx: CallContext,
+        bus: &Bus,
+        ctx: CallContext,
         target: &str,
         input: Frame,
     ) -> BoxFuture<'_, Result<Frame, BusError>> {
         let sampler = self.sampler.clone();
         let auth = self.auth.clone();
         let paths = self.paths.clone();
+        let host_env = bus.caller_has_permission(&ctx.caller, DangerousPermission::HostEnv);
         let target = target.to_string();
         Box::pin(async move {
             match target.as_str() {
@@ -602,17 +603,29 @@ impl BusModule for SysHostModule {
                     "sys.machine_code",
                     host_machine_code().into_bytes(),
                 )),
-                "sys.env" => Frame::json(
-                    "sys.env",
-                    &WireSysEnv {
-                        cwd: std::env::current_dir()
+                "sys.env" => {
+                    let cwd = if host_env {
+                        std::env::current_dir()
                             .map(|d| d.display().to_string())
-                            .unwrap_or_default(),
-                        os: std::env::consts::OS.into(),
-                        arch: std::env::consts::ARCH.into(),
-                        machine_code: host_machine_code(),
-                    },
-                ),
+                            .unwrap_or_default()
+                    } else {
+                        "/bundle".into()
+                    };
+                    let machine_code = if host_env {
+                        host_machine_code()
+                    } else {
+                        String::new()
+                    };
+                    Frame::json(
+                        "sys.env",
+                        &WireSysEnv {
+                            cwd,
+                            os: std::env::consts::OS.into(),
+                            arch: std::env::consts::ARCH.into(),
+                            machine_code,
+                        },
+                    )
+                }
                 "sys.config.load" => {
                     let Some(auth) = auth else {
                         return Err(BusError::new(
@@ -1733,8 +1746,9 @@ async fn handle_link_ws(
         .iter()
         .filter_map(|(k, v)| Some((k.as_str().to_string(), v.to_str().ok()?.to_string())))
         .collect();
-    if let Err(reason) = state.auth.authorize("GET", &headers) {
-        return (StatusCode::UNAUTHORIZED, reason).into_response();
+    if let Err((status, reason)) = state.auth.authorize("GET", &headers) {
+        let status = StatusCode::from_u16(status).unwrap_or(StatusCode::UNAUTHORIZED);
+        return (status, reason).into_response();
     }
     let orchestrator = state.orchestrator;
     let mut stopped = state.stopped;
@@ -1794,8 +1808,9 @@ async fn handle_bus_request(State(state): State<ServerState>, req: Request<Body>
         .filter_map(|(k, v)| Some((k.as_str().to_string(), v.to_str().ok()?.to_string())))
         .collect();
 
-    if let Err(reason) = auth.authorize(&method, &headers) {
-        return (StatusCode::UNAUTHORIZED, reason).into_response();
+    if let Err((status, reason)) = auth.authorize(&method, &headers) {
+        let status = StatusCode::from_u16(status).unwrap_or(StatusCode::UNAUTHORIZED);
+        return (status, reason).into_response();
     }
 
     let bus = orchestrator.bus();

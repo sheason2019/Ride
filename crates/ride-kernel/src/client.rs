@@ -219,6 +219,7 @@ struct ClientInner {
     url: String,
     orchestrator: Orchestrator,
     bus: Bus,
+    sandbox_dir: PathBuf,
     agents: watch::Receiver<Option<Vec<AgentView>>>,
     agents_raw: watch::Receiver<Option<Value>>,
     stories_raw: watch::Receiver<Option<Value>>,
@@ -442,6 +443,7 @@ impl KernelClient {
                 url,
                 orchestrator,
                 bus,
+                sandbox_dir: paths.bundle_sandbox("ride-std"),
                 agents,
                 agents_raw,
                 stories_raw,
@@ -843,7 +845,12 @@ impl KernelClient {
         )?;
         let out = self.inner.bus.call("client.media_path", req).await?;
         let s = String::from_utf8(out.body).map_err(|e| BusError::invalid(e.to_string()))?;
-        Ok(PathBuf::from(s))
+        let path = PathBuf::from(s);
+        Ok(match path.strip_prefix("/bundle") {
+            Ok(relative) if relative.as_os_str().is_empty() => self.inner.sandbox_dir.clone(),
+            Ok(relative) => self.inner.sandbox_dir.join(relative),
+            Err(_) => path,
+        })
     }
 
     pub async fn media_read(&self, context: &str, path: &str) -> Result<Vec<u8>, BusError> {

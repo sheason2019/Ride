@@ -40,7 +40,7 @@ pub fn host_fs_path(path: &Path) -> PathBuf {
         return path.to_path_buf();
     }
     if path.is_absolute() {
-        #[cfg(unix)]
+        #[cfg(not(windows))]
         {
             let relative = path.strip_prefix("/").unwrap_or(path);
             return Path::new(HOST_ROOT).join(relative);
@@ -71,6 +71,34 @@ pub fn map_bundle_path(path: &Path, sandbox: &Path) -> PathBuf {
     }
 }
 
+/// `path` as the host really names it: a guest `/host/...` path loses the
+/// virtual prefix, and anything else is left alone.
+pub fn unmap_host_path(path: &Path) -> PathBuf {
+    let Ok(relative) = path.strip_prefix(HOST_ROOT) else {
+        return path.to_path_buf();
+    };
+    #[cfg(not(windows))]
+    {
+        return if relative.as_os_str().is_empty() {
+            PathBuf::from("/")
+        } else {
+            Path::new("/").join(relative)
+        };
+    }
+    #[cfg(windows)]
+    {
+        let mut parts = relative.components();
+        let Some(std::path::Component::Normal(drive)) = parts.next() else {
+            return PathBuf::from("\\");
+        };
+        let mut host = PathBuf::from(format!("{}:\\", drive.to_string_lossy()));
+        for part in parts {
+            host.push(part);
+        }
+        return host;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,6 +112,21 @@ mod tests {
         assert_eq!(host_fs_path(Path::new("/bundle/a")), Path::new("/bundle/a"));
         assert_eq!(
             host_fs_path(Path::new("relative/a")),
+            Path::new("relative/a")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_guest_host_path_loses_the_virtual_prefix() {
+        assert_eq!(unmap_host_path(Path::new("/host/a/b")), Path::new("/a/b"));
+        assert_eq!(unmap_host_path(Path::new("/host")), Path::new("/"));
+        assert_eq!(
+            unmap_host_path(Path::new("/bundle/a")),
+            Path::new("/bundle/a")
+        );
+        assert_eq!(
+            unmap_host_path(Path::new("relative/a")),
             Path::new("relative/a")
         );
     }

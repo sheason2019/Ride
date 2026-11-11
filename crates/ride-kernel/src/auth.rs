@@ -369,18 +369,22 @@ impl AuthGate {
         &self,
         method: &str,
         headers: &[(String, String)],
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), (u16, &'static str)> {
         let token = session_token_from_headers(headers);
         match token.map(|token| self.issuer.verify_access(token)) {
             Some(Ok(())) => {}
             _ => {
-                return Err(
+                return Err((
+                    401,
                     "unauthorized: present the session cookie; prove the daemon's secret to be issued one",
-                );
+                ));
             }
         }
         if !safe(method) && !same_origin(headers) {
-            return Err("forbidden: a mutating request must come from this daemon's origin");
+            return Err((
+                403,
+                "forbidden: a mutating request must come from this daemon's origin",
+            ));
         }
         Ok(())
     }

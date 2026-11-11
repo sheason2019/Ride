@@ -39,13 +39,22 @@ impl TypedTool for Instructions {
         super::once(async move {
             let cwd = cwd
                 .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-            let cwd = crate::host_fs::host_fs_path(&cwd);
-            if !std::fs::metadata(&cwd).is_ok_and(|meta| meta.is_dir()) {
-                return Err(format!("directory {} does not exist", cwd.display()).into());
+            let fs_cwd = crate::host_fs::host_fs_path(&cwd);
+            if !std::fs::metadata(&fs_cwd).is_ok_and(|meta| meta.is_dir()) {
+                let shown = crate::host_fs::unmap_host_path(&fs_cwd);
+                return Err(format!("directory {} does not exist", shown.display()).into());
             }
-            let (files, skills) = (agent_files(&cwd), skills_at(&cwd));
+            let (files, mut skills) = (agent_files(&fs_cwd), skills_at(&fs_cwd));
+            for skill in &mut skills {
+                skill.path = crate::host_fs::unmap_host_path(&skill.path);
+            }
+            let shown = crate::host_fs::unmap_host_path(&fs_cwd);
             Ok(vec![ContentBlock::Text {
-                text: render(&cwd, &files, &crate::runtime::docs::skills_catalog(&skills)),
+                text: render(
+                    &shown,
+                    &files,
+                    &crate::runtime::docs::skills_catalog(&skills),
+                ),
             }])
         })
     }
@@ -63,6 +72,9 @@ struct Read {
 fn agent_files(cwd: &Path) -> Vec<Read> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     for dir in cwd.ancestors() {
+        if dir == Path::new(crate::host_fs::HOST_ROOT) {
+            break;
+        }
         dirs.push(dir.to_path_buf());
     }
     // The machine's own rules come first, so everything under them wins.
@@ -114,7 +126,11 @@ fn render(cwd: &Path, files: &[Read], skills: &str) -> String {
         );
     }
     for read in files {
-        text.push_str(&format!("\n{}:\n{}\n", read.path.display(), read.body));
+        text.push_str(&format!(
+            "\n{}:\n{}\n",
+            crate::host_fs::unmap_host_path(&read.path).display(),
+            read.body
+        ));
     }
     if !skills.is_empty() {
         text.push_str("\nskills:\n");

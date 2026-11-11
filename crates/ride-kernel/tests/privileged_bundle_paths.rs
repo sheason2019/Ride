@@ -224,4 +224,8 @@ async fn privileged_bundle_reads_host_cwd_even_when_pwd_matches() {
         !seen.iter().any(|text| text.contains("does not exist")),
         "no tool saw the working directory as missing: {seen:?}"
     );
+    assert!(
+        !seen.iter().any(|text| text.contains("/host/")),
+        "no tool leaked the virtual host mount: {seen:?}"
+    );
 }
