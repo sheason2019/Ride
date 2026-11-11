@@ -8,11 +8,18 @@ pub(crate) mod sse;
 
 pub use api_error::{ApiError, Failure};
 pub use serve_error::ServeError;
-pub(crate) use session::post_unsigned;
-pub use session::{Credential, MAX_SOCKET_FRAME_BYTES, Session};
+pub use session::{MAX_SOCKET_FRAME_BYTES, Session};
 pub use sse::SseStream;
 
 use serde::Serialize;
+
+/// The first header named `name`, whatever its case.
+pub fn header_value<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.as_str())
+}
 
 #[derive(Debug, Clone)]
 pub struct ServerResponse {

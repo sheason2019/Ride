@@ -16,7 +16,7 @@ use crate::theme::{
 };
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ride_kernel::{BundleManifest, ChatPart, ChatRow, PROTOCOL_VERSION};
+use ride_kernel::{BundleManifest, ChatPart, ChatRow, PROTOCOL_VERSION, ViewSelector};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::Arc;
@@ -34,8 +34,6 @@ pub mod bindings {
         exports: { default: async },
     });
 }
-
-use bindings::ride::ratatui::types as wit_types;
 
 /// Semantic color tone mapped to the active terminal theme.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -619,64 +617,6 @@ fn compile_inlines(pad: usize, items: &[TuiInline], width: usize) -> Line<'stati
     Line::from(left_spans)
 }
 
-/// Declarative selector matching `ChatRow`s or `ChatPart`s that a
-/// [`RatatuiModule`] takes over rendering for.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ViewSelector {
-    pub role: Option<String>,
-    pub part_kind: Option<String>,
-    pub tool_name: Option<String>,
-}
-
-impl ViewSelector {
-    pub fn for_role(role: impl Into<String>) -> Self {
-        Self {
-            role: Some(role.into()),
-            part_kind: None,
-            tool_name: None,
-        }
-    }
-
-    pub fn for_part(kind: impl Into<String>) -> Self {
-        Self {
-            role: None,
-            part_kind: Some(kind.into()),
-            tool_name: None,
-        }
-    }
-
-    pub fn for_tool(name: impl Into<String>) -> Self {
-        Self {
-            role: None,
-            part_kind: Some("tool".into()),
-            tool_name: Some(name.into()),
-        }
-    }
-
-    pub fn matches_row(&self, row: &ChatRow) -> bool {
-        self.part_kind.is_none()
-            && self.tool_name.is_none()
-            && self.role.as_deref() == Some(row.role.as_str())
-    }
-
-    pub fn matches_part(&self, part: &ChatPart) -> bool {
-        if self.role.is_some() {
-            return false;
-        }
-        if let Some(kind) = &self.part_kind
-            && kind != &part.kind
-        {
-            return false;
-        }
-        if let Some(tool) = &self.tool_name
-            && part.name.as_deref() != Some(tool.as_str())
-        {
-            return false;
-        }
-        self.part_kind.is_some() || self.tool_name.is_some()
-    }
-}
-
 /// Pure declarative manifest of a [`RatatuiModule`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RatatuiManifest {
@@ -789,23 +729,12 @@ impl RatatuiWasmRuntime {
         Ok(Self { engine })
     }
 
-    pub fn load_module(&self, bytes: impl AsRef<[u8]>) -> Result<WasmRatatuiModule, String> {
+    pub fn load_module(
+        &self,
+        manifest: RatatuiManifest,
+        bytes: impl AsRef<[u8]>,
+    ) -> Result<WasmRatatuiModule, String> {
         let component = Component::new(&self.engine, bytes).map_err(|err| err.to_string())?;
-        let mut linker = Linker::new(&self.engine);
-        bindings::RatatuiModule::add_to_linker::<_, HasSelf<_>>(&mut linker, |s| s)
-            .map_err(|err| err.to_string())?;
-        let mut store = Store::new(&self.engine, RatatuiHostState);
-        let wit_manifest = futures::executor::block_on(async {
-            let instance =
-                bindings::RatatuiModule::instantiate_async(&mut store, &component, &linker)
-                    .await
-                    .map_err(|err| err.to_string())?;
-            instance
-                .call_manifest(&mut store)
-                .await
-                .map_err(|err| err.to_string())
-        })?;
-        let manifest = from_wit_manifest(wit_manifest);
         Ok(WasmRatatuiModule {
             engine: self.engine.clone(),
             component,
@@ -813,67 +742,36 @@ impl RatatuiWasmRuntime {
         })
     }
 
-    /// Loads only the `ratatui`-targeted modules from a bundle directory into
-    /// `registry`, ignoring any `kernel` or `flutter` artifacts.
+    /// Loads only the `ratatui`-targeted modules declared by `bundle.json`.
     pub async fn load_bundle_dir(
         &self,
         dir: &Path,
         registry: &mut RatatuiRegistry,
     ) -> Result<(), String> {
-        let manifest_path = dir.join("bundle.json");
-        if let Ok(raw) = tokio::fs::read_to_string(&manifest_path).await {
-            let manifest: BundleManifest =
-                serde_json::from_str(&raw).map_err(|err| err.to_string())?;
-            if manifest.protocol != ride_kernel::PROTOCOL_VERSION {
-                return Err(format!(
-                    "bundle `{}` targets kernel protocol `{}`, expected `{}`",
-                    manifest.name,
-                    manifest.protocol,
-                    ride_kernel::PROTOCOL_VERSION
-                ));
-            }
-        }
-        let ratatui_dir = dir.join("ratatui");
-        let Ok(mut entries) = tokio::fs::read_dir(&ratatui_dir).await else {
-            return Ok(());
-        };
-        let mut files = Vec::new();
-        while let Some(entry) = entries.next_entry().await.map_err(|err| err.to_string())? {
-            let path = entry.path();
-            if path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| ext == "wasm" || ext == "wat")
-            {
-                files.push(path);
-            }
-        }
-        files.sort();
-
-        for path in files {
+        let raw = tokio::fs::read_to_string(dir.join("bundle.json"))
+            .await
+            .map_err(|err| format!("{}: {err}", dir.join("bundle.json").display()))?;
+        let bundle = BundleManifest::parse(&raw)?;
+        for module in bundle
+            .modules
+            .into_iter()
+            .filter(|module| module.target == ride_kernel::ModuleTarget::Ratatui)
+        {
+            let Some(wasm) = module.wasm.as_deref() else {
+                continue;
+            };
+            let path = dir.join(wasm);
             let bytes = tokio::fs::read(&path)
                 .await
                 .map_err(|err| format!("{}: {err}", path.display()))?;
-            let module = self.load_module(&bytes)?;
-            registry.register(module);
+            let manifest = RatatuiManifest {
+                name: module.name,
+                version: module.version,
+                selectors: module.selectors,
+            };
+            registry.register(self.load_module(manifest, &bytes)?);
         }
         Ok(())
-    }
-}
-
-fn from_wit_manifest(m: wit_types::RatatuiManifest) -> RatatuiManifest {
-    RatatuiManifest {
-        name: m.name,
-        version: m.version,
-        selectors: m
-            .selectors
-            .into_iter()
-            .map(|s| ViewSelector {
-                role: s.role,
-                part_kind: s.part_kind,
-                tool_name: s.tool_name,
-            })
-            .collect(),
     }
 }
 

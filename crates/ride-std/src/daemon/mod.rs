@@ -2,7 +2,6 @@ pub mod agents;
 pub mod bundles;
 pub mod cache;
 pub mod commands;
-pub mod credential;
 pub mod health;
 pub mod http;
 pub mod media;

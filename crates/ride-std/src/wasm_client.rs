@@ -9,7 +9,6 @@
 use crate::ai::{ApiType, ContentBlock, Effort, ImageSource, Role};
 use crate::daemon::agents::{AgentInfo, ModelEntry, state_label, time_label, token_count};
 use crate::daemon::commands::Menu;
-use crate::daemon::credential::{self, TokenIssuer};
 use crate::daemon::http::{ApiError, Failure};
 use crate::daemon::narrators::NarratorInfo;
 use crate::daemon::prompts::Replica;
@@ -21,17 +20,15 @@ use crate::runtime::{
     slash,
 };
 use crate::{
-    AgentView, AttachmentInput, BusError, InboxLine, ModelView, ModulePhase, ModuleTarget,
-    NarratorView, RowSlot, WithdrawnView,
+    AgentView, AttachmentInput, BusError, Frame, InboxLine, ModelView, NarratorView, RowSlot,
+    WithdrawnView, wit_stream,
 };
-use crate::{Frame, ModuleManifest, wit_stream};
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, RwLock};
-use std::time::Duration;
 
 static CLIENT: LazyLock<RwLock<Option<DaemonClient>>> = LazyLock::new(|| RwLock::new(None));
 static SELECTED_AGENT: LazyLock<Mutex<Option<String>>> = LazyLock::new(|| Mutex::new(None));
@@ -70,56 +67,6 @@ fn invalid_err(msg: impl Into<String>) -> BusError {
     BusError::invalid(msg)
 }
 
-pub fn build_manifest() -> ModuleManifest {
-    ModuleManifest {
-        name: "ride-std-client".into(),
-        version: "0.1.0".into(),
-        target: ModuleTarget::Client,
-        phase: ModulePhase::Core,
-        routes: vec![
-            "__ride_pump".into(),
-            "client.meta".into(),
-            "client.menu_matching".into(),
-            "client.resolve_slash".into(),
-            "client.config_issues".into(),
-            "client.log_kinds".into(),
-            "client.is_safe_relative".into(),
-            "client.token_count".into(),
-            "client.content_path".into(),
-            "client.probe".into(),
-            "client.login".into(),
-            "client.stored_token".into(),
-            "client.remember_token".into(),
-            "client.token_new".into(),
-            "client.token_issue".into(),
-            "client.fixture.create".into(),
-            "client.fixture.set_state".into(),
-            "client.fixture.slot_at".into(),
-            "client.init".into(),
-            "client.select".into(),
-            "client.unselect".into(),
-            "client.rescreen".into(),
-            "client.refresh_pending".into(),
-            "client.slot_at".into(),
-            "client.media_size".into(),
-            "client.media_path".into(),
-            "client.media_read".into(),
-            "client.export_story".into(),
-            "client.export_agent".into(),
-            "client.import_bundle".into(),
-            "client.link_send".into(),
-            "client.prompts_apply".into(),
-            "client.command".into(),
-            "client.watch".into(),
-            "client.watch_row".into(),
-            "client.agents_stream".into(),
-            "client.prompts_stream".into(),
-        ],
-        provides: Vec::new(),
-        subscribes: Vec::new(),
-    }
-}
-
 #[derive(Deserialize)]
 struct ClientInit {
     mode: String,
@@ -127,8 +74,6 @@ struct ClientInit {
     url: Option<String>,
     #[serde(default)]
     home: Option<String>,
-    #[serde(default)]
-    token: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -266,10 +211,6 @@ fn menu_kind_slug(kind: crate::MenuKind) -> &'static str {
 
 pub async fn handle_call(target: String, input: Frame) -> Result<Frame, BusError> {
     match target.as_str() {
-        "__ride_pump" => {
-            crate::rt::pump_forever().await;
-            Ok(Frame::empty())
-        }
         "client.meta" => {
             let efforts: Vec<&'static str> = Effort::ALL.iter().map(|e| e.name()).collect();
             let api_types: Vec<&'static str> = ApiType::ALL.iter().map(|a| a.name()).collect();
@@ -354,72 +295,6 @@ pub async fn handle_call(target: String, input: Frame) -> Result<Frame, BusError
             "client.content_path",
             content_path(&input.body).into_bytes(),
         )),
-        "client.probe" => {
-            #[derive(Deserialize)]
-            struct Req {
-                url: String,
-                token: Option<String>,
-            }
-            crate::rt::refresh_host_env().await;
-            let req: Req = input.decode()?;
-            DaemonClient::probe(&req.url, req.token.as_deref())
-                .await
-                .map_err(from_api_err)?;
-            Ok(Frame::empty())
-        }
-        "client.login" => {
-            #[derive(Deserialize)]
-            struct Req {
-                url: String,
-                secret: String,
-            }
-            let req: Req = input.decode()?;
-            let token = DaemonClient::login(&req.url, &req.secret)
-                .await
-                .map_err(from_api_err)?;
-            Ok(Frame::new("client.login", token.into_bytes()))
-        }
-        "client.stored_token" => {
-            #[derive(Deserialize)]
-            struct Req {
-                home: String,
-                url: String,
-            }
-            let req: Req = input.decode()?;
-            let tok = credential::stored_token(std::path::Path::new(&req.home), &req.url);
-            Frame::json("client.stored_token", &tok)
-        }
-        "client.remember_token" => {
-            #[derive(Deserialize)]
-            struct Req {
-                home: String,
-                url: String,
-                token: String,
-            }
-            let req: Req = input.decode()?;
-            credential::remember_token(std::path::Path::new(&req.home), &req.url, &req.token)
-                .map_err(|e| e.to_string())?;
-            Ok(Frame::empty())
-        }
-        "client.token_new" => {
-            let paths = RidePaths::new(&input.head);
-            TokenIssuer::new(&paths.jwt_key()).map_err(|e| e.to_string())?;
-            Ok(Frame::empty())
-        }
-        "client.token_issue" => {
-            #[derive(Deserialize)]
-            struct Req {
-                home: String,
-                ttl_secs: u64,
-            }
-            let req: Req = input.decode()?;
-            let paths = RidePaths::new(&req.home);
-            let token = TokenIssuer::load(&paths.jwt_key())
-                .map_err(|e| e.to_string())?
-                .issue_access(Duration::from_secs(req.ttl_secs))
-                .map_err(|e| e.to_string())?;
-            Ok(Frame::new("client.token_issue", token.into_bytes()))
-        }
         "client.fixture.create" => handle_fixture_create(input),
         "client.fixture.set_state" => handle_fixture_set_state(input),
         "client.fixture.slot_at" => handle_fixture_slot_at(input),
@@ -435,10 +310,7 @@ pub async fn handle_call(target: String, input: Frame) -> Result<Frame, BusError
                         .unwrap_or_else(RidePaths::default);
                     DaemonClient::with_files(home, init.url.unwrap_or_default())
                 }
-                "token" => DaemonClient::with_token(
-                    init.url.unwrap_or_default(),
-                    init.token.unwrap_or_default(),
-                ),
+                "token" => DaemonClient::with_token(init.url.unwrap_or_default()),
                 _ => DaemonClient::new(init.url.unwrap_or_default()),
             };
             let url = client.url().to_string();

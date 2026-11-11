@@ -7,10 +7,11 @@
 //! bridges inbound Axum HTTP/WebSocket traffic onto `"http.handle"` and
 //! `"http.ws"`.
 
+use crate::auth::{AuthGate, AuthReply, ClientCredential};
 pub use crate::wasm::ResourceSnapshot;
 use crate::wasm::{
-    Bus, BusError, BusModule, CallContext, Frame, ModuleManifest, ModulePhase, ModuleTarget,
-    Orchestrator, WasmRuntime,
+    BundleContext, BundleManifest, Bus, BusError, BusModule, CallContext, DangerousPermission,
+    Frame, ModuleManifest, ModulePhase, ModuleTarget, Orchestrator, WasmRuntime,
 };
 use axum::Router;
 use axum::body::Body;
@@ -197,6 +198,7 @@ pub struct HttpHostModule {
     socket: ClientSocket,
     post_streams: PostStreams,
     ws_outbounds: WsOutbounds,
+    auth: Option<ClientCredential>,
 }
 
 impl Default for HttpHostModule {
@@ -207,14 +209,14 @@ impl Default for HttpHostModule {
 
 impl HttpHostModule {
     pub fn new() -> Self {
-        Self::for_target(ModuleTarget::Kernel)
+        Self::for_target(ModuleTarget::Kernel, None)
     }
 
-    pub fn for_client() -> Self {
-        Self::for_target(ModuleTarget::Client)
+    pub fn for_client(auth: ClientCredential) -> Self {
+        Self::for_target(ModuleTarget::Client, Some(auth))
     }
 
-    pub fn for_target(target: ModuleTarget) -> Self {
+    pub fn for_target(target: ModuleTarget, auth: Option<ClientCredential>) -> Self {
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(30))
             .read_timeout(Duration::from_secs(120))
@@ -227,7 +229,33 @@ impl HttpHostModule {
             socket: ClientSocket::new(),
             post_streams: Arc::default(),
             ws_outbounds: Arc::default(),
+            auth,
         }
+    }
+
+    /// Adds this client's session cookie to an outbound request unless the
+    /// caller already set one.
+    fn authorize(
+        auth: &Option<ClientCredential>,
+        headers: &mut Vec<(String, String)>,
+    ) -> Result<(), BusError> {
+        let Some(auth) = auth else {
+            return Ok(());
+        };
+        if headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("cookie"))
+        {
+            return Ok(());
+        }
+        let token = auth
+            .token()
+            .map_err(|err| BusError::new("auth", err.to_string()).with_status(401))?;
+        headers.push((
+            "Cookie".into(),
+            format!("{}={token}", crate::auth::SESSION_COOKIE),
+        ));
+        Ok(())
     }
 }
 
@@ -260,11 +288,13 @@ impl BusModule for HttpHostModule {
         let socket = self.socket.clone();
         let post_streams = self.post_streams.clone();
         let ws_outbounds = self.ws_outbounds.clone();
+        let auth = self.auth.clone();
         let target = target.to_string();
         Box::pin(async move {
             match target.as_str() {
                 "http.sse" => {
-                    let req: HttpSseRequest = input.decode()?;
+                    let mut req: HttpSseRequest = input.decode()?;
+                    Self::authorize(&auth, &mut req.headers)?;
                     let mut builder = client.post(&req.url).json(&req.body);
                     for (k, v) in &req.headers {
                         builder = builder.header(k, v);
@@ -284,7 +314,8 @@ impl BusModule for HttpHostModule {
                     Frame::json("http.sse", &frames)
                 }
                 "http.fetch" => {
-                    let req: WireHttpRequest = input.decode()?;
+                    let mut req: WireHttpRequest = input.decode()?;
+                    Self::authorize(&auth, &mut req.headers)?;
                     let method = reqwest::Method::from_bytes(req.method.as_bytes())
                         .map_err(|e| e.to_string())?;
                     let body = base64::engine::general_purpose::STANDARD
@@ -317,7 +348,8 @@ impl BusModule for HttpHostModule {
                     )
                 }
                 "http.stream.open" => {
-                    let req: WireHttpRequest = input.decode()?;
+                    let mut req: WireHttpRequest = input.decode()?;
+                    Self::authorize(&auth, &mut req.headers)?;
                     let stream_id = Uuid::new_v4().to_string();
                     let (tx, rx) = mpsc::channel::<Result<bytes::Bytes, std::io::Error>>(64);
                     let (done_tx, done_rx) = tokio::sync::oneshot::channel();
@@ -410,11 +442,13 @@ impl BusModule for HttpHostModule {
         let client = self.client.clone();
         let socket = self.socket.clone();
         let ws_outbounds = self.ws_outbounds.clone();
+        let auth = self.auth.clone();
         let target = target.to_string();
         Box::pin(async move {
             match target.as_str() {
                 "http.sse.stream" => {
-                    let req: HttpSseRequest = input.decode()?;
+                    let mut req: HttpSseRequest = input.decode()?;
+                    Self::authorize(&auth, &mut req.headers)?;
                     let stream = async_stream::try_stream! {
                         let mut builder = client.post(&req.url).json(&req.body);
                         for (k, v) in &req.headers {
@@ -438,7 +472,8 @@ impl BusModule for HttpHostModule {
                     Ok(Box::pin(stream) as BoxStream<'static, Result<Frame, BusError>>)
                 }
                 "ws.open" => {
-                    let req: WireWsConnect = input.decode()?;
+                    let mut req: WireWsConnect = input.decode()?;
+                    Self::authorize(&auth, &mut req.headers)?;
                     let (mut inbound, egress) = socket
                         .connect_ws(&req.url, &req.headers)
                         .await
@@ -492,27 +527,25 @@ impl BusModule for HttpHostModule {
 pub struct SysHostModule {
     target: ModuleTarget,
     sampler: Arc<Mutex<ResourceSampler>>,
-}
-
-impl Default for SysHostModule {
-    fn default() -> Self {
-        Self::new()
-    }
+    auth: Option<AuthGate>,
+    paths: RidePaths,
 }
 
 impl SysHostModule {
-    pub fn new() -> Self {
-        Self::for_target(ModuleTarget::Kernel)
+    pub fn new(auth: AuthGate, paths: RidePaths) -> Self {
+        Self::for_target(ModuleTarget::Kernel, Some(auth), paths)
     }
 
-    pub fn for_client() -> Self {
-        Self::for_target(ModuleTarget::Client)
+    pub fn for_client(paths: RidePaths) -> Self {
+        Self::for_target(ModuleTarget::Client, None, paths)
     }
 
-    pub fn for_target(target: ModuleTarget) -> Self {
+    pub fn for_target(target: ModuleTarget, auth: Option<AuthGate>, paths: RidePaths) -> Self {
         Self {
             target,
             sampler: Arc::new(Mutex::new(ResourceSampler::new())),
+            auth,
+            paths,
         }
     }
 }
@@ -529,6 +562,8 @@ impl BusModule for SysHostModule {
                 "sys.env",
                 "sys.bash",
                 "sys.stdio",
+                "sys.config.load",
+                "sys.config.save",
                 "daemon.embedded",
                 "daemon.running_url",
             ])
@@ -542,6 +577,8 @@ impl BusModule for SysHostModule {
         input: Frame,
     ) -> BoxFuture<'_, Result<Frame, BusError>> {
         let sampler = self.sampler.clone();
+        let auth = self.auth.clone();
+        let paths = self.paths.clone();
         let target = target.to_string();
         Box::pin(async move {
             match target.as_str() {
@@ -576,6 +613,23 @@ impl BusModule for SysHostModule {
                         machine_code: host_machine_code(),
                     },
                 ),
+                "sys.config.load" => {
+                    let Some(auth) = auth else {
+                        return Err(BusError::new(
+                            "unavailable",
+                            "config is served by the kernel host",
+                        ));
+                    };
+                    let loaded = DaemonConfig::load(paths.root().to_path_buf())?;
+                    auth.admit(loaded.remote_secret.clone())
+                        .map_err(|err| BusError::internal(err.to_string()))?;
+                    Frame::json("sys.config.load", &loaded.config)
+                }
+                "sys.config.save" => {
+                    let config: Value = input.decode()?;
+                    DaemonConfig::save_config(paths.root(), &config)?;
+                    Frame::json("sys.config.save", &config)
+                }
                 "daemon.embedded" => {
                     let paths = if input.head.is_empty() {
                         RidePaths::default()
@@ -605,19 +659,26 @@ impl BusModule for SysHostModule {
 
     fn open(
         &self,
-        _bus: &Bus,
-        _ctx: CallContext,
+        bus: &Bus,
+        ctx: CallContext,
         target: &str,
         input: Frame,
     ) -> BoxFuture<'_, Result<BoxStream<'static, Result<Frame, BusError>>, BusError>> {
+        let allowed = bus.caller_has_permission(&ctx.caller, DangerousPermission::HostExec);
         let target = target.to_string();
         Box::pin(async move {
             match target.as_str() {
                 "sys.bash" => {
+                    if !allowed {
+                        return Err(denied_host_exec());
+                    }
                     let req: WireBashRequest = input.decode()?;
                     Ok(run_bash_stream(req))
                 }
                 "sys.stdio" => {
+                    if !allowed {
+                        return Err(denied_host_exec());
+                    }
                     let req: WireStdioRequest = input.decode()?;
                     run_stdio_stream(req).await
                 }
@@ -627,6 +688,14 @@ impl BusModule for SysHostModule {
             }
         })
     }
+}
+
+fn denied_host_exec() -> BusError {
+    BusError::new(
+        "permission_denied",
+        "bundle lacks dangerous permission `host_exec`",
+    )
+    .with_status(403)
 }
 
 static DECLARED_MACHINE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -956,13 +1025,29 @@ pub async fn serve_wasm_daemon(
     init_frame: Frame,
     bind: SocketAddr,
 ) -> Result<HostedWasmServer, String> {
-    let orchestrator = boot_wasm_orchestrator(wasm_bytes)?;
+    let home = serde_json::from_slice::<Value>(&init_frame.body)
+        .ok()
+        .and_then(|value| value["config"]["home"].as_str().map(PathBuf::from))
+        .unwrap_or_else(|| RidePaths::default().root().to_path_buf());
+    let paths = RidePaths::new(home);
+    let bundle = ride_std_bundle(&paths)?;
+    let mut init: Value = serde_json::from_slice(&init_frame.body)
+        .map_err(|err| format!("workspace.open init: {err}"))?;
+    init["bundle_host_dir"] = serde_json::json!(paths.bundle_sandbox(&bundle.name));
+    let auth = AuthGate::open(&paths).map_err(|err| err.to_string())?;
+    auth.admit(init["config"]["remote_secret"].as_str().map(str::to_string))
+        .map_err(|err| err.to_string())?;
+    if let Some(config) = init["config"].as_object_mut() {
+        config.remove("remote_secret");
+    }
+    let init_frame = Frame::json(&init_frame.head, &init).map_err(|err| err.message)?;
+    let orchestrator = boot_wasm_orchestrator(wasm_bytes, &paths, auth.clone())?;
     orchestrator
         .bus()
         .call("workspace.open", init_frame)
         .await
         .map_err(|err| err.to_string())?;
-    let (bound, server) = serve_orchestrator_http(orchestrator.clone(), bind)
+    let (bound, server) = serve_orchestrator_http(orchestrator.clone(), bind, auth)
         .await
         .map_err(|e| format!("bind {bind}: {e}"))?;
     Ok(HostedWasmServer {
@@ -981,26 +1066,73 @@ fn global_wasm_runtime() -> Result<&'static WasmRuntime, String> {
         .map_err(Clone::clone)
 }
 
+const RIDE_STD_BUNDLE: &str = include_str!("../../ride-std/bundle.json");
+
+fn ride_std_bundle(paths: &RidePaths) -> Result<BundleManifest, String> {
+    let external = paths.bundle_manifest("ride-std");
+    let raw = std::fs::read_to_string(&external).unwrap_or_else(|_| RIDE_STD_BUNDLE.to_string());
+    BundleManifest::parse(&raw)
+}
+
+fn bundle_module<'a>(
+    manifest: &'a BundleManifest,
+    target: ModuleTarget,
+    name: &str,
+) -> Result<&'a ModuleManifest, String> {
+    manifest
+        .modules
+        .iter()
+        .find(|module| module.target == target && module.name == name)
+        .ok_or_else(|| {
+            format!(
+                "bundle `{}` has no `{name}` module for {target:?}",
+                manifest.name
+            )
+        })
+}
+
 /// Boots an [`Orchestrator`] hosting `wasm_bytes` alongside [`HttpHostModule`]
 /// and [`SysHostModule`].
-pub fn boot_wasm_orchestrator(wasm_bytes: &[u8]) -> Result<Orchestrator, String> {
+pub fn boot_wasm_orchestrator(
+    wasm_bytes: &[u8],
+    paths: &RidePaths,
+    auth: AuthGate,
+) -> Result<Orchestrator, String> {
+    let manifest = ride_std_bundle(paths)?;
+    let module = bundle_module(&manifest, ModuleTarget::Kernel, "ride-std")?.clone();
+    let context = BundleContext::new(
+        manifest.name.clone(),
+        paths.bundle_sandbox(&manifest.name),
+        manifest.permissions.clone(),
+    );
     let wasm = global_wasm_runtime()?;
-    let module = wasm.load_module(wasm_bytes)?;
+    let prepared = wasm.prepare_module(module, context, wasm_bytes)?;
     Ok(Orchestrator::new()
         .with_module(HttpHostModule::new())
-        .with_module(SysHostModule::new())
-        .with_module(module))
+        .with_module(SysHostModule::new(auth, paths.clone()))
+        .with_module(prepared))
 }
 
 /// Boots a `ModuleTarget::Client` [`Orchestrator`] hosting `wasm_bytes`
 /// alongside client-targeted [`HttpHostModule`] and [`SysHostModule`].
-pub fn boot_client_orchestrator(wasm_bytes: &[u8]) -> Result<Orchestrator, String> {
+pub fn boot_client_orchestrator(
+    wasm_bytes: &[u8],
+    paths: &RidePaths,
+    credential: ClientCredential,
+) -> Result<Orchestrator, String> {
+    let manifest = ride_std_bundle(paths)?;
+    let module = bundle_module(&manifest, ModuleTarget::Client, "ride-std-client")?.clone();
+    let context = BundleContext::new(
+        manifest.name.clone(),
+        paths.bundle_sandbox(&manifest.name),
+        manifest.permissions.clone(),
+    );
     let wasm = global_wasm_runtime()?;
-    let module = wasm.load_module_for(ModuleTarget::Client, wasm_bytes)?;
+    let prepared = wasm.prepare_module(module, context, wasm_bytes)?;
     Ok(Orchestrator::for_client()
-        .with_module(HttpHostModule::for_client())
-        .with_module(SysHostModule::for_client())
-        .with_module(module))
+        .with_module(HttpHostModule::for_client(credential))
+        .with_module(SysHostModule::for_client(paths.clone()))
+        .with_module(prepared))
 }
 
 // ---- Workspace Paths, URL Helpers & Native Wasm Daemon Launcher ----
@@ -1149,6 +1281,29 @@ impl RidePaths {
     pub fn jwt_key(&self) -> PathBuf {
         self.root.join("jwt-key")
     }
+
+    /// The private data directory a bundle's modules share (`/bundle`).
+    pub fn bundle_sandbox(&self, bundle_name: &str) -> PathBuf {
+        let name: String = bundle_name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        self.root.join("bundles").join(name).join("data")
+    }
+
+    /// The `bundle.json` a bundle keeps, when one was installed beside its data.
+    pub fn bundle_manifest(&self, bundle_name: &str) -> PathBuf {
+        self.root
+            .join("bundles")
+            .join(bundle_name)
+            .join("bundle.json")
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1212,6 +1367,35 @@ impl DaemonConfig {
             ..Self::default()
         })
     }
+
+    /// Writes `config` to `home`'s `config.json`, keeping the daemon's own
+    /// `remote_secret` beside it.
+    pub fn save_config(home: &Path, config: &Value) -> Result<(), DaemonError> {
+        let path = RidePaths::new(home).config();
+        let remote_secret = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| {
+                let stripped = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+                serde_json::from_str::<Value>(stripped).ok()
+            })
+            .and_then(|mut value| {
+                value
+                    .as_object_mut()
+                    .and_then(|obj| obj.remove("remote_secret"))
+            })
+            .and_then(|secret| secret.as_str().map(str::to_string))
+            .filter(|secret| !secret.is_empty());
+        let mut value = config.clone();
+        if let (Some(obj), Some(secret)) = (value.as_object_mut(), remote_secret) {
+            obj.insert("remote_secret".into(), Value::String(secret));
+        }
+        let mut body = serde_json::to_string_pretty(&value)
+            .map_err(|err| DaemonError::Wasm(err.to_string()))?;
+        body.push('\n');
+        std::fs::create_dir_all(home)?;
+        std::fs::write(&path, body)?;
+        Ok(())
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1267,10 +1451,12 @@ pub fn find_ride_std_wasm(home: Option<&Path>) -> Result<Vec<u8>, String> {
         candidates.push(PathBuf::from(explicit));
     }
     if let Some(home) = home {
+        candidates.push(home.join("bundles/ride-std/ride_std.wasm"));
         candidates.push(home.join("bundle/kernel/ride_std.wasm"));
         candidates.push(home.join("modules/ride_std.wasm"));
     }
     let default_home = RidePaths::default();
+    candidates.push(default_home.root().join("bundles/ride-std/ride_std.wasm"));
     candidates.push(default_home.root().join("bundle/kernel/ride_std.wasm"));
     candidates.push(default_home.root().join("modules/ride_std.wasm"));
     if let Some(workspace_root) = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1441,14 +1627,16 @@ impl Daemon {
 struct ServerState {
     orchestrator: Orchestrator,
     stopped: tokio::sync::watch::Receiver<()>,
+    auth: AuthGate,
 }
 
 /// Binds an Axum TCP/WebSocket server on `bind` and routes all `/api/link`,
 /// WebSocket upgrades (`"http.ws"`), and HTTP requests (`"http.handle"`) onto
-/// `orchestrator`.
+/// `orchestrator`, authenticating every request at the socket boundary.
 pub async fn serve_orchestrator_http(
     orchestrator: Orchestrator,
     bind: impl ToSocketAddrs,
+    auth: AuthGate,
 ) -> std::io::Result<(SocketAddr, tokio::task::AbortHandle)> {
     let addr = bind
         .to_socket_addrs()?
@@ -1461,8 +1649,14 @@ pub async fn serve_orchestrator_http(
     let state = ServerState {
         orchestrator,
         stopped: stopped.clone(),
+        auth,
     };
     let app = Router::new()
+        .route(
+            "/api/auth/challenge",
+            axum::routing::post(handle_auth_challenge),
+        )
+        .route("/api/auth/token", axum::routing::post(handle_auth_token))
         .route("/api/link", axum::routing::get(handle_link_ws))
         .fallback(handle_bus_request)
         .with_state(state);
@@ -1508,7 +1702,40 @@ pub async fn serve_orchestrator_http(
     Ok((bound, handle))
 }
 
-async fn handle_link_ws(State(state): State<ServerState>, upgrade: WebSocketUpgrade) -> Response {
+async fn handle_auth_challenge(State(state): State<ServerState>) -> Response {
+    auth_reply_response(state.auth.handle_challenge())
+}
+
+async fn handle_auth_token(State(state): State<ServerState>, body: axum::body::Bytes) -> Response {
+    auth_reply_response(state.auth.handle_token(&body))
+}
+
+fn auth_reply_response(reply: AuthReply) -> Response {
+    let status = StatusCode::from_u16(reply.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let mut headers = HeaderMap::new();
+    for (k, v) in reply.headers {
+        if let (Ok(name), Ok(val)) = (
+            HeaderName::from_bytes(k.as_bytes()),
+            HeaderValue::from_str(&v),
+        ) {
+            headers.insert(name, val);
+        }
+    }
+    (status, headers, reply.body).into_response()
+}
+
+async fn handle_link_ws(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    let headers: Vec<(String, String)> = headers
+        .iter()
+        .filter_map(|(k, v)| Some((k.as_str().to_string(), v.to_str().ok()?.to_string())))
+        .collect();
+    if let Err(reason) = state.auth.authorize("GET", &headers) {
+        return (StatusCode::UNAUTHORIZED, reason).into_response();
+    }
     let orchestrator = state.orchestrator;
     let mut stopped = state.stopped;
     upgrade
@@ -1554,6 +1781,7 @@ async fn handle_link_ws(State(state): State<ServerState>, upgrade: WebSocketUpgr
 }
 
 async fn handle_bus_request(State(state): State<ServerState>, req: Request<Body>) -> Response {
+    let auth = state.auth.clone();
     let orchestrator = state.orchestrator;
     let mut stopped = state.stopped;
     let (mut parts, body) = req.into_parts();
@@ -1565,6 +1793,10 @@ async fn handle_bus_request(State(state): State<ServerState>, req: Request<Body>
         .iter()
         .filter_map(|(k, v)| Some((k.as_str().to_string(), v.to_str().ok()?.to_string())))
         .collect();
+
+    if let Err(reason) = auth.authorize(&method, &headers) {
+        return (StatusCode::UNAUTHORIZED, reason).into_response();
+    }
 
     let bus = orchestrator.bus();
 
@@ -1634,19 +1866,6 @@ async fn handle_bus_request(State(state): State<ServerState>, req: Request<Body>
         && let Some(task_id) = path.strip_prefix("/api/exec/")
     {
         let task_id = task_id.to_string();
-        let auth_req = WireHttpRequest {
-            method,
-            path,
-            query,
-            headers,
-            body_b64: String::new(),
-        };
-        let Ok(auth_frame) = Frame::json("http.exec.auth", &auth_req) else {
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        };
-        if let Err(err) = bus.call("http.exec.auth", auth_frame).await {
-            return bus_error_to_response(&err);
-        }
         let mut bytes = body.into_data_stream();
         let mut buffer = Vec::new();
         while let Some(Ok(chunk)) = bytes.next().await {

@@ -10,7 +10,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use uuid::Uuid;
 
 use super::{CONNECT_ID_HEADER, Call, Frame, FrameStream, Message, Request};
-use crate::daemon::credential::header_value;
+use crate::daemon::http::header_value;
 use crate::daemon::http::sse::json_stream;
 
 #[derive(Debug, thiserror::Error)]

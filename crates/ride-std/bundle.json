@@ -1,0 +1,41 @@
+{
+  "name": "ride-std",
+  "version": "0.1.0",
+  "protocol": "0.1.0",
+  "permissions": {
+    "dangerous": ["host_fs", "host_exec", "host_env"]
+  },
+  "modules": [
+    {
+      "name": "ride-std",
+      "target": "kernel",
+      "wasm": "ride_std.wasm",
+      "phase": "core",
+      "routes": [
+        "__ride_pump",
+        "workspace.open",
+        "http.handle",
+        "http.exec.line",
+        "http.exec.eof",
+        "http.ws",
+        "ai.configure",
+        "ai.api_types",
+        "ai.provider.*"
+      ],
+      "provides": [
+        { "kind": "provider", "name": "ai.stream", "meta": "" },
+        { "kind": "provider", "name": "ai.openai_chat_complete", "meta": "" },
+        { "kind": "provider", "name": "ai.openai_responses", "meta": "" },
+        { "kind": "provider", "name": "ai.anthropic_messages", "meta": "" }
+      ],
+      "subscribes": ["config.providers", "http.ws.in", "http.ws.close"]
+    },
+    {
+      "name": "ride-std-client",
+      "target": "client",
+      "wasm": "ride_std.wasm",
+      "phase": "core",
+      "routes": ["__ride_pump", "client.*"]
+    }
+  ]
+}

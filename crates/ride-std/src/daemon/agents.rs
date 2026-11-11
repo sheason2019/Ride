@@ -1,8 +1,6 @@
 //! The workspace's agents, both ends: server handlers and [`Agents`] client.
 
 use crate::ai::Usage;
-use crate::daemon::DaemonConfig;
-use crate::daemon::credential::AuthState;
 use crate::daemon::http::sse::{heard, json_stream};
 use crate::daemon::http::{ApiError, ServeError, ServerResponse, Session, SseStream};
 use crate::runtime::store::model::agents;
@@ -398,13 +396,15 @@ pub(crate) fn handle_get_config(workspace: &Ride) -> ServerResponse {
     ServerResponse::json(200, &(*workspace.settings.config()).clone())
 }
 
-pub(crate) fn handle_put_config(
+pub(crate) async fn handle_put_config(
     workspace: &Ride,
     body: &[u8],
 ) -> Result<ServerResponse, ServeError> {
     let config: RideConfig = ServeError::parse_json(body)?;
     validate_config(&config)?;
-    DaemonConfig::save_config(&workspace.root, &config)?;
+    crate::daemon::config::save_config(&config)
+        .await
+        .map_err(ServeError::InvalidRequest)?;
     workspace.reload(config);
     Ok(ServerResponse::json(
         200,
@@ -412,7 +412,7 @@ pub(crate) fn handle_put_config(
     ))
 }
 
-pub(crate) fn handle_patch_config(
+pub(crate) async fn handle_patch_config(
     workspace: &Ride,
     body: &[u8],
 ) -> Result<ServerResponse, ServeError> {
@@ -420,7 +420,9 @@ pub(crate) fn handle_patch_config(
     let mut config = (*workspace.settings.config()).clone();
     patch.apply(&mut config);
     validate_config(&config)?;
-    DaemonConfig::save_config(&workspace.root, &config)?;
+    crate::daemon::config::save_config(&config)
+        .await
+        .map_err(ServeError::InvalidRequest)?;
     workspace.reload(config);
     Ok(ServerResponse::json(
         200,
@@ -435,13 +437,11 @@ fn validate_config(config: &RideConfig) -> Result<(), ServeError> {
     }
 }
 
-pub(crate) async fn handle_reload(
-    workspace: &Ride,
-    auth: &AuthState,
-) -> Result<ServerResponse, ServeError> {
-    let loaded = DaemonConfig::load(workspace.root.clone())?;
-    auth.admit(loaded.remote_secret).await?;
-    workspace.reload(loaded.config);
+pub(crate) async fn handle_reload(workspace: &Ride) -> Result<ServerResponse, ServeError> {
+    let config = crate::daemon::config::load_config()
+        .await
+        .map_err(ServeError::InvalidRequest)?;
+    workspace.reload(config);
     Ok(ServerResponse::json(
         200,
         &ModelEntry::list(&workspace.settings.config()),

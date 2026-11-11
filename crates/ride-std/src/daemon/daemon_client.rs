@@ -16,21 +16,18 @@ use crate::daemon::agents::{AgentChange, AgentInfo, Agents, ModelEntry};
 use crate::daemon::bundles::Bundles;
 use crate::daemon::cache::Cache;
 use crate::daemon::connection::{FrameStream, Message, serve};
-use crate::daemon::credential::challenge::{Answer, Challenge, Issued};
-use crate::daemon::credential::proof;
 use crate::daemon::health::{Health, ResourceSnapshot};
-use crate::daemon::http::{ApiError, Credential, Failure, Session, SseStream, post_unsigned};
+use crate::daemon::http::{ApiError, Failure, Session, SseStream};
 use crate::daemon::media::Media;
 use crate::daemon::narrators::{NarratorChange, NarratorInfo, Narrators};
 use crate::daemon::prompts::{Frame, Part, Prompts, Replica};
 use crate::daemon::stories::{Stories, StoryInfo};
 use crate::daemon::{DEFAULT_PORT, RidePaths, local_url};
 use crate::ride::kernel::bus;
-use crate::rt::{AbortGuard, sleep, spawn, spawn_abortable, timeout};
+use crate::rt::{AbortGuard, sleep, spawn, spawn_abortable};
 use crate::{CallContext, Frame as KernelFrame};
 
 const REOPEN: Duration = Duration::from_millis(500);
-const PROBE_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub struct DaemonClient {
@@ -121,59 +118,21 @@ impl DaemonClient {
     }
 
     pub fn with_files(paths: RidePaths, base_url: impl Into<String>) -> Self {
-        Self::assemble(Credential::Key(paths), base_url)
+        Self::assemble(Some(paths), base_url)
     }
 
-    pub async fn probe(base_url: &str, token: Option<&str>) -> Result<(), ApiError> {
-        let credential = match token {
-            Some(token) => Credential::Token(token.to_string()),
-            None => {
-                let paths = RidePaths::default();
-                if crate::daemon::is_loopback(base_url) {
-                    let _ = bus::call(
-                        CallContext::default(),
-                        "daemon.embedded".into(),
-                        KernelFrame::new(paths.root().to_string_lossy().into_owned(), Vec::new()),
-                    )
-                    .await;
-                }
-                Credential::Key(paths)
-            }
-        };
-        let session = Session::new(credential, base_url);
-        let answer = session.sse::<serde_json::Value>("/api/models/events");
-        match timeout(PROBE_WAIT, answer).await {
-            Ok(answer) => answer.map(drop),
-            Err(()) => Err(ApiError::Other(format!(
-                "no answer within {}s",
-                PROBE_WAIT.as_secs()
-            ))),
-        }
-    }
-
-    pub async fn login(base_url: &str, secret: &str) -> Result<String, ApiError> {
-        let challenge: Challenge = post_unsigned(base_url, "/api/auth/challenge", &()).await?;
-        let key = challenge.stretch.key(secret)?;
-        let answer = Answer {
-            proof: proof(&key, &challenge.nonce),
-            nonce: challenge.nonce,
-        };
-        let issued: Issued = post_unsigned(base_url, "/api/auth/token", &answer).await?;
-        Ok(issued.token)
-    }
-
-    pub fn with_token(base_url: impl Into<String>, token: impl Into<String>) -> Self {
-        Self::assemble(Credential::Token(token.into()), base_url)
+    pub fn with_token(base_url: impl Into<String>) -> Self {
+        Self::assemble(None, base_url)
     }
 
     pub fn new(base_url: impl Into<String>) -> Self {
         Self::with_files(RidePaths::default(), base_url)
     }
 
-    fn assemble(credential: Credential, base_url: impl Into<String>) -> Self {
-        let session = Arc::new(Session::new(credential, base_url));
+    fn assemble(local: Option<RidePaths>, base_url: impl Into<String>) -> Self {
+        let session = Arc::new(Session::new(local, base_url));
         let url = session.base_url().to_string();
-        let cache = Cache::of(&RidePaths::default(), &url);
+        let cache = Cache::of(&url);
         let (agents, narrators, stories, bundles, media, prompts, health) = (
             Agents::new(session.clone()),
             Narrators::new(session.clone()),

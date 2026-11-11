@@ -2,7 +2,6 @@
 
 use crate::agent::Answer;
 use crate::ai::ContentBlock;
-use crate::daemon::config::DaemonConfig;
 use crate::runtime::Ride;
 use crate::runtime::tools::{ToolEvent, TypedTool};
 use futures::stream::{self, BoxStream, StreamExt};
@@ -84,7 +83,9 @@ async fn read_or_update(
             .media
             .check()
             .map_err(|err| -> Box<dyn std::error::Error + Send + Sync> { err.into() })?;
-        DaemonConfig::save_config(&ride.root, &config).map_err(|err| err.to_string())?;
+        crate::daemon::config::save_config(&config)
+            .await
+            .map_err(|err| err.to_string())?;
         ride.reload(config);
     }
 
@@ -99,6 +100,7 @@ async fn read_or_update(
     std::fs::create_dir_all(&root).map_err(|err| err.to_string())?;
 
     let config = ride.settings.config();
+    let root = crate::host_fs::bundle_host_path(&root);
     media_answer(config.media.enabled, config.media.flow.clone(), &root)
 }
 

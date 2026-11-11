@@ -1,13 +1,12 @@
 //! Complete Wasm daemon server (`StdComponent`) executing inside `ride-kernel`.
 //!
-//! Hosts the workspace (`Ride`), `AuthState`, `Machines`, `OwnClient`,
+//! Hosts the workspace (`Ride`), `Machines`, `OwnClient`,
 //! `ResourceHub`, all HTTP routes (`"http.handle"` / `"http.exec.*"`), all
 //! WebSocket streams (`"http.ws"` / `"http.ws.in"` / `"http.ws.close"`), and
 //! AI protocol streaming (`"ai.stream"` / `"ai.<protocol>"`).
 
 use crate::ai::{ApiType, Protocol, ProviderConfig, ProviderStreamRequest, ToolCalls};
 use crate::daemon::connection::{self, Attachment, Machines, serve_own_client};
-use crate::daemon::credential::{self, AuthState};
 use crate::daemon::health::ResourceHub;
 use crate::daemon::http::{ServeError, ServerResponse};
 use crate::daemon::{
@@ -16,9 +15,7 @@ use crate::daemon::{
 use crate::ride::kernel::bus;
 use crate::rt::{HttpSseRequest, WireHttpRequest, WireHttpResponse, WireWsOpen};
 use crate::runtime::Ride;
-use crate::{
-    BusError, CallContext, Capability, Frame, ModuleManifest, ModulePhase, ModuleTarget, wit_stream,
-};
+use crate::{BusError, CallContext, Frame, wit_stream};
 use base64::Engine;
 use futures::StreamExt;
 use serde_json::json;
@@ -28,7 +25,6 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 struct HostedDaemonState {
     workspace: Arc<Ride>,
-    auth: AuthState,
     machines: Machines,
     health: Arc<ResourceHub>,
     own_client: Option<Attachment>,
@@ -54,58 +50,8 @@ fn daemon_state() -> Result<Arc<HostedDaemonState>, BusError> {
         .ok_or_else(|| BusError::new("unavailable", "workspace not opened").with_status(503))
 }
 
-pub fn build_manifest() -> ModuleManifest {
-    let mut provides = vec![
-        cap("provider", "ai.stream"),
-        cap("provider", "ai.openai_chat_complete"),
-        cap("provider", "ai.openai_responses"),
-        cap("provider", "ai.anthropic_messages"),
-    ];
-    for name in crate::ai::provider_names() {
-        provides.push(cap("provider", &format!("ai.provider.{name}")));
-    }
-    ModuleManifest {
-        name: "ride-std".into(),
-        version: "0.1.0".into(),
-        target: ModuleTarget::Kernel,
-        phase: ModulePhase::Core,
-        routes: vec![
-            "__ride_pump".into(),
-            "workspace.open".into(),
-            "http.handle".into(),
-            "http.exec.auth".into(),
-            "http.exec.line".into(),
-            "http.exec.eof".into(),
-            "http.ws".into(),
-            "ai.configure".into(),
-            "ai.api_types".into(),
-        ],
-        provides,
-        subscribes: vec![
-            "config.providers".into(),
-            "http.ws.in".into(),
-            "http.ws.close".into(),
-        ],
-    }
-}
-
-fn cap(kind: &str, name: &str) -> Capability {
-    Capability {
-        kind: kind.into(),
-        name: name.into(),
-        meta: String::new(),
-    }
-}
-
 pub async fn handle_call(target: String, input: Frame) -> Result<Frame, BusError> {
     match target.as_str() {
-        "__ride_pump" => {
-            crate::rt::pump_forever().await;
-            Ok(Frame {
-                head: String::new(),
-                body: Vec::new(),
-            })
-        }
         "workspace.open" => {
             let init: WorkspaceOpenInit =
                 serde_json::from_slice(&input.body).map_err(|e| e.to_string())?;
@@ -127,19 +73,6 @@ pub async fn handle_call(target: String, input: Frame) -> Result<Frame, BusError
             Ok(Frame {
                 head: wire.status.to_string(),
                 body: serde_json::to_vec(&wire).map_err(|e| e.to_string())?,
-            })
-        }
-        "http.exec.auth" => {
-            let req: WireHttpRequest =
-                serde_json::from_slice(&input.body).map_err(|e| e.to_string())?;
-            let state = daemon_state()?;
-            state
-                .auth
-                .authorize(&req.method, &req.headers)
-                .map_err(BusError::unauthorized)?;
-            Ok(Frame {
-                head: "ok".into(),
-                body: Vec::new(),
             })
         }
         "http.exec.line" => {
@@ -234,8 +167,8 @@ pub async fn handle_open(
 
 async fn open_workspace(init: WorkspaceOpenInit) -> Result<(), BusError> {
     connection::set_host_identity(init.machine_code.clone(), init.host_os, init.host_arch);
-    let paths = crate::daemon::RidePaths::new(init.config.home.clone());
-    let root = paths.root().to_path_buf();
+    crate::host_fs::set_bundle_host_dir(init.bundle_host_dir.clone());
+    let root = std::path::PathBuf::from(crate::host_fs::BUNDLE_ROOT);
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
 
     let machines = Machines::default();
@@ -250,19 +183,14 @@ async fn open_workspace(init: WorkspaceOpenInit) -> Result<(), BusError> {
         &machines,
         &own_id,
         &init.machine_code,
-        &root.display().to_string(),
+        &init.bundle_host_dir.display().to_string(),
     );
-    let auth = AuthState::open(&paths).map_err(|e| e.to_string())?;
-    auth.admit(init.config.remote_secret)
-        .await
-        .map_err(|e| e.to_string())?;
 
     prompts::serve_inboxes(workspace.clone());
     let health = ResourceHub::new();
 
     *STATE.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(HostedDaemonState {
         workspace,
-        auth,
         machines,
         health,
         own_client: Some(own_client),
@@ -279,30 +207,15 @@ async fn dispatch_http(req: WireHttpRequest) -> ServerResponse {
         Err(msg) => return ServerResponse::text(503, msg.message),
     };
 
-    // Public challenge-response auth endpoints
-    match (req.method.as_str(), req.path.as_str()) {
-        ("POST", "/api/auth/challenge") => {
-            return credential::challenge::handle_challenge(&state.auth);
-        }
-        ("POST", "/api/auth/token") => {
-            return credential::challenge::handle_token(&state.auth, &body);
-        }
-        _ => {}
-    }
-
-    if let Err(reason) = state.auth.authorize(&req.method, &req.headers) {
-        return ServerResponse::text(401, reason);
-    }
-
     let path = req.path.as_str();
     let method = req.method.as_str();
     let ws = &state.workspace;
 
     let result: Result<ServerResponse, ServeError> = match (method, path) {
         ("GET", "/api/config") => Ok(agents::handle_get_config(ws)),
-        ("PUT", "/api/config") => agents::handle_put_config(ws, &body),
-        ("PATCH", "/api/config") => agents::handle_patch_config(ws, &body),
-        ("POST", "/api/config/reload") => agents::handle_reload(ws, &state.auth).await,
+        ("PUT", "/api/config") => agents::handle_put_config(ws, &body).await,
+        ("PATCH", "/api/config") => agents::handle_patch_config(ws, &body).await,
+        ("POST", "/api/config/reload") => agents::handle_reload(ws).await,
         ("POST", "/api/agents") => agents::handle_create(ws, &body).await,
         ("POST", "/api/bundles/import") => bundles::handle_import_bundle(ws, body).await,
         _ => {
@@ -370,10 +283,6 @@ async fn open_ws(
     req: WireWsOpen,
 ) -> Result<wit_bindgen::StreamReader<Result<Frame, BusError>>, BusError> {
     let state = daemon_state()?;
-    state
-        .auth
-        .authorize("GET", &req.headers)
-        .map_err(BusError::unauthorized)?;
 
     let (in_tx, in_rx) = unbounded_channel::<String>();
     let conn_id = req.conn_id.clone();

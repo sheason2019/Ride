@@ -5,6 +5,7 @@
 pub mod agent;
 pub mod ai;
 pub mod daemon;
+pub mod host_fs;
 pub mod rt;
 pub mod runtime;
 mod wasm_client;
@@ -19,9 +20,8 @@ pub use ai::{
 };
 pub use daemon::{
     Cache, DEFAULT_PORT, DaemonClient, DaemonConfig, Failure, RidePaths, SettingsFile,
-    StreamErrors, WorkspaceOpenInit, agents, bundles, commands, credential, daemon_url,
-    declare_machine, health, http, is_loopback, local_url, media, narrators, prompts, stories,
-    tools, view,
+    StreamErrors, WorkspaceOpenInit, agents, bundles, commands, daemon_url, declare_machine,
+    health, http, is_loopback, local_url, media, narrators, prompts, stories, tools, view,
 };
 pub use runtime::{
     AgentError, AgentRuntime, AgentRuntimeEvent, AgentSelf, Compaction, Control, ControlAction,
@@ -59,7 +59,6 @@ mod ui_wit {
     });
 }
 
-pub use ride::kernel::types::{Capability, ModulePhase, ModuleTarget};
 pub use ui_wit::ride::kernel::ui::{
     AgentView, AskAnswerView, AskOptionView, AskQuestionView, AttachmentInput, ChatImage, ChatPart,
     ChatRow, InboxLine, MenuAnswer, MenuItem, MenuKind, ModelView, NarratorView, ResourceSnapshot,
@@ -295,17 +294,12 @@ type SelfType<T> = T;
 pub struct StdComponent;
 
 impl Guest for StdComponent {
-    fn manifest() -> ModuleManifest {
-        match ride::kernel::bus::host_target() {
-            ModuleTarget::Client => wasm_client::build_manifest(),
-            _ => wasm_server::build_manifest(),
-        }
-    }
-
     async fn call(_ctx: CallContext, target: String, input: Frame) -> Result<Frame, BusError> {
-        if target.starts_with("client.")
-            || (target == "__ride_pump" && ride::kernel::bus::host_target() == ModuleTarget::Client)
-        {
+        if target == "__ride_pump" {
+            crate::rt::pump_forever().await;
+            return Ok(Frame::empty());
+        }
+        if target.starts_with("client.") {
             wasm_client::handle_call(target, input).await
         } else {
             wasm_server::handle_call(target, input).await

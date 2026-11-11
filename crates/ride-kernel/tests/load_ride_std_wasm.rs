@@ -1,8 +1,9 @@
 //! End-to-end verification that `ride-kernel` loads the unified `ride_std.wasm`
 //! component over Wasmtime 50 + WASIp3 + WASI and executes the complete Ride
-//! functionality: declarative manifest inspection, workspace open, JWT auth,
-//! agent creation, Loro CRDT WebSocket synchronization, AI SSE streaming,
-//! dispatched `bash` + file tool execution, and persistent snapshot storage.
+//! functionality: external `bundle.json` manifest, workspace open, host-owned
+//! JWT auth, agent creation, Loro CRDT WebSocket synchronization, AI SSE
+//! streaming, dispatched `bash` + file tool execution, and persistent snapshot
+//! storage.
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -148,10 +149,33 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     let wasm_bytes = std::fs::read(&wasm_path)
         .expect("target/wasm32-wasip2/release/ride_std.wasm must be built");
 
-    // 1. Verify ride-kernel loads ride_std.wasm directly via WasmRuntime and inspects its WIT manifest.
+    // 1. Verify ride-kernel loads the external `bundle.json`, prepares the
+    //    module without instantiating it, and exposes its manifest.
+    let home = tempfile::tempdir().unwrap();
+    let bundle_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("ride-std/bundle.json");
+    let bundle = ride_kernel::BundleManifest::parse(
+        &std::fs::read_to_string(&bundle_path).expect("crates/ride-std/bundle.json"),
+    )
+    .expect("the ride-std bundle manifest parses");
+    let module_manifest = bundle
+        .modules
+        .iter()
+        .find(|module| {
+            module.target == ride_kernel::ModuleTarget::Kernel && module.name == "ride-std"
+        })
+        .expect("the kernel ride-std module")
+        .clone();
+    let context = ride_kernel::BundleContext::new(
+        bundle.name.clone(),
+        ride_kernel::RidePaths::new(home.path()).bundle_sandbox(&bundle.name),
+        bundle.permissions.clone(),
+    );
     let runtime = WasmRuntime::new().expect("wasmtime 50 runtime initializes");
     let module = runtime
-        .load_module(&wasm_bytes)
+        .prepare_module(module_manifest, context, &wasm_bytes)
         .expect("ride-kernel lifts and compiles ride_std.wasm");
     let manifest = ride_kernel::BusModule::manifest(&module);
     assert_eq!(manifest.name, "ride-std");
@@ -169,7 +193,6 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     // 2. Spin up a local mock OpenAI SSE server. `PWD` is the workspace the
     //    tools run in: without the host fix, wasi-libc aliases the preopen
     //    prefix to it and `stat(cwd)` strips to an empty path.
-    let home = tempfile::tempdir().unwrap();
     // The test binary holds one test; the environment is set before any Wasm
     // host boots, so no other thread reads it concurrently.
     unsafe {
@@ -177,7 +200,7 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     }
     let llm = MockLlm {
         turns: Arc::new(AtomicUsize::new(0)),
-        home: home.path().to_path_buf(),
+        home: ride_kernel::RidePaths::new(home.path()).bundle_sandbox("ride-std"),
         seen: Arc::new(Mutex::new(Vec::new())),
     };
     let app = Router::new()
@@ -226,8 +249,8 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     let base_url = format!("http://127.0.0.1:{}", hosted.port);
     let socket = ride_kernel::host::ClientSocket::new();
 
-    // 4. Verify unauthenticated requests are rejected with 401 by AuthState inside Wasm,
-    //    and jwt.key was persisted to disk via WASI filesystem!
+    // 4. Verify unauthenticated requests are rejected with 401 at the host
+    //    Axum gateway, and the host alone created `jwt-key`.
     let (unauth_status, _, _) = socket
         .request("GET", &format!("{base_url}/api/config"), &[], None)
         .await
@@ -235,10 +258,11 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     assert_eq!(unauth_status, 401);
     assert!(
         home.path().join("jwt-key").is_file(),
-        "ride_std.wasm generated jwt-key via WASI"
+        "ride-kernel generated the host-owned jwt-key"
     );
 
-    // 5. Authenticate via Argon2id + HMAC challenge-response executed inside ride_std.wasm!
+    // 5. Authenticate via Argon2id + HMAC challenge-response handled by the
+    //    host gateway.
     let (chal_status, _, chal_bytes) = socket
         .request(
             "POST",

@@ -26,7 +26,7 @@ pub(super) async fn start(
         command: source.command.clone(),
         args: source.args.clone(),
         env: source.env.clone(),
-        cwd: root.to_path_buf(),
+        cwd: crate::host_fs::bundle_host_path(root),
     })
     .await?;
 

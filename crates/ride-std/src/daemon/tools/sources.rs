@@ -3,7 +3,6 @@
 
 use crate::agent::Answer;
 use crate::ai::ContentBlock;
-use crate::daemon::config::DaemonConfig;
 use crate::runtime::Ride;
 use crate::runtime::config::SourceConfig;
 use crate::runtime::tools::{ToolEvent, TypedTool};
@@ -138,7 +137,9 @@ async fn apply(ride: Weak<Ride>, writable: bool, input: SourcesInput) -> Answer 
             config.sources.insert(name, source);
         }
     }
-    DaemonConfig::save_config(&ride.root, &config).map_err(|err| err.to_string())?;
+    crate::daemon::config::save_config(&config)
+        .await
+        .map_err(|err| err.to_string())?;
     let answer = list(&config.sources);
     ride.reload(config);
     Ok(answer)

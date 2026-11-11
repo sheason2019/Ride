@@ -32,15 +32,6 @@ pub fn set_providers(providers: BTreeMap<String, ProviderConfig>) {
     *PROVIDERS.write().unwrap_or_else(|e| e.into_inner()) = providers;
 }
 
-pub fn provider_names() -> Vec<String> {
-    PROVIDERS
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .keys()
-        .cloned()
-        .collect()
-}
-
 pub fn resolve_endpoint(target: &str, provider_name: &str) -> Result<ProviderConfig, String> {
     let key = target
         .strip_prefix("ai.provider.")

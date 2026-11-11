@@ -1,41 +1,13 @@
 package ride:kernel@0.1.0;
 
-/// Core WASIp3 microkernel primitives: host targets, onion phases,
-/// loose pass-through context, structured bus errors, and universal frames.
+/// Core WASIp3 microkernel primitives: loose pass-through context, structured
+/// bus errors, universal frames, and discoverable capabilities.
 interface types {
-    enum module-target {
-        kernel,
-        client,
-        ratatui,
-        flutter,
-    }
-
-    /// Deterministic onion execution phase: `intercept` -> `extension` -> `core`.
-    enum module-phase {
-        intercept,
-        extension,
-        core,
-    }
-
-    /// Discoverable extension capability exposed via `bus.catalog(kind)`.
+    /// Discoverable capability exposed via `bus.catalog(kind)`.
     record capability {
         kind: string,
         name: string,
         meta: string,
-    }
-
-    /// Declarative manifest of a module.
-    record module-manifest {
-        name: string,
-        version: string,
-        target: module-target,
-        phase: module-phase,
-        /// Exact targets or prefix wildcards (`"*"`, `"http.*"`, `"workspace.open"`).
-        routes: list<string>,
-        /// Discoverable capabilities (`tool`, `provider`, `http`, `sync`) exposed in `catalog` and routed here.
-        provides: list<capability>,
-        /// Read-only event topics observed via `on-event`.
-        subscribes: list<string>,
     }
 
     /// Universal payload envelope routed across the bus or duplex WebSocket link.
@@ -69,9 +41,8 @@ interface types {
 
 /// Microkernel RPC, Koa onion middleware (`next`), fallible streaming, and read-only event fan-out.
 interface bus {
-    use types.{bus-error, call-context, capability, frame, module-target};
+    use types.{bus-error, call-context, capability, frame};
 
-    host-target: func() -> module-target;
     catalog: async func(kind: string) -> list<capability>;
 
     call: async func(ctx: call-context, target: string, input: frame) -> result<frame, bus-error>;
@@ -86,9 +57,8 @@ interface bus {
 world module {
     import types;
     import bus;
-    use types.{bus-error, call-context, frame, module-manifest};
+    use types.{bus-error, call-context, frame};
 
-    export manifest: func() -> module-manifest;
     export call: async func(ctx: call-context, target: string, input: frame) -> result<frame, bus-error>;
     export open: async func(ctx: call-context, target: string, input: frame) -> result<stream<result<frame, bus-error>>, bus-error>;
     export on-event: async func(ctx: call-context, topic: string, event: frame);

@@ -16,24 +16,6 @@ interface types {
         error,
     }
 
-    /// Declarative selector matching chat rows or parts that this TUI module renders.
-    record view-selector {
-        /// Matches `ChatRow.role` (e.g. `"compaction"`, `"control"`, `"user"`).
-        role: option<string>,
-        /// Matches `ChatPart.kind` (e.g. `"thinking"`, `"tool"`, `"custom"`).
-        part-kind: option<string>,
-        /// Matches `ChatPart.name` for tool calls (e.g. `"bash"`, `"weather"`).
-        tool-name: option<string>,
-    }
-
-    /// Pure declarative manifest of a Ratatui TUI module.
-    record ratatui-manifest {
-        name: string,
-        version: string,
-        /// Row and part selectors this TUI module takes over rendering for.
-        selectors: list<view-selector>,
-    }
-
     /// A declarative `TuiNode` component tree serialized as JSON, built from
     /// the host's foundational TUI primitives (`v-stack`, `h-stack`, `gutter`,
     /// `box-frame`, `rule`, `text`, `markdown`, `key-value`, `progress`, `fold`).
@@ -42,10 +24,7 @@ interface types {
 
 /// The world implemented by every TUI view module (`target == ratatui`).
 world ratatui-module {
-    use types.{ratatui-manifest, tui-node-json};
-
-    /// Pure declarative self-description of which rows/parts this TUI module renders.
-    export manifest: func() -> ratatui-manifest;
+    use types.{tui-node-json};
 
     /// Declaratively projects a whole `ChatRow` (JSON) into a `TuiNode` tree.
     export view-row: async func(row-json: string) -> result<option<tui-node-json>, string>;

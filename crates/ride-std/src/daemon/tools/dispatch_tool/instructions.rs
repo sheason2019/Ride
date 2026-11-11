@@ -39,6 +39,7 @@ impl TypedTool for Instructions {
         super::once(async move {
             let cwd = cwd
                 .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+            let cwd = crate::host_fs::host_fs_path(&cwd);
             if !std::fs::metadata(&cwd).is_ok_and(|meta| meta.is_dir()) {
                 return Err(format!("directory {} does not exist", cwd.display()).into());
             }
@@ -67,7 +68,11 @@ fn agent_files(cwd: &Path) -> Vec<Read> {
     // The machine's own rules come first, so everything under them wins.
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(|home| PathBuf::from(home).join(".agents").join("AGENTS.md"));
+        .map(|home| {
+            crate::host_fs::host_fs_path(&PathBuf::from(home))
+                .join(".agents")
+                .join("AGENTS.md")
+        });
     let mut files: Vec<Read> = Vec::new();
     if let Some(home) = home
         && let Some(read) = read_named(&home)

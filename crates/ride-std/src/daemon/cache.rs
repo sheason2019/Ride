@@ -6,7 +6,6 @@
 //! are served from here and the pushes fill it, so a client starts on what it
 //! already has and a daemon that is away still leaves its conversations open.
 
-use crate::daemon::RidePaths;
 use std::io;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -15,18 +14,20 @@ use uuid::Uuid;
 const SNAPSHOT: &str = "snapshot.loro";
 const MEDIA: &str = "media";
 
-/// One daemon's cache, under this client's home.
+/// Where every client keeps what it has read: its bundle's private sandbox.
+const CACHE_ROOT: &str = "/bundle/cache";
+
+/// One daemon's cache, under this client's bundle sandbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cache {
     root: PathBuf,
 }
 
 impl Cache {
-    /// The cache of the daemon at `host` (its URL), or none when this client
-    /// has no home to keep one in.
-    pub fn of(paths: &RidePaths, host: &str) -> Self {
+    /// The cache of the daemon at `host` (its URL).
+    pub fn of(host: &str) -> Self {
         Self {
-            root: paths.cache().join(host_dir(host)),
+            root: Path::new(CACHE_ROOT).join(host_dir(host)),
         }
     }
 
@@ -146,32 +147,17 @@ mod tests {
         assert_eq!(host_dir(""), "daemon");
     }
 
-    #[tokio::test]
-    async fn an_owner_is_laid_out_as_the_daemon_lays_it_out() {
-        let home = std::env::temp_dir().join(format!("ride-cache-{}", Uuid::new_v4()));
-        let paths = RidePaths::new(&home);
-        let cache = Cache::of(&paths, "https://host:1234");
+    #[test]
+    fn an_owner_is_laid_out_as_the_daemon_lays_it_out() {
+        let cache = Cache::of("https://host:1234");
         let owner = "5a2b";
         assert_eq!(
             cache.row(owner, "agent.json"),
-            home.join("cache/host_1234/5a2b/agent.json")
+            Path::new("/bundle/cache/host_1234/5a2b/agent.json")
         );
         assert_eq!(
             cache.conversation(owner),
-            home.join("cache/host_1234/5a2b/conversation")
+            Path::new("/bundle/cache/host_1234/5a2b/conversation")
         );
-
-        cache
-            .write(&cache.row(owner, "agent.json"), b"{}")
-            .await
-            .unwrap();
-        assert_eq!(cache.owners(), vec![owner.to_string()]);
-        assert_eq!(
-            cache.read(&cache.row(owner, "agent.json")).await,
-            Some(b"{}".to_vec())
-        );
-        cache.remove(owner).await;
-        assert!(cache.owners().is_empty());
-        let _ = std::fs::remove_dir_all(home);
     }
 }

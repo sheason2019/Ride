@@ -1,7 +1,7 @@
 //! Media files, served and uploaded by path.
 
 use crate::daemon::cache::Cache;
-use crate::daemon::credential::header_value;
+use crate::daemon::http::header_value;
 use crate::daemon::http::{ApiError, ServeError, ServerResponse, Session};
 use crate::runtime::Ride;
 use serde::{Deserialize, Serialize};

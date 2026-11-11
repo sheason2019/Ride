@@ -67,7 +67,7 @@ async fn publish(
     input: AttachInput,
 ) -> Answer {
     let ride = ride.upgrade().ok_or("the workspace is closed")?;
-    let source = resolve(cwd.as_deref(), &input.path)?;
+    let source = crate::host_fs::host_fs_path(&resolve(cwd.as_deref(), &input.path)?);
     let meta = std::fs::metadata(&source)
         .map_err(|err| format!("cannot read {}: {err}", source.display()))?;
     if !meta.is_file() {

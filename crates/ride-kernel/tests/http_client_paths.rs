@@ -107,8 +107,8 @@ async fn a_picture_is_kept_as_a_file_the_document_names() {
     assert!(held.contains("[image]"), "a picture reads as one: {held:?}");
     // The bytes are the daemon's, under the agent's media directory, by the
     // name the document would give them.
-    let kept = home
-        .path()
+    let kept = RidePaths::new(home.path())
+        .bundle_sandbox("ride-std")
         .join("agents")
         .join(&id)
         .join("media")

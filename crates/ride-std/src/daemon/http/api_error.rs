@@ -1,6 +1,5 @@
 //! What can go wrong between here and a daemon.
 
-use crate::daemon::config::ConfigError;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -14,8 +13,6 @@ pub enum ApiError {
     Json(#[from] serde_json::Error),
     #[error(transparent)]
     Io(#[from] std::io::Error),
-    #[error(transparent)]
-    Credential(#[from] crate::daemon::credential::CredentialError),
     #[error("{0}")]
     Other(String),
 }
@@ -51,7 +48,6 @@ impl ApiError {
             ApiError::Transport(message) => Failure::new("transport", message.clone()),
             ApiError::Json(err) => Failure::new("json", chain(err)),
             ApiError::Io(err) => Failure::new("io", chain(err)),
-            ApiError::Credential(err) => Failure::new("credential", chain(err)),
             ApiError::Other(message) => Failure::new("other", message.clone()),
         }
     }
@@ -132,23 +128,6 @@ impl From<&ApiError> for Failure {
 impl From<ApiError> for Failure {
     fn from(err: ApiError) -> Self {
         err.failure()
-    }
-}
-
-impl From<&ConfigError> for Failure {
-    fn from(err: &ConfigError) -> Self {
-        match err {
-            ConfigError::Parse { path, source } => Failure::new("config_parse", source.to_string())
-                .with_detail(path.display().to_string()),
-            ConfigError::Io(source) => Failure::new("config_io", source.to_string()),
-            ConfigError::Serialize(source) => Failure::new("config_serialize", source.to_string()),
-        }
-    }
-}
-
-impl From<ConfigError> for Failure {
-    fn from(err: ConfigError) -> Self {
-        Failure::from(&err)
     }
 }
 

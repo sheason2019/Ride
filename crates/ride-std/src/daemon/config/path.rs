@@ -1,8 +1,7 @@
 use std::path::{Path, PathBuf};
 
-/// Where a daemon keeps its files. One daemon serves one workspace, whose
-/// root *is* the machine home (`~/.ride`) — so a single root names every
-/// file below it, and there is no second dimension to resolve against.
+/// Where a client keeps its view of a daemon. The native host owns every
+/// `~/.ride` file; a guest only needs the root to name the embedded daemon.
 ///
 /// The location is the caller's decision and is carried, never re-derived:
 /// production takes [`RidePaths::default`], tests pass their own root.
@@ -76,33 +75,5 @@ impl RidePaths {
     /// off this.
     pub fn root(&self) -> &Path {
         &self.root
-    }
-
-    /// The claim that says a daemon owns this home.
-    pub fn daemon_lock(&self) -> PathBuf {
-        self.root.join("daemon.lock")
-    }
-
-    /// What the daemon holding the claim says about itself. Kept apart from
-    /// the claim so it stays readable while that is locked: Windows refuses
-    /// readers of a file another handle holds a lock on.
-    pub fn daemon_holder(&self) -> PathBuf {
-        self.root.join("daemon.json")
-    }
-
-    /// The workspace's configuration.
-    pub fn config(&self) -> PathBuf {
-        self.root.join("config.json")
-    }
-
-    /// What this machine has read of the daemons it dialed, one directory per
-    /// host: the client's own files, under the same home.
-    pub fn cache(&self) -> PathBuf {
-        self.root.join("cache")
-    }
-
-    /// The key that signs this workspace's access tokens.
-    pub fn jwt_key(&self) -> PathBuf {
-        self.root.join("jwt-key")
     }
 }

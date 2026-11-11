@@ -3,9 +3,15 @@
 //! native host OS/HTTP/WebSocket capabilities ([`host`]), and the Wasm-backed
 //! [`KernelClient`] / [`DaemonClient`] ([`client`]).
 
+pub mod auth;
 pub mod client;
 pub mod host;
 pub mod wasm;
+
+pub use auth::{
+    ACCESS_TTL, AuthGate, ClientCredential, CredentialError, SESSION_COOKIE, Stretch, TokenIssuer,
+    proof, remember_token, session_cookie, stored_token,
+};
 
 pub use client::{
     ClientMeta, DaemonClient, KernelClient, MAX_MEDIA_BYTES, ReplicaHandle, image_type,
@@ -17,9 +23,9 @@ pub use host::{
 };
 pub use wasm::{
     AgentView, AskAnswerView, AskOptionView, AskQuestionView, AttachmentInput, Bundle,
-    BundleManifest, Bus, BusError, BusModule, CallContext, Capability, ChatImage, ChatPart,
-    ChatRow, Frame, InboxLine, MenuAnswer, MenuItem, MenuKind, ModelView, ModuleManifest,
-    ModulePhase, ModuleTarget, NarratorView, Orchestrator, PROTOCOL_VERSION, ResourceSnapshot,
-    RowSlot, SenderView, WIT_DEFINITION, WasmModule, WasmRuntime, WithdrawnView, bindings,
-    ui_bindings,
+    BundleContext, BundleManifest, BundlePermissions, Bus, BusError, BusModule, CallContext,
+    Capability, ChatImage, ChatPart, ChatRow, DangerousPermission, Frame, InboxLine, MenuAnswer,
+    MenuItem, MenuKind, ModelView, ModuleManifest, ModulePhase, ModuleTarget, NarratorView,
+    Orchestrator, PROTOCOL_VERSION, ResourceSnapshot, RowSlot, SenderView, ViewSelector,
+    WIT_DEFINITION, WasmModule, WasmRuntime, WithdrawnView, bindings, ui_bindings,
 };

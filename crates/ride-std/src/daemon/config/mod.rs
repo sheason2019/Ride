@@ -67,6 +67,8 @@ fn local_host(host: &str) -> bool {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct WorkspaceOpenInit {
     pub config: DaemonConfig,
+    /// The host directory behind this bundle's `/bundle` mount.
+    pub bundle_host_dir: std::path::PathBuf,
     pub machine_code: String,
     pub host_os: String,
     pub host_arch: String,
@@ -74,63 +76,49 @@ pub struct WorkspaceOpenInit {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct DaemonConfig {
-    /// The machine home this daemon owns: `~/.ride`. It is also the
-    /// workspace root — one daemon serves one workspace.
-    pub home: std::path::PathBuf,
     /// The workspace's own config, passed through to the workspace this
-    /// daemon serves. The entry point loads it from `config.json`.
+    /// daemon serves.
     pub config: crate::runtime::RideConfig,
     /// The address to listen on; `0.0.0.0` serves every interface.
     pub bind: std::net::IpAddr,
     /// The port to listen on; 0 asks the OS for one.
     pub port: u16,
-    /// The secret a client elsewhere proves it knows to be issued an access
-    /// token. Without one, no token is issued that way.
-    pub remote_secret: Option<String>,
 }
 
 impl Default for DaemonConfig {
     fn default() -> Self {
         Self {
-            home: RidePaths::default().root().to_path_buf(),
             config: crate::runtime::RideConfig::default(),
             bind: std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
             port: DEFAULT_PORT,
-            remote_secret: None,
         }
     }
 }
 
-/// `config.json` as the daemon reads it: the workspace's config, and beside
-/// it what is the daemon's own.
-#[derive(serde::Serialize, serde::Deserialize)]
-struct ConfigFile {
-    #[serde(flatten)]
-    config: crate::runtime::RideConfig,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    remote_secret: Option<String>,
+/// Reads the workspace's config from the host's `<ride_home>/config.json`.
+/// The host owns the file, its `remote_secret`, and every key.
+pub async fn load_config() -> Result<crate::runtime::RideConfig, String> {
+    let reply = crate::ride::kernel::bus::call(
+        crate::CallContext::default(),
+        "sys.config.load".into(),
+        crate::Frame::empty(),
+    )
+    .await
+    .map_err(|err| err.message)?;
+    reply.decode().map_err(|err| err.message)
 }
 
-/// Parses `config.json`, ignoring a UTF-8 byte-order mark an editor may add.
-fn parse_config(raw: &str) -> Result<ConfigFile, serde_json::Error> {
-    serde_json::from_str(raw.strip_prefix('\u{feff}').unwrap_or(raw))
-}
-
-/// Why the home's `config.json` could not be read, parsed or written.
-#[derive(Debug, thiserror::Error)]
-pub enum ConfigError {
-    #[error(transparent)]
-    Io(#[from] std::io::Error),
-
-    #[error("invalid {}: {source}", .path.display())]
-    Parse {
-        path: std::path::PathBuf,
-        #[source]
-        source: serde_json::Error,
-    },
-
-    #[error("serialize default config: {0}")]
-    Serialize(#[from] serde_json::Error),
+/// Writes `config` back to the host's `config.json`, keeping its secret.
+pub async fn save_config(config: &crate::runtime::RideConfig) -> Result<(), String> {
+    let frame = crate::Frame::json("sys.config.save", config).map_err(|err| err.message)?;
+    crate::ride::kernel::bus::call(
+        crate::CallContext::default(),
+        "sys.config.save".into(),
+        frame,
+    )
+    .await
+    .map(drop)
+    .map_err(|err| err.message)
 }
 
 /// The file a client exports its settings as: the workspace's config inside
@@ -169,76 +157,9 @@ impl SettingsFile {
     }
 }
 
-impl DaemonConfig {
-    /// Read the home's `config.json` into a daemon config, writing the
-    /// defaults when the file is missing. The entry points' job — by the
-    /// time [`Daemon::new`](crate::Daemon::new) runs, no config file is
-    /// read anymore.
-    pub fn load(home: std::path::PathBuf) -> Result<Self, ConfigError> {
-        let paths = RidePaths::new(home.clone());
-        let path = paths.config();
-        let file = match std::fs::read_to_string(&path) {
-            Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
-                let default = crate::runtime::RideConfig::default();
-                let body = serde_json::to_string_pretty(&default)?;
-                std::fs::create_dir_all(&home)?;
-                std::fs::write(&path, body)?;
-                ConfigFile {
-                    config: default,
-                    remote_secret: None,
-                }
-            }
-            read => {
-                let raw = read?;
-                parse_config(&raw).map_err(|source| ConfigError::Parse {
-                    path: path.clone(),
-                    source,
-                })?
-            }
-        };
-        let remote_secret = file.remote_secret.filter(|secret| !secret.is_empty());
-        Ok(Self {
-            home,
-            config: file.config,
-            remote_secret,
-            ..Default::default()
-        })
-    }
-
-    /// Write `config` into `home`'s `config.json`, keeping any `remote_secret`
-    /// already present in the file.
-    pub fn save_config(
-        home: &std::path::Path,
-        config: &crate::runtime::RideConfig,
-    ) -> Result<(), ConfigError> {
-        let paths = RidePaths::new(home);
-        let path = paths.config();
-        let remote_secret = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|raw| parse_config(&raw).ok())
-            .and_then(|file| file.remote_secret)
-            .filter(|secret| !secret.is_empty());
-        let file = ConfigFile {
-            config: config.clone(),
-            remote_secret,
-        };
-        let mut body = serde_json::to_string_pretty(&file)?;
-        body.push('\n');
-        std::fs::create_dir_all(home)?;
-        std::fs::write(&path, body)?;
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_byte_order_mark_does_not_hide_the_config() {
-        let file = parse_config("\u{feff}{\"providers\":{}}").unwrap();
-        assert!(file.config.providers.is_empty());
-    }
 
     #[test]
     fn only_an_http_url_with_a_host_reaches_a_daemon() {

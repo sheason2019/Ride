@@ -24,11 +24,6 @@ thiserror = "2"
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
 base64 = "0.22"
 sha2 = "0.10"
-hmac = "0.12"
-argon2 = "0.5"
-ed25519-dalek = { version = "2", features = ["rand_core", "pkcs8"] }
-pkcs8 = { version = "0.10", features = ["pem"] }
-rand = "0.8"
 loro = "1.17"
 zip = { version = "2.2", default-features = false, features = ["deflate"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }

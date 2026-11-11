@@ -1,7 +1,6 @@
 //! The serving adapter's error: maps domain errors onto HTTP status codes.
 
 use super::{Failure, ServerResponse};
-use crate::daemon::config::ConfigError;
 use crate::runtime::{AgentError, RideError};
 
 #[derive(Debug, thiserror::Error)]
@@ -14,12 +13,6 @@ pub enum ServeError {
 
     #[error(transparent)]
     Domain(#[from] RideError),
-
-    #[error(transparent)]
-    Config(#[from] ConfigError),
-
-    #[error(transparent)]
-    Credential(#[from] crate::daemon::credential::CredentialError),
 }
 
 impl ServeError {
@@ -45,7 +38,6 @@ impl ServeError {
                 RideError::Agent(AgentError::Busy) => 409,
                 _ => 500,
             },
-            ServeError::Config(_) | ServeError::Credential(_) => 500,
         }
     }
 
@@ -55,8 +47,6 @@ impl ServeError {
             ServeError::InvalidRequest(message) => Failure::new("invalid_request", message.clone()),
             ServeError::Body(err) => Failure::new("bad_body", err.clone()),
             ServeError::Domain(err) => Failure::from(err),
-            ServeError::Config(err) => Failure::from(err),
-            ServeError::Credential(err) => Failure::new("credential", err.to_string()),
         };
         failure.status = Some(status);
         failure

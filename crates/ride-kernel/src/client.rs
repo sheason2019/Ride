@@ -6,6 +6,7 @@
 //! exclusively through [`KernelClient`] and WIT-generated types; none of them
 //! link `ride-std` natively.
 
+use crate::auth::{ClientCredential, SESSION_COOKIE, Stretch, TokenIssuer, proof};
 use crate::host::{
     DEFAULT_PORT, Daemon, RidePaths, boot_client_orchestrator, local_url, ride_std_wasm_bytes,
 };
@@ -79,7 +80,10 @@ pub struct ClientMeta {
 fn utility_bus() -> &'static Bus {
     static UTILITY: LazyLock<Orchestrator> = LazyLock::new(|| {
         let bytes = ride_std_wasm_bytes(None).expect("ride_std.wasm must be present");
-        boot_client_orchestrator(bytes).expect("utility ride_std.wasm client boots")
+        let paths = RidePaths::default();
+        let credential = ClientCredential::key(&paths).expect("this home's signing key opens");
+        boot_client_orchestrator(bytes, &paths, credential)
+            .expect("utility ride_std.wasm client boots")
     });
     static BUS: OnceLock<Bus> = OnceLock::new();
     BUS.get_or_init(|| UTILITY.bus())
@@ -286,11 +290,22 @@ impl KernelClient {
     fn boot(home_hint: Option<&Path>, init: Value) -> Self {
         let wasm_bytes =
             ride_std_wasm_bytes(home_hint).expect("ride_std.wasm must be built and present");
-        let orchestrator =
-            boot_client_orchestrator(wasm_bytes).expect("ride_std.wasm client orchestrator boots");
+        let paths = home_hint.map(RidePaths::new).unwrap_or_default();
+        let credential = match init["mode"].as_str() {
+            Some("token") => {
+                ClientCredential::Token(init["token"].as_str().unwrap_or_default().into())
+            }
+            _ => ClientCredential::key(&paths).expect("this home's signing key opens"),
+        };
+        let orchestrator = boot_client_orchestrator(wasm_bytes, &paths, credential)
+            .expect("ride_std.wasm client orchestrator boots");
         let bus = orchestrator.bus();
 
-        let init_frame = Frame::json("client.init", &init).expect("client.init JSON encodes");
+        let mut guest_init = init.clone();
+        if let Some(object) = guest_init.as_object_mut() {
+            object.remove("token");
+        }
+        let init_frame = Frame::json("client.init", &guest_init).expect("client.init JSON encodes");
         let init_reply = block_call(&bus, "client.init", init_frame)
             .expect("ride_std.wasm client.init succeeds");
         let init_val: Value = init_reply.decode().unwrap_or_else(|_| json!({}));
@@ -540,50 +555,103 @@ impl KernelClient {
     }
 
     pub async fn probe(url: &str, token: Option<&str>) -> Result<(), BusError> {
-        let req = Frame::json("client.probe", &json!({ "url": url, "token": token }))?;
-        utility_bus().call("client.probe", req).await.map(|_| ())
+        let paths = RidePaths::default();
+        let mut target = url.trim_end_matches('/').to_string();
+        let credential = match token {
+            Some(token) => ClientCredential::Token(token.into()),
+            None => {
+                if crate::host::is_loopback(url)
+                    && let Ok(resolved) = Daemon::embedded_in(&paths).await
+                {
+                    target = resolved;
+                }
+                ClientCredential::key(&paths)
+                    .map_err(|err| BusError::new("auth", err.to_string()))?
+            }
+        };
+        let session = credential
+            .token()
+            .map_err(|err| BusError::new("auth", err.to_string()))?;
+        let resp = reqwest::Client::new()
+            .get(format!("{target}/api/models/events"))
+            .header("cookie", format!("{SESSION_COOKIE}={session}"))
+            .send()
+            .await
+            .map_err(|err| BusError::new("transport", err.to_string()))?;
+        let status = resp.status();
+        if status.is_success() {
+            Ok(())
+        } else {
+            Err(BusError::new("http", format!("daemon answered {status}"))
+                .with_status(status.as_u16()))
+        }
     }
 
     pub async fn login(url: &str, secret: &str) -> Result<String, BusError> {
-        let req = Frame::json("client.login", &json!({ "url": url, "secret": secret }))?;
-        let out = utility_bus().call("client.login", req).await?;
-        String::from_utf8(out.body).map_err(|e| BusError::invalid(e.to_string()))
+        #[derive(Deserialize)]
+        struct Challenge {
+            nonce: String,
+            stretch: Stretch,
+        }
+        #[derive(Deserialize)]
+        struct Issued {
+            token: String,
+        }
+        let base = url.trim_end_matches('/');
+        let client = reqwest::Client::new();
+        let challenge: Challenge = client
+            .post(format!("{base}/api/auth/challenge"))
+            .json(&json!({}))
+            .send()
+            .await
+            .map_err(|err| BusError::new("transport", err.to_string()))?
+            .error_for_status()
+            .map_err(|err| BusError::new("http", err.to_string()))?
+            .json()
+            .await
+            .map_err(|err| BusError::new("json", err.to_string()))?;
+        let key = challenge
+            .stretch
+            .key(secret)
+            .map_err(|err| BusError::new("auth", err.to_string()))?;
+        let nonce = challenge.nonce;
+        let answer = json!({
+            "nonce": nonce,
+            "proof": proof(&key, &nonce),
+        });
+        let issued: Issued = client
+            .post(format!("{base}/api/auth/token"))
+            .json(&answer)
+            .send()
+            .await
+            .map_err(|err| BusError::new("transport", err.to_string()))?
+            .error_for_status()
+            .map_err(|err| BusError::new("http", err.to_string()))?
+            .json()
+            .await
+            .map_err(|err| BusError::new("json", err.to_string()))?;
+        Ok(issued.token)
     }
 
     pub fn stored_token(home: &Path, url: &str) -> Option<String> {
-        let req = Frame::json(
-            "client.stored_token",
-            &json!({ "home": home.to_string_lossy(), "url": url }),
-        )
-        .ok()?;
-        let out = block_call(utility_bus(), "client.stored_token", req).ok()?;
-        out.decode().ok().flatten()
+        crate::auth::stored_token(home, url)
     }
 
     pub fn remember_token(home: &Path, url: &str, token: &str) -> Result<(), BusError> {
-        let req = Frame::json(
-            "client.remember_token",
-            &json!({ "home": home.to_string_lossy(), "url": url, "token": token }),
-        )?;
-        block_call(utility_bus(), "client.remember_token", req).map(|_| ())
+        crate::auth::remember_token(home, url, token)
+            .map_err(|err| BusError::new("store", err.to_string()))
     }
 
     pub fn token_new(home: &Path) -> Result<(), BusError> {
-        block_call(
-            utility_bus(),
-            "client.token_new",
-            Frame::new(home.to_string_lossy(), Vec::new()),
-        )
-        .map(|_| ())
+        TokenIssuer::new(&RidePaths::new(home).jwt_key())
+            .map(drop)
+            .map_err(|err| BusError::new("auth", err.to_string()))
     }
 
     pub fn token_issue(home: &Path, ttl_secs: u64) -> Result<String, BusError> {
-        let req = Frame::json(
-            "client.token_issue",
-            &json!({ "home": home.to_string_lossy(), "ttl_secs": ttl_secs }),
-        )?;
-        let out = block_call(utility_bus(), "client.token_issue", req)?;
-        String::from_utf8(out.body).map_err(|e| BusError::invalid(e.to_string()))
+        TokenIssuer::load(&RidePaths::new(home).jwt_key())
+            .and_then(|issuer| issuer.issue_access(std::time::Duration::from_secs(ttl_secs)))
+            .map_err(|err| BusError::new("auth", err.to_string()))
     }
 
     // ---- Instance State & Streams ----

@@ -137,7 +137,7 @@ async fn ride_std_wasm_runs_full_workspace_ai_agent_and_tools_on_ride_kernel() {
     let provider_state = ScriptedProvider {
         turns: Arc::new(AtomicUsize::new(0)),
         target_file: target_file.clone(),
-        home: home.path().to_path_buf(),
+        home: ride_kernel::RidePaths::new(home.path()).bundle_sandbox("ride-std"),
     };
     let app = Router::new()
         .route("/chat/completions", post(completions))
@@ -234,7 +234,8 @@ async fn ride_std_wasm_runs_full_workspace_ai_agent_and_tools_on_ride_kernel() {
         "written from ride_std.wasm\n"
     );
     assert!(
-        home.path()
+        ride_kernel::RidePaths::new(home.path())
+            .bundle_sandbox("ride-std")
             .join("agents")
             .join(&agent_id)
             .join("conversation/snapshot.loro")

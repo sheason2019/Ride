@@ -1,6 +1,7 @@
 //! Declarative WASIp3 protocol `ride:kernel@0.1.0`: WIT-generated
-//! [`Capability`], [`ModuleManifest`], [`ModuleTarget`], [`ModulePhase`],
-//! [`CallContext`], [`BusError`], and [`Frame`], together with [`Bus`],
+//! [`Capability`], [`CallContext`], [`BusError`], and [`Frame`], together with
+//! the host-side `bundle.json` model ([`BundleManifest`], [`ModuleManifest`],
+//! [`ModuleTarget`], [`ModulePhase`], [`DangerousPermission`]), [`Bus`],
 //! [`BusModule`], [`Bundle`], [`Orchestrator`], and the Wasmtime 50 Component
 //! Model runtime ([`WasmRuntime`]). UI view records live in `ui.wit` and are
 //! re-exported from [`ui_bindings`].
@@ -15,9 +16,7 @@ use std::sync::{Arc, RwLock, Weak};
 use tokio::sync::mpsc::{self, UnboundedSender};
 use uuid::Uuid;
 
-pub use host::bindings::ride::kernel::types::{
-    BusError, CallContext, Capability, Frame, ModuleManifest, ModulePhase, ModuleTarget,
-};
+pub use host::bindings::ride::kernel::types::{BusError, CallContext, Capability, Frame};
 pub use host::ui_bindings::ride::kernel::ui::{
     AgentView, AskAnswerView, AskOptionView, AskQuestionView, AttachmentInput, ChatImage, ChatPart,
     ChatRow, InboxLine, MenuAnswer, MenuItem, MenuKind, ModelView, NarratorView, ResourceSnapshot,
@@ -32,24 +31,272 @@ pub const PROTOCOL_VERSION: &str = "0.1.0";
 /// The raw WIT source defining `ride:kernel@0.1.0` (WASIp3).
 pub const WIT_DEFINITION: &str = include_str!("../wit/ride.wit");
 
-impl Default for ModuleTarget {
-    fn default() -> Self {
-        Self::Kernel
+fn default_protocol() -> String {
+    PROTOCOL_VERSION.to_string()
+}
+
+/// The four strictly isolated host subjects that load and consume modules.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModuleTarget {
+    #[default]
+    Kernel,
+    Client,
+    Ratatui,
+    Flutter,
+}
+
+/// Deterministic onion execution phase: `intercept` -> `extension` -> `core`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModulePhase {
+    Intercept,
+    #[default]
+    Extension,
+    Core,
+}
+
+/// A host capability a bundle may explicitly ask for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DangerousPermission {
+    /// Read and write the host filesystem through the `/host` mount.
+    HostFs,
+    /// Run host processes (`sys.bash` / `sys.stdio`).
+    HostExec,
+    /// Read host environment variables (never `PWD`).
+    HostEnv,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundlePermissions {
+    #[serde(default)]
+    pub dangerous: Vec<DangerousPermission>,
+}
+
+impl BundlePermissions {
+    pub fn allows(&self, permission: DangerousPermission) -> bool {
+        self.dangerous.contains(&permission)
     }
 }
 
-impl Default for ModulePhase {
-    fn default() -> Self {
-        Self::Extension
+/// A declarative selector matching chat rows or parts a UI module renders.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewSelector {
+    #[serde(default)]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub part_kind: Option<String>,
+    #[serde(default)]
+    pub tool_name: Option<String>,
+}
+
+impl ViewSelector {
+    pub fn for_role(role: impl Into<String>) -> Self {
+        Self {
+            role: Some(role.into()),
+            part_kind: None,
+            tool_name: None,
+        }
+    }
+
+    pub fn for_part(kind: impl Into<String>) -> Self {
+        Self {
+            role: None,
+            part_kind: Some(kind.into()),
+            tool_name: None,
+        }
+    }
+
+    pub fn for_tool(name: impl Into<String>) -> Self {
+        Self {
+            role: None,
+            part_kind: Some("tool".into()),
+            tool_name: Some(name.into()),
+        }
+    }
+
+    pub fn matches_row(&self, row: &ChatRow) -> bool {
+        self.part_kind.is_none()
+            && self.tool_name.is_none()
+            && self.role.as_deref() == Some(row.role.as_str())
+    }
+
+    pub fn matches_part(&self, part: &ChatPart) -> bool {
+        if self.role.is_some() {
+            return false;
+        }
+        if let Some(kind) = &self.part_kind
+            && kind != &part.kind
+        {
+            return false;
+        }
+        if let Some(tool) = &self.tool_name
+            && part.name.as_deref() != Some(tool.as_str())
+        {
+            return false;
+        }
+        self.part_kind.is_some() || self.tool_name.is_some()
     }
 }
 
-/// A distributable bundle manifest, kept host-side: the WIT bus only routes.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Declarative manifest of one module, loaded from `bundle.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModuleManifest {
+    pub name: String,
+    #[serde(default = "default_protocol")]
+    pub version: String,
+    #[serde(default)]
+    pub target: ModuleTarget,
+    #[serde(default)]
+    pub phase: ModulePhase,
+    /// Relative `.wasm` / `.wat` path inside the bundle; `None` for native modules.
+    #[serde(default)]
+    pub wasm: Option<String>,
+    #[serde(default)]
+    pub routes: Vec<String>,
+    #[serde(default)]
+    pub provides: Vec<Capability>,
+    #[serde(default)]
+    pub subscribes: Vec<String>,
+    /// Matching rules for `ratatui` / `flutter` view modules.
+    #[serde(default)]
+    pub selectors: Vec<ViewSelector>,
+}
+
+impl ModuleManifest {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            version: PROTOCOL_VERSION.to_string(),
+            target: ModuleTarget::Kernel,
+            phase: ModulePhase::Extension,
+            wasm: None,
+            routes: Vec::new(),
+            provides: Vec::new(),
+            subscribes: Vec::new(),
+            selectors: Vec::new(),
+        }
+    }
+
+    pub fn client(name: impl Into<String>) -> Self {
+        Self::new(name).with_target(ModuleTarget::Client)
+    }
+
+    pub fn with_target(mut self, target: ModuleTarget) -> Self {
+        self.target = target;
+        self
+    }
+
+    pub fn with_phase(mut self, phase: ModulePhase) -> Self {
+        self.phase = phase;
+        self
+    }
+
+    pub fn with_route(mut self, route: impl Into<String>) -> Self {
+        self.routes.push(route.into());
+        self
+    }
+
+    pub fn with_routes<I, S>(mut self, routes: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.routes.extend(routes.into_iter().map(Into::into));
+        self
+    }
+
+    pub fn with_capability(mut self, capability: Capability) -> Self {
+        self.provides.push(capability);
+        self
+    }
+
+    pub fn with_capabilities(mut self, capabilities: impl IntoIterator<Item = Capability>) -> Self {
+        self.provides.extend(capabilities);
+        self
+    }
+
+    pub fn with_subscription(mut self, topic: impl Into<String>) -> Self {
+        self.subscribes.push(topic.into());
+        self
+    }
+
+    pub fn with_subscriptions<I, S>(mut self, topics: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.subscribes.extend(topics.into_iter().map(Into::into));
+        self
+    }
+
+    pub fn with_selector(mut self, selector: ViewSelector) -> Self {
+        self.selectors.push(selector);
+        self
+    }
+}
+
+/// A distributable bundle manifest, loaded from `bundle.json` (never WIT).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BundleManifest {
     pub name: String,
     pub version: String,
+    #[serde(default = "default_protocol")]
     pub protocol: String,
+    #[serde(default)]
+    pub permissions: BundlePermissions,
+    #[serde(default)]
+    pub modules: Vec<ModuleManifest>,
+}
+
+impl BundleManifest {
+    pub fn new(name: impl Into<String>, version: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            version: version.into(),
+            protocol: PROTOCOL_VERSION.to_string(),
+            permissions: BundlePermissions::default(),
+            modules: Vec::new(),
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let manifest: Self = serde_json::from_str(raw).map_err(|err| err.to_string())?;
+        if manifest.protocol != PROTOCOL_VERSION {
+            return Err(format!(
+                "bundle `{}` targets kernel protocol `{}`, expected `{PROTOCOL_VERSION}`",
+                manifest.name, manifest.protocol
+            ));
+        }
+        Ok(manifest)
+    }
+}
+
+/// Where a bundle's modules run and what they may reach.
+#[derive(Debug, Clone)]
+pub struct BundleContext {
+    pub bundle_name: String,
+    pub sandbox_dir: std::path::PathBuf,
+    pub permissions: BundlePermissions,
+}
+
+impl BundleContext {
+    pub fn new(
+        bundle_name: impl Into<String>,
+        sandbox_dir: impl Into<std::path::PathBuf>,
+        permissions: BundlePermissions,
+    ) -> Self {
+        Self {
+            bundle_name: bundle_name.into(),
+            sandbox_dir: sandbox_dir.into(),
+            permissions,
+        }
+    }
+
+    pub fn allows(&self, permission: DangerousPermission) -> bool {
+        self.permissions.allows(permission)
+    }
 }
 
 impl Default for ResourceSnapshot {
@@ -272,82 +519,6 @@ impl Capability {
     }
 }
 
-impl ModuleManifest {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            version: PROTOCOL_VERSION.to_string(),
-            target: ModuleTarget::Kernel,
-            phase: ModulePhase::Extension,
-            routes: Vec::new(),
-            provides: Vec::new(),
-            subscribes: Vec::new(),
-        }
-    }
-
-    pub fn client(name: impl Into<String>) -> Self {
-        Self::new(name).with_target(ModuleTarget::Client)
-    }
-
-    pub fn with_target(mut self, target: ModuleTarget) -> Self {
-        self.target = target;
-        self
-    }
-
-    pub fn with_phase(mut self, phase: ModulePhase) -> Self {
-        self.phase = phase;
-        self
-    }
-
-    pub fn with_route(mut self, route: impl Into<String>) -> Self {
-        self.routes.push(route.into());
-        self
-    }
-
-    pub fn with_routes<I, S>(mut self, routes: I) -> Self
-    where
-        I: IntoIterator<Item = S>,
-        S: Into<String>,
-    {
-        self.routes.extend(routes.into_iter().map(Into::into));
-        self
-    }
-
-    pub fn with_capability(mut self, capability: Capability) -> Self {
-        self.provides.push(capability);
-        self
-    }
-
-    pub fn with_capabilities(mut self, capabilities: impl IntoIterator<Item = Capability>) -> Self {
-        self.provides.extend(capabilities);
-        self
-    }
-
-    pub fn with_subscription(mut self, topic: impl Into<String>) -> Self {
-        self.subscribes.push(topic.into());
-        self
-    }
-
-    pub fn with_subscriptions<I, S>(mut self, topics: I) -> Self
-    where
-        I: IntoIterator<Item = S>,
-        S: Into<String>,
-    {
-        self.subscribes.extend(topics.into_iter().map(Into::into));
-        self
-    }
-}
-
-impl BundleManifest {
-    pub fn new(name: impl Into<String>, version: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            version: version.into(),
-            protocol: PROTOCOL_VERSION.to_string(),
-        }
-    }
-}
-
 impl Default for Frame {
     fn default() -> Self {
         Self {
@@ -386,6 +557,10 @@ impl Frame {
 /// `ride:kernel@0.1.0` (WASIp3).
 pub trait BusModule: Send + Sync + 'static {
     fn manifest(&self) -> ModuleManifest;
+
+    fn permissions(&self) -> BundlePermissions {
+        BundlePermissions::default()
+    }
 
     fn call(
         &self,
@@ -427,6 +602,7 @@ pub trait BusModule: Send + Sync + 'static {
 #[derive(Clone)]
 pub struct Bundle {
     manifest: BundleManifest,
+    context: BundleContext,
     modules: Vec<Arc<dyn BusModule>>,
 }
 
@@ -438,7 +614,13 @@ impl Default for Bundle {
 
 impl Bundle {
     pub fn new(name: impl Into<String>, version: impl Into<String>) -> Self {
+        let name = name.into();
         Self {
+            context: BundleContext::new(
+                name.clone(),
+                std::path::PathBuf::new(),
+                BundlePermissions::default(),
+            ),
             manifest: BundleManifest::new(name, version),
             modules: Vec::new(),
         }
@@ -452,9 +634,23 @@ impl Bundle {
             ));
         }
         Ok(Self {
+            context: BundleContext::new(
+                manifest.name.clone(),
+                std::path::PathBuf::new(),
+                manifest.permissions.clone(),
+            ),
             manifest,
             modules: Vec::new(),
         })
+    }
+
+    pub fn with_context(mut self, context: BundleContext) -> Self {
+        self.context = context;
+        self
+    }
+
+    pub fn context(&self) -> &BundleContext {
+        &self.context
     }
 
     pub fn with_module(mut self, module: impl BusModule) -> Self {
@@ -516,6 +712,7 @@ impl RouteEntry {
 struct ModuleEntry {
     module: Arc<dyn BusModule>,
     manifest: ModuleManifest,
+    permissions: BundlePermissions,
     prefix: String,
     order: usize,
     routes: Vec<RouteEntry>,
@@ -643,6 +840,7 @@ impl Orchestrator {
             return;
         }
         let order = table.modules.len();
+        let permissions = module.permissions();
         let prefix = unique_prefix(&table, &manifest.name);
         let mut routes = Vec::new();
         for pattern in &manifest.routes {
@@ -674,6 +872,7 @@ impl Orchestrator {
         table.modules.push(ModuleEntry {
             module,
             manifest,
+            permissions,
             prefix,
             order,
             routes,
@@ -766,6 +965,17 @@ impl Bus {
         self.upgrade()
             .map(|table| table.read().expect("orchestrator lock").target)
             .unwrap_or_default()
+    }
+
+    pub fn caller_has_permission(&self, caller: &str, permission: DangerousPermission) -> bool {
+        let Ok(table) = self.upgrade() else {
+            return false;
+        };
+        let table = table.read().expect("orchestrator lock");
+        table
+            .modules
+            .iter()
+            .any(|entry| entry.manifest.name == caller && entry.permissions.allows(permission))
     }
 
     pub fn catalog(&self, kind: &str) -> Vec<Capability> {
@@ -1136,34 +1346,43 @@ mod host {
     }
 
     impl HostState {
-        fn new(bus: Bus, module_name: impl Into<String>) -> Self {
+        fn new(bus: Bus, module_name: impl Into<String>, bundle_ctx: BundleContext) -> Self {
             let mut builder = WasiCtxBuilder::new();
             builder
                 .allow_blocking_current_thread(true)
                 .inherit_stdout()
                 .inherit_stderr();
-            // `PWD` must not reach the guest: wasi-libc aliases the guest's
-            // preopen prefix to it, and a path exactly equal to `$PWD` then
-            // strips to an empty relative path, which `wasmtime-wasi` refuses
-            // with ENOENT. The guest's cwd is passed explicitly by the tools.
-            for (k, v) in std::env::vars() {
-                if k != "PWD" {
-                    builder.env(&k, &v);
+            if bundle_ctx.allows(DangerousPermission::HostEnv) {
+                // `PWD` must not reach the guest: wasi-libc aliases the
+                // preopen prefix to it, and a path exactly equal to `$PWD`
+                // strips to an empty relative path, which `wasmtime-wasi`
+                // refuses with ENOENT.
+                for (k, v) in std::env::vars() {
+                    if k != "PWD" {
+                        builder.env(&k, &v);
+                    }
                 }
             }
-            #[cfg(unix)]
-            {
-                // One root preopen keeps every absolute path a non-empty
-                // relative path under `/`, and lets macOS `/tmp` symlinks
-                // resolve inside the same sandbox.
-                let _ = builder.preopened_dir("/", "/", FsPerms::ReadWrite);
-            }
-            #[cfg(windows)]
-            {
-                for letter in b'A'..=b'Z' {
-                    let root = format!("{}:\\", char::from(letter));
-                    if Path::new(&root).is_dir() {
-                        let _ = builder.preopened_dir(&root, &root, FsPerms::ReadWrite);
+            let _ = std::fs::create_dir_all(&bundle_ctx.sandbox_dir);
+            let _ = builder.preopened_dir(&bundle_ctx.sandbox_dir, "/bundle", FsPerms::ReadWrite);
+            builder.env("RIDE_BUNDLE_DIR", "/bundle");
+            if bundle_ctx.allows(DangerousPermission::HostFs) {
+                #[cfg(unix)]
+                {
+                    let _ = builder.preopened_dir("/", "/host", FsPerms::ReadWrite);
+                }
+                #[cfg(windows)]
+                {
+                    for letter in b'A'..=b'Z' {
+                        let drive = char::from(letter);
+                        let root = format!("{drive}:\\");
+                        if Path::new(&root).is_dir() {
+                            let _ = builder.preopened_dir(
+                                &root,
+                                format!("/host/{drive}"),
+                                FsPerms::ReadWrite,
+                            );
+                        }
                     }
                 }
             }
@@ -1228,11 +1447,7 @@ mod host {
 
     impl bindings::ride::kernel::types::Host for HostState {}
 
-    impl bindings::ride::kernel::bus::Host for HostState {
-        fn host_target(&mut self) -> ModuleTarget {
-            self.bus.target()
-        }
-    }
+    impl bindings::ride::kernel::bus::Host for HostState {}
 
     impl<T: 'static> bindings::ride::kernel::bus::HostWithStore<T> for HasSelf<HostState> {
         async fn catalog(accessor: &Accessor<T, Self>, kind: String) -> Vec<Capability> {
@@ -1388,13 +1603,13 @@ mod host {
             Self::default()
         }
 
-        pub fn load_module(&self, bytes: impl AsRef<[u8]>) -> Result<WasmModule, String> {
-            self.load_module_for(ModuleTarget::Kernel, bytes)
-        }
-
-        pub fn load_module_for(
+        /// Compiles (or reuses) a component and remembers the manifest and
+        /// bundle context it will be instantiated with. No Wasm is run here:
+        /// the single real instantiation happens on the first request.
+        pub fn prepare_module(
             &self,
-            expected: ModuleTarget,
+            manifest: ModuleManifest,
+            bundle_ctx: BundleContext,
             bytes: impl AsRef<[u8]>,
         ) -> Result<WasmModule, String> {
             let raw = bytes.as_ref();
@@ -1438,86 +1653,54 @@ mod host {
                     comp
                 }
             };
-            let dummy_orch = Orchestrator::for_target(expected);
-            let manifest = futures::executor::block_on(async {
-                let (mut store, instance) =
-                    self.instantiate(&component, dummy_orch.bus(), "").await?;
-                instance
-                    .call_manifest(&mut store)
-                    .await
-                    .map_err(|err| err.to_string())
-            })?;
-            if manifest.target != expected {
-                return Err(format!(
-                    "module `{}` targets `{:?}`, cannot be consumed by `{expected:?}` host",
-                    manifest.name, manifest.target
-                ));
-            }
             Ok(WasmModule {
                 runtime: self.clone(),
                 component,
                 manifest,
+                bundle_ctx,
                 actor: std::sync::Mutex::new(None),
             })
         }
 
-        pub async fn load_bundle_dir(&self, dir: &Path) -> Result<Bundle, String> {
-            self.load_bundle_dir_for(ModuleTarget::Kernel, dir).await
+        pub async fn load_bundle_dir(
+            &self,
+            dir: &Path,
+            sandbox_dir: &Path,
+        ) -> Result<Bundle, String> {
+            self.load_bundle_dir_for(ModuleTarget::Kernel, dir, sandbox_dir)
+                .await
         }
 
         pub async fn load_bundle_dir_for(
             &self,
             target: ModuleTarget,
             dir: &Path,
+            sandbox_dir: &Path,
         ) -> Result<Bundle, String> {
-            let manifest_path = dir.join("bundle.json");
-            let mut bundle = if let Ok(raw) = tokio::fs::read_to_string(&manifest_path).await {
-                let manifest: BundleManifest =
-                    serde_json::from_str(&raw).map_err(|err| err.to_string())?;
-                Bundle::from_manifest(manifest)?
-            } else {
-                let name = dir
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "bundle".into());
-                Bundle::new(name, PROTOCOL_VERSION)
-            };
-
-            let subdir = match target {
-                ModuleTarget::Kernel => "kernel",
-                ModuleTarget::Client => "client",
-                ModuleTarget::Ratatui => "ratatui",
-                ModuleTarget::Flutter => "flutter",
-            };
-            let target_dir = if dir.join(subdir).is_dir() {
-                dir.join(subdir)
-            } else if target == ModuleTarget::Kernel {
-                dir.to_path_buf()
-            } else {
-                return Ok(bundle);
-            };
-            let Ok(mut entries) = tokio::fs::read_dir(&target_dir).await else {
-                return Ok(bundle);
-            };
-            let mut files = Vec::new();
-            while let Some(entry) = entries.next_entry().await.map_err(|err| err.to_string())? {
-                let path = entry.path();
-                if path
-                    .extension()
-                    .and_then(|ext| ext.to_str())
-                    .is_some_and(|ext| ext == "wasm" || ext == "wat")
-                {
-                    files.push(path);
-                }
-            }
-            files.sort();
-
-            for path in files {
+            let raw = tokio::fs::read_to_string(dir.join("bundle.json"))
+                .await
+                .map_err(|err| format!("{}: {err}", dir.join("bundle.json").display()))?;
+            let manifest = BundleManifest::parse(&raw)?;
+            let context = BundleContext::new(
+                manifest.name.clone(),
+                sandbox_dir.to_path_buf(),
+                manifest.permissions.clone(),
+            );
+            let mut bundle = Bundle::from_manifest(manifest.clone())?.with_context(context.clone());
+            for module in manifest
+                .modules
+                .into_iter()
+                .filter(|module| module.target == target)
+            {
+                let Some(wasm) = module.wasm.as_deref() else {
+                    continue;
+                };
+                let path = dir.join(wasm);
                 let bytes = tokio::fs::read(&path)
                     .await
                     .map_err(|err| format!("{}: {err}", path.display()))?;
-                let module = self.load_module_for(target, &bytes)?;
-                bundle.add_module(module);
+                let prepared = self.prepare_module(module, context.clone(), &bytes)?;
+                bundle.add_module(prepared);
             }
             Ok(bundle)
         }
@@ -1527,20 +1710,23 @@ mod host {
             component: &Component,
             bus: Bus,
             module_name: &str,
+            bundle_ctx: &BundleContext,
         ) -> Result<(Store<HostState>, bindings::Module), String> {
             let mut linker = Linker::new(&self.engine);
             wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(|err| err.to_string())?;
             wasmtime_wasi::p3::add_to_linker(&mut linker).map_err(|err| err.to_string())?;
             bindings::Module::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
                 .map_err(|err| err.to_string())?;
-            let mut store = Store::new(&self.engine, HostState::new(bus, module_name));
+            let mut store = Store::new(
+                &self.engine,
+                HostState::new(bus, module_name, bundle_ctx.clone()),
+            );
             let instance = bindings::Module::instantiate_async(&mut store, component, &linker)
                 .await
                 .map_err(|err| err.to_string())?;
             Ok((store, instance))
         }
     }
-
     enum WasmCommand {
         Call {
             bus: Bus,
@@ -1585,6 +1771,7 @@ mod host {
         runtime: WasmRuntime,
         component: Component,
         manifest: ModuleManifest,
+        bundle_ctx: BundleContext,
         actor: std::sync::Mutex<Option<ActorHandle>>,
     }
 
@@ -1613,6 +1800,7 @@ mod host {
             let component = self.component.clone();
             let init_bus = bus.clone();
             let module_name = self.manifest.name.clone();
+            let bundle_ctx = self.bundle_ctx.clone();
             let has_pump = self
                 .manifest
                 .routes
@@ -1626,7 +1814,7 @@ mod host {
             let abort = wasm_executor()
                 .spawn(async move {
                     let Ok((mut store, instance)) = runtime
-                        .instantiate(&component, init_bus, &module_name)
+                        .instantiate(&component, init_bus, &module_name, &bundle_ctx)
                         .await
                     else {
                         return;
@@ -1781,6 +1969,10 @@ mod host {
     impl BusModule for WasmModule {
         fn manifest(&self) -> ModuleManifest {
             self.manifest.clone()
+        }
+
+        fn permissions(&self) -> BundlePermissions {
+            self.bundle_ctx.permissions.clone()
         }
 
         fn call(

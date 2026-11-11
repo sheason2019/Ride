@@ -5,7 +5,6 @@
 use super::NoInput;
 use crate::agent::Answer;
 use crate::ai::ContentBlock;
-use crate::daemon::config::DaemonConfig;
 use crate::runtime::Ride;
 use crate::runtime::tools::{ToolEvent, TypedTool};
 use futures::stream::{self, BoxStream, StreamExt};
@@ -37,8 +36,10 @@ impl TypedTool for Reload {
 
 async fn reload(ride: Weak<Ride>) -> Answer {
     let ride = ride.upgrade().ok_or("the workspace is closed")?;
-    let loaded = DaemonConfig::load(ride.root.clone()).map_err(|err| err.to_string())?;
-    ride.reload(loaded.config);
+    let config = crate::daemon::config::load_config()
+        .await
+        .map_err(|err| err.to_string())?;
+    ride.reload(config);
     Ok(vec![ContentBlock::Text {
         text: "已重新加载 config.json：模型、供应商、系统提示、信息源与命令都已从磁盘更新。".into(),
     }])

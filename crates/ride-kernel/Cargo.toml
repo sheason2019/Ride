@@ -6,17 +6,23 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+argon2 = "0.5"
 async-stream = "0.3"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 bytes = "1"
 chrono = { workspace = true }
+ed25519-dalek = { version = "2", features = ["rand_core", "pkcs8"] }
 fs2 = "0.4"
 futures = "0.3"
+hmac = "0.12"
+pkcs8 = { version = "0.10", features = ["pem"] }
+rand = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 reqwest-eventsource = "0.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 sysinfo = "0.39"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "fs", "time", "sync", "process", "io-util", "net"] }

@@ -9,6 +9,7 @@ pub(crate) use instructions::INSTRUCTIONS_TOOL;
 
 use crate::agent::Answer;
 use crate::ai::{ContentBlock, ImageSource};
+use crate::host_fs::host_fs_path;
 use crate::runtime::tools::{Caller, Tool, ToolEvent, ToolOutputDelta, TypedTool};
 use bash::{BashInput, Exit};
 use files::{
@@ -144,7 +145,8 @@ impl TypedTool for Bash {
     /// command that failed answers with it as its failure.
     fn execute(&self, input: BashInput) -> BoxStream<'_, ToolEvent> {
         async_stream::stream! {
-            if let Some(cwd) = &self.cwd
+            let fs_cwd = self.cwd.as_deref().map(host_fs_path);
+            if let Some(cwd) = &fs_cwd
                 && !cwd.is_dir()
             {
                 yield ToolEvent::Done(Err(format!("directory {} does not exist", cwd.display()).into()));
@@ -220,10 +222,9 @@ impl TypedTool for Read {
         let cwd = self.cwd.clone();
         once(async move {
             let mut input = input;
-            input.path = files::resolve(cwd.as_deref(), &input.path)?
-                .display()
-                .to_string();
-            let path = input.path.clone();
+            let resolved = files::resolve(cwd.as_deref(), &input.path)?;
+            let path = resolved.display().to_string();
+            input.path = host_fs_path(&resolved).display().to_string();
             let ImagePayload { media_type, data } =
                 match blocking(move || files::read(&input)).await? {
                     ReadOutcome::Text(page) => return Ok(text(page.to_string())),
@@ -260,7 +261,7 @@ impl TypedTool for Write {
         let cwd = self.cwd.clone();
         once(async move {
             let mut input = input;
-            input.path = files::resolve(cwd.as_deref(), &input.path)?
+            input.path = host_fs_path(&files::resolve(cwd.as_deref(), &input.path)?)
                 .display()
                 .to_string();
             json_answer(blocking(move || files::write(&input)).await?)
@@ -281,7 +282,7 @@ impl TypedTool for Edit {
         let cwd = self.cwd.clone();
         once(async move {
             let mut input = input;
-            input.path = files::resolve(cwd.as_deref(), &input.path)?
+            input.path = host_fs_path(&files::resolve(cwd.as_deref(), &input.path)?)
                 .display()
                 .to_string();
             json_answer(blocking(move || files::edit(&input)).await?)
@@ -303,7 +304,11 @@ impl TypedTool for Grep {
         once(async move {
             let mut input = input;
             let root = input.path.as_deref().unwrap_or(".");
-            input.path = Some(files::resolve(cwd.as_deref(), root)?.display().to_string());
+            input.path = Some(
+                host_fs_path(&files::resolve(cwd.as_deref(), root)?)
+                    .display()
+                    .to_string(),
+            );
             json_answer(blocking(move || files::grep(&input)).await?)
         })
     }
@@ -324,7 +329,11 @@ impl TypedTool for Glob {
         once(async move {
             let mut input = input;
             let root = input.path.as_deref().unwrap_or(".");
-            input.path = Some(files::resolve(cwd.as_deref(), root)?.display().to_string());
+            input.path = Some(
+                host_fs_path(&files::resolve(cwd.as_deref(), root)?)
+                    .display()
+                    .to_string(),
+            );
             json_answer(blocking(move || files::glob(&input)).await?)
         })
     }

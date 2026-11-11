@@ -24,11 +24,12 @@ fn a_real_conversation() -> Option<PathBuf> {
         .unwrap_or_else(|| PathBuf::from("/tmp/ride-sandbox/root/.ride"));
     let agent = std::env::var("RIDE_REAL_AGENT")
         .unwrap_or_else(|_| "3f5574af-490d-431c-8925-f5de68b2af8e".to_string());
-    let dir = root.join("agents").join(agent);
-    dir.join("conversation")
-        .join("snapshot.loro")
-        .exists()
-        .then(|| dir)
+    [
+        root.join("bundles/ride-std/data/agents").join(&agent),
+        root.join("agents").join(&agent),
+    ]
+    .into_iter()
+    .find(|dir| dir.join("conversation").join("snapshot.loro").exists())
 }
 
 /// The home a daemon serves, with that conversation in it: the agent's
@@ -36,7 +37,10 @@ fn a_real_conversation() -> Option<PathBuf> {
 /// conversation.
 fn home_with(agent: &Path, into: &Path) {
     let id = agent.file_name().expect("the agent's id").to_owned();
-    let dest = into.join("agents").join(id);
+    let dest = RidePaths::new(into)
+        .bundle_sandbox("ride-std")
+        .join("agents")
+        .join(id);
     std::fs::create_dir_all(&dest).expect("the agent's directory");
     copy_tree(agent, &dest);
 }
