@@ -26,10 +26,7 @@ use axum::extract::State;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
-use ride_std::Status;
-use ride_std::config::{Model, Provider, RideConfig};
-use ride_std::{ApiType, ContentBlock, ProviderConfig};
-use ride_std::{Daemon, DaemonClient, DaemonConfig, RidePaths};
+use ride_kernel::{AgentView, Daemon, DaemonClient, DaemonConfig, RidePaths};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
@@ -424,6 +421,18 @@ fn sub_agent_id(home: &Path, parent: &str, name: &str) -> Option<String> {
         .and_then(|row| row["id"].as_str().map(str::to_string))
 }
 
+/// The daemon's view of agent `id`, as a client asking about it reads it.
+async fn agent_view(client: &DaemonClient, id: &str) -> AgentView {
+    serde_json::from_value(
+        client
+            .command_json(json!({ "type": "get_agent", "id": id }))
+            .await
+            .expect("the agent answers")["view"]
+            .clone(),
+    )
+    .expect("the agent view decodes")
+}
+
 /// Waits until `until` holds, polling every 50 ms, or names what it waited
 /// for and fails.
 async fn wait_for(what: &str, mut until: impl FnMut() -> bool) {
@@ -479,20 +488,19 @@ async fn an_interrupted_agent_leaves_its_sub_agents_dispatched_call_running() {
     tokio::spawn(async move { axum::serve(listener, app).await.expect("the stub serves") });
 
     // The daemon: a workspace of its own whose only model is the stub.
-    let provider = Provider {
-        endpoint: ProviderConfig {
-            api_type: ApiType::OpenAiChatComplete,
-            base_url: format!("http://{provider_addr}"),
-            api_key: "stub".into(),
-            auth_style: ride_std::AuthStyle::XApiKey,
-        },
-        models: [("stub-model".into(), Model::default())].into(),
-    };
-    let mut config = RideConfig::default();
-    config.providers.insert("stub".into(), provider);
     let daemon = Daemon::new(DaemonConfig {
         home: home.path().to_path_buf(),
-        config,
+        config: json!({
+            "providers": {
+                "stub": {
+                    "apiType": "openai_chat_complete",
+                    "base_url": format!("http://{provider_addr}"),
+                    "api_key": "stub",
+                    "authHeader": "x_api_key",
+                    "models": { "stub-model": {} }
+                }
+            }
+        }),
         port: 0,
         ..DaemonConfig::default()
     })
@@ -505,22 +513,23 @@ async fn an_interrupted_agent_leaves_its_sub_agents_dispatched_call_running() {
     let client = DaemonClient::with_files(RidePaths::new(home.path()), url);
 
     // The user's agent delegates; the worker's run holds a dispatched call.
-    let main = client
-        .agents
-        .create("main", None, None)
-        .await
-        .expect("the agent is created");
-    let main_id = main.record.id.clone();
+    let main: AgentView = serde_json::from_value(
+        client
+            .command_json(json!({ "type": "create_agent", "name": "main" }))
+            .await
+            .expect("the agent is created")["view"]
+            .clone(),
+    )
+    .expect("the agent view decodes");
+    let main_id = main.id.clone();
     client.select(&main_id);
     tokio::time::sleep(Duration::from_millis(300)).await;
     client
-        .prompts
-        .chat(
-            &main_id,
-            &[ContentBlock::Text {
-                text: MAIN_MARK.into(),
-            }],
-        )
+        .command_json(json!({
+            "type": "chat",
+            "agent_id": main_id,
+            "text": MAIN_MARK,
+        }))
         .await
         .expect("the prompt is sent");
 
@@ -548,28 +557,14 @@ async fn an_interrupted_agent_leaves_its_sub_agents_dispatched_call_running() {
         }
     };
     let worker_pid = pid_at(&marks.worker_pid).expect("the worker's child pid");
-    let busy = |status: Status| matches!(status, Status::Answering | Status::Compacting);
+    let busy = |view: &AgentView| matches!(view.state_label.as_str(), "answering" | "compacting");
+    let main_now = agent_view(&client, &main_id).await;
+    assert!(busy(&main_now), "main is busy: {}", main_now.state_label);
+    let worker_now = agent_view(&client, &worker_id).await;
     assert!(
-        busy(
-            client
-                .agents
-                .get(&main_id)
-                .await
-                .expect("main answers")
-                .status
-        ),
-        "main is busy"
-    );
-    assert!(
-        busy(
-            client
-                .agents
-                .get(&worker_id)
-                .await
-                .expect("the worker answers")
-                .status
-        ),
-        "the worker is busy"
+        busy(&worker_now),
+        "the worker is busy: {}",
+        worker_now.state_label
     );
 
     // The interfering call, on the same connection, before the stop.
@@ -577,22 +572,23 @@ async fn an_interrupted_agent_leaves_its_sub_agents_dispatched_call_running() {
         RidePaths::new(home.path()),
         format!("http://127.0.0.1:{}", daemon.port),
     );
-    let noise = noise_client
-        .agents
-        .create("noise", None, None)
-        .await
-        .expect("the agent is created");
-    let noise_id = noise.record.id.clone();
+    let noise: AgentView = serde_json::from_value(
+        noise_client
+            .command_json(json!({ "type": "create_agent", "name": "noise" }))
+            .await
+            .expect("the agent is created")["view"]
+            .clone(),
+    )
+    .expect("the agent view decodes");
+    let noise_id = noise.id.clone();
     noise_client.select(&noise_id);
     tokio::time::sleep(Duration::from_millis(300)).await;
     noise_client
-        .prompts
-        .chat(
-            &noise_id,
-            &[ContentBlock::Text {
-                text: format!("{NOISE_BEFORE_MARK}: run the short command"),
-            }],
-        )
+        .command_json(json!({
+            "type": "chat",
+            "agent_id": noise_id,
+            "text": format!("{NOISE_BEFORE_MARK}: run the short command"),
+        }))
         .await
         .expect("the prompt is sent");
     wait_for("the interfering command started", || {
@@ -606,37 +602,27 @@ async fn an_interrupted_agent_leaves_its_sub_agents_dispatched_call_running() {
     // are both running. That a run was in flight is what the status says it
     // settled from.
     client
-        .prompts
-        .interrupt(&main_id)
+        .command_json(json!({ "type": "interrupt", "agent_id": main_id }))
         .await
         .expect("the interrupt is asked for");
     let deadline = Instant::now() + WAIT;
     loop {
-        let status = client
-            .agents
-            .get(&main_id)
-            .await
-            .expect("main answers")
-            .status;
-        if status == Status::Interrupted {
+        let stopped = agent_view(&client, &main_id).await;
+        if stopped.state_label == "interrupted" {
             break;
         }
         assert!(
             Instant::now() < deadline,
-            "the stop never settled: {status:?}"
+            "the stop never settled: {}",
+            stopped.state_label
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    let kept = agent_view(&client, &worker_id).await;
     assert!(
-        busy(
-            client
-                .agents
-                .get(&worker_id)
-                .await
-                .expect("the worker answers")
-                .status
-        ),
-        "the worker keeps running after its parent was interrupted"
+        busy(&kept),
+        "the worker keeps running after its parent was interrupted: {}",
+        kept.state_label
     );
     // The stop had a moment to travel, and neither child died of it.
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -652,13 +638,11 @@ async fn an_interrupted_agent_leaves_its_sub_agents_dispatched_call_running() {
     // A new call on the same connection, after the stop: it runs and answers
     // whole, not cut, not dropped with the connection's calls.
     noise_client
-        .prompts
-        .chat(
-            &noise_id,
-            &[ContentBlock::Text {
-                text: format!("{NOISE_AFTER_MARK}: run the short command"),
-            }],
-        )
+        .command_json(json!({
+            "type": "chat",
+            "agent_id": noise_id,
+            "text": format!("{NOISE_AFTER_MARK}: run the short command"),
+        }))
         .await
         .expect("the prompt is sent");
     wait_for("the call placed after the stop answered", || {
@@ -732,29 +716,20 @@ async fn an_interrupted_agent_leaves_its_sub_agents_dispatched_call_running() {
     stub.released.send(true).expect("the stub is released");
     let deadline = Instant::now() + WAIT;
     loop {
-        let worker = client
-            .agents
-            .get(&worker_id)
-            .await
-            .expect("the worker answers");
-        if worker.status == Status::Idle {
+        let worker = agent_view(&client, &worker_id).await;
+        if worker.state_label == "idle" {
             break;
         }
         assert!(
             Instant::now() < deadline,
-            "the worker never finished: {:?}",
-            worker.status
+            "the worker never finished: {}",
+            worker.state_label
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(
-        client
-            .agents
-            .get(&main_id)
-            .await
-            .expect("main answers")
-            .status,
-        Status::Interrupted,
+        agent_view(&client, &main_id).await.state_label,
+        "interrupted",
         "the interrupted agent does not restart"
     );
 }

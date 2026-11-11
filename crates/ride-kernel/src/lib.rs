@@ -1,12 +1,24 @@
 //! The pure WASIp3 microkernel (`ride:kernel@0.1.0`): declarative [`BusModule`] /
 //! [`Bundle`] / [`Orchestrator`] routing, Wasmtime 50 Component Model execution,
-//! and native host OS/HTTP/WebSocket capabilities ([`host`]).
+//! native host OS/HTTP/WebSocket capabilities ([`host`]), and the Wasm-backed
+//! [`KernelClient`] / [`DaemonClient`] ([`client`]).
 
+pub mod client;
 pub mod host;
 pub mod wasm;
 
+pub use client::{
+    ClientMeta, DaemonClient, KernelClient, MAX_MEDIA_BYTES, ReplicaHandle, image_type,
+    resource_line,
+};
+pub use host::{
+    DEFAULT_PORT, Daemon, DaemonConfig, DaemonError, RidePaths, daemon_url, declare_machine,
+    is_loopback, local_url,
+};
 pub use wasm::{
-    Bundle, BundleManifest, BundleTargets, Bus, BusModule, Capability, Frame, ModuleManifest,
-    ModuleTarget, Orchestrator, PROTOCOL_VERSION, WIT_DEFINITION, WasmModule, WasmRuntime,
-    bindings,
+    AgentView, AskAnswerView, AskOptionView, AskQuestionView, AttachmentInput, Bundle,
+    BundleManifest, BundleTargets, Bus, BusModule, Capability, ChatImage, ChatPart, ChatRow,
+    ClientFailure, Frame, InboxLine, MenuAnswer, MenuItem, MenuKind, ModelView, ModuleManifest,
+    ModuleTarget, NarratorView, Orchestrator, PROTOCOL_VERSION, ResourceSnapshot, RowSlot,
+    SenderView, StreamErrorsView, WIT_DEFINITION, WasmModule, WasmRuntime, WithdrawnView, bindings,
 };

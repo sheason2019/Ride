@@ -11,10 +11,11 @@ path = "src/main.rs"
 
 [dependencies]
 # Argument parsing only. The terminal UI lives in `ride-ratatui`; the
-# daemon/transport lives in `ride-daemon`.
+# Wasmtime microkernel host & client proxy live in `ride-kernel`.
 clap = { version = "4", features = ["derive"] }
 rpassword = "7"
-ride-std = { path = "../ride-std" }
+serde_json = "1"
+ride-kernel = { path = "../ride-kernel" }
 ride-ratatui = { path = "../ride-ratatui" }
 
 [dependencies.tokio]

@@ -793,6 +793,10 @@ impl Conversation {
         Arc::ptr_eq(&self.doc, &other.doc)
     }
 
+    pub fn doc_id(&self) -> u64 {
+        Arc::as_ptr(&self.doc) as usize as u64
+    }
+
     /// The messages waiting in the conversation's inbox, oldest first.
     pub fn inbox_entries(&self) -> Vec<InboxEntry> {
         inbox_of(&self.doc)

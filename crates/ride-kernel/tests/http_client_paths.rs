@@ -9,15 +9,11 @@ use std::net::SocketAddr;
 use std::path::Path;
 
 use futures::StreamExt;
-use ride_std::DaemonClient;
-use ride_std::RidePaths;
-use ride_std::agents::AgentChange;
-use ride_std::credential::TokenIssuer;
-use ride_std::http::ApiError;
-use ride_std::prompts::Frame;
+use ride_kernel::{DaemonClient, Frame, RidePaths};
+use serde_json::json;
 
-async fn start_daemon(home: &Path) -> (SocketAddr, ride_std::Daemon) {
-    let daemon = ride_std::Daemon::new(ride_std::DaemonConfig {
+async fn start_daemon(home: &Path) -> (SocketAddr, ride_kernel::Daemon) {
+    let daemon = ride_kernel::Daemon::new(ride_kernel::DaemonConfig {
         home: home.to_path_buf(),
         port: 0,
         ..Default::default()
@@ -35,33 +31,21 @@ async fn a_client_gets_in_only_with_a_token_the_daemon_signed() {
     let (addr, _daemon) = start_daemon(home.path()).await;
     let url = format!("http://{addr}");
 
-    let elsewhere = ride_std::RidePaths::new(tempfile::tempdir().unwrap().keep());
-    TokenIssuer::new(&elsewhere.jwt_key()).unwrap();
+    let elsewhere = RidePaths::new(tempfile::tempdir().unwrap().keep());
+    DaemonClient::token_new(elsewhere.root()).unwrap();
     let stranger = DaemonClient::with_files(elsewhere, url.clone());
     let refused = stranger
-        .agents
-        .create("alice", None, None)
+        .command_json(json!({ "type": "create_agent", "name": "alice" }))
         .await
         .expect_err("another key's token");
-    assert_eq!(status(&refused), Some(401), "{refused}");
+    assert_eq!(refused.status(), Some(401), "{refused}");
 
-    let key = ride_std::RidePaths::new(home.path()).jwt_key();
-    let token = TokenIssuer::load(&key)
-        .unwrap()
-        .issue_access(std::time::Duration::from_secs(60))
-        .unwrap();
+    let paths = RidePaths::new(home.path());
+    let token = DaemonClient::token_issue(paths.root(), 60).unwrap();
     DaemonClient::with_token(url, token)
-        .agents
-        .create("alice", None, None)
+        .command_json(json!({ "type": "create_agent", "name": "alice" }))
         .await
         .expect("a client with the daemon's token is served");
-}
-
-fn status(err: &ApiError) -> Option<u16> {
-    match err {
-        ApiError::Api { status, .. } => Some(*status),
-        _ => None,
-    }
 }
 
 /// A client's paths carry an agent id, so every one of them is a format
@@ -81,13 +65,12 @@ async fn a_picture_is_kept_as_a_file_the_document_names() {
     let (addr, _daemon) = start_daemon(home.path()).await;
     let url = format!("http://{addr}");
     let client = DaemonClient::with_files(RidePaths::new(home.path()), url.clone());
-    let agent = client
-        .agents
-        .create("alice", None, None)
+    let created = client
+        .command_json(json!({ "type": "create_agent", "name": "alice" }))
         .await
         .expect("create agent");
-    let id = &agent.record.id;
-    client.select(id);
+    let id = created["raw"]["id"].as_str().expect("an id").to_string();
+    client.select(&id);
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
 
     // A one-pixel PNG: the smallest picture that is one.
@@ -101,33 +84,33 @@ async fn a_picture_is_kept_as_a_file_the_document_names() {
     use base64::Engine;
     let data = base64::engine::general_purpose::STANDARD.encode(png);
     client
-        .prompts
-        .chat(
-            id,
-            &[ride_std::ContentBlock::Image {
-                source: ride_std::ImageSource::Base64 {
-                    media_type: "image/png".into(),
-                    data,
-                },
-            }],
-        )
+        .command_json(json!({
+            "type": "chat",
+            "agent_id": id,
+            "text": "",
+            "attachments": [{ "media_type": "image/png", "data": data }],
+        }))
         .await
         .expect("the message is appended");
 
     // The document this client holds names the picture, and holds no bytes:
     // what the queue carries is a reference, and the file behind it is the
     // daemon's.
-    let named = client.prompts.inbox_lines(id);
+    let doc = client
+        .command_json(json!({ "type": "inspect_doc", "agent_id": id }))
+        .await
+        .expect("the document opens");
+    let named = doc["inbox_lines"].as_array().cloned().unwrap_or_default();
     assert_eq!(named.len(), 1, "{named:?}");
-    let relative = ride_std::content_path(png);
-    let held = named[0].text.clone();
+    let relative = DaemonClient::content_path(png);
+    let held = named[0]["text"].as_str().unwrap_or_default();
     assert!(held.contains("[image]"), "a picture reads as one: {held:?}");
     // The bytes are the daemon's, under the agent's media directory, by the
     // name the document would give them.
     let kept = home
         .path()
         .join("agents")
-        .join(id)
+        .join(&id)
         .join("media")
         .join(&relative);
     assert!(
@@ -143,92 +126,118 @@ async fn an_id_reaches_the_server_intact_through_every_path() {
     let home = tempfile::tempdir().unwrap();
     let (addr, _daemon) = start_daemon(home.path()).await;
     // This machine's client: it signs its tokens with the daemon's key.
-    let client = DaemonClient::with_files(
-        ride_std::RidePaths::new(home.path()),
-        format!("http://{addr}"),
-    );
+    let client = DaemonClient::with_files(RidePaths::new(home.path()), format!("http://{addr}"));
 
-    let agent = client
-        .agents
-        .create("alice", None, None)
+    let created = client
+        .command_json(json!({ "type": "create_agent", "name": "alice" }))
         .await
         .expect("create agent");
-    let id = &agent.record.id;
-    let Some(Ok(AgentChange::Snapshot(listed))) = client.agents.changes().next().await else {
+    let id = created["raw"]["id"].as_str().expect("an id").to_string();
+    let Some(Ok(listed)) = client.agents_stream().next().await else {
         panic!("the agents' stream opens with every agent");
     };
-    assert!(listed.iter().any(|listed| &listed.record.id == id));
+    assert_eq!(listed["kind"], json!("snapshot"), "{listed:?}");
+    assert!(
+        listed["data"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|one| one["id"] == json!(id)),
+        "{listed:?}"
+    );
 
-    let mut opening = client.prompts.events(id);
+    let mut opening = client.prompts_stream(&id);
     let first = opening
         .next()
         .await
         .expect("a first step")
         .expect("a step that reads");
-    let Frame::Update { update: document } = first else {
-        panic!("the opening carries the document: {first:?}");
-    };
+    assert_eq!(
+        first["type"],
+        json!("update"),
+        "the opening carries the document: {first:?}"
+    );
+    let document = first["update"]
+        .as_str()
+        .expect("the opening carries the document")
+        .to_string();
     let second = opening
         .next()
         .await
         .expect("the opening ends")
         .expect("a frame that reads");
-    assert!(
-        matches!(second, Frame::Ready { .. }),
+    assert_eq!(
+        second["type"],
+        json!("ready"),
         "the opening ends with ready: {second:?}"
     );
     drop(opening);
     client
-        .prompts
-        .apply_update(id, &document)
+        .prompts_apply(&id, &document)
         .await
         .expect("the document whole");
-    client.select(id);
+    client.select(&id);
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
 
-    let held = client.prompts.view_of(id).expect("the copy is held");
-    assert_eq!(held.row_count(), 0);
-    let mut second = client.prompts.events(id);
+    let held = client
+        .command_json(json!({ "type": "inspect_doc", "agent_id": id }))
+        .await
+        .expect("the document opens");
+    assert_eq!(held["row_count"], json!(0));
+    let mut second = client.prompts_stream(&id);
     let ready = second
         .next()
         .await
         .expect("the second opening ends")
         .expect("a step that reads");
-    assert!(
-        matches!(ready, Frame::Ready { .. }),
+    assert_eq!(
+        ready["type"],
+        json!("ready"),
         "a version this copy holds needs no document: {ready:?}"
     );
-    client.prompts.interrupt(id).await.expect("interrupt");
+    client
+        .command_json(json!({ "type": "interrupt", "agent_id": id }))
+        .await
+        .expect("interrupt");
 
     // Everything a client asks for is the document's: the send returns once
     // the write is in this client's copy, before the daemon weighs in. An
     // agent without a model cannot take a turn in, so the message stays in
     // the inbox rather than failing synchronously.
-    let text = [ride_std::ContentBlock::Text { text: "hi".into() }];
     client
-        .prompts
-        .chat(id, &text)
+        .command_json(json!({ "type": "chat", "agent_id": id, "text": "hi" }))
         .await
         .expect("an optimistic chat");
-    let queued = client.prompts.inbox_lines(id);
+    let queued = client
+        .command_json(json!({ "type": "inspect_doc", "agent_id": id }))
+        .await
+        .expect("the document opens");
+    let queued = queued["inbox_lines"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     assert_eq!(
         queued.len(),
         1,
         "the optimistic chat waits in the inbox: {queued:?}"
     );
-    assert!(queued[0].text.contains("hi"), "{queued:?}");
+    assert!(
+        queued[0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("hi"),
+        "{queued:?}"
+    );
 
     // A new agent is a fact of the listing, and the change the daemon pushes
     // names it. Nothing is answered back — the new agent is the one the
     // listing grows with.
-    let mut changes = client.agents.changes();
-    let created = client
-        .agents
-        .create("bob", None, None)
+    let mut changes = client.agents_stream();
+    let made = client
+        .command_json(json!({ "type": "create_agent", "name": "bob" }))
         .await
-        .expect("create bob")
-        .record
-        .id;
+        .expect("create bob");
+    let created = made["raw"]["id"].as_str().expect("an id").to_string();
     // The stream a fresh reader opens carries the listing whole, and the
     // agents after that one at a time: "bob" arrives as either, and the one
     // thing that matters is that it is there.
@@ -236,9 +245,13 @@ async fn an_id_reaches_the_server_intact_through_every_path() {
         let Some(Ok(change)) = changes.next().await else {
             panic!("the agents' stream broke off");
         };
-        let found = match &change {
-            AgentChange::Snapshot(listed) => listed.iter().any(|one| one.record.name == "bob"),
-            AgentChange::Changed(made) => made.record.name == "bob",
+        let found = match change["kind"].as_str() {
+            Some("snapshot") => change["data"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|one| one["name"] == json!("bob")),
+            Some("changed") => change["data"]["name"] == json!("bob"),
             _ => false,
         };
         if found {
@@ -246,18 +259,18 @@ async fn an_id_reaches_the_server_intact_through_every_path() {
         }
     }
 
-    assert_eq!(
-        client.agents.delete(&created).await.expect("delete"),
-        vec![created.clone()]
-    );
+    let deleted = client
+        .command_json(json!({ "type": "delete_agent", "id": created }))
+        .await
+        .expect("delete");
+    assert_eq!(deleted, json!([created.clone()]));
     let gone = client
-        .prompts
-        .events(&created)
+        .prompts_stream(&created)
         .next()
         .await
         .expect("the stream says why it ends")
         .expect_err("a deleted agent is gone");
-    assert_eq!(status(&gone), Some(404), "{gone}");
+    assert_eq!(gone.status(), Some(404), "{gone}");
 }
 
 /// When the daemon serving a home stops, a client sharing that home claims
@@ -266,14 +279,13 @@ async fn an_id_reaches_the_server_intact_through_every_path() {
 #[tokio::test]
 async fn a_client_takes_over_when_the_daemon_hosting_its_home_stops() {
     let home = tempfile::tempdir().unwrap();
-    let paths = ride_std::RidePaths::new(home.path());
+    let paths = RidePaths::new(home.path());
     let (addr, daemon) = start_daemon(home.path()).await;
     let url = format!("http://{addr}");
 
     let client = DaemonClient::with_files(paths.clone(), url.clone());
     client
-        .agents
-        .create("alice", None, None)
+        .command_json(json!({ "type": "create_agent", "name": "alice" }))
         .await
         .expect("alice");
     let mut list = client.agent_list();
@@ -285,8 +297,11 @@ async fn a_client_takes_over_when_the_daemon_hosting_its_home_stops() {
 
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         loop {
-            if ride_std::Daemon::running_url(&paths).as_deref() == Some(url.as_str())
-                && client.agents.create("bob", None, None).await.is_ok()
+            if ride_kernel::Daemon::running_url(&paths).as_deref() == Some(url.as_str())
+                && client
+                    .command_json(json!({ "type": "create_agent", "name": "bob" }))
+                    .await
+                    .is_ok()
             {
                 break;
             }
@@ -305,7 +320,7 @@ async fn a_client_takes_over_when_the_daemon_hosting_its_home_stops() {
 #[tokio::test]
 async fn daemon_and_client_modules_sync_over_the_single_shared_link_socket() {
     use futures::future::BoxFuture;
-    use ride_kernel::{Bus, BusModule, Capability, Frame as KernelFrame, ModuleManifest};
+    use ride_kernel::{Bus, BusModule, Capability, ModuleManifest};
     use std::sync::{Arc, Mutex};
 
     struct DaemonEchoModule;
@@ -321,13 +336,13 @@ async fn daemon_and_client_modules_sync_over_the_single_shared_link_socket() {
             &self,
             bus: &Bus,
             _topic: &str,
-            event: KernelFrame,
-        ) -> BoxFuture<'_, Result<KernelFrame, String>> {
+            event: Frame,
+        ) -> BoxFuture<'_, Result<Frame, String>> {
             let bus = bus.clone();
             Box::pin(async move {
                 let mut reply = b"pong:".to_vec();
                 reply.extend_from_slice(&event.body);
-                let _ = bus.link_send(KernelFrame::new("daemon.pong", reply));
+                let _ = bus.link_send(Frame::new("daemon.pong", reply));
                 Ok(event)
             })
         }
@@ -335,11 +350,9 @@ async fn daemon_and_client_modules_sync_over_the_single_shared_link_socket() {
 
     let home = tempfile::tempdir().unwrap();
     let (addr, daemon) = start_daemon(home.path()).await;
-    let hosted = daemon
-        .server_handle()
-        .downcast_ref::<ride_kernel::host::HostedWasmServer>()
-        .expect("hosted wasm server");
-    hosted.orchestrator.mount_module(Arc::new(DaemonEchoModule));
+    daemon
+        .orchestrator()
+        .mount_module(Arc::new(DaemonEchoModule));
 
     let received = Arc::new(Mutex::new(Vec::new()));
     let client = DaemonClient::with_files(RidePaths::new(home.path()), format!("http://{addr}"));
@@ -357,7 +370,8 @@ async fn daemon_and_client_modules_sync_over_the_single_shared_link_socket() {
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         loop {
             if client
-                .link_send(ride_std::Frame::new("client.ping", b"hello".to_vec()))
+                .link_send(Frame::new("client.ping", b"hello".to_vec()))
+                .await
                 .is_ok()
                 && !received.lock().unwrap().is_empty()
             {

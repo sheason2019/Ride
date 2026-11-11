@@ -22,11 +22,7 @@ use axum::extract::State;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
-use ride_std::Prompt;
-use ride_std::config::{Model, Provider, RideConfig};
-use ride_std::store::model::prompts;
-use ride_std::{ApiType, ContentBlock, ProviderConfig};
-use ride_std::{Daemon, DaemonClient, DaemonConfig, RidePaths};
+use ride_kernel::{AgentView, Daemon, DaemonClient, DaemonConfig, RidePaths};
 use serde_json::{Value, json};
 
 /// How long each wait in the test may take before it is called stuck.
@@ -150,20 +146,19 @@ fn call(id: &str, name: &str, arguments: Value) -> String {
 }
 
 fn daemon_config(home: &std::path::Path, provider: &SocketAddr) -> DaemonConfig {
-    let provider = Provider {
-        endpoint: ProviderConfig {
-            api_type: ApiType::OpenAiChatComplete,
-            base_url: format!("http://{provider}"),
-            api_key: "stub".into(),
-            auth_style: ride_std::AuthStyle::XApiKey,
-        },
-        models: [("stub-model".into(), Model::default())].into(),
-    };
-    let mut config = RideConfig::default();
-    config.providers.insert("stub".into(), provider);
     DaemonConfig {
         home: home.to_path_buf(),
-        config,
+        config: json!({
+            "providers": {
+                "stub": {
+                    "apiType": "openai_chat_complete",
+                    "base_url": format!("http://{provider}"),
+                    "api_key": "stub",
+                    "authHeader": "x_api_key",
+                    "models": { "stub-model": {} },
+                }
+            }
+        }),
         port: 0,
         ..DaemonConfig::default()
     }
@@ -182,52 +177,45 @@ where
 }
 
 /// The whole conversation the daemon serves, as its document holds it.
-async fn records_of(home: &std::path::Path, url: &str, agent_id: &str) -> Vec<prompts::Model> {
+async fn records_of(home: &std::path::Path, url: &str, agent_id: &str) -> Value {
     use futures::StreamExt;
-    use ride_std::prompts::Frame;
     let reader = DaemonClient::with_files(RidePaths::new(home.to_path_buf()), url.to_string());
-    let mut opening = reader.prompts.events(agent_id);
+    let mut opening = reader.prompts_stream(agent_id);
     while let Some(Ok(frame)) = opening.next().await {
-        match frame {
-            Frame::Update { update } => {
+        match frame["type"].as_str() {
+            Some("update") => {
                 reader
-                    .prompts
-                    .apply_update(agent_id, &update)
+                    .prompts_apply(agent_id, frame["update"].as_str().unwrap_or_default())
                     .await
-                    .unwrap();
+                    .expect("the update applies");
             }
-            Frame::Ready { .. } => break,
+            Some("ready") => break,
+            _ => {}
         }
     }
     reader
-        .prompts
-        .view_of(agent_id)
+        .command_json(json!({ "type": "inspect_doc", "agent_id": agent_id }))
+        .await
         .expect("the document opens")
-        .entries()
 }
 
 /// What the document says of the call `tool_use_id`: what its result printed,
 /// and whether the call has yet to answer.
-fn result_of(records: &[prompts::Model], tool_use_id: &str) -> Option<(String, bool)> {
-    for record in records {
-        let Prompt::Provider(prompt) = &record.prompt else {
-            continue;
-        };
-        for block in &prompt.content {
-            let ContentBlock::ToolResult(result) = block else {
+fn result_of(records: &Value, tool_use_id: &str) -> Option<(String, bool)> {
+    for record in records["entries"].as_array().into_iter().flatten() {
+        let prompt = &record["prompt"];
+        for block in prompt["content"].as_array().into_iter().flatten() {
+            if block["type"] != json!("tool_result") || block["tool_use_id"] != json!(tool_use_id) {
                 continue;
-            };
-            if result.tool_use_id == tool_use_id {
-                let printed = result
-                    .content
-                    .iter()
-                    .filter_map(|block| match block {
-                        ContentBlock::Text { text } => Some(text.as_str()),
-                        _ => None,
-                    })
-                    .collect::<String>();
-                return Some((printed, record.state == ride_std::State::Writing));
             }
+            let printed = block["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|block| block["type"] == json!("text"))
+                .filter_map(|block| block["text"].as_str())
+                .collect::<String>();
+            return Some((printed, record["state"] == json!("writing")));
         }
     }
     None
@@ -256,21 +244,16 @@ async fn a_call_that_is_still_running_prints_into_the_document() {
     let client = DaemonClient::with_files(RidePaths::new(home.path()), url.clone());
 
     let agent = client
-        .agents
-        .create("main", None, None)
+        .command_json(json!({ "type": "create_agent", "name": "main" }))
         .await
         .expect("the agent is created");
-    let id = agent.record.id.clone();
+    let agent: AgentView =
+        serde_json::from_value(agent["view"].clone()).expect("the agent view decodes");
+    let id = agent.id.clone();
     client.select(&id);
     tokio::time::sleep(Duration::from_millis(300)).await;
     client
-        .prompts
-        .chat(
-            &id,
-            &[ContentBlock::Text {
-                text: "run something".into(),
-            }],
-        )
+        .command_json(json!({ "type": "chat", "agent_id": id, "text": "run something" }))
         .await
         .expect("the message is sent");
 
@@ -313,13 +296,13 @@ async fn a_call_that_is_still_running_prints_into_the_document() {
     // Two calls ran — where a call may run, and the command — so two results
     // stand in the conversation, one apiece, and no call has a second record
     // written beside the one it opened.
-    let results: Vec<&prompts::Model> = records
-        .iter()
+    let results: Vec<&Value> = records["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
         .filter(|record| {
-            matches!(
-                &record.prompt,
-                Prompt::Provider(prompt) if prompt.role == ride_std::Role::ToolResult
-            )
+            record["prompt"]["kind"] == json!("provider")
+                && record["prompt"]["role"] == json!("tool_result")
         })
         .collect();
     // The `machines` listing and the call itself: two results, one apiece.

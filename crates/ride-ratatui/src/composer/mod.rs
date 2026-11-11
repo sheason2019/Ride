@@ -11,9 +11,7 @@ use crate::paste_burst::CharDecision;
 use crate::theme::*;
 use crate::ui;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ride_std::InboxItem;
-use ride_std::commands::{self, Menu};
-use ride_std::{ContentBlock, ImageSource};
+use ride_kernel::{DaemonClient, MenuAnswer, MenuItem, WithdrawnView};
 use std::time::Instant;
 use unicode_width::UnicodeWidthStr;
 
@@ -31,6 +29,112 @@ const SLASH_MARGIN: usize = 1;
 
 /// The width of the slash menu's name column.
 const SLASH_NAME_WIDTH: usize = 32;
+
+/// Local slash completion state populated from `ride_std.wasm`'s `ClientMeta`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Menu {
+    pub items: Vec<MenuItem>,
+}
+
+impl Default for Menu {
+    fn default() -> Self {
+        Self {
+            items: DaemonClient::meta().menu_items.clone(),
+        }
+    }
+}
+
+impl Menu {
+    fn filter(&self, prefix: &str) -> Vec<&MenuItem> {
+        let prefix = prefix.trim().trim_start_matches('/').to_lowercase();
+        self.items
+            .iter()
+            .filter(|c| c.name.starts_with(&prefix))
+            .collect()
+    }
+
+    pub fn matching(&self, input: &str) -> Vec<&MenuItem> {
+        if !naming_command(input) {
+            return Vec::new();
+        }
+        let rest = input.trim_start().trim_start_matches('/');
+        let typed = rest.split_whitespace().next().unwrap_or("");
+        self.filter(typed)
+    }
+
+    pub fn answer(&self, line: &str, selected: usize) -> Option<MenuAnswer> {
+        let (name, args) = parse_slash(line)?;
+        let item = self
+            .items
+            .iter()
+            .find(|item| item.name == name)
+            .or_else(|| self.filter(&name).get(selected).copied());
+        Some(match item {
+            Some(item) => MenuAnswer {
+                name: item.name.clone(),
+                args: args.to_string(),
+                line: line_of(&item.name, args),
+                kind: Some(item.kind),
+            },
+            None => MenuAnswer {
+                line: line_of(&name, args),
+                name,
+                args: args.to_string(),
+                kind: None,
+            },
+        })
+    }
+}
+
+pub fn is_slash_line(input: &str) -> bool {
+    let trimmed = input.trim_start();
+    trimmed.starts_with('/') && !trimmed.contains('\n')
+}
+
+pub fn naming_command(input: &str) -> bool {
+    is_slash_line(input)
+        && !input
+            .trim_start()
+            .trim_start_matches('/')
+            .chars()
+            .any(char::is_whitespace)
+}
+
+pub fn parse_slash(line: &str) -> Option<(String, &str)> {
+    if !is_slash_line(line) {
+        return None;
+    }
+    let rest = line.trim_start().strip_prefix('/')?;
+    let (name, args) = match rest.split_once(char::is_whitespace) {
+        Some((n, a)) => (n, a.trim()),
+        None => (rest, ""),
+    };
+    if name.is_empty() {
+        return None;
+    }
+    Some((name.to_lowercase(), args))
+}
+
+pub fn first_slash_arg(args: &str) -> Option<&str> {
+    args.split_whitespace().next().filter(|s| !s.is_empty())
+}
+
+fn line_of(name: &str, args: &str) -> String {
+    if args.is_empty() {
+        format!("/{name}")
+    } else {
+        format!("/{name} {args}")
+    }
+}
+
+pub fn complete_line(input: &str, name: &str) -> String {
+    let rest = input.trim_start().trim_start_matches('/');
+    let args = rest
+        .split_once(char::is_whitespace)
+        .map(|(_, a)| a.trim_start())
+        .unwrap_or("");
+    line_of(name, args)
+}
 
 pub struct Composer {
     pub core: crate::editor::Editor,
@@ -106,7 +210,7 @@ impl Composer {
                     }
                     KeyCode::Tab => {
                         let idx = self.slash_selected.min(filtered.len() - 1);
-                        let next = commands::complete_line(&self.core.input, &filtered[idx].name);
+                        let next = complete_line(&self.core.input, &filtered[idx].name);
                         self.set_text(next);
                         self.slash_selected = 0;
                         return Outcome::Continue;
@@ -122,8 +226,6 @@ impl Composer {
                     .modifiers
                     .intersects(KeyModifiers::ALT | KeyModifiers::SUPER) =>
             {
-                // An alt or super enter is an explicit intent to send: it is
-                // never a pasted burst's trailing newline.
                 self.flush_burst();
                 Outcome::Submit
             }
@@ -132,8 +234,6 @@ impl Composer {
                     .modifiers
                     .intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL) =>
             {
-                // Shift+Enter and Ctrl+Enter break the line: the one typed by
-                // hand, never a pasted burst's trailing newline.
                 let now = Instant::now();
                 if !self.paste_burst.append_newline_if_active(now) {
                     self.insert("\n");
@@ -145,13 +245,6 @@ impl Composer {
                 Outcome::Continue
             }
             KeyCode::Enter => {
-                // A bare enter mid-burst is not a send: a paste arriving as
-                // keys — a terminal without bracketed paste, a tmux or ssh
-                // link that translates one — carries its line breaks as bare
-                // enters a few milliseconds apart, and acting on the first
-                // one would send the message at its first line. The burst
-                // holding the pasted text takes the newline as more of it;
-                // an enter after the burst is the reader's own, and sends.
                 let now = Instant::now();
                 if self.paste_burst.append_newline_if_active(now) {
                     Outcome::Continue
@@ -205,11 +298,6 @@ impl Composer {
                 self.move_line_end();
                 Outcome::Continue
             }
-            // Bare arrows scroll the chat, never this cursor: a wheel a
-            // terminal translates into arrows is indistinguishable from
-            // pressed keys, and the composer keeps none of them. Why:
-            // the composer never depends on the mouse — row-to-row
-            // moves stay on the keyboard, readline-style.
             KeyCode::Char('p') if key.modifiers == KeyModifiers::CONTROL => {
                 self.move_up();
                 Outcome::Continue
@@ -279,9 +367,6 @@ impl Composer {
             KeyCode::PageUp => Outcome::ScrollUp,
             KeyCode::PageDown => Outcome::ScrollDown,
 
-            // Alt+arrows recall history too: a scrollable chat claims
-            // the bare arrows outright (see focus), so recall keeps a
-            // way in everywhere else.
             KeyCode::Up
                 if key.modifiers == KeyModifiers::ALT
                     && (self.core.input.is_empty() || self.matches_recalled()) =>
@@ -406,14 +491,14 @@ impl Composer {
     }
 
     pub fn refresh_slash_state(&mut self) {
-        if commands::naming_command(&self.core.input) {
+        if naming_command(&self.core.input) {
             let n = self.menu.matching(&self.core.input).len();
             if n > 0 {
                 self.slash_selected = self.slash_selected.min(n - 1);
             } else {
                 self.slash_selected = 0;
             }
-        } else if !commands::is_slash_line(&self.core.input) {
+        } else if !is_slash_line(&self.core.input) {
             self.slash_dismissed = false;
         }
     }
@@ -485,20 +570,12 @@ impl Composer {
     /// Puts what was taken back from the inbox where the cursor is: a
     /// prompt's text, its images staged again; a compaction as the command
     /// that asks for one.
-    pub fn take_back(&mut self, item: InboxItem) -> Result<(), attachments::AttachmentError> {
-        let text = ride_std::view::take_back_line(&item).text;
-        if !text.is_empty() {
-            self.insert(&text);
+    pub fn take_back(&mut self, item: WithdrawnView) -> Result<(), attachments::AttachmentError> {
+        if !item.text.is_empty() {
+            self.insert(&item.text);
         }
-        if let InboxItem::Prompt(content) = item {
-            for block in &content {
-                if let ContentBlock::Image {
-                    source: ImageSource::Base64 { media_type, data },
-                } = block
-                {
-                    attachments::stage_base64(&mut self.attachments, media_type, data)?;
-                }
-            }
+        for img in &item.images {
+            attachments::stage_base64(&mut self.attachments, &img.media_type, &img.data)?;
         }
         Ok(())
     }
@@ -593,14 +670,10 @@ impl Composer {
         self.core.sync_scroll(view_rows);
     }
 
-    /// Whether the slash menu shows: the cursor is on a command's name, and
-    /// Esc has not closed it.
     pub fn slash_menu_open(&self) -> bool {
-        commands::naming_command(&self.core.input) && !self.slash_dismissed
+        naming_command(&self.core.input) && !self.slash_dismissed
     }
 
-    /// The slash menu's row budget: its rows and their count, or one row
-    /// saying nothing matches.
     pub fn slash_menu_height(&self) -> u16 {
         if !self.slash_menu_open() {
             return 0;
@@ -644,10 +717,6 @@ impl Composer {
         lines.push(top);
 
         let blank = || Line::from(Span::styled(" ".repeat(w.max(1)), body));
-        // The draft opens on a filled diamond — white, the text's own
-        // colour, where a message's is orange: the draft is not the
-        // message yet. An empty draft wraps to one empty row, so its mark
-        // shows the same way: one path, empty or not.
         let mark = Style::new().fg(TEXT_FG).bg(BG);
         let text_lines: Vec<Line<'static>> =
             crate::text::wrapped(&self.core.input, text_width, body, 0)
@@ -707,8 +776,6 @@ impl Composer {
     }
 }
 
-/// The first of `n` matching commands the slash menu shows: `top`, moved as
-/// little as keeps `selected` [`SLASH_MARGIN`] rows off the menu's edges.
 fn slash_top(top: usize, selected: usize, n: usize) -> usize {
     let lowest = (selected + SLASH_MARGIN + 1).saturating_sub(SLASH_MAX_ROWS);
     let highest = selected.saturating_sub(SLASH_MARGIN);
@@ -775,6 +842,7 @@ fn slash_lines(composer: &Composer, width: usize) -> Vec<Line<'static>> {
 #[cfg(test)]
 mod regression_tests {
     use super::*;
+    use ride_kernel::{AttachmentInput, MenuKind};
 
     #[test]
     fn insert_keeps_slash_menu_dismissed() {
@@ -790,10 +858,7 @@ mod regression_tests {
     fn slash_menu_height_tracks_the_matching_rows() {
         let mut e = Composer::default();
         e.insert("/");
-        // Every command matches a bare slash, and the count rides under them.
-        let offered = ride_std::slash::commands()
-            .len()
-            .min(SLASH_MAX_ROWS as usize);
+        let offered = e.menu.items.len().min(SLASH_MAX_ROWS);
         assert_eq!(
             e.slash_menu_height() as usize,
             offered + 1,
@@ -809,11 +874,11 @@ mod regression_tests {
     fn the_slash_menu_scrolls_to_keep_the_selected_command_in_view() {
         let mut e = Composer::default();
         e.menu.items = (0..8)
-            .map(|i| commands::MenuItem {
+            .map(|i| MenuItem {
                 name: format!("cmd{i}"),
                 usage: format!("/cmd{i}"),
                 description: String::new(),
-                kind: commands::MenuKind::Daemon,
+                kind: MenuKind::Daemon,
             })
             .collect();
         e.insert("/cmd");
@@ -826,14 +891,12 @@ mod regression_tests {
                 .collect();
             lines
         };
-        // Going down, the selected command stops at the fourth row.
         let lines = press(KeyCode::Down, 4);
         assert!(
             lines[0].contains("cmd1") && lines[3].contains("cmd4"),
             "{lines:#?}"
         );
         assert_eq!(lines[5].trim(), "5/8");
-        // Going up, at the second.
         let lines = press(KeyCode::Up, 2);
         assert!(
             lines[0].contains("cmd1") && lines[1].contains("cmd2"),
@@ -849,17 +912,14 @@ mod regression_tests {
     #[test]
     fn what_is_taken_back_returns_as_text_and_staged_images() {
         let mut e = Composer::default();
-        let prompt = InboxItem::Prompt(vec![
-            ContentBlock::Text {
-                text: "[image #1] look".into(),
-            },
-            ContentBlock::Image {
-                source: ImageSource::Base64 {
-                    media_type: "image/png".into(),
-                    data: "aGk=".into(),
-                },
-            },
-        ]);
+        let prompt = WithdrawnView {
+            text: "[image #1] look".into(),
+            images: vec![AttachmentInput {
+                media_type: "image/png".into(),
+                data: "aGk=".into(),
+            }],
+            inbox_json: "null".into(),
+        };
         e.take_back(prompt).unwrap();
         assert_eq!(e.core.input, "[image #1] look");
         assert_eq!(e.attachments.len(), 1);
@@ -912,11 +972,9 @@ mod key_tests {
         KeyEvent::new(code, KeyModifiers::NONE)
     }
 
-    /// Marks the session busy the way the listing does: `busy` is what a
-    /// badge reads, and it is the status' own shape said as one flag.
     fn mark_busy(app: &mut crate::app::App) {
         if let Some(crate::session::SessionInfo::Agent(agent)) = app.session.as_mut() {
-            agent.status = ride_std::Status::Answering;
+            agent.state_label = "answering".into();
             agent.busy = true;
         }
     }
@@ -942,13 +1000,9 @@ mod key_tests {
         assert_eq!(composer.core.cursor, cursor);
     }
 
-    /// Bare arrows scroll the chat now (see focus), so Ctrl+P / Ctrl+N
-    /// stay the way to move between a multi-line draft's rows.
     #[test]
     fn ctrl_p_and_ctrl_n_move_between_a_multiline_drafts_rows() {
         let mut composer = Composer::default();
-        // "one\ntwo": a cursor is a character index, so 4 is the first of the
-        // second row and 3 is the newline that ends the first.
         composer.set_text("one\ntwo".into());
         composer.core.cursor = 4;
 
@@ -1115,7 +1169,7 @@ mod key_tests {
         assert!(app.composer.paste_burst.is_active());
 
         assert_eq!(
-            handle_editor(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT),),
+            handle_editor(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT)),
             Outcome::Continue
         );
 
@@ -1147,14 +1201,12 @@ mod key_tests {
         assert_eq!(app.composer.core.input, "ab");
 
         assert_eq!(
-            handle_editor(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),),
+            handle_editor(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
             Outcome::Submit,
             "a bare enter flushes the burst and submits"
         );
     }
 
-    /// A paste without bracketed paste arrives as keys: its line breaks are
-    /// bare enters a few milliseconds apart. Not one of them may send.
     #[tokio::test]
     async fn a_multiline_paste_arriving_as_keys_never_sends() {
         let mut app = test_app();
@@ -1194,7 +1246,6 @@ mod key_tests {
         }
         assert_eq!(app.composer.core.input, "line one\nline two\n");
 
-        // And once the burst is over, a bare enter is the reader's own.
         assert_eq!(
             handle_editor(&mut app, key(KeyCode::Enter)),
             Outcome::Submit

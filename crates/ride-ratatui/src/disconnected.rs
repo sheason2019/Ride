@@ -108,7 +108,7 @@ impl Disconnected {
 
     fn open_url_prompt(&mut self) {
         let mut editor = Editor::new();
-        let local = ride_std::local_url(ride_std::DEFAULT_PORT);
+        let local = ride_kernel::local_url(ride_kernel::DEFAULT_PORT);
         if self.url != local {
             editor.set_text(local);
         }
@@ -175,7 +175,7 @@ impl Disconnected {
             }
             KeyCode::Enter => {
                 let typed = editor.input.clone();
-                match ride_std::daemon_url(&typed) {
+                match ride_kernel::daemon_url(&typed) {
                     Ok(url) => {
                         return Outcome::Reconnect { url, secret: None };
                     }
@@ -248,7 +248,7 @@ impl Disconnected {
         let muted = Style::new().fg(MUTED_FG).bg(BG);
         let warn = Style::new().fg(TOOL_WARN_FG).bg(BG);
 
-        let local = ride_std::local_url(ride_std::DEFAULT_PORT);
+        let local = ride_kernel::local_url(ride_kernel::DEFAULT_PORT);
         let switch_note = if self.url != local {
             format!("default: {local}")
         } else {

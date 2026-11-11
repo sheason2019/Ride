@@ -16,8 +16,7 @@ use crate::theme::{
 };
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ride_kernel::{BundleManifest, PROTOCOL_VERSION};
-use ride_std::view::{ChatPart, ChatRow};
+use ride_kernel::{BundleManifest, ChatPart, ChatRow, PROTOCOL_VERSION};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::Arc;

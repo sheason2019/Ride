@@ -1,5 +1,4 @@
-use ride_std::agents::AgentInfo;
-use ride_std::narrators::NarratorInfo;
+use ride_kernel::{AgentView, NarratorView};
 
 /// The kind of an existing conversation. A new session always creates an
 /// agent.
@@ -18,8 +17,8 @@ impl SessionKind {
 /// The current conversation, with its listing metadata kept in its own type.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionInfo {
-    Agent(AgentInfo),
-    Narrator(NarratorInfo),
+    Agent(AgentView),
+    Narrator(NarratorView),
 }
 
 impl SessionInfo {
@@ -32,29 +31,29 @@ impl SessionInfo {
 
     pub fn id(&self) -> &str {
         match self {
-            Self::Agent(info) => &info.record.id,
-            Self::Narrator(info) => &info.record.id,
+            Self::Agent(info) => &info.id,
+            Self::Narrator(info) => &info.id,
         }
     }
 
     pub fn narrator_id(&self) -> Option<&str> {
         match self {
-            Self::Narrator(info) => Some(&info.record.id),
+            Self::Narrator(info) => Some(&info.id),
             Self::Agent(_) => None,
         }
     }
 
     pub fn name(&self) -> &str {
         match self {
-            Self::Agent(info) => &info.record.name,
-            Self::Narrator(info) => &info.record.name,
+            Self::Agent(info) => &info.name,
+            Self::Narrator(info) => &info.name,
         }
     }
 
     pub fn model(&self) -> Option<&str> {
         match self {
-            Self::Agent(info) => info.record.model.as_deref(),
-            Self::Narrator(info) => info.record.model.as_deref(),
+            Self::Agent(info) => info.model.as_deref(),
+            Self::Narrator(info) => info.model.as_deref(),
         }
     }
 
@@ -67,10 +66,10 @@ impl SessionInfo {
     }
 
     /// What the composer's badge says it is doing.
-    pub fn state_label(&self) -> &'static str {
+    pub fn state_label(&self) -> &str {
         match self {
-            Self::Agent(info) => info.state_label(),
-            Self::Narrator(info) => info.state_label(),
+            Self::Agent(info) => &info.state_label,
+            Self::Narrator(info) => &info.state_label,
         }
     }
 

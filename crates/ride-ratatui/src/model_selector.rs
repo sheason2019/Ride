@@ -6,19 +6,18 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::Span;
 use ratatui::widgets::Paragraph;
-use ride_std::agents::ModelEntry;
+use ride_kernel::{DaemonClient, ModelView};
 
 use crate::focus::Outcome;
 use crate::framed_list::{FramedList, Item, Row};
 use crate::theme::{BG, MUTED_FG, TEXT_FG};
-use ride_std::agents::token_count;
 
 /// The most models shown at once; the rest scroll.
 const MAX_VISIBLE: usize = 10;
 
 #[derive(Debug, Clone, Default)]
 pub struct ModelSelector {
-    models: Vec<ModelEntry>,
+    models: Vec<ModelView>,
     selected: usize,
     open: bool,
     current_model: Option<String>,
@@ -26,7 +25,7 @@ pub struct ModelSelector {
 }
 
 impl ModelSelector {
-    pub fn open(&mut self, models: Vec<ModelEntry>, current_model: Option<&str>) {
+    pub fn open(&mut self, models: Vec<ModelView>, current_model: Option<&str>) {
         self.current_model = current_model.map(str::to_owned);
         self.selected = models
             .iter()
@@ -47,7 +46,7 @@ impl ModelSelector {
         self.open
     }
 
-    pub fn selected_model(&self) -> Option<&ModelEntry> {
+    pub fn selected_model(&self) -> Option<&ModelView> {
         self.models.get(self.selected)
     }
 
@@ -103,8 +102,9 @@ impl ModelSelector {
                 if Some(entry.name.as_str()) == self.current_model.as_deref() {
                     name.push(Span::styled(" ✓", text));
                 }
-                let ctx = (entry.model.context_length)
-                    .map_or_else(|| "-".into(), |n| token_count(n.into()));
+                let ctx = entry
+                    .context_length
+                    .map_or_else(|| "-".into(), |n| DaemonClient::token_count(n.into()));
                 let note = format!("{} · {ctx} ctx", entry.provider);
                 vec![Row::new(name).right(vec![Span::styled(note, muted)])]
             })

@@ -25,11 +25,8 @@ use axum::extract::State;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
-use ride_std::config::{Model, Provider, RideConfig};
-use ride_std::store::model::prompts::Model as Record;
-use ride_std::{ApiType, ContentBlock, ProviderConfig, Role};
-use ride_std::{Daemon, DaemonClient, DaemonConfig, RidePaths};
-use serde_json::json;
+use ride_kernel::{AgentView, Daemon, DaemonClient, DaemonConfig, RidePaths};
+use serde_json::{Value, json};
 use tokio::sync::watch;
 
 /// How long each wait in the test may take before it is called stuck.
@@ -77,26 +74,27 @@ fn finish(reason: &str) -> String {
 }
 
 /// The words of one text-only content list.
-fn words(content: &[ContentBlock]) -> String {
+fn words(content: &Value) -> String {
     content
-        .iter()
-        .filter_map(|block| match block {
-            ContentBlock::Text { text } => Some(text.as_str()),
-            _ => None,
-        })
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|block| block["type"] == json!("text"))
+        .filter_map(|block| block["text"].as_str())
         .collect::<Vec<_>>()
         .join(" ")
 }
 
 /// The user prompts the records hold, oldest first.
-fn user_words(records: &[Record]) -> Vec<String> {
+fn user_words(records: &Value) -> Vec<String> {
     records
-        .iter()
-        .filter_map(|record| match &record.prompt {
-            ride_std::Prompt::Provider(prompt) if prompt.role == Role::User => {
-                Some(words(&prompt.content))
-            }
-            _ => None,
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|record| {
+            let prompt = &record["prompt"];
+            (prompt["kind"] == json!("provider") && prompt["role"] == json!("user"))
+                .then(|| words(&prompt["content"]))
         })
         .collect()
 }
@@ -110,31 +108,45 @@ async fn daemon_view(
     agent_id: &str,
 ) -> (Vec<(String, bool)>, Vec<String>) {
     use futures::StreamExt;
-    use ride_std::prompts::Frame;
     let reader = DaemonClient::with_files(RidePaths::new(home.to_path_buf()), url.to_string());
-    let mut opening = reader.prompts.events(agent_id);
+    let mut opening = reader.prompts_stream(agent_id);
     while let Some(Ok(frame)) = opening.next().await {
-        match frame {
-            Frame::Update { update } => {
+        match frame["type"].as_str() {
+            Some("update") => {
                 reader
-                    .prompts
-                    .apply_update(agent_id, &update)
+                    .prompts_apply(agent_id, frame["update"].as_str().unwrap_or_default())
                     .await
-                    .unwrap();
+                    .expect("the update applies");
             }
-            Frame::Ready { .. } => break,
+            Some("ready") => break,
+            _ => {}
         }
     }
     let view = reader
-        .prompts
-        .view_of(agent_id)
+        .command_json(json!({ "type": "inspect_doc", "agent_id": agent_id }))
+        .await
         .expect("the document opens");
-    let inbox: Vec<(String, bool)> = view
-        .inbox()
-        .iter()
-        .map(|entry| (entry.id.to_string(), entry.taken.is_some()))
+    let inbox: Vec<(String, bool)> = view["inbox_entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|entry| {
+            (
+                entry["id"].as_str().unwrap_or_default().to_string(),
+                entry["taken"].as_bool().unwrap_or(false),
+            )
+        })
         .collect();
-    (inbox, user_words(&view.entries()))
+    (inbox, user_words(&view["entries"]))
+}
+
+/// The user prompts the client's own copy of the document holds.
+async fn copy_words(client: &DaemonClient, agent_id: &str) -> Vec<String> {
+    let view = client
+        .command_json(json!({ "type": "inspect_doc", "agent_id": agent_id }))
+        .await
+        .expect("the document opens");
+    user_words(&view["entries"])
 }
 
 async fn wait_for<F, Fut>(mut check: F, what: &str, within: Duration)
@@ -169,20 +181,19 @@ async fn a_restart_takes_what_a_stop_left_waiting() {
 
     // The daemon: a workspace of its own whose only model is the stub.
     let home = tempfile::tempdir().unwrap();
-    let provider = Provider {
-        endpoint: ProviderConfig {
-            api_type: ApiType::OpenAiChatComplete,
-            base_url: format!("http://{provider_addr}"),
-            api_key: "stub".into(),
-            auth_style: ride_std::AuthStyle::XApiKey,
-        },
-        models: [("stub-model".into(), Model::default())].into(),
-    };
-    let mut config = RideConfig::default();
-    config.providers.insert("stub".into(), provider);
     let daemon_config = || DaemonConfig {
         home: home.path().to_path_buf(),
-        config: config.clone(),
+        config: json!({
+            "providers": {
+                "stub": {
+                    "apiType": "openai_chat_complete",
+                    "base_url": format!("http://{provider_addr}"),
+                    "api_key": "stub",
+                    "authHeader": "x_api_key",
+                    "models": { "stub-model": {} },
+                }
+            }
+        }),
         port: 0,
         ..DaemonConfig::default()
     };
@@ -195,11 +206,12 @@ async fn a_restart_takes_what_a_stop_left_waiting() {
     // The user's agent, read into this client's own copy of the document,
     // and selected, so the stream a screen watches keeps that copy current.
     let main = client
-        .agents
-        .create("main", None, None)
+        .command_json(json!({ "type": "create_agent", "name": "main" }))
         .await
         .expect("the agent is created");
-    let main_id = main.record.id.clone();
+    let main: AgentView =
+        serde_json::from_value(main["view"].clone()).expect("the agent view decodes");
+    let main_id = main.id.clone();
     client.select(&main_id);
     tokio::time::sleep(Duration::from_millis(300)).await;
 
@@ -213,13 +225,7 @@ async fn a_restart_takes_what_a_stop_left_waiting() {
 
     // A run starts and settles on the held reply: busy until the test says.
     client
-        .prompts
-        .chat(
-            &main_id,
-            &[ContentBlock::Text {
-                text: "kick off".into(),
-            }],
-        )
+        .command_json(json!({ "type": "chat", "agent_id": main_id, "text": "kick off" }))
         .await
         .expect("the message is appended");
     wait_for(
@@ -233,13 +239,7 @@ async fn a_restart_takes_what_a_stop_left_waiting() {
     // agent under its own id, its entry marked taken in the document — the
     // take-in waits behind the run in flight.
     client
-        .prompts
-        .chat(
-            &main_id,
-            &[ContentBlock::Text {
-                text: "first".into(),
-            }],
-        )
+        .command_json(json!({ "type": "chat", "agent_id": main_id, "text": "first" }))
         .await
         .expect("the message is appended");
     // A message while the run is busy is taken in behind it: its entry is
@@ -279,23 +279,12 @@ async fn a_restart_takes_what_a_stop_left_waiting() {
     client.select(&main_id);
     tokio::time::sleep(Duration::from_millis(300)).await;
     client
-        .prompts
-        .chat(
-            &main_id,
-            &[ContentBlock::Text {
-                text: "second".into(),
-            }],
-        )
+        .command_json(json!({ "type": "chat", "agent_id": main_id, "text": "second" }))
         .await
         .expect("the message is appended");
-    // The rows this copy holds, read from the document it stands on.
-    let copy_words = |client: &DaemonClient, id: &str| {
-        let view = client.prompts.view_of(id);
-        user_words(&view.map(|view| view.entries()).unwrap_or_default())
-    };
     let settled = tokio::time::timeout(WAIT, async {
         loop {
-            let page = copy_words(&client, &main_id);
+            let page = copy_words(&client, &main_id).await;
             if ["kick off", "first", "second"]
                 .iter()
                 .all(|one| page.iter().any(|said| said.contains(one)))
@@ -307,14 +296,14 @@ async fn a_restart_takes_what_a_stop_left_waiting() {
     })
     .await;
     if settled.is_err() {
-        let page = copy_words(&client, &main_id);
+        let page = copy_words(&client, &main_id).await;
         let (inbox, words) = held(home.path(), &url, &main_id).await;
         panic!("copy={page:?}\n daemon-inbox={inbox:?}\n daemon={words:?}");
     }
 
     // What a client of its own reads of the daemon's document, at rest.
     let (inbox, words) = held(home.path(), &url, &main_id).await;
-    let said = copy_words(&client, &main_id);
+    let said = copy_words(&client, &main_id).await;
     assert_eq!(
         said.len(),
         words.len(),

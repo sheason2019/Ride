@@ -1,3 +1,4 @@
+use crate::composer::{first_slash_arg, is_slash_line, parse_slash};
 use crossterm::ExecutableCommand;
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, KeyCode,
@@ -11,12 +12,11 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Alignment, Constraint};
 use ratatui::widgets::Paragraph;
-use ride_std::ContentBlock;
-use ride_std::agents::{AgentInfo, ModelEntry};
-use ride_std::commands::{self, MenuKind};
-use ride_std::http::ApiError;
-use ride_std::narrators::NarratorInfo;
-use ride_std::{DaemonClient, Failure, StreamErrors};
+use ride_kernel::{
+    AgentView, AttachmentInput, ClientFailure, Daemon, DaemonClient, MenuKind, ModelView,
+    NarratorView, StreamErrorsView, WithdrawnView, is_loopback,
+};
+use serde_json::json;
 use std::io::stdout;
 use std::time::Duration;
 
@@ -99,9 +99,9 @@ pub struct App {
 }
 
 impl App {
-    fn new(client: DaemonClient, agent: Option<AgentInfo>) -> Self {
-        let local = ride_std::is_loopback(client.url());
-        let pending_model = agent.as_ref().and_then(|a| a.record.model.clone());
+    fn new(client: DaemonClient, agent: Option<AgentView>) -> Self {
+        let local = is_loopback(client.url());
+        let pending_model = agent.as_ref().and_then(|a| a.model.clone());
         let mut app = Self {
             chat: Chat::new(client.history()),
             client,
@@ -247,19 +247,19 @@ impl App {
     /// writes and every screen reads — or, before a copy is open, the
     /// listing's; and the send still on its way, before any frame carries it.
     pub fn busy_label(&self) -> Option<&'static str> {
-        match self.chat.state() {
-            Some(state) => match state {
-                ride_std::Status::Answering => Some("answering"),
-                ride_std::Status::Compacting => Some("compacting"),
-                _ => None,
-            },
-            None => self
-                .session
-                .as_ref()
-                .filter(|s| s.busy())
-                .map(SessionInfo::state_label),
-        }
-        .or((self.in_flight > 0).then_some("answering"))
+        self.chat
+            .busy_label()
+            .or_else(|| {
+                self.session
+                    .as_ref()
+                    .filter(|s| s.busy())
+                    .and_then(|s| match s.state_label() {
+                        "answering" => Some("answering"),
+                        "compacting" => Some("compacting"),
+                        _ => None,
+                    })
+            })
+            .or((self.in_flight > 0).then_some("answering"))
     }
 
     /// The composer's height this frame: what it stands at, or the height
@@ -361,7 +361,7 @@ async fn start_session(
 ) -> Result<App, Box<dyn std::error::Error>> {
     let empty = url.as_deref().is_none_or(str::is_empty);
     let local = if empty {
-        Some(ride_std::Daemon::embedded().await?)
+        Some(Daemon::embedded().await?)
     } else {
         None
     };
@@ -374,10 +374,10 @@ async fn start_session(
 }
 
 /// The model the domain runs one on when it names none.
-fn default_model(models: &[ModelEntry]) -> Option<String> {
+fn default_model(models: &[ModelView]) -> Option<String> {
     models
         .iter()
-        .find(|model| model.default)
+        .find(|model| model.default_model)
         .map(|model| model.name.clone())
 }
 
@@ -416,15 +416,15 @@ fn git_branch() -> Option<String> {
 async fn resolve_agent(
     client: &DaemonClient,
     agent_ref: Option<&str>,
-) -> Result<Option<AgentInfo>, String> {
-    let agents = first_told(client, client.agent_list(), |e| &e.agents).await?;
-    let _ = first_told(client, client.models(), |e| &e.models).await?;
+) -> Result<Option<AgentView>, String> {
+    let agents = first_told(client, client.agent_list(), |e| &e.daemon).await?;
+    let _ = first_told(client, client.models(), |e| &e.daemon).await?;
     let Some(reference) = agent_ref else {
         return Ok(None);
     };
     Ok(agents
         .into_iter()
-        .find(|agent| agent.record.id == reference || agent.record.name == reference))
+        .find(|agent| agent.id == reference || agent.name == reference))
 }
 
 /// What `told` holds once the client has heard it, or why its stream, the
@@ -432,7 +432,7 @@ async fn resolve_agent(
 async fn first_told<T: Clone>(
     client: &DaemonClient,
     mut told: tokio::sync::watch::Receiver<Option<T>>,
-    error: fn(&StreamErrors) -> &Option<Failure>,
+    error: fn(&StreamErrorsView) -> &Option<ClientFailure>,
 ) -> Result<T, String> {
     let mut errors = client.errors();
     tokio::select! {
@@ -765,7 +765,7 @@ fn handle_input(app: &mut App, input: InputEvent, bus: &BusHandle) -> bool {
             match focus::route(app, key) {
                 focus::Outcome::Quit => return true,
                 focus::Outcome::Submit => {
-                    if commands::is_slash_line(&app.composer.core.input) {
+                    if is_slash_line(&app.composer.core.input) {
                         return dispatch_slash(app, bus);
                     }
                     submit_chat(app, bus);
@@ -789,8 +789,7 @@ fn handle_input(app: &mut App, input: InputEvent, bus: &BusHandle) -> bool {
                     let selected = app.picker.selected_agent_cloned();
                     app.leave_agent_picker();
                     if let Some(agent) = selected
-                        && app.session.as_ref().map(SessionInfo::id)
-                            != Some(agent.record.id.as_str())
+                        && app.session.as_ref().map(SessionInfo::id) != Some(agent.id.as_str())
                     {
                         switch_to_session(app, SessionInfo::Agent(agent));
                     }
@@ -800,7 +799,7 @@ fn handle_input(app: &mut App, input: InputEvent, bus: &BusHandle) -> bool {
                     app.mode = AppMode::Chat;
                     if let Some(narrator) = selected
                         && app.session.as_ref().and_then(SessionInfo::narrator_id)
-                            != Some(narrator.record.id.as_str())
+                            != Some(narrator.id.as_str())
                     {
                         switch_to_session(app, SessionInfo::Narrator(narrator));
                     }
@@ -867,10 +866,10 @@ fn handle_input(app: &mut App, input: InputEvent, bus: &BusHandle) -> bool {
 
 /// The workspace's agents as they now are: the current one follows its
 /// changes, or is left for another once it is gone.
-fn show_agents(app: &mut App, agents: Vec<AgentInfo>) {
+fn show_agents(app: &mut App, agents: Vec<AgentView>) {
     app.picker.sync(&agents);
     if let Some(SessionInfo::Agent(agent)) = &app.session {
-        let current_id = agent.record.id.clone();
+        let current_id = agent.id.clone();
         match app.picker.agent(&current_id) {
             Some(current) => app.session = Some(SessionInfo::Agent(current.clone())),
             None => {
@@ -888,7 +887,7 @@ fn show_agents(app: &mut App, agents: Vec<AgentInfo>) {
 }
 
 /// Narrators follow their own listing; agent updates never replace it.
-fn show_narrators(app: &mut App, narrators: Vec<NarratorInfo>) {
+fn show_narrators(app: &mut App, narrators: Vec<NarratorView>) {
     app.narrator_picker.sync(&narrators);
     if let Some(session) = &app.session
         && session.kind().is_narrator()
@@ -920,7 +919,7 @@ fn handle_action(app: &mut App, act: ActionResult) {
             if let Some(agent) = created
                 && app.session.is_none()
             {
-                let latest = app.picker.agent(&agent.record.id).cloned().unwrap_or(agent);
+                let latest = app.picker.agent(&agent.id).cloned().unwrap_or(agent);
                 switch_to_session(app, SessionInfo::Agent(latest));
             }
             // A post to the agent switched away from was dropped from the count.
@@ -974,8 +973,7 @@ fn handle_action(app: &mut App, act: ActionResult) {
             }
         }
         ActionResult::Reloaded(result) => match result {
-            Ok(models) => {
-                let summary = ModelEntry::summary(&models);
+            Ok(summary) => {
                 app.last_error = Some(format!("reloaded config.json: {summary}"));
             }
             Err(err) => app.set_client_error(format!("/reload failed: {err}")),
@@ -990,7 +988,7 @@ fn handle_action(app: &mut App, act: ActionResult) {
             // The empty conversation is what the form was after: no first
             // message waits, unlike the one a submit from scratch sends.
             app.leave_agent_picker();
-            let latest = app.picker.agent(&agent.record.id).cloned().unwrap_or(agent);
+            let latest = app.picker.agent(&agent.id).cloned().unwrap_or(agent);
             switch_to_session(app, SessionInfo::Agent(latest));
         }
         ActionResult::AgentCreated(Err(err)) => {
@@ -1013,7 +1011,7 @@ fn handle_action(app: &mut App, act: ActionResult) {
                 app.client = client;
                 app.session = session;
                 // The machine's cwd and branch are only the local daemon's.
-                let local = ride_std::is_loopback(app.client.url());
+                let local = is_loopback(app.client.url());
                 app.cwd_display = if local { cwd_display() } else { String::new() };
                 app.git_branch = if local { git_branch() } else { None };
                 app.picker = AgentPicker::default();
@@ -1087,11 +1085,11 @@ async fn resolve_session(
 ) -> Result<Option<SessionInfo>, String> {
     match preferred {
         Some((SessionKind::Narrator, id)) => {
-            let _ = first_told(client, client.models(), |e| &e.models).await?;
-            let narrators = first_told(client, client.narrator_list(), |e| &e.narrators).await?;
+            let _ = first_told(client, client.models(), |e| &e.daemon).await?;
+            let narrators = first_told(client, client.narrator_list(), |e| &e.daemon).await?;
             Ok(narrators
                 .into_iter()
-                .find(|c| c.record.id == id)
+                .find(|c| c.id == id)
                 .map(SessionInfo::Narrator))
         }
         Some((SessionKind::Agent, id)) => Ok(resolve_agent(client, Some(&id))
@@ -1104,7 +1102,7 @@ async fn resolve_session(
 /// A slash command has left this client. What it did — an agent made, a
 /// conversation rolled back — shows in the listings and the history as the
 /// document moves; nothing here says it twice.
-fn handle_slashed(app: &mut App, result: Result<(), ApiError>) {
+fn handle_slashed(app: &mut App, result: Result<(), ClientFailure>) {
     match result {
         Ok(()) => app.last_error = None,
         Err(err) => app.set_client_error(err),
@@ -1154,8 +1152,8 @@ fn submit_chat(app: &mut App, bus: &BusHandle) {
         None => {
             let model = app.pending_model.clone();
             bus.push_action(async move {
-                let content = match content_of(&submitted, &staged) {
-                    Ok(content) => content,
+                let attachments = match attachments_of(&staged) {
+                    Ok(attachments) => attachments,
                     Err(err) => {
                         return ActionResult::Chat {
                             agent_id: String::new(),
@@ -1166,11 +1164,17 @@ fn submit_chat(app: &mut App, bus: &BusHandle) {
                 };
                 // One move: the domain names an agent that names none, and
                 // takes it back if the first message cannot be sent.
-                let created = match client
-                    .start_agent("", model.as_deref(), None, content)
+                let res = match client
+                    .command_json(json!({
+                        "type": "start_agent",
+                        "name": "",
+                        "model": model,
+                        "text": submitted,
+                        "attachments": attachments,
+                    }))
                     .await
                 {
-                    Ok(agent) => agent,
+                    Ok(res) => res,
                     Err(err) => {
                         return ActionResult::Chat {
                             agent_id: String::new(),
@@ -1179,7 +1183,17 @@ fn submit_chat(app: &mut App, bus: &BusHandle) {
                         };
                     }
                 };
-                let agent_id = created.record.id.clone();
+                let created: AgentView = match serde_json::from_value(res["view"].clone()) {
+                    Ok(created) => created,
+                    Err(err) => {
+                        return ActionResult::Chat {
+                            agent_id: String::new(),
+                            created: None,
+                            result: Err(err.to_string()),
+                        };
+                    }
+                };
+                let agent_id = created.id.clone();
                 crate::composer::attachments::cleanup_temps(&staged);
                 ActionResult::Chat {
                     agent_id,
@@ -1199,10 +1213,14 @@ async fn post_chat(
     submitted: String,
     staged: &[crate::composer::attachments::StagedAttachment],
 ) -> Result<(), String> {
-    let content = content_of(&submitted, staged)?;
+    let attachments = attachments_of(staged)?;
     client
-        .prompts
-        .chat(agent_id, &content)
+        .command_json(json!({
+            "type": "chat",
+            "agent_id": agent_id,
+            "text": submitted,
+            "attachments": attachments,
+        }))
         .await
         .map_err(|e| e.to_string())?;
     // The append the send made stands in this client's copy of the
@@ -1213,14 +1231,15 @@ async fn post_chat(
     Ok(())
 }
 
-/// The user's message as the blocks the daemon reads: its words, then each
-/// staged image.
-fn content_of(
-    submitted: &str,
+/// The user's message's staged images, as the daemon reads them.
+fn attachments_of(
     staged: &[crate::composer::attachments::StagedAttachment],
-) -> Result<Vec<ContentBlock>, String> {
-    let images = crate::composer::attachments::payloads(staged).map_err(|e| e.to_string())?;
-    Ok(ride_std::prompt_blocks(submitted, &images))
+) -> Result<Vec<AttachmentInput>, String> {
+    Ok(crate::composer::attachments::payloads(staged)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|(media_type, data)| AttachmentInput { media_type, data })
+        .collect())
 }
 
 fn request_interrupt(app: &App, bus: &BusHandle) {
@@ -1231,7 +1250,12 @@ fn request_interrupt(app: &App, bus: &BusHandle) {
     let agent_id = session.id().to_string();
     let result_for = agent_id.clone();
     bus.push_call(
-        async move { client.prompts.interrupt(&agent_id).await },
+        async move {
+            client
+                .command_json(json!({ "type": "interrupt", "agent_id": agent_id }))
+                .await
+                .map(|_| ())
+        },
         move |result| ActionResult::Interrupt {
             session_id: result_for,
             result,
@@ -1249,7 +1273,13 @@ fn request_take_back(app: &App, bus: &BusHandle) {
     let result_for = agent_id.clone();
     bus.push_call(
         async move {
-            let result = client.prompts.withdraw(&agent_id).await;
+            let result = client
+                .command_json(json!({ "type": "withdraw_draft", "agent_id": &agent_id }))
+                .await
+                .and_then(|value| {
+                    serde_json::from_value::<Option<WithdrawnView>>(value)
+                        .map_err(|err| ClientFailure::invalid(err.to_string()))
+                });
             // The removal the withdraw made stands in this client's copy of
             // the conversation: the inbox loses the line now.
             client.refresh_pending(&agent_id);
@@ -1272,7 +1302,7 @@ fn send_slash(app: &App, line: String, bus: &BusHandle) {
     };
     let client = app.client.clone();
     let agent_id = session.id().to_string();
-    let Some((name, args)) = ride_std::slash::parse(&line) else {
+    let Some((name, args)) = parse_slash(&line) else {
         return;
     };
     let args = args.to_string();
@@ -1281,26 +1311,46 @@ fn send_slash(app: &App, line: String, bus: &BusHandle) {
         let result = match name.as_str() {
             // A summary is a turn the agent takes in, so it waits in the
             // inbox the way a message does.
-            "compact" => client.prompts.compact(&agent_id).await,
-            "models" => match ride_std::slash::first_arg(&args) {
-                Some(model) => client.prompts.set_model(&agent_id, model).await,
+            "compact" => client
+                .command_json(json!({ "type": "compact", "agent_id": &agent_id }))
+                .await
+                .map(|_| ()),
+            "models" => match first_slash_arg(&args) {
+                Some(model) => client
+                    .command_json(json!({
+                        "type": "set_model",
+                        "agent_id": &agent_id,
+                        "model": model,
+                    }))
+                    .await
+                    .map(|_| ()),
                 None => Ok(()),
             },
             "effort" => {
-                let effort = ride_std::slash::first_arg(&args);
+                let effort = first_slash_arg(&args);
                 let effort = match effort {
                     Some("default") | None => None,
                     other => other,
                 };
-                client.prompts.set_effort(&agent_id, effort).await
+                client
+                    .command_json(json!({
+                        "type": "set_effort",
+                        "agent_id": &agent_id,
+                        "effort": effort,
+                    }))
+                    .await
+                    .map(|_| ())
             }
             // A new agent is a request of its own, and the listing changes
             // as the daemon writes it down.
             "new" => {
-                let name = ride_std::slash::first_arg(&args);
+                let name = first_slash_arg(&args);
                 client
-                    .agents
-                    .create(name.unwrap_or("agent"), model.as_deref(), None)
+                    .command_json(json!({
+                        "type": "create_agent",
+                        "name": name.unwrap_or("agent"),
+                        "model": model.as_deref(),
+                    }))
                     .await
                     .map(|_| ())
             }
@@ -1325,7 +1375,14 @@ fn handle_model_select(app: &mut App, bus: &BusHandle) {
                 let client = app.client.clone();
                 let agent_id = session.id().to_string();
                 bus.push_action(async move {
-                    let result = client.prompts.set_model(&agent_id, &model).await;
+                    let result = client
+                        .command_json(json!({
+                            "type": "set_model",
+                            "agent_id": &agent_id,
+                            "model": model,
+                        }))
+                        .await
+                        .map(|_| ());
                     ActionResult::ModelSet {
                         session_id: agent_id,
                         result,
@@ -1391,7 +1448,12 @@ fn dispatch_slash(app: &mut App, bus: &BusHandle) -> bool {
         MenuKind::Reload => {
             let client = app.client.clone();
             bus.push_call(
-                async move { client.agents.reload().await },
+                async move {
+                    client
+                        .command_json(json!({ "type": "reload" }))
+                        .await
+                        .map(|value| value["summary"].as_str().unwrap_or_default().to_string())
+                },
                 ActionResult::Reloaded,
             );
         }
@@ -1408,7 +1470,7 @@ fn dispatch_slash(app: &mut App, bus: &BusHandle) -> bool {
             None => app.set_client_error("The models are not read yet."),
         },
         MenuKind::Models if app.session.is_none() => {
-            if let Some(model) = ride_std::slash::first_arg(&answer.args) {
+            if let Some(model) = first_slash_arg(&answer.args) {
                 app.pending_model = Some(model.to_string());
                 if app.chat.row_len() == 0 {
                     show_help_card(app);
@@ -1432,7 +1494,15 @@ fn handle_picker_delete(app: &mut App, bus: &BusHandle) {
     };
     let client = app.client.clone();
     bus.push_call(
-        async move { client.agents.delete(&agent_id).await },
+        async move {
+            client
+                .command_json(json!({ "type": "delete_agent", "id": &agent_id }))
+                .await
+                .and_then(|value| {
+                    serde_json::from_value::<Vec<String>>(value)
+                        .map_err(|err| ClientFailure::invalid(err.to_string()))
+                })
+        },
         ActionResult::DeleteAgent,
     );
 }
@@ -1448,7 +1518,18 @@ fn request_create_agent(app: &mut App, bus: &BusHandle) {
     let model = app.pending_model.clone();
     let client = app.client.clone();
     bus.push_action(async move {
-        ActionResult::AgentCreated(client.agents.create(&name, model.as_deref(), None).await)
+        let result = client
+            .command_json(json!({
+                "type": "create_agent",
+                "name": name,
+                "model": model,
+            }))
+            .await
+            .and_then(|value| {
+                serde_json::from_value::<AgentView>(value["view"].clone())
+                    .map_err(|err| ClientFailure::invalid(err.to_string()))
+            });
+        ActionResult::AgentCreated(result)
     });
 }
 
@@ -1488,8 +1569,8 @@ fn switch_to_session(app: &mut App, session: SessionInfo) {
 
 #[cfg(test)]
 pub(crate) fn test_app() -> App {
-    let mut agent = crate::agent_picker::agent_row::fixtures::agent("a1", ride_std::Status::Idle);
-    agent.record.name = "alice".into();
+    let mut agent = crate::agent_picker::agent_row::fixtures::agent("a1", "idle");
+    agent.name = "alice".into();
     let mut app = App::new(DaemonClient::new("http://127.0.0.1:9"), Some(agent));
     app.cwd_display = String::new();
     app.git_branch = None;
@@ -1500,7 +1581,6 @@ pub(crate) fn test_app() -> App {
 mod tests {
     use super::*;
     use crate::agent_picker::agent_row::fixtures::agent;
-    use ride_std::Status;
 
     #[tokio::test]
     async fn legacy_esc_prefix_merges_into_alt() {
@@ -1549,7 +1629,7 @@ mod tests {
         let Some(SessionInfo::Agent(agent)) = app.session.as_mut() else {
             panic!("expected agent")
         };
-        agent.status = Status::Answering;
+        agent.state_label = "answering".into();
         // A listing's `busy` is its status' shape as one flag, as the daemon
         // sends it.
         agent.busy = true;
@@ -1656,7 +1736,7 @@ mod tests {
             &mut app,
             ActionResult::Slashed {
                 session_id,
-                result: Err(ApiError::Other("boom".into())),
+                result: Err(ClientFailure::invalid("boom")),
             },
         );
         assert_eq!(app.last_error.as_deref(), Some("boom"));
@@ -1666,7 +1746,7 @@ mod tests {
             &mut app,
             ActionResult::Interrupt {
                 session_id,
-                result: Err(ApiError::Other("timeout".into())),
+                result: Err(ClientFailure::invalid("timeout")),
             },
         );
         assert_eq!(app.last_error.as_deref(), Some("interrupt failed: timeout"));
@@ -1719,7 +1799,7 @@ mod tests {
 
         handle_action(
             &mut app,
-            ActionResult::AgentCreated(Ok(agent("b1", Status::Idle))),
+            ActionResult::AgentCreated(Ok(agent("b1", "idle"))),
         );
         assert_eq!(app.mode, AppMode::Chat, "the picker is left");
         assert_eq!(app.session.as_ref().unwrap().id(), "b1");
@@ -1735,7 +1815,7 @@ mod tests {
 
         handle_action(
             &mut app,
-            ActionResult::AgentCreated(Err(ApiError::Other("name taken".into()))),
+            ActionResult::AgentCreated(Err(ClientFailure::invalid("name taken"))),
         );
         assert_eq!(app.mode, AppMode::AgentPicker, "the view stands");
         assert!(app.picker.creating().is_some_and(|f| f.error.is_some()));
@@ -1767,7 +1847,7 @@ mod tests {
     #[tokio::test]
     async fn a_snapshot_without_the_current_agent_switches_away() {
         let mut app = test_app();
-        let others = vec![agent("b1", Status::Idle)];
+        let others = vec![agent("b1", "idle")];
         show_agents(&mut app, others);
         assert_eq!(app.session.as_ref().unwrap().id(), "b1");
     }
@@ -1775,8 +1855,8 @@ mod tests {
     #[tokio::test]
     async fn a_change_to_the_current_agent_updates_it() {
         let mut app = test_app();
-        let mut renamed = agent("a1", Status::Answering);
-        renamed.record.name = "alicia".into();
+        let mut renamed = agent("a1", "answering");
+        renamed.name = "alicia".into();
 
         show_agents(&mut app, vec![renamed]);
         assert_eq!(app.session.as_ref().unwrap().name(), "alicia");
@@ -1789,7 +1869,7 @@ mod tests {
         let mut app = App::new(DaemonClient::new("http://127.0.0.1:9"), None);
         assert!(app.session.is_none());
 
-        let others = vec![agent("b1", Status::Idle)];
+        let others = vec![agent("b1", "idle")];
         show_agents(&mut app, others);
         assert!(
             app.session.is_none(),
@@ -1802,7 +1882,7 @@ mod tests {
         use crate::narrator_picker::fixtures::narrator;
         let mut app = test_app();
         let bus = BusHandle::for_test();
-        show_agents(&mut app, vec![agent("a1", Status::Idle)]);
+        show_agents(&mut app, vec![agent("a1", "idle")]);
         show_narrators(&mut app, vec![narrator("c1")]);
         let press = |app: &mut App, code| {
             handle_input(
@@ -1817,14 +1897,14 @@ mod tests {
         assert_eq!(app.mode, AppMode::NarratorPicker);
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.mode, AppMode::Chat);
-        assert!(matches!(&app.session, Some(SessionInfo::Narrator(c)) if c.record.id == "c1"));
+        assert!(matches!(&app.session, Some(SessionInfo::Narrator(c)) if c.id == "c1"));
         assert_eq!(app.current_model().as_deref(), Some("test-model"));
         press(&mut app, KeyCode::Left);
         assert_eq!(app.mode, AppMode::NarratorPicker);
         press(&mut app, KeyCode::BackTab);
         assert_eq!(app.mode, AppMode::AgentPicker);
         press(&mut app, KeyCode::Enter);
-        assert!(matches!(&app.session, Some(SessionInfo::Agent(a)) if a.record.id == "a1"));
+        assert!(matches!(&app.session, Some(SessionInfo::Agent(a)) if a.id == "a1"));
         assert_eq!(
             bus.pending_actions(),
             0,
@@ -1840,8 +1920,8 @@ mod tests {
         show_agents(&mut app, vec![]);
         assert_eq!(app.session.as_ref().unwrap().id(), "c1");
         let mut renamed = narrator("c1");
-        renamed.record.name = "Sophy".into();
-        renamed.status = Status::Answering;
+        renamed.name = "Sophy".into();
+        renamed.state_label = "answering".into();
         // A listing's `busy` is its status' shape as one flag, as the daemon
         // sends it.
         renamed.busy = true;
@@ -1859,11 +1939,11 @@ mod tests {
         use crate::narrator_picker::fixtures::narrator;
         let mut app = test_app();
         let bus = BusHandle::for_test();
-        app.composer.menu.items.push(commands::MenuItem {
+        app.composer.menu.items.push(ride_kernel::MenuItem {
             name: "new".into(),
             usage: "/new [name]".into(),
             description: "Create a new agent".into(),
-            kind: commands::MenuKind::New,
+            kind: MenuKind::New,
         });
         switch_to_session(&mut app, SessionInfo::Narrator(narrator("c1")));
         for line in ["/new", "/new other"] {
@@ -1893,19 +1973,17 @@ mod tests {
 
         // The listing row still says idle; the document says a run is on.
         let mut app = test_app();
-        let replica = ride_std::prompts::history_of(&[fixtures::user(1, "one")]);
-        replica
-            .view()
-            .set_state(&ride_std::Status::Answering)
-            .unwrap();
-        let (_, rx) = tokio::sync::watch::channel(Some(replica));
+        let mut replica = fixtures::history_of(&[fixtures::user(1, "one")]);
+        replica.set_fixture_state(serde_json::json!("answering"));
+        let (tx, rx) = tokio::sync::watch::channel(Some(replica));
         app.chat = crate::chat::Chat::new(rx);
         assert!(app.is_agent_busy());
         assert_eq!(app.busy_label(), Some("answering"));
 
         // The run ends in the document, and the badge follows it there.
-        let replica = app.chat.replica().clone().expect("a copy");
-        replica.view().set_state(&ride_std::Status::Idle).unwrap();
+        let mut replica = app.chat.replica().clone().expect("a copy");
+        replica.set_fixture_state(serde_json::json!("idle"));
+        tx.send_replace(Some(replica));
         assert!(!app.is_agent_busy());
         assert_eq!(app.busy_label(), None);
     }

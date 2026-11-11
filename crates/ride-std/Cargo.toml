@@ -4,10 +4,10 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Unified Ride standard library Wasm component: AI protocols, stateful Agent engine, workspace Runtime, and Daemon services."
+description = "Pure WIT/Wasm standard library component for Ride: AI protocols, stateful Agent engine, workspace Runtime, Daemon services, and Client sync."
 
 [lib]
-crate-type = ["cdylib", "rlib"]
+crate-type = ["cdylib"]
 
 [dependencies]
 wit-bindgen = { version = "0.63", features = ["async-spawn", "futures-stream", "inter-task-wakeup"] }
@@ -39,11 +39,6 @@ bytes = "1"
 form_urlencoded = "1"
 url = "2"
 
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-ride-kernel = { path = "../ride-kernel" }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
-
-[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "fs", "process", "io-util"] }
-axum = { version = "0.8", features = ["ws"] }
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 tempfile = "3"

@@ -15,7 +15,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use ride_std::{Daemon, DaemonClient, DaemonConfig, RidePaths};
+use ride_kernel::{Daemon, DaemonClient, DaemonConfig, RidePaths};
 
 /// Where the real conversation is kept: the sandbox's copy of a workspace.
 fn a_real_conversation() -> Option<PathBuf> {
@@ -112,8 +112,8 @@ async fn a_real_conversation_draws_its_rows() {
             let history = client.history();
             let held = history.borrow();
             let held = held.as_ref().expect("a copy");
-            let first = held.row_at(0).expect("a row at the first place").0.id;
-            let last = held.row_at(rows - 1).expect("a row at the last place").0.id;
+            let first = held.slot_at(0).expect("a row at the first place").id;
+            let last = held.slot_at(rows - 1).expect("a row at the last place").id;
             println!(
                 "PROBE drew {rows} rows in {:?} (first {first}, last {last})",
                 opened.elapsed()

@@ -148,7 +148,7 @@ mod tests {
         use crate::chat::history_list::fixtures;
 
         let mut app = test_app();
-        let history = ride_std::prompts::history_of(&[
+        let history = fixtures::history_of(&[
             fixtures::user(1, "first message"),
             fixtures::user(2, "second message"),
             fixtures::user(3, "third message"),
@@ -245,20 +245,18 @@ mod tests {
         use crate::chat::history_list::fixtures;
 
         let mut app = test_app();
-        let replica = ride_std::prompts::history_of(&[fixtures::user(1, "sent")]);
-        let view = replica.view().clone();
-        view.inbox_append(&ride_std::InboxEntry {
-            id: uuid::Uuid::from_u128(9),
-            role: ride_std::Role::User,
-            control: None,
-            content: vec![ride_std::ContentBlock::Text {
-                text: "waiting".into(),
+        let replica = ride_kernel::ReplicaHandle::fixture(serde_json::json!({
+            "records": [fixtures::user(1, "sent")],
+            "inbox": [{
+                "id": uuid::Uuid::from_u128(9),
+                "role": "user",
+                "control": null,
+                "content": [{ "type": "text", "text": "waiting" }],
+                "sent_at": "2026-01-01T00:00:00Z",
+                "taken": null,
+                "sender": null,
             }],
-            sent_at: chrono::Utc::now(),
-            taken: None,
-            sender: None,
-        })
-        .expect("the inbox takes the entry");
+        }));
         let (_, rx) = tokio::sync::watch::channel(Some(replica));
         app.chat = crate::chat::Chat::new(rx);
 

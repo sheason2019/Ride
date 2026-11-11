@@ -2,50 +2,14 @@
 //! them in. Running one is a command like any other: it is written into the
 //! agent's store and answered there.
 
+pub use crate::ride::kernel::types::{MenuAnswer as Answer, MenuItem, MenuKind};
 use crate::runtime::slash::{Builtin, Command};
 use serde::Serialize;
-
-/// Which side answers a command.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MenuKind {
-    Help,
-    Reload,
-    Exit,
-    /// The client reloads the workspace's config.
-    /// The client opens a new conversation.
-    New,
-    /// The client opens the model picker.
-    Models,
-    /// The daemon runs the line as it is.
-    Daemon,
-}
-
-/// A command as a client's menu offers it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct MenuItem {
-    pub name: String,
-    pub usage: String,
-    pub description: String,
-    pub kind: MenuKind,
-}
-
-/// The command a submitted line names, whether the menu knows it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Answer {
-    pub name: String,
-    pub args: String,
-    /// The line with the command named in full, its arguments kept.
-    pub line: String,
-    /// None when the line names no command the menu offers.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub kind: Option<MenuKind>,
-}
 
 /// The slash menu: help, the daemon's commands, then reload and exit. Help,
 /// reload and exit are the client's own; a line naming any other is sent as
 /// it is, and the daemon parses it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Menu {
     pub items: Vec<MenuItem>,
 }

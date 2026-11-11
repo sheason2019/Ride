@@ -20,10 +20,8 @@ use axum::extract::State;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
-use ride_std::Status;
-use ride_std::config::{Model, Provider, RideConfig};
-use ride_std::{ApiType, ContentBlock, ProviderConfig};
-use ride_std::{Daemon, DaemonClient, DaemonConfig, RidePaths};
+use ride_kernel::{AgentView, Daemon, DaemonClient, DaemonConfig, RidePaths};
+use serde_json::json;
 
 /// How long each wait in the test may take before it is called stuck.
 const WAIT: Duration = Duration::from_secs(20);
@@ -53,20 +51,19 @@ fn text(delta: &str) -> String {
 }
 
 fn daemon_config(home: &std::path::Path, provider: &SocketAddr) -> DaemonConfig {
-    let provider = Provider {
-        endpoint: ProviderConfig {
-            api_type: ApiType::OpenAiChatComplete,
-            base_url: format!("http://{provider}"),
-            api_key: "stub".into(),
-            auth_style: ride_std::AuthStyle::XApiKey,
-        },
-        models: [("stub-model".into(), Model::default())].into(),
-    };
-    let mut config = RideConfig::default();
-    config.providers.insert("stub".into(), provider);
     DaemonConfig {
         home: home.to_path_buf(),
-        config,
+        config: json!({
+            "providers": {
+                "stub": {
+                    "apiType": "openai_chat_complete",
+                    "base_url": format!("http://{provider}"),
+                    "api_key": "stub",
+                    "authHeader": "x_api_key",
+                    "models": { "stub-model": {} },
+                }
+            }
+        }),
         port: 0,
         ..DaemonConfig::default()
     }
@@ -85,28 +82,27 @@ where
 }
 
 /// What the document a daemon serves says the agent is doing.
-async fn state_of(home: &std::path::Path, url: &str, agent_id: &str) -> Option<Status> {
+async fn state_of(home: &std::path::Path, url: &str, agent_id: &str) -> Option<String> {
     use futures::StreamExt;
-    use ride_std::prompts::Frame;
     let reader = DaemonClient::with_files(RidePaths::new(home.to_path_buf()), url.to_string());
-    let mut opening = reader.prompts.events(agent_id);
+    let mut opening = reader.prompts_stream(agent_id);
     while let Some(Ok(frame)) = opening.next().await {
-        match frame {
-            Frame::Update { update } => {
+        match frame["type"].as_str() {
+            Some("update") => {
                 reader
-                    .prompts
-                    .apply_update(agent_id, &update)
+                    .prompts_apply(agent_id, frame["update"].as_str().unwrap_or_default())
                     .await
-                    .unwrap();
+                    .expect("the update applies");
             }
-            Frame::Ready { .. } => break,
+            Some("ready") => break,
+            _ => {}
         }
     }
-    reader
-        .prompts
-        .view_of(agent_id)
-        .expect("the document opens")
-        .state()
+    let doc = reader
+        .command_json(json!({ "type": "inspect_doc", "agent_id": agent_id }))
+        .await
+        .expect("the document opens");
+    doc["state_label"].as_str().map(str::to_string)
 }
 
 #[tokio::test]
@@ -131,21 +127,16 @@ async fn a_run_a_stop_cut_off_is_read_as_interrupted() {
     let client = DaemonClient::with_files(RidePaths::new(home.path()), url.clone());
 
     let agent = client
-        .agents
-        .create("main", None, None)
+        .command_json(json!({ "type": "create_agent", "name": "main" }))
         .await
         .expect("the agent is created");
-    let id = agent.record.id.clone();
+    let agent: AgentView =
+        serde_json::from_value(agent["view"].clone()).expect("the agent view decodes");
+    let id = agent.id.clone();
     client.select(&id);
     tokio::time::sleep(Duration::from_millis(300)).await;
     client
-        .prompts
-        .chat(
-            &id,
-            &[ContentBlock::Text {
-                text: "work".into(),
-            }],
-        )
+        .command_json(json!({ "type": "chat", "agent_id": id, "text": "work" }))
         .await
         .expect("the message is sent");
 
@@ -157,7 +148,7 @@ async fn a_run_a_stop_cut_off_is_read_as_interrupted() {
     )
     .await;
     wait_for(
-        || async { state_of(home.path(), &url, &id).await == Some(Status::Answering) },
+        || async { state_of(home.path(), &url, &id).await.as_deref() == Some("answering") },
         "the document says the run is answering",
         WAIT,
     )
@@ -168,7 +159,7 @@ async fn a_run_a_stop_cut_off_is_read_as_interrupted() {
     drop(daemon);
     // The claim is released as the daemon's fields unwind, and a runtime the
     // run still holds keeps it — so the wait is on the claim, not on a clock.
-    let claim = ride_std::RidePaths::new(home.path()).daemon_lock();
+    let claim = ride_kernel::RidePaths::new(home.path()).daemon_lock();
     let deadline = Instant::now() + WAIT;
     loop {
         let free = std::fs::File::open(&claim)
@@ -190,7 +181,7 @@ async fn a_run_a_stop_cut_off_is_read_as_interrupted() {
     // the same one every side reads, so a screen waiting for a reply nobody
     // will write is told.
     wait_for(
-        || async { state_of(home.path(), &url, &id).await == Some(Status::Interrupted) },
+        || async { state_of(home.path(), &url, &id).await.as_deref() == Some("interrupted") },
         "the reopened agent says the run was cut off",
         WAIT,
     )

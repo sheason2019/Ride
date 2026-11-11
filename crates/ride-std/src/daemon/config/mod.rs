@@ -65,6 +65,14 @@ fn local_host(host: &str) -> bool {
 /// How a daemon runs. Plain data: `Default` is the resident machine daemon;
 /// override what differs with struct-update syntax.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct WorkspaceOpenInit {
+    pub config: DaemonConfig,
+    pub machine_code: String,
+    pub host_os: String,
+    pub host_arch: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct DaemonConfig {
     /// The machine home this daemon owns: `~/.ride`. It is also the
     /// workspace root — one daemon serves one workspace.

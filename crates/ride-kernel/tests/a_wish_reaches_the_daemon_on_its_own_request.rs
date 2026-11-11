@@ -20,11 +20,8 @@ use axum::extract::State;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
-use ride_std::config::{Model, Provider, RideConfig};
-use ride_std::store::model::prompts::Model as Record;
-use ride_std::{ApiType, ProviderConfig};
-use ride_std::{Daemon, DaemonClient, DaemonConfig, RidePaths};
-use serde_json::json;
+use ride_kernel::{AgentView, Daemon, DaemonClient, DaemonConfig, RidePaths};
+use serde_json::{Value, json};
 use tokio::sync::watch;
 
 /// How long each wait in the test may take before it is called stuck.
@@ -70,12 +67,10 @@ fn finish(reason: &str) -> String {
 
 /// Whether `records` name the interrupted stop: the notice only a run the
 /// daemon settled writes.
-fn has_interrupted(records: &[Record]) -> bool {
-    records.iter().any(|record| {
-        matches!(
-            record.prompt,
-            ride_std::Prompt::Notice(ride_std::Notice::Interrupted)
-        )
+fn has_interrupted(records: &Value) -> bool {
+    records.as_array().into_iter().flatten().any(|record| {
+        record["prompt"]["kind"] == json!("notice")
+            && record["prompt"]["notice"] == json!("interrupted")
     })
 }
 
@@ -115,20 +110,19 @@ async fn a_wish_a_client_writes_stops_the_run() {
     tokio::spawn(async move { axum::serve(listener, app).await.expect("the stub serves") });
 
     let home = tempfile::tempdir().unwrap();
-    let provider = Provider {
-        endpoint: ProviderConfig {
-            api_type: ApiType::OpenAiChatComplete,
-            base_url: format!("http://{provider_addr}"),
-            api_key: "stub".into(),
-            auth_style: ride_std::AuthStyle::XApiKey,
-        },
-        models: [("stub-model".into(), Model::default())].into(),
-    };
-    let mut config = RideConfig::default();
-    config.providers.insert("stub".into(), provider);
     let daemon = Daemon::new(DaemonConfig {
         home: home.path().to_path_buf(),
-        config,
+        config: json!({
+            "providers": {
+                "stub": {
+                    "apiType": "openai_chat_complete",
+                    "base_url": format!("http://{provider_addr}"),
+                    "api_key": "stub",
+                    "authHeader": "x_api_key",
+                    "models": { "stub-model": {} },
+                }
+            }
+        }),
         port: 0,
         ..DaemonConfig::default()
     })
@@ -138,24 +132,19 @@ async fn a_wish_a_client_writes_stops_the_run() {
     let client = DaemonClient::with_files(RidePaths::new(home.path()), url.clone());
 
     let main = client
-        .agents
-        .create("main", None, None)
+        .command_json(json!({ "type": "create_agent", "name": "main" }))
         .await
         .expect("the agent is created");
-    let main_id = main.record.id.clone();
+    let main: AgentView =
+        serde_json::from_value(main["view"].clone()).expect("the agent view decodes");
+    let main_id = main.id.clone();
     client.select(&main_id);
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     // A message the agent answers, and a reply the provider holds open: from
     // here a run is in flight and only a stop ends it.
     client
-        .prompts
-        .chat(
-            &main_id,
-            &[ride_std::ContentBlock::Text {
-                text: "start".into(),
-            }],
-        )
+        .command_json(json!({ "type": "chat", "agent_id": main_id, "text": "start" }))
         .await
         .expect("the message is sent");
     wait_for(
@@ -168,8 +157,7 @@ async fn a_wish_a_client_writes_stops_the_run() {
     // The wish, and nothing else: no document write, no message, no request
     // of any other kind.
     client
-        .prompts
-        .interrupt(&main_id)
+        .command_json(json!({ "type": "interrupt", "agent_id": main_id }))
         .await
         .expect("the wish is written");
 
@@ -178,9 +166,9 @@ async fn a_wish_a_client_writes_stops_the_run() {
         let main_id = main_id.clone();
         async move {
             client
-                .prompts
-                .view_of(&main_id)
-                .map(|view| view.entries())
+                .command_json(json!({ "type": "inspect_doc", "agent_id": main_id }))
+                .await
+                .map(|doc| doc["entries"].clone())
                 .unwrap_or_default()
         }
     };
@@ -221,20 +209,19 @@ async fn the_message_after_a_stopped_run_is_answered_by_one_run_of_its_own() {
     tokio::spawn(async move { axum::serve(listener, app).await.expect("the stub serves") });
 
     let home = tempfile::tempdir().unwrap();
-    let provider = Provider {
-        endpoint: ProviderConfig {
-            api_type: ApiType::OpenAiChatComplete,
-            base_url: format!("http://{provider_addr}"),
-            api_key: "stub".into(),
-            auth_style: ride_std::AuthStyle::XApiKey,
-        },
-        models: [("stub-model".into(), Model::default())].into(),
-    };
-    let mut config = RideConfig::default();
-    config.providers.insert("stub".into(), provider);
     let daemon = Daemon::new(DaemonConfig {
         home: home.path().to_path_buf(),
-        config,
+        config: json!({
+            "providers": {
+                "stub": {
+                    "apiType": "openai_chat_complete",
+                    "base_url": format!("http://{provider_addr}"),
+                    "api_key": "stub",
+                    "authHeader": "x_api_key",
+                    "models": { "stub-model": {} },
+                }
+            }
+        }),
         port: 0,
         ..DaemonConfig::default()
     })
@@ -244,23 +231,18 @@ async fn the_message_after_a_stopped_run_is_answered_by_one_run_of_its_own() {
     let client = DaemonClient::with_files(RidePaths::new(home.path()), url.clone());
 
     let main = client
-        .agents
-        .create("main", None, None)
+        .command_json(json!({ "type": "create_agent", "name": "main" }))
         .await
         .expect("the agent is created");
-    let main_id = main.record.id.clone();
+    let main: AgentView =
+        serde_json::from_value(main["view"].clone()).expect("the agent view decodes");
+    let main_id = main.id.clone();
     client.select(&main_id);
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     // A held run, stopped by a wish, settles as interrupted.
     client
-        .prompts
-        .chat(
-            &main_id,
-            &[ride_std::ContentBlock::Text {
-                text: "start".into(),
-            }],
-        )
+        .command_json(json!({ "type": "chat", "agent_id": main_id, "text": "start" }))
         .await
         .expect("the message is sent");
     wait_for(
@@ -270,8 +252,7 @@ async fn the_message_after_a_stopped_run_is_answered_by_one_run_of_its_own() {
     )
     .await;
     client
-        .prompts
-        .interrupt(&main_id)
+        .command_json(json!({ "type": "interrupt", "agent_id": main_id }))
         .await
         .expect("the wish is written");
     let records = || {
@@ -279,9 +260,9 @@ async fn the_message_after_a_stopped_run_is_answered_by_one_run_of_its_own() {
         let main_id = main_id.clone();
         async move {
             client
-                .prompts
-                .view_of(&main_id)
-                .map(|view| view.entries())
+                .command_json(json!({ "type": "inspect_doc", "agent_id": main_id }))
+                .await
+                .map(|doc| doc["entries"].clone())
                 .unwrap_or_default()
         }
     };
@@ -295,23 +276,22 @@ async fn the_message_after_a_stopped_run_is_answered_by_one_run_of_its_own() {
     // The next message: answered by its own run, with no second message to
     // clear the way.
     client
-        .prompts
-        .chat(
-            &main_id,
-            &[ride_std::ContentBlock::Text {
-                text: "after the stop".into(),
-            }],
-        )
+        .command_json(json!({ "type": "chat", "agent_id": main_id, "text": "after the stop" }))
         .await
         .expect("the message is sent");
     wait_for(
         || async {
-            records().await.iter().any(|record| match &record.prompt {
-                ride_std::Prompt::Provider(prompt) if prompt.role == ride_std::Role::Assistant => {
-                    prompt_content_says(prompt, "answered")
-                }
-                _ => false,
-            })
+            records()
+                .await
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|record| {
+                    let prompt = &record["prompt"];
+                    prompt["kind"] == json!("provider")
+                        && prompt["role"] == json!("assistant")
+                        && prompt_content_says(prompt, "answered")
+                })
         },
         "the message after the stop is answered",
         WAIT,
@@ -325,9 +305,15 @@ async fn the_message_after_a_stopped_run_is_answered_by_one_run_of_its_own() {
 }
 
 /// Whether `prompt`'s words contain `said`.
-fn prompt_content_says(prompt: &ride_std::ai::Prompt, said: &str) -> bool {
-    prompt
-        .content
-        .iter()
-        .any(|block| matches!(block, ride_std::ContentBlock::Text { text } if text.contains(said)))
+fn prompt_content_says(prompt: &Value, said: &str) -> bool {
+    prompt["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|block| {
+            block["type"] == json!("text")
+                && block["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(said))
+        })
 }

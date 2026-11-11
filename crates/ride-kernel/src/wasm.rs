@@ -13,8 +13,12 @@ use std::sync::{Arc, RwLock, Weak};
 use tokio::sync::mpsc::{self, UnboundedSender};
 
 pub use host::bindings::ride::kernel::types::{
-    BundleManifest, BundleTargets, Capability, Frame, ModuleManifest, ModuleTarget,
+    AgentView, AskAnswerView, AskOptionView, AskQuestionView, AttachmentInput, BundleManifest,
+    BundleTargets, Capability, ChatImage, ChatPart, ChatRow, ClientFailure, Frame, InboxLine,
+    MenuAnswer, MenuItem, MenuKind, ModelView, ModuleManifest, ModuleTarget, NarratorView,
+    ResourceSnapshot, RowSlot, SenderView, StreamErrorsView, WithdrawnView,
 };
+pub(crate) use host::wasm_executor;
 pub use host::{WasmModule, WasmRuntime, bindings};
 
 /// The WIT protocol version of `ride:kernel`.
@@ -36,6 +40,141 @@ impl Default for BundleTargets {
             client: Vec::new(),
             ratatui: Vec::new(),
             flutter: Vec::new(),
+        }
+    }
+}
+
+impl Default for ResourceSnapshot {
+    fn default() -> Self {
+        Self {
+            pid: 0,
+            process_cpu_pct: 0.0,
+            process_mem_bytes: 0,
+            host_cpu_pct: 0.0,
+            host_mem_used_bytes: 0,
+        }
+    }
+}
+
+impl Default for StreamErrorsView {
+    fn default() -> Self {
+        Self {
+            daemon: None,
+            agent: None,
+        }
+    }
+}
+
+impl StreamErrorsView {
+    pub fn daemon(&self) -> Option<&ClientFailure> {
+        self.daemon.as_ref()
+    }
+}
+
+impl ClientFailure {
+    pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+            status: None,
+            detail: None,
+        }
+    }
+
+    pub fn with_status(mut self, status: u16) -> Self {
+        self.status = Some(status);
+        self
+    }
+
+    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    pub fn status(&self) -> Option<u16> {
+        self.status
+    }
+
+    pub fn reason(&self) -> String {
+        self.message.clone()
+    }
+}
+
+impl std::fmt::Display for ClientFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ClientFailure {}
+
+impl Default for ChatImage {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            width: None,
+            height: None,
+        }
+    }
+}
+
+impl Default for ChatPart {
+    fn default() -> Self {
+        Self {
+            kind: String::new(),
+            text: None,
+            name: None,
+            avatar: None,
+            streaming: false,
+            block: None,
+            ended: false,
+            started_at: None,
+            ended_at: None,
+            call: None,
+            output: None,
+            stderr: None,
+            verb: None,
+            category: None,
+            target: None,
+            detail: None,
+            connection: None,
+            budget_ms: None,
+            location: None,
+            tag: None,
+            arguments: None,
+            sizes_json: None,
+            exit_code: None,
+            cut: false,
+            reference_images: 0,
+            elapsed_ms: None,
+            running: false,
+            unfinished: false,
+            since: None,
+            url: None,
+            alt: None,
+            width: None,
+            height: None,
+            size: None,
+            questions: None,
+            outcome: None,
+            answers: None,
+            action: None,
+            notice: None,
+            failed: false,
+        }
+    }
+}
+
+impl Default for ChatRow {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            role: String::new(),
+            sender: None,
+            live: false,
+            cut: false,
+            images: Vec::new(),
+            parts: Vec::new(),
         }
     }
 }
@@ -393,6 +532,12 @@ impl Bus {
             .ok_or_else(|| "kernel orchestrator is closed".to_string())
     }
 
+    pub fn target(&self) -> ModuleTarget {
+        self.upgrade()
+            .map(|table| table.read().expect("orchestrator lock").target)
+            .unwrap_or_default()
+    }
+
     pub fn catalog(&self, kind: &str) -> Vec<Capability> {
         let Ok(table) = self.upgrade() else {
             return Vec::new();
@@ -553,7 +698,6 @@ mod host {
             exports: { default: async },
             additional_derives: [
                 PartialEq,
-                Eq,
                 serde::Serialize,
                 serde::Deserialize,
             ],
@@ -608,7 +752,11 @@ mod host {
 
     impl bindings::ride::kernel::types::Host for HostState {}
 
-    impl bindings::ride::kernel::bus::Host for HostState {}
+    impl bindings::ride::kernel::bus::Host for HostState {
+        fn host_target(&mut self) -> ModuleTarget {
+            self.bus.target()
+        }
+    }
 
     impl<T: 'static> bindings::ride::kernel::bus::HostWithStore<T> for HasSelf<HostState> {
         async fn catalog(accessor: &Accessor<T, Self>, kind: String) -> Vec<Capability> {
@@ -929,6 +1077,18 @@ mod host {
         actor: std::sync::Mutex<Option<ActorHandle>>,
     }
 
+    pub(crate) fn wasm_executor() -> &'static tokio::runtime::Runtime {
+        static EXEC: std::sync::LazyLock<tokio::runtime::Runtime> =
+            std::sync::LazyLock::new(|| {
+                tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .enable_all()
+                    .build()
+                    .expect("wasm executor runtime builds")
+            });
+        &EXEC
+    }
+
     impl WasmModule {
         fn sender(&self, bus: &Bus) -> UnboundedSender<WasmCommand> {
             let mut guard = self.actor.lock().expect("wasm actor lock");
@@ -946,114 +1106,115 @@ mod host {
                 .provides
                 .iter()
                 .any(|cap| cap.name == "__ride_pump");
-            let abort = tokio::spawn(async move {
-                let Ok((mut store, instance)) = runtime.instantiate(&component, init_bus).await
-                else {
-                    return;
-                };
-                let instance = Arc::new(instance);
-                let _ = store
-                    .run_concurrent(async move |accessor| {
-                        if has_pump {
-                            let inst = instance.clone();
-                            let _ = accessor.spawn(async move |acc| {
-                                let _ = inst
-                                    .call_call(acc, "__ride_pump".into(), Frame::empty())
-                                    .await;
-                                Ok(())
-                            });
-                        }
-                        while let Some(cmd) = rx.recv().await {
-                            match cmd {
-                                WasmCommand::Call {
-                                    bus,
-                                    target,
-                                    input,
-                                    reply,
-                                } => {
-                                    accessor.with(|mut access| access.get().bus = bus);
-                                    let inst = instance.clone();
-                                    let _ = accessor.spawn(async move |acc| {
-                                        let res = inst
-                                            .call_call(acc, target, input)
-                                            .await
-                                            .map_err(|err| err.to_string())
-                                            .and_then(|inner| inner);
-                                        let _ = reply.send(res);
-                                        Ok(())
-                                    });
-                                }
-                                WasmCommand::Open {
-                                    bus,
-                                    target,
-                                    input,
-                                    tx,
-                                    ready,
-                                } => {
-                                    accessor.with(|mut access| access.get().bus = bus);
-                                    let inst = instance.clone();
-                                    let _ = accessor.spawn(async move |acc| {
-                                        let opened = inst
-                                            .call_open(acc, target, input)
-                                            .await
-                                            .map_err(|err| err.to_string())
-                                            .and_then(|inner| inner);
-                                        match opened {
-                                            Ok(reader) => {
-                                                let (done_tx, done_rx) =
-                                                    tokio::sync::oneshot::channel();
-                                                let piped = acc
-                                                    .with(|mut access| {
-                                                        reader.pipe(
-                                                            &mut access,
-                                                            FrameConsumer {
-                                                                tx: tx.clone(),
-                                                                _done: done_tx,
-                                                            },
-                                                        )
-                                                    })
-                                                    .map_err(|err| err.to_string());
-                                                match piped {
-                                                    Ok(()) => {
-                                                        let _ = ready.send(Ok(()));
-                                                        let _ = done_rx.await;
-                                                    }
-                                                    Err(err) => {
-                                                        let _ = ready.send(Err(err));
+            let abort = wasm_executor()
+                .spawn(async move {
+                    let Ok((mut store, instance)) = runtime.instantiate(&component, init_bus).await
+                    else {
+                        return;
+                    };
+                    let instance = Arc::new(instance);
+                    let _ = store
+                        .run_concurrent(async move |accessor| {
+                            if has_pump {
+                                let inst = instance.clone();
+                                let _ = accessor.spawn(async move |acc| {
+                                    let _ = inst
+                                        .call_call(acc, "__ride_pump".into(), Frame::empty())
+                                        .await;
+                                    Ok(())
+                                });
+                            }
+                            while let Some(cmd) = rx.recv().await {
+                                match cmd {
+                                    WasmCommand::Call {
+                                        bus,
+                                        target,
+                                        input,
+                                        reply,
+                                    } => {
+                                        accessor.with(|mut access| access.get().bus = bus);
+                                        let inst = instance.clone();
+                                        let _ = accessor.spawn(async move |acc| {
+                                            let res = inst
+                                                .call_call(acc, target, input)
+                                                .await
+                                                .map_err(|err| err.to_string())
+                                                .and_then(|inner| inner);
+                                            let _ = reply.send(res);
+                                            Ok(())
+                                        });
+                                    }
+                                    WasmCommand::Open {
+                                        bus,
+                                        target,
+                                        input,
+                                        tx,
+                                        ready,
+                                    } => {
+                                        accessor.with(|mut access| access.get().bus = bus);
+                                        let inst = instance.clone();
+                                        let _ = accessor.spawn(async move |acc| {
+                                            let opened = inst
+                                                .call_open(acc, target, input)
+                                                .await
+                                                .map_err(|err| err.to_string())
+                                                .and_then(|inner| inner);
+                                            match opened {
+                                                Ok(reader) => {
+                                                    let (done_tx, done_rx) =
+                                                        tokio::sync::oneshot::channel();
+                                                    let piped = acc
+                                                        .with(|mut access| {
+                                                            reader.pipe(
+                                                                &mut access,
+                                                                FrameConsumer {
+                                                                    tx: tx.clone(),
+                                                                    _done: done_tx,
+                                                                },
+                                                            )
+                                                        })
+                                                        .map_err(|err| err.to_string());
+                                                    match piped {
+                                                        Ok(()) => {
+                                                            let _ = ready.send(Ok(()));
+                                                            let _ = done_rx.await;
+                                                        }
+                                                        Err(err) => {
+                                                            let _ = ready.send(Err(err));
+                                                        }
                                                     }
                                                 }
+                                                Err(err) => {
+                                                    let _ = ready.send(Err(err));
+                                                }
                                             }
-                                            Err(err) => {
-                                                let _ = ready.send(Err(err));
-                                            }
-                                        }
-                                        Ok(())
-                                    });
-                                }
-                                WasmCommand::OnEvent {
-                                    bus,
-                                    topic,
-                                    event,
-                                    reply,
-                                } => {
-                                    accessor.with(|mut access| access.get().bus = bus);
-                                    let inst = instance.clone();
-                                    let _ = accessor.spawn(async move |acc| {
-                                        let res = inst
-                                            .call_on_event(acc, topic, event)
-                                            .await
-                                            .map_err(|err| err.to_string())
-                                            .and_then(|inner| inner);
-                                        let _ = reply.send(res);
-                                        Ok(())
-                                    });
+                                            Ok(())
+                                        });
+                                    }
+                                    WasmCommand::OnEvent {
+                                        bus,
+                                        topic,
+                                        event,
+                                        reply,
+                                    } => {
+                                        accessor.with(|mut access| access.get().bus = bus);
+                                        let inst = instance.clone();
+                                        let _ = accessor.spawn(async move |acc| {
+                                            let res = inst
+                                                .call_on_event(acc, topic, event)
+                                                .await
+                                                .map_err(|err| err.to_string())
+                                                .and_then(|inner| inner);
+                                            let _ = reply.send(res);
+                                            Ok(())
+                                        });
+                                    }
                                 }
                             }
-                        }
-                    })
-                    .await;
-            })
-            .abort_handle();
+                        })
+                        .await;
+                })
+                .abort_handle();
             *guard = Some(ActorHandle {
                 tx: tx.clone(),
                 _abort: AbortOnDrop(abort),

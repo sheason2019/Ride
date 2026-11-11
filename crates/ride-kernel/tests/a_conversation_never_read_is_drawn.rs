@@ -21,11 +21,8 @@ use axum::Router;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
-use ride_std::config::{Model, Provider, RideConfig};
-use ride_std::prompts::{Part, Replica};
-use ride_std::{ApiType, ContentBlock, ProviderConfig};
-use ride_std::{Daemon, DaemonClient, DaemonConfig, RidePaths};
-use serde_json::json;
+use ride_kernel::{Daemon, DaemonClient, DaemonConfig, ReplicaHandle, RidePaths};
+use serde_json::{Value, json};
 
 /// How long a first opening may take. Fifteen seconds is the ceiling a reader
 /// would sit through; a screen that has not drawn by then has failed.
@@ -60,24 +57,21 @@ async fn provider() -> SocketAddr {
     addr
 }
 
-fn config(provider_addr: SocketAddr) -> RideConfig {
-    let mut config = RideConfig::default();
-    config.providers.insert(
-        "stub".into(),
-        Provider {
-            endpoint: ProviderConfig {
-                api_type: ApiType::OpenAiChatComplete,
-                base_url: format!("http://{provider_addr}"),
-                api_key: "stub".into(),
-                auth_style: ride_std::AuthStyle::XApiKey,
-            },
-            models: [("stub-model".into(), Model::default())].into(),
-        },
-    );
-    config
+fn config(provider_addr: SocketAddr) -> Value {
+    json!({
+        "providers": {
+            "stub": {
+                "apiType": "openai_chat_complete",
+                "base_url": format!("http://{provider_addr}"),
+                "api_key": "stub",
+                "authHeader": "x_api_key",
+                "models": { "stub-model": {} },
+            }
+        }
+    })
 }
 
-async fn start(home: &Path, config: RideConfig) -> (SocketAddr, Daemon) {
+async fn start(home: &Path, config: Value) -> (SocketAddr, Daemon) {
     let daemon = Daemon::new(DaemonConfig {
         home: home.to_path_buf(),
         config,
@@ -92,11 +86,14 @@ async fn start(home: &Path, config: RideConfig) -> (SocketAddr, Daemon) {
 /// A conversation of `messages` records, written before the client that has to
 /// read them exists: each message is sent, the stub answers, and the message
 /// becomes a record the way a real one does.
-async fn a_conversation_of(home: &Path, config: RideConfig, messages: usize) -> String {
+async fn a_conversation_of(home: &Path, config: Value, messages: usize) -> String {
     let (addr, _daemon) = start(home, config.clone()).await;
     let writer = DaemonClient::with_files(RidePaths::new(home), format!("http://{addr}"));
-    let agent = writer.agents.create("alice", None, None).await.unwrap();
-    let id = agent.record.id.clone();
+    let created = writer
+        .command_json(json!({ "type": "create_agent", "name": "alice" }))
+        .await
+        .unwrap();
+    let id = created["raw"]["id"].as_str().unwrap().to_string();
     writer.select(&id);
 
     let mut history = writer.history();
@@ -117,13 +114,11 @@ async fn a_conversation_of(home: &Path, config: RideConfig, messages: usize) -> 
 
     for at in 0..messages {
         writer
-            .prompts
-            .chat(
-                &id,
-                &[ContentBlock::Text {
-                    text: format!("record {at}"),
-                }],
-            )
+            .command_json(json!({
+                "type": "chat",
+                "agent_id": id,
+                "text": format!("record {at}"),
+            }))
             .await
             .expect("a sent message");
         // Each message becomes a record once the run takes it in; wait for
@@ -131,13 +126,12 @@ async fn a_conversation_of(home: &Path, config: RideConfig, messages: usize) -> 
         let want = at + 2;
         let grown = tokio::time::timeout(Duration::from_secs(20), async {
             loop {
-                if history
+                let rows = history
                     .borrow()
                     .as_ref()
                     .map(|replica| replica.row_len())
-                    .unwrap_or(0)
-                    >= want
-                {
+                    .unwrap_or(0);
+                if rows >= want {
                     return;
                 }
                 if history.changed().await.is_err() {
@@ -179,8 +173,8 @@ async fn a_conversation_never_read_is_drawn_on_the_first_opening() {
             let drawn = {
                 let held = history.borrow();
                 held.as_ref().and_then(|replica| {
-                    let first = replica.row_at(0)?;
-                    Some((replica.row_len(), first.0.id))
+                    let first = replica.slot_at(0)?;
+                    Some((replica.row_len(), first.id))
                 })
             };
             if let Some(drawn) = drawn {
@@ -214,11 +208,14 @@ async fn the_first_opening_tells_the_screen_how_long_the_listing_is() {
     let listed = tokio::time::timeout(WITHIN, async {
         loop {
             match screens.recv().await {
-                Some(Part::Moved {
-                    listing: Some(count),
-                    ..
-                }) if count > 0 => return count,
-                Some(_) => continue,
+                Some(part) => {
+                    if part["kind"] == json!("moved")
+                        && let Some(count) = part["data"]["listing"].as_u64()
+                        && count > 0
+                    {
+                        return count as usize;
+                    }
+                }
                 None => panic!("the feed closed before the listing was said"),
             }
         }
@@ -243,14 +240,13 @@ async fn a_copy_kept_is_read_without_the_stream() {
     first.select(&id);
     let _ = tokio::time::timeout(WITHIN, async {
         loop {
-            if first
+            let rows = first
                 .history()
                 .borrow()
                 .as_ref()
                 .map(|replica| replica.row_len())
-                .unwrap_or(0)
-                > 0
-            {
+                .unwrap_or(0);
+            if rows > 0 {
                 return;
             }
             let _ = screens.recv().await;
@@ -295,17 +291,20 @@ async fn the_listing_and_the_rows_a_screen_draws_agree() {
     let (addr, _daemon) = start(home.path(), config).await;
     let reader = DaemonClient::with_files(RidePaths::new(home.path()), format!("http://{addr}"));
     let mut screens = reader.take_screens().expect("the screen's feed");
-    let history: tokio::sync::watch::Receiver<Option<Replica>> = reader.history();
+    let history: tokio::sync::watch::Receiver<Option<ReplicaHandle>> = reader.history();
     reader.select(&id);
 
     let listed = tokio::time::timeout(WITHIN, async {
         loop {
             match screens.recv().await {
-                Some(Part::Moved {
-                    listing: Some(count),
-                    ..
-                }) if count > 0 => return count,
-                Some(_) => continue,
+                Some(part) => {
+                    if part["kind"] == json!("moved")
+                        && let Some(count) = part["data"]["listing"].as_u64()
+                        && count > 0
+                    {
+                        return count as usize;
+                    }
+                }
                 None => panic!("the feed closed"),
             }
         }

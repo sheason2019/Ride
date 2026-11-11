@@ -1,5 +1,5 @@
 use ride_kernel::host::ResourceSampler;
-use ride_std::health::{ResourceSnapshot, resource_line};
+use ride_kernel::{ResourceSnapshot, resource_line};
 use std::time::{Duration, Instant};
 
 pub const RESOURCE_REFRESH: Duration = Duration::from_secs(1);

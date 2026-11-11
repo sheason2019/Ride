@@ -1,9 +1,14 @@
-//! Client session dialer backed by `ride_kernel::host::ClientSocket`.
+//! Pure WIT-backed HTTP and WebSocket client session (`Session`).
+//!
+//! All network and embedded-daemon operations travel over `ride:kernel/bus`
+//! (`"http.fetch"`, `"http.stream.*"`, `"ws.open"`, `"ws.send"`, `"daemon.embedded"`),
+//! with zero native-mode compatibility branches.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use futures::StreamExt;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
@@ -13,9 +18,12 @@ use uuid::Uuid;
 
 use super::sse::SseStream;
 use super::{ApiError, Failure};
+use crate::Frame;
 use crate::daemon::RidePaths;
 use crate::daemon::connection::{CONNECT_ID_HEADER, connect_id};
 use crate::daemon::credential::{ACCESS_TTL, SESSION_COOKIE, TokenIssuer};
+use crate::ride::kernel::bus;
+use crate::rt::{WireHttpRequest, WireHttpResponse, WireWsConnect};
 
 pub const MAX_SOCKET_FRAME_BYTES: usize = 1024 * 1024 * 1024;
 const RENEW_BEFORE: Duration = Duration::from_secs(60);
@@ -23,17 +31,23 @@ const ZIP: &str = "application/zip";
 const STEADY: Duration = Duration::from_secs(10);
 const TAKEOVER_EVERY: u32 = 8;
 
-#[cfg(not(target_arch = "wasm32"))]
-fn client_socket() -> &'static ride_kernel::host::ClientSocket {
-    static SOCKET: std::sync::LazyLock<ride_kernel::host::ClientSocket> =
-        std::sync::LazyLock::new(ride_kernel::host::ClientSocket::new);
-    &SOCKET
-}
-
 #[derive(Debug)]
 pub enum Credential {
     Token(String),
     Key(RidePaths),
+}
+
+#[derive(Debug, Clone)]
+pub struct WsEgress {
+    ws_id: String,
+}
+
+impl WsEgress {
+    pub async fn send(&self, text: String) -> Result<(), String> {
+        bus::call("ws.send".into(), Frame::new(&self.ws_id, text.into_bytes()))
+            .await
+            .map(drop)
+    }
 }
 
 #[derive(Debug)]
@@ -41,7 +55,7 @@ pub struct Session {
     base_url: String,
     credential: Credential,
     signed: Mutex<Option<(String, Instant)>>,
-    egress: Mutex<Option<tokio::sync::mpsc::Sender<String>>>,
+    egress: Mutex<Option<WsEgress>>,
 }
 
 impl Session {
@@ -62,7 +76,6 @@ impl Session {
         format!("{}{}", self.base_url, path)
     }
 
-    #[cfg(any(not(target_arch = "wasm32"), test))]
     fn socket_url(&self, path: &str) -> String {
         let url = self.url(path);
         if let Some(rest) = url.strip_prefix("https://") {
@@ -113,36 +126,22 @@ impl Session {
         headers: &[(String, String)],
         body: Option<Vec<u8>>,
     ) -> Result<(u16, Vec<u8>), ApiError> {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let (status, _, bytes) = client_socket()
-                .request(method, url, headers, body)
-                .await
-                .map_err(ApiError::Transport)?;
-            Ok((status, bytes))
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            use base64::Engine as _;
-            let wire = crate::rt::WireHttpRequest {
-                method: method.to_string(),
-                path: url.to_string(),
-                query: String::new(),
-                headers: headers.to_vec(),
-                body_b64: base64::engine::general_purpose::STANDARD
-                    .encode(body.unwrap_or_default()),
-            };
-            let req = crate::Frame::json("http.fetch", &wire).map_err(ApiError::Transport)?;
-            let resp = crate::ride::kernel::bus::call("http.fetch".into(), req)
-                .await
-                .map_err(ApiError::Transport)?;
-            let decoded: crate::rt::WireHttpResponse =
-                resp.decode().map_err(ApiError::Transport)?;
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(decoded.body_b64.as_bytes())
-                .map_err(|e| ApiError::Transport(e.to_string()))?;
-            Ok((decoded.status, bytes))
-        }
+        let wire = WireHttpRequest {
+            method: method.to_string(),
+            path: url.to_string(),
+            query: String::new(),
+            headers: headers.to_vec(),
+            body_b64: base64::engine::general_purpose::STANDARD.encode(body.unwrap_or_default()),
+        };
+        let req = Frame::json("http.fetch", &wire).map_err(ApiError::Transport)?;
+        let resp = bus::call("http.fetch".into(), req)
+            .await
+            .map_err(ApiError::Transport)?;
+        let decoded: WireHttpResponse = resp.decode().map_err(ApiError::Transport)?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(decoded.body_b64.as_bytes())
+            .map_err(|e| ApiError::Transport(e.to_string()))?;
+        Ok((decoded.status, bytes))
     }
 
     async fn send_authorized(
@@ -286,57 +285,67 @@ impl Session {
         })
     }
 
-    pub(crate) fn write(&self, frame: String) -> bool {
-        let Ok(held) = self.egress.lock() else {
-            return false;
-        };
-        held.as_ref()
-            .is_some_and(|sender| sender.try_send(frame).is_ok())
+    pub(crate) async fn write(&self, frame: String) -> bool {
+        let egress = self.egress.lock().ok().and_then(|held| held.clone());
+        match egress {
+            Some(egress) => egress.send(frame).await.is_ok(),
+            None => false,
+        }
     }
 
     pub(crate) async fn socket<T: DeserializeOwned + Send + 'static>(
         &self,
         path: &str,
-    ) -> Result<(SseStream<T>, tokio::sync::mpsc::Sender<String>), ApiError> {
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = path;
-            Err(ApiError::Other(
-                "client WebSocket dialer is native-only".into(),
-            ))
+    ) -> Result<(SseStream<T>, WsEgress), ApiError> {
+        let token = self.session_token()?;
+        let url = self.socket_url(path);
+        let headers = Self::signed_headers(&token);
+        let req =
+            Frame::json("ws.open", &WireWsConnect { url, headers }).map_err(ApiError::Other)?;
+        let mut reader = bus::open("ws.open".into(), req).await.map_err(|msg| {
+            if let Some((code_str, body)) = msg.split_once(':')
+                && let Ok(status) = code_str.parse::<u16>()
+            {
+                return ApiError::Api {
+                    status,
+                    failure: Failure::from_http(status, body),
+                };
+            }
+            ApiError::Other(msg)
+        })?;
+        let first = reader
+            .next()
+            .await
+            .ok_or_else(|| ApiError::Other("socket closed before open".into()))?;
+        if first.head != "open" {
+            return Err(ApiError::Other(
+                String::from_utf8_lossy(&first.body).into_owned(),
+            ));
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let token = self.session_token()?;
-            let url = self.socket_url(path);
-            let headers = Self::signed_headers(&token);
-            let (raw_stream, egress) =
-                client_socket()
-                    .connect_ws(&url, &headers)
-                    .await
-                    .map_err(|(status, msg)| match status {
-                        Some(status) => ApiError::Api {
-                            status,
-                            failure: Failure::from_http(status, &msg),
-                        },
-                        None => ApiError::Other(msg),
-                    })?;
-            let mapped = raw_stream
-                .filter_map(|item| async move {
-                    match item {
-                        Ok(text) => match serde_json::from_str::<T>(&text) {
-                            Ok(val) => Some(Ok(val)),
+        let ws_id = String::from_utf8_lossy(&first.body).into_owned();
+        let egress = WsEgress { ws_id };
+        let stream = async_stream::stream! {
+            while let Some(frame) = reader.next().await {
+                match frame.head.as_str() {
+                    "text" => {
+                        let Ok(text) = String::from_utf8(frame.body) else { continue };
+                        match serde_json::from_str::<T>(&text) {
+                            Ok(val) => yield Ok(val),
                             Err(err) => {
                                 eprintln!("warning: a socket frame did not read: {err}");
-                                None
                             }
-                        },
-                        Err(err) => Some(Err(ApiError::Other(err))),
+                        }
                     }
-                })
-                .boxed();
-            Ok((mapped, egress))
+                    "err" => {
+                        yield Err(ApiError::Other(String::from_utf8_lossy(&frame.body).into_owned()));
+                        break;
+                    }
+                    _ => {}
+                }
+            }
         }
+        .boxed();
+        Ok((stream, egress))
     }
 
     fn retrying<T: DeserializeOwned + Send + 'static>(
@@ -381,10 +390,14 @@ impl Session {
                 let fresh = attempt == 0;
                 attempt = attempt.saturating_add(1);
                 crate::rt::sleep(backoff(attempt)).await;
-                if let Credential::Key(paths) = &session.credential {
-                    if fresh || attempt % TAKEOVER_EVERY == 0 {
-                        let _ = crate::daemon::Daemon::embedded_in(paths).await;
-                    }
+                if let Credential::Key(paths) = &session.credential
+                    && (fresh || attempt % TAKEOVER_EVERY == 0)
+                {
+                    let _ = bus::call(
+                        "daemon.embedded".into(),
+                        Frame::new(paths.root().to_string_lossy().into_owned(), Vec::new()),
+                    )
+                    .await;
                 }
             }
         }
@@ -394,24 +407,41 @@ impl Session {
     pub(crate) async fn post_stream(
         &self,
         path: &str,
-        chunks: BoxStream<'static, Result<bytes::Bytes, std::io::Error>>,
+        mut chunks: BoxStream<'static, Result<bytes::Bytes, std::io::Error>>,
     ) -> Result<(u16, Vec<u8>), ApiError> {
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = (path, chunks);
-            Err(ApiError::Transport(
-                "client post_stream is native-only".into(),
-            ))
+        let session = self.session_token()?;
+        let headers = Self::signed_headers(&session);
+        let wire = WireHttpRequest {
+            method: "POST".into(),
+            path: self.url(path),
+            query: String::new(),
+            headers,
+            body_b64: String::new(),
+        };
+        let open_req = Frame::json("http.stream.open", &wire).map_err(ApiError::Transport)?;
+        let opened = bus::call("http.stream.open".into(), open_req)
+            .await
+            .map_err(ApiError::Transport)?;
+        let stream_id = opened.head;
+        while let Some(Ok(chunk)) = chunks.next().await {
+            if bus::call(
+                "http.stream.chunk".into(),
+                Frame::new(&stream_id, chunk.to_vec()),
+            )
+            .await
+            .is_err()
+            {
+                break;
+            }
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let session = self.session_token()?;
-            let headers = Self::signed_headers(&session);
-            client_socket()
-                .post_stream(&self.url(path), &headers, chunks)
-                .await
-                .map_err(ApiError::Transport)
-        }
+        let resp = bus::call("http.stream.end".into(), Frame::new(&stream_id, Vec::new()))
+            .await
+            .map_err(ApiError::Transport)?;
+        let decoded: WireHttpResponse = resp.decode().map_err(ApiError::Transport)?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(decoded.body_b64.as_bytes())
+            .map_err(|e| ApiError::Transport(e.to_string()))?;
+        Ok((decoded.status, bytes))
     }
 
     fn json_of(status: u16, bytes: Vec<u8>) -> Result<Value, ApiError> {

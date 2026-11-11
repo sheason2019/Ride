@@ -3,7 +3,7 @@ use crossterm::event::{KeyCode, KeyEvent};
 use std::cell::Cell;
 
 use ratatui::text::Line;
-use ride_std::agents::AgentInfo;
+use ride_kernel::AgentView;
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -31,7 +31,7 @@ const NEW_ROW: &str = "\u{0}new";
 #[derive(Default)]
 pub struct AgentPicker {
     /// In listing order.
-    agents: Vec<AgentInfo>,
+    agents: Vec<AgentView>,
     rows: Vec<AgentRow>,
     selected_id: Option<String>,
     confirm: Option<DeleteConfirm>,
@@ -41,32 +41,32 @@ pub struct AgentPicker {
 }
 
 impl AgentPicker {
-    pub fn agent(&self, id: &str) -> Option<&AgentInfo> {
-        self.agents.iter().find(|a| a.record.id == id)
+    pub fn agent(&self, id: &str) -> Option<&AgentView> {
+        self.agents.iter().find(|a| a.id == id)
     }
 
     #[cfg(test)]
-    pub fn set_agents(&mut self, agents: Vec<AgentInfo>) {
+    pub fn set_agents(&mut self, agents: Vec<AgentView>) {
         self.sync(&agents);
     }
 
     /// Takes the agents as they now are. The selection leaves an agent that
     /// is gone for the one after it.
-    pub fn sync(&mut self, agents: &[AgentInfo]) {
+    pub fn sync(&mut self, agents: &[AgentView]) {
         if self.agents == agents {
             return;
         }
         let at = self
             .selected_id
             .as_ref()
-            .and_then(|id| self.agents.iter().position(|a| &a.record.id == id));
+            .and_then(|id| self.agents.iter().position(|a| &a.id == id));
         self.agents = agents.to_vec();
         if let Some(id) = &self.selected_id
             && id != NEW_ROW
             && self.agent(id).is_none()
         {
             self.selected_id = agent_row::index_after_delete(at, self.agents.len())
-                .map(|i| self.agents[i].record.id.clone());
+                .map(|i| self.agents[i].id.clone());
         }
         self.rebuild_rows();
     }
@@ -82,19 +82,17 @@ impl AgentPicker {
 
     pub fn selected_row(&self) -> usize {
         match self.selected_id.as_deref() {
-            // The trailing new-agent row sits past the last agent.
             Some(NEW_ROW) => self.rows.len(),
             Some(id) => self
                 .rows
                 .iter()
-                .position(|r| &r.agent.record.id == id)
+                .position(|r| &r.agent.id == id)
                 .unwrap_or(0),
             None => 0,
         }
     }
 
     fn step_selection(&self, dir: isize) -> String {
-        // The agents plus the trailing new-agent row.
         let n = self.rows.len() + 1;
         let i = self.selected_row();
         let next = if dir < 0 {
@@ -105,7 +103,7 @@ impl AgentPicker {
         if next == self.rows.len() {
             NEW_ROW.to_string()
         } else {
-            self.rows[next].agent.record.id.clone()
+            self.rows[next].agent.id.clone()
         }
     }
 
@@ -130,20 +128,13 @@ impl AgentPicker {
         let Some(agent) = self.selected_id.as_deref().and_then(|id| self.agent(id)) else {
             return;
         };
-        self.confirm = Some(DeleteConfirm::new(
-            agent.record.id.clone(),
-            agent.record.name.clone(),
-        ));
+        self.confirm = Some(DeleteConfirm::new(agent.id.clone(), agent.name.clone()));
     }
 
-    /// Closes the confirm, also once a delete it asked for is done: the
-    /// agent stream then removes the agents.
     pub fn cancel_delete_confirm(&mut self) {
         self.confirm = None;
     }
 
-    /// Opens the name form on the trailing "new agent" row. The row the
-    /// selection sits on does not matter: the form takes the keys.
     pub fn open_create(&mut self) {
         if self.confirm.is_some() || self.creating.is_some() {
             return;
@@ -155,8 +146,6 @@ impl AgentPicker {
         self.creating = None;
     }
 
-    /// The name the form holds, marked as sent: `None` once nothing asks
-    /// for an agent. An empty name is left to the daemon to fill.
     pub fn begin_create(&mut self) -> Option<String> {
         let form = self.creating.as_mut()?;
         if form.pending {
@@ -167,7 +156,6 @@ impl AgentPicker {
         Some(form.name.trim().to_string())
     }
 
-    /// A create that failed: the form keeps its name for another try.
     pub fn apply_create_error(&mut self, err: impl std::fmt::Display) -> bool {
         if let Some(form) = self.creating.as_mut() {
             form.pending = false;
@@ -186,8 +174,6 @@ impl AgentPicker {
         self.creating.as_ref().is_some_and(|f| f.pending)
     }
 
-    /// Opens on `current`, or the first row when starting from the new
-    /// session page.
     pub fn open(&mut self, current: Option<&str>) {
         self.confirm = None;
         self.creating = None;
@@ -196,7 +182,7 @@ impl AgentPicker {
             self.rebuild_rows();
         } else {
             self.rebuild_rows();
-            self.selected_id = self.rows.first().map(|r| r.agent.record.id.clone());
+            self.selected_id = self.rows.first().map(|r| r.agent.id.clone());
         }
     }
 
@@ -273,16 +259,11 @@ impl AgentPicker {
                 self.select_next();
                 Outcome::Continue
             }
-            // The trailing row answers Enter with the name form, as the
-            // shortcut below does from anywhere in the list.
             KeyCode::Enter if self.selected_row() == self.rows.len() => {
                 self.open_create();
                 Outcome::Continue
             }
             KeyCode::Enter => Outcome::PickerSelect,
-            // `n` for new: `d` took delete, and the delete confirm already
-            // owns `n` as its "no" while it is open — this arm sits below
-            // that one, so the two never meet.
             KeyCode::Char('n') | KeyCode::Char('N') => {
                 self.open_create();
                 Outcome::Continue
@@ -303,7 +284,7 @@ impl AgentPicker {
         self.agents.len()
     }
 
-    pub fn selected_agent_cloned(&self) -> Option<AgentInfo> {
+    pub fn selected_agent_cloned(&self) -> Option<AgentView> {
         self.agent(self.selected_id.as_deref()?).cloned()
     }
 
@@ -368,14 +349,9 @@ impl AgentPicker {
         self.confirm = Some(confirm);
     }
 
-    /// The agents in a frame filling `area`. A delete being confirmed takes
-    /// the hint's place, and the frame gives it the room; the name form of a
-    /// new agent does the same.
     pub fn render(&self, frame: &mut Frame, area: Rect) {
         let width = area.width.max(1) as usize;
         let height = area.height.max(1) as usize;
-        // The trailing new-agent row is past the last agent: the count stops
-        // there rather than naming one more than there is.
         let count = if self.agents.is_empty() {
             0
         } else {
@@ -420,6 +396,8 @@ impl AgentPicker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::test_app;
+    use agent_row::fixtures::agent;
 
     fn draw_text(picker: &AgentPicker, width: u16, height: u16) -> String {
         let mut terminal =
@@ -457,18 +435,11 @@ mod tests {
         );
     }
 
-    use crate::app::test_app;
-    use agent_row::fixtures::agent;
-    use ride_std::Status;
-    use ride_std::agents::AgentChange;
-
     #[tokio::test]
     async fn the_picker_lists_a_new_agent_row_under_the_agents() {
         let mut app = test_app();
         app.mode = crate::focus::AppMode::AgentPicker;
-        app.picker.set_agents(vec![agent("p1", Status::Idle)]);
-        // Wide enough for the whole hint: at forty columns its tail is cut,
-        // which is the footer's own business and not the row's.
+        app.picker.set_agents(vec![agent("p1", "idle")]);
         let text = draw_text(&app.picker, 80, 20);
         assert!(text.contains("+ new agent"), "{text:?}");
         assert!(
@@ -481,7 +452,7 @@ mod tests {
     async fn the_name_form_takes_the_footers_place() {
         let mut app = test_app();
         app.mode = crate::focus::AppMode::AgentPicker;
-        app.picker.set_agents(vec![agent("p1", Status::Idle)]);
+        app.picker.set_agents(vec![agent("p1", "idle")]);
         app.picker.open_create();
         let text = draw_text(&app.picker, 40, 20);
         assert!(text.contains("New agent"), "form title present: {text:?}");
@@ -495,30 +466,14 @@ mod tests {
     #[test]
     fn changes_update_add_and_remove_agents() {
         let mut picker = AgentPicker::default();
-        let mut agents = vec![agent("b", Status::Idle)];
-        picker.sync(&agents);
-        let mut change = |picker: &mut AgentPicker, change: AgentChange| {
-            change.apply(&mut agents);
-            picker.sync(&agents);
-        };
-        change(
-            &mut picker,
-            AgentChange::Changed(Box::new(agent("a", Status::Idle))),
-        );
-        change(
-            &mut picker,
-            AgentChange::Changed(Box::new(agent("b", Status::Answering))),
-        );
-        let ids: Vec<_> = picker
-            .rows()
-            .iter()
-            .map(|r| r.agent.record.id.as_str())
-            .collect();
+        picker.sync(&[agent("b", "idle")]);
+        picker.sync(&[agent("a", "idle"), agent("b", "answering")]);
+        let ids: Vec<_> = picker.rows().iter().map(|r| r.agent.id.as_str()).collect();
         assert_eq!(ids, ["a", "b"]);
-        assert_eq!(picker.agent("b").unwrap().status, Status::Answering);
+        assert_eq!(picker.agent("b").unwrap().state_label, "answering");
 
         picker.set_selected_for_test("b");
-        change(&mut picker, AgentChange::Removed("b".into()));
+        picker.sync(&[agent("a", "idle")]);
         assert_eq!(picker.agent_count(), 1);
         assert_eq!(picker.selected_id_for_test(), Some("a"));
     }
@@ -547,13 +502,9 @@ mod key_tests {
         assert!(picker.confirm().is_some());
     }
 
-    fn listed_agent(id: &str, work: &str) -> ride_std::agents::AgentInfo {
-        let status = if work == "idle" {
-            ride_std::Status::Idle
-        } else {
-            ride_std::Status::Answering
-        };
-        agent_row::fixtures::agent(id, status)
+    fn listed_agent(id: &str, work: &str) -> AgentView {
+        let state = if work == "idle" { "idle" } else { "answering" };
+        agent_row::fixtures::agent(id, state)
     }
 
     #[tokio::test]
@@ -580,8 +531,6 @@ mod key_tests {
         app.picker.select_next();
         assert_eq!(app.picker.selected_id_for_test(), Some("p2"));
 
-        // The new-agent row is the list's last, and the walk goes through it:
-        // it is reachable by the arrows, which is how its form is opened.
         app.picker.select_next();
         assert_eq!(app.picker.selected_id_for_test(), Some(NEW_ROW));
         app.picker.select_next();
@@ -755,8 +704,6 @@ mod key_tests {
             app.picker.handle_key(key(KeyCode::Enter)),
             Outcome::PickerCreateAgent
         );
-        // The first ask is the one that goes out; the form is pending from
-        // there, so a second Enter asks nothing.
         assert_eq!(app.picker.begin_create(), Some(String::new()));
         assert_eq!(
             app.picker.begin_create(),

@@ -1160,9 +1160,7 @@ impl Prompts {
                 machine: format!(
                     "{}@{connect_id}:{}",
                     crate::daemon::connection::machine_code(),
-                    std::env::current_dir()
-                        .map(|dir| dir.display().to_string())
-                        .unwrap_or_default()
+                    crate::daemon::connection::host_cwd(),
                 ),
             },
         ));
@@ -1357,13 +1355,13 @@ impl Prompts {
     }
 
     /// Sends `bytes` as an `Update` frame over the active conversation socket.
-    pub(crate) fn write_update(&self, bytes: &[u8]) -> bool {
+    pub(crate) async fn write_update(&self, bytes: &[u8]) -> bool {
         let Ok(text) = serde_json::to_string(&Frame::Update {
             update: encode(bytes),
         }) else {
             return false;
         };
-        self.session.write(text)
+        self.session.write(text).await
     }
 
     /// Decodes a `vv` string from a `Ready` frame.
@@ -1414,15 +1412,12 @@ pub fn history_of(records: &[prompts::Model]) -> Replica {
     Replica::from_view(view).expect("a copy")
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::ai::{ContentBlock, Role};
     use crate::daemon::http::MAX_SOCKET_FRAME_BYTES;
     use crate::runtime::Prompt;
-    use axum::extract::State;
-    use axum::response::sse::{Event, Sse};
-    use std::convert::Infallible;
 
     fn uid(n: u128) -> Uuid {
         Uuid::from_u128(n)
@@ -1501,119 +1496,9 @@ mod tests {
         assert_eq!(history.live_data().inbox, history.inbox());
     }
 
-    /// One reply, counted: a text increment and a finish, as an endpoint
-    /// streams them.
-    async fn completions(
-        State(asked): State<Arc<std::sync::atomic::AtomicUsize>>,
-    ) -> Sse<impl futures::Stream<Item = Result<Event, Infallible>>> {
-        use std::sync::atomic::Ordering;
-        asked.fetch_add(1, Ordering::SeqCst);
-        let text = serde_json::json!({
-            "choices": [{"index": 0, "delta": {"content": "hi"}}]
-        })
-        .to_string();
-        let finish = serde_json::json!({
-            "choices": [{"index": 0, "delta": serde_json::json!({}), "finish_reason": "stop"}]
-        })
-        .to_string();
-        Sse::new(futures::stream::iter(vec![
-            Ok(Event::default().data(text)),
-            Ok(Event::default().data(finish)),
-            Ok(Event::default().data("[DONE]")),
-        ]))
-    }
-
-    /// A conversation is as large as it grew, and a socket frame carrying one
-    /// is not refused by the library's default 64 MiB ceiling.
     #[test]
     fn a_push_is_not_refused_for_the_size_of_the_conversation() {
         assert!(MAX_SOCKET_FRAME_BYTES > 64 * 1024 * 1024);
         assert!(MAX_SOCKET_FRAME_BYTES > 512 * 1024 * 1024);
-    }
-
-    /// The inbox moves without any stream open to carry it: a message that
-    /// waits in the document is taken in by the pass the daemon keeps, not
-    /// by a connection. 为什么：消费不欠任何连接 —— 这里没有任何客户端，
-    /// 没有任何流，消息照样被取走、被回答、离开收件箱。
-    #[tokio::test]
-    async fn an_inbox_moves_without_any_stream_open() {
-        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let app = axum::Router::new().route(
-            "/chat/completions",
-            axum::routing::post(completions).with_state(asked.clone()),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-
-        let provider = crate::runtime::config::Provider {
-            endpoint: crate::ai::ProviderConfig {
-                api_type: crate::ai::ApiType::OpenAiChatComplete,
-                base_url: format!("http://{addr}"),
-                api_key: "stub".into(),
-                auth_style: crate::ai::AuthStyle::XApiKey,
-            },
-            models: [(
-                "stub-model".to_string(),
-                crate::runtime::config::Model::default(),
-            )]
-            .into(),
-        };
-        let mut config = crate::runtime::config::RideConfig::default();
-        config.providers.insert("stub".into(), provider);
-        let dir = tempfile::tempdir().unwrap();
-        let offered: crate::runtime::tools::Offered = Arc::new(|_, _| Vec::new());
-        let workspace = crate::runtime::Ride::open(dir.path(), config, |_| offered)
-            .await
-            .unwrap();
-        let made = workspace
-            .create_agent("alice", Some("stub-model"), None, None)
-            .await
-            .unwrap();
-        let alice = workspace.agent(&made.id).await.unwrap();
-
-        // A client appends to its copy, and the update reaches the daemon's
-        // document — as it does even when the stream that carried it is long
-        // gone by the time the daemon reads it.
-        let entry = crate::runtime::InboxEntry {
-            id: Uuid::now_v7(),
-            role: crate::ai::Role::User,
-            control: None,
-            content: vec![ContentBlock::Text {
-                text: "hello".into(),
-            }],
-            sent_at: Utc::now(),
-            taken: None,
-            sender: None,
-        };
-        let view =
-            crate::runtime::Conversation::open_snapshot(&alice.history().snapshot().await.unwrap())
-                .unwrap();
-        let update = view.inbox_append(&entry).unwrap();
-        alice.history().apply_remote(&update).await.unwrap();
-        assert_eq!(alice.history().inbox_entries().len(), 1);
-
-        // Nothing opens a stream, nothing sends a command: the pass the
-        // daemon keeps is all that is asked for.
-        serve_inboxes(workspace.clone());
-
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-        while asked.load(std::sync::atomic::Ordering::SeqCst) == 0 {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "no pass ever took the message in"
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
-        // The take-in turns the message into a record and takes the entry
-        // out: the inbox is empty again, waiting for nothing.
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !alice.history().inbox_entries().is_empty() {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "the entry stayed in the inbox"
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
     }
 }

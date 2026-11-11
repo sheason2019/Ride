@@ -22,6 +22,7 @@
 use std::convert::Infallible;
 use std::future::Future;
 use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -32,12 +33,8 @@ use axum::extract::State;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
-use ride_std::Conversation;
-use ride_std::config::{Model, Provider, RideConfig};
-use ride_std::store::model::prompts::Model as Record;
-use ride_std::{ApiType, ContentBlock, ProviderConfig, Role};
-use ride_std::{Daemon, DaemonClient, DaemonConfig, RidePaths};
-use serde_json::json;
+use ride_kernel::{AgentView, Daemon, DaemonClient, DaemonConfig, RidePaths};
+use serde_json::{Value, json};
 
 /// How long each wait in the test may take before it is called stuck.
 const WAIT: Duration = Duration::from_secs(30);
@@ -78,65 +75,83 @@ fn finish(reason: &str) -> String {
 }
 
 /// The words of one text-only content list.
-fn words(content: &[ContentBlock]) -> String {
+fn words(content: &Value) -> String {
     content
-        .iter()
-        .filter_map(|block| match block {
-            ContentBlock::Text { text } => Some(text.as_str()),
-            _ => None,
-        })
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|block| block["type"] == json!("text"))
+        .filter_map(|block| block["text"].as_str())
         .collect::<Vec<_>>()
         .join(" ")
 }
 
 /// The user prompts the records hold, oldest first.
-fn user_words(records: &[Record]) -> Vec<String> {
+fn user_words(records: &Value) -> Vec<String> {
     records
-        .iter()
-        .filter_map(|record| match &record.prompt {
-            ride_std::Prompt::Provider(prompt) if prompt.role == Role::User => {
-                Some(words(&prompt.content))
-            }
-            _ => None,
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|record| {
+            let prompt = &record["prompt"];
+            (prompt["kind"] == json!("provider") && prompt["role"] == json!("user"))
+                .then(|| words(&prompt["content"]))
         })
         .collect()
 }
 
 /// Reads the whole conversation document of `agent_id` over its stream.
-async fn read_doc(home: &std::path::Path, url: &str, agent_id: &str) -> Conversation {
+async fn read_doc(home: &Path, url: &str, agent_id: &str) -> Value {
     use futures::StreamExt;
-    use ride_std::prompts::Frame;
     let reader = DaemonClient::with_files(RidePaths::new(home.to_path_buf()), url.to_string());
-    let mut opening = reader.prompts.events(agent_id);
+    let mut opening = reader.prompts_stream(agent_id);
     while let Some(Ok(frame)) = opening.next().await {
-        match frame {
-            Frame::Update { update } => {
+        match frame["type"].as_str() {
+            Some("update") => {
                 reader
-                    .prompts
-                    .apply_update(agent_id, &update)
+                    .prompts_apply(agent_id, frame["update"].as_str().unwrap_or_default())
                     .await
-                    .unwrap();
+                    .expect("the update applies");
             }
-            Frame::Ready { .. } => break,
+            Some("ready") => break,
+            _ => {}
         }
     }
     reader
-        .prompts
-        .view_of(agent_id)
+        .command_json(json!({ "type": "inspect_doc", "agent_id": agent_id }))
+        .await
         .expect("the document opens")
 }
 
-async fn held_inbox(home: &std::path::Path, url: &str, agent_id: &str) -> Vec<(String, bool)> {
-    read_doc(home, url, agent_id)
-        .await
-        .inbox()
-        .iter()
-        .map(|entry| (entry.id.to_string(), entry.taken.is_some()))
+async fn held_inbox(home: &Path, url: &str, agent_id: &str) -> Vec<(String, bool)> {
+    let doc = read_doc(home, url, agent_id).await;
+    doc["inbox_entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|entry| {
+            (
+                entry["id"].as_str().unwrap_or_default().to_string(),
+                entry["taken"].as_bool().unwrap_or(false),
+            )
+        })
         .collect()
 }
 
-async fn held_records(home: &std::path::Path, url: &str, agent_id: &str) -> Vec<Record> {
-    read_doc(home, url, agent_id).await.entries()
+async fn held_records(home: &Path, url: &str, agent_id: &str) -> Value {
+    read_doc(home, url, agent_id).await["entries"].clone()
+}
+
+/// Creates the agent `name`, as a client does, and reads its view.
+async fn create(client: &DaemonClient, name: &str) -> AgentView {
+    serde_json::from_value(
+        client
+            .command_json(json!({ "type": "create_agent", "name": name }))
+            .await
+            .expect("the agent is created")["view"]
+            .clone(),
+    )
+    .expect("the agent view decodes")
 }
 
 async fn wait_for<F, Fut>(mut check: F, what: &str, within: Duration)
@@ -168,20 +183,19 @@ async fn a_message_walked_across_the_timer_pass_is_answered_once() {
 
     // The daemon: a workspace of its own whose only model is the stub.
     let home = tempfile::tempdir().unwrap();
-    let provider = Provider {
-        endpoint: ProviderConfig {
-            api_type: ApiType::OpenAiChatComplete,
-            base_url: format!("http://{provider_addr}"),
-            api_key: "stub".into(),
-            auth_style: ride_std::AuthStyle::XApiKey,
-        },
-        models: [("stub-model".into(), Model::default())].into(),
-    };
-    let mut config = RideConfig::default();
-    config.providers.insert("stub".into(), provider);
     let daemon = Daemon::new(DaemonConfig {
         home: home.path().to_path_buf(),
-        config,
+        config: json!({
+            "providers": {
+                "stub": {
+                    "apiType": "openai_chat_complete",
+                    "base_url": format!("http://{provider_addr}"),
+                    "api_key": "stub",
+                    "authHeader": "x_api_key",
+                    "models": { "stub-model": {} }
+                }
+            }
+        }),
         port: 0,
         ..DaemonConfig::default()
     })
@@ -190,26 +204,18 @@ async fn a_message_walked_across_the_timer_pass_is_answered_once() {
     let url = format!("http://127.0.0.1:{}", daemon.port);
     let client = DaemonClient::with_files(RidePaths::new(home.path()), url.clone());
 
-    let main = client
-        .agents
-        .create("main", None, None)
-        .await
-        .expect("the agent is created");
-    let main_id = main.record.id.clone();
+    let main = create(&client, "main").await;
+    let main_id = main.id.clone();
     client.select(&main_id);
 
     let mut sides = Vec::new();
     for index in 0..3 {
-        let side = client
-            .agents
-            .create(&format!("side-{index}"), None, None)
-            .await
-            .expect("a side agent is created");
-        sides.push(side.record.id);
+        let side = create(&client, &format!("side-{index}")).await;
+        sides.push(side.id);
     }
 
     // The words the records of the client's copy hold.
-    let records = |home: &std::path::Path, url: &str, main: &str| {
+    let records = |home: &Path, url: &str, main: &str| {
         let home = home.to_path_buf();
         let url = url.to_string();
         let main = main.to_string();
@@ -224,13 +230,7 @@ async fn a_message_walked_across_the_timer_pass_is_answered_once() {
         .collect();
     for words in &sent {
         client
-            .prompts
-            .chat(
-                &main_id,
-                &[ContentBlock::Text {
-                    text: words.clone(),
-                }],
-            )
+            .command_json(json!({ "type": "chat", "agent_id": main_id, "text": words }))
             .await
             .expect("the message is appended");
         tokio::time::sleep(PACE).await;
@@ -305,20 +305,19 @@ async fn a_message_sent_alone_is_answered_once() {
     tokio::spawn(async move { axum::serve(listener, app).await.expect("the stub serves") });
 
     let home = tempfile::tempdir().unwrap();
-    let provider = Provider {
-        endpoint: ProviderConfig {
-            api_type: ApiType::OpenAiChatComplete,
-            base_url: format!("http://{provider_addr}"),
-            api_key: "stub".into(),
-            auth_style: ride_std::AuthStyle::XApiKey,
-        },
-        models: [("stub-model".into(), Model::default())].into(),
-    };
-    let mut config = RideConfig::default();
-    config.providers.insert("stub".into(), provider);
     let daemon = Daemon::new(DaemonConfig {
         home: home.path().to_path_buf(),
-        config,
+        config: json!({
+            "providers": {
+                "stub": {
+                    "apiType": "openai_chat_complete",
+                    "base_url": format!("http://{provider_addr}"),
+                    "api_key": "stub",
+                    "authHeader": "x_api_key",
+                    "models": { "stub-model": {} }
+                }
+            }
+        }),
         port: 0,
         ..DaemonConfig::default()
     })
@@ -327,16 +326,12 @@ async fn a_message_sent_alone_is_answered_once() {
     let url = format!("http://127.0.0.1:{}", daemon.port);
     let client = DaemonClient::with_files(RidePaths::new(home.path()), url.clone());
 
-    let main = client
-        .agents
-        .create("main", None, None)
-        .await
-        .expect("the agent is created");
-    let main_id = main.record.id.clone();
+    let main = create(&client, "main").await;
+    let main_id = main.id.clone();
     client.select(&main_id);
     tokio::time::sleep(Duration::from_millis(300)).await;
 
-    let records = |home: &std::path::Path, url: &str, main: &str| {
+    let records = |home: &Path, url: &str, main: &str| {
         let home = home.to_path_buf();
         let url = url.to_string();
         let main = main.to_string();
@@ -349,8 +344,7 @@ async fn a_message_sent_alone_is_answered_once() {
     for index in 0..12 {
         let word = format!("alone-{index:02}");
         client
-            .prompts
-            .chat(&main_id, &[ContentBlock::Text { text: word.clone() }])
+            .command_json(json!({ "type": "chat", "agent_id": main_id, "text": word }))
             .await
             .expect("the message is appended");
         wait_for(

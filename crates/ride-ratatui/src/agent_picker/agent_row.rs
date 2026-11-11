@@ -1,4 +1,4 @@
-use ride_std::agents::{AgentInfo, time_label};
+use ride_kernel::AgentView;
 
 use ratatui::style::Style;
 use ratatui::text::Span;
@@ -9,7 +9,7 @@ use crate::theme::{BG, MUTED_FG, TEXT_FG};
 /// One line of the agent list.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AgentRow {
-    pub agent: AgentInfo,
+    pub agent: AgentView,
 }
 
 pub fn index_after_delete(deleted_idx: Option<usize>, remaining_len: usize) -> Option<usize> {
@@ -29,12 +29,16 @@ impl AgentRow {
     pub fn item(&self) -> Item {
         let text = Style::new().fg(TEXT_FG).bg(BG);
         let muted = Style::new().fg(MUTED_FG).bg(BG);
-        let name = vec![Span::styled(self.agent.record.name.clone(), text)];
-        let mut note = self.agent.state_label().to_string();
-        note = format!("{note} · {}", time_label(self.agent.seen_at));
+        let name = vec![Span::styled(self.agent.name.clone(), text)];
+        let note = format!("{} · {}", self.agent.state_label, self.agent.time_label);
         let mut rows = vec![Row::new(name).right(vec![Span::styled(note, muted)])];
 
-        let Some(description) = self.agent.description() else {
+        let Some(description) = self
+            .agent
+            .description
+            .as_deref()
+            .filter(|d| !d.trim().is_empty())
+        else {
             return rows;
         };
         rows.push(Row::new(vec![Span::styled(description.to_string(), text)]));
@@ -45,36 +49,22 @@ impl AgentRow {
 #[cfg(test)]
 pub(crate) mod fixtures {
     use super::*;
-    use ride_std::Status;
-    use ride_std::store::model::agents;
 
-    pub fn agent(id: &str, status: Status) -> AgentInfo {
-        AgentInfo {
-            record: agents::Model {
-                id: id.into(),
-                name: id.into(),
-                model: Some("test-model".into()),
-                effort: None,
-                created_at: chrono::DateTime::from_timestamp_millis(0).unwrap().into(),
-                parent_id: None,
-                description: None,
-                avatar: None,
-                role: agents::AGENT_ROLE.into(),
-                story_id: None,
-                archived: false,
-            },
-            // A listing's `busy` is the status' own shape said as one flag,
-            // which is how the daemon makes one: a fixture that named a
-            // running status and left this false would be a row no daemon
-            // could send.
-            busy: status.is_busy(),
-            status,
-            failed: None,
-            interrupted: false,
-            usage_parts: Vec::new(),
-            context_label: None,
-            seen_at: Default::default(),
+    pub fn agent(id: &str, state_label: &str) -> AgentView {
+        let busy = matches!(state_label, "answering" | "compacting");
+        AgentView {
+            id: id.into(),
+            name: id.into(),
+            model: Some("test-model".into()),
+            effort: None,
+            description: None,
+            parent_id: None,
+            state_label: state_label.into(),
+            time_label: "just now".into(),
             status_label: String::new(),
+            busy,
+            interrupted: state_label == "interrupted",
+            failed: (state_label == "failed").then(|| "down".into()),
         }
     }
 }
@@ -83,9 +73,7 @@ pub(crate) mod fixtures {
 mod tests {
     use super::fixtures::agent;
     use super::*;
-    use ride_std::Status;
 
-    /// Each row as its left side, then ` | ` and its right side.
     fn rows_text(item: &Item) -> Vec<String> {
         let text =
             |spans: &[Span<'_>]| -> String { spans.iter().map(|s| s.content.as_ref()).collect() };
@@ -94,7 +82,7 @@ mod tests {
             .collect()
     }
 
-    fn row(agent: AgentInfo) -> AgentRow {
+    fn row(agent: AgentView) -> AgentRow {
         AgentRow { agent }
     }
 
@@ -109,9 +97,8 @@ mod tests {
 
     #[test]
     fn an_agent_shows_when_and_its_description() {
-        let mut a = agent("alice", Status::Failed("down".into()));
-        a.seen_at = chrono::Utc::now();
-        a.record.description = Some("fix the bug".into());
+        let mut a = agent("alice", "failed");
+        a.description = Some("fix the bug".into());
         let rows = rows_text(&row(a).item());
         assert!(rows[0].starts_with("alice | failed · "), "{rows:?}");
         assert_eq!(rows[1], "fix the bug | ");
@@ -119,7 +106,7 @@ mod tests {
 
     #[test]
     fn an_agent_with_no_description_is_one_row() {
-        let item = row(agent("alice", Status::Idle)).item();
+        let item = row(agent("alice", "idle")).item();
         let rows = rows_text(&item);
         assert_eq!(rows.len(), 1);
         assert!(rows[0].starts_with("alice | idle · "), "{rows:?}");

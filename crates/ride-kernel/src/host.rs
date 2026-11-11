@@ -7,7 +7,11 @@
 //! bridges inbound Axum HTTP/WebSocket traffic onto `"http.handle"` and
 //! `"http.ws"`.
 
-use crate::wasm::{Bus, BusModule, Capability, Frame, ModuleManifest, Orchestrator, WasmRuntime};
+pub use crate::wasm::ResourceSnapshot;
+use crate::wasm::{
+    Bus, BusModule, Capability, ClientFailure, Frame, ModuleManifest, ModuleTarget, Orchestrator,
+    WasmRuntime,
+};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::ws::{Message, WebSocketUpgrade};
@@ -41,15 +45,6 @@ pub const PING_EVERY: Duration = Duration::from_secs(10);
 pub const QUIET_AFTER: Duration = Duration::from_secs(30);
 
 // ---- Resource telemetry ----
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Default)]
-pub struct ResourceSnapshot {
-    pub pid: u32,
-    pub process_cpu_pct: f32,
-    pub process_mem_bytes: u64,
-    pub host_cpu_pct: f32,
-    pub host_mem_used_bytes: u64,
-}
 
 pub struct ResourceSampler {
     sys: System,
@@ -150,6 +145,20 @@ pub struct WireWsOpen {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WireWsConnect {
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WireSysEnv {
+    pub cwd: String,
+    pub os: String,
+    pub arch: String,
+    pub machine_code: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WireBashRequest {
     pub command: String,
     pub timeout_ms: u64,
@@ -165,11 +174,29 @@ pub struct WireStdioRequest {
     pub cwd: PathBuf,
 }
 
-// ---- Outbound HTTP & SSE Host Module ----
+// ---- Outbound HTTP, SSE & WebSocket Host Module ----
+
+type PostStreams = Arc<
+    Mutex<
+        std::collections::HashMap<
+            String,
+            (
+                mpsc::Sender<Result<bytes::Bytes, std::io::Error>>,
+                tokio::sync::oneshot::Receiver<Result<(u16, Vec<u8>), String>>,
+            ),
+        >,
+    >,
+>;
+
+type WsOutbounds = Arc<Mutex<std::collections::HashMap<String, mpsc::Sender<String>>>>;
 
 #[derive(Clone)]
 pub struct HttpHostModule {
+    target: ModuleTarget,
     client: reqwest::Client,
+    socket: ClientSocket,
+    post_streams: PostStreams,
+    ws_outbounds: WsOutbounds,
 }
 
 impl Default for HttpHostModule {
@@ -180,27 +207,52 @@ impl Default for HttpHostModule {
 
 impl HttpHostModule {
     pub fn new() -> Self {
+        Self::for_target(ModuleTarget::Kernel)
+    }
+
+    pub fn for_client() -> Self {
+        Self::for_target(ModuleTarget::Client)
+    }
+
+    pub fn for_target(target: ModuleTarget) -> Self {
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(30))
             .read_timeout(Duration::from_secs(120))
             .pool_max_idle_per_host(0)
             .build()
             .expect("static reqwest client builds");
-        Self { client }
+        Self {
+            target,
+            client,
+            socket: ClientSocket::new(),
+            post_streams: Arc::default(),
+            ws_outbounds: Arc::default(),
+        }
     }
 }
 
 impl BusModule for HttpHostModule {
     fn manifest(&self) -> ModuleManifest {
-        ModuleManifest::new("ride-kernel-http").with_capabilities([
-            Capability::service("http.sse"),
-            Capability::service("http.sse.stream"),
-            Capability::service("http.fetch"),
-        ])
+        ModuleManifest::new("ride-kernel-http")
+            .with_target(self.target)
+            .with_capabilities([
+                Capability::service("http.sse"),
+                Capability::service("http.sse.stream"),
+                Capability::service("http.fetch"),
+                Capability::service("http.stream.open"),
+                Capability::service("http.stream.chunk"),
+                Capability::service("http.stream.end"),
+                Capability::service("ws.open"),
+                Capability::service("ws.send"),
+                Capability::service("ws.close"),
+            ])
     }
 
     fn call(&self, _bus: &Bus, target: &str, input: Frame) -> BoxFuture<'_, Result<Frame, String>> {
         let client = self.client.clone();
+        let socket = self.socket.clone();
+        let post_streams = self.post_streams.clone();
+        let ws_outbounds = self.ws_outbounds.clone();
         let target = target.to_string();
         Box::pin(async move {
             match target.as_str() {
@@ -257,6 +309,83 @@ impl BusModule for HttpHostModule {
                         },
                     )
                 }
+                "http.stream.open" => {
+                    let req: WireHttpRequest = input.decode()?;
+                    let stream_id = Uuid::new_v4().to_string();
+                    let (tx, rx) = mpsc::channel::<Result<bytes::Bytes, std::io::Error>>(64);
+                    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+                    let url = req.path;
+                    let headers = req.headers;
+                    tokio::spawn(async move {
+                        let body_stream = futures::stream::unfold(rx, |mut rx| async move {
+                            let chunk = rx.recv().await?;
+                            Some((chunk, rx))
+                        })
+                        .boxed();
+                        let _ = done_tx.send(socket.post_stream(&url, &headers, body_stream).await);
+                    });
+                    post_streams
+                        .lock()
+                        .expect("post_streams lock")
+                        .insert(stream_id.clone(), (tx, done_rx));
+                    Ok(Frame::new(stream_id, Vec::new()))
+                }
+                "http.stream.chunk" => {
+                    let tx = post_streams
+                        .lock()
+                        .expect("post_streams lock")
+                        .get(&input.head)
+                        .map(|(tx, _)| tx.clone());
+                    let Some(tx) = tx else {
+                        return Err("stream closed".into());
+                    };
+                    tx.send(Ok(bytes::Bytes::from(input.body)))
+                        .await
+                        .map_err(|_| "stream receiver dropped".to_string())?;
+                    Ok(Frame::empty())
+                }
+                "http.stream.end" => {
+                    let removed = post_streams
+                        .lock()
+                        .expect("post_streams lock")
+                        .remove(&input.head);
+                    let Some((tx, done_rx)) = removed else {
+                        return Err("stream not found".into());
+                    };
+                    drop(tx);
+                    let (status, bytes) = done_rx
+                        .await
+                        .map_err(|_| "stream task cancelled".to_string())??;
+                    Frame::json(
+                        &status.to_string(),
+                        &WireHttpResponse {
+                            status,
+                            headers: Vec::new(),
+                            body_b64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+                        },
+                    )
+                }
+                "ws.send" => {
+                    let tx = ws_outbounds
+                        .lock()
+                        .expect("ws_outbounds lock")
+                        .get(&input.head)
+                        .cloned();
+                    let Some(tx) = tx else {
+                        return Err("socket closed".into());
+                    };
+                    let text = String::from_utf8(input.body).map_err(|e| e.to_string())?;
+                    tx.try_send(text)
+                        .map_err(|_| "socket send buffer full or closed".to_string())?;
+                    Ok(Frame::empty())
+                }
+                "ws.close" => {
+                    ws_outbounds
+                        .lock()
+                        .expect("ws_outbounds lock")
+                        .remove(&input.head);
+                    Ok(Frame::empty())
+                }
                 other => Err(format!("unknown http host service `{other}`")),
             }
         })
@@ -269,6 +398,8 @@ impl BusModule for HttpHostModule {
         input: Frame,
     ) -> BoxFuture<'_, Result<BoxStream<'static, Result<Frame, String>>, String>> {
         let client = self.client.clone();
+        let socket = self.socket.clone();
+        let ws_outbounds = self.ws_outbounds.clone();
         let target = target.to_string();
         Box::pin(async move {
             match target.as_str() {
@@ -295,6 +426,48 @@ impl BusModule for HttpHostModule {
                     };
                     Ok(Box::pin(stream) as BoxStream<'static, Result<Frame, String>>)
                 }
+                "ws.open" => {
+                    let req: WireWsConnect = input.decode()?;
+                    let (mut inbound, egress) = socket
+                        .connect_ws(&req.url, &req.headers)
+                        .await
+                        .map_err(|(status, msg)| match status {
+                            Some(code) => format!("{code}:{msg}"),
+                            None => msg,
+                        })?;
+                    let ws_id = Uuid::new_v4().to_string();
+                    ws_outbounds
+                        .lock()
+                        .expect("ws_outbounds lock")
+                        .insert(ws_id.clone(), egress);
+                    struct WsDropGuard {
+                        id: String,
+                        map: WsOutbounds,
+                    }
+                    impl Drop for WsDropGuard {
+                        fn drop(&mut self) {
+                            self.map.lock().expect("ws_outbounds lock").remove(&self.id);
+                        }
+                    }
+                    let guard = WsDropGuard {
+                        id: ws_id.clone(),
+                        map: ws_outbounds,
+                    };
+                    let stream = async_stream::stream! {
+                        let _guard = guard;
+                        yield Ok(Frame::new("open", ws_id.into_bytes()));
+                        while let Some(item) = inbound.next().await {
+                            match item {
+                                Ok(text) => yield Ok(Frame::new("text", text.into_bytes())),
+                                Err(err) => {
+                                    yield Ok(Frame::new("err", err.into_bytes()));
+                                    break;
+                                }
+                            }
+                        }
+                    };
+                    Ok(Box::pin(stream) as BoxStream<'static, Result<Frame, String>>)
+                }
                 other => Err(format!("unknown http host stream `{other}`")),
             }
         })
@@ -304,6 +477,7 @@ impl BusModule for HttpHostModule {
 // ---- OS / Process / Telemetry Host Module ----
 
 pub struct SysHostModule {
+    target: ModuleTarget,
     sampler: Arc<Mutex<ResourceSampler>>,
 }
 
@@ -315,7 +489,16 @@ impl Default for SysHostModule {
 
 impl SysHostModule {
     pub fn new() -> Self {
+        Self::for_target(ModuleTarget::Kernel)
+    }
+
+    pub fn for_client() -> Self {
+        Self::for_target(ModuleTarget::Client)
+    }
+
+    pub fn for_target(target: ModuleTarget) -> Self {
         Self {
+            target,
             sampler: Arc::new(Mutex::new(ResourceSampler::new())),
         }
     }
@@ -323,13 +506,18 @@ impl SysHostModule {
 
 impl BusModule for SysHostModule {
     fn manifest(&self) -> ModuleManifest {
-        ModuleManifest::new("ride-kernel-sys").with_capabilities([
-            Capability::service("sys.sleep"),
-            Capability::service("sys.info"),
-            Capability::service("sys.machine_code"),
-            Capability::service("sys.bash"),
-            Capability::service("sys.stdio"),
-        ])
+        ModuleManifest::new("ride-kernel-sys")
+            .with_target(self.target)
+            .with_capabilities([
+                Capability::service("sys.sleep"),
+                Capability::service("sys.info"),
+                Capability::service("sys.machine_code"),
+                Capability::service("sys.env"),
+                Capability::service("sys.bash"),
+                Capability::service("sys.stdio"),
+                Capability::service("daemon.embedded"),
+                Capability::service("daemon.running_url"),
+            ])
     }
 
     fn call(&self, _bus: &Bus, target: &str, input: Frame) -> BoxFuture<'_, Result<Frame, String>> {
@@ -338,7 +526,12 @@ impl BusModule for SysHostModule {
         Box::pin(async move {
             match target.as_str() {
                 "sys.sleep" => {
-                    let ms: u64 = input.head.parse().unwrap_or(0);
+                    let ms: u64 = input
+                        .head
+                        .parse()
+                        .ok()
+                        .or_else(|| std::str::from_utf8(&input.body).ok()?.parse().ok())
+                        .unwrap_or(0);
                     if ms > 0 {
                         tokio::time::sleep(Duration::from_millis(ms)).await;
                     }
@@ -352,6 +545,37 @@ impl BusModule for SysHostModule {
                     "sys.machine_code",
                     host_machine_code().into_bytes(),
                 )),
+                "sys.env" => Frame::json(
+                    "sys.env",
+                    &WireSysEnv {
+                        cwd: std::env::current_dir()
+                            .map(|d| d.display().to_string())
+                            .unwrap_or_default(),
+                        os: std::env::consts::OS.into(),
+                        arch: std::env::consts::ARCH.into(),
+                        machine_code: host_machine_code(),
+                    },
+                ),
+                "daemon.embedded" => {
+                    let paths = if input.head.is_empty() {
+                        RidePaths::default()
+                    } else {
+                        RidePaths::new(input.head)
+                    };
+                    let url = Daemon::embedded_in(&paths)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    Ok(Frame::new("daemon.embedded", url.into_bytes()))
+                }
+                "daemon.running_url" => {
+                    let paths = if input.head.is_empty() {
+                        RidePaths::default()
+                    } else {
+                        RidePaths::new(input.head)
+                    };
+                    let url = Daemon::running_url(&paths).unwrap_or_default();
+                    Ok(Frame::new("daemon.running_url", url.into_bytes()))
+                }
                 other => Err(format!("unknown sys host service `{other}`")),
             }
         })
@@ -380,7 +604,19 @@ impl BusModule for SysHostModule {
     }
 }
 
+static DECLARED_MACHINE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+pub fn declare_machine(identifier: impl Into<String>) {
+    let identifier = identifier.into().trim().to_string();
+    if !identifier.is_empty() {
+        let _ = DECLARED_MACHINE.set(identifier);
+    }
+}
+
 pub fn host_machine_code() -> String {
+    if let Some(declared) = DECLARED_MACHINE.get() {
+        return fold_machine_id(declared);
+    }
     #[cfg(target_os = "macos")]
     let raw = std::process::Command::new("ioreg")
         .args(["-rd1", "-c", "IOPlatformExpertDevice"])
@@ -417,8 +653,12 @@ pub fn host_machine_code() -> String {
     else {
         return String::new();
     };
+    fold_machine_id(&trimmed)
+}
+
+fn fold_machine_id(raw: &str) -> String {
     let mut hash: u128 = 0x6c62272e07bb014262b821756295c58d;
-    for b in trimmed.as_bytes() {
+    for b in raw.as_bytes() {
         hash ^= u128::from(*b);
         hash = hash.wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b);
     }
@@ -721,6 +961,448 @@ pub fn boot_wasm_orchestrator(wasm_bytes: &[u8]) -> Result<Orchestrator, String>
         .with_module(HttpHostModule::new())
         .with_module(SysHostModule::new())
         .with_module(module))
+}
+
+/// Boots a `ModuleTarget::Client` [`Orchestrator`] hosting `wasm_bytes`
+/// alongside client-targeted [`HttpHostModule`] and [`SysHostModule`].
+pub fn boot_client_orchestrator(wasm_bytes: &[u8]) -> Result<Orchestrator, String> {
+    let wasm = global_wasm_runtime()?;
+    let module = wasm.load_module_for(ModuleTarget::Client, wasm_bytes)?;
+    Ok(Orchestrator::for_client()
+        .with_module(HttpHostModule::for_client())
+        .with_module(SysHostModule::for_client())
+        .with_module(module))
+}
+
+// ---- Workspace Paths, URL Helpers & Native Wasm Daemon Launcher ----
+
+pub const DEFAULT_PORT: u16 = 17433;
+
+pub fn local_url(port: u16) -> String {
+    format!("http://127.0.0.1:{port}")
+}
+
+pub fn is_loopback(typed: &str) -> bool {
+    let Ok(url) = url::Url::parse(typed) else {
+        return false;
+    };
+    matches!(
+        url.host_str(),
+        Some("127.0.0.1" | "localhost" | "::1" | "[::1]")
+    )
+}
+
+pub fn daemon_url(typed: &str) -> Result<String, String> {
+    let typed = typed.trim().trim_end_matches('/');
+    if typed.is_empty() {
+        return Err("The URL is empty.".into());
+    }
+    let url = if typed.contains("://") {
+        typed.to_string()
+    } else {
+        let host = typed
+            .split('/')
+            .next()
+            .unwrap_or_default()
+            .split(':')
+            .next()
+            .unwrap_or_default();
+        let scheme = if is_local_host(host) { "http" } else { "https" };
+        format!("{scheme}://{typed}")
+    };
+    let parsed = url::Url::parse(&url).map_err(|e| format!("Not a URL: {e}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("The URL must start with http:// or https://".into());
+    }
+    if parsed.host_str().is_none_or(str::is_empty) {
+        return Err("The URL has no host.".into());
+    }
+    Ok(url)
+}
+
+fn is_local_host(host: &str) -> bool {
+    if matches!(host, "localhost" | "::1" | "[::1]") || host.starts_with("127.") {
+        return true;
+    }
+    let octets: Option<Vec<u8>> = host.split('.').map(|part| part.parse().ok()).collect();
+    match octets.as_deref() {
+        Some([10, ..]) => true,
+        Some([192, 168, ..]) => true,
+        Some([172, second, ..]) if (16..=31).contains(second) => true,
+        _ => false,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RidePaths {
+    root: PathBuf,
+}
+
+impl Default for RidePaths {
+    fn default() -> Self {
+        Self::new(default_home_dir().join(".ride"))
+    }
+}
+
+fn default_home_dir() -> PathBuf {
+    #[cfg(target_os = "android")]
+    if let Some(dir) = android_files_dir() {
+        return dir;
+    }
+    if let Ok(base) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
+        return PathBuf::from(base);
+    }
+    PathBuf::from(".")
+}
+
+#[cfg(target_os = "android")]
+fn android_files_dir() -> Option<PathBuf> {
+    let cmdline = std::fs::read("/proc/self/cmdline").ok()?;
+    let end = cmdline
+        .iter()
+        .position(|&b| b == 0)
+        .unwrap_or(cmdline.len());
+    let proc_name = std::str::from_utf8(&cmdline[..end]).ok()?.trim();
+    let pkg = proc_name.split(':').next()?.trim();
+    if pkg.is_empty() || pkg.contains('/') {
+        return None;
+    }
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let uid: u32 = status
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("Uid:")?
+                .split_whitespace()
+                .next()?
+                .parse()
+                .ok()
+        })
+        .unwrap_or(0);
+    let user = uid / 100_000;
+    for base in [
+        PathBuf::from(format!("/data/user/{user}/{pkg}")),
+        PathBuf::from(format!("/data/data/{pkg}")),
+    ] {
+        if base.exists() {
+            let files = base.join("files");
+            let _ = std::fs::create_dir_all(&files);
+            return Some(files);
+        }
+    }
+    None
+}
+
+impl RidePaths {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn daemon_lock(&self) -> PathBuf {
+        self.root.join("daemon.lock")
+    }
+
+    pub fn daemon_holder(&self) -> PathBuf {
+        self.root.join("daemon.json")
+    }
+
+    pub fn config(&self) -> PathBuf {
+        self.root.join("config.json")
+    }
+
+    pub fn cache(&self) -> PathBuf {
+        self.root.join("cache")
+    }
+
+    pub fn jwt_key(&self) -> PathBuf {
+        self.root.join("jwt-key")
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DaemonConfig {
+    pub home: PathBuf,
+    #[serde(default = "default_config_object")]
+    pub config: Value,
+    pub bind: std::net::IpAddr,
+    pub port: u16,
+    #[serde(default)]
+    pub remote_secret: Option<String>,
+}
+
+fn default_config_object() -> Value {
+    serde_json::json!({})
+}
+
+impl Default for DaemonConfig {
+    fn default() -> Self {
+        Self {
+            home: RidePaths::default().root().to_path_buf(),
+            config: default_config_object(),
+            bind: std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
+            port: DEFAULT_PORT,
+            remote_secret: None,
+        }
+    }
+}
+
+impl DaemonConfig {
+    pub fn load(home: PathBuf) -> Result<Self, DaemonError> {
+        let paths = RidePaths::new(home.clone());
+        let path = paths.config();
+        let (config, remote_secret) = match std::fs::read_to_string(&path) {
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                let default_body = "{\n  \"providers\": {}\n}\n";
+                std::fs::create_dir_all(&home)?;
+                std::fs::write(&path, default_body)?;
+                (serde_json::json!({ "providers": {} }), None)
+            }
+            Err(err) => return Err(DaemonError::Io(err)),
+            Ok(raw) => {
+                let stripped = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+                let mut val: Value =
+                    serde_json::from_str(stripped).map_err(|e| DaemonError::ConfigParse {
+                        path: path.clone(),
+                        message: e.to_string(),
+                    })?;
+                let secret = val
+                    .as_object_mut()
+                    .and_then(|obj| obj.remove("remote_secret"))
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .filter(|s| !s.is_empty());
+                (val, secret)
+            }
+        };
+        Ok(Self {
+            home,
+            config,
+            remote_secret,
+            ..Self::default()
+        })
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DaemonError {
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+
+    #[error(
+        "ride daemon is already running{}; stop it first",
+        .0.map(|pid| format!(" (pid {pid})")).unwrap_or_default()
+    )]
+    AlreadyRunning(Option<u32>),
+
+    #[error("invalid {}: {message}", .path.display())]
+    ConfigParse { path: PathBuf, message: String },
+
+    #[error("failed to bind {addr}: {message}")]
+    Bind { addr: SocketAddr, message: String },
+
+    #[error("wasm runtime error: {0}")]
+    Wasm(String),
+}
+
+impl From<DaemonError> for ClientFailure {
+    fn from(err: DaemonError) -> Self {
+        match err {
+            DaemonError::ConfigParse { path, message } => {
+                ClientFailure::new("config_parse", message).with_detail(path.display().to_string())
+            }
+            DaemonError::Bind { addr, message } => {
+                ClientFailure::new("daemon_bind", message).with_detail(addr.to_string())
+            }
+            DaemonError::AlreadyRunning(pid) => {
+                let msg = err.to_string();
+                let failure = ClientFailure::new("daemon_running", msg);
+                match pid {
+                    Some(pid) => failure.with_detail(pid.to_string()),
+                    None => failure,
+                }
+            }
+            DaemonError::Wasm(message) => ClientFailure::new("daemon_wasm", message),
+            DaemonError::Io(source) => ClientFailure::new("daemon_io", source.to_string()),
+        }
+    }
+}
+
+pub fn find_ride_std_wasm(home: Option<&Path>) -> Result<Vec<u8>, String> {
+    let mut candidates = Vec::new();
+    if let Some(explicit) = std::env::var_os("RIDE_STD_WASM") {
+        candidates.push(PathBuf::from(explicit));
+    }
+    if let Some(home) = home {
+        candidates.push(home.join("bundle/kernel/ride_std.wasm"));
+        candidates.push(home.join("modules/ride_std.wasm"));
+    }
+    let default_home = RidePaths::default();
+    candidates.push(default_home.root().join("bundle/kernel/ride_std.wasm"));
+    candidates.push(default_home.root().join("modules/ride_std.wasm"));
+    if let Some(workspace_root) = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+    {
+        candidates.push(workspace_root.join("target/wasm32-wasip2/release/ride_std.wasm"));
+        candidates.push(workspace_root.join("target/wasm32-wasip2/debug/ride_std.wasm"));
+    }
+    for path in &candidates {
+        if let Ok(bytes) = std::fs::read(path) {
+            return Ok(bytes);
+        }
+    }
+    Err(format!(
+        "ride_std.wasm not found in any candidate path ({candidates:?}); run `cargo build --release -p ride-std --target wasm32-wasip2` first"
+    ))
+}
+
+/// Cached process-wide bytes of `ride_std.wasm` so multiple `Daemon` and
+/// `KernelClient` Wasm instances never re-read 12 MiB from disk.
+pub fn ride_std_wasm_bytes(home: Option<&Path>) -> Result<&'static [u8], String> {
+    static CACHED: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    if let Some(bytes) = CACHED.get() {
+        return Ok(bytes.as_slice());
+    }
+    let bytes = find_ride_std_wasm(home)?;
+    Ok(CACHED.get_or_init(|| bytes).as_slice())
+}
+
+#[derive(Serialize, Deserialize)]
+struct Holder {
+    pid: u32,
+    url: Option<String>,
+}
+
+/// Native daemon process claim and Wasm server host.
+pub struct Daemon {
+    /// Server handle is declared BEFORE `_claim` so dropping `Daemon` aborts the
+    /// HTTP/Wasm server before releasing the `daemon.lock` file lock.
+    server: HostedWasmServer,
+    _claim: File,
+    pub port: u16,
+}
+
+impl Daemon {
+    pub async fn new(config: DaemonConfig) -> Result<Self, DaemonError> {
+        let paths = RidePaths::new(config.home.clone());
+        let claim = Self::acquire_claim(&paths)?;
+        std::fs::create_dir_all(paths.root())?;
+
+        let wasm_bytes = ride_std_wasm_bytes(Some(paths.root())).map_err(DaemonError::Wasm)?;
+        let addr = SocketAddr::new(config.bind, config.port);
+        let init_json = serde_json::to_vec(&serde_json::json!({
+            "config": config,
+            "machine_code": host_machine_code(),
+            "host_os": std::env::consts::OS,
+            "host_arch": std::env::consts::ARCH,
+        }))
+        .map_err(|e| DaemonError::Wasm(e.to_string()))?;
+
+        let server = serve_wasm_daemon(&wasm_bytes, Frame::new("workspace.open", init_json), addr)
+            .await
+            .map_err(|err| {
+                if err.starts_with("bind ") {
+                    DaemonError::Bind { addr, message: err }
+                } else {
+                    DaemonError::Wasm(err)
+                }
+            })?;
+
+        let port = server.port;
+        Self::record(&paths.daemon_holder(), Some(&local_url(port)));
+        Ok(Self {
+            server,
+            _claim: claim,
+            port,
+        })
+    }
+
+    pub fn orchestrator(&self) -> &Orchestrator {
+        &self.server.orchestrator
+    }
+
+    pub fn running_url(paths: &RidePaths) -> Option<String> {
+        if is_file_locked(&paths.daemon_lock()) {
+            Self::read_holder(&paths.daemon_holder())?.url
+        } else {
+            None
+        }
+    }
+
+    pub async fn embedded() -> Result<String, DaemonError> {
+        Self::embedded_in(&RidePaths::default()).await
+    }
+
+    pub async fn embedded_in(paths: &RidePaths) -> Result<String, DaemonError> {
+        static EMBEDDED: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let _guard = EMBEDDED.lock().await;
+        if let Some(url) = Self::running_url(paths) {
+            return Ok(url);
+        }
+        let mut config = DaemonConfig::load(paths.root().to_path_buf())?;
+        if let Some(port) = Self::last_port(paths) {
+            config.port = port;
+        }
+        let started = match Self::new(config.clone()).await {
+            Err(DaemonError::Bind { .. }) if config.port != DEFAULT_PORT => {
+                Self::new(DaemonConfig {
+                    port: DEFAULT_PORT,
+                    ..config
+                })
+                .await
+            }
+            other => other,
+        };
+        match started {
+            Ok(daemon) => {
+                let url = local_url(daemon.port);
+                std::mem::forget(daemon);
+                Ok(url)
+            }
+            Err(DaemonError::AlreadyRunning(_)) => {
+                if let Some(url) = Self::running_url(paths) {
+                    return Ok(url);
+                }
+                Err(DaemonError::AlreadyRunning(None))
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    fn last_port(paths: &RidePaths) -> Option<u16> {
+        let url = Self::read_holder(&paths.daemon_holder())?.url?;
+        url.rsplit_once(':')?.1.parse().ok()
+    }
+
+    fn acquire_claim(paths: &RidePaths) -> Result<File, DaemonError> {
+        std::fs::create_dir_all(paths.root())?;
+        match acquire_exclusive_lock(&paths.daemon_lock())? {
+            Ok(claim) => {
+                let _ = std::fs::remove_file(paths.daemon_holder());
+                Ok(claim)
+            }
+            Err(()) => {
+                let pid = Self::read_holder(&paths.daemon_holder()).map(|h| h.pid);
+                Err(DaemonError::AlreadyRunning(pid))
+            }
+        }
+    }
+
+    fn record(path: &Path, url: Option<&str>) {
+        let holder = Holder {
+            pid: std::process::id(),
+            url: url.map(str::to_string),
+        };
+        if let Ok(body) = serde_json::to_string(&holder) {
+            let _ = std::fs::write(path, body);
+        }
+    }
+
+    fn read_holder(path: &Path) -> Option<Holder> {
+        serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+    }
 }
 
 #[derive(Clone)]

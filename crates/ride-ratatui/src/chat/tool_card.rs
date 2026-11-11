@@ -1,6 +1,6 @@
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ride_std::view::ChatPart;
+use ride_kernel::ChatPart;
 
 use unicode_width::UnicodeWidthStr;
 

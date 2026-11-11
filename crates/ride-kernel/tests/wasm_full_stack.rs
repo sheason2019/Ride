@@ -15,11 +15,7 @@ use axum::extract::State;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
-use ride_std::config::{Model, Provider, RideConfig};
-use ride_std::{
-    ApiType, AuthStyle, ContentBlock, Daemon, DaemonClient, DaemonConfig, Prompt, ProviderConfig,
-    RidePaths, Role, Status,
-};
+use ride_kernel::{Daemon, DaemonClient, DaemonConfig};
 use serde_json::{Value, json};
 
 #[derive(Clone)]
@@ -123,6 +119,17 @@ fn finish(reason: &str) -> String {
     json!({ "choices": [{ "index": 0, "delta": {}, "finish_reason": reason }] }).to_string()
 }
 
+fn words(content: &Value) -> String {
+    content
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|block| block["type"] == json!("text"))
+        .filter_map(|block| block["text"].as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[tokio::test]
 async fn ride_std_wasm_runs_full_workspace_ai_agent_and_tools_on_ride_kernel() {
     let home = tempfile::tempdir().unwrap();
@@ -141,23 +148,21 @@ async fn ride_std_wasm_runs_full_workspace_ai_agent_and_tools_on_ride_kernel() {
     let provider_addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-    let mut ride_cfg = RideConfig::default();
-    ride_cfg.providers.insert(
-        "mock".into(),
-        Provider {
-            endpoint: ProviderConfig {
-                api_type: ApiType::OpenAiChatComplete,
-                base_url: format!("http://{provider_addr}"),
-                api_key: "secret-key".into(),
-                auth_style: AuthStyle::Bearer,
-            },
-            models: [("wasm-model".into(), Model::default())].into(),
-        },
-    );
+    let config = json!({
+        "providers": {
+            "mock": {
+                "apiType": "openai_chat_complete",
+                "base_url": format!("http://{provider_addr}"),
+                "api_key": "secret-key",
+                "authHeader": "bearer",
+                "models": { "wasm-model": {} },
+            }
+        }
+    });
 
     let daemon = Daemon::new(DaemonConfig {
         home: home.path().to_path_buf(),
-        config: ride_cfg,
+        config,
         port: 0,
         remote_secret: Some("remote-pass".into()),
         ..DaemonConfig::default()
@@ -174,40 +179,46 @@ async fn ride_std_wasm_runs_full_workspace_ai_agent_and_tools_on_ride_kernel() {
     let client = DaemonClient::with_token(url.clone(), token);
 
     let created = client
-        .agents
-        .create("wasm-worker", Some("wasm-model"), None)
+        .command_json(json!({
+            "type": "create_agent",
+            "name": "wasm-worker",
+            "model": "wasm-model",
+        }))
         .await
         .expect("create agent inside Wasm");
-    let agent_id = created.record.id.clone();
+    let agent_id = created["raw"]["id"].as_str().expect("an id").to_string();
 
     client.select(&agent_id);
     tokio::time::sleep(Duration::from_millis(200)).await;
 
     client
-        .prompts
-        .chat(
-            &agent_id,
-            &[ContentBlock::Text {
-                text: "run tools via wasm".into(),
-            }],
-        )
+        .command_json(json!({
+            "type": "chat",
+            "agent_id": agent_id,
+            "text": "run tools via wasm",
+        }))
         .await
         .expect("append prompt to Loro inbox");
 
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        if let Some(view) = client.prompts.view_of(&agent_id) {
-            let entries = view.entries();
-            let completed = view.state() == Some(Status::Idle)
-                && entries.iter().any(|rec| match &rec.prompt {
-                    Prompt::Provider(p) if p.role == Role::Assistant => p.content.iter().any(
-                        |b| matches!(b, ContentBlock::Text { text } if text.contains("wasm end-to-end complete")),
-                    ),
-                    _ => false,
+        let doc = client
+            .command_json(json!({ "type": "inspect_doc", "agent_id": agent_id }))
+            .await
+            .expect("the document opens");
+        let completed = doc["state_label"] == json!("idle")
+            && doc["entries"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|record| {
+                    let prompt = &record["prompt"];
+                    prompt["kind"] == json!("provider")
+                        && prompt["role"] == json!("assistant")
+                        && words(&prompt["content"]).contains("wasm end-to-end complete")
                 });
-            if completed {
-                break;
-            }
+        if completed {
+            break;
         }
         assert!(
             Instant::now() < deadline,
@@ -230,6 +241,4 @@ async fn ride_std_wasm_runs_full_workspace_ai_agent_and_tools_on_ride_kernel() {
             .is_file(),
         "Loro conversation snapshot persisted by ride_std.wasm"
     );
-
-    let _ = RidePaths::new(home.path());
 }

@@ -1,15 +1,13 @@
-//! The Flutter view's whole Rust side: the daemon client, the streams it
-//! forwards as they are, and the commands a screen sends back. What a screen
-//! draws is shaped in Dart; nothing here folds a stream.
+//! The Flutter view's whole Rust side: the Wasm-backed daemon client, the
+//! streams it forwards as they are, and the commands a screen sends back. What
+//! a screen draws is shaped in Dart; nothing here folds a stream.
 
 use std::sync::{Arc, Mutex};
 
 use crate::frb_generated::StreamSink;
 use flutter_rust_bridge::frb;
-use ride_std::ContentBlock;
-use ride_std::DaemonClient;
-use ride_std::http::ApiError;
-use ride_std::view::{ChatImage, ChatPart, ChatRow, SenderView};
+use futures::StreamExt;
+use ride_kernel::{ChatImage, ChatPart, ChatRow, ClientFailure, DaemonClient, SenderView};
 use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
@@ -44,8 +42,8 @@ impl Failure {
     }
 }
 
-impl From<ride_std::Failure> for Failure {
-    fn from(failure: ride_std::Failure) -> Self {
+impl From<ClientFailure> for Failure {
+    fn from(failure: ClientFailure) -> Self {
         Self {
             code: failure.code,
             message: failure.message,
@@ -55,9 +53,9 @@ impl From<ride_std::Failure> for Failure {
     }
 }
 
-impl From<ApiError> for Failure {
-    fn from(err: ApiError) -> Self {
-        Failure::from(err.failure())
+impl From<ride_kernel::DaemonError> for Failure {
+    fn from(err: ride_kernel::DaemonError) -> Self {
+        Failure::from(ClientFailure::from(err))
     }
 }
 
@@ -122,7 +120,7 @@ pub fn save_pref(name: String, value: String) -> Result<(), Failure> {
 /// them alone. First call wins; call it before the first daemon client.
 #[frb(sync)]
 pub fn declare_machine(identifier: String) {
-    ride_std::declare_machine(identifier);
+    ride_kernel::declare_machine(identifier);
 }
 
 /// Puts `url` at the front of the daemon history; answers it as JSON.
@@ -141,13 +139,13 @@ pub fn forget_daemon(url: String) -> Result<String, Failure> {
 /// machine it names implies.
 #[frb(sync)]
 pub fn daemon_url(raw: String) -> Result<String, Failure> {
-    ride_std::daemon_url(&raw).map_err(Failure::invalid)
+    ride_kernel::daemon_url(&raw).map_err(Failure::invalid)
 }
 
 /// Whether `url` names this machine.
 #[frb(sync)]
 pub fn daemon_is_loopback(url: String) -> bool {
-    ride_std::is_loopback(&url)
+    ride_kernel::is_loopback(&url)
 }
 
 /// The token `url` was last issued, when this client keeps one.
@@ -160,9 +158,7 @@ pub fn daemon_token(url: String) -> Result<Option<String>, Failure> {
 pub async fn start(url: Option<String>, token: Option<String>) -> Result<Gui, Failure> {
     let base = match url {
         Some(url) if !url.is_empty() => url,
-        _ => ride_std::Daemon::embedded()
-            .await
-            .map_err(|err| Failure::from(ride_std::Failure::from(err)))?,
+        _ => ride_kernel::Daemon::embedded().await?,
     };
     let client = match token {
         Some(token) if !token.is_empty() => DaemonClient::with_token(base, token),
@@ -184,13 +180,13 @@ pub async fn start(url: Option<String>, token: Option<String>) -> Result<Gui, Fa
 pub async fn probe(url: String, token: Option<String>) -> Result<(), Failure> {
     DaemonClient::probe(&url, token.as_deref())
         .await
-        .map_err(|err| Failure::from(err.failure()))
+        .map_err(Failure::from)
 }
 
 pub async fn login(url: String, secret: String) -> Result<String, Failure> {
     DaemonClient::login(&url, &secret)
         .await
-        .map_err(|err| Failure::from(err.failure()))
+        .map_err(Failure::from)
 }
 
 impl Gui {
@@ -204,8 +200,7 @@ impl Gui {
         let kept = self
             .inner
             .client
-            .media
-            .path(&context, &path)
+            .media_path(&context, &path)
             .await
             .map_err(Failure::from)?;
         Ok(kept.to_string_lossy().into_owned())
@@ -216,7 +211,7 @@ impl Gui {
     /// bytes are drawn.
     #[frb(sync)]
     pub fn media_size(&self, context: String, path: String) -> Option<Vec<u32>> {
-        let (width, height) = self.inner.client.prompts.held_size(&context, &path)?;
+        let (width, height) = self.inner.client.media_size(&context, &path)?;
         Some(vec![width, height])
     }
 
@@ -236,15 +231,13 @@ impl Gui {
         let narrators = narrators.borrow();
         let in_agents = agents
             .as_ref()
-            .is_some_and(|list| list.iter().any(|info| info.record.id == id));
+            .is_some_and(|list| list.iter().any(|info| info.id == id));
         let in_narrators = narrators
             .as_ref()
-            .is_some_and(|list| list.iter().any(|info| info.record.id == id));
+            .is_some_and(|list| list.iter().any(|info| info.id == id));
         if in_agents || in_narrators {
             return Some(id);
         }
-        // A sub-agent is no top-level listing's row; the selection that
-        // opened it names it instead.
         let sub = self
             .inner
             .sub_selected
@@ -254,7 +247,6 @@ impl Gui {
         if sub.as_deref() == Some(id.as_str()) {
             return Some(id);
         }
-        // Both listings have arrived and neither names it: it is gone.
         if agents.is_some() && narrators.is_some() {
             return None;
         }
@@ -270,10 +262,6 @@ impl Gui {
         if let Ok(mut sub) = self.inner.sub_selected.lock() {
             *sub = None;
         }
-        // The client opens the selected conversation's copy on a spawned
-        // task; a sync call arrives on the UI thread, which has no runtime
-        // of its own.
-        let _runtime = self.inner.handle.enter();
         self.inner.client.select(&id);
     }
 
@@ -281,8 +269,13 @@ impl Gui {
     /// is not in the top-level listing, so the selection carries it, and
     /// answers its listing row for the screen's header.
     pub async fn open_sub_agent(&self, id: String) -> Result<String, Failure> {
-        let info = self.inner.client.agents.get(&id).await?;
-        if info.record.parent_id.is_none() {
+        let res = self
+            .inner
+            .client
+            .command_json(json!({ "type": "get_agent", "id": id }))
+            .await?;
+        let raw = &res["raw"];
+        if raw["parent_id"].is_null() {
             return Err(Failure::invalid("this agent is not a sub-agent"));
         }
         if let Ok(mut selected) = self.inner.selected.lock() {
@@ -291,9 +284,8 @@ impl Gui {
         if let Ok(mut sub) = self.inner.sub_selected.lock() {
             *sub = Some(id.clone());
         }
-        let _runtime = self.inner.handle.enter();
         self.inner.client.select(&id);
-        Ok(serde_json::to_string(&info).expect("an agent is JSON"))
+        Ok(serde_json::to_string(raw).expect("an agent is JSON"))
     }
 
     /// Leaves the open conversation.
@@ -312,59 +304,45 @@ impl Gui {
     /// the same list the daemon refuses a save on.
     #[frb(sync)]
     pub fn config_issues(&self, config: String) -> Result<String, Failure> {
-        let config: ride_std::RideConfig = serde_json::from_str(&config)
-            .map_err(|err| Failure::invalid(format!("config: {err}")))?;
-        serde_json::to_string(&config.issues()).map_err(|err| Failure::invalid(err.to_string()))
+        DaemonClient::config_issues(&config).map_err(Failure::from)
     }
 
     /// Every thinking effort, lowest first: the capability table a form
     /// offers.
     #[frb(sync)]
     pub fn efforts(&self) -> Vec<String> {
-        ride_std::Effort::ALL
-            .iter()
-            .map(|effort| effort.name().to_string())
-            .collect()
+        DaemonClient::meta().efforts.clone()
     }
 
     /// Every wire protocol a provider may name, in the order a form offers
     /// them, and the one a new provider starts on.
     #[frb(sync)]
     pub fn api_types(&self) -> Vec<String> {
-        ride_std::ApiType::ALL
-            .iter()
-            .map(|api| api.name().to_string())
-            .collect()
+        DaemonClient::meta().api_types.clone()
     }
 
     #[frb(sync)]
     pub fn default_api_type(&self) -> String {
-        ride_std::ApiType::default().name().to_string()
+        DaemonClient::meta().default_api_type.clone()
     }
 
     /// Whether `path` is a media path that stays under its owner.
     #[frb(sync)]
     pub fn media_ok(&self, path: String) -> bool {
-        ride_std::is_safe_relative(&path)
+        DaemonClient::is_safe_relative(&path)
     }
 
     /// The kinds a log entry of `scope` may have, in menu order.
     #[frb(sync)]
     pub fn log_kinds(&self, scope: String) -> Result<Vec<String>, Failure> {
-        let kinds = ride_std::LogScope::kinds_for(&scope)
-            .ok_or_else(|| Failure::invalid(format!("unknown log scope `{scope}`")))?;
-        Ok(kinds
-            .into_iter()
-            .map(|kind| kind.as_str().to_string())
-            .collect())
+        DaemonClient::log_kinds(&scope).map_err(Failure::from)
     }
 
     /// The menu items `input`'s command name matches, as JSON: the list a
     /// screen offers while the name is being typed.
     #[frb(sync)]
     pub fn menu_matching(&self, input: String) -> String {
-        let menu = ride_std::commands::Menu::default();
-        serde_json::to_string(&menu.matching(&input)).expect("menu items are JSON")
+        DaemonClient::menu_matching(&input).0
     }
 
     /// The command a submitted line names and which side answers it, as
@@ -372,19 +350,10 @@ impl Gui {
     /// the line is no command line.
     #[frb(sync)]
     pub fn resolve_slash(&self, line: String, selected: u32) -> Option<String> {
-        let menu = ride_std::commands::Menu::default();
-        let answer = menu.answer(&line, selected as usize)?;
-        Some(serde_json::to_string(&answer).expect("an answer is JSON"))
+        DaemonClient::resolve_slash(&line, selected as usize).map(|(raw, _)| raw)
     }
 
     /// How many rows the selected conversation lists.
-    ///
-    /// Read from the copy this client holds, which is the same document the
-    /// daemon serves — the length of its list of prompts, one read. It is not
-    /// told over the stream: a screen that waited to be told would draw
-    /// whatever it was last told, however much the conversation had grown
-    /// since, and a message that told it only when the number *changed* would
-    /// leave it behind for good the first time one of those was missed.
     #[frb(sync)]
     pub fn row_count(&self) -> u32 {
         let history = self.inner.client.history();
@@ -395,19 +364,11 @@ impl Gui {
     }
 
     /// Row `index` of the selected conversation, shaped for a screen.
-    ///
-    /// Nothing about what is unfolded travels here: the document holds every
-    /// thought whole, and which of them a reader has opened is the screen's
-    /// own state, where it already lives.
     #[frb(sync)]
     pub fn row(&self, index: u32) -> Option<RowView> {
         let agent = self.inner.selected.lock().ok()?.clone()?;
-        let history = self.inner.client.history();
-        let held = history.borrow();
-        // The row at that place: a screen asks for the rows it can see, one
-        // place at a time, and each is one read of the document.
-        let id = held.as_ref()?.row_at(index as usize)?.0.id;
-        drop(held);
+        let slot = self.inner.client.slot_at(&agent, index as usize)?;
+        let id = Uuid::parse_str(&slot.id).ok()?;
         Some(RowView {
             client: self.inner.client.clone(),
             agent,
@@ -418,28 +379,28 @@ impl Gui {
     }
 
     /// The live state beside the selected conversation's rows, as JSON: what
-    /// the agent is doing, the inbox, the questions and the running calls. A
-    /// screen asks for it when it is told that half moved.
+    /// the agent is doing, the inbox, the questions and the running calls.
     #[frb(sync)]
     pub fn live_state(&self) -> String {
         let history = self.inner.client.history();
         let held = history.borrow();
-        serde_json::to_string(
-            &held
-                .as_ref()
-                .map(|replica| replica.live_data())
-                .unwrap_or_default(),
-        )
-        .expect("the live state is JSON")
+        match held.as_ref() {
+            Some(replica) if !replica.live_json().is_empty() => replica.live_json().to_string(),
+            _ => json!({
+                "inbox": [],
+                "busy": false,
+                "started": false,
+                "menu": { "items": DaemonClient::meta().menu_items },
+            })
+            .to_string(),
+        }
     }
 
-    /// Story `id`'s bundle, as the daemon exports it: the client writes the
-    /// file, so an export always lands on this device.
+    /// Story `id`'s bundle, as the daemon exports it.
     pub async fn export_story(&self, id: String) -> Result<Vec<u8>, Failure> {
         self.inner
             .client
-            .stories
-            .export(&id)
+            .export_story(&id)
             .await
             .map_err(Failure::from)
     }
@@ -448,29 +409,22 @@ impl Gui {
     pub async fn export_agent(&self, id: String) -> Result<Vec<u8>, Failure> {
         self.inner
             .client
-            .agents
-            .export(&id)
+            .export_agent(&id)
             .await
             .map_err(Failure::from)
     }
 
     /// Imports a bundle's bytes; what it brought, as JSON.
     pub async fn import_bundle(&self, bytes: Vec<u8>) -> Result<String, Failure> {
-        let summary = self.inner.client.bundles.import(bytes).await?;
-        Ok(serde_json::to_string(&summary)?)
+        self.inner
+            .client
+            .import_bundle(bytes)
+            .await
+            .map_err(Failure::from)
     }
 
     /// Every stream the screen draws from, as JSON events: the selected
     /// agent's screen as it moves, and the lists it shows.
-    ///
-    /// A screen that comes back — a hot restart, a page rebuilt, a client
-    /// attached again — calls this once more with a new sink. The parts of
-    /// the screen are handed to a task started at the first call, and that
-    /// task outlives the sinks it writes to: it is started once, and every
-    /// later call only takes the new sink. Starting a second task would need
-    /// a second receiver, which a channel has only one of — the first task
-    /// would hold it, the second would read nothing, and the screen would
-    /// stop moving with nothing wrong to see.
     pub fn events(&self, sink: StreamSink<String>) {
         *self.inner.sink.lock().unwrap() = Some(sink);
         let inner = self.inner.clone();
@@ -484,49 +438,44 @@ impl Gui {
                     tokio::select! {
                         _ = stopped.changed() => break,
                         part = screens.recv() => {
-                            let Some(part) = part else { break };
-                            // A part goes out as the little JSON around its
-                            // own, without a value tree in between. A sink
-                            // that is not listening yet misses it and is sent
-                            // the whole screen when it is.
-                            let Ok(step) = serde_json::to_value(&part) else {
-                                continue;
-                            };
+                            let Some(step) = part else { break };
                             emit(&task, json!({"type": "step", "step": step}));
                         }
                     }
                 }
             });
         }
-        // A screen that just started listening is told the whole of it
-        // again: what it missed while nothing listened is not lost.
         if let Some(id) = inner.selected.lock().unwrap().clone() {
             inner.client.rescreen(&id);
         }
         forward(
             &handle,
             &inner,
-            inner.client.agent_list(),
+            inner.client.agent_list_raw(),
             "agents",
-            |list| json!(list),
+            |list| list.clone().unwrap_or(Value::Null),
         );
         forward(
             &handle,
             &inner,
-            inner.client.story_list(),
+            inner.client.story_list_raw(),
             "stories",
-            |list| json!(list),
+            |list| list.clone().unwrap_or(Value::Null),
         );
         forward(
             &handle,
             &inner,
-            inner.client.narrator_list(),
+            inner.client.narrator_list_raw(),
             "narrators",
-            |list| json!(list),
+            |list| list.clone().unwrap_or(Value::Null),
         );
-        forward(&handle, &inner, inner.client.models(), "models", |list| {
-            json!(list)
-        });
+        forward(
+            &handle,
+            &inner,
+            inner.client.models_raw(),
+            "models",
+            |list| list.clone().unwrap_or(Value::Null),
+        );
     }
 
     /// The screen is done with this client: wake its tasks and shut the stream.
@@ -538,180 +487,31 @@ impl Gui {
     /// One command from a screen, as JSON. Returns what the command has to
     /// say back, as JSON.
     pub async fn send(&self, command: String) -> Result<String, Failure> {
-        let command: Value = serde_json::from_str(&command)?;
-        let kind = command["type"].as_str().unwrap_or_default();
-        let inner = &self.inner;
-        match kind {
-            "close" => {
-                self.stop();
-                Ok("{}".into())
-            }
-            "chat" => {
-                let id = self.agent()?;
-                let content = prompt_content(&command)?;
-                inner.client.prompts.chat(&id, &content).await?;
-                Ok("{}".into())
-            }
-            "control" => {
-                let id = self.agent()?;
-                let action: ride_std::ControlAction =
-                    serde_json::from_value(command["action"].clone())?;
-                inner.client.prompts.control(&id, action).await?;
-                Ok("{}".into())
-            }
-            "slash" => {
-                let id = self.agent()?;
-                let line = required(&command, "line")?;
-                // A slash line names what a client does to its agent, so the
-                // client is what runs it: each command is the request it
-                // stands for, never a line sent to the daemon to read.
-                if let Some((name, args)) = ride_std::slash::parse(line) {
-                    let first = ride_std::slash::first_arg(args);
-                    match name.as_str() {
-                        // A summary is a turn the agent takes in.
-                        "compact" => inner.client.prompts.compact(&id).await?,
-                        "models" => match first {
-                            Some(model) => inner.client.prompts.set_model(&id, model).await?,
-                            None => {}
-                        },
-                        "effort" => {
-                            let effort = match first {
-                                Some("default") | None => None,
-                                other => other,
-                            };
-                            inner.client.prompts.set_effort(&id, effort).await?;
-                        }
-                        "new" => {
-                            inner
-                                .client
-                                .agents
-                                .create(first.unwrap_or("agent"), None, None)
-                                .await?;
-                        }
-                        _ => {}
-                    }
-                }
-                Ok("{}".into())
-            }
-            "interrupt" => {
-                let id = self.agent()?;
-                inner.client.prompts.interrupt(&id).await?;
-                Ok("{}".into())
-            }
-            "withdraw" => {
-                let id = self.agent()?;
-                let item = inner.client.prompts.withdraw(&id).await?;
-                inner.client.refresh_pending(&id);
-                Ok(json!({"withdrawn": item.as_ref().map(inbox_json)}).to_string())
-            }
+        let mut cmd: Value = serde_json::from_str(&command)?;
+        let kind = cmd["type"].as_str().unwrap_or_default().to_string();
+        if kind == "close" {
+            self.stop();
+            return Ok("{}".into());
+        }
+        if matches!(
+            kind.as_str(),
+            "chat" | "control" | "slash" | "interrupt" | "withdraw" | "set_model" | "set_effort"
+        ) {
+            let id = self.agent()?;
+            cmd["agent_id"] = Value::String(id);
+        }
+        let raw = self.inner.client.command(cmd).await?;
+        match kind.as_str() {
+            "delete_agent" | "delete_story" | "delete_narrator" => Ok("{}".into()),
             "start_agent" => {
-                let name = command["name"].as_str().unwrap_or_default();
-                let model = command["model"].as_str();
-                let effort = command["effort"].as_str();
-                let content = prompt_content(&command)?;
-                let info = inner
-                    .client
-                    .start_agent(name, model, effort, content)
-                    .await?;
-                Ok(json!({"id": info.record.id}).to_string())
+                let parsed: Value = serde_json::from_str(&raw)?;
+                Ok(json!({ "id": parsed["id"] }).to_string())
             }
-            "delete_agent" => {
-                let id = required(&command, "id")?;
-                inner.client.agents.delete(id).await?;
-                Ok("{}".into())
+            "import_settings" | "save_config" | "reload" => {
+                let parsed: Value = serde_json::from_str(&raw)?;
+                Ok(json!({ "models": parsed["models"] }).to_string())
             }
-            "start_save" => {
-                let story = required(&command, "story")?;
-                let model = command["model"].as_str();
-                let id = inner.client.start_save(story, model).await?;
-                Ok(json!({ "id": id }).to_string())
-            }
-            "delete_story" => {
-                let id = required(&command, "id")?;
-                inner.client.stories.delete(id).await?;
-                Ok("{}".into())
-            }
-            "delete_narrator" => {
-                let id = required(&command, "id")?;
-                inner.client.narrators.delete(id).await?;
-                Ok("{}".into())
-            }
-            "character" => {
-                let narrator = command["narrator"].as_str().unwrap_or_default();
-                let id = command["id"].as_str().unwrap_or_default();
-                let card = inner.client.prompts.character(narrator, id).await?;
-                Ok(json!({"character": card}).to_string())
-            }
-            "self" => {
-                let id = required(&command, "id")?;
-                let state = inner.client.agents.self_state(id).await?;
-                Ok(json!({ "self": state }).to_string())
-            }
-            "narrator_logs" => {
-                let narrator = required(&command, "narrator")?;
-                // The log lives in the save's document: this client reads its
-                // own copy, filtered and cut here.
-                let name = required(&command, "scope")?;
-                let character = (name == "character")
-                    .then(|| required(&command, "character"))
-                    .transpose()?;
-                let scope = log_scope(name, character)?;
-                let kind = command["kind"]
-                    .as_str()
-                    .map(|kind| {
-                        ride_std::LogKind::parse(kind)
-                            .ok_or_else(|| Failure::invalid(format!("unknown log kind `{kind}`")))
-                    })
-                    .transpose()?;
-                let filter = ride_std::LogFilter {
-                    scope,
-                    kind,
-                    query: command["query"].as_str().map(str::to_string),
-                    before: command["before"].as_str().map(str::to_string),
-                    limit: command["limit"]
-                        .as_u64()
-                        .ok_or_else(|| Failure::invalid("a limit is needed"))?
-                        as usize,
-                };
-                let page = inner.client.prompts.logs(narrator, &filter).await?;
-                Ok(serde_json::to_string(&page)?)
-            }
-            "config" => {
-                let config = inner.client.agents.config().await?;
-                Ok(json!({"config": config}).to_string())
-            }
-            "export_settings" => {
-                let text = inner.client.agents.export_settings().await?;
-                Ok(json!({ "settings": text }).to_string())
-            }
-            "import_settings" => {
-                let raw = command["text"].as_str().unwrap_or_default();
-                let models = inner.client.agents.import_settings(raw).await?;
-                Ok(json!({ "models": models }).to_string())
-            }
-            "save_config" => {
-                let patch: ride_std::RideConfigPatch =
-                    serde_json::from_value(command["config"].clone())?;
-                let models = inner.client.agents.save_config(&patch).await?;
-                Ok(json!({"models": models}).to_string())
-            }
-            "reload" => {
-                let models = inner.client.agents.reload().await?;
-                Ok(json!({"models": models}).to_string())
-            }
-            "set_model" => {
-                let id = self.agent()?;
-                let model = required(&command, "model")?;
-                inner.client.prompts.set_model(&id, model).await?;
-                Ok("{}".into())
-            }
-            "set_effort" => {
-                let id = self.agent()?;
-                let effort = command["effort"].as_str();
-                inner.client.prompts.set_effort(&id, effort).await?;
-                Ok("{}".into())
-            }
-            other => Err(format!("unknown command {other}").into()),
+            _ => Ok(raw),
         }
     }
 
@@ -764,111 +564,37 @@ fn emit(inner: &Inner, value: Value) {
 }
 
 fn emit_text(inner: &Inner, line: String) {
-    // The sink is taken out of the lock before it is written to: `add` hands
-    // the line to the other side of the bridge, and a screen that is slow to
-    // take one holds this call here. Held under the lock, that wait would
-    // also keep `events` from attaching a new sink — the screen would stop
-    // moving with nothing wrong to see, and only a restart would mend it.
     let held = inner.sink.lock().unwrap().clone();
     let Some(sink) = held else { return };
-    // A sink that would not take this line has no reader left: it is dropped
-    // for the next `events` call to fill. The parts of a screen go on being
-    // folded meanwhile — a screen that attaches again is told the whole
-    // screen, and what it missed is not lost by a listener that went away
-    // and came back.
     if sink.add(line).is_err() {
         let mut slot = inner.sink.lock().unwrap();
         *slot = None;
     }
 }
 
-/// The log scope `name` names; a character scope carries `character`.
-fn log_scope(name: &str, character: Option<&str>) -> Result<ride_std::LogScope, Failure> {
-    ride_std::LogScope::parse(name, character).ok_or_else(|| {
-        Failure::invalid(match name {
-            "character" => "a character log names a character".to_string(),
-            other => format!("unknown log scope `{other}`"),
-        })
-    })
-}
-
-/// A text field a command cannot do without.
-fn required<'a>(command: &'a Value, key: &str) -> Result<&'a str, Failure> {
-    command[key]
-        .as_str()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| Failure::invalid(format!("`{key}` is needed")))
-}
-
-/// What a prompt carries, as the blocks the daemon reads: its words, then
-/// each attached image.
-fn prompt_content(command: &Value) -> Result<Vec<ContentBlock>, Failure> {
-    let text = command["text"].as_str().unwrap_or_default();
-    let mut images = Vec::new();
-    for image in command["attachments"].as_array().into_iter().flatten() {
-        let media_type = required(image, "media_type")?;
-        let data = required(image, "data")?;
-        images.push((media_type.to_string(), data.to_string()));
-    }
-    Ok(ride_std::prompt_blocks(text, &images))
-}
-
-fn inbox_json(item: &ride_std::InboxItem) -> Value {
-    serde_json::to_value(ride_std::view::take_back_line(item)).unwrap_or(Value::Null)
-}
-
 // ---- the chat as a screen reads it ----
 
-/// A row, as a screen draws it: a handle on the record, not a copy of it.
-///
-/// It names the conversation and the record, and shapes the row when it is
-/// asked. Holding the record whole instead meant the copy went stale the
-/// moment the document moved: the screen had to know whether its copy still
-/// stood, ask for another one, and keep track of which row each copy
-/// belonged to. A handle cannot go stale — asking it again is the answer.
 pub struct RowView {
     client: DaemonClient,
     agent: String,
-    /// The record this row is, named for a watch on it and for anyone asking
-    /// which record a row stands for.
     id: Uuid,
-    /// The place the row is drawn at, which is what it is read by: a row is a
-    /// place in the conversation, and a place is one read of the document.
     index: usize,
-    /// Where a watch on this row runs: the same runtime the streams and the
-    /// forwarding tasks already run on.
     handle: Handle,
 }
 
 impl RowView {
-    /// The row as it stands now, shaped from the copy held at this moment.
     #[frb(ignore)]
     fn shaped(&self) -> Option<ChatRow> {
-        let narrators = self.client.narrator_list();
-        let held_narrators = narrators.borrow();
-        let avatars = ride_std::view::conversation_avatars(&self.agent, held_narrators.as_deref())?;
-        let history = self.client.history();
-        let held = history.borrow();
-        self.client
-            .prompts
-            .row_view(held.as_ref()?, &self.agent, self.index, &avatars)
+        self.client.slot_at(&self.agent, self.index)?.row
     }
 }
 
-/// One part of a row: text, dialogue, a thought, a call, a question, an
-/// image, a notice or a control.
 pub struct PartView(ChatPart);
 
-/// Who sent a message.
 pub struct SenderRef(SenderView);
 
-/// An image a row draws: its reference and the size reserved for it.
 pub struct ImageRef(ChatImage);
 
-/// A row's whole shape, read in one crossing: what a screen draws of one
-/// record. Asking for the role, the parts, the images and the sender each
-/// shaped the row anew — four reads of the document for one draw.
 pub struct RowShape {
     pub id: String,
     pub role: String,
@@ -878,8 +604,6 @@ pub struct RowShape {
 }
 
 impl RowView {
-    /// The row as it stands now, shaped once for everything a screen draws of
-    /// it: the id, the role, the sender, the images and the parts together.
     #[frb(sync)]
     pub fn shape(&self) -> Option<RowShape> {
         let row = self.shaped()?;
@@ -892,7 +616,6 @@ impl RowView {
         })
     }
 
-    /// The record this row is, which is what it stands for whoever asks.
     #[frb(sync)]
     pub fn id(&self) -> String {
         self.id.to_string()
@@ -922,43 +645,14 @@ impl RowView {
             .unwrap_or_default()
     }
 
-    /// Announces this row whenever its record moves.
-    ///
-    /// What is watched is the record's own map, so an answer taking sixty
-    /// writes a second wakes that answer and no other row: the document is
-    /// never asked who moved, because only the row that did is listening.
-    ///
-    /// The stream ends when the sink is dropped — when the row holding it is
-    /// gone — and the watch ends with it.
     pub fn watch(&self, sink: StreamSink<()>) {
-        // A row is the record and the live state beside it: what its answer
-        // came to, and whether it is the one being written. Both live beside
-        // the record, so both are watched.
-        let mut history = self.client.history();
-        let rows = self.client.prompts.clone();
-        let agent = self.agent.clone();
-        let index = self.index;
-        let notify = sink.clone();
-        // Told once as it opens, so a row already drawn is drawn without
-        // waiting for the next thing to happen.
-        if sink.add(()).is_err() {
-            return;
-        }
-        let Some(watched) = rows.watch_row(&agent, index, move || {
-            let _ = notify.add(());
-        }) else {
-            return;
-        };
+        let mut ticks = self.client.watch_row(&self.agent, self.index);
         self.handle.spawn(async move {
-            // The live state moves without the record moving — an answer that
-            // stopped, a call that started — and a row draws it, so it is told
-            // too. A token moves neither, and a token is most of what arrives.
-            while history.changed().await.is_ok() {
+            while ticks.next().await.is_some() {
                 if sink.add(()).is_err() {
                     break;
                 }
             }
-            drop(watched);
         });
     }
 }
@@ -1161,7 +855,10 @@ impl PartView {
 
     #[frb(sync)]
     pub fn sizes(&self) -> Option<serde_json::Value> {
-        self.0.sizes.clone()
+        self.0
+            .sizes_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str(raw).ok())
     }
 
     #[frb(sync)]

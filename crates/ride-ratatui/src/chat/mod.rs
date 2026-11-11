@@ -11,7 +11,7 @@ pub mod user_prompt;
 use crate::chat::help_card::HelpCard;
 use crate::chat::history_list::Rows;
 use crate::chat::{chat_scroll::ChatScroll, history_list::HistoryList};
-use ride_std::prompts::Replica;
+use ride_kernel::{InboxLine, ReplicaHandle};
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -19,14 +19,16 @@ use uuid::Uuid;
 /// help card, and how far back it is scrolled.
 /// The id of the row at the end of the conversation: what a screen names as
 /// the row it is watching grow.
-fn last_row_id(replica: &Option<Replica>) -> Option<Uuid> {
+fn last_row_id(replica: &Option<ReplicaHandle>) -> Option<Uuid> {
     let replica = replica.as_ref()?;
     let at = replica.row_len().checked_sub(1)?;
-    replica.row_at(at).map(|(record, _)| record.id)
+    replica
+        .slot_at(at)
+        .and_then(|slot| Uuid::parse_str(&slot.id).ok())
 }
 
 pub struct Chat {
-    history: watch::Receiver<Option<Replica>>,
+    history: watch::Receiver<Option<ReplicaHandle>>,
     /// The help card, and the last record when it was shown: the next
     /// record hides it.
     help: Option<(HelpCard, Option<Uuid>)>,
@@ -37,7 +39,7 @@ pub struct Chat {
 }
 
 impl Chat {
-    pub fn new(history: watch::Receiver<Option<Replica>>) -> Self {
+    pub fn new(history: watch::Receiver<Option<ReplicaHandle>>) -> Self {
         Self {
             history,
             help: None,
@@ -54,22 +56,25 @@ impl Chat {
 
     /// The copy a screen draws from, when one is held: the document, what the
     /// agent is doing, and the inbox — all of it read off the one value.
-    pub fn replica(&self) -> watch::Ref<'_, Option<Replica>> {
+    pub fn replica(&self) -> watch::Ref<'_, Option<ReplicaHandle>> {
         self.history.borrow()
     }
+
     /// What the run is doing, off the copy the rows and the inbox come from.
-    pub fn state(&self) -> Option<ride_std::Status> {
-        self.replica()
-            .as_ref()
-            .and_then(|replica| replica.view().state())
+    pub fn busy_label(&self) -> Option<&'static str> {
+        match self.history.borrow().as_ref()?.state_label()? {
+            "answering" => Some("answering"),
+            "compacting" => Some("compacting"),
+            _ => None,
+        }
     }
 
     /// The inbox as a screen lists it, empty when nothing is held.
-    pub fn inbox(&self) -> Vec<ride_std::view::InboxLine> {
+    pub fn inbox(&self) -> Vec<InboxLine> {
         self.history
             .borrow()
             .as_ref()
-            .map(|replica| replica.inbox())
+            .map(|replica| replica.inbox().to_vec())
             .unwrap_or_default()
     }
 
@@ -221,21 +226,18 @@ impl Chat {
 mod tests {
     use super::*;
     use crate::chat::history_list::fixtures::*;
-    use ride_std::store::model::prompts;
+    use serde_json::json;
 
     /// The answer being written, with `body` so far.
-    fn writing_body(body: &str) -> prompts::Model {
-        writing(assistant(
-            2,
-            vec![ride_std::ContentBlock::Text { text: body.into() }],
-        ))
+    fn writing_body(body: &str) -> serde_json::Value {
+        writing(assistant(2, vec![json!({ "type": "text", "text": body })]))
     }
 
     #[test]
     fn the_answer_being_written_has_its_own_row() {
         let (history, rx) = watch::channel(None);
         history.send_modify(|h| {
-            *h = Some(ride_std::prompts::history_of(&[user(1, "hi")]));
+            *h = Some(history_of(&[user(1, "hi")]));
         });
         let mut view = Chat::new(rx);
         view.set_viewport(10, 80);
@@ -244,20 +246,14 @@ mod tests {
                 // The answer joins the document as it starts, and what
                 // streams into it is what the row draws.
                 let record = writing_body(body);
-                *h = Some(ride_std::prompts::history_of(&[
-                    user(1, "hi"),
-                    record.clone(),
-                ]));
+                *h = Some(history_of(&[user(1, "hi"), record.clone()]));
             });
         }
         view.rebuild_buffer();
         assert_eq!(view.history_list().row_ids(), vec![0, 1]);
 
         history.send_modify(|h| {
-            *h = Some(ride_std::prompts::history_of(&[
-                user(1, "hi"),
-                assistant(2, text("hello")),
-            ]));
+            *h = Some(history_of(&[user(1, "hi"), assistant(2, text("hello"))]));
         });
         view.rebuild_buffer();
         assert_eq!(view.history_list().row_ids(), vec![0, 1]);
@@ -269,7 +265,7 @@ mod tests {
         let mut view = Chat::new(rx);
         history.send_modify(|h| {
             let records: Vec<_> = (1..=20).map(|n| user(n, "line")).collect();
-            *h = Some(ride_std::prompts::history_of(&records));
+            *h = Some(history_of(&records));
         });
         view.set_viewport(10, 80);
         view.rebuild_buffer();
@@ -288,17 +284,12 @@ mod tests {
         records.push(assistant(
             11,
             vec![
-                ride_std::ContentBlock::Thinking(ride_std::Thinking {
-                    text: "thought\n".repeat(30),
-                    signature: None,
-                }),
-                ride_std::ContentBlock::Text {
-                    text: "answer".into(),
-                },
+                json!({ "type": "thinking", "text": "thought\n".repeat(30), "signature": null }),
+                json!({ "type": "text", "text": "answer" }),
             ],
         ));
         history.send_modify(|h| {
-            *h = Some(ride_std::prompts::history_of(&records));
+            *h = Some(history_of(&records));
         });
         let mut chat = Chat::new(rx);
         chat.set_viewport(8, 80);

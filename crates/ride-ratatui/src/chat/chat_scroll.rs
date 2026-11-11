@@ -109,14 +109,14 @@ mod tests {
     use super::*;
     use crate::chat::history_list::HistoryList;
     use crate::chat::history_list::{Rows, fixtures};
-    use ride_std::prompts::Replica;
-    use ride_std::store::model::prompts;
+    use ride_kernel::ReplicaHandle;
+    use serde_json::Value;
 
-    fn msg(id: u128, text: &str) -> prompts::Model {
+    fn msg(id: u128, text: &str) -> Value {
         fixtures::user(id, text)
     }
 
-    fn build(records: &[prompts::Model]) -> HistoryList {
+    fn build(records: &[Value]) -> HistoryList {
         let history = history_of(records, "");
         let mut buf = HistoryList::default();
         buf.rebuild(
@@ -129,18 +129,15 @@ mod tests {
         buf
     }
 
-    fn history_of(records: &[prompts::Model], answer: &str) -> Replica {
-        let history = ride_std::prompts::history_of(records);
+    fn history_of(records: &[Value], answer: &str) -> ReplicaHandle {
+        let mut all = records.to_vec();
         if !answer.is_empty() {
-            let mut record = fixtures::assistant(99, vec![]);
-            if let ride_std::Prompt::Provider(prompt) = &mut record.prompt {
-                prompt.content.push(ride_std::ContentBlock::Text {
-                    text: answer.into(),
-                });
-            }
-            record.state = ride_std::State::Writing;
+            all.push(fixtures::writing(fixtures::assistant(
+                99,
+                fixtures::text(answer),
+            )));
         }
-        history
+        fixtures::history_of(&all)
     }
 
     #[test]

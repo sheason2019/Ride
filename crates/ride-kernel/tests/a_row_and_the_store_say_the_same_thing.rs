@@ -16,9 +16,7 @@ use axum::Router;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
-use ride_std::config::{Model, Provider, RideConfig};
-use ride_std::{ApiType, ProviderConfig};
-use ride_std::{Daemon, DaemonClient, DaemonConfig, RidePaths};
+use ride_kernel::{AgentView, Daemon, DaemonClient, DaemonConfig, RidePaths};
 use serde_json::json;
 
 /// How long each wait in the test may take before it is called stuck.
@@ -61,30 +59,22 @@ async fn a_model_a_client_picks_becomes_the_row() {
     tokio::spawn(async move { axum::serve(listener, app).await.expect("the stub serves") });
 
     let home = tempfile::tempdir().unwrap();
-    let provider = Provider {
-        endpoint: ProviderConfig {
-            api_type: ApiType::OpenAiChatComplete,
-            base_url: format!("http://{provider_addr}"),
-            api_key: "stub".into(),
-            auth_style: ride_std::AuthStyle::XApiKey,
-        },
-        models: [
-            (
-                "stub-model".to_string(),
-                Model {
-                    effort: vec![ride_std::Effort::High],
-                    ..Model::default()
-                },
-            ),
-            ("other-model".to_string(), Model::default()),
-        ]
-        .into(),
-    };
-    let mut config = RideConfig::default();
-    config.providers.insert("stub".into(), provider);
     let daemon = Daemon::new(DaemonConfig {
         home: home.path().to_path_buf(),
-        config,
+        config: json!({
+            "providers": {
+                "stub": {
+                    "apiType": "openai_chat_complete",
+                    "base_url": format!("http://{provider_addr}"),
+                    "api_key": "stub",
+                    "authHeader": "x_api_key",
+                    "models": {
+                        "stub-model": { "effort": ["high"] },
+                        "other-model": {},
+                    },
+                }
+            }
+        }),
         port: 0,
         ..DaemonConfig::default()
     })
@@ -94,11 +84,17 @@ async fn a_model_a_client_picks_becomes_the_row() {
     let client = DaemonClient::with_files(RidePaths::new(home.path()), url.clone());
 
     let agent = client
-        .agents
-        .create("main", Some("stub-model"), Some("high"))
+        .command_json(json!({
+            "type": "create_agent",
+            "name": "main",
+            "model": "stub-model",
+            "effort": "high",
+        }))
         .await
         .expect("the agent is created");
-    let id = agent.record.id.clone();
+    let agent: AgentView =
+        serde_json::from_value(agent["view"].clone()).expect("the agent view decodes");
+    let id = agent.id.clone();
     client.select(&id);
     tokio::time::sleep(Duration::from_millis(300)).await;
 
@@ -107,8 +103,7 @@ async fn a_model_a_client_picks_becomes_the_row() {
     // effort falls back to the new model's default so the model switch takes
     // effect.
     client
-        .prompts
-        .set_model(&id, "other-model")
+        .command_json(json!({ "type": "set_model", "agent_id": id, "model": "other-model" }))
         .await
         .expect("the wish is written");
 
@@ -120,11 +115,14 @@ async fn a_model_a_client_picks_becomes_the_row() {
         let id = id.clone();
         async move {
             let reader = DaemonClient::with_files(RidePaths::new(home), url);
-            reader
-                .agents
-                .get(&id)
+            let Ok(found) = reader
+                .command_json(json!({ "type": "get_agent", "id": id }))
                 .await
-                .map(|info| (info.record.model, info.record.effort))
+            else {
+                return (None, None);
+            };
+            serde_json::from_value::<AgentView>(found["view"].clone())
+                .map(|view| (view.model, view.effort))
                 .unwrap_or_default()
         }
     };
@@ -137,8 +135,7 @@ async fn a_model_a_client_picks_becomes_the_row() {
 
     // A default effort is cleared too when the client explicitly sets None.
     client
-        .prompts
-        .set_model(&id, "stub-model")
+        .command_json(json!({ "type": "set_model", "agent_id": id, "model": "stub-model" }))
         .await
         .expect("switch back to stub-model");
     wait_for(
@@ -148,8 +145,7 @@ async fn a_model_a_client_picks_becomes_the_row() {
     )
     .await;
     client
-        .prompts
-        .set_effort(&id, Some("high"))
+        .command_json(json!({ "type": "set_effort", "agent_id": id, "effort": "high" }))
         .await
         .expect("set effort to high");
     wait_for(
@@ -159,8 +155,7 @@ async fn a_model_a_client_picks_becomes_the_row() {
     )
     .await;
     client
-        .prompts
-        .set_effort(&id, None)
+        .command_json(json!({ "type": "set_effort", "agent_id": id, "effort": null }))
         .await
         .expect("clear effort back to default");
     wait_for(

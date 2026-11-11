@@ -315,6 +315,6 @@ mod tests {
         let handle = &cast[0].attachments.0[0];
         let relative = handle.strip_prefix("asset:").expect("a media handle");
         let path = ride.media_path(&story_id, relative).await.unwrap();
-        assert_eq!(tokio::fs::read(path).await.unwrap(), b"hi");
+        assert_eq!(std::fs::read(path).unwrap(), b"hi");
     }
 }

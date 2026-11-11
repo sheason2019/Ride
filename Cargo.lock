@@ -3804,9 +3804,10 @@ name = "ride-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "ride-kernel",
  "ride-ratatui",
- "ride-std",
  "rpassword",
+ "serde_json",
  "tokio",
 ]
 
@@ -3816,7 +3817,8 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "flutter_rust_bridge",
- "ride-std",
+ "futures",
+ "ride-kernel",
  "serde",
  "serde_json",
  "tokio",
@@ -3844,6 +3846,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tokio-tungstenite",
+ "url",
  "uuid",
  "wasmtime",
  "wasmtime-wasi",
@@ -3865,7 +3868,6 @@ dependencies = [
  "pulldown-cmark",
  "ratatui",
  "ride-kernel",
- "ride-std",
  "serde",
  "serde_json",
  "tempfile",
@@ -3882,7 +3884,6 @@ version = "0.1.0"
 dependencies = [
  "argon2",
  "async-stream",
- "axum",
  "base64",
  "bytes",
  "chrono",
@@ -3897,7 +3898,6 @@ dependencies = [
  "pkcs8",
  "rand 0.8.6",
  "regex",
- "ride-kernel",
  "schemars",
  "serde",
  "serde_json",

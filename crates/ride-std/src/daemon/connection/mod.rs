@@ -46,6 +46,7 @@ pub(crate) fn draw_connect_id() -> String {
 
 static DECLARED: OnceLock<String> = OnceLock::new();
 static HOST_PLATFORM: RwLock<Option<(String, String)>> = RwLock::new(None);
+static HOST_CWD: RwLock<Option<String>> = RwLock::new(None);
 static MACHINE_CODE: RwLock<Option<String>> = RwLock::new(None);
 
 pub(crate) fn set_host_identity(code: String, os: String, arch: String) {
@@ -53,6 +54,26 @@ pub(crate) fn set_host_identity(code: String, os: String, arch: String) {
         *MACHINE_CODE.write().unwrap_or_else(|e| e.into_inner()) = Some(code);
     }
     *HOST_PLATFORM.write().unwrap_or_else(|e| e.into_inner()) = Some((os, arch));
+}
+
+pub(crate) fn set_host_env(code: String, cwd: String, os: String, arch: String) {
+    set_host_identity(code, os, arch);
+    if !cwd.is_empty() {
+        *HOST_CWD.write().unwrap_or_else(|e| e.into_inner()) = Some(cwd);
+    }
+}
+
+pub(crate) fn host_cwd() -> String {
+    HOST_CWD
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .or_else(|| {
+            std::env::current_dir()
+                .ok()
+                .map(|d| d.display().to_string())
+        })
+        .unwrap_or_default()
 }
 
 pub(crate) fn host_os_arch() -> (String, String) {
@@ -74,11 +95,7 @@ pub(crate) fn machine_code() -> String {
     {
         return code;
     }
-    let resolved = if let Some(declared) = DECLARED.get() {
-        shorten(declared)
-    } else {
-        crate::rt::host_machine_code()
-    };
+    let resolved = DECLARED.get().map(|d| shorten(d)).unwrap_or_default();
     *MACHINE_CODE.write().unwrap_or_else(|e| e.into_inner()) = Some(resolved.clone());
     resolved
 }

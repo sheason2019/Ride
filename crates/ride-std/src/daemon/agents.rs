@@ -132,23 +132,10 @@ pub fn state_label(status: &Status) -> &'static str {
 }
 
 pub fn time_label(at: chrono::DateTime<chrono::Utc>) -> String {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        use chrono::Local;
-        let local = at.with_timezone(&Local);
-        if local.date_naive() == Local::now().date_naive() {
-            local.format("%H:%M").to_string()
-        } else {
-            local.format("%m-%d %H:%M").to_string()
-        }
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        if at.date_naive() == chrono::Utc::now().date_naive() {
-            at.format("%H:%M").to_string()
-        } else {
-            at.format("%m-%d %H:%M").to_string()
-        }
+    if at.date_naive() == chrono::Utc::now().date_naive() {
+        at.format("%H:%M").to_string()
+    } else {
+        at.format("%m-%d %H:%M").to_string()
     }
 }
 

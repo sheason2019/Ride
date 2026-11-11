@@ -8,11 +8,7 @@ use crate::chat::tool_card::ToolView;
 use crate::chat::user_prompt;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ride_std::prompts::Replica;
-use ride_std::store::model::prompts;
-use ride_std::view::{self, ChatPart, ChatRow};
-use ride_std::{Prompt, State};
-use ride_std::{Role, ToolResult};
+use ride_kernel::{ChatPart, ChatRow, ReplicaHandle, RowSlot};
 
 use crate::text::{
     CONTENT_PAD, LEAD, blank_line, body_width, lead_span, with_edge, with_lead, wrapped,
@@ -28,7 +24,7 @@ pub(crate) const HELP_ROW: usize = usize::MAX - 1;
 /// What the chat shows, in order: the history, the answer being written as
 /// its last record, then the help card.
 pub struct Rows<'a> {
-    pub replica: Option<&'a Replica>,
+    pub replica: Option<&'a ReplicaHandle>,
     pub help: Option<&'a HelpCard>,
 }
 
@@ -61,14 +57,10 @@ impl From<crate::component::CompiledTui> for RenderedRow {
     }
 }
 
-/// One record slot in the Loro conversation document, with its decoded record,
-/// tool results, and rendered lines kept statefully across frames.
+/// One record slot in the Loro conversation document, with its projected row
+/// and rendered lines kept statefully across frames.
 struct PlaceSlot {
-    record: prompts::Model,
-    results: Vec<ToolResult>,
-    /// Whether this record is an Assistant/User/Notice/Control/Compaction row
-    /// rather than a standalone `ToolResult` record.
-    is_row: bool,
+    slot: RowSlot,
     /// Whether this record was rendered as the tail of the conversation.
     was_last: bool,
     rendered: Option<RenderedRow>,
@@ -79,13 +71,13 @@ impl PlaceSlot {
     /// subsequent frames do not need to re-read its Loro container unless a
     /// new tool result record was just appended right after it.
     fn is_settled(&self) -> bool {
-        if !self.is_row {
-            return self.record.state != State::Writing
-                && self.results.iter().all(|r| r.ended_at.is_some());
-        }
-        self.record.state != State::Writing
-            && self.results.iter().all(|r| r.ended_at.is_some())
-            && view::record_calls(&self.record).len() <= self.results.len()
+        self.slot.settled
+    }
+
+    /// Whether this record is an Assistant/User/Notice/Control/Compaction row
+    /// rather than a standalone `ToolResult` record.
+    fn is_row(&self) -> bool {
+        self.slot.row.is_some()
     }
 }
 
@@ -99,7 +91,7 @@ pub struct HistoryList {
     first_loaded: usize,
     /// Extra lines requested above `first_loaded` by an upward scroll.
     extra_above: usize,
-    doc_view: Option<ride_std::Conversation>,
+    doc_id: Option<u64>,
     /// Ordered visible rows in `first_loaded..total` with their line ranges and rendered buffers:
     /// keyed by the row's place in the document's order, which only ever
     /// grows or loses its tail — a key stays the row's while it lives.
@@ -126,7 +118,7 @@ impl Default for HistoryList {
             slots: Vec::new(),
             first_loaded: 0,
             extra_above: 0,
-            doc_view: None,
+            doc_id: None,
             ordered: Vec::new(),
             total_lines: 0,
             dirty: true,
@@ -264,15 +256,15 @@ impl HistoryList {
         }
         let replica = rows.replica;
         let same_doc = matches!(
-            (&self.doc_view, replica),
-            (Some(prev), Some(curr)) if prev.shares_document(curr.view())
+            (self.doc_id, replica),
+            (Some(prev), Some(curr)) if prev == curr.doc_id()
         );
         let total = replica.map(|replica| replica.row_len()).unwrap_or(0);
         if !same_doc {
             self.slots.clear();
             self.slots.resize_with(total, || None);
             self.first_loaded = total;
-            self.doc_view = replica.map(|r| r.view().clone());
+            self.doc_id = replica.map(|r| r.doc_id());
         } else {
             if total < self.slots.len() {
                 self.slots.truncate(total);
@@ -289,9 +281,6 @@ impl HistoryList {
             && total > 0
         {
             let is_story = self.is_story;
-            let sizes = HashMap::new();
-            let kinds = HashMap::new();
-            let avatars = HashMap::new();
             let folds = Folds {
                 thinking: &self.thinking_overrides,
                 tool: &self.tool_overrides,
@@ -319,9 +308,6 @@ impl HistoryList {
                         total,
                         width,
                         is_story,
-                        &sizes,
-                        &kinds,
-                        &avatars,
                         &folds,
                     );
                     if lines > 0 {
@@ -341,9 +327,6 @@ impl HistoryList {
                         total,
                         width,
                         is_story,
-                        &sizes,
-                        &kinds,
-                        &avatars,
                         &folds,
                     );
                 }
@@ -355,7 +338,7 @@ impl HistoryList {
             let mut need_anchor = anchor_row.is_some_and(|row| {
                 self.slots
                     .get(row)
-                    .is_none_or(|s| s.as_ref().is_none_or(|slot| !slot.is_row))
+                    .is_none_or(|s| s.as_ref().is_none_or(|slot| !slot.is_row()))
             });
             let mut extra = self.extra_above;
             self.extra_above = 0;
@@ -365,7 +348,7 @@ impl HistoryList {
             let current_window_lines: usize = self.slots[self.first_loaded..total]
                 .iter()
                 .flatten()
-                .filter(|s| s.is_row)
+                .filter(|s| s.is_row())
                 .filter_map(|s| s.rendered.as_ref())
                 .filter(|r| !r.lines.is_empty())
                 .map(|r| r.lines.len() + gap)
@@ -385,13 +368,10 @@ impl HistoryList {
                     total,
                     width,
                     is_story,
-                    &sizes,
-                    &kinds,
-                    &avatars,
                     &folds,
                 );
                 if let Some(Some(slot)) = self.slots.get(idx)
-                    && slot.is_row
+                    && slot.is_row()
                 {
                     if Some(idx) == anchor_row {
                         need_anchor = false;
@@ -417,7 +397,7 @@ impl HistoryList {
             .enumerate()
             .filter_map(|(i, slot)| slot.as_ref().map(|slot| (i, slot)))
         {
-            if !slot.is_row {
+            if !slot.is_row() {
                 continue;
             }
             let Some(rendered) = &slot.rendered else {
@@ -537,17 +517,13 @@ impl HistoryList {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn ensure_slot_rendered(
     slots: &mut [Option<PlaceSlot>],
-    replica: &Replica,
+    replica: &ReplicaHandle,
     index: usize,
     total: usize,
     width: usize,
     is_story: bool,
-    sizes: &HashMap<String, ride_std::media::MediaStat>,
-    kinds: &HashMap<String, &'static str>,
-    avatars: &HashMap<String, String>,
     folds: &Folds<'_>,
 ) -> usize {
     let last = index + 1 == total;
@@ -561,32 +537,19 @@ fn ensure_slot_rendered(
         Some(slot) => !slot.is_settled() || last || next_unsettled,
     };
     if need_decode {
-        let Some((record, _)) = replica.row_at(index) else {
+        let Some(slot) = replica.slot_at(index) else {
             return 0;
         };
-        let is_row = !matches!(
-            &record.prompt,
-            Prompt::Provider(prompt) if prompt.role == Role::ToolResult
-        );
-        let results = if is_row {
-            replica.results_at(index)
-        } else {
-            Vec::new()
-        };
         match &mut slots[index] {
-            Some(slot) => {
-                if slot.record != record || slot.results != results {
-                    slot.record = record;
-                    slot.results = results;
-                    slot.is_row = is_row;
-                    slot.rendered = None;
+            Some(held) => {
+                if held.slot != slot {
+                    held.slot = slot;
+                    held.rendered = None;
                 }
             }
             None => {
                 slots[index] = Some(PlaceSlot {
-                    record,
-                    results,
-                    is_row,
+                    slot,
                     was_last: last,
                     rendered: None,
                 });
@@ -596,22 +559,11 @@ fn ensure_slot_rendered(
     let Some(slot) = slots[index].as_mut() else {
         return 0;
     };
-    if !slot.is_row {
+    let Some(row) = slot.slot.row.as_ref() else {
         return 0;
-    }
-    let live_clock = slot.record.state == State::Writing
-        || (last && slot.results.iter().any(|r| r.ended_at.is_none()));
+    };
+    let live_clock = !slot.slot.settled && (row.live || last);
     if slot.rendered.is_none() || slot.was_last != last || live_clock {
-        let row_answers = view::answers(slot.results.iter());
-        let row = view::row(
-            &slot.record,
-            &row_answers,
-            index,
-            total,
-            sizes,
-            kinds,
-            avatars,
-        );
         let prompt = (row.role == "user").then(|| {
             row.parts
                 .iter()
@@ -620,7 +572,7 @@ fn ensure_slot_rendered(
                 .join("\n")
         });
         slot.rendered = Some(row_lines(
-            &row,
+            row,
             index,
             width,
             is_story,
@@ -913,7 +865,7 @@ fn ask_lines(part: &ChatPart, width: usize) -> Vec<Line<'static>> {
             .answers
             .iter()
             .flatten()
-            .filter(|row| row.index == at)
+            .filter(|row| row.index as usize == at)
             .flat_map(|row| row.answers.iter().map(String::as_str))
             .collect();
         if part.outcome.is_none() {
@@ -979,9 +931,7 @@ fn notice_lines(text: &str, width: usize) -> RenderedRow {
 #[cfg(test)]
 pub(crate) mod fixtures {
     use super::*;
-    use chrono::{DateTime, Utc};
-    use ride_std::ContentBlock;
-    use ride_std::store::model::prompts;
+    use serde_json::{Value, json};
     use uuid::Uuid;
 
     /// A stable test id: uuid order follows the number.
@@ -989,43 +939,40 @@ pub(crate) mod fixtures {
         Uuid::from_u128(n)
     }
 
-    pub fn record(n: u128, prompt: Prompt) -> prompts::Model {
-        prompts::Model {
-            id: uid(n),
-            parent_id: None,
-            created_at: DateTime::<Utc>::from_timestamp_millis(0).unwrap(),
-            sender: None,
-            prompt,
-            input_tokens: None,
-            output_tokens: None,
-            cache_read_tokens: None,
-            cache_write_tokens: None,
-            state: Default::default(),
-            thinking_started_at: None,
-            thinking_ended_at: None,
-        }
+    pub fn record(n: u128, prompt: Value) -> Value {
+        json!({
+            "id": uid(n),
+            "created_at": "1970-01-01T00:00:00Z",
+            "prompt": prompt,
+            "state": "done",
+        })
     }
 
-    pub fn text(text: &str) -> Vec<ContentBlock> {
-        vec![ContentBlock::Text { text: text.into() }]
+    pub fn text(text: &str) -> Vec<Value> {
+        vec![json!({ "type": "text", "text": text })]
     }
 
-    pub fn user(n: u128, said: &str) -> prompts::Model {
-        record(n, provider(Role::User, text(said)))
+    pub fn user(n: u128, said: &str) -> Value {
+        record(n, provider("user", text(said)))
     }
 
-    pub fn assistant(n: u128, content: Vec<ContentBlock>) -> prompts::Model {
-        record(n, provider(Role::Assistant, content))
+    pub fn assistant(n: u128, content: Vec<Value>) -> Value {
+        record(n, provider("assistant", content))
     }
 
-    pub fn provider(role: Role, content: Vec<ContentBlock>) -> Prompt {
-        Prompt::Provider(ride_std::ai::Prompt { role, content })
+    pub fn provider(role: &str, content: Vec<Value>) -> Value {
+        json!({ "kind": "provider", "role": role, "content": content })
     }
 
     /// `record`, still being written.
-    pub fn writing(mut record: prompts::Model) -> prompts::Model {
-        record.state = State::Writing;
+    pub fn writing(mut record: Value) -> Value {
+        record["state"] = json!("writing");
         record
+    }
+
+    /// A conversation of `records`, living inside `ride_std.wasm`.
+    pub fn history_of(records: &[Value]) -> ReplicaHandle {
+        ReplicaHandle::fixture(json!({ "records": records }))
     }
 }
 
@@ -1033,16 +980,14 @@ pub(crate) mod fixtures {
 mod tests {
     use super::fixtures::*;
     use super::*;
-    use ride_std::store::model::prompts;
-    use ride_std::{ContentBlock, ToolCall};
-    use ride_std::{Notice, Sender, SenderInfo};
+    use serde_json::{Value, json};
 
     /// The id of the answer being written.
     const WRITING: u128 = 99;
 
-    fn history(records: &[prompts::Model], answer: &str) -> Replica {
+    fn history(records: &[Value], answer: &str) -> ReplicaHandle {
         if answer.is_empty() {
-            return ride_std::prompts::history_of(records);
+            return history_of(records);
         }
         let writing = with_answer(assistant(WRITING, vec![]), answer);
         history_with(records, &writing)
@@ -1051,23 +996,23 @@ mod tests {
     /// The history of `records` with `writing` as the answer being written:
     /// the record is in the document as it starts, and its draft is what
     /// streams into it.
-    fn history_with(records: &[prompts::Model], writing: &prompts::Model) -> Replica {
+    fn history_with(records: &[Value], writing: &Value) -> ReplicaHandle {
         let mut all = records.to_vec();
         all.push(writing.clone());
-        ride_std::prompts::history_of(&all)
+        history_of(&all)
     }
 
     /// The answer being written, with `answer` its words so far.
-    fn with_answer(mut record: prompts::Model, answer: &str) -> prompts::Model {
-        if let Prompt::Provider(prompt) = &mut record.prompt {
-            prompt.content.push(ContentBlock::Text {
-                text: answer.into(),
-            });
-        }
+    fn with_answer(mut record: Value, answer: &str) -> Value {
+        record["prompt"]["content"]
+            .as_array_mut()
+            .expect("a provider prompt")
+            .push(json!({ "type": "text", "text": answer }));
+        record["state"] = json!("writing");
         record
     }
 
-    fn build(records: &[prompts::Model], answer: &str) -> HistoryList {
+    fn build(records: &[Value], answer: &str) -> HistoryList {
         let mut buf = HistoryList::default();
         buf.rebuild(
             &Rows {
@@ -1098,10 +1043,14 @@ mod tests {
     /// the agent reads — source, machine, time — is not a screen's.
     fn a_users_message_shows_no_sender() {
         let mut prompt = user(1, "hello");
-        prompt.sender = Some(SenderInfo::now(Sender::Client {
-            connect_id: "771dd5c9".into(),
-            machine: "mq7f3a@c1".into(),
-        }));
+        prompt["sender"] = json!({
+            "from": {
+                "kind": "client",
+                "connect_id": "771dd5c9",
+                "machine": "mq7f3a@c1",
+            },
+            "sent_at": "2026-01-01T00:00:00Z",
+        });
         let buf = build(&[prompt], "");
         assert!(!all_text(&buf).contains("771dd5c9"));
     }
@@ -1113,35 +1062,33 @@ mod tests {
         assert!(all_text(&buf).contains("partial"));
     }
 
+    /// The one call the card tests draw: a `bash` that echoed a command.
+    fn tool_call() -> Value {
+        json!({
+            "type": "tool_call",
+            "id": "toolu_1",
+            "name": "bash",
+            "input": { "command": "echo hi" },
+        })
+    }
+
+    /// The record the call answered with, still `state`.
+    fn bash_result(stdout: &str, state: &str) -> Value {
+        let outcome = json!({
+            "exit_code": 0,
+            "stdout": stdout,
+            "stderr": "",
+            "cut": false,
+        });
+        let mut result = record(2, provider("tool_result", text(&outcome.to_string())));
+        result["state"] = json!(state);
+        result
+    }
+
     #[test]
     fn tool_call_joins_its_result_row() {
-        let call = assistant(
-            1,
-            vec![ContentBlock::ToolCall(ToolCall {
-                id: "toolu_1".into(),
-                name: "bash".into(),
-                input: serde_json::json!({ "command": "echo hi" }),
-            })],
-        );
-        let outcome = ride_std::tools::BashOutcome {
-            exit_code: 0,
-            stdout: "hi\n".into(),
-            stderr: String::new(),
-            cut: false,
-        };
-        let result = record(
-            2,
-            provider(
-                Role::ToolResult,
-                vec![ContentBlock::ToolResult(ToolResult {
-                    tool_use_id: "toolu_1".into(),
-                    name: "bash".into(),
-                    content: text(&serde_json::to_string(&outcome).unwrap()),
-                    is_error: false,
-                    ..Default::default()
-                })],
-            ),
-        );
+        let call = assistant(1, vec![tool_call()]);
+        let result = bash_result("hi\n", "done");
         let buf = build(&[call, result], "");
         assert_eq!(buf.row_ids(), vec![0], "the result renders in the card");
         let text = all_text(&buf);
@@ -1150,28 +1097,8 @@ mod tests {
 
     #[test]
     fn a_result_that_has_not_answered_is_still_its_call_card() {
-        let call = assistant(
-            1,
-            vec![ContentBlock::ToolCall(ToolCall {
-                id: "toolu_1".into(),
-                name: "bash".into(),
-                input: serde_json::json!({ "command": "echo hi" }),
-            })],
-        );
-        let mut result = record(
-            2,
-            provider(
-                Role::ToolResult,
-                vec![ContentBlock::ToolResult(ToolResult {
-                    tool_use_id: "toolu_1".into(),
-                    name: "bash".into(),
-                    content: text("printed so far"),
-                    is_error: false,
-                    ..Default::default()
-                })],
-            ),
-        );
-        result.state = State::Writing;
+        let call = assistant(1, vec![tool_call()]);
+        let result = bash_result("printed so far", "writing");
         let buf = build(&[call, result], "");
         assert_eq!(
             buf.row_ids(),
@@ -1182,33 +1109,8 @@ mod tests {
 
     #[test]
     fn a_tool_card_folds_to_its_header_and_opens_on_its_own() {
-        let call = assistant(
-            1,
-            vec![ContentBlock::ToolCall(ToolCall {
-                id: "toolu_1".into(),
-                name: "bash".into(),
-                input: serde_json::json!({ "command": "echo hi" }),
-            })],
-        );
-        let outcome = ride_std::tools::BashOutcome {
-            exit_code: 0,
-            stdout: "done\n".into(),
-            stderr: String::new(),
-            cut: false,
-        };
-        let result = record(
-            2,
-            provider(
-                Role::ToolResult,
-                vec![ContentBlock::ToolResult(ToolResult {
-                    tool_use_id: "toolu_1".into(),
-                    name: "bash".into(),
-                    content: text(&serde_json::to_string(&outcome).unwrap()),
-                    is_error: false,
-                    ..Default::default()
-                })],
-            ),
-        );
+        let call = assistant(1, vec![tool_call()]);
+        let result = bash_result("done\n", "done");
         let records = [call, result];
         let history = history(&records, "");
         let rows = Rows {
@@ -1242,9 +1144,7 @@ mod tests {
     fn notices_render() {
         let failed = record(
             1,
-            Prompt::Notice(Notice::Failed {
-                message: "provider down".into(),
-            }),
+            json!({ "kind": "notice", "notice": "failed", "message": "provider down" }),
         );
         let buf = build(&[failed], "");
         assert!(all_text(&buf).contains("provider down"));
@@ -1254,7 +1154,13 @@ mod tests {
     /// edge and the lead, with the mark on the lead saying it is a notice.
     #[test]
     fn a_notice_takes_the_body_front_and_opens_on_a_mark() {
-        let buf = build(&[record(1, Prompt::Notice(Notice::Interrupted))], "");
+        let buf = build(
+            &[record(
+                1,
+                json!({ "kind": "notice", "notice": "interrupted" }),
+            )],
+            "",
+        );
         let text = all_text(&buf);
         let line = text
             .lines()
@@ -1330,11 +1236,8 @@ mod tests {
         assert_eq!(first_ptr, second_ptr, "settled row reuses its Arc<[Line]>");
     }
 
-    fn thinking(text: &str) -> ContentBlock {
-        ContentBlock::Thinking(ride_std::Thinking {
-            text: text.into(),
-            signature: None,
-        })
+    fn thinking(text: &str) -> Value {
+        json!({ "type": "thinking", "text": text, "signature": null })
     }
 
     #[test]
@@ -1399,7 +1302,7 @@ mod tests {
     fn streaming_and_completion_keep_the_chosen_thinking_state() {
         let mut history = history(&[writing(assistant(1, vec![thinking("initial")]))], "");
         let mut buf = HistoryList::default();
-        let rebuild = |buf: &mut HistoryList, history: &Replica| {
+        let rebuild = |buf: &mut HistoryList, history: &ReplicaHandle| {
             buf.rebuild(
                 &Rows {
                     replica: Some(history),
@@ -1417,8 +1320,7 @@ mod tests {
         assert!(all_text(&buf).contains("initial continuation"));
         assert!(buf.toggle_thinking_at(0));
         rebuild(&mut buf, &history);
-        history =
-            ride_std::prompts::history_of(&[assistant(1, vec![thinking("initial continuation")])]);
+        history = history_of(&[assistant(1, vec![thinking("initial continuation")])]);
         rebuild(&mut buf, &history);
         assert!(!all_text(&buf).contains("initial"));
         assert!(buf.toggle_thinking_at(0));
@@ -1432,10 +1334,14 @@ mod tests {
     #[test]
     fn story_mode_drops_sender_chrome_and_invalidates_cached_agent_rows() {
         let mut prompt = user(1, "hello");
-        prompt.sender = Some(SenderInfo::now(Sender::Client {
-            connect_id: "sender123".into(),
-            machine: "mq7f3a@c1".into(),
-        }));
+        prompt["sender"] = json!({
+            "from": {
+                "kind": "client",
+                "connect_id": "sender123",
+                "machine": "mq7f3a@c1",
+            },
+            "sent_at": "2026-01-01T00:00:00Z",
+        });
         let records = [prompt, assistant(2, text("<say name='Sophy'>Hi</say>"))];
         let mut buf = build(&records, "");
         assert!(!all_text(&buf).contains("sender123"));
@@ -1467,15 +1373,15 @@ mod tests {
                     i,
                     vec![
                         thinking("checking the structure and dependencies of the crate"),
-                        ContentBlock::Text {
-                            text: "Here is the detailed analysis:\n\n- First item\n- Second item\n\n```rust\nfn example() {}\n```"
-                                .into(),
-                        },
+                        json!({
+                            "type": "text",
+                            "text": "Here is the detailed analysis:\n\n- First item\n- Second item\n\n```rust\nfn example() {}\n```",
+                        }),
                     ],
                 ));
             }
         }
-        let replica = ride_std::prompts::history_of(&records);
+        let replica = history_of(&records);
         let mut buf = HistoryList::default();
         // Cold open with a 30-line viewport: only the tail rows needed to fill
         // the viewport are decoded from Loro, leaving earlier rows untouched.

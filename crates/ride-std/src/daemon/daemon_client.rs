@@ -25,7 +25,8 @@ use crate::daemon::media::Media;
 use crate::daemon::narrators::{NarratorChange, NarratorInfo, Narrators};
 use crate::daemon::prompts::{Frame, Part, Prompts, Replica};
 use crate::daemon::stories::{Stories, StoryInfo};
-use crate::daemon::{DEFAULT_PORT, Daemon, RidePaths, local_url};
+use crate::daemon::{DEFAULT_PORT, RidePaths, local_url};
+use crate::ride::kernel::bus;
 use crate::rt::{AbortGuard, sleep, spawn, spawn_abortable, timeout};
 
 const REOPEN: Duration = Duration::from_millis(500);
@@ -100,11 +101,21 @@ impl DaemonClient {
         Ok(info)
     }
 
-    pub fn connect(url: Option<String>) -> Self {
+    pub async fn connect(url: Option<String>) -> Self {
         let paths = RidePaths::default();
-        let url = url
-            .or_else(|| Daemon::running_url(&paths))
-            .unwrap_or_else(|| local_url(DEFAULT_PORT));
+        let running = if url.is_none() {
+            bus::call(
+                "daemon.running_url".into(),
+                KernelFrame::new(paths.root().to_string_lossy().into_owned(), Vec::new()),
+            )
+            .await
+            .ok()
+            .and_then(|f| String::from_utf8(f.body).ok())
+            .filter(|s| !s.is_empty())
+        } else {
+            None
+        };
+        let url = url.or(running).unwrap_or_else(|| local_url(DEFAULT_PORT));
         Self::with_files(paths, url)
     }
 
@@ -118,7 +129,11 @@ impl DaemonClient {
             None => {
                 let paths = RidePaths::default();
                 if crate::daemon::is_loopback(base_url) {
-                    let _ = Daemon::embedded_in(&paths).await;
+                    let _ = bus::call(
+                        "daemon.embedded".into(),
+                        KernelFrame::new(paths.root().to_string_lossy().into_owned(), Vec::new()),
+                    )
+                    .await;
                 }
                 Credential::Key(paths)
             }
@@ -529,7 +544,7 @@ impl State {
         if bytes.is_empty() {
             return;
         }
-        if prompts.write_update(&bytes)
+        if prompts.write_update(&bytes).await
             && let Some(view) = prompts.view_of(agent_id)
         {
             *lock(&self.server_vv) = Some(view.version_now());
@@ -742,9 +757,7 @@ async fn serve_link(
 }
 
 fn feed_path() -> String {
-    let cwd = std::env::current_dir()
-        .map(|cwd| cwd.display().to_string())
-        .unwrap_or_default();
+    let cwd = crate::daemon::connection::host_cwd();
     let machine = crate::daemon::connection::machine_code();
     let (os, arch) = crate::daemon::connection::host_os_arch();
     let query = form_urlencoded::Serializer::new(String::new())

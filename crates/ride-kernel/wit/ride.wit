@@ -1,11 +1,11 @@
 package ride:kernel@0.1.0;
 
-/// Declarative contracts and streaming frame primitives of `ride:kernel@0.1.0`
-/// targeting WASIp3 (Component Model Async with native `async func` and `stream<T>`).
+/// Declarative contracts, streaming frame primitives, and cross-host view/client
+/// records of `ride:kernel@0.1.0` targeting WASIp3 (`async func` + `stream<T>`).
 interface types {
     /// The four strictly isolated host subjects that load and consume modules:
     /// - `kernel`: Daemon-side orchestration, agent loop, providers, tools, storage.
-    /// - `client`: Shared local-first client state & Loro CRDT sync over the WebSocket link.
+    /// - `client`: Shared local-first client state & Loro CRDT sync over WebSocket.
     /// - `ratatui`: Terminal UI declarative `TuiNode` rendering.
     /// - `flutter`: Desktop/mobile GUI declarative A2UI rendering.
     enum module-target {
@@ -17,11 +17,8 @@ interface types {
 
     /// A declarative capability endpoint exposed by a module to its host bus.
     record capability {
-        /// Capability category: `"agent"` | `"provider"` | `"tool"` | `"service"` | `"sync"` | `"http"`.
         kind: string,
-        /// Route name on the bus, e.g. `"agent.send"`, `"ai.stream"`, `"sync.loro"`, `"GET /api/agents"`.
         name: string,
-        /// Declarative metadata or JSON Schema (e.g. a tool's `ToolSpec` JSON).
         meta: string,
     }
 
@@ -29,11 +26,8 @@ interface types {
     record module-manifest {
         name: string,
         version: string,
-        /// Which host subject (`kernel`, `client`, `ratatui`, or `flutter`) consumes this module.
         target: module-target,
-        /// Endpoints this module exposes on its host bus.
         provides: list<capability>,
-        /// Event or sync topics this module subscribes to (e.g. `["agent.boot", "link.open", "link.frame:loro"]`).
         subscribes: list<string>,
     }
 
@@ -59,20 +53,223 @@ interface types {
         head: string,
         body: list<u8>,
     }
+
+    /// Structured failure returned across daemon and client boundaries.
+    record client-failure {
+        code: string,
+        message: string,
+        status: option<u16>,
+        detail: option<string>,
+    }
+
+    /// Per-stream failure snapshot exposed to UI shells.
+    record stream-errors-view {
+        daemon: option<client-failure>,
+        agent: option<client-failure>,
+    }
+
+    /// Process and host CPU/memory telemetry snapshot.
+    record resource-snapshot {
+        pid: u32,
+        process-cpu-pct: f32,
+        process-mem-bytes: u64,
+        host-cpu-pct: f32,
+        host-mem-used-bytes: u64,
+    }
+
+    /// Sender badge metadata for a chat row.
+    record sender-view {
+        label: string,
+        sent-at: option<string>,
+    }
+
+    /// Image reference and reserved pixel dimensions on a chat row.
+    record chat-image {
+        url: string,
+        width: option<u32>,
+        height: option<u32>,
+    }
+
+    /// One option inside a structured `ask` question card.
+    record ask-option-view {
+        label: string,
+        description: string,
+    }
+
+    /// One structured `ask` question card.
+    record ask-question-view {
+        header: string,
+        question: string,
+        multi-select: bool,
+        free-text: bool,
+        options: list<ask-option-view>,
+    }
+
+    /// Recorded user answer for one question index.
+    record ask-answer-view {
+        index: u32,
+        answers: list<string>,
+    }
+
+    /// A single semantic piece of a chat row (`text`, `say`, `thinking`, `tool`,
+    /// `ask`, `image`, `file`, `notice`, `control`, `tui`).
+    record chat-part {
+        kind: string,
+        text: option<string>,
+        name: option<string>,
+        avatar: option<string>,
+        streaming: bool,
+        block: option<u32>,
+        ended: bool,
+        started-at: option<string>,
+        ended-at: option<string>,
+        call: option<string>,
+        output: option<string>,
+        stderr: option<string>,
+        verb: option<string>,
+        category: option<string>,
+        target: option<string>,
+        detail: option<string>,
+        connection: option<string>,
+        budget-ms: option<u64>,
+        location: option<string>,
+        tag: option<string>,
+        arguments: option<string>,
+        sizes-json: option<string>,
+        exit-code: option<s32>,
+        cut: bool,
+        reference-images: u32,
+        elapsed-ms: option<s64>,
+        running: bool,
+        unfinished: bool,
+        since: option<string>,
+        url: option<string>,
+        alt: option<string>,
+        width: option<u32>,
+        height: option<u32>,
+        size: option<u64>,
+        questions: option<list<ask-question-view>>,
+        outcome: option<string>,
+        answers: option<list<ask-answer-view>>,
+        action: option<string>,
+        notice: option<string>,
+        failed: bool,
+    }
+
+    /// One rendered row of a conversation as projected by `view::row`.
+    record chat-row {
+        id: string,
+        role: string,
+        sender: option<sender-view>,
+        live: bool,
+        cut: bool,
+        images: list<chat-image>,
+        parts: list<chat-part>,
+    }
+
+    /// Lazy viewport slot returned for one Loro prompt index.
+    record row-slot {
+        id: string,
+        settled: bool,
+        row: option<chat-row>,
+    }
+
+    /// One waiting item in a conversation's inbox.
+    record inbox-line {
+        kind: string,
+        action: option<string>,
+        text: string,
+    }
+
+    /// Which side handles a slash menu item.
+    enum menu-kind {
+        help,
+        reload,
+        exit,
+        new,
+        models,
+        daemon,
+    }
+
+    /// One entry in the slash command completion menu.
+    record menu-item {
+        name: string,
+        usage: string,
+        description: string,
+        kind: menu-kind,
+    }
+
+    /// Resolved slash command and arguments from an input line.
+    record menu-answer {
+        name: string,
+        args: string,
+        line: string,
+        kind: option<menu-kind>,
+    }
+
+    /// Agent listing item projected for UI pickers and headers.
+    record agent-view {
+        id: string,
+        name: string,
+        model: option<string>,
+        effort: option<string>,
+        description: option<string>,
+        parent-id: option<string>,
+        state-label: string,
+        time-label: string,
+        status-label: string,
+        busy: bool,
+        interrupted: bool,
+        failed: option<string>,
+    }
+
+    /// Narrator save listing item projected for UI pickers and headers.
+    record narrator-view {
+        id: string,
+        name: string,
+        story-id: option<string>,
+        model: option<string>,
+        description: option<string>,
+        state-label: string,
+        status-label: string,
+        busy: bool,
+    }
+
+    /// Model catalog entry projected for UI selectors.
+    record model-view {
+        name: string,
+        provider: string,
+        default-model: bool,
+        context-length: option<u32>,
+    }
+
+    /// Base64 media attachment staged by a composer.
+    record attachment-input {
+        media-type: string,
+        data: string,
+    }
+
+    /// Taken-back inbox item returned to the composer draft.
+    record withdrawn-view {
+        text: string,
+        images: list<attachment-input>,
+        inbox-json: string,
+    }
 }
 
-/// The bus imported by every `kernel` and `client` module: capability discovery,
-/// request/response routing, native WASIp3 streaming, topic pub/sub, and duplex
-/// WebSocket link transmission (`link.send` via `call` or `publish`).
+/// The bus imported by every `kernel` and `client` module: host subject query,
+/// capability discovery, unary RPC, native WASIp3 streaming, and pub/sub.
 interface bus {
-    use types.{capability, frame};
+    use types.{capability, frame, module-target};
 
-    /// Lists all capabilities of `kind` declared across all mounted modules on this host
-    /// (or every capability when `kind` is empty).
+    /// Returns which host subject (`kernel`, `client`, `ratatui`, `flutter`)
+    /// is instantiating this module.
+    host-target: func() -> module-target;
+
+    /// Lists all capabilities of `kind` declared across all mounted modules on this host.
     catalog: async func(kind: string) -> list<capability>;
 
-    /// Routes a unary request to the module that declared `target` (including
-    /// `"link.send"` to push a frame onto the active WebSocket link).
+    /// Routes a unary request to the module that declared `target`.
     call: async func(target: string, input: frame) -> result<frame, string>;
 
     /// Opens a native WASIp3 `stream<frame>` from the module that declared `target`.

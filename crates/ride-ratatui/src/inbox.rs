@@ -6,7 +6,7 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use ride_std::view::InboxLine;
+use ride_kernel::InboxLine;
 
 use crate::chat::{control, user_prompt};
 use crate::text::{body_width, with_lead, wrapped};

@@ -6,7 +6,7 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::Span;
 use ratatui::widgets::Paragraph;
-use ride_std::narrators::NarratorInfo;
+use ride_kernel::NarratorView;
 
 use crate::focus::{AppMode, Outcome};
 use crate::framed_list::{FramedList, Item, Row};
@@ -15,21 +15,21 @@ use crate::theme::{BG, MUTED_FG, TEXT_FG};
 /// Existing narrators and the selection over their live listing.
 #[derive(Default)]
 pub struct NarratorPicker {
-    narrators: Vec<NarratorInfo>,
+    narrators: Vec<NarratorView>,
     selected_id: Option<String>,
     top: Cell<usize>,
 }
 
 impl NarratorPicker {
-    pub fn narrator(&self, id: &str) -> Option<&NarratorInfo> {
-        self.narrators.iter().find(|c| c.record.id == id)
+    pub fn narrator(&self, id: &str) -> Option<&NarratorView> {
+        self.narrators.iter().find(|c| c.id == id)
     }
 
-    pub fn selected_narrator(&self) -> Option<&NarratorInfo> {
+    pub fn selected_narrator(&self) -> Option<&NarratorView> {
         self.narrator(self.selected_id.as_deref()?)
     }
 
-    pub fn sync(&mut self, narrators: &[NarratorInfo]) {
+    pub fn sync(&mut self, narrators: &[NarratorView]) {
         if self.narrators == narrators {
             return;
         }
@@ -39,7 +39,7 @@ impl NarratorPicker {
             self.selected_id = self
                 .narrators
                 .get(index.min(self.narrators.len().saturating_sub(1)))
-                .map(|c| c.record.id.clone());
+                .map(|c| c.id.clone());
         }
     }
 
@@ -47,14 +47,14 @@ impl NarratorPicker {
         self.selected_id = current
             .and_then(|id| self.narrator(id))
             .or_else(|| self.narrators.first())
-            .map(|c| c.record.id.clone());
+            .map(|c| c.id.clone());
         self.top.set(0);
     }
 
     fn selected_index(&self) -> usize {
         self.narrators
             .iter()
-            .position(|c| Some(c.record.id.as_str()) == self.selected_id.as_deref())
+            .position(|c| Some(c.id.as_str()) == self.selected_id.as_deref())
             .unwrap_or(0)
     }
 
@@ -69,7 +69,7 @@ impl NarratorPicker {
         } else {
             (index + 1) % n
         };
-        self.selected_id = Some(self.narrators[next].record.id.clone());
+        self.selected_id = Some(self.narrators[next].id.clone());
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> Outcome {
@@ -98,14 +98,18 @@ impl NarratorPicker {
                 let muted = Style::new().fg(MUTED_FG).bg(BG);
                 let note = format!(
                     "{} · {}",
-                    narrator.record.model.as_deref().unwrap_or("(not set)"),
-                    narrator.state_label(),
+                    narrator.model.as_deref().unwrap_or("(not set)"),
+                    narrator.state_label,
                 );
                 let mut rows = vec![
-                    Row::new(vec![Span::styled(narrator.record.name.clone(), text)])
+                    Row::new(vec![Span::styled(narrator.name.clone(), text)])
                         .right(vec![Span::styled(note, muted)]),
                 ];
-                if let Some(description) = narrator.description() {
+                if let Some(description) = narrator
+                    .description
+                    .as_deref()
+                    .filter(|d| !d.trim().is_empty())
+                {
                     rows.push(Row::new(vec![Span::styled(
                         description.lines().next().unwrap_or_default().to_string(),
                         muted,
@@ -142,40 +146,16 @@ impl NarratorPicker {
 pub(crate) mod fixtures {
     use super::*;
 
-    pub fn narrator(id: &str) -> NarratorInfo {
-        let created_at = chrono::DateTime::from_timestamp_millis(0).unwrap();
-        NarratorInfo {
-            record: ride_std::store::model::agents::Model {
-                id: id.into(),
-                name: id.into(),
-                model: Some("test-model".into()),
-                effort: None,
-                created_at: created_at.into(),
-                parent_id: None,
-                description: None,
-                avatar: None,
-                role: ride_std::store::model::agents::NARRATOR_ROLE.into(),
-                story_id: Some(id.into()),
-                archived: false,
-            },
-            story: ride_std::store::model::stories::Model {
-                id: id.into(),
-                name: id.into(),
-                description: Some("A curious traveller".into()),
-                attachments: Default::default(),
-                created_by: None,
-                created_at: created_at.into(),
-                published_at: Some(created_at.into()),
-            },
-            characters: vec![],
-            status: ride_std::Status::Idle,
-            busy: false,
-            failed: None,
-            interrupted: false,
-            usage_parts: Vec::new(),
-            context_label: None,
-            seen_at: Default::default(),
+    pub fn narrator(id: &str) -> NarratorView {
+        NarratorView {
+            id: id.into(),
+            name: id.into(),
+            story_id: Some(id.into()),
+            model: Some("test-model".into()),
+            description: Some("A curious traveller".into()),
+            state_label: "idle".into(),
             status_label: String::new(),
+            busy: false,
         }
     }
 }
@@ -192,9 +172,9 @@ mod tests {
         picker.sync(&[narrator("a"), narrator("b")]);
         picker.open(Some("b"));
         picker.sync(&[narrator("0"), narrator("a"), narrator("b")]);
-        assert_eq!(picker.selected_narrator().unwrap().record.id, "b");
+        assert_eq!(picker.selected_narrator().unwrap().id, "b");
         picker.sync(&[narrator("0"), narrator("a")]);
-        assert_eq!(picker.selected_narrator().unwrap().record.id, "a");
+        assert_eq!(picker.selected_narrator().unwrap().id, "a");
         picker.sync(&[]);
         assert!(picker.selected_narrator().is_none());
     }
@@ -206,9 +186,9 @@ mod tests {
         picker.open(None);
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         picker.handle_key(key(KeyCode::Up));
-        assert_eq!(picker.selected_narrator().unwrap().record.id, "b");
+        assert_eq!(picker.selected_narrator().unwrap().id, "b");
         picker.handle_key(key(KeyCode::Down));
-        assert_eq!(picker.selected_narrator().unwrap().record.id, "a");
+        assert_eq!(picker.selected_narrator().unwrap().id, "a");
         assert_eq!(
             picker.handle_key(key(KeyCode::Enter)),
             Outcome::NarratorSelect

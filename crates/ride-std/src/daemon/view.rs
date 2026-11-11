@@ -7,40 +7,16 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::ai::{ContentBlock, ToolResult};
+use crate::daemon::media::MediaStat;
+pub use crate::ride::kernel::types::{
+    AskAnswerView, AskOptionView, AskQuestionView, ChatImage, ChatPart, ChatRow, InboxLine,
+    SenderView,
+};
 use crate::runtime::say::{TextSegment, split_say_segments};
 use crate::runtime::store::model::prompts;
-
-use crate::daemon::media::MediaStat;
-
-/// One row of the chat, as a screen draws it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ChatRow {
-    pub id: String,
-    pub role: String,
-    pub sender: Option<SenderView>,
-    /// Whether the answer is still being written.
-    pub live: bool,
-    /// Whether it stopped before it was written whole: a summary cut short
-    /// replaced nothing.
-    pub cut: bool,
-    /// The images a person attached, with the size a screen reserves.
-    pub images: Vec<ChatImage>,
-    pub parts: Vec<ChatPart>,
-}
-
-/// One prompt in the inbox, as a screen lists it: what kind it is, the
-/// control it names, and the words it carries.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct InboxLine {
-    pub kind: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub action: Option<String>,
-    pub text: String,
-}
 
 /// What content reads as on one line: its text, each image as `[image]`.
 fn blocks_text(blocks: &[ContentBlock]) -> String {
@@ -105,100 +81,6 @@ pub fn take_back_line(item: &crate::runtime::InboxItem) -> InboxLine {
     }
 }
 
-/// One image a row draws: its reference, and the size reserved for it.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct ChatImage {
-    pub url: String,
-    pub width: Option<u32>,
-    pub height: Option<u32>,
-}
-
-/// Who sent a message, as the values a screen formats.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SenderView {
-    /// A client's connect id, an agent's name, or `channel:id`.
-    pub label: String,
-    pub sent_at: Option<String>,
-}
-
-/// One piece of a row: text, dialogue, a thought, a call, a question, an
-/// image, a notice or a control. One struct, with only the fields its kind
-/// uses: a screen switches on `kind` and reads what it needs.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct ChatPart {
-    pub kind: String,
-    pub text: Option<String>,
-    /// A speaker's name, for dialogue.
-    pub name: Option<String>,
-    /// The avatar that speaker's card names, when the cast has one.
-    pub avatar: Option<String>,
-    /// A speech whose closing tag has not arrived.
-    pub streaming: bool,
-    pub block: Option<u32>,
-    pub ended: bool,
-    pub started_at: Option<String>,
-    pub ended_at: Option<String>,
-    pub call: Option<String>,
-    /// What a running call has printed, and what it printed to its error
-    /// stream; once it answered, what its answer carries as text.
-    pub output: Option<String>,
-    pub stderr: Option<String>,
-    /// What a call did, as a verb a screen labels: `run`, `read`,
-    /// `cast-add`, `memory-read` … The map lives here, not in a client.
-    pub verb: Option<String>,
-    /// How a screen lays the line out: `story` and `prose` read as text,
-    /// anything else is a plain call.
-    pub category: Option<String>,
-    /// The one line that says who or what the call concerned.
-    pub target: Option<String>,
-    /// What the call said beyond its line, when it says more: a sub-agent's
-    /// brief.
-    pub detail: Option<String>,
-    /// The anchor a call ran on, when it named one, and the budget it was
-    /// given in milliseconds.
-    pub connection: Option<String>,
-    pub budget_ms: Option<u64>,
-    /// Where the target sits, when it says something of its own: a search's
-    /// path, beside its pattern.
-    pub location: Option<String>,
-    /// What kind of thing the call touched, as a name a client localizes: a
-    /// log's kind.
-    pub tag: Option<String>,
-    /// How the call was made, as the text its arguments panel shows.
-    pub arguments: Option<String>,
-    /// The media sizes a markdown part places, by path: what a screen
-    /// reserves before the bytes arrive.
-    pub sizes: Option<Value>,
-    /// A shell's exit code and whether it was cut short, read from its
-    /// answer here so no client parses the envelope.
-    pub exit_code: Option<i32>,
-    pub cut: bool,
-    /// How many images the call was given.
-    pub reference_images: u32,
-    pub elapsed_ms: Option<i64>,
-    pub running: bool,
-    /// A call whose turn ended without it: no answer came back.
-    pub unfinished: bool,
-    pub since: Option<String>,
-    pub url: Option<String>,
-    pub alt: Option<String>,
-    pub width: Option<u32>,
-    pub height: Option<u32>,
-    /// A file part's bytes, for the size a card shows beside its name.
-    pub size: Option<u64>,
-    /// The questions a call once asked.
-    pub questions: Option<Vec<AskQuestionView>>,
-    /// Whether the question waits at the conversation's end, and the run
-    /// waits on this one.
-    /// How the call ended for the user: `answered`, `skipped` or `cancelled`.
-    pub outcome: Option<String>,
-    /// The answers the human gave, each naming its question's index.
-    pub answers: Option<Vec<AskAnswerView>>,
-    pub action: Option<String>,
-    pub notice: Option<String>,
-    pub failed: bool,
-}
-
 impl ChatPart {
     fn of(kind: &str) -> Self {
         Self {
@@ -236,33 +118,6 @@ pub fn conversation_avatars(
             .map(avatars)
             .unwrap_or_default(),
     )
-}
-
-/// One question a call asks, as a screen shows it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AskQuestionView {
-    pub header: String,
-    pub question: String,
-    pub multi_select: bool,
-    /// Whether the user may write an answer instead of picking an option.
-    pub free_text: bool,
-    pub options: Vec<AskOptionView>,
-}
-
-/// One option a question offers.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AskOptionView {
-    pub label: String,
-    pub description: String,
-}
-
-/// One question's answer, as the human gave it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AskAnswerView {
-    /// The question's position in the call: repeated texts cannot answer each
-    /// other.
-    pub index: usize,
-    pub answers: Vec<String>,
 }
 
 /// The questions a call asked, as a screen shows them.
@@ -311,8 +166,8 @@ fn ask_answers(answer: &Value) -> Vec<AskAnswerView> {
                 // it was written.
                 index: row["index"]
                     .as_u64()
-                    .and_then(|value| usize::try_from(value).ok())
-                    .unwrap_or(at),
+                    .and_then(|value| u32::try_from(value).ok())
+                    .unwrap_or(at as u32),
                 answers: row["answers"]
                     .as_array()
                     .map(|list| {
@@ -477,7 +332,7 @@ fn answer_parts(
                             part.name = Some(name);
                             part.text = Some(body);
                             part.streaming = !closed;
-                            part.sizes = sizes_of(sizes);
+                            part.sizes_json = sizes_of(sizes);
                             parts.push(part);
                         }
                     }
@@ -892,7 +747,7 @@ fn tool_json(result: &Value) -> Value {
 /// The media sizes a markdown part places, as the map a screen looks a
 /// reference up in. Only an image's pixels reserve a box; a plain file's
 /// bytes stay with the file part that carries them.
-fn sizes_of(sizes: &HashMap<String, MediaStat>) -> Option<Value> {
+fn sizes_of(sizes: &HashMap<String, MediaStat>) -> Option<String> {
     if sizes.is_empty() {
         return None;
     }
@@ -903,7 +758,11 @@ fn sizes_of(sizes: &HashMap<String, MediaStat>) -> Option<Value> {
             Some((path.clone(), serde_json::json!([width, height])))
         })
         .collect();
-    Some(Value::Object(map))
+    if map.is_empty() {
+        None
+    } else {
+        serde_json::to_string(&Value::Object(map)).ok()
+    }
 }
 
 fn text_of(content: &[Value]) -> String {
@@ -969,7 +828,7 @@ fn place_markdown(
                 }
                 let mut part = ChatPart::of("markdown");
                 part.text = Some(text.to_string());
-                part.sizes = sizes_of(sizes);
+                part.sizes_json = sizes_of(sizes);
                 parts.push(part);
             }
             MediaSegment::Video { url, alt } => {

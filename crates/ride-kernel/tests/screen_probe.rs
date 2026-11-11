@@ -9,11 +9,11 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
 
-use ride_std::DaemonClient;
-use ride_std::prompts::{Part, Replica};
+use ride_kernel::{DaemonClient, ReplicaHandle, RidePaths};
+use serde_json::{Value, json};
 
-async fn start_daemon(home: &Path) -> (SocketAddr, ride_std::Daemon) {
-    let daemon = ride_std::Daemon::new(ride_std::DaemonConfig {
+async fn start_daemon(home: &Path) -> (SocketAddr, ride_kernel::Daemon) {
+    let daemon = ride_kernel::Daemon::new(ride_kernel::DaemonConfig {
         home: home.to_path_buf(),
         port: 0,
         ..Default::default()
@@ -23,14 +23,14 @@ async fn start_daemon(home: &Path) -> (SocketAddr, ride_std::Daemon) {
     (SocketAddr::from(([127, 0, 0, 1], daemon.port)), daemon)
 }
 
-async fn next_part(screens: &mut tokio::sync::mpsc::UnboundedReceiver<Part>) -> Part {
+async fn next_part(screens: &mut tokio::sync::mpsc::UnboundedReceiver<Value>) -> Value {
     tokio::time::timeout(Duration::from_secs(5), screens.recv())
         .await
         .expect("a part in time")
         .expect("the feed is open")
 }
 
-async fn until_history_moves(history: &tokio::sync::watch::Receiver<Option<Replica>>) {
+async fn until_history_moves(history: &tokio::sync::watch::Receiver<Option<ReplicaHandle>>) {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if history.has_changed().unwrap_or(false) {
@@ -51,13 +51,13 @@ async fn until_history_moves(history: &tokio::sync::watch::Receiver<Option<Repli
 async fn the_selected_stream_reaches_the_screen_as_the_app_listens() {
     let home = tempfile::tempdir().unwrap();
     let (addr, _daemon) = start_daemon(home.path()).await;
-    let client = DaemonClient::with_files(
-        ride_std::RidePaths::new(home.path()),
-        format!("http://{addr}"),
-    );
+    let client = DaemonClient::with_files(RidePaths::new(home.path()), format!("http://{addr}"));
 
-    let agent = client.agents.create("alice", None, None).await.unwrap();
-    let id = agent.record.id.clone();
+    let agent = client
+        .command_json(json!({ "type": "create_agent", "name": "alice" }))
+        .await
+        .unwrap();
+    let id = agent["raw"]["id"].as_str().unwrap().to_string();
 
     // The app connects, and its events take the screen's feed before any
     // conversation is selected.
@@ -68,14 +68,10 @@ async fn the_selected_stream_reaches_the_screen_as_the_app_listens() {
     // screen is told the listing moved.
     let mut saw_listing = false;
     for _ in 0..32 {
-        match next_part(&mut screens).await {
-            Part::Moved {
-                listing: Some(_), ..
-            } => {
-                saw_listing = true;
-                break;
-            }
-            Part::Moved { .. } | Part::Live => continue,
+        let part = next_part(&mut screens).await;
+        if part["kind"] == json!("moved") && part["data"]["listing"].as_u64().is_some() {
+            saw_listing = true;
+            break;
         }
     }
     assert!(saw_listing, "the selection tells the screen the listing");
@@ -83,21 +79,23 @@ async fn the_selected_stream_reaches_the_screen_as_the_app_listens() {
     // A message the app sends: the inbox of the document takes it, the
     // daemon hears of the write, and the stream says so. The screen draws
     // the inbox from the live part.
-    let text = [ride_std::ContentBlock::Text {
-        text: "where does the stream go".into(),
-    }];
-    client.prompts.chat(&id, &text).await.expect("the send");
+    client
+        .command_json(json!({
+            "type": "chat",
+            "agent_id": id,
+            "text": "where does the stream go",
+        }))
+        .await
+        .expect("the send");
 
     // The live part says only that the state beside the rows moved: what it
     // comes to is read from the history, which is where a screen asks.
     let mut saw_live = false;
     for _ in 0..32 {
-        match next_part(&mut screens).await {
-            Part::Live => {
-                saw_live = true;
-                break;
-            }
-            Part::Moved { .. } => continue,
+        let part = next_part(&mut screens).await;
+        if part["kind"] == json!("live") {
+            saw_live = true;
+            break;
         }
     }
     assert!(
@@ -113,13 +111,13 @@ async fn the_selected_stream_reaches_the_screen_as_the_app_listens() {
 async fn the_selected_stream_moves_the_history_a_reader_reads() {
     let home = tempfile::tempdir().unwrap();
     let (addr, _daemon) = start_daemon(home.path()).await;
-    let client = DaemonClient::with_files(
-        ride_std::RidePaths::new(home.path()),
-        format!("http://{addr}"),
-    );
+    let client = DaemonClient::with_files(RidePaths::new(home.path()), format!("http://{addr}"));
 
-    let agent = client.agents.create("alice", None, None).await.unwrap();
-    let id = agent.record.id.clone();
+    let agent = client
+        .command_json(json!({ "type": "create_agent", "name": "alice" }))
+        .await
+        .unwrap();
+    let id = agent["raw"]["id"].as_str().unwrap().to_string();
 
     let mut history = client.history();
     client.select(&id);
@@ -129,7 +127,7 @@ async fn the_selected_stream_moves_the_history_a_reader_reads() {
     // this waits for is the copy, not the news.
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if client.prompts.view_of(&id).is_some() {
+            if client.history().borrow().is_some() {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -144,12 +142,22 @@ async fn the_selected_stream_moves_the_history_a_reader_reads() {
     // turn is the document's inbox at first — this agent has no model to run
     // on, so nothing takes it in and it stays where it landed — and what the
     // stream has to carry is that arrival.
-    let before = client.prompts.view_of(&id).map(|view| view.inbox_count());
-    let text = [ride_std::ContentBlock::Text { text: "hi".into() }];
-    client.prompts.chat(&id, &text).await.expect("the send");
+    let before = client
+        .history()
+        .borrow()
+        .as_ref()
+        .map(|replica| replica.inbox().len());
+    client
+        .command_json(json!({ "type": "chat", "agent_id": id, "text": "hi" }))
+        .await
+        .expect("the send");
 
     until_history_moves(&history).await;
-    let after = client.prompts.view_of(&id).map(|view| view.inbox_count());
+    let after = client
+        .history()
+        .borrow()
+        .as_ref()
+        .map(|replica| replica.inbox().len());
     assert!(
         after.is_some_and(|after| after > before.unwrap_or(0)),
         "the write the daemon heard moved the copy it answered: {before:?} then {after:?}"

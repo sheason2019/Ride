@@ -1,8 +1,5 @@
 use crate::session::SessionInfo;
-use ride_std::DaemonClient;
-use ride_std::InboxItem;
-use ride_std::agents::{AgentInfo, ModelEntry};
-use ride_std::http::ApiError;
+use ride_kernel::{AgentView, ClientFailure, DaemonClient, WithdrawnView};
 
 use crossterm::event::{Event, EventStream, KeyEvent, KeyEventKind, MouseEvent, MouseEventKind};
 use futures::future::{self, BoxFuture, FutureExt};
@@ -34,43 +31,42 @@ pub enum ActionResult {
     /// agent when the prompt started a new session).
     Chat {
         agent_id: String,
-        created: Option<AgentInfo>,
+        created: Option<AgentView>,
         result: Result<(), String>,
     },
 
     /// The stop was asked for; the live state says when it settled.
     Interrupt {
         session_id: String,
-        result: Result<(), ApiError>,
+        result: Result<(), ClientFailure>,
     },
 
     /// What was taken back from the inbox: none once it was all taken in.
     Withdrew {
         session_id: String,
-        result: Result<Option<InboxItem>, ApiError>,
+        result: Result<Option<WithdrawnView>, ClientFailure>,
     },
 
     /// A slash command on an existing session; ignored after switching away.
-    /// What it made shows in the listings, not in an answer.
     Slashed {
         session_id: String,
-        result: Result<(), ApiError>,
+        result: Result<(), ClientFailure>,
     },
 
     /// The model a session was set to; ignored after switching away.
     ModelSet {
         session_id: String,
-        result: Result<(), ApiError>,
+        result: Result<(), ClientFailure>,
     },
 
-    /// The models the daemon offers once it has read its config again.
-    Reloaded(Result<Vec<ModelEntry>, ApiError>),
+    /// Summary string once the daemon has read its config again.
+    Reloaded(Result<String, ClientFailure>),
 
-    /// The daemon's config, re-read on reload.
-    DeleteAgent(Result<Vec<String>, ApiError>),
+    /// Deleted agent IDs.
+    DeleteAgent(Result<Vec<String>, ClientFailure>),
 
     /// The agent the picker's name form asked for, once the daemon answers.
-    AgentCreated(Result<AgentInfo, ApiError>),
+    AgentCreated(Result<AgentView, ClientFailure>),
 
     Reconnected(ReconnectOutcome),
 }
@@ -107,8 +103,8 @@ impl BusHandle {
 
     pub fn push_call<T, F, W>(&self, call: F, wrap: W)
     where
-        F: std::future::Future<Output = Result<T, ApiError>> + Send + 'static,
-        W: FnOnce(Result<T, ApiError>) -> ActionResult + Send + 'static,
+        F: std::future::Future<Output = Result<T, ClientFailure>> + Send + 'static,
+        W: FnOnce(Result<T, ClientFailure>) -> ActionResult + Send + 'static,
         T: Send + 'static,
     {
         self.push_action(async move { wrap(call.await) });
@@ -249,7 +245,7 @@ mod tests {
         let mut bus = test_bus();
         let handle = bus.handle();
         handle.push_call(
-            async { Err::<(), _>(ApiError::Other("boom".into())) },
+            async { Err::<(), _>(ClientFailure::invalid("boom")) },
             |result| ActionResult::Interrupt {
                 session_id: "a1".into(),
                 result,
