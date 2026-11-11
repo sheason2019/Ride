@@ -1,5 +1,5 @@
 //! Portable async execution, timers, and host service dispatch across
-//! `wasm32-wasip1` (via WIT `ride:kernel/bus`) and native host processes.
+//! Wasm components (via WIT `ride:kernel/bus`) and native host processes.
 
 use crate::host_io::{
     HttpSseRequest, ResourceSnapshot, WireBashRequest, WireFrame, WireStdioRequest,

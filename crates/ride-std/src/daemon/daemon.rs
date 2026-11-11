@@ -100,8 +100,8 @@ pub fn find_ride_std_wasm(home: &Path) -> Result<Vec<u8>, DaemonError> {
         .parent()
         .and_then(Path::parent)
     {
-        candidates.push(workspace_root.join("target/wasm32-wasip1/release/ride_std.wasm"));
-        candidates.push(workspace_root.join("target/wasm32-wasip1/debug/ride_std.wasm"));
+        candidates.push(workspace_root.join("target/wasm32-wasip2/release/ride_std.wasm"));
+        candidates.push(workspace_root.join("target/wasm32-wasip2/debug/ride_std.wasm"));
     }
     for path in &candidates {
         if let Ok(bytes) = std::fs::read(path) {
@@ -109,7 +109,7 @@ pub fn find_ride_std_wasm(home: &Path) -> Result<Vec<u8>, DaemonError> {
         }
     }
     Err(DaemonError::Wasm(format!(
-        "ride_std.wasm not found in any candidate path ({candidates:?}); run `cargo build --release -p ride-std --target wasm32-wasip1` first"
+        "ride_std.wasm not found in any candidate path ({candidates:?}); run `cargo build --release -p ride-std --target wasm32-wasip2` first"
     )))
 }
 

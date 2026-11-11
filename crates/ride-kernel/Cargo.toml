@@ -23,11 +23,8 @@ thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "fs", "time", "sync", "process", "io-util", "net"] }
 tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
-wasi-preview1-component-adapter-provider = "50"
-wasmparser = "0.262"
-wasmtime = { version = "50", default-features = false, features = ["runtime", "cranelift", "async", "wat", "component-model", "component-model-async", "std"] }
-wasmtime-wasi = "50"
-wit-component = "0.262"
+wasmtime = { version = "50", default-features = false, features = ["runtime", "cranelift", "async", "wat", "component-model", "component-model-async", "component-model-bytes", "std"] }
+wasmtime-wasi = { version = "50", default-features = false, features = ["p2", "p3"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -127,9 +127,9 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         .unwrap()
         .parent()
         .unwrap()
-        .join("target/wasm32-wasip1/release/ride_std.wasm");
+        .join("target/wasm32-wasip2/release/ride_std.wasm");
     let wasm_bytes = std::fs::read(&wasm_path)
-        .expect("target/wasm32-wasip1/release/ride_std.wasm must be built");
+        .expect("target/wasm32-wasip2/release/ride_std.wasm must be built");
 
     // 1. Verify ride-kernel loads ride_std.wasm directly via WasmRuntime and inspects its WIT manifest.
     let runtime = WasmRuntime::new().expect("wasmtime 50 runtime initializes");

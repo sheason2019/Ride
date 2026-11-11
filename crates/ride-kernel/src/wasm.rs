@@ -1160,27 +1160,8 @@ mod host {
                     {
                         loaded
                     } else {
-                        let encoded = if wasmparser::Parser::is_core_wasm(raw) {
-                            let mut encoder = wit_component::ComponentEncoder::default();
-                            encoder
-                                .validate(true)
-                                .module(raw)
-                                .map_err(|err| err.to_string())?;
-                            if imports_wasip1(raw) {
-                                encoder
-                                    .adapter(
-                                        wasi_preview1_component_adapter_provider::WASI_SNAPSHOT_PREVIEW1_ADAPTER_NAME,
-                                        wasi_preview1_component_adapter_provider::WASI_SNAPSHOT_PREVIEW1_REACTOR_ADAPTER,
-                                    )
-                                    .map_err(|err| err.to_string())?;
-                            }
-                            Some(encoder.encode().map_err(|err| err.to_string())?)
-                        } else {
-                            None
-                        };
-                        let component_bytes = encoded.as_deref().unwrap_or(raw);
-                        let comp = Component::new(&self.engine, component_bytes)
-                            .map_err(|err| err.to_string())?;
+                        let comp =
+                            Component::new(&self.engine, raw).map_err(|err| err.to_string())?;
                         if raw.len() > 256 * 1024
                             && let Ok(serialized) = comp.serialize()
                         {
@@ -1297,6 +1278,7 @@ mod host {
         ) -> Result<(Store<HostState>, bindings::Module), String> {
             let mut linker = Linker::new(&self.engine);
             wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(|err| err.to_string())?;
+            wasmtime_wasi::p3::add_to_linker(&mut linker).map_err(|err| err.to_string())?;
             bindings::Module::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
                 .map_err(|err| err.to_string())?;
             let mut store = Store::new(&self.engine, HostState::new(bus));
@@ -1305,19 +1287,6 @@ mod host {
                 .map_err(|err| err.to_string())?;
             Ok((store, instance))
         }
-    }
-
-    fn imports_wasip1(raw: &[u8]) -> bool {
-        for payload in wasmparser::Parser::new(0).parse_all(raw).flatten() {
-            if let wasmparser::Payload::ImportSection(reader) = payload {
-                for import in reader.into_imports().flatten() {
-                    if import.module == "wasi_snapshot_preview1" {
-                        return true;
-                    }
-                }
-            }
-        }
-        false
     }
 
     enum WasmCommand {
