@@ -60,6 +60,9 @@ mod ui_wit {
             serde::Serialize,
             serde::Deserialize,
         ],
+        additional_type_attributes: {
+            "ride:kernel/ui@0.1.0/menu-kind": [#[serde(rename_all = "snake_case")]],
+        },
     });
 }
 

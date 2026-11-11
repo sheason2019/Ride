@@ -50,8 +50,6 @@ pub struct BundleManifest {
     pub name: String,
     pub version: String,
     pub protocol: String,
-    #[serde(default)]
-    pub modules: Vec<ModuleManifest>,
 }
 
 impl Default for ResourceSnapshot {
@@ -346,7 +344,6 @@ impl BundleManifest {
             name: name.into(),
             version: version.into(),
             protocol: PROTOCOL_VERSION.to_string(),
-            modules: Vec::new(),
         }
     }
 }
@@ -466,14 +463,11 @@ impl Bundle {
     }
 
     pub fn add_module(&mut self, module: impl BusModule) -> &mut Self {
-        let manifest = module.manifest();
-        self.manifest.modules.push(manifest);
         self.modules.push(Arc::new(module));
         self
     }
 
     pub fn add_shared(&mut self, module: Arc<dyn BusModule>) -> &mut Self {
-        self.manifest.modules.push(module.manifest());
         self.modules.push(module);
         self
     }
