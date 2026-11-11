@@ -1140,18 +1140,31 @@ mod host {
             let mut builder = WasiCtxBuilder::new();
             builder
                 .allow_blocking_current_thread(true)
-                .inherit_env()
                 .inherit_stdout()
                 .inherit_stderr();
-            for (host, guest) in [
-                ("/var", "/var"),
-                ("/tmp", "/tmp"),
-                ("/etc", "/etc"),
-                ("/", "/"),
-                (".", "."),
-            ] {
-                if Path::new(host).is_dir() {
-                    let _ = builder.preopened_dir(host, guest, FsPerms::ReadWrite);
+            // `PWD` must not reach the guest: wasi-libc aliases the guest's
+            // preopen prefix to it, and a path exactly equal to `$PWD` then
+            // strips to an empty relative path, which `wasmtime-wasi` refuses
+            // with ENOENT. The guest's cwd is passed explicitly by the tools.
+            for (k, v) in std::env::vars() {
+                if k != "PWD" {
+                    builder.env(&k, &v);
+                }
+            }
+            #[cfg(unix)]
+            {
+                // One root preopen keeps every absolute path a non-empty
+                // relative path under `/`, and lets macOS `/tmp` symlinks
+                // resolve inside the same sandbox.
+                let _ = builder.preopened_dir("/", "/", FsPerms::ReadWrite);
+            }
+            #[cfg(windows)]
+            {
+                for letter in b'A'..=b'Z' {
+                    let root = format!("{}:\\", char::from(letter));
+                    if Path::new(&root).is_dir() {
+                        let _ = builder.preopened_dir(&root, &root, FsPerms::ReadWrite);
+                    }
                 }
             }
             Self {

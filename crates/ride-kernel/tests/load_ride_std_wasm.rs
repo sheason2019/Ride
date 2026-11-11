@@ -7,8 +7,8 @@
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_stream::stream;
@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 struct MockLlm {
     turns: Arc<AtomicUsize>,
     home: std::path::PathBuf,
+    seen: Arc<Mutex<Vec<String>>>,
 }
 
 async fn chat_completions(
@@ -33,6 +34,14 @@ async fn chat_completions(
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let req: Value = serde_json::from_slice(&body).unwrap_or_default();
     let turn = llm.turns.fetch_add(1, Ordering::SeqCst);
+    let tool_texts: Vec<String> = req["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["role"] == "tool")
+        .filter_map(|m| m["content"].as_str().map(str::to_string))
+        .collect();
+    llm.seen.lock().unwrap().extend(tool_texts);
 
     let machine = req["messages"]
         .as_array()
@@ -58,6 +67,14 @@ async fn chat_completions(
                 yield Ok(Event::default().data(finish_delta("tool_calls")));
             }
             1 => {
+                yield Ok(Event::default().data(tool_call_delta(
+                    "c_instructions",
+                    "instructions",
+                    json!({}),
+                )));
+                yield Ok(Event::default().data(finish_delta("tool_calls")));
+            }
+            2 => {
                 let machine = machine.expect("daemon self-machine URL discovered via `machines` tool");
                 yield Ok(Event::default().data(tool_call_delta(
                     "c_bash",
@@ -149,11 +166,19 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     assert!(manifest.routes.iter().any(|route| route == "http.ws"));
     assert!(manifest.provides.iter().any(|cap| cap.name == "ai.stream"));
 
-    // 2. Spin up a local mock OpenAI SSE server.
+    // 2. Spin up a local mock OpenAI SSE server. `PWD` is the workspace the
+    //    tools run in: without the host fix, wasi-libc aliases the preopen
+    //    prefix to it and `stat(cwd)` strips to an empty path.
     let home = tempfile::tempdir().unwrap();
+    // The test binary holds one test; the environment is set before any Wasm
+    // host boots, so no other thread reads it concurrently.
+    unsafe {
+        std::env::set_var("PWD", home.path().display().to_string());
+    }
     let llm = MockLlm {
         turns: Arc::new(AtomicUsize::new(0)),
         home: home.path().to_path_buf(),
+        seen: Arc::new(Mutex::new(Vec::new())),
     };
     let app = Router::new()
         .route("/chat/completions", post(chat_completions))
@@ -253,6 +278,62 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         .await
         .unwrap();
     assert_eq!(bad_status, 401);
+
+    // 6. The full client round trip: create an agent, send a turn, and let the
+    //    scripted model call `machines`, `instructions`, and `bash` with the
+    //    workspace as cwd. Both tools must see the directory.
+    let token = ride_kernel::DaemonClient::login(&base_url, "wasm-secret")
+        .await
+        .expect("remote secret login");
+    let client = ride_kernel::DaemonClient::with_token(&base_url, token);
+    let created = client
+        .command_json(json!({
+            "type": "create_agent",
+            "name": "wasm-worker",
+            "model": "wasm-gpt",
+        }))
+        .await
+        .expect("create agent");
+    let agent_id = created["raw"]["id"]
+        .as_str()
+        .expect("an agent id")
+        .to_string();
+    client.select(&agent_id);
+    client
+        .command_json(json!({
+            "type": "chat",
+            "agent_id": agent_id,
+            "text": "run tools",
+        }))
+        .await
+        .expect("send a turn");
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let doc = client
+            .command_json(json!({ "type": "inspect_doc", "agent_id": agent_id }))
+            .await
+            .expect("inspect the conversation");
+        if doc["state_label"] == json!("idle") && llm.turns.load(Ordering::SeqCst) >= 4 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the agent never settled (turns={})",
+            llm.turns.load(Ordering::SeqCst)
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let seen = llm.seen.lock().unwrap();
+    assert!(
+        seen.iter().any(|text| text.contains("wasm-std-bash-ok")),
+        "the bash tool ran in the workspace: {seen:?}"
+    );
+    assert!(
+        !seen.iter().any(|text| text.contains("does not exist")),
+        "no tool saw the workspace as missing: {seen:?}"
+    );
 
     let _ = Instant::now() + Duration::from_secs(1);
     drop(hosted);
