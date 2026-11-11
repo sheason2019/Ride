@@ -5,7 +5,7 @@
 //! where the script's reference images are.
 
 use super::Ride;
-use crate::kernel_types::{ContentBlock, ImageSource};
+use crate::ai::{ContentBlock, ImageSource};
 use crate::runtime::error::RideError;
 use crate::runtime::store::{
     AGENT, STORY, Store,

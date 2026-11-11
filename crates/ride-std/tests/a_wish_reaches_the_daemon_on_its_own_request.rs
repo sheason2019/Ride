@@ -126,7 +126,6 @@ async fn a_wish_a_client_writes_stops_the_run() {
     };
     let mut config = RideConfig::default();
     config.providers.insert("stub".into(), provider);
-    ride_std::install_kernel_host!();
     let daemon = Daemon::new(DaemonConfig {
         home: home.path().to_path_buf(),
         config,
@@ -233,7 +232,6 @@ async fn the_message_after_a_stopped_run_is_answered_by_one_run_of_its_own() {
     };
     let mut config = RideConfig::default();
     config.providers.insert("stub".into(), provider);
-    ride_std::install_kernel_host!();
     let daemon = Daemon::new(DaemonConfig {
         home: home.path().to_path_buf(),
         config,
@@ -327,7 +325,7 @@ async fn the_message_after_a_stopped_run_is_answered_by_one_run_of_its_own() {
 }
 
 /// Whether `prompt`'s words contain `said`.
-fn prompt_content_says(prompt: &ride_std::kernel_types::Prompt, said: &str) -> bool {
+fn prompt_content_says(prompt: &ride_std::ai::Prompt, said: &str) -> bool {
     prompt
         .content
         .iter()

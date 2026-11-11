@@ -1,8 +1,8 @@
 use super::*;
 use crate::agent::entry::{Body, Compaction, Notice, State};
-use crate::kernel_types::{
-    AgentConfig, Change, CompactionConfig, ContentBlock, Event, Kernel, ModelConfig, Module,
-    Prompt, PromptDelta, ProviderModule, Role, Thinking, ToolCall, ToolSpec, Usage,
+use crate::agent::{AgentConfig, Change, CompactionConfig, Event, Kernel, Module, ProviderModule};
+use crate::ai::{
+    ContentBlock, ModelConfig, Prompt, PromptDelta, Role, Thinking, ToolCall, ToolSpec, Usage,
 };
 use chrono::{DateTime, Utc};
 use futures::StreamExt;

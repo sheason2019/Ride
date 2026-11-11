@@ -2,9 +2,9 @@
 //! agent takes as it comes; dropping it stops the step where it is.
 
 use crate::agent::entry::{Body, Compaction, Entry};
-use crate::kernel_types::{
-    AgentConfig, AgentError, ContentBlock, ImageSource, PlaceImage, Prompt, PromptDelta,
-    ResolveImage, Role, ToolCall, ToolResult, ToolSpec, Usage,
+use crate::agent::{AgentConfig, AgentError, PlaceImage, ResolveImage};
+use crate::ai::{
+    ContentBlock, ImageSource, Prompt, PromptDelta, Role, ToolCall, ToolResult, ToolSpec, Usage,
 };
 use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
@@ -541,7 +541,8 @@ mod tests {
 #[cfg(test)]
 mod compaction_tests {
     use super::*;
-    use crate::kernel_types::{CompactionConfig, ModelConfig, ProviderModule, ToolResult};
+    use crate::agent::{CompactionConfig, ProviderModule};
+    use crate::ai::{ModelConfig, ToolResult};
 
     struct StubProvider;
 
@@ -573,7 +574,7 @@ mod compaction_tests {
                 instructions: "fold it".into(),
                 context_window,
             },
-            render: crate::kernel_types::render,
+            render: crate::agent::render,
             resolve_image: None,
             place_image: None,
             runtime_guard: None,
@@ -664,7 +665,7 @@ mod compaction_tests {
     #[test]
     fn boundaries_are_only_added_to_the_compaction_copy() {
         let only = entry(said("original"));
-        let mut prompt = crate::kernel_types::render(&only).unwrap();
+        let mut prompt = crate::agent::render(&only).unwrap();
         mark_prompt(&mut prompt, &only);
         assert!(
             matches!(&prompt.content[0], ContentBlock::Text { text } if text.contains(&format!("BEGIN PROMPT [record:{}]", only.id)))
@@ -672,10 +673,10 @@ mod compaction_tests {
         assert!(
             matches!(&prompt.content[2], ContentBlock::Text { text } if text.contains("END PROMPT"))
         );
-        assert_eq!(crate::kernel_types::render(&only).unwrap().content.len(), 1);
+        assert_eq!(crate::agent::render(&only).unwrap().content.len(), 1);
 
         let results = entry(answers("call", "result"));
-        let mut prompt = crate::kernel_types::render(&results).unwrap();
+        let mut prompt = crate::agent::render(&results).unwrap();
         mark_prompt(&mut prompt, &results);
         assert_eq!(prompt.content.len(), 1);
         assert!(
@@ -704,12 +705,12 @@ mod compaction_tests {
     fn a_record_is_worth_what_all_of_it_holds() {
         // A tool's answer lies nested in its result, and a call's arguments in
         // its call: counting only the text on top reads both as nothing.
-        let small = crate::kernel_types::render(&entry(answers("call", "y"))).unwrap();
-        let big = crate::kernel_types::render(&entry(answers("call", &"y".repeat(8_000)))).unwrap();
+        let small = crate::agent::render(&entry(answers("call", "y"))).unwrap();
+        let big = crate::agent::render(&entry(answers("call", &"y".repeat(8_000)))).unwrap();
         assert!(counted_tokens(&big) > counted_tokens(&small) + 1_000);
 
         let call = |input| {
-            crate::kernel_types::render(&entry(Body::Provider(Prompt::new(
+            crate::agent::render(&entry(Body::Provider(Prompt::new(
                 Role::Assistant,
                 vec![ContentBlock::ToolCall(ToolCall {
                     id: "call".into(),

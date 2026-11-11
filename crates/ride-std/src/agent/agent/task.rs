@@ -10,10 +10,10 @@
 use super::Command;
 use super::step::{self, Made, Step};
 use crate::agent::entry::{self, Body, Entry, Notice, State};
-use crate::kernel_types::{
-    AgentConfig, AgentError, Ask, Change, ConfigModule, ContentBlock, Event, Module, Prompt,
-    PromptDelta, Queued, Role, Status, ToolCall, ToolResult, ToolSpec, Usage, View,
+use crate::agent::{
+    AgentConfig, AgentError, Ask, Change, ConfigModule, Event, Module, Queued, Status, View,
 };
+use crate::ai::{ContentBlock, Prompt, PromptDelta, Role, ToolCall, ToolResult, ToolSpec, Usage};
 use chrono::{DateTime, Utc};
 use futures::future::pending;
 use futures::{FutureExt, StreamExt};

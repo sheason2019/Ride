@@ -1,4 +1,4 @@
-//! Client session dialer over [`crate::host_io::HostIo`].
+//! Client session dialer backed by `ride_kernel::host::ClientSocket`.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -16,13 +16,19 @@ use super::{ApiError, Failure};
 use crate::daemon::RidePaths;
 use crate::daemon::connection::{CONNECT_ID_HEADER, connect_id};
 use crate::daemon::credential::{ACCESS_TTL, SESSION_COOKIE, TokenIssuer};
-use crate::host_io::host_io;
 
 pub const MAX_SOCKET_FRAME_BYTES: usize = 1024 * 1024 * 1024;
 const RENEW_BEFORE: Duration = Duration::from_secs(60);
 const ZIP: &str = "application/zip";
 const STEADY: Duration = Duration::from_secs(10);
 const TAKEOVER_EVERY: u32 = 8;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn client_socket() -> &'static ride_kernel::host::ClientSocket {
+    static SOCKET: std::sync::LazyLock<ride_kernel::host::ClientSocket> =
+        std::sync::LazyLock::new(ride_kernel::host::ClientSocket::new);
+    &SOCKET
+}
 
 #[derive(Debug)]
 pub enum Credential {
@@ -56,6 +62,7 @@ impl Session {
         format!("{}{}", self.base_url, path)
     }
 
+    #[cfg(any(not(target_arch = "wasm32"), test))]
     fn socket_url(&self, path: &str) -> String {
         let url = self.url(path);
         if let Some(rest) = url.strip_prefix("https://") {
@@ -100,6 +107,44 @@ impl Session {
         Ok(token)
     }
 
+    async fn raw_request(
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: Option<Vec<u8>>,
+    ) -> Result<(u16, Vec<u8>), ApiError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (status, _, bytes) = client_socket()
+                .request(method, url, headers, body)
+                .await
+                .map_err(ApiError::Transport)?;
+            Ok((status, bytes))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            use base64::Engine as _;
+            let wire = crate::rt::WireHttpRequest {
+                method: method.to_string(),
+                path: url.to_string(),
+                query: String::new(),
+                headers: headers.to_vec(),
+                body_b64: base64::engine::general_purpose::STANDARD
+                    .encode(body.unwrap_or_default()),
+            };
+            let req = crate::Frame::json("http.fetch", &wire).map_err(ApiError::Transport)?;
+            let resp = crate::ride::kernel::bus::call("http.fetch".into(), req)
+                .await
+                .map_err(ApiError::Transport)?;
+            let decoded: crate::rt::WireHttpResponse =
+                resp.decode().map_err(ApiError::Transport)?;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(decoded.body_b64.as_bytes())
+                .map_err(|e| ApiError::Transport(e.to_string()))?;
+            Ok((decoded.status, bytes))
+        }
+    }
+
     async fn send_authorized(
         &self,
         method: &str,
@@ -129,11 +174,7 @@ impl Session {
             }
             None => None,
         };
-        let (status, _, bytes) = host_io()
-            .http_request(method, &self.url(path), headers, payload)
-            .await
-            .map_err(ApiError::Transport)?;
-        Ok((status, bytes))
+        Self::raw_request(method, &self.url(path), &headers, payload).await
     }
 
     async fn send_bytes_once(
@@ -145,11 +186,7 @@ impl Session {
     ) -> Result<(u16, Vec<u8>), ApiError> {
         let mut headers = Self::signed_headers(session);
         headers.push(("content-type".into(), ZIP.into()));
-        let (status, _, bytes) = host_io()
-            .http_request(method, &self.url(path), headers, Some(body))
-            .await
-            .map_err(ApiError::Transport)?;
-        Ok((status, bytes))
+        Self::raw_request(method, &self.url(path), &headers, Some(body)).await
     }
 
     fn fresher(&self, status: u16) -> Result<Option<String>, ApiError> {
@@ -261,35 +298,45 @@ impl Session {
         &self,
         path: &str,
     ) -> Result<(SseStream<T>, tokio::sync::mpsc::Sender<String>), ApiError> {
-        let token = self.session_token()?;
-        let url = self.socket_url(path);
-        let headers = Self::signed_headers(&token);
-        let (raw_stream, egress) =
-            host_io()
-                .ws_connect(&url, headers)
-                .await
-                .map_err(|(status, msg)| match status {
-                    Some(status) => ApiError::Api {
-                        status,
-                        failure: Failure::from_http(status, &msg),
-                    },
-                    None => ApiError::Other(msg),
-                })?;
-        let mapped = raw_stream
-            .filter_map(|item| async move {
-                match item {
-                    Ok(text) => match serde_json::from_str::<T>(&text) {
-                        Ok(val) => Some(Ok(val)),
-                        Err(err) => {
-                            eprintln!("warning: a socket frame did not read: {err}");
-                            None
-                        }
-                    },
-                    Err(err) => Some(Err(ApiError::Other(err))),
-                }
-            })
-            .boxed();
-        Ok((mapped, egress))
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = path;
+            Err(ApiError::Other(
+                "client WebSocket dialer is native-only".into(),
+            ))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let token = self.session_token()?;
+            let url = self.socket_url(path);
+            let headers = Self::signed_headers(&token);
+            let (raw_stream, egress) =
+                client_socket()
+                    .connect_ws(&url, &headers)
+                    .await
+                    .map_err(|(status, msg)| match status {
+                        Some(status) => ApiError::Api {
+                            status,
+                            failure: Failure::from_http(status, &msg),
+                        },
+                        None => ApiError::Other(msg),
+                    })?;
+            let mapped = raw_stream
+                .filter_map(|item| async move {
+                    match item {
+                        Ok(text) => match serde_json::from_str::<T>(&text) {
+                            Ok(val) => Some(Ok(val)),
+                            Err(err) => {
+                                eprintln!("warning: a socket frame did not read: {err}");
+                                None
+                            }
+                        },
+                        Err(err) => Some(Err(ApiError::Other(err))),
+                    }
+                })
+                .boxed();
+            Ok((mapped, egress))
+        }
     }
 
     fn retrying<T: DeserializeOwned + Send + 'static>(
@@ -347,14 +394,24 @@ impl Session {
     pub(crate) async fn post_stream(
         &self,
         path: &str,
-        chunks: BoxStream<'static, Result<Vec<u8>, std::io::Error>>,
+        chunks: BoxStream<'static, Result<bytes::Bytes, std::io::Error>>,
     ) -> Result<(u16, Vec<u8>), ApiError> {
-        let session = self.session_token()?;
-        let headers = Self::signed_headers(&session);
-        host_io()
-            .http_post_stream(&self.url(path), headers, chunks)
-            .await
-            .map_err(ApiError::Transport)
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (path, chunks);
+            Err(ApiError::Transport(
+                "client post_stream is native-only".into(),
+            ))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let session = self.session_token()?;
+            let headers = Self::signed_headers(&session);
+            client_socket()
+                .post_stream(&self.url(path), &headers, chunks)
+                .await
+                .map_err(ApiError::Transport)
+        }
     }
 
     fn json_of(status: u16, bytes: Vec<u8>) -> Result<Value, ApiError> {
@@ -387,10 +444,7 @@ pub(crate) async fn post_unsigned<T: DeserializeOwned>(
     let body = serde_json::to_vec(body)?;
     let url = format!("{}{path}", base_url.trim_end_matches('/'));
     let headers = vec![("content-type".into(), "application/json".into())];
-    let (status, _, bytes) = host_io()
-        .http_request("POST", &url, headers, Some(body))
-        .await
-        .map_err(ApiError::Transport)?;
+    let (status, bytes) = Session::raw_request("POST", &url, &headers, Some(body)).await?;
     Ok(serde_json::from_value(Session::json_of(status, bytes)?)?)
 }
 

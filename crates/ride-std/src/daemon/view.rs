@@ -10,7 +10,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::kernel_types::{ContentBlock, ToolResult};
+use crate::ai::{ContentBlock, ToolResult};
 use crate::runtime::say::{TextSegment, split_say_segments};
 use crate::runtime::store::model::prompts;
 
@@ -1204,7 +1204,7 @@ fn sender(record: &prompts::Model) -> Option<(SenderView, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kernel_types::{ImageSource, Prompt as AiPrompt, Role, Thinking, ToolCall};
+    use crate::ai::{ImageSource, Prompt as AiPrompt, Role, Thinking, ToolCall};
     use crate::runtime::store::model::prompts;
     use crate::runtime::{Notice, Prompt, Sender, SenderInfo, State};
     use serde_json::json;

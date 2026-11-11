@@ -4,7 +4,7 @@
 //! takes the task behind the one it is doing.
 
 use crate::agent::{Answer, Status};
-use crate::kernel_types::ContentBlock;
+use crate::ai::ContentBlock;
 use crate::runtime::agent_runtime::{
     AgentRuntime, AgentRuntimeEvent, InboxItem, Sender, SenderInfo, WORKER_MEDIA,
 };

@@ -249,7 +249,6 @@ async fn a_call_that_is_still_running_prints_into_the_document() {
     let provider = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.expect("the stub serves") });
 
-    ride_std::install_kernel_host!();
     let daemon = Daemon::new(daemon_config(home.path(), &provider))
         .await
         .expect("the daemon starts");

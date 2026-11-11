@@ -78,7 +78,6 @@ fn config(provider_addr: SocketAddr) -> RideConfig {
 }
 
 async fn start(home: &Path, config: RideConfig) -> (SocketAddr, Daemon) {
-    ride_std::install_kernel_host!();
     let daemon = Daemon::new(DaemonConfig {
         home: home.to_path_buf(),
         config,

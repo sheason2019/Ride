@@ -1022,48 +1022,6 @@ fn error_string_to_response(err: &str) -> Response {
     (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response()
 }
 
-/// Helper for `install_kernel_host!` macro: opens an `"http.sse.stream"` stream
-/// on `http_mod` and converts each frame via `map_frame` without requiring
-/// `futures` or `async-stream` in the macro caller's crate.
-pub fn bridge_sse_stream<T: Send + 'static>(
-    http_mod: HttpHostModule,
-    bus: Bus,
-    req: HttpSseRequest,
-    map_frame: fn(String, Vec<u8>) -> T,
-) -> std::pin::Pin<Box<dyn futures::Stream<Item = Result<T, String>> + Send>> {
-    Box::pin(async_stream::try_stream! {
-        let frame = Frame::json("http.sse.stream", &req)?;
-        let mut s = http_mod.open(&bus, "http.sse.stream", frame).await?;
-        while let Some(item) = s.next().await {
-            let f = item?;
-            yield map_frame(f.head, f.body);
-        }
-    })
-}
-
-/// Helper for `install_kernel_host!` macro: maps `run_bash_stream` frames.
-pub fn bridge_bash_stream<T: Send + 'static>(
-    req: WireBashRequest,
-    map_frame: fn(String, Vec<u8>) -> T,
-) -> std::pin::Pin<Box<dyn futures::Stream<Item = Result<T, String>> + Send>> {
-    run_bash_stream(req)
-        .map(move |res| res.map(|f| map_frame(f.head, f.body)))
-        .boxed()
-}
-
-/// Helper for `install_kernel_host!` macro: opens `"sys.stdio"` and maps frames.
-pub async fn bridge_stdio_stream<T: Send + 'static>(
-    bus: Bus,
-    req: WireStdioRequest,
-    map_frame: fn(String, Vec<u8>) -> T,
-) -> Result<std::pin::Pin<Box<dyn futures::Stream<Item = Result<T, String>> + Send>>, String> {
-    let sys_mod = SysHostModule::new();
-    let frame = Frame::json("sys.stdio", &req)?;
-    let s = sys_mod.open(&bus, "sys.stdio", frame).await?;
-    Ok(s.map(move |res| res.map(|f| map_frame(f.head, f.body)))
-        .boxed())
-}
-
 // ---- Native Client HTTP & WebSocket Dialer ----
 
 #[derive(Clone)]
@@ -1124,18 +1082,6 @@ impl ClientSocket {
         let status = resp.status().as_u16();
         let bytes = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
         Ok((status, bytes))
-    }
-
-    pub async fn post_stream_vec(
-        &self,
-        url: &str,
-        headers: &[(String, String)],
-        lines: std::pin::Pin<
-            Box<dyn futures::Stream<Item = Result<Vec<u8>, std::io::Error>> + Send>,
-        >,
-    ) -> Result<(u16, Vec<u8>), String> {
-        let mapped = lines.map(|res| res.map(bytes::Bytes::from)).boxed();
-        self.post_stream(url, headers, mapped).await
     }
 
     pub async fn connect_ws(

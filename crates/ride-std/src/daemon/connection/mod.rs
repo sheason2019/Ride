@@ -12,8 +12,8 @@ pub(crate) use dispatched::parse_machine_url;
 pub(crate) use server::Attachment;
 pub use server::{Machine, Machines};
 
+use crate::ai::ContentBlock;
 use crate::daemon::tools::dispatch_tools;
-use crate::kernel_types::ContentBlock;
 use crate::rt::{AbortGuard, spawn, spawn_abortable, timeout};
 use crate::runtime::tools::{Caller, ToolEvent, ToolOutputDelta};
 use futures::stream::BoxStream;
@@ -76,10 +76,8 @@ pub(crate) fn machine_code() -> String {
     }
     let resolved = if let Some(declared) = DECLARED.get() {
         shorten(declared)
-    } else if let Some(host) = crate::host_io::try_host_io() {
-        host.machine_code()
     } else {
-        String::new()
+        crate::rt::host_machine_code()
     };
     *MACHINE_CODE.write().unwrap_or_else(|e| e.into_inner()) = Some(resolved.clone());
     resolved

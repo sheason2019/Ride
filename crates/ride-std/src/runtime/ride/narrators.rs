@@ -169,7 +169,7 @@ impl Ride {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kernel_types::{ContentBlock, Role};
+    use crate::ai::{ContentBlock, Role};
     use crate::runtime::{Prompt, SenderInfo};
 
     #[tokio::test]
@@ -235,7 +235,7 @@ mod tests {
             .append(
                 spoken,
                 None::<SenderInfo>,
-                Prompt::Provider(crate::kernel_types::Prompt::new(
+                Prompt::Provider(crate::ai::Prompt::new(
                     Role::User,
                     vec![ContentBlock::Text {
                         text: "Start".into(),

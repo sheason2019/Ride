@@ -67,7 +67,7 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kernel_types::{ContentBlock, Role};
+    use crate::ai::{ContentBlock, Role};
     use crate::runtime::{Compaction, Prompt, Ride};
 
     fn text(body: &str) -> Vec<ContentBlock> {
@@ -84,7 +84,7 @@ mod tests {
             .append(
                 Uuid::now_v7(),
                 None,
-                Prompt::Provider(crate::kernel_types::Prompt::new(
+                Prompt::Provider(crate::ai::Prompt::new(
                     Role::User,
                     text("原始细节".repeat(100).as_str()),
                 )),
@@ -139,10 +139,7 @@ mod tests {
             .append(
                 Uuid::now_v7(),
                 None,
-                Prompt::Provider(crate::kernel_types::Prompt::new(
-                    Role::User,
-                    text("character"),
-                )),
+                Prompt::Provider(crate::ai::Prompt::new(Role::User, text("character"))),
             )
             .await
             .unwrap();

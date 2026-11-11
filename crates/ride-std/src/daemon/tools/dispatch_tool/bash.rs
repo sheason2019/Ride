@@ -1,7 +1,7 @@
 //! Bash: delegates command execution to the kernel host's `"sys.bash"` stream
 //! capability, forwarding real-time stdout/stderr increments and exit/cut status.
 
-use crate::host_io::WireBashRequest;
+use crate::rt::WireBashRequest;
 use crate::runtime::tools::ToolOutputDelta;
 use futures::StreamExt;
 use schemars::JsonSchema;

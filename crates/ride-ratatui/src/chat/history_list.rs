@@ -1019,7 +1019,7 @@ pub(crate) mod fixtures {
     }
 
     pub fn provider(role: Role, content: Vec<ContentBlock>) -> Prompt {
-        Prompt::Provider(ride_std::kernel_types::Prompt { role, content })
+        Prompt::Provider(ride_std::ai::Prompt { role, content })
     }
 
     /// `record`, still being written.

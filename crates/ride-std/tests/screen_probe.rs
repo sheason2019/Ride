@@ -13,7 +13,6 @@ use ride_std::DaemonClient;
 use ride_std::prompts::{Part, Replica};
 
 async fn start_daemon(home: &Path) -> (SocketAddr, ride_std::Daemon) {
-    ride_std::install_kernel_host!();
     let daemon = ride_std::Daemon::new(ride_std::DaemonConfig {
         home: home.to_path_buf(),
         port: 0,

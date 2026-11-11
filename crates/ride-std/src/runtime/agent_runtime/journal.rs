@@ -5,7 +5,7 @@
 use super::prompt::{self, SenderInfo};
 use super::{AgentRuntimeEvent, History};
 use crate::agent::{Change, Entry, Event, Module, Status};
-use crate::kernel_types::PromptDelta;
+use crate::ai::PromptDelta;
 use crate::runtime::error::RideError;
 use futures::future::BoxFuture;
 use tokio::sync::broadcast;

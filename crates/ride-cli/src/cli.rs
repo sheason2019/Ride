@@ -58,7 +58,6 @@ struct DaemonArgs {
 
 impl Cli {
     pub async fn run(self) -> Result<(), Box<dyn std::error::Error>> {
-        ride_std::install_kernel_host!();
         match self.command.unwrap_or(Command::Connect(self.connect)) {
             Command::Connect(args) => Self::connect(args).await,
             Command::Daemon(args) => Self::daemon(args).await,

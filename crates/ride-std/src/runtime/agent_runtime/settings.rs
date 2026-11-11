@@ -8,7 +8,7 @@
 use super::prompts::{
     INSTRUCTIONS, MACHINES, MEMORY, NARRATOR_LOGS, NARRATOR_SYSTEM, SYSTEM, WORKSPACE_MEDIA,
 };
-use crate::kernel_types::Effort;
+use crate::ai::Effort;
 use crate::runtime::config::RideConfig;
 use crate::runtime::error::RideError;
 use std::sync::{Arc, LazyLock, RwLock};

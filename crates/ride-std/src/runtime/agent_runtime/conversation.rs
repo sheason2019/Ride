@@ -38,9 +38,7 @@
 
 use super::{Sender, SenderInfo, State};
 use crate::agent::Status;
-use crate::kernel_types::{
-    ContentBlock, ImageSource, PromptDelta, Role, Thinking, ToolCall, ToolResult,
-};
+use crate::ai::{ContentBlock, ImageSource, PromptDelta, Role, Thinking, ToolCall, ToolResult};
 use crate::runtime::error::RideError;
 use crate::runtime::ride::logs::LogEntry;
 use crate::runtime::store::model::{characters, prompts};
@@ -348,7 +346,7 @@ impl Conversation {
         let super::Prompt::Provider(prompt) = &record.prompt else {
             return Ok(());
         };
-        if prompt.role != crate::kernel_types::Role::ToolResult {
+        if prompt.role != crate::ai::Role::ToolResult {
             return Ok(());
         }
         let answering: Vec<String> = prompt
@@ -1059,7 +1057,7 @@ impl Conversation {
 
     /// Adds `usage` to the conversation's total, once the request that
     /// reported it is a record.
-    fn add_spent(&self, usage: crate::kernel_types::Usage) -> Result<(), RideError> {
+    fn add_spent(&self, usage: crate::ai::Usage) -> Result<(), RideError> {
         let map = self.doc.get_map(SPENT);
         fn add(map: &LoroMap, key: &str, count: Option<u32>) -> Result<(), RideError> {
             let Some(count) = count else {
@@ -1601,7 +1599,7 @@ fn prompt_of(map: &LoroMap) -> Option<super::Prompt> {
     let prompt = map_at(map, "prompt")?;
     let kind = string_at(&prompt, "kind")?;
     Some(match kind.as_str() {
-        "provider" => super::Prompt::Provider(crate::kernel_types::Prompt {
+        "provider" => super::Prompt::Provider(crate::ai::Prompt {
             role: role_at(&prompt)?,
             content: blocks_of(map),
         }),
@@ -1640,12 +1638,12 @@ fn control_action(prompt: &LoroMap) -> Option<super::ControlAction> {
 }
 
 /// The role a provider prompt was sent with.
-fn role_at(prompt: &LoroMap) -> Option<crate::kernel_types::Role> {
+fn role_at(prompt: &LoroMap) -> Option<crate::ai::Role> {
     Some(match string_at(prompt, "role")?.as_str() {
-        "user" => crate::kernel_types::Role::User,
-        "assistant" => crate::kernel_types::Role::Assistant,
-        "tool" | "tool_result" => crate::kernel_types::Role::ToolResult,
-        "system" => crate::kernel_types::Role::System,
+        "user" => crate::ai::Role::User,
+        "assistant" => crate::ai::Role::Assistant,
+        "tool" | "tool_result" => crate::ai::Role::ToolResult,
+        "system" => crate::ai::Role::System,
         _ => return None,
     })
 }
@@ -2109,7 +2107,7 @@ fn corrupt(err: loro::LoroError) -> RideError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kernel_types::{ContentBlock, Role};
+    use crate::ai::{ContentBlock, Role};
     use crate::runtime::agent_runtime::{Prompt, State};
 
     /// A diff past one frame, owed by two peers, crosses as pieces that lose
@@ -2190,7 +2188,7 @@ mod tests {
             parent_id: None,
             created_at: DateTime::<Utc>::from_timestamp_millis(n as i64).unwrap(),
             sender: None,
-            prompt: Prompt::Provider(crate::kernel_types::Prompt::new(
+            prompt: Prompt::Provider(crate::ai::Prompt::new(
                 Role::User,
                 vec![ContentBlock::Text {
                     text: format!("record {n}"),
@@ -2221,7 +2219,7 @@ mod tests {
     fn a_call(n: u128, call: &str) -> prompts::Model {
         prompts::Model {
             id: Uuid::from_u128(n),
-            prompt: Prompt::Provider(crate::kernel_types::Prompt::new(
+            prompt: Prompt::Provider(crate::ai::Prompt::new(
                 Role::Assistant,
                 vec![ContentBlock::ToolCall(ToolCall {
                     id: call.into(),
@@ -2237,7 +2235,7 @@ mod tests {
     fn an_answer(n: u128, call: &str) -> prompts::Model {
         prompts::Model {
             id: Uuid::from_u128(n),
-            prompt: Prompt::Provider(crate::kernel_types::Prompt::new(
+            prompt: Prompt::Provider(crate::ai::Prompt::new(
                 Role::ToolResult,
                 vec![ContentBlock::ToolResult(ToolResult {
                     tool_use_id: call.into(),
@@ -2262,9 +2260,9 @@ mod tests {
         at: chrono::DateTime<chrono::Utc>,
     ) -> prompts::Model {
         let mut record = record(3);
-        record.prompt = Prompt::Provider(crate::kernel_types::Prompt::new(
+        record.prompt = Prompt::Provider(crate::ai::Prompt::new(
             Role::ToolResult,
-            vec![ContentBlock::ToolResult(crate::kernel_types::ToolResult {
+            vec![ContentBlock::ToolResult(crate::ai::ToolResult {
                 tool_use_id: tool_use_id.into(),
                 name: name.into(),
                 content: Vec::new(),
@@ -2281,7 +2279,7 @@ mod tests {
         prompts::Model {
             id: Uuid::from_u128(n),
             parent_id: Some(Uuid::from_u128(parent)),
-            prompt: Prompt::Provider(crate::kernel_types::Prompt::new(
+            prompt: Prompt::Provider(crate::ai::Prompt::new(
                 Role::ToolResult,
                 vec![ContentBlock::Text {
                     text: format!("result {n}"),
@@ -2301,9 +2299,9 @@ mod tests {
         let conversation = Conversation::open(dir.path()).await.unwrap();
         conversation.append(&record(1)).await.unwrap();
         let mut answer = record(2);
-        answer.prompt = Prompt::Provider(crate::kernel_types::Prompt::new(
+        answer.prompt = Prompt::Provider(crate::ai::Prompt::new(
             Role::Assistant,
-            vec![ContentBlock::ToolCall(crate::kernel_types::ToolCall {
+            vec![ContentBlock::ToolCall(crate::ai::ToolCall {
                 id: "c1".into(),
                 name: "bash".into(),
                 input: serde_json::json!({}),
@@ -2355,9 +2353,9 @@ mod tests {
         let conversation = Conversation::open(dir.path()).await.unwrap();
         conversation.append(&record(1)).await.unwrap();
         let mut answer = record(2);
-        answer.prompt = Prompt::Provider(crate::kernel_types::Prompt::new(
+        answer.prompt = Prompt::Provider(crate::ai::Prompt::new(
             Role::Assistant,
-            vec![ContentBlock::ToolCall(crate::kernel_types::ToolCall {
+            vec![ContentBlock::ToolCall(crate::ai::ToolCall {
                 id: "c1".into(),
                 name: "bash".into(),
                 input: serde_json::json!({}),
@@ -2365,9 +2363,9 @@ mod tests {
         ));
         conversation.append(&answer).await.unwrap();
         let mut result = tool_result(3, 2);
-        result.prompt = Prompt::Provider(crate::kernel_types::Prompt::new(
+        result.prompt = Prompt::Provider(crate::ai::Prompt::new(
             Role::ToolResult,
-            vec![ContentBlock::ToolResult(crate::kernel_types::ToolResult {
+            vec![ContentBlock::ToolResult(crate::ai::ToolResult {
                 tool_use_id: "c1".into(),
                 name: "bash".into(),
                 content: vec![ContentBlock::Text {
@@ -2437,7 +2435,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_draft_a_stopped_process_left_is_folded_into_its_record() {
-        use crate::kernel_types::PromptDelta;
+        use crate::ai::PromptDelta;
 
         let dir = tempfile::tempdir().unwrap();
         let conversation = Conversation::open(dir.path()).await.unwrap();
@@ -2529,7 +2527,7 @@ mod tests {
     /// every way in goes through the same write.
     #[tokio::test]
     async fn an_inline_image_never_reaches_the_document() {
-        use crate::kernel_types::{ContentBlock, ImageSource, Role};
+        use crate::ai::{ContentBlock, ImageSource, Role};
         use crate::runtime::agent_runtime::{Prompt as RuntimePrompt, Sender, SenderInfo};
 
         let dir = tempfile::tempdir().unwrap();
@@ -2543,7 +2541,7 @@ mod tests {
                     from: Sender::Anonymous,
                     sent_at: Utc::now(),
                 }),
-                prompt: RuntimePrompt::Provider(crate::kernel_types::Prompt::new(
+                prompt: RuntimePrompt::Provider(crate::ai::Prompt::new(
                     Role::User,
                     vec![
                         ContentBlock::Text {

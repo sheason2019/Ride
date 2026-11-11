@@ -1,7 +1,7 @@
 //! Recovery helpers over an agent's [`Entry`] chain.
 
 pub use crate::agent::{Body, Compaction, Entry, Notice, State, context};
-use crate::kernel_types::{ContentBlock, Prompt, Role, ToolResult};
+use crate::ai::{ContentBlock, Prompt, Role, ToolResult};
 use chrono::Utc;
 
 /// Whether `history` has any non-compaction entry the model reads.
@@ -78,7 +78,7 @@ pub(crate) fn owed(last: Option<&Prompt>, mut results: Vec<ToolResult>) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kernel_types::ToolCall;
+    use crate::ai::ToolCall;
     use serde_json::json;
 
     fn call(id: &str) -> ContentBlock {

@@ -125,8 +125,6 @@ fn finish(reason: &str) -> String {
 
 #[tokio::test]
 async fn ride_std_wasm_runs_full_workspace_ai_agent_and_tools_on_ride_kernel() {
-    ride_std::install_kernel_host!();
-
     let home = tempfile::tempdir().unwrap();
     let target_file = home.path().join("wasm_output.txt");
     let provider_state = ScriptedProvider {

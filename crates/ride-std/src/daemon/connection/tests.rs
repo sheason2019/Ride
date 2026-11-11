@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use crate::kernel_types::ContentBlock;
+use crate::ai::ContentBlock;
 use crate::runtime::tools::{Caller, ToolOutputDelta};
 use futures::StreamExt;
 use serde_json::json;

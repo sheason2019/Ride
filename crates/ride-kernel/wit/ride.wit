@@ -85,6 +85,7 @@ interface bus {
 /// Shared world implemented by both `kernel`-targeted modules (daemon side)
 /// and `client`-targeted modules (local-first client sync side).
 world module {
+    import types;
     import bus;
     use types.{module-manifest, frame};
 

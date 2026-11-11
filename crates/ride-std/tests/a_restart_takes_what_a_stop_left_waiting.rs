@@ -186,7 +186,6 @@ async fn a_restart_takes_what_a_stop_left_waiting() {
         port: 0,
         ..DaemonConfig::default()
     };
-    ride_std::install_kernel_host!();
     let daemon = Daemon::new(daemon_config())
         .await
         .expect("the daemon starts");
@@ -272,7 +271,6 @@ async fn a_restart_takes_what_a_stop_left_waiting() {
     // is what reads the inbox as it stands: what the stop left waiting is
     // taken in then, the mark cleared, "first" handed to the
     // rest.
-    ride_std::install_kernel_host!();
     let daemon = Daemon::new(daemon_config())
         .await
         .expect("the daemon restarts");

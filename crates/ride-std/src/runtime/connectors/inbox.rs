@@ -1,8 +1,8 @@
 //! The inbox driver: connects an external JSON-RPC stdio source via the host's
 //! `"sys.stdio"` capability and delivers inbound prompts to subscribed agents.
 
-use crate::host_io::WireStdioRequest;
-use crate::kernel_types::ContentBlock;
+use crate::ai::ContentBlock;
+use crate::rt::WireStdioRequest;
 use crate::runtime::agent_runtime::{InboxItem, Sender, SenderInfo};
 use crate::runtime::config::SourceConfig;
 use crate::runtime::ride::Ride;

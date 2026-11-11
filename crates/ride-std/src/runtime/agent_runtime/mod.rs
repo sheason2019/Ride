@@ -26,7 +26,7 @@ use crate::agent::{
     PlaceImage, ProviderModule, ResolveImage, Status,
 };
 use crate::ai::AiProvider;
-use crate::kernel_types::{ContentBlock, Effort, ModelConfig, Usage};
+use crate::ai::{ContentBlock, Effort, ModelConfig, Usage};
 use crate::runtime::error::RideError;
 use crate::runtime::ride::Ride;
 use crate::runtime::store::model::agents;

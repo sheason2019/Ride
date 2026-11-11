@@ -122,7 +122,6 @@ pub fn save_pref(name: String, value: String) -> Result<(), Failure> {
 /// them alone. First call wins; call it before the first daemon client.
 #[frb(sync)]
 pub fn declare_machine(identifier: String) {
-    ride_std::install_kernel_host!();
     ride_std::declare_machine(identifier);
 }
 
@@ -159,7 +158,6 @@ pub fn daemon_token(url: String) -> Result<Option<String>, Failure> {
 
 /// Starts a GUI on a daemon: one embedded here when no URL is given.
 pub async fn start(url: Option<String>, token: Option<String>) -> Result<Gui, Failure> {
-    ride_std::install_kernel_host!();
     let base = match url {
         Some(url) if !url.is_empty() => url,
         _ => ride_std::Daemon::embedded()
@@ -184,14 +182,12 @@ pub async fn start(url: Option<String>, token: Option<String>) -> Result<Gui, Fa
 }
 
 pub async fn probe(url: String, token: Option<String>) -> Result<(), Failure> {
-    ride_std::install_kernel_host!();
     DaemonClient::probe(&url, token.as_deref())
         .await
         .map_err(|err| Failure::from(err.failure()))
 }
 
 pub async fn login(url: String, secret: String) -> Result<String, Failure> {
-    ride_std::install_kernel_host!();
     DaemonClient::login(&url, &secret)
         .await
         .map_err(|err| Failure::from(err.failure()))

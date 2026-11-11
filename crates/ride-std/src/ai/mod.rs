@@ -3,24 +3,22 @@
 
 pub mod error;
 pub mod protocol;
+pub mod types;
 
 pub mod config {
-    pub use crate::kernel_types::{ApiType, AuthStyle, Effort, ModelConfig, ProviderConfig};
+    pub use super::types::{ApiType, AuthStyle, Effort, ModelConfig, ProviderConfig};
 }
 
-pub mod types {
-    pub use crate::kernel_types::{
-        ContentBlock, FinishReason, ImageSource, Prompt, PromptDelta, Role, Thinking, ToolCall,
-        ToolCallArgument, ToolCallStart, ToolResult, ToolSpec as Tool, Usage,
-    };
-}
-
-pub use config::{ApiType, AuthStyle, Effort, ModelConfig, ProviderConfig};
 pub use error::ProviderError;
 pub use protocol::{Protocol, ProviderStreamRequest, ToolCalls};
+pub use types::{
+    ApiType, AuthStyle, ContentBlock, Effort, FinishReason, ImageSource, ModelConfig, Prompt,
+    PromptDelta, ProviderConfig, Role, Thinking, ToolCall, ToolCallArgument, ToolCallStart,
+    ToolResult, ToolSpec, Usage,
+};
 
-use crate::host_io::HttpSseRequest;
-use crate::kernel_types::{ProviderModule, ToolSpec};
+use crate::agent::ProviderModule;
+use crate::rt::HttpSseRequest;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use std::collections::BTreeMap;
@@ -80,9 +78,9 @@ impl ProviderModule for AiProvider {
         &self,
         model: &ModelConfig,
         session: &str,
-        prompts: Vec<types::Prompt>,
+        prompts: Vec<Prompt>,
         tools: Vec<ToolSpec>,
-    ) -> BoxStream<'static, Result<types::PromptDelta, Box<dyn Error + Send + Sync>>> {
+    ) -> BoxStream<'static, Result<PromptDelta, Box<dyn Error + Send + Sync>>> {
         let protocol = Protocol::new(&self.endpoint);
         let (url, headers, body) = protocol.http_spec(model, session, &prompts, &tools);
         let req = HttpSseRequest { url, headers, body };

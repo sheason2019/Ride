@@ -36,8 +36,8 @@ pub struct Model {
 
 impl Model {
     /// What the provider counted of the request that wrote it, if anything.
-    pub fn usage(&self) -> Option<crate::kernel_types::Usage> {
-        let usage = crate::kernel_types::Usage {
+    pub fn usage(&self) -> Option<crate::ai::Usage> {
+        let usage = crate::ai::Usage {
             input_tokens: self.input_tokens,
             output_tokens: self.output_tokens,
             cache_read_tokens: self.cache_read_tokens,

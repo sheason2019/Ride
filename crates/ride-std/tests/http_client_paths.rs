@@ -17,7 +17,6 @@ use ride_std::http::ApiError;
 use ride_std::prompts::Frame;
 
 async fn start_daemon(home: &Path) -> (SocketAddr, ride_std::Daemon) {
-    ride_std::install_kernel_host!();
     let daemon = ride_std::Daemon::new(ride_std::DaemonConfig {
         home: home.to_path_buf(),
         port: 0,
@@ -358,10 +357,7 @@ async fn daemon_and_client_modules_sync_over_the_single_shared_link_socket() {
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         loop {
             if client
-                .link_send(ride_std::host_io::WireFrame::new(
-                    "client.ping",
-                    b"hello".to_vec(),
-                ))
+                .link_send(ride_std::Frame::new("client.ping", b"hello".to_vec()))
                 .is_ok()
                 && !received.lock().unwrap().is_empty()
             {

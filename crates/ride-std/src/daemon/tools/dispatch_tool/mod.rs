@@ -8,7 +8,7 @@ mod instructions;
 pub(crate) use instructions::INSTRUCTIONS_TOOL;
 
 use crate::agent::Answer;
-use crate::kernel_types::{ContentBlock, ImageSource};
+use crate::ai::{ContentBlock, ImageSource};
 use crate::runtime::tools::{Caller, Tool, ToolEvent, ToolOutputDelta, TypedTool};
 use bash::{BashInput, Exit};
 use files::{

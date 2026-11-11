@@ -100,7 +100,6 @@ pub struct App {
 
 impl App {
     fn new(client: DaemonClient, agent: Option<AgentInfo>) -> Self {
-        ride_std::install_kernel_host!();
         let local = ride_std::is_loopback(client.url());
         let pending_model = agent.as_ref().and_then(|a| a.record.model.clone());
         let mut app = Self {
@@ -360,7 +359,6 @@ async fn start_session(
     token: Option<String>,
     agent_ref: Option<&str>,
 ) -> Result<App, Box<dyn std::error::Error>> {
-    ride_std::install_kernel_host!();
     let empty = url.as_deref().is_none_or(str::is_empty);
     let local = if empty {
         Some(ride_std::Daemon::embedded().await?)

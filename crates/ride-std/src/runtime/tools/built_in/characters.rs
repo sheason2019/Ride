@@ -1,5 +1,5 @@
 //! Read a save's cast and its reference images; the Narrator also manages it.
-use crate::kernel_types::{ContentBlock, ImageSource, Role};
+use crate::ai::{ContentBlock, ImageSource, Role};
 use crate::runtime::agent_runtime::{AgentRuntime, Prompt};
 use crate::runtime::tools::{Context, ToolEvent, TypedTool, json, once};
 use base64::Engine;

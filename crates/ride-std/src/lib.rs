@@ -5,22 +5,22 @@
 pub mod agent;
 pub mod ai;
 pub mod daemon;
-pub mod host_io;
-pub mod kernel_types;
 pub mod rt;
 pub mod runtime;
 mod wasm_server;
 
+pub const PROTOCOL_VERSION: &str = "0.1.0";
+
+pub use ai::{
+    ApiType, AuthStyle, ContentBlock, Effort, FinishReason, ImageSource, ModelConfig,
+    ProviderConfig, Role, Thinking, ToolCall, ToolCallArgument, ToolCallStart, ToolResult,
+    ToolSpec, Usage,
+};
 pub use daemon::{
     Cache, DEFAULT_PORT, Daemon, DaemonClient, DaemonConfig, DaemonError, Failure, RidePaths,
     SettingsFile, StreamErrors, agents, bundles, commands, credential, daemon_url, declare_machine,
     find_ride_std_wasm, health, http, is_loopback, local_url, media, narrators, prompts, stories,
     tools, view,
-};
-pub use kernel_types::{
-    ApiType, AuthStyle, BundleManifest, BundleTargets, ContentBlock, Effort, FinishReason,
-    ImageSource, ModelConfig, PROTOCOL_VERSION, ProviderConfig, Role, Thinking, ToolCall,
-    ToolCallArgument, ToolCallStart, ToolResult, ToolSpec, Usage,
 };
 pub use runtime::{
     AgentError, AgentRuntime, AgentRuntimeEvent, AgentSelf, Compaction, Control, ControlAction,
@@ -36,7 +36,50 @@ wit_bindgen::generate!({
     path: "../ride-kernel/wit",
     world: "module",
     generate_all,
+    generate_unused_types: true,
+    additional_derives: [
+        PartialEq,
+        Eq,
+        serde::Serialize,
+        serde::Deserialize,
+    ],
 });
+
+pub use ride::kernel::types::{BundleManifest, BundleTargets, Capability, ModuleTarget};
+
+impl Default for Frame {
+    fn default() -> Self {
+        Self {
+            head: String::new(),
+            body: Vec::new(),
+        }
+    }
+}
+
+impl Frame {
+    pub fn empty() -> Self {
+        Self::default()
+    }
+
+    pub fn new(head: impl Into<String>, body: impl Into<Vec<u8>>) -> Self {
+        Self {
+            head: head.into(),
+            body: body.into(),
+        }
+    }
+
+    pub fn json<T: serde::Serialize>(head: impl Into<String>, value: &T) -> Result<Self, String> {
+        let body = serde_json::to_vec(value).map_err(|err| err.to_string())?;
+        Ok(Self {
+            head: head.into(),
+            body,
+        })
+    }
+
+    pub fn decode<T: serde::de::DeserializeOwned>(&self) -> Result<T, String> {
+        serde_json::from_slice(&self.body).map_err(|err| err.to_string())
+    }
+}
 
 pub struct StdComponent;
 

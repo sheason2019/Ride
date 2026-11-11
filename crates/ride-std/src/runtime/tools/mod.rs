@@ -10,7 +10,7 @@ mod tool;
 pub use tool::{Caller, Tool, ToolEvent, ToolOutputDelta, TypedTool};
 
 use crate::agent::Answer;
-use crate::kernel_types::ContentBlock;
+use crate::ai::ContentBlock;
 use crate::runtime::agent_runtime::{AgentRuntime, History};
 use crate::runtime::error::RideError;
 use crate::runtime::ride::Ride;
@@ -122,7 +122,7 @@ struct Externalizing {
 }
 
 impl crate::agent::Tool for Externalizing {
-    fn spec(&self) -> crate::kernel_types::ToolSpec {
+    fn spec(&self) -> crate::ai::ToolSpec {
         self.tool.spec()
     }
 
@@ -181,7 +181,7 @@ struct InPlace {
 }
 
 impl crate::agent::Tool for InPlace {
-    fn spec(&self) -> crate::kernel_types::ToolSpec {
+    fn spec(&self) -> crate::ai::ToolSpec {
         self.tool.spec()
     }
 
@@ -244,7 +244,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_narrator_stores_the_images_the_user_sent_as_media() {
-        use crate::kernel_types::{ContentBlock, ImageSource, Role};
+        use crate::ai::{ContentBlock, ImageSource, Role};
         use crate::runtime::agent_runtime::{Prompt as RuntimePrompt, Sender, SenderInfo};
 
         let ride = Ride::bare().await;
@@ -287,7 +287,7 @@ mod tests {
                     from: Sender::Anonymous,
                     sent_at: chrono::Utc::now(),
                 }),
-                RuntimePrompt::Provider(crate::kernel_types::Prompt::new(Role::User, content)),
+                RuntimePrompt::Provider(crate::ai::Prompt::new(Role::User, content)),
             )
             .await
             .unwrap();

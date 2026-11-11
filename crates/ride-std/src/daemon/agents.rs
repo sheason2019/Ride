@@ -1,10 +1,10 @@
 //! The workspace's agents, both ends: server handlers and [`Agents`] client.
 
+use crate::ai::Usage;
 use crate::daemon::DaemonConfig;
 use crate::daemon::credential::AuthState;
 use crate::daemon::http::sse::{heard, json_stream};
 use crate::daemon::http::{ApiError, ServeError, ServerResponse, Session, SseStream};
-use crate::kernel_types::Usage;
 use crate::runtime::store::model::agents;
 use crate::runtime::{Ride, RideConfig, RideConfigPatch, RideError, Spent, Status};
 use futures::StreamExt;

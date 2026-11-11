@@ -11,6 +11,8 @@ use futures::stream::BoxStream;
 use tokio::sync::{broadcast, mpsc, watch};
 use uuid::Uuid;
 
+use crate::Frame as KernelFrame;
+use crate::ai::ContentBlock;
 use crate::daemon::agents::{AgentChange, AgentInfo, Agents, ModelEntry};
 use crate::daemon::bundles::Bundles;
 use crate::daemon::cache::Cache;
@@ -24,8 +26,6 @@ use crate::daemon::narrators::{NarratorChange, NarratorInfo, Narrators};
 use crate::daemon::prompts::{Frame, Part, Prompts, Replica};
 use crate::daemon::stories::{Stories, StoryInfo};
 use crate::daemon::{DEFAULT_PORT, Daemon, RidePaths, local_url};
-use crate::host_io::WireFrame;
-use crate::kernel_types::ContentBlock;
 use crate::rt::{AbortGuard, sleep, spawn, spawn_abortable, timeout};
 
 const REOPEN: Duration = Duration::from_millis(500);
@@ -48,8 +48,8 @@ struct Running {
     state: Arc<State>,
     selects: mpsc::UnboundedSender<Option<String>>,
     screens: Mutex<Option<mpsc::UnboundedReceiver<Part>>>,
-    link_out: mpsc::UnboundedSender<WireFrame>,
-    link_in: broadcast::Sender<WireFrame>,
+    link_out: mpsc::UnboundedSender<KernelFrame>,
+    link_in: broadcast::Sender<KernelFrame>,
     dispatch: AbortGuard,
     link: AbortGuard,
     streams: AbortGuard,
@@ -154,8 +154,6 @@ impl DaemonClient {
     }
 
     fn assemble(credential: Credential, base_url: impl Into<String>) -> Self {
-        #[cfg(all(test, not(target_arch = "wasm32")))]
-        crate::install_kernel_host!();
         let session = Arc::new(Session::new(credential, base_url));
         let url = session.base_url().to_string();
         let cache = Cache::of(&RidePaths::default(), &url);
@@ -186,8 +184,8 @@ impl DaemonClient {
             },
             selected,
         );
-        let (link_out, link_rx) = mpsc::unbounded_channel::<WireFrame>();
-        let (link_in, _) = broadcast::channel::<WireFrame>(256);
+        let (link_out, link_rx) = mpsc::unbounded_channel::<KernelFrame>();
+        let (link_in, _) = broadcast::channel::<KernelFrame>(256);
         let running = Running {
             url,
             state,
@@ -217,7 +215,7 @@ impl DaemonClient {
 
     /// Sends a frame over the shared `/api/link` WebSocket to the daemon's
     /// kernel orchestrator.
-    pub fn link_send(&self, frame: WireFrame) -> Result<(), String> {
+    pub fn link_send(&self, frame: KernelFrame) -> Result<(), String> {
         self.running
             .link_out
             .send(frame)
@@ -225,7 +223,7 @@ impl DaemonClient {
     }
 
     /// Subscribes to frames arriving from the daemon over `/api/link`.
-    pub fn link_subscribe(&self) -> broadcast::Receiver<WireFrame> {
+    pub fn link_subscribe(&self) -> broadcast::Receiver<KernelFrame> {
         self.running.link_in.subscribe()
     }
 
@@ -719,11 +717,11 @@ async fn serve_dispatch(session: Arc<Session>) {
 
 async fn serve_link(
     session: Arc<Session>,
-    mut link_rx: mpsc::UnboundedReceiver<WireFrame>,
-    link_in: broadcast::Sender<WireFrame>,
+    mut link_rx: mpsc::UnboundedReceiver<KernelFrame>,
+    link_in: broadcast::Sender<KernelFrame>,
 ) {
     loop {
-        if let Ok((mut inbound, egress)) = session.socket::<WireFrame>("/api/link").await {
+        if let Ok((mut inbound, egress)) = session.socket::<KernelFrame>("/api/link").await {
             loop {
                 tokio::select! {
                     Some(outbound) = link_rx.recv() => {
@@ -758,11 +756,11 @@ fn feed_path() -> String {
     format!("/api/dispatch?{query}")
 }
 
-fn ndjson_body(frames: FrameStream) -> BoxStream<'static, Result<Vec<u8>, std::io::Error>> {
+fn ndjson_body(frames: FrameStream) -> BoxStream<'static, Result<bytes::Bytes, std::io::Error>> {
     frames
         .map(|frame| {
             let line = serde_json::to_string(&frame).unwrap_or_default() + "\n";
-            Ok::<_, std::io::Error>(line.into_bytes())
+            Ok::<_, std::io::Error>(bytes::Bytes::from(line))
         })
         .boxed()
 }
@@ -868,7 +866,7 @@ async fn next_step(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kernel_types::{ContentBlock, Role};
+    use crate::ai::{ContentBlock, Role};
     use crate::runtime::Prompt;
     use crate::runtime::store::model::prompts;
 
@@ -878,7 +876,7 @@ mod tests {
             parent_id: None,
             created_at: Default::default(),
             sender: None,
-            prompt: Prompt::Provider(crate::kernel_types::Prompt {
+            prompt: Prompt::Provider(crate::ai::Prompt {
                 role: Role::User,
                 content: vec![ContentBlock::Text { text: "hi".into() }],
             }),

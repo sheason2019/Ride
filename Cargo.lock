@@ -3804,7 +3804,6 @@ name = "ride-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
- "ride-kernel",
  "ride-ratatui",
  "ride-std",
  "rpassword",
@@ -3817,7 +3816,6 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "flutter_rust_bridge",
- "ride-kernel",
  "ride-std",
  "serde",
  "serde_json",
@@ -3839,7 +3837,6 @@ dependencies = [
  "libc",
  "reqwest",
  "reqwest-eventsource",
- "schemars",
  "serde",
  "serde_json",
  "sysinfo",

@@ -82,7 +82,6 @@ async fn a_model_a_client_picks_becomes_the_row() {
     };
     let mut config = RideConfig::default();
     config.providers.insert("stub".into(), provider);
-    ride_std::install_kernel_host!();
     let daemon = Daemon::new(DaemonConfig {
         home: home.path().to_path_buf(),
         config,

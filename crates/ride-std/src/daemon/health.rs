@@ -2,7 +2,7 @@
 
 use crate::daemon::http::sse::json_stream;
 use crate::daemon::http::{Session, SseStream};
-pub use crate::host_io::ResourceSnapshot;
+pub use crate::rt::ResourceSnapshot;
 use crate::rt::{sleep, spawn, sys_info};
 use futures::Stream;
 use futures::stream::BoxStream;

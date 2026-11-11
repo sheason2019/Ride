@@ -14,8 +14,8 @@ pub use dispatch_tool::{BashOutcome, ImageOutcome};
 pub(crate) use dispatch_tool::{INSTRUCTIONS_TOOL, MAX_TIMEOUT, tools as dispatch_tools};
 
 use crate::agent::Answer;
+use crate::ai::ContentBlock;
 use crate::daemon::connection::{Dispatched, Machine, Machines};
-use crate::kernel_types::ContentBlock;
 use crate::runtime::Ride;
 use crate::runtime::tools::{Caller, Offered, ToolEvent, TypedTool};
 use futures::stream::{self, BoxStream, StreamExt};

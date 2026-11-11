@@ -13,9 +13,9 @@ use crate::daemon::http::{ServeError, ServerResponse};
 use crate::daemon::{
     WorkspaceOpenInit, agents, bundles, media, narrators, prompts, stories, tools,
 };
-use crate::host_io::{HttpSseRequest, WireHttpRequest, WireHttpResponse, WireWsOpen};
 use crate::ride::kernel::bus;
 use crate::ride::kernel::types::{Capability, ModuleTarget};
+use crate::rt::{HttpSseRequest, WireHttpRequest, WireHttpResponse, WireWsOpen};
 use crate::runtime::Ride;
 use crate::{Frame, ModuleManifest, wit_stream};
 use base64::Engine;

@@ -490,7 +490,6 @@ async fn an_interrupted_agent_leaves_its_sub_agents_dispatched_call_running() {
     };
     let mut config = RideConfig::default();
     config.providers.insert("stub".into(), provider);
-    ride_std::install_kernel_host!();
     let daemon = Daemon::new(DaemonConfig {
         home: home.path().to_path_buf(),
         config,

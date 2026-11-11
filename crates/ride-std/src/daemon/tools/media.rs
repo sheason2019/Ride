@@ -1,8 +1,8 @@
 //! `media`: the workspace's media generation setting, read or updated.
 
 use crate::agent::Answer;
+use crate::ai::ContentBlock;
 use crate::daemon::config::DaemonConfig;
-use crate::kernel_types::ContentBlock;
 use crate::runtime::Ride;
 use crate::runtime::tools::{ToolEvent, TypedTool};
 use futures::stream::{self, BoxStream, StreamExt};

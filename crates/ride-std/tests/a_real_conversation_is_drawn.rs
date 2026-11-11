@@ -57,7 +57,6 @@ fn copy_tree(from: &Path, into: &Path) {
 }
 
 async fn start(home: &Path) -> (SocketAddr, Daemon) {
-    ride_std::install_kernel_host!();
     let daemon = Daemon::new(DaemonConfig {
         home: home.to_path_buf(),
         port: 0,

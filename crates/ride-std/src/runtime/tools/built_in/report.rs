@@ -2,7 +2,7 @@
 //! to. Every report wakes it as a message from the sub-agent, and the client
 //! shows the report in the conversation.
 
-use crate::kernel_types::ContentBlock;
+use crate::ai::ContentBlock;
 use crate::runtime::agent_runtime::{InboxItem, Sender, SenderInfo};
 use crate::runtime::tools::{Context, ToolEvent, TypedTool, once};
 use futures::stream::BoxStream;

@@ -7,7 +7,7 @@
 //! into each other. System prompts are worked out, not kept.
 
 use crate::agent::{Body, Entry};
-use crate::kernel_types::{ContentBlock, ImageSource};
+use crate::ai::{ContentBlock, ImageSource};
 use crate::runtime::store::model;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
@@ -20,7 +20,7 @@ pub use crate::agent::{Compaction, Control, ControlAction, Notice};
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Prompt {
     /// A prompt as the provider is sent it.
-    Provider(crate::kernel_types::Prompt),
+    Provider(crate::ai::Prompt),
     Compaction(Compaction),
     Control(Control),
     Notice(Notice),
@@ -179,9 +179,9 @@ impl SenderInfo {
 }
 
 /// What the model reads of `entry`: a prompt after its sender's line.
-pub(crate) fn render(entry: &Entry<SenderInfo>) -> Option<crate::kernel_types::Prompt> {
+pub(crate) fn render(entry: &Entry<SenderInfo>) -> Option<crate::ai::Prompt> {
     match (&entry.body, &entry.meta) {
-        (Body::Provider(prompt), Some(sender)) => Some(crate::kernel_types::Prompt::new(
+        (Body::Provider(prompt), Some(sender)) => Some(crate::ai::Prompt::new(
             prompt.role,
             read(Some(sender), &prompt.content),
         )),
@@ -289,7 +289,7 @@ pub(crate) fn compacts(record: &model::prompts::Model) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kernel_types::Role;
+    use crate::ai::Role;
 
     fn text(text: &str) -> Vec<ContentBlock> {
         vec![ContentBlock::Text { text: text.into() }]
@@ -313,7 +313,7 @@ mod tests {
     }
 
     fn provider(role: Role, content: Vec<ContentBlock>) -> Prompt {
-        Prompt::Provider(crate::kernel_types::Prompt { role, content })
+        Prompt::Provider(crate::ai::Prompt { role, content })
     }
 
     #[test]

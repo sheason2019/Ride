@@ -8,9 +8,8 @@ mod task;
 #[cfg(test)]
 mod tests;
 
-use crate::kernel_types::{
-    AgentError, Ask, ConfigModule, EngineModule, Entry, Module, Status, ToolResult, Usage, View,
-};
+use crate::agent::{AgentError, Ask, ConfigModule, EngineModule, Entry, Module, Status, View};
+use crate::ai::{ToolResult, Usage};
 use futures::future::BoxFuture;
 use task::Task;
 use tokio::sync::mpsc::{self, UnboundedSender};

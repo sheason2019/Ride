@@ -9,7 +9,7 @@
 
 use super::conversation::Conversation;
 use super::prompt;
-use crate::kernel_types::Usage;
+use crate::ai::Usage;
 use crate::runtime::error::RideError;
 use crate::runtime::store::model::prompts;
 use serde::{Deserialize, Serialize};
@@ -192,7 +192,7 @@ mod tests {
     use super::super::AgentRuntime;
     use super::super::prompt::{Compaction, Prompt};
     use super::*;
-    use crate::kernel_types::{ContentBlock, Role};
+    use crate::ai::{ContentBlock, Role};
     use crate::runtime::ride::Ride;
     use std::sync::Arc;
 
@@ -214,7 +214,7 @@ mod tests {
     }
 
     async fn push_as(agent: &AgentRuntime, role: Role, body: &str) -> prompts::Model {
-        let prompt = Prompt::Provider(crate::kernel_types::Prompt::new(role, text(body)));
+        let prompt = Prompt::Provider(crate::ai::Prompt::new(role, text(body)));
         append(agent, prompt).await
     }
 
@@ -231,11 +231,11 @@ mod tests {
     async fn ride_with_a_model() -> Arc<Ride> {
         let ride = Ride::bare().await;
         let provider = crate::runtime::config::Provider {
-            endpoint: crate::kernel_types::ProviderConfig {
-                api_type: crate::kernel_types::ApiType::OpenAiChatComplete,
+            endpoint: crate::ai::ProviderConfig {
+                api_type: crate::ai::ApiType::OpenAiChatComplete,
                 base_url: "http://127.0.0.1:1".into(),
                 api_key: "stub".into(),
-                auth_style: crate::kernel_types::AuthStyle::XApiKey,
+                auth_style: crate::ai::AuthStyle::XApiKey,
             },
             models: [(
                 "stub-model".to_string(),
@@ -252,7 +252,7 @@ mod tests {
     fn inbox_entry(n: u128, body: &str) -> super::super::InboxEntry {
         super::super::InboxEntry {
             id: Uuid::from_u128(n),
-            role: crate::kernel_types::Role::User,
+            role: crate::ai::Role::User,
             control: None,
             content: text(body),
             sent_at: chrono::Utc::now(),
@@ -341,7 +341,7 @@ mod tests {
     async fn an_answers_counts_are_kept_and_count_the_context_it_goes_on_from() {
         let ride = Ride::bare().await;
         let alice = agent(&ride, "alice").await;
-        let usage = crate::kernel_types::Usage {
+        let usage = crate::ai::Usage {
             input_tokens: Some(1200),
             output_tokens: Some(30),
             cache_read_tokens: Some(0),
@@ -353,10 +353,7 @@ mod tests {
             parent_id: Some(asked.id),
             created_at: chrono::Utc::now(),
             sender: None,
-            prompt: Prompt::Provider(crate::kernel_types::Prompt::new(
-                Role::Assistant,
-                text("hi"),
-            )),
+            prompt: Prompt::Provider(crate::ai::Prompt::new(Role::Assistant, text("hi"))),
             input_tokens: usage.input_tokens,
             output_tokens: usage.output_tokens,
             cache_read_tokens: usage.cache_read_tokens,
@@ -391,10 +388,7 @@ mod tests {
                 parent_id,
                 created_at: chrono::Utc::now(),
                 sender: None,
-                prompt: Prompt::Provider(crate::kernel_types::Prompt::new(
-                    Role::Assistant,
-                    text("a"),
-                )),
+                prompt: Prompt::Provider(crate::ai::Prompt::new(Role::Assistant, text("a"))),
                 input_tokens: Some(input),
                 output_tokens: None,
                 cache_read_tokens: cache_read,
@@ -420,7 +414,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_answer_streams_into_the_document_as_it_is_written() {
-        use crate::kernel_types::{PromptDelta, Thinking, ToolCall};
+        use crate::ai::{PromptDelta, Thinking, ToolCall};
         use serde_json::json;
 
         let ride = Ride::bare().await;
@@ -431,7 +425,7 @@ mod tests {
             parent_id: Some(asked.id),
             created_at: chrono::Utc::now(),
             sender: None,
-            prompt: Prompt::Provider(crate::kernel_types::Prompt::new(Role::Assistant, vec![])),
+            prompt: Prompt::Provider(crate::ai::Prompt::new(Role::Assistant, vec![])),
             input_tokens: None,
             output_tokens: None,
             cache_read_tokens: None,
@@ -472,7 +466,7 @@ mod tests {
         assert_eq!(draft.state, super::super::State::Writing);
         assert_eq!(
             draft.prompt,
-            Prompt::Provider(crate::kernel_types::Prompt::new(
+            Prompt::Provider(crate::ai::Prompt::new(
                 Role::Assistant,
                 vec![
                     ContentBlock::Text {

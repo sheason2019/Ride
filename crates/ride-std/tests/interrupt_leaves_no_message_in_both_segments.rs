@@ -206,7 +206,6 @@ async fn an_interrupt_leaves_no_consumed_message_in_both_segments() {
     };
     let mut config = RideConfig::default();
     config.providers.insert("stub".into(), provider);
-    ride_std::install_kernel_host!();
     let daemon = Daemon::new(DaemonConfig {
         home: home.path().to_path_buf(),
         config,

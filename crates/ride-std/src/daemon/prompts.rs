@@ -7,10 +7,10 @@
 //! From there both ends subscribe to their own document and send what they
 //! wrote.
 
+use crate::ai::{ContentBlock, ImageSource, ToolResult};
 use crate::daemon::cache::Cache;
 use crate::daemon::http::{ApiError, ServeError, Session, SseStream};
 use crate::daemon::media::MediaStat as AssetStat;
-use crate::kernel_types::{ContentBlock, ImageSource, ToolResult};
 use crate::runtime::store::model::prompts;
 use crate::runtime::{ControlAction, Conversation, InboxItem, Prompt, Ride, RideError};
 use base64::Engine;
@@ -163,7 +163,7 @@ async fn take_in(
     let item = match entry.role {
         // A control is not a message: it says what the host asks, and its
         // blocks are the words the model reads in place of a user's.
-        crate::kernel_types::Role::User => match entry.control {
+        crate::ai::Role::User => match entry.control {
             Some(action) => crate::runtime::InboxItem::Control(action),
             None => crate::runtime::InboxItem::Prompt(entry.content.clone()),
         },
@@ -584,11 +584,11 @@ impl Prompts {
     async fn keep_images(
         &self,
         agent_id: &str,
-        content: &[crate::kernel_types::ContentBlock],
-    ) -> Vec<crate::kernel_types::ContentBlock> {
+        content: &[crate::ai::ContentBlock],
+    ) -> Vec<crate::ai::ContentBlock> {
         let mut kept = content.to_vec();
         for block in &mut kept {
-            if let crate::kernel_types::ContentBlock::Image { source } = block
+            if let crate::ai::ContentBlock::Image { source } = block
                 && let Some(reference) = self.keep_image(agent_id, source).await
             {
                 *source = reference;
@@ -607,9 +607,9 @@ impl Prompts {
     async fn keep_image(
         &self,
         agent_id: &str,
-        source: &crate::kernel_types::ImageSource,
-    ) -> Option<crate::kernel_types::ImageSource> {
-        let crate::kernel_types::ImageSource::Base64 { data, .. } = source else {
+        source: &crate::ai::ImageSource,
+    ) -> Option<crate::ai::ImageSource> {
+        let crate::ai::ImageSource::Base64 { data, .. } = source else {
             return None;
         };
         let bytes = base64::engine::general_purpose::STANDARD
@@ -621,7 +621,7 @@ impl Prompts {
             .post_bytes::<crate::daemon::media::Kept>(&route, bytes)
             .await
             .ok()?;
-        Some(crate::kernel_types::ImageSource::Url {
+        Some(crate::ai::ImageSource::Url {
             url: format!("asset:{relative}"),
         })
     }
@@ -1137,7 +1137,7 @@ impl Prompts {
     pub async fn chat(
         &self,
         agent_id: &str,
-        content: &[crate::kernel_types::ContentBlock],
+        content: &[crate::ai::ContentBlock],
     ) -> Result<(), ApiError> {
         self.ensure(agent_id).await?;
         // The pictures a message carries are kept as files here, and the
@@ -1146,7 +1146,7 @@ impl Prompts {
         // kept; a reference is one line, and the file behind it is written
         // once because its name is its hash.
         let content = self.keep_images(agent_id, content).await;
-        let mut entry = self.entry(crate::kernel_types::Role::User, content);
+        let mut entry = self.entry(crate::ai::Role::User, content);
         // The message names where it came from: this client's machine, by
         // the URL its dispatch feed answers to. The agent reads it in the
         // `#[info]` line; a screen shows none of it.
@@ -1228,7 +1228,7 @@ impl Prompts {
     /// the role it says and whatever that role carries.
     fn entry(
         &self,
-        role: crate::kernel_types::Role,
+        role: crate::ai::Role,
         content: Vec<ContentBlock>,
     ) -> crate::runtime::InboxEntry {
         crate::runtime::InboxEntry {
@@ -1325,7 +1325,7 @@ impl Prompts {
     /// it waits in the inbox the way a message does.
     pub async fn control(&self, agent_id: &str, action: ControlAction) -> Result<(), ApiError> {
         let mut entry = self.entry(
-            crate::kernel_types::Role::User,
+            crate::ai::Role::User,
             crate::runtime::narrator_control(action).content,
         );
         entry.control = Some(action);
@@ -1417,8 +1417,8 @@ pub fn history_of(records: &[prompts::Model]) -> Replica {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+    use crate::ai::{ContentBlock, Role};
     use crate::daemon::http::MAX_SOCKET_FRAME_BYTES;
-    use crate::kernel_types::{ContentBlock, Role};
     use crate::runtime::Prompt;
     use axum::extract::State;
     use axum::response::sse::{Event, Sse};
@@ -1434,7 +1434,7 @@ mod tests {
             parent_id: None,
             created_at: chrono::DateTime::<Utc>::from_timestamp_millis(n as i64).unwrap(),
             sender: None,
-            prompt: Prompt::Provider(crate::kernel_types::Prompt::new(
+            prompt: Prompt::Provider(crate::ai::Prompt::new(
                 role,
                 vec![ContentBlock::Text { text: body.into() }],
             )),
@@ -1475,9 +1475,9 @@ mod tests {
     /// call has printed.
     fn printing(tool_use_id: &str, printed: &str) -> prompts::Model {
         let mut record = record(9, Role::ToolResult, "");
-        record.prompt = Prompt::Provider(crate::kernel_types::Prompt::new(
+        record.prompt = Prompt::Provider(crate::ai::Prompt::new(
             Role::ToolResult,
-            vec![ContentBlock::ToolResult(crate::kernel_types::ToolResult {
+            vec![ContentBlock::ToolResult(crate::ai::ToolResult {
                 tool_use_id: tool_use_id.into(),
                 name: "bash".into(),
                 content: vec![ContentBlock::Text {
@@ -1547,11 +1547,11 @@ mod tests {
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
         let provider = crate::runtime::config::Provider {
-            endpoint: crate::kernel_types::ProviderConfig {
-                api_type: crate::kernel_types::ApiType::OpenAiChatComplete,
+            endpoint: crate::ai::ProviderConfig {
+                api_type: crate::ai::ApiType::OpenAiChatComplete,
                 base_url: format!("http://{addr}"),
                 api_key: "stub".into(),
-                auth_style: crate::kernel_types::AuthStyle::XApiKey,
+                auth_style: crate::ai::AuthStyle::XApiKey,
             },
             models: [(
                 "stub-model".to_string(),
@@ -1577,7 +1577,7 @@ mod tests {
         // gone by the time the daemon reads it.
         let entry = crate::runtime::InboxEntry {
             id: Uuid::now_v7(),
-            role: crate::kernel_types::Role::User,
+            role: crate::ai::Role::User,
             control: None,
             content: vec![ContentBlock::Text {
                 text: "hello".into(),

@@ -124,7 +124,6 @@ async fn a_run_a_stop_cut_off_is_read_as_interrupted() {
     tokio::spawn(async move { axum::serve(listener, app).await.expect("the stub serves") });
 
     let home = tempfile::tempdir().unwrap();
-    ride_std::install_kernel_host!();
     let daemon = Daemon::new(daemon_config(home.path(), &provider))
         .await
         .expect("the daemon starts");
@@ -182,7 +181,6 @@ async fn a_run_a_stop_cut_off_is_read_as_interrupted() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
-    ride_std::install_kernel_host!();
     let daemon = Daemon::new(daemon_config(home.path(), &provider))
         .await
         .expect("the daemon restarts");

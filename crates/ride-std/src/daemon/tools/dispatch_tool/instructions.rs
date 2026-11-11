@@ -4,7 +4,7 @@
 //! The nearest file wins a conflict; the machine's own file, outside any
 //! repository, comes first and is overruled by everything under it.
 
-use crate::kernel_types::ContentBlock;
+use crate::ai::ContentBlock;
 use crate::runtime::docs::skills_at;
 use crate::runtime::tools::{ToolEvent, TypedTool};
 use futures::stream::BoxStream;
