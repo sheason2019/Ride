@@ -316,6 +316,16 @@ world kernel-host {
     export client;
 }
 
+world std-host {
+    import types;
+    import ui;
+    import sys;
+    import process;
+    import config-store;
+    import daemon-ctl;
+    import ws;
+}
+
 world std-guest {
     import types;
     import ui;

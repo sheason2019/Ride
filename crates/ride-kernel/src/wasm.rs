@@ -590,6 +590,8 @@ pub struct BundleContext {
     pub sandbox_dir: std::path::PathBuf,
     pub permissions: BundlePermissions,
     pub client_auth: Option<crate::auth::ClientCredential>,
+    pub auth: Option<crate::auth::AuthGate>,
+    pub paths: crate::host::RidePaths,
 }
 
 impl BundleContext {
@@ -603,7 +605,19 @@ impl BundleContext {
             sandbox_dir: sandbox_dir.into(),
             permissions,
             client_auth: None,
+            auth: None,
+            paths: crate::host::RidePaths::default(),
         }
+    }
+
+    pub fn with_auth(mut self, auth: crate::auth::AuthGate) -> Self {
+        self.auth = Some(auth);
+        self
+    }
+
+    pub fn with_paths(mut self, paths: crate::host::RidePaths) -> Self {
+        self.paths = paths;
+        self
     }
 
     pub fn with_client_auth(mut self, credential: crate::auth::ClientCredential) -> Self {
@@ -2049,6 +2063,9 @@ impl Drop for ChainGuard {
 
 mod host {
     use super::*;
+    use kernel_host_bindings::ride::kernel::types::BusError as TypedBusError;
+    use kernel_host_bindings::ride::kernel::ui::ResourceSnapshot as TypedResourceSnapshot;
+    use kernel_host_bindings::ride::kernel::{process, sys, ws};
     use std::pin::Pin;
     use std::task::{Context, Poll};
     use wasmtime::component::{
@@ -2106,6 +2123,9 @@ mod host {
         http_hooks: RideHttpHooks,
         group_tracker: Arc<std::sync::Mutex<Option<TaskGroupId>>>,
         event_hops: Arc<std::sync::Mutex<HashMap<TaskGroupId, ActiveEventHop>>>,
+        bundle_ctx: BundleContext,
+        sampler: Arc<std::sync::Mutex<crate::host::ResourceSampler>>,
+        ws: crate::host::WsHostModule,
         table: ResourceTable,
     }
 
@@ -2288,6 +2308,11 @@ mod host {
                 allow_net: bundle_ctx.allows(DangerousPermission::HostNet),
                 client_auth: bundle_ctx.client_auth.clone(),
             };
+            let ws = crate::host::WsHostModule::for_target(
+                ModuleTarget::Kernel,
+                bundle_ctx.client_auth.clone(),
+            );
+            let sampler = Arc::new(std::sync::Mutex::new(crate::host::ResourceSampler::new()));
             let mut builder = WasiCtxBuilder::new();
             builder
                 .allow_blocking_current_thread(true)
@@ -2336,6 +2361,9 @@ mod host {
                 http_hooks,
                 group_tracker,
                 event_hops,
+                bundle_ctx,
+                sampler,
+                ws,
                 table: ResourceTable::new(),
             }
         }
@@ -2385,6 +2413,13 @@ mod host {
     }
 
     impl bindings::ride::kernel::types::Host for HostState {}
+    impl kernel_host_bindings::ride::kernel::types::Host for HostState {}
+    impl kernel_host_bindings::ride::kernel::ui::Host for HostState {}
+    impl kernel_host_bindings::ride::kernel::sys::Host for HostState {}
+    impl kernel_host_bindings::ride::kernel::process::Host for HostState {}
+    impl kernel_host_bindings::ride::kernel::config_store::Host for HostState {}
+    impl kernel_host_bindings::ride::kernel::daemon_ctl::Host for HostState {}
+    impl kernel_host_bindings::ride::kernel::ws::Host for HostState {}
 
     impl bindings::ride::kernel::bus::Host for HostState {}
 
@@ -2439,6 +2474,357 @@ mod host {
             accessor
                 .with(|mut access| StreamReader::new(&mut access, FrameProducer { stream }))
                 .map_err(|err| BusError::internal(err.to_string()))
+        }
+    }
+
+    fn typed_error(err: BusError) -> TypedBusError {
+        TypedBusError {
+            code: err.code,
+            message: err.message,
+            status: err.status,
+            detail: err.detail,
+        }
+    }
+
+    fn typed_internal(message: impl Into<String>) -> TypedBusError {
+        TypedBusError {
+            code: "internal".into(),
+            message: message.into(),
+            status: None,
+            detail: None,
+        }
+    }
+
+    struct TypedFrameProducer<T> {
+        stream: BoxStream<'static, Result<Frame, BusError>>,
+        map: fn(Frame) -> Option<T>,
+        on_error: Option<T>,
+    }
+
+    impl<D, T: Send + Sync + Unpin + 'static> StreamProducer<D> for TypedFrameProducer<T> {
+        type Item = T;
+        type Buffer = Option<T>;
+
+        fn poll_produce<'a>(
+            self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            _store: StoreContextMut<'a, D>,
+            mut dst: Destination<'a, Self::Item, Self::Buffer>,
+            finish: bool,
+        ) -> Poll<wasmtime::Result<StreamResult>> {
+            let this = self.get_mut();
+            loop {
+                match this.stream.as_mut().poll_next(cx) {
+                    Poll::Ready(Some(Ok(frame))) => {
+                        if let Some(item) = (this.map)(frame) {
+                            dst.set_buffer(Some(item));
+                            return Poll::Ready(Ok(StreamResult::Completed));
+                        }
+                    }
+                    Poll::Ready(Some(Err(_))) => {
+                        if let Some(item) = this.on_error.take() {
+                            dst.set_buffer(Some(item));
+                            return Poll::Ready(Ok(StreamResult::Completed));
+                        }
+                        return Poll::Ready(Ok(StreamResult::Dropped));
+                    }
+                    Poll::Ready(None) => return Poll::Ready(Ok(StreamResult::Dropped)),
+                    Poll::Pending if finish => return Poll::Ready(Ok(StreamResult::Cancelled)),
+                    Poll::Pending => return Poll::Pending,
+                }
+            }
+        }
+    }
+
+    fn bash_event(frame: Frame) -> Option<process::BashEvent> {
+        match frame.head.as_str() {
+            "stdout" => Some(process::BashEvent::Stdout(
+                String::from_utf8_lossy(&frame.body).into_owned(),
+            )),
+            "stderr" => Some(process::BashEvent::Stderr(
+                String::from_utf8_lossy(&frame.body).into_owned(),
+            )),
+            "exit" => Some(process::BashEvent::Exit(
+                String::from_utf8_lossy(&frame.body).parse().unwrap_or(-1),
+            )),
+            "cut" => Some(process::BashEvent::Cut),
+            _ => None,
+        }
+    }
+
+    fn ws_event(frame: Frame) -> Option<ws::WsEvent> {
+        match frame.head.as_str() {
+            "open" => Some(ws::WsEvent::Opened(
+                String::from_utf8_lossy(&frame.body).into_owned(),
+            )),
+            "text" => Some(ws::WsEvent::Text(
+                String::from_utf8_lossy(&frame.body).into_owned(),
+            )),
+            "err" => Some(ws::WsEvent::Closed(
+                String::from_utf8_lossy(&frame.body).into_owned(),
+            )),
+            _ => None,
+        }
+    }
+
+    impl<T: 'static> kernel_host_bindings::ride::kernel::sys::HostWithStore<T> for HasSelf<HostState> {
+        async fn sleep(_accessor: &Accessor<T, Self>, ms: u64) {
+            if ms > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+            }
+        }
+
+        async fn info(accessor: &Accessor<T, Self>) -> TypedResourceSnapshot {
+            let snapshot = accessor
+                .with(|mut access| access.get().sampler.lock().expect("sampler lock").refresh());
+            TypedResourceSnapshot {
+                pid: snapshot.pid,
+                process_cpu_pct: snapshot.process_cpu_pct,
+                process_mem_bytes: snapshot.process_mem_bytes,
+                host_cpu_pct: snapshot.host_cpu_pct,
+                host_mem_used_bytes: snapshot.host_mem_used_bytes,
+            }
+        }
+
+        async fn machine_code(_accessor: &Accessor<T, Self>) -> String {
+            crate::host::host_machine_code()
+        }
+
+        async fn env(accessor: &Accessor<T, Self>) -> sys::SysEnv {
+            let host_env = accessor
+                .with(|mut access| access.get().bundle_ctx.allows(DangerousPermission::HostEnv));
+            let cwd = if host_env {
+                std::env::current_dir()
+                    .map(|dir| dir.display().to_string())
+                    .unwrap_or_default()
+            } else {
+                "/bundle".into()
+            };
+            sys::SysEnv {
+                cwd,
+                os: std::env::consts::OS.into(),
+                arch: std::env::consts::ARCH.into(),
+                machine_code: if host_env {
+                    crate::host::host_machine_code()
+                } else {
+                    String::new()
+                },
+            }
+        }
+    }
+
+    impl<T: 'static> kernel_host_bindings::ride::kernel::process::HostWithStore<T>
+        for HasSelf<HostState>
+    {
+        async fn bash(
+            accessor: &Accessor<T, Self>,
+            req: process::BashRequest,
+        ) -> Result<StreamReader<process::BashEvent>, TypedBusError> {
+            let allowed = accessor.with(|mut access| {
+                access
+                    .get()
+                    .bundle_ctx
+                    .allows(DangerousPermission::HostExec)
+            });
+            if !allowed {
+                return Err(TypedBusError {
+                    code: "forbidden".into(),
+                    message: "bundle lacks dangerous permission `host_exec`".into(),
+                    status: Some(403),
+                    detail: None,
+                });
+            }
+            let stream = crate::host::run_bash_stream(crate::host::WireBashRequest {
+                command: req.command,
+                timeout_ms: req.timeout_ms,
+                cwd: req.cwd.map(std::path::PathBuf::from),
+            });
+            accessor
+                .with(|mut access| {
+                    StreamReader::new(
+                        &mut access,
+                        TypedFrameProducer {
+                            stream,
+                            map: bash_event,
+                            on_error: Some(process::BashEvent::Exit(-1)),
+                        },
+                    )
+                })
+                .map_err(|err| typed_internal(err.to_string()))
+        }
+
+        async fn stdio(
+            accessor: &Accessor<T, Self>,
+            req: process::StdioRequest,
+        ) -> Result<StreamReader<Result<String, TypedBusError>>, TypedBusError> {
+            let allowed = accessor.with(|mut access| {
+                access
+                    .get()
+                    .bundle_ctx
+                    .allows(DangerousPermission::HostExec)
+            });
+            if !allowed {
+                return Err(TypedBusError {
+                    code: "forbidden".into(),
+                    message: "bundle lacks dangerous permission `host_exec`".into(),
+                    status: Some(403),
+                    detail: None,
+                });
+            }
+            let stream = crate::host::run_stdio_stream(crate::host::WireStdioRequest {
+                name: req.name,
+                command: req.command,
+                args: req.args,
+                env: req.env.into_iter().collect(),
+                cwd: std::path::PathBuf::from(req.cwd),
+            })
+            .await
+            .map_err(typed_error)?;
+            accessor
+                .with(|mut access| {
+                    StreamReader::new(
+                        &mut access,
+                        TypedFrameProducer {
+                            stream,
+                            map: |frame| {
+                                (frame.head == "line")
+                                    .then(|| String::from_utf8_lossy(&frame.body).into_owned())
+                                    .map(Ok)
+                            },
+                            on_error: None,
+                        },
+                    )
+                })
+                .map_err(|err| typed_internal(err.to_string()))
+        }
+    }
+
+    impl<T: 'static> kernel_host_bindings::ride::kernel::config_store::HostWithStore<T>
+        for HasSelf<HostState>
+    {
+        async fn load(accessor: &Accessor<T, Self>) -> Result<String, TypedBusError> {
+            let (auth, paths) = accessor.with(|mut access| {
+                let ctx = &access.get().bundle_ctx;
+                (ctx.auth.clone(), ctx.paths.clone())
+            });
+            let Some(auth) = auth else {
+                return Err(TypedBusError {
+                    code: "unavailable".into(),
+                    message: "config is served by the kernel host".into(),
+                    status: None,
+                    detail: None,
+                });
+            };
+            let loaded = crate::host::DaemonConfig::load(paths.root().to_path_buf())
+                .map_err(|err| typed_error(err.into()))?;
+            auth.admit(loaded.remote_secret.clone())
+                .map_err(|err| typed_internal(err.to_string()))?;
+            serde_json::to_string(&loaded.config).map_err(|err| typed_internal(err.to_string()))
+        }
+
+        async fn save(
+            accessor: &Accessor<T, Self>,
+            config_json: String,
+        ) -> Result<(), TypedBusError> {
+            let paths = accessor.with(|mut access| access.get().bundle_ctx.paths.clone());
+            let config: serde_json::Value = serde_json::from_str(&config_json)
+                .map_err(|err| typed_internal(err.to_string()))?;
+            crate::host::DaemonConfig::save_config(paths.root(), &config)
+                .map_err(|err| typed_error(err.into()))
+        }
+    }
+
+    impl<T: 'static> kernel_host_bindings::ride::kernel::daemon_ctl::HostWithStore<T>
+        for HasSelf<HostState>
+    {
+        async fn embedded(
+            accessor: &Accessor<T, Self>,
+            home: Option<String>,
+        ) -> Result<String, TypedBusError> {
+            let default = accessor.with(|mut access| access.get().bundle_ctx.paths.clone());
+            let paths = home.map(crate::host::RidePaths::new).unwrap_or(default);
+            crate::host::Daemon::embedded_in(&paths)
+                .await
+                .map_err(|err| typed_error(err.into()))
+        }
+
+        async fn running_url(accessor: &Accessor<T, Self>, home: Option<String>) -> Option<String> {
+            let default = accessor.with(|mut access| access.get().bundle_ctx.paths.clone());
+            let paths = home.map(crate::host::RidePaths::new).unwrap_or(default);
+            crate::host::Daemon::running_url(&paths)
+        }
+    }
+
+    impl<T: 'static> kernel_host_bindings::ride::kernel::ws::HostWithStore<T> for HasSelf<HostState> {
+        async fn open(
+            accessor: &Accessor<T, Self>,
+            req: ws::WsConnect,
+        ) -> Result<StreamReader<ws::WsEvent>, TypedBusError> {
+            let (ws, bus) = accessor.with(|mut access| {
+                let state = access.get();
+                (state.ws.clone(), state.bus.clone())
+            });
+            let frame = Frame::json(
+                "ws.open",
+                &crate::host::WireWsConnect {
+                    url: req.url,
+                    headers: req.headers,
+                },
+            )
+            .map_err(typed_error)?;
+            let stream = BusModule::open(&ws, &bus, CallContext::default(), "ws.open", frame)
+                .await
+                .map_err(typed_error)?;
+            accessor
+                .with(|mut access| {
+                    StreamReader::new(
+                        &mut access,
+                        TypedFrameProducer {
+                            stream,
+                            map: ws_event,
+                            on_error: Some(ws::WsEvent::Closed("socket closed".into())),
+                        },
+                    )
+                })
+                .map_err(|err| typed_internal(err.to_string()))
+        }
+
+        async fn send(
+            accessor: &Accessor<T, Self>,
+            ws_id: String,
+            text: String,
+        ) -> Result<(), TypedBusError> {
+            let (ws, bus) = accessor.with(|mut access| {
+                let state = access.get();
+                (state.ws.clone(), state.bus.clone())
+            });
+            BusModule::call(
+                &ws,
+                &bus,
+                CallContext::default(),
+                "ws.send",
+                Frame::new(ws_id, text.into_bytes()),
+            )
+            .await
+            .map(|_| ())
+            .map_err(typed_error)
+        }
+
+        async fn close(accessor: &Accessor<T, Self>, ws_id: String) -> Result<(), TypedBusError> {
+            let (ws, bus) = accessor.with(|mut access| {
+                let state = access.get();
+                (state.ws.clone(), state.bus.clone())
+            });
+            BusModule::call(
+                &ws,
+                &bus,
+                CallContext::default(),
+                "ws.close",
+                Frame::new(ws_id, Vec::new()),
+            )
+            .await
+            .map(|_| ())
+            .map_err(typed_error)
         }
     }
 
@@ -2690,6 +3076,11 @@ mod host {
             wasmtime_wasi_http::p3::add_to_linker(&mut linker).map_err(|err| err.to_string())?;
             bindings::Module::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
                 .map_err(|err| err.to_string())?;
+            kernel_host_bindings::KernelHost::add_to_linker::<_, HasSelf<_>>(
+                &mut linker,
+                |state| state,
+            )
+            .map_err(|err| err.to_string())?;
             for type_iface in &schema.type_imports {
                 let _ = linker.instance(type_iface).map_err(|err| err.to_string())?;
             }

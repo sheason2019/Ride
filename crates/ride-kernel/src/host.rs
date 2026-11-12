@@ -736,7 +736,7 @@ pub fn run_bash_stream(req: WireBashRequest) -> BoxStream<'static, Result<Frame,
     .boxed()
 }
 
-async fn run_stdio_stream(
+pub(crate) async fn run_stdio_stream(
     req: WireStdioRequest,
 ) -> Result<BoxStream<'static, Result<Frame, BusError>>, BusError> {
     let mut child = tokio::process::Command::new(&req.command)
@@ -966,7 +966,9 @@ pub fn boot_wasm_orchestrator(
         manifest.name.clone(),
         paths.bundle_sandbox(&manifest.name),
         manifest.permissions.clone(),
-    );
+    )
+    .with_auth(auth.clone())
+    .with_paths(paths.clone());
     let wasm = global_wasm_runtime()?;
     let prepared = wasm.prepare_module(module, context, wasm_bytes)?;
     let orchestrator = Orchestrator::new()
@@ -991,7 +993,8 @@ pub fn boot_client_orchestrator(
         paths.bundle_sandbox(&manifest.name),
         manifest.permissions.clone(),
     )
-    .with_client_auth(credential.clone());
+    .with_client_auth(credential.clone())
+    .with_paths(paths.clone());
     let wasm = global_wasm_runtime()?;
     let prepared = wasm.prepare_module(module, context, wasm_bytes)?;
     let orchestrator = Orchestrator::for_client()

@@ -312,6 +312,12 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
+impl std::fmt::Debug for AuthGate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AuthGate(<redacted>)")
+    }
+}
+
 /// The host's side of access: the key, the remote secret, and the nonces.
 #[derive(Clone)]
 pub struct AuthGate {

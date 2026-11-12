@@ -11,6 +11,7 @@ use futures::stream::BoxStream;
 use tokio::sync::{broadcast, mpsc, watch};
 use uuid::Uuid;
 
+use crate::Frame as KernelFrame;
 use crate::ai::ContentBlock;
 use crate::daemon::agents::{AgentChange, AgentInfo, Agents, ModelEntry};
 use crate::daemon::bundles::Bundles;
@@ -21,9 +22,7 @@ use crate::daemon::http::{ApiError, Failure, Session, SseStream};
 use crate::daemon::media::Media;
 use crate::daemon::prompts::{Frame, Part, Prompts, Replica};
 use crate::daemon::{DEFAULT_PORT, RidePaths, local_url};
-use crate::ride::kernel::bus;
 use crate::rt::{AbortGuard, sleep, spawn, spawn_abortable};
-use crate::{CallContext, Frame as KernelFrame};
 
 const REOPEN: Duration = Duration::from_millis(500);
 
@@ -79,15 +78,10 @@ impl DaemonClient {
     pub async fn connect(url: Option<String>) -> Self {
         let paths = RidePaths::default();
         let running = if url.is_none() {
-            bus::call(
-                CallContext::default(),
-                "daemon.running_url".into(),
-                KernelFrame::new(paths.root().to_string_lossy().into_owned(), Vec::new()),
-            )
+            crate::typed_wit::ride::kernel::daemon_ctl::running_url(Some(
+                paths.root().to_string_lossy().into_owned(),
+            ))
             .await
-            .ok()
-            .and_then(|f| String::from_utf8(f.body).ok())
-            .filter(|s| !s.is_empty())
         } else {
             None
         };

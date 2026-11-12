@@ -17,10 +17,17 @@ use super::sse::SseStream;
 use super::{ApiError, Failure};
 use crate::daemon::RidePaths;
 use crate::daemon::connection::{CONNECT_ID_HEADER, connect_id};
-use crate::ride::kernel::bus;
-use crate::rt::WireWsConnect;
+use crate::typed_wit::ride::kernel::{daemon_ctl, ws};
 use crate::wasi_http;
-use crate::{CallContext, Frame};
+
+fn typed_error(err: crate::typed_wit::ride::kernel::types::BusError) -> crate::BusError {
+    crate::BusError {
+        code: err.code,
+        message: err.message,
+        status: err.status,
+        detail: err.detail,
+    }
+}
 
 pub const MAX_SOCKET_FRAME_BYTES: usize = 1024 * 1024 * 1024;
 const ZIP: &str = "application/zip";
@@ -34,13 +41,9 @@ pub struct WsEgress {
 
 impl WsEgress {
     pub async fn send(&self, text: String) -> Result<(), crate::BusError> {
-        bus::call(
-            CallContext::default(),
-            "ws.send".into(),
-            Frame::new(&self.ws_id, text.into_bytes()),
-        )
-        .await
-        .map(drop)
+        ws::send(self.ws_id.clone(), text)
+            .await
+            .map_err(typed_error)
     }
 }
 
@@ -219,45 +222,35 @@ impl Session {
     ) -> Result<(SseStream<T>, WsEgress), ApiError> {
         let url = self.socket_url(path);
         let headers = Self::request_headers();
-        let req = Frame::json("ws.open", &WireWsConnect { url, headers })?;
-        let mut reader = bus::open(CallContext::default(), "ws.open".into(), req)
+        let mut reader = ws::open(ws::WsConnect { url, headers })
             .await
-            .map_err(ApiError::from)?;
+            .map_err(|err| ApiError::from(typed_error(err)))?;
         let first = reader
             .next()
             .await
-            .ok_or_else(|| ApiError::Other("socket closed before open".into()))??;
-        if first.head != "open" {
-            return Err(ApiError::Other(
-                String::from_utf8_lossy(&first.body).into_owned(),
-            ));
-        }
-        let ws_id = String::from_utf8_lossy(&first.body).into_owned();
+            .ok_or_else(|| ApiError::Other("socket closed before open".into()))?;
+        let ws_id = match first {
+            ws::WsEvent::Opened(ws_id) => ws_id,
+            ws::WsEvent::Closed(err) => return Err(ApiError::Other(err)),
+            ws::WsEvent::Text(_) => {
+                return Err(ApiError::Other("socket sent text before open".into()));
+            }
+        };
         let egress = WsEgress { ws_id };
         let stream = async_stream::stream! {
-            while let Some(item) = reader.next().await {
-                let frame = match item {
-                    Ok(frame) => frame,
-                    Err(err) => {
-                        yield Err(ApiError::from(err));
-                        break;
-                    }
-                };
-                match frame.head.as_str() {
-                    "text" => {
-                        let Ok(text) = String::from_utf8(frame.body) else { continue };
-                        match serde_json::from_str::<T>(&text) {
-                            Ok(val) => yield Ok(val),
-                            Err(err) => {
-                                eprintln!("warning: a socket frame did not read: {err}");
-                            }
+            while let Some(event) = reader.next().await {
+                match event {
+                    ws::WsEvent::Text(text) => match serde_json::from_str::<T>(&text) {
+                        Ok(val) => yield Ok(val),
+                        Err(err) => {
+                            eprintln!("warning: a socket frame did not read: {err}");
                         }
-                    }
-                    "err" => {
-                        yield Err(ApiError::Other(String::from_utf8_lossy(&frame.body).into_owned()));
+                    },
+                    ws::WsEvent::Closed(err) => {
+                        yield Err(ApiError::Other(err));
                         break;
                     }
-                    _ => {}
+                    ws::WsEvent::Opened(_) => {}
                 }
             }
         }
@@ -310,10 +303,9 @@ impl Session {
                 if let Some(paths) = &session.local
                     && (fresh || attempt % TAKEOVER_EVERY == 0)
                 {
-                    let _ = bus::call(CallContext::default(),
-                        "daemon.embedded".into(),
-                        Frame::new(paths.root().to_string_lossy().into_owned(), Vec::new()),
-                    )
+                    let _ = daemon_ctl::embedded(Some(
+                        paths.root().to_string_lossy().into_owned(),
+                    ))
                     .await;
                 }
             }

@@ -48,6 +48,20 @@ wit_bindgen::generate!({
     ],
 });
 
+mod typed_wit {
+    wit_bindgen::generate!({
+        path: "../ride-kernel/wit",
+        world: "std-host",
+        generate_all,
+        generate_unused_types: true,
+        additional_derives: [
+            PartialEq,
+            serde::Serialize,
+            serde::Deserialize,
+        ],
+    });
+}
+
 mod ui_wit {
     wit_bindgen::generate!({
         path: "../ride-kernel/wit",
