@@ -15,6 +15,8 @@ use std::path::Path;
 use std::sync::{Arc, RwLock, Weak};
 use tokio::sync::mpsc::{self, UnboundedSender};
 use uuid::Uuid;
+use wasmtime::component::types::{ComponentFunc, ComponentInstance, ComponentItem};
+use wasmtime::component::{Component, ComponentExportIndex, Type, Val};
 
 pub use host::bindings::ride::kernel::types::{BusError, CallContext, Frame};
 pub use host::ui_bindings::ride::kernel::ui::{
@@ -402,6 +404,176 @@ fn parse_wit_version(version: &str) -> Option<(u64, u64, u64)> {
     Some((major, minor, patch))
 }
 
+fn contains_handle_type(ty: &Type) -> bool {
+    match ty {
+        Type::Own(_) | Type::Borrow(_) | Type::Future(_) | Type::Stream(_) | Type::ErrorContext => {
+            true
+        }
+        Type::List(list) => contains_handle_type(&list.ty()),
+        Type::Map(map) => contains_handle_type(&map.key()) || contains_handle_type(&map.value()),
+        Type::Record(record) => record.fields().any(|field| contains_handle_type(&field.ty)),
+        Type::Tuple(tuple) => tuple.types().any(|ty| contains_handle_type(&ty)),
+        Type::Variant(variant) => variant
+            .cases()
+            .any(|case| case.ty.is_some_and(|ty| contains_handle_type(&ty))),
+        Type::Option(option) => contains_handle_type(&option.ty()),
+        Type::Result(result) => {
+            result.ok().is_some_and(|ty| contains_handle_type(&ty))
+                || result.err().is_some_and(|ty| contains_handle_type(&ty))
+        }
+        Type::FixedLengthList(list) => contains_handle_type(&list.ty()),
+        _ => false,
+    }
+}
+
+fn classify_event_shape(func: &ComponentFunc) -> Result<EventShape, String> {
+    let params: Vec<Type> = func.params().map(|(_, ty)| ty).collect();
+    let results: Vec<Type> = func.results().collect();
+    if params.iter().any(contains_handle_type) || results.iter().any(contains_handle_type) {
+        return Err("event functions cannot pass resources, futures, or streams".into());
+    }
+    if results.is_empty() {
+        return Ok(EventShape::Unit);
+    }
+    if results.len() == 1 {
+        match &results[0] {
+            Type::Result(result) => {
+                return match result.ok() {
+                    Some(ok) if !params.is_empty() && ok == params[0] => {
+                        Ok(EventShape::PatchResult)
+                    }
+                    Some(_) => Err(
+                        "a result event must return `result<context, error>` with the first parameter as its ok type"
+                            .into(),
+                    ),
+                    None => Ok(EventShape::GateResult),
+                };
+            }
+            Type::Option(_) => return Ok(EventShape::ResolveOption),
+            result if !params.is_empty() && result == &params[0] => {
+                return Ok(EventShape::PatchInfallible);
+            }
+            _ => {}
+        }
+    }
+    Err("event functions must be unit, context-patch, result-patch, gate, or option-shaped".into())
+}
+
+fn event_interface(
+    component: &Component,
+    engine: &wasmtime::Engine,
+    name: &str,
+    instance: &ComponentInstance,
+    imports_same_iface: bool,
+    with_export_indices: bool,
+) -> Result<EventInterface, String> {
+    let interface_index = if with_export_indices {
+        component.get_export_index(None, name)
+    } else {
+        None
+    };
+    let mut functions = Vec::new();
+    for (func_name, export) in instance.exports(engine) {
+        let ComponentItem::ComponentFunc(func) = export.ty else {
+            continue;
+        };
+        let shape = classify_event_shape(&func)
+            .map_err(|err| format!("event `{name}/{func_name}`: {err}"))?;
+        let export_index = if with_export_indices {
+            component
+                .get_export_index(interface_index.as_ref(), func_name)
+                .ok_or_else(|| format!("event `{name}/{func_name}` is not a component export"))?
+                .into()
+        } else {
+            None
+        };
+        functions.push(EventFunction {
+            name: func_name.to_string(),
+            shape,
+            params: func.params().map(|(_, ty)| ty).collect(),
+            results: func.results().collect(),
+            is_async: func.async_(),
+            imports_same_iface,
+            export_index,
+        });
+    }
+    Ok(EventInterface {
+        name: name.to_string(),
+        functions,
+    })
+}
+
+fn event_schema(
+    component: &Component,
+    engine: &wasmtime::Engine,
+    manifest: &ModuleManifest,
+) -> Result<EventSchema, String> {
+    let comp_ty = component.component_type();
+    let mut schema = EventSchema::default();
+    for (name, item) in comp_ty.imports(engine) {
+        if name.starts_with("wasi:") || name.starts_with("ride:kernel/") {
+            continue;
+        }
+        let ComponentItem::ComponentInstance(instance) = item.ty else {
+            continue;
+        };
+        let also_exported = comp_ty
+            .get_export(engine, name)
+            .is_some_and(|export| matches!(export.ty, ComponentItem::ComponentInstance(_)));
+        let declared = manifest
+            .events
+            .iter()
+            .any(|event| wit_interface_matches(event, name))
+            || (also_exported
+                && manifest
+                    .listens
+                    .iter()
+                    .any(|listen| wit_interface_matches(listen, name)));
+        if !declared {
+            return Err(format!(
+                "module `{}` imports WIT event interface `{name}` without declaring it in `events`",
+                manifest.name
+            ));
+        }
+        schema.imports.push(event_interface(
+            component,
+            engine,
+            name,
+            &instance,
+            also_exported,
+            false,
+        )?);
+    }
+    for declared in &manifest.listens {
+        let found = comp_ty
+            .exports(engine)
+            .find(|(name, item)| {
+                wit_interface_matches(declared, name)
+                    && matches!(item.ty, ComponentItem::ComponentInstance(_))
+            })
+            .map(|(name, item)| (name.to_string(), item.ty));
+        let Some((export_name, ComponentItem::ComponentInstance(instance))) = found else {
+            return Err(format!(
+                "module `{}` declares WIT event interface `{declared}` in `listens` but does not export it",
+                manifest.name
+            ));
+        };
+        let imports_same_iface = schema
+            .imports
+            .iter()
+            .any(|import| wit_interface_matches(&import.name, &export_name));
+        schema.exports.push(event_interface(
+            component,
+            engine,
+            &export_name,
+            &instance,
+            imports_same_iface,
+            true,
+        )?);
+    }
+    Ok(schema)
+}
+
 /// Where a bundle's modules run and what they may reach.
 #[derive(Debug, Clone)]
 pub struct BundleContext {
@@ -670,6 +842,101 @@ impl Frame {
     }
 }
 
+/// The five supported strongly-typed WIT event function shapes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventShape {
+    /// `(..) -> ()`
+    Unit,
+    /// `(ctx: T, ..) -> T`
+    PatchInfallible,
+    /// `(ctx: T, ..) -> result<T, E>`
+    PatchResult,
+    /// `(..) -> result<_, E>`
+    GateResult,
+    /// `(..) -> option<T>`
+    ResolveOption,
+}
+
+impl EventShape {
+    /// The value returned when no listener is mounted or the chain falls through.
+    pub fn default_output(&self, params: &[Val]) -> Vec<Val> {
+        match self {
+            Self::Unit => Vec::new(),
+            Self::PatchInfallible => params.first().cloned().into_iter().collect(),
+            Self::PatchResult => params
+                .first()
+                .cloned()
+                .map(|value| vec![Val::Result(Ok(Some(Box::new(value))))])
+                .unwrap_or_default(),
+            Self::GateResult => vec![Val::Result(Ok(None))],
+            Self::ResolveOption => vec![Val::Option(None)],
+        }
+    }
+}
+
+/// One function in a strongly-typed WIT event interface.
+#[derive(Debug, Clone)]
+pub struct EventFunction {
+    pub name: String,
+    pub shape: EventShape,
+    pub params: Vec<Type>,
+    pub results: Vec<Type>,
+    pub is_async: bool,
+    pub imports_same_iface: bool,
+    pub export_index: Option<ComponentExportIndex>,
+}
+
+/// One strongly-typed WIT event interface imported or exported by a module.
+#[derive(Debug, Clone)]
+pub struct EventInterface {
+    pub name: String,
+    pub functions: Vec<EventFunction>,
+}
+
+/// The strongly-typed event surface of one module.
+#[derive(Debug, Clone, Default)]
+pub struct EventSchema {
+    pub imports: Vec<EventInterface>,
+    pub exports: Vec<EventInterface>,
+}
+
+impl EventSchema {
+    pub fn import(&self, iface: &str, func: &str) -> Option<&EventFunction> {
+        self.imports
+            .iter()
+            .find(|entry| wit_interface_matches(&entry.name, iface))
+            .and_then(|entry| {
+                entry
+                    .functions
+                    .iter()
+                    .find(|function| function.name == func)
+            })
+    }
+
+    pub fn export(&self, iface: &str, func: &str) -> Option<&EventFunction> {
+        self.exports
+            .iter()
+            .find(|entry| wit_interface_matches(&entry.name, iface))
+            .and_then(|entry| {
+                entry
+                    .functions
+                    .iter()
+                    .find(|function| function.name == func)
+            })
+    }
+}
+
+/// One dynamic event call handed to a listener module.
+#[derive(Clone)]
+pub struct EventInvocation {
+    pub iface: String,
+    pub func: String,
+    pub shape: EventShape,
+    pub params: Vec<Val>,
+    pub chain_id: u64,
+    pub next_step: usize,
+}
+
 /// The unified declarative module interface matching `world module` in
 /// `ride:kernel@0.1.0` (WASIp3).
 pub trait BusModule: Send + Sync + 'static {
@@ -701,6 +968,19 @@ pub trait BusModule: Send + Sync + 'static {
         let _ = (bus, ctx, input);
         let target = target.to_string();
         Box::pin(async move { Err(BusError::not_found(target)) })
+    }
+
+    fn event_schema(&self) -> EventSchema {
+        EventSchema::default()
+    }
+
+    fn invoke_event(
+        &self,
+        bus: &Bus,
+        invocation: EventInvocation,
+    ) -> BoxFuture<'_, Result<Vec<Val>, BusError>> {
+        let _ = (bus, invocation);
+        Box::pin(async { Err(BusError::internal("module does not export WIT events")) })
     }
 }
 
@@ -854,6 +1134,7 @@ struct ModuleEntry {
     permissions: BundlePermissions,
     prefix: String,
     order: usize,
+    events: EventSchema,
 }
 
 #[derive(Clone)]
@@ -871,6 +1152,25 @@ struct ActiveChain {
     steps: Arc<[ChainStep]>,
 }
 
+#[derive(Clone)]
+struct EventStep {
+    module: Arc<dyn BusModule>,
+    iface: String,
+    func: String,
+    shape: EventShape,
+    imports_same_iface: bool,
+    phase: ModulePhase,
+    order: usize,
+}
+
+#[derive(Clone)]
+struct ActiveEventChain {
+    iface: String,
+    func: String,
+    shape: EventShape,
+    steps: Arc<[EventStep]>,
+}
+
 #[derive(Default)]
 struct RoutingTable {
     target: ModuleTarget,
@@ -880,6 +1180,8 @@ struct RoutingTable {
     children: Vec<Bus>,
     active_chains: HashMap<u64, ActiveChain>,
     next_chain_id: u64,
+    active_events: HashMap<u64, ActiveEventChain>,
+    next_event_id: u64,
 }
 
 /// The pure microkernel orchestrator.
@@ -968,19 +1270,35 @@ impl Orchestrator {
     }
 
     pub fn mount_bundle(&self, bundle: Bundle) {
-        for module in bundle.modules {
-            self.mount_module(module);
+        if let Err(err) = self.try_mount_bundle(bundle) {
+            panic!("{err}");
         }
     }
 
+    pub fn try_mount_bundle(&self, bundle: Bundle) -> Result<(), String> {
+        for module in bundle.modules {
+            self.try_mount_module(module)?;
+        }
+        Ok(())
+    }
+
     pub fn mount_module(&self, module: Arc<dyn BusModule>) {
-        let manifest = module.manifest();
-        if let Err(err) = validate_module_patterns(&manifest) {
+        if let Err(err) = self.try_mount_module(module) {
             panic!("{err}");
         }
+    }
+
+    pub fn try_mount_module(&self, module: Arc<dyn BusModule>) -> Result<(), String> {
+        let manifest = module.manifest();
+        validate_module_patterns(&manifest)?;
+        let schema = module.event_schema();
+        validate_event_declarations(&manifest, &schema)?;
         let mut table = self.table.write().expect("orchestrator lock");
         if manifest.target != table.target {
-            return;
+            return Ok(());
+        }
+        for existing in &table.modules {
+            check_event_compatibility(&manifest.name, &schema, existing)?;
         }
         let order = table.modules.len();
         let permissions = module.permissions();
@@ -991,7 +1309,9 @@ impl Orchestrator {
             permissions,
             prefix,
             order,
+            events: schema,
         });
+        Ok(())
     }
 
     pub fn bus(&self) -> Bus {
@@ -1000,6 +1320,105 @@ impl Orchestrator {
             bound_caller: None,
         }
     }
+}
+
+fn validate_event_declarations(
+    manifest: &ModuleManifest,
+    schema: &EventSchema,
+) -> Result<(), String> {
+    for declared in &manifest.events {
+        if !schema
+            .imports
+            .iter()
+            .any(|interface| wit_interface_matches(declared, &interface.name))
+        {
+            return Err(format!(
+                "module `{}` declares `{declared}` in `events` but does not import it",
+                manifest.name
+            ));
+        }
+    }
+    for declared in &manifest.listens {
+        if !schema
+            .exports
+            .iter()
+            .any(|interface| wit_interface_matches(declared, &interface.name))
+        {
+            return Err(format!(
+                "module `{}` declares `{declared}` in `listens` but does not export it",
+                manifest.name
+            ));
+        }
+    }
+    for interface in &schema.imports {
+        let declared = manifest
+            .events
+            .iter()
+            .any(|event| wit_interface_matches(event, &interface.name))
+            || (interface
+                .functions
+                .iter()
+                .any(|function| function.imports_same_iface)
+                && manifest
+                    .listens
+                    .iter()
+                    .any(|listen| wit_interface_matches(listen, &interface.name)));
+        if !declared {
+            return Err(format!(
+                "module `{}` imports WIT event interface `{}` without declaring it",
+                manifest.name, interface.name
+            ));
+        }
+    }
+    for interface in &schema.exports {
+        if !manifest
+            .listens
+            .iter()
+            .any(|listen| wit_interface_matches(listen, &interface.name))
+        {
+            return Err(format!(
+                "module `{}` exports WIT event interface `{}` without declaring it in `listens`",
+                manifest.name, interface.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_event_compatibility(
+    module_name: &str,
+    schema: &EventSchema,
+    existing: &ModuleEntry,
+) -> Result<(), String> {
+    for left in schema.imports.iter().chain(&schema.exports) {
+        for right in existing
+            .events
+            .imports
+            .iter()
+            .chain(&existing.events.exports)
+        {
+            if !wit_interface_matches(&left.name, &right.name) {
+                continue;
+            }
+            for left_func in &left.functions {
+                let Some(right_func) = right
+                    .functions
+                    .iter()
+                    .find(|function| function.name == left_func.name)
+                else {
+                    continue;
+                };
+                if left_func.params != right_func.params || left_func.results != right_func.results
+                {
+                    return Err(format!(
+                        "module `{module_name}` event `{}`/`{}` does not match module `{}`",
+                        left.name, left_func.name, existing.manifest.name
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn sanitize_module_prefix(module_name: &str) -> String {
@@ -1379,6 +1798,166 @@ impl Bus {
         }
     }
 
+    fn event_steps(&self, iface: &str, func: &str) -> Result<Vec<EventStep>, BusError> {
+        let table = self.upgrade()?;
+        let table = table.read().expect("orchestrator lock");
+        let mut steps = Vec::new();
+        for entry in &table.modules {
+            for interface in &entry.events.exports {
+                if !wit_interface_matches(&interface.name, iface) {
+                    continue;
+                }
+                let Some(function) = interface
+                    .functions
+                    .iter()
+                    .find(|function| function.name == func)
+                else {
+                    continue;
+                };
+                steps.push(EventStep {
+                    module: entry.module.clone(),
+                    iface: interface.name.clone(),
+                    func: function.name.clone(),
+                    shape: function.shape,
+                    imports_same_iface: function.imports_same_iface,
+                    phase: entry.manifest.phase,
+                    order: entry.order,
+                });
+            }
+        }
+        steps.sort_by_key(|step| (phase_rank(step.phase), step.order));
+        Ok(steps)
+    }
+
+    pub fn has_event_listeners(&self, iface: &str, func: &str) -> bool {
+        self.event_steps(iface, func)
+            .map(|steps| !steps.is_empty())
+            .unwrap_or(false)
+    }
+
+    pub async fn invoke_event(
+        &self,
+        iface: &str,
+        func: &str,
+        shape: EventShape,
+        params: Vec<Val>,
+    ) -> Result<Vec<Val>, BusError> {
+        let steps = self.event_steps(iface, func)?;
+        if steps.is_empty() {
+            return Ok(shape.default_output(&params));
+        }
+        let chain_id = {
+            let table = self.upgrade()?;
+            let mut table = table.write().expect("orchestrator lock");
+            table.next_event_id += 1;
+            let chain_id = table.next_event_id;
+            table.active_events.insert(
+                chain_id,
+                ActiveEventChain {
+                    iface: iface.to_string(),
+                    func: func.to_string(),
+                    shape,
+                    steps: steps.into(),
+                },
+            );
+            chain_id
+        };
+        let out = self.continue_event(chain_id, 0, params).await;
+        if let Ok(table) = self.upgrade() {
+            table
+                .write()
+                .expect("orchestrator lock")
+                .active_events
+                .remove(&chain_id);
+        }
+        out
+    }
+
+    pub async fn continue_event(
+        &self,
+        chain_id: u64,
+        start_step: usize,
+        mut params: Vec<Val>,
+    ) -> Result<Vec<Val>, BusError> {
+        let chain = {
+            let table = self.upgrade()?;
+            let table = table.read().expect("orchestrator lock");
+            table.active_events.get(&chain_id).cloned()
+        };
+        let Some(chain) = chain else {
+            return Err(BusError::internal("no active event chain"));
+        };
+        let mut index = start_step;
+        loop {
+            if index >= chain.steps.len() {
+                return Ok(chain.shape.default_output(&params));
+            }
+            let step = chain.steps[index].clone();
+            let out = step
+                .module
+                .invoke_event(
+                    self,
+                    EventInvocation {
+                        iface: step.iface.clone(),
+                        func: step.func.clone(),
+                        shape: step.shape,
+                        params: params.clone(),
+                        chain_id,
+                        next_step: index + 1,
+                    },
+                )
+                .await?;
+            if step.imports_same_iface {
+                return Ok(out);
+            }
+            match step.shape {
+                EventShape::Unit => {}
+                EventShape::PatchInfallible => {
+                    if let Some(value) = out.first().cloned() {
+                        if let Some(slot) = params.first_mut() {
+                            *slot = value;
+                        }
+                    }
+                }
+                EventShape::PatchResult => match out.first().cloned() {
+                    Some(Val::Result(Ok(Some(value)))) => {
+                        if let Some(slot) = params.first_mut() {
+                            *slot = *value;
+                        }
+                    }
+                    Some(Val::Result(Err(_))) => return Ok(out),
+                    _ => {
+                        return Err(BusError::internal(format!(
+                            "event `{}`/`{}` returned an invalid result",
+                            chain.iface, chain.func
+                        )));
+                    }
+                },
+                EventShape::GateResult => match out.first() {
+                    Some(Val::Result(Ok(None))) => {}
+                    Some(Val::Result(Err(_))) => return Ok(out),
+                    _ => {
+                        return Err(BusError::internal(format!(
+                            "event `{}`/`{}` returned an invalid result",
+                            chain.iface, chain.func
+                        )));
+                    }
+                },
+                EventShape::ResolveOption => match out.first() {
+                    Some(Val::Option(Some(_))) => return Ok(out),
+                    Some(Val::Option(None)) => {}
+                    _ => {
+                        return Err(BusError::internal(format!(
+                            "event `{}`/`{}` returned an invalid result",
+                            chain.iface, chain.func
+                        )));
+                    }
+                },
+            }
+            index += 1;
+        }
+    }
+
     pub fn link_send(&self, frame: Frame) -> Result<(), BusError> {
         if let Some(caller) = &self.bound_caller {
             self.check_emit(caller, "link.send", &frame)?;
@@ -1462,8 +2041,8 @@ mod host {
     use std::pin::Pin;
     use std::task::{Context, Poll};
     use wasmtime::component::{
-        Accessor, Component, Destination, HasSelf, Linker, ResourceTable, Source, StreamConsumer,
-        StreamProducer, StreamReader, StreamResult,
+        Accessor, Component, Destination, HasSelf, Instance, Linker, ResourceTable, Source,
+        StreamConsumer, StreamProducer, StreamReader, StreamResult, TaskGroupHook, TaskGroupId,
     };
     use wasmtime::{Config, Engine, Store, StoreContextMut};
     use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
@@ -1502,7 +2081,78 @@ mod host {
         wasi: WasiCtx,
         http_ctx: wasmtime_wasi_http::WasiHttpCtx,
         http_hooks: RideHttpHooks,
+        group_tracker: Arc<std::sync::Mutex<Option<TaskGroupId>>>,
+        event_hops: Arc<std::sync::Mutex<HashMap<TaskGroupId, ActiveEventHop>>>,
         table: ResourceTable,
+    }
+
+    #[derive(Clone)]
+    struct ActiveEventHop {
+        chain_id: u64,
+        next_step: usize,
+        iface: String,
+        func: String,
+    }
+
+    struct TaskGroupTracker {
+        current: Arc<std::sync::Mutex<Option<TaskGroupId>>>,
+        event_hops: Arc<std::sync::Mutex<HashMap<TaskGroupId, ActiveEventHop>>>,
+    }
+
+    impl TaskGroupHook for TaskGroupTracker {
+        fn handle_start(&mut self, id: TaskGroupId) -> wasmtime::Result<()> {
+            let _ = id;
+            Ok(())
+        }
+
+        fn handle_enter(&mut self, id: TaskGroupId) -> wasmtime::Result<()> {
+            *self.current.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
+            Ok(())
+        }
+
+        fn handle_exit(&mut self, id: TaskGroupId) -> wasmtime::Result<()> {
+            let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
+            if *current == Some(id) {
+                *current = None;
+            }
+            Ok(())
+        }
+
+        fn handle_finish(&mut self, id: TaskGroupId) -> wasmtime::Result<()> {
+            self.event_hops
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
+            Ok(())
+        }
+    }
+
+    fn write_event_results(slots: &mut [Val], values: Vec<Val>) -> wasmtime::Result<()> {
+        if slots.len() != values.len() {
+            return Err(wasmtime::Error::msg("event result arity mismatch"));
+        }
+        for (slot, value) in slots.iter_mut().zip(values) {
+            *slot = value;
+        }
+        Ok(())
+    }
+
+    async fn dispatch_event(
+        bus: Bus,
+        iface: String,
+        func: String,
+        shape: EventShape,
+        params: Vec<Val>,
+        hop: Option<ActiveEventHop>,
+    ) -> Result<Vec<Val>, BusError> {
+        if let Some(hop) = hop.filter(|hop| hop.iface == iface && hop.func == func) {
+            bus.continue_event(hop.chain_id, hop.next_step, params)
+                .await
+        } else if bus.has_event_listeners(&iface, &func) {
+            bus.invoke_event(&iface, &func, shape, params).await
+        } else {
+            Ok(shape.default_output(&params))
+        }
     }
 
     impl WasiView for HostState {
@@ -1601,7 +2251,13 @@ mod host {
     }
 
     impl HostState {
-        fn new(bus: Bus, module_name: impl Into<String>, bundle_ctx: BundleContext) -> Self {
+        fn new(
+            bus: Bus,
+            module_name: impl Into<String>,
+            bundle_ctx: BundleContext,
+            group_tracker: Arc<std::sync::Mutex<Option<TaskGroupId>>>,
+            event_hops: Arc<std::sync::Mutex<HashMap<TaskGroupId, ActiveEventHop>>>,
+        ) -> Self {
             let http_hooks = RideHttpHooks {
                 allow_net: bundle_ctx.allows(DangerousPermission::HostNet),
                 client_auth: bundle_ctx.client_auth.clone(),
@@ -1652,6 +2308,8 @@ mod host {
                 wasi: builder.build(),
                 http_ctx: wasmtime_wasi_http::WasiHttpCtx::new(),
                 http_hooks,
+                group_tracker,
+                event_hops,
                 table: ResourceTable::new(),
             }
         }
@@ -1894,11 +2552,22 @@ mod host {
                     comp
                 }
             };
+            let has_bus_exports = component.get_export_index(None, "call").is_some()
+                && component.get_export_index(None, "open").is_some();
+            let schema = event_schema(&component, &self.engine, &manifest)?;
+            if !has_bus_exports && !manifest.accepts.is_empty() {
+                return Err(format!(
+                    "module `{}` declares `accepts` but does not export `call` and `open`",
+                    manifest.name
+                ));
+            }
             Ok(WasmModule {
                 runtime: self.clone(),
                 component,
                 manifest,
                 bundle_ctx,
+                event_schema: Arc::new(schema),
+                has_bus_exports,
                 actor: std::sync::Mutex::new(None),
             })
         }
@@ -1946,27 +2615,169 @@ mod host {
             Ok(bundle)
         }
 
+        pub fn load_bundle_dir_for_sync(
+            &self,
+            target: ModuleTarget,
+            dir: &Path,
+            sandbox_dir: &Path,
+            client_auth: Option<crate::auth::ClientCredential>,
+        ) -> Result<Bundle, String> {
+            let raw = std::fs::read_to_string(dir.join("bundle.json"))
+                .map_err(|err| format!("{}: {err}", dir.join("bundle.json").display()))?;
+            let manifest = BundleManifest::parse(&raw)?;
+            let mut context = BundleContext::new(
+                manifest.name.clone(),
+                sandbox_dir.to_path_buf(),
+                manifest.permissions.clone(),
+            );
+            if let Some(credential) = client_auth {
+                context = context.with_client_auth(credential);
+            }
+            let mut bundle = Bundle::from_manifest(manifest.clone())?.with_context(context.clone());
+            for module in manifest
+                .modules
+                .into_iter()
+                .filter(|module| module.target == target)
+            {
+                let Some(wasm) = module.wasm.as_deref() else {
+                    continue;
+                };
+                let path = dir.join(wasm);
+                let bytes =
+                    std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+                let prepared = self.prepare_module(module, context.clone(), &bytes)?;
+                bundle.add_module(prepared);
+            }
+            Ok(bundle)
+        }
+
         async fn instantiate(
             &self,
             component: &Component,
             bus: Bus,
             module_name: &str,
             bundle_ctx: &BundleContext,
-        ) -> Result<(Store<HostState>, bindings::Module), String> {
+            schema: &EventSchema,
+            has_bus_exports: bool,
+        ) -> Result<(Store<HostState>, Instance, Option<bindings::Module>), String> {
             let mut linker = Linker::new(&self.engine);
             wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(|err| err.to_string())?;
             wasmtime_wasi::p3::add_to_linker(&mut linker).map_err(|err| err.to_string())?;
             wasmtime_wasi_http::p3::add_to_linker(&mut linker).map_err(|err| err.to_string())?;
             bindings::Module::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
                 .map_err(|err| err.to_string())?;
+            for interface in &schema.imports {
+                let mut instance = linker
+                    .instance(&interface.name)
+                    .map_err(|err| err.to_string())?;
+                for function in &interface.functions {
+                    let bus = bus.clone();
+                    let iface = interface.name.clone();
+                    let func_name = function.name.clone();
+                    let shape = function.shape;
+                    if function.is_async {
+                        instance
+                            .func_new_concurrent(
+                                &function.name,
+                                move |accessor, func_ty, params, results| {
+                                    let _ = func_ty;
+                                    let bus = bus.clone();
+                                    let iface = iface.clone();
+                                    let func_name = func_name.clone();
+                                    let params = params.to_vec();
+                                    let current = accessor.with(|mut access| {
+                                        *access
+                                            .get()
+                                            .group_tracker
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner())
+                                    });
+                                    let hop = current.and_then(|group| {
+                                        accessor.with(|mut access| {
+                                            access
+                                                .get()
+                                                .event_hops
+                                                .lock()
+                                                .unwrap_or_else(|e| e.into_inner())
+                                                .get(&group)
+                                                .cloned()
+                                        })
+                                    });
+                                    Box::pin(async move {
+                                        let out = dispatch_event(
+                                            bus, iface, func_name, shape, params, hop,
+                                        )
+                                        .await
+                                        .map_err(|err| wasmtime::Error::msg(err.message))?;
+                                        write_event_results(results, out)
+                                    })
+                                },
+                            )
+                            .map_err(|err| err.to_string())?;
+                    } else {
+                        instance
+                            .func_new_async(
+                                &function.name,
+                                move |store, func_ty, params, results| {
+                                    let _ = func_ty;
+                                    let bus = bus.clone();
+                                    let iface = iface.clone();
+                                    let func_name = func_name.clone();
+                                    let params = params.to_vec();
+                                    let current = *store
+                                        .data()
+                                        .group_tracker
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner());
+                                    let hop = current.and_then(|group| {
+                                        store
+                                            .data()
+                                            .event_hops
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner())
+                                            .get(&group)
+                                            .cloned()
+                                    });
+                                    Box::new(async move {
+                                        let out = dispatch_event(
+                                            bus, iface, func_name, shape, params, hop,
+                                        )
+                                        .await
+                                        .map_err(|err| wasmtime::Error::msg(err.message))?;
+                                        write_event_results(results, out)
+                                    })
+                                },
+                            )
+                            .map_err(|err| err.to_string())?;
+                    }
+                }
+            }
+            let tracker = Arc::new(std::sync::Mutex::new(None));
+            let event_hops = Arc::new(std::sync::Mutex::new(HashMap::new()));
             let mut store = Store::new(
                 &self.engine,
-                HostState::new(bus, module_name, bundle_ctx.clone()),
+                HostState::new(
+                    bus,
+                    module_name,
+                    bundle_ctx.clone(),
+                    tracker.clone(),
+                    event_hops.clone(),
+                ),
             );
-            let instance = bindings::Module::instantiate_async(&mut store, component, &linker)
+            store.task_group_hook(TaskGroupTracker {
+                current: tracker,
+                event_hops,
+            });
+            let instance = linker
+                .instantiate_async(&mut store, component)
                 .await
                 .map_err(|err| err.to_string())?;
-            Ok((store, instance))
+            let module = if has_bus_exports {
+                Some(bindings::Module::new(&mut store, &instance).map_err(|err| err.to_string())?)
+            } else {
+                None
+            };
+            Ok((store, instance, module))
         }
     }
     enum WasmCommand {
@@ -1984,6 +2795,10 @@ mod host {
             input: Frame,
             tx: UnboundedSender<Result<Frame, BusError>>,
             ready: tokio::sync::oneshot::Sender<Result<(), BusError>>,
+        },
+        InvokeEvent {
+            invocation: EventInvocation,
+            reply: tokio::sync::oneshot::Sender<Result<Vec<Val>, BusError>>,
         },
     }
 
@@ -2007,6 +2822,8 @@ mod host {
         component: Component,
         manifest: ModuleManifest,
         bundle_ctx: BundleContext,
+        event_schema: Arc<EventSchema>,
+        has_bus_exports: bool,
         actor: std::sync::Mutex<Option<ActorHandle>>,
     }
 
@@ -2036,26 +2853,37 @@ mod host {
             let init_bus = bus.clone();
             let module_name = self.manifest.name.clone();
             let bundle_ctx = self.bundle_ctx.clone();
-            let has_pump = self
-                .manifest
-                .accepts
-                .iter()
-                .any(|route| route == "__ride_pump");
+            let schema = self.event_schema.clone();
+            let has_bus_exports = self.has_bus_exports;
+            let has_pump = has_bus_exports
+                && self
+                    .manifest
+                    .accepts
+                    .iter()
+                    .any(|route| route == "__ride_pump");
             let abort = wasm_executor()
                 .spawn(async move {
-                    let Ok((mut store, instance)) = runtime
-                        .instantiate(&component, init_bus, &module_name, &bundle_ctx)
+                    let Ok((mut store, instance, module)) = runtime
+                        .instantiate(
+                            &component,
+                            init_bus,
+                            &module_name,
+                            &bundle_ctx,
+                            &schema,
+                            has_bus_exports,
+                        )
                         .await
                     else {
                         return;
                     };
                     let instance = Arc::new(instance);
+                    let module = module.map(Arc::new);
                     let _ = store
                         .run_concurrent(async move |accessor| {
-                            if has_pump {
-                                let inst = instance.clone();
+                            if has_pump && let Some(module) = &module {
+                                let module = module.clone();
                                 let _ = accessor.spawn(async move |acc| {
-                                    let _ = inst
+                                    let _ = module
                                         .call_call(
                                             acc,
                                             CallContext::default(),
@@ -2075,14 +2903,19 @@ mod host {
                                         input,
                                         reply,
                                     } => {
+                                        let Some(module) = module.clone() else {
+                                            let _ = reply.send(Err(BusError::internal(
+                                                "module does not export `call`",
+                                            )));
+                                            continue;
+                                        };
                                         let chain_id = ctx.chain_id;
                                         accessor.with(|mut access| {
                                             access.get().register_bus(chain_id, bus)
                                         });
-                                        let inst = instance.clone();
                                         let module_name = module_name.clone();
                                         let _ = accessor.spawn(async move |acc| {
-                                            let res = inst
+                                            let res = module
                                                 .call_call(acc, ctx, target, input)
                                                 .await
                                                 .map_err(|err| {
@@ -2104,14 +2937,19 @@ mod host {
                                         tx,
                                         ready,
                                     } => {
+                                        let Some(module) = module.clone() else {
+                                            let _ = ready.send(Err(BusError::internal(
+                                                "module does not export `open`",
+                                            )));
+                                            continue;
+                                        };
                                         let chain_id = ctx.chain_id;
                                         accessor.with(|mut access| {
                                             access.get().register_bus(chain_id, bus)
                                         });
-                                        let inst = instance.clone();
                                         let module_name = module_name.clone();
                                         let _ = accessor.spawn(async move |acc| {
-                                            let opened = inst
+                                            let opened = module
                                                 .call_open(acc, ctx, target, input)
                                                 .await
                                                 .map_err(|err| {
@@ -2155,6 +2993,23 @@ mod host {
                                             Ok(())
                                         });
                                     }
+                                    WasmCommand::InvokeEvent { invocation, reply } => {
+                                        let instance = instance.clone();
+                                        let schema = schema.clone();
+                                        let module_name = module_name.clone();
+                                        let _ = accessor.spawn(async move |acc| {
+                                            let res = invoke_exported_event(
+                                                acc,
+                                                &instance,
+                                                &schema,
+                                                &module_name,
+                                                invocation,
+                                            )
+                                            .await;
+                                            let _ = reply.send(res);
+                                            Ok(())
+                                        });
+                                    }
                                 }
                             }
                         })
@@ -2169,6 +3024,75 @@ mod host {
         }
     }
 
+    async fn invoke_exported_event(
+        accessor: &Accessor<HostState>,
+        instance: &Instance,
+        schema: &EventSchema,
+        module_name: &str,
+        invocation: EventInvocation,
+    ) -> Result<Vec<Val>, BusError> {
+        let function = schema
+            .export(&invocation.iface, &invocation.func)
+            .ok_or_else(|| {
+                BusError::internal(format!(
+                    "module `{module_name}` does not export event `{}`/`{}`",
+                    invocation.iface, invocation.func
+                ))
+            })?;
+        let index = function.export_index.ok_or_else(|| {
+            BusError::internal(format!(
+                "module `{module_name}` event `{}`/`{}` has no export index",
+                invocation.iface, invocation.func
+            ))
+        })?;
+        let func = accessor
+            .with(|mut store| instance.get_func(&mut store, index))
+            .ok_or_else(|| {
+                BusError::internal(format!(
+                    "module `{module_name}` event `{}`/`{}` is not callable",
+                    invocation.iface, invocation.func
+                ))
+            })?;
+        let mut results = function.shape.default_output(&invocation.params);
+        let call = accessor
+            .with(|mut store| {
+                func.start_call_concurrent(&mut store, &invocation.params, &mut results)
+            })
+            .map_err(|err| BusError::trapped(module_name, err.to_string()))?;
+        let group = call.group();
+        if function.imports_same_iface {
+            accessor.with(|mut access| {
+                access
+                    .get()
+                    .event_hops
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(
+                        group,
+                        ActiveEventHop {
+                            chain_id: invocation.chain_id,
+                            next_step: invocation.next_step,
+                            iface: invocation.iface.clone(),
+                            func: invocation.func.clone(),
+                        },
+                    );
+            });
+        }
+        let finished = func.finish_call_concurrent(accessor, call).await;
+        if function.imports_same_iface {
+            accessor.with(|mut access| {
+                access
+                    .get()
+                    .event_hops
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&group);
+            });
+        }
+        finished.map_err(|err| BusError::trapped(module_name, err.to_string()))?;
+        Ok(results)
+    }
+
     impl BusModule for WasmModule {
         fn manifest(&self) -> ModuleManifest {
             self.manifest.clone()
@@ -2176,6 +3100,26 @@ mod host {
 
         fn permissions(&self) -> BundlePermissions {
             self.bundle_ctx.permissions.clone()
+        }
+
+        fn event_schema(&self) -> EventSchema {
+            (*self.event_schema).clone()
+        }
+
+        fn invoke_event(
+            &self,
+            bus: &Bus,
+            invocation: EventInvocation,
+        ) -> BoxFuture<'_, Result<Vec<Val>, BusError>> {
+            let sender = self.sender(bus);
+            Box::pin(async move {
+                let (reply, rx) = tokio::sync::oneshot::channel();
+                sender
+                    .send(WasmCommand::InvokeEvent { invocation, reply })
+                    .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
+                rx.await
+                    .map_err(|_| BusError::new("module_cancelled", "wasm module event cancelled"))?
+            })
         }
 
         fn call(
@@ -2971,6 +3915,523 @@ mod tests {
         assert!(BundleManifest::parse(&bundle(r#"".*""#)).is_err());
         assert!(BundleManifest::parse(&bundle(r#"":*""#)).is_err());
         assert!(BundleManifest::parse(&bundle(r#""ride-std.*""#)).is_ok());
+    }
+
+    // ---- WIT typed events ----
+
+    #[derive(Clone, Copy)]
+    enum TestBehavior {
+        PatchResult(&'static str),
+        PatchInfallible(&'static str),
+        Gate(&'static str),
+        GatePass,
+        OptionSome(&'static str),
+        OptionNone,
+        Unit,
+        Intercept(&'static str),
+    }
+
+    struct TestEventModule {
+        name: &'static str,
+        phase: ModulePhase,
+        shape: EventShape,
+        imports_same_iface: bool,
+        behavior: TestBehavior,
+        calls: Arc<Mutex<Vec<String>>>,
+        schema_override: Option<EventSchema>,
+    }
+
+    fn test_event_schema(
+        shape: EventShape,
+        imports_same_iface: bool,
+        params: Vec<Type>,
+        results: Vec<Type>,
+    ) -> EventSchema {
+        let function = EventFunction {
+            name: "on-event".into(),
+            shape,
+            params,
+            results,
+            is_async: false,
+            imports_same_iface,
+            export_index: None,
+        };
+        let interface = EventInterface {
+            name: "test:events/patch@0.1.0".into(),
+            functions: vec![function.clone()],
+        };
+        EventSchema {
+            imports: imports_same_iface
+                .then(|| interface.clone())
+                .into_iter()
+                .collect(),
+            exports: vec![interface],
+        }
+    }
+
+    impl BusModule for TestEventModule {
+        fn manifest(&self) -> ModuleManifest {
+            let mut manifest = ModuleManifest::new(self.name)
+                .with_phase(self.phase)
+                .with_listen("test:events/patch@0.1.0");
+            if self.imports_same_iface {
+                manifest = manifest.with_event("test:events/patch@0.1.0");
+            }
+            manifest
+        }
+
+        fn event_schema(&self) -> EventSchema {
+            self.schema_override.clone().unwrap_or_else(|| {
+                test_event_schema(
+                    self.shape,
+                    self.imports_same_iface,
+                    vec![Type::String],
+                    vec![Type::String],
+                )
+            })
+        }
+
+        fn invoke_event(
+            &self,
+            bus: &Bus,
+            invocation: EventInvocation,
+        ) -> BoxFuture<'_, Result<Vec<Val>, BusError>> {
+            self.calls.lock().unwrap().push(self.name.to_string());
+            let behavior = self.behavior;
+            let bus = bus.clone();
+            Box::pin(async move {
+                match behavior {
+                    TestBehavior::PatchResult(value) => Ok(vec![Val::Result(Ok(Some(Box::new(
+                        Val::String(value.into()),
+                    ))))]),
+                    TestBehavior::PatchInfallible(value) => Ok(vec![Val::String(value.into())]),
+                    TestBehavior::Gate(reason) => Ok(vec![Val::Result(Err(Some(Box::new(
+                        Val::String(reason.into()),
+                    ))))]),
+                    TestBehavior::GatePass => Ok(vec![Val::Result(Ok(None))]),
+                    TestBehavior::OptionSome(value) => {
+                        Ok(vec![Val::Option(Some(Box::new(Val::String(value.into()))))])
+                    }
+                    TestBehavior::OptionNone => Ok(vec![Val::Option(None)]),
+                    TestBehavior::Unit => Ok(Vec::new()),
+                    TestBehavior::Intercept(suffix) => {
+                        let out = bus
+                            .continue_event(
+                                invocation.chain_id,
+                                invocation.next_step,
+                                invocation.params,
+                            )
+                            .await?;
+                        let Some(Val::Result(Ok(Some(value)))) = out.first() else {
+                            return Ok(out);
+                        };
+                        let Val::String(text) = value.as_ref() else {
+                            return Ok(out);
+                        };
+                        let mut text = text.clone();
+                        text.push_str(suffix);
+                        Ok(vec![Val::Result(Ok(Some(Box::new(Val::String(text)))))])
+                    }
+                }
+            })
+        }
+    }
+
+    fn test_module(
+        name: &'static str,
+        phase: ModulePhase,
+        shape: EventShape,
+        imports_same_iface: bool,
+        behavior: TestBehavior,
+        calls: Arc<Mutex<Vec<String>>>,
+    ) -> TestEventModule {
+        TestEventModule {
+            name,
+            phase,
+            shape,
+            imports_same_iface,
+            behavior,
+            calls,
+            schema_override: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn unobserved_event_shapes_return_their_identity_values() {
+        let bus = Orchestrator::new().bus();
+        let patch = bus
+            .invoke_event(
+                "test:events/patch@0.1.0",
+                "on-event",
+                EventShape::PatchResult,
+                vec![Val::String("ctx".into())],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            patch,
+            vec![Val::Result(Ok(Some(Box::new(Val::String("ctx".into())))))]
+        );
+        let unit = bus
+            .invoke_event(
+                "test:events/patch@0.1.0",
+                "on-event",
+                EventShape::Unit,
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert!(unit.is_empty());
+        let gate = bus
+            .invoke_event(
+                "test:events/patch@0.1.0",
+                "on-event",
+                EventShape::GateResult,
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert_eq!(gate, vec![Val::Result(Ok(None))]);
+        let option = bus
+            .invoke_event(
+                "test:events/patch@0.1.0",
+                "on-event",
+                EventShape::ResolveOption,
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert_eq!(option, vec![Val::Option(None)]);
+    }
+
+    #[tokio::test]
+    async fn event_pipeline_patches_and_short_circuits() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let bus = Orchestrator::new()
+            .with_module(test_module(
+                "first",
+                ModulePhase::Extension,
+                EventShape::PatchResult,
+                false,
+                TestBehavior::PatchResult("first"),
+                calls.clone(),
+            ))
+            .with_module(test_module(
+                "second",
+                ModulePhase::Core,
+                EventShape::PatchResult,
+                false,
+                TestBehavior::PatchResult("second"),
+                calls.clone(),
+            ))
+            .bus();
+        let out = bus
+            .invoke_event(
+                "test:events/patch@0.1.0",
+                "on-event",
+                EventShape::PatchResult,
+                vec![Val::String("ctx".into())],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            out,
+            vec![Val::Result(Ok(Some(Box::new(Val::String(
+                "second".into()
+            )))))]
+        );
+        assert_eq!(
+            calls.lock().unwrap().as_slice(),
+            &["first".to_string(), "second".to_string()]
+        );
+
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let bus = Orchestrator::new()
+            .with_module(test_module(
+                "first",
+                ModulePhase::Extension,
+                EventShape::PatchResult,
+                false,
+                TestBehavior::Gate("blocked"),
+                calls.clone(),
+            ))
+            .with_module(test_module(
+                "second",
+                ModulePhase::Core,
+                EventShape::PatchResult,
+                false,
+                TestBehavior::PatchResult("second"),
+                calls.clone(),
+            ))
+            .bus();
+        let out = bus
+            .invoke_event(
+                "test:events/patch@0.1.0",
+                "on-event",
+                EventShape::PatchResult,
+                vec![Val::String("ctx".into())],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            out,
+            vec![Val::Result(Err(Some(Box::new(Val::String(
+                "blocked".into()
+            )))))]
+        );
+        assert_eq!(calls.lock().unwrap().as_slice(), &["first".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn event_interceptor_can_wrap_downstream() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let bus = Orchestrator::new()
+            .with_module(test_module(
+                "intercept",
+                ModulePhase::Intercept,
+                EventShape::PatchResult,
+                true,
+                TestBehavior::Intercept("-wrapped"),
+                calls.clone(),
+            ))
+            .with_module(test_module(
+                "extension",
+                ModulePhase::Extension,
+                EventShape::PatchResult,
+                false,
+                TestBehavior::PatchResult("downstream"),
+                calls.clone(),
+            ))
+            .bus();
+        let out = bus
+            .invoke_event(
+                "test:events/patch@0.1.0",
+                "on-event",
+                EventShape::PatchResult,
+                vec![Val::String("ctx".into())],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            out,
+            vec![Val::Result(Ok(Some(Box::new(Val::String(
+                "downstream-wrapped".into()
+            )))))]
+        );
+        assert_eq!(
+            calls.lock().unwrap().as_slice(),
+            &["intercept".to_string(), "extension".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn event_gate_option_unit_and_infallible_shapes() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let bus = Orchestrator::new()
+            .with_module(test_module(
+                "patch",
+                ModulePhase::Core,
+                EventShape::PatchInfallible,
+                false,
+                TestBehavior::PatchInfallible("patched"),
+                calls.clone(),
+            ))
+            .bus();
+        let out = bus
+            .invoke_event(
+                "test:events/patch@0.1.0",
+                "on-event",
+                EventShape::PatchInfallible,
+                vec![Val::String("ctx".into())],
+            )
+            .await
+            .unwrap();
+        assert_eq!(out, vec![Val::String("patched".into())]);
+
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let bus = Orchestrator::new()
+            .with_module(test_module(
+                "gate",
+                ModulePhase::Core,
+                EventShape::GateResult,
+                false,
+                TestBehavior::GatePass,
+                calls.clone(),
+            ))
+            .bus();
+        let out = bus
+            .invoke_event(
+                "test:events/patch@0.1.0",
+                "on-event",
+                EventShape::GateResult,
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert_eq!(out, vec![Val::Result(Ok(None))]);
+
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let bus = Orchestrator::new()
+            .with_module(test_module(
+                "none",
+                ModulePhase::Extension,
+                EventShape::ResolveOption,
+                false,
+                TestBehavior::OptionNone,
+                calls.clone(),
+            ))
+            .with_module(test_module(
+                "some",
+                ModulePhase::Core,
+                EventShape::ResolveOption,
+                false,
+                TestBehavior::OptionSome("winner"),
+                calls.clone(),
+            ))
+            .bus();
+        let out = bus
+            .invoke_event(
+                "test:events/patch@0.1.0",
+                "on-event",
+                EventShape::ResolveOption,
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            out,
+            vec![Val::Option(Some(Box::new(Val::String("winner".into()))))]
+        );
+
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let bus = Orchestrator::new()
+            .with_module(test_module(
+                "unit-a",
+                ModulePhase::Extension,
+                EventShape::Unit,
+                false,
+                TestBehavior::Unit,
+                calls.clone(),
+            ))
+            .with_module(test_module(
+                "unit-b",
+                ModulePhase::Core,
+                EventShape::Unit,
+                false,
+                TestBehavior::Unit,
+                calls.clone(),
+            ))
+            .bus();
+        let out = bus
+            .invoke_event(
+                "test:events/patch@0.1.0",
+                "on-event",
+                EventShape::Unit,
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert!(out.is_empty());
+        assert_eq!(
+            calls.lock().unwrap().as_slice(),
+            &["unit-a".to_string(), "unit-b".to_string()]
+        );
+    }
+
+    #[test]
+    fn wit_interface_names_match_with_semver_rules() {
+        assert!(wit_interface_matches(
+            "ride:std/before-turn@0.1.0",
+            "ride:std/before-turn@0.1.9"
+        ));
+        assert!(wit_interface_matches(
+            "ride:std/before-turn@1.0.0",
+            "ride:std/before-turn@1.4.2"
+        ));
+        assert!(!wit_interface_matches(
+            "ride:std/before-turn@0.1.0",
+            "ride:std/before-turn@0.2.0"
+        ));
+        assert!(!wit_interface_matches(
+            "ride:std/before-turn@1.0.0",
+            "ride:std/before-turn@2.0.0"
+        ));
+        assert!(!wit_interface_matches(
+            "ride:std/before-turn",
+            "ride:std/before-turn@0.1.0"
+        ));
+    }
+
+    #[test]
+    fn mounting_rejects_event_contract_mismatches() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let first = test_module(
+            "first",
+            ModulePhase::Extension,
+            EventShape::PatchResult,
+            false,
+            TestBehavior::PatchResult("first"),
+            calls.clone(),
+        );
+        let orchestrator = Orchestrator::new().with_module(first);
+        let mismatch = TestEventModule {
+            name: "mismatch",
+            phase: ModulePhase::Core,
+            shape: EventShape::PatchResult,
+            imports_same_iface: false,
+            behavior: TestBehavior::PatchResult("mismatch"),
+            calls,
+            schema_override: None,
+        };
+        let mut schema = mismatch.event_schema();
+        schema.exports[0].functions[0].params = vec![Type::Bool];
+        let mismatch = TestEventModule {
+            schema_override: Some(schema),
+            ..mismatch
+        };
+        assert!(orchestrator.try_mount_module(Arc::new(mismatch)).is_err());
+    }
+
+    #[test]
+    fn ride_std_wasm_declares_before_turn_and_before_tool_events() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let bundle_path = root.join("ride-std/bundle.json");
+        let manifest = BundleManifest::parse(
+            &std::fs::read_to_string(&bundle_path).expect("ride-std/bundle.json"),
+        )
+        .expect("ride-std bundle parses");
+        let module = manifest
+            .modules
+            .iter()
+            .find(|module| module.target == ModuleTarget::Kernel && module.name == "ride-std")
+            .expect("kernel ride-std module")
+            .clone();
+        let wasm_path = root.join("target/wasm32-wasip2/release/ride_std.wasm");
+        let bytes = std::fs::read(&wasm_path).unwrap_or_else(|err| {
+            panic!("{}: {err}", wasm_path.display());
+        });
+        let context = BundleContext::new(
+            manifest.name.clone(),
+            root.join("ride-std"),
+            manifest.permissions.clone(),
+        );
+        let runtime = WasmRuntime::new().expect("wasmtime 50 runtime initializes");
+        let prepared = runtime
+            .prepare_module(module, context, &bytes)
+            .expect("ride-std prepares");
+        let schema = prepared.event_schema();
+        assert!(schema.imports.iter().any(|interface| {
+            interface.name == "ride:std/before-turn@0.1.0"
+                && interface.functions.iter().any(|function| {
+                    function.name == "on-event" && function.shape == EventShape::PatchResult
+                })
+        }));
+        assert!(schema.imports.iter().any(|interface| {
+            interface.name == "ride:std/before-tool@0.1.0"
+                && interface.functions.iter().any(|function| {
+                    function.name == "on-event" && function.shape == EventShape::PatchResult
+                })
+        }));
     }
 
     #[test]

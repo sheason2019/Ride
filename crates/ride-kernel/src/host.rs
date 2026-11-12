@@ -921,6 +921,38 @@ fn bundle_module<'a>(
         })
 }
 
+fn mount_external_bundles(
+    wasm: &WasmRuntime,
+    paths: &RidePaths,
+    target: ModuleTarget,
+    client_auth: Option<ClientCredential>,
+    orchestrator: &Orchestrator,
+) -> Result<(), String> {
+    let root = paths.root().join("bundles");
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return Ok(());
+    };
+    let mut dirs: Vec<_> = entries
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.path().is_dir())
+        .collect();
+    dirs.sort_by_key(|entry| entry.file_name());
+    for entry in dirs {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == "ride-std" {
+            continue;
+        }
+        let dir = entry.path();
+        if !dir.join("bundle.json").is_file() {
+            continue;
+        }
+        let sandbox = paths.bundle_sandbox(&name);
+        let bundle = wasm.load_bundle_dir_for_sync(target, &dir, &sandbox, client_auth.clone())?;
+        orchestrator.try_mount_bundle(bundle)?;
+    }
+    Ok(())
+}
+
 /// Boots an [`Orchestrator`] hosting `wasm_bytes` alongside [`WsHostModule`]
 /// and [`SysHostModule`].
 pub fn boot_wasm_orchestrator(
@@ -937,10 +969,12 @@ pub fn boot_wasm_orchestrator(
     );
     let wasm = global_wasm_runtime()?;
     let prepared = wasm.prepare_module(module, context, wasm_bytes)?;
-    Ok(Orchestrator::new()
+    let orchestrator = Orchestrator::new()
         .with_module(WsHostModule::new())
         .with_module(SysHostModule::new(auth, paths.clone()))
-        .with_module(prepared))
+        .with_module(prepared);
+    mount_external_bundles(wasm, paths, ModuleTarget::Kernel, None, &orchestrator)?;
+    Ok(orchestrator)
 }
 
 /// Boots a `ModuleTarget::Client` [`Orchestrator`] hosting `wasm_bytes`
@@ -960,10 +994,18 @@ pub fn boot_client_orchestrator(
     .with_client_auth(credential.clone());
     let wasm = global_wasm_runtime()?;
     let prepared = wasm.prepare_module(module, context, wasm_bytes)?;
-    Ok(Orchestrator::for_client()
-        .with_module(WsHostModule::for_client(credential))
+    let orchestrator = Orchestrator::for_client()
+        .with_module(WsHostModule::for_client(credential.clone()))
         .with_module(SysHostModule::for_client(paths.clone()))
-        .with_module(prepared))
+        .with_module(prepared);
+    mount_external_bundles(
+        wasm,
+        paths,
+        ModuleTarget::Client,
+        Some(credential),
+        &orchestrator,
+    )?;
+    Ok(orchestrator)
 }
 
 // ---- Workspace Paths, URL Helpers & Native Wasm Daemon Launcher ----

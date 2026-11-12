@@ -1,0 +1,38 @@
+package ride:std@0.1.0;
+
+/// Shared strongly-typed contexts for `ride-std` lifecycle events.
+interface context {
+    record turn-context {
+        agent-id: string,
+        subagent: bool,
+        model: string,
+        effort: option<string>,
+        system-prompt: string,
+    }
+
+    record tool-call-context {
+        agent-id: string,
+        call-id: string,
+        tool-name: string,
+        arguments-json: string,
+    }
+}
+
+/// Fired once at the start of an agent turn. Listeners may patch `model`,
+/// `effort`, or `system-prompt`, or return `err(reason)` to abort the turn.
+interface before-turn {
+    use context.{turn-context};
+    on-event: async func(ctx: turn-context) -> result<turn-context, string>;
+}
+
+/// Fired right before a tool executes. Listeners may rewrite `tool-name` or
+/// `arguments-json`, or return `err(reason)` to reject the tool call.
+interface before-tool {
+    use context.{tool-call-context};
+    on-event: async func(ctx: tool-call-context) -> result<tool-call-context, string>;
+}
+
+world std-events {
+    import before-turn;
+    import before-tool;
+}

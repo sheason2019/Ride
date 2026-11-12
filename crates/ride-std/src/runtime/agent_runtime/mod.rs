@@ -369,7 +369,12 @@ struct Configure {
 impl ConfigModule<SenderInfo> for Configure {
     fn configure(&self) -> BoxFuture<'static, Result<Arc<AgentConfig<SenderInfo>>, String>> {
         let configure = self.clone();
-        Box::pin(async move { configure.config().await.map_err(|err| err.to_string()) })
+        Box::pin(async move {
+            configure
+                .config_for_turn()
+                .await
+                .map_err(|err| err.to_string())
+        })
     }
 }
 
@@ -385,6 +390,46 @@ impl Configure {
         let model_name = row.model.clone().ok_or_else(|| RideError::NoModel {
             id: self.id.clone(),
         })?;
+        self.build_config(model_name, row.effort, system_prompt, subagent)
+            .await
+    }
+
+    async fn config_for_turn(&self) -> Result<Arc<AgentConfig<SenderInfo>>, RideError> {
+        let row = record_at(&self.store, &self.home).await?;
+        let subagent = row.parent_id.is_some();
+        let system_prompt = if subagent {
+            self.settings.subagent_system_prompt()
+        } else {
+            self.settings.system_prompt()
+        };
+        let model_name = row.model.clone().ok_or_else(|| RideError::NoModel {
+            id: self.id.clone(),
+        })?;
+        let patched = crate::events::before_turn(crate::events::TurnContext {
+            agent_id: self.id.clone(),
+            subagent,
+            model: model_name,
+            effort: row.effort,
+            system_prompt: system_prompt.clone(),
+        })
+        .await
+        .map_err(crate::agent::AgentError::Unconfigured)?;
+        self.build_config(
+            patched.model,
+            patched.effort,
+            patched.system_prompt,
+            subagent,
+        )
+        .await
+    }
+
+    async fn build_config(
+        &self,
+        model_name: String,
+        effort: Option<String>,
+        system_prompt: String,
+        subagent: bool,
+    ) -> Result<Arc<AgentConfig<SenderInfo>>, RideError> {
         let config = self.settings.config();
         let (_provider_name, provider_cfg, model) = config
             .model_with_provider_name(&model_name)
@@ -404,8 +449,7 @@ impl Configure {
             provider,
             session: self.id.clone(),
             model: ModelConfig {
-                effort: row
-                    .effort
+                effort: effort
                     .as_deref()
                     .and_then(Effort::from_name)
                     .filter(|effort| model.effort.contains(effort)),

@@ -5,6 +5,7 @@
 pub mod agent;
 pub mod ai;
 pub mod daemon;
+pub mod events;
 pub mod host_fs;
 pub mod rt;
 pub mod runtime;

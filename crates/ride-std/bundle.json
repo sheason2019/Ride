@@ -21,6 +21,10 @@
         "sys.config.load",
         "sys.config.save"
       ],
+      "events": [
+        "ride:std/before-turn@0.1.0",
+        "ride:std/before-tool@0.1.0"
+      ],
       "accepts": [
         "__ride_pump",
         "workspace.open",
@@ -45,6 +49,10 @@
       "target": "client",
       "wasm": "ride_std.wasm",
       "phase": "core",
+      "events": [
+        "ride:std/before-turn@0.1.0",
+        "ride:std/before-tool@0.1.0"
+      ],
       "emits": [
         "ws.open",
         "ws.send",

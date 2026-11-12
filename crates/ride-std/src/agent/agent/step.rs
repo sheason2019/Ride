@@ -469,6 +469,42 @@ async fn call_tool<M>(
     ToolCall { id, name, input }: ToolCall,
     started_at: DateTime<Utc>,
 ) -> ToolResult {
+    let patched = match crate::events::before_tool(crate::events::ToolCallContext {
+        agent_id: config.session.clone(),
+        call_id: id.clone(),
+        tool_name: name.clone(),
+        arguments_json: input.to_string(),
+    })
+    .await
+    {
+        Ok(patched) => patched,
+        Err(reason) => {
+            return ToolResult {
+                tool_use_id: id,
+                name,
+                content: vec![ContentBlock::Text { text: reason }],
+                is_error: true,
+                started_at: Some(started_at),
+                ended_at: Some(Utc::now()),
+            };
+        }
+    };
+    let name = patched.tool_name;
+    let input = match serde_json::from_str::<serde_json::Value>(&patched.arguments_json) {
+        Ok(input) => input,
+        Err(err) => {
+            return ToolResult {
+                tool_use_id: id,
+                name,
+                content: vec![ContentBlock::Text {
+                    text: format!("invalid tool arguments: {err}"),
+                }],
+                is_error: true,
+                started_at: Some(started_at),
+                ended_at: Some(Utc::now()),
+            };
+        }
+    };
     let tool = (config.tools.iter().zip(specs)).find(|(_, spec)| spec.name.as_ref() == name);
     let answer = match tool {
         Some((tool, _)) => tool.call(&id, input).await,
