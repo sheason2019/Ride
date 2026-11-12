@@ -1554,6 +1554,9 @@ mod host {
                     }
                 }
             }
+            // `wasmtime-wasi-http`'s p3 client handler polls this future once
+            // and spawns it when pending, so the hyper connection is driven
+            // even when the guest only reads the response body.
             Box::new(async move {
                 use http_body_util::BodyExt;
                 let (response, io) =

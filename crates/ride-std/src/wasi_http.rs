@@ -29,7 +29,6 @@ pub struct HttpSseRequest {
 
 const FORBIDDEN_HEADERS: &[&str] = &[
     "connection",
-    "content-length",
     "host",
     "http2-settings",
     "keep-alive",
@@ -54,6 +53,13 @@ fn fields(headers: &[(String, String)]) -> Result<Fields, String> {
             .map_err(|err| format!("invalid header `{name}`: {err:?}"))?;
     }
     Ok(fields)
+}
+
+fn set_content_length(headers: &mut Vec<(String, String)>, length: Option<usize>) {
+    headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-length"));
+    if let Some(length) = length {
+        headers.push(("content-length".into(), length.to_string()));
+    }
 }
 
 fn method(name: &str) -> Method {
@@ -136,7 +142,21 @@ pub async fn request(
     body: Option<Vec<u8>>,
 ) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
     let url = url::Url::parse(url).map_err(|err| format!("invalid url: {err}"))?;
-    let fields = fields(headers)?;
+    let mut headers = headers.to_vec();
+    let body = body.filter(|body| !body.is_empty());
+    match &body {
+        Some(body) => set_content_length(&mut headers, Some(body.len())),
+        None => {
+            if matches!(name.to_ascii_uppercase().as_str(), "POST" | "PUT" | "PATCH")
+                && !headers
+                    .iter()
+                    .any(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+            {
+                headers.push(("content-length".into(), "0".into()));
+            }
+        }
+    }
+    let fields = fields(&headers)?;
     let (body_rx, trailers_rx) = match body {
         Some(body) => {
             let (mut body_tx, body_rx) = wit_stream::new::<u8>();
@@ -164,7 +184,8 @@ pub async fn request(
         .into_iter()
         .map(|(name, value)| (name, String::from_utf8_lossy(&value).into_owned()))
         .collect();
-    let (mut body_rx, _trailers_rx) = Response::consume_body(response, transmitted);
+    let (res_tx, res_rx) = wit_future::new::<Result<(), ErrorCode>>(|| Ok(()));
+    let (mut body_rx, resp_trailers_rx) = Response::consume_body(response, res_rx);
     let mut body = Vec::new();
     loop {
         let (result, chunk) = body_rx.read(Vec::with_capacity(16384)).await;
@@ -173,6 +194,9 @@ pub async fn request(
             break;
         }
     }
+    let _ = res_tx.write(Ok(())).await;
+    drop(resp_trailers_rx);
+    drop(transmitted);
     Ok((status, out_headers, body))
 }
 
@@ -183,7 +207,9 @@ pub async fn post_stream(
     mut chunks: BoxStream<'static, Result<Bytes, std::io::Error>>,
 ) -> Result<(u16, Vec<u8>), String> {
     let url = url::Url::parse(url).map_err(|err| format!("invalid url: {err}"))?;
-    let fields = fields(headers)?;
+    let mut headers = headers.to_vec();
+    set_content_length(&mut headers, None);
+    let fields = fields(&headers)?;
     let (mut body_tx, body_rx) = wit_stream::new::<u8>();
     let (trailers_tx, trailers_rx) = trailers();
     let (mut request, transmitted) = Request::new(fields, Some(body_rx), trailers_rx, None);
@@ -202,7 +228,8 @@ pub async fn post_stream(
     });
     let response = client::send(request).await.map_err(error)?;
     let status = response.get_status_code();
-    let (mut body_rx, _trailers_rx) = Response::consume_body(response, transmitted);
+    let (res_tx, res_rx) = wit_future::new::<Result<(), ErrorCode>>(|| Ok(()));
+    let (mut body_rx, resp_trailers_rx) = Response::consume_body(response, res_rx);
     let mut body = Vec::new();
     loop {
         let (result, chunk) = body_rx.read(Vec::with_capacity(16384)).await;
@@ -211,6 +238,9 @@ pub async fn post_stream(
             break;
         }
     }
+    let _ = res_tx.write(Ok(())).await;
+    drop(resp_trailers_rx);
+    drop(transmitted);
     Ok((status, body))
 }
 
@@ -225,8 +255,9 @@ pub fn sse_stream(req: HttpSseRequest) -> BoxStream<'static, Result<String, Stri
         {
             headers.push(("content-type".into(), "application/json".into()));
         }
-        let fields = fields(&headers)?;
         let body = serde_json::to_vec(&req.body).map_err(|err| err.to_string())?;
+        set_content_length(&mut headers, Some(body.len()));
+        let fields = fields(&headers)?;
         let (mut body_tx, body_rx) = wit_stream::new::<u8>();
         let (trailers_tx, trailers_rx) = trailers();
         let (mut request, transmitted) = Request::new(fields, Some(body_rx), trailers_rx, None);
@@ -238,7 +269,8 @@ pub fn sse_stream(req: HttpSseRequest) -> BoxStream<'static, Result<String, Stri
         });
         let response = client::send(request).await.map_err(error)?;
         let status = response.get_status_code();
-        let (mut body_rx, _trailers_rx) = Response::consume_body(response, transmitted);
+        let (res_tx, res_rx) = wit_future::new::<Result<(), ErrorCode>>(|| Ok(()));
+        let (mut body_rx, resp_trailers_rx) = Response::consume_body(response, res_rx);
         if !(200..300).contains(&status) {
             let mut text = Vec::new();
             loop {
@@ -248,25 +280,32 @@ pub fn sse_stream(req: HttpSseRequest) -> BoxStream<'static, Result<String, Stri
                     break;
                 }
             }
+            let _ = res_tx.write(Ok(())).await;
+            drop(resp_trailers_rx);
+            drop(transmitted);
             Err(format!("HTTP {status}: {}", String::from_utf8_lossy(&text)))?;
-        }
-        let mut pending = Vec::new();
-        loop {
-            let (result, chunk) = body_rx.read(Vec::with_capacity(16384)).await;
-            pending.extend_from_slice(&chunk);
-            while let Some((end, delimiter)) = sse_boundary(&pending) {
-                let event = pending[..end].to_vec();
-                pending.drain(..end + delimiter);
-                if let Some(data) = sse_data(&event) {
-                    yield data;
+        } else {
+            let mut pending = Vec::new();
+            loop {
+                let (result, chunk) = body_rx.read(Vec::with_capacity(16384)).await;
+                pending.extend_from_slice(&chunk);
+                while let Some((end, delimiter)) = sse_boundary(&pending) {
+                    let event = pending[..end].to_vec();
+                    pending.drain(..end + delimiter);
+                    if let Some(data) = sse_data(&event) {
+                        yield data;
+                    }
+                }
+                if matches!(result, StreamResult::Dropped) {
+                    break;
                 }
             }
-            if matches!(result, StreamResult::Dropped) {
-                break;
+            let _ = res_tx.write(Ok(())).await;
+            drop(resp_trailers_rx);
+            drop(transmitted);
+            if let Some(data) = sse_data(&pending) {
+                yield data;
             }
-        }
-        if let Some(data) = sse_data(&pending) {
-            yield data;
         }
     })
 }
