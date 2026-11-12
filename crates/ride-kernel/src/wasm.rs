@@ -28,6 +28,9 @@ pub use host::{WasmModule, WasmRuntime, bindings, ui_bindings};
 /// The WIT protocol version of `ride:kernel`.
 pub const PROTOCOL_VERSION: &str = "0.1.0";
 
+/// The context key that asks the bus to refuse an unhandled message.
+pub const REQUIRE_HANDLED_KEY: &str = "bus.require_handled";
+
 /// The raw WIT source defining `ride:kernel@0.1.0` (WASIp3).
 pub const WIT_DEFINITION: &str = include_str!("../wit/ride.wit");
 
@@ -153,12 +156,16 @@ pub struct ModuleManifest {
     /// Relative `.wasm` / `.wat` path inside the bundle; `None` for native modules.
     #[serde(default)]
     pub wasm: Option<String>,
+    /// Outbound targets this module is allowed to emit (`call` / `open`) onto
+    /// the bus.
     #[serde(default)]
-    pub routes: Vec<String>,
+    pub emits: Vec<String>,
+    /// Inbound targets (exact names, `prefix.*` / `prefix:*`, or `*` for
+    /// interceptors) routed to this module.
+    #[serde(default)]
+    pub accepts: Vec<String>,
     #[serde(default)]
     pub provides: Vec<Capability>,
-    #[serde(default)]
-    pub subscribes: Vec<String>,
     /// Matching rules for `ratatui` / `flutter` view modules.
     #[serde(default)]
     pub selectors: Vec<ViewSelector>,
@@ -172,9 +179,9 @@ impl ModuleManifest {
             target: ModuleTarget::Kernel,
             phase: ModulePhase::Extension,
             wasm: None,
-            routes: Vec::new(),
+            emits: Vec::new(),
+            accepts: Vec::new(),
             provides: Vec::new(),
-            subscribes: Vec::new(),
             selectors: Vec::new(),
         }
     }
@@ -193,17 +200,31 @@ impl ModuleManifest {
         self
     }
 
-    pub fn with_route(mut self, route: impl Into<String>) -> Self {
-        self.routes.push(route.into());
+    pub fn with_emit(mut self, pattern: impl Into<String>) -> Self {
+        self.emits.push(pattern.into());
         self
     }
 
-    pub fn with_routes<I, S>(mut self, routes: I) -> Self
+    pub fn with_emits<I, S>(mut self, patterns: I) -> Self
     where
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        self.routes.extend(routes.into_iter().map(Into::into));
+        self.emits.extend(patterns.into_iter().map(Into::into));
+        self
+    }
+
+    pub fn with_accept(mut self, pattern: impl Into<String>) -> Self {
+        self.accepts.push(pattern.into());
+        self
+    }
+
+    pub fn with_accepts<I, S>(mut self, patterns: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.accepts.extend(patterns.into_iter().map(Into::into));
         self
     }
 
@@ -214,20 +235,6 @@ impl ModuleManifest {
 
     pub fn with_capabilities(mut self, capabilities: impl IntoIterator<Item = Capability>) -> Self {
         self.provides.extend(capabilities);
-        self
-    }
-
-    pub fn with_subscription(mut self, topic: impl Into<String>) -> Self {
-        self.subscribes.push(topic.into());
-        self
-    }
-
-    pub fn with_subscriptions<I, S>(mut self, topics: I) -> Self
-    where
-        I: IntoIterator<Item = S>,
-        S: Into<String>,
-    {
-        self.subscribes.extend(topics.into_iter().map(Into::into));
         self
     }
 
@@ -269,8 +276,29 @@ impl BundleManifest {
                 manifest.name, manifest.protocol
             ));
         }
+        for module in &manifest.modules {
+            validate_module_patterns(module)?;
+        }
         Ok(manifest)
     }
+}
+
+fn validate_module_patterns(module: &ModuleManifest) -> Result<(), String> {
+    for pattern in &module.emits {
+        if pattern.is_empty() || pattern == "*" || pattern == ".*" || pattern == ":*" {
+            return Err(format!(
+                "module `{}` has an invalid outbound emit `{pattern}`: emits need a concrete target or namespace prefix",
+                module.name
+            ));
+        }
+    }
+    if module.accepts.iter().any(String::is_empty) {
+        return Err(format!(
+            "module `{}` has an empty inbound accept pattern",
+            module.name
+        ));
+    }
+    Ok(())
 }
 
 /// Where a bundle's modules run and what they may reach.
@@ -415,6 +443,19 @@ impl CallContext {
     pub fn with(mut self, key: impl Into<String>, val: impl Into<String>) -> Self {
         self.set(key, val);
         self
+    }
+
+    pub fn required() -> Self {
+        Self::default().require_handled()
+    }
+
+    pub fn require_handled(mut self) -> Self {
+        self.set(REQUIRE_HANDLED_KEY, "true");
+        self
+    }
+
+    pub fn requires_handled(&self) -> bool {
+        self.get(REQUIRE_HANDLED_KEY) == Some("true")
     }
 }
 
@@ -583,17 +624,6 @@ pub trait BusModule: Send + Sync + 'static {
         let target = target.to_string();
         Box::pin(async move { Err(BusError::not_found(target)) })
     }
-
-    fn on_event(
-        &self,
-        bus: &Bus,
-        ctx: CallContext,
-        topic: &str,
-        event: Frame,
-    ) -> BoxFuture<'_, ()> {
-        let _ = (bus, ctx, topic, event);
-        Box::pin(async move {})
-    }
 }
 
 /// A distributable package of declarative [`BusModule`]s.
@@ -677,32 +707,83 @@ impl Bundle {
 
 type LinkSenders = Arc<std::sync::Mutex<Vec<UnboundedSender<Frame>>>>;
 
-/// One route a module declares: an exact name, a `prefix.*` wildcard, or `*`.
+/// One target a module accepts: an exact name, a `prefix.*` wildcard, or `*`.
 #[derive(Debug, Clone)]
-struct RouteEntry {
+struct AcceptEntry {
     pattern: String,
     /// What the module's `call`/`open` receives; `None` passes the real target.
     local_target: Option<String>,
 }
 
-impl RouteEntry {
+impl AcceptEntry {
     fn matches(&self, target: &str) -> bool {
-        match self.pattern.as_str() {
-            "*" => target != "__ride_pump",
-            pattern if pattern.ends_with(".*") => target.starts_with(&pattern[..pattern.len() - 1]),
-            pattern => pattern == target,
-        }
+        pattern_matches(&self.pattern, target)
     }
 
-    /// Exact names beat prefix wildcards, which beat the global `*`.
     fn specificity(&self) -> u8 {
-        if self.pattern == "*" {
-            0
-        } else if self.pattern.ends_with(".*") {
-            1
-        } else {
-            2
+        specificity(&self.pattern)
+    }
+}
+
+/// Whether `pattern` matches `target`: `*` matches every public target,
+/// `prefix.*` and `prefix:*` match a non-empty suffix, and anything else is
+/// an exact name.
+fn pattern_matches(pattern: &str, target: &str) -> bool {
+    match pattern {
+        "*" => target != "__ride_pump",
+        pattern if pattern.ends_with(".*") || pattern.ends_with(":*") => {
+            let prefix = &pattern[..pattern.len() - 1];
+            target.starts_with(prefix) && target.len() > prefix.len()
         }
+        pattern => pattern == target,
+    }
+}
+
+/// Exact names beat prefix wildcards, which beat the global `*`.
+fn specificity(pattern: &str) -> u8 {
+    if pattern == "*" {
+        0
+    } else if pattern.ends_with(".*") || pattern.ends_with(":*") {
+        1
+    } else {
+        2
+    }
+}
+
+fn check_emit_allowed(
+    table: &RoutingTable,
+    caller: &str,
+    target: &str,
+    input: &Frame,
+) -> Result<(), BusError> {
+    if caller.is_empty() {
+        return Ok(());
+    }
+    let Some(entry) = table
+        .modules
+        .iter()
+        .find(|entry| entry.manifest.name == caller)
+    else {
+        // A context naming no mounted module is a host/test identity.
+        return Ok(());
+    };
+    let specific = (target == "link.send").then(|| format!("link.frame:{}", input.head));
+    let raw = target.split_once("__").map(|(_, raw)| raw);
+    let allowed = entry.manifest.emits.iter().any(|pattern| {
+        pattern_matches(pattern, target)
+            || specific
+                .as_deref()
+                .is_some_and(|specific| pattern_matches(pattern, specific))
+            || raw.is_some_and(|raw| pattern_matches(pattern, raw))
+    });
+    if allowed {
+        Ok(())
+    } else {
+        Err(BusError::new(
+            "undeclared_emit",
+            format!("module `{caller}` did not declare `{target}` in `emits`"),
+        )
+        .with_status(403))
     }
 }
 
@@ -713,12 +794,13 @@ struct ModuleEntry {
     permissions: BundlePermissions,
     prefix: String,
     order: usize,
-    routes: Vec<RouteEntry>,
+    accepts: Vec<AcceptEntry>,
 }
 
 #[derive(Clone)]
 struct ChainStep {
     module: Arc<dyn BusModule>,
+    module_name: String,
     local_target: String,
     phase: ModulePhase,
     order: usize,
@@ -734,7 +816,6 @@ struct ActiveChain {
 struct RoutingTable {
     target: ModuleTarget,
     modules: Vec<ModuleEntry>,
-    topics: HashMap<String, Vec<usize>>,
     link_senders: LinkSenders,
     parent: Option<Bus>,
     children: Vec<Bus>,
@@ -752,6 +833,8 @@ pub struct Orchestrator {
 #[derive(Clone)]
 pub struct Bus {
     table: Weak<RwLock<RoutingTable>>,
+    /// The module this bus is bound to, when a module is the caller.
+    bound_caller: Option<Arc<str>>,
 }
 
 impl Orchestrator {
@@ -833,6 +916,9 @@ impl Orchestrator {
 
     pub fn mount_module(&self, module: Arc<dyn BusModule>) {
         let manifest = module.manifest();
+        if let Err(err) = validate_module_patterns(&manifest) {
+            panic!("{err}");
+        }
         let mut table = self.table.write().expect("orchestrator lock");
         if manifest.target != table.target {
             return;
@@ -840,32 +926,29 @@ impl Orchestrator {
         let order = table.modules.len();
         let permissions = module.permissions();
         let prefix = unique_prefix(&table, &manifest.name);
-        let mut routes = Vec::new();
-        for pattern in &manifest.routes {
-            routes.push(RouteEntry {
+        let mut accepts = Vec::new();
+        for pattern in &manifest.accepts {
+            accepts.push(AcceptEntry {
                 pattern: pattern.clone(),
                 local_target: None,
             });
         }
         for cap in &manifest.provides {
             if cap.kind == "tool" {
-                routes.push(RouteEntry {
+                accepts.push(AcceptEntry {
                     pattern: format!("{prefix}__{}", cap.name),
                     local_target: Some(cap.name.clone()),
                 });
-                routes.push(RouteEntry {
+                accepts.push(AcceptEntry {
                     pattern: cap.name.clone(),
                     local_target: Some(cap.name.clone()),
                 });
             } else {
-                routes.push(RouteEntry {
+                accepts.push(AcceptEntry {
                     pattern: cap.name.clone(),
                     local_target: None,
                 });
             }
-        }
-        for topic in &manifest.subscribes {
-            table.topics.entry(topic.clone()).or_default().push(order);
         }
         table.modules.push(ModuleEntry {
             module,
@@ -873,13 +956,14 @@ impl Orchestrator {
             permissions,
             prefix,
             order,
-            routes,
+            accepts,
         });
     }
 
     pub fn bus(&self) -> Bus {
         Bus {
             table: Arc::downgrade(&self.table),
+            bound_caller: None,
         }
     }
 }
@@ -926,13 +1010,14 @@ fn chain_for(table: &RoutingTable, target: &str) -> Vec<ChainStep> {
     let mut steps = Vec::new();
     for entry in &table.modules {
         if let Some(best) = entry
-            .routes
+            .accepts
             .iter()
             .filter(|route| route.matches(target))
             .max_by_key(|route| route.specificity())
         {
             steps.push(ChainStep {
                 module: entry.module.clone(),
+                module_name: entry.manifest.name.clone(),
                 local_target: best
                     .local_target
                     .clone()
@@ -963,6 +1048,19 @@ impl Bus {
         self.upgrade()
             .map(|table| table.read().expect("orchestrator lock").target)
             .unwrap_or_default()
+    }
+
+    fn for_caller(&self, caller: &str) -> Bus {
+        Bus {
+            table: self.table.clone(),
+            bound_caller: Some(Arc::from(caller)),
+        }
+    }
+
+    fn check_emit(&self, caller: &str, target: &str, input: &Frame) -> Result<(), BusError> {
+        let table = self.upgrade()?;
+        let table = table.read().expect("orchestrator lock");
+        check_emit_allowed(&table, caller, target, input)
     }
 
     pub fn caller_has_permission(&self, caller: &str, permission: DangerousPermission) -> bool {
@@ -1062,18 +1160,27 @@ impl Bus {
         target: &str,
         input: Frame,
     ) -> Result<Frame, BusError> {
-        if target == "link.send" {
-            self.link_send(input)?;
-            return Ok(Frame::empty());
+        if let Some(caller) = &self.bound_caller {
+            ctx.caller = caller.to_string();
         }
         if ctx.trace_id.is_empty() {
             ctx.trace_id = Uuid::new_v4().to_string();
         }
+        self.check_emit(&ctx.caller, target, &input)?;
+        if target == "link.send" {
+            self.link_send(input)?;
+            return Ok(Frame::empty());
+        }
+        let requires_handled = ctx.requires_handled();
         let Some((chain_id, steps)) = self.begin_chain(target)? else {
             if let Some(parent) = self.parent() {
                 return Box::pin(parent.call_with(ctx, target, input)).await;
             }
-            return Err(BusError::not_found(target));
+            return if requires_handled {
+                Err(BusError::not_found(target))
+            } else {
+                Ok(input)
+            };
         };
         let guard = ChainGuard {
             bus: self.clone(),
@@ -1087,7 +1194,12 @@ impl Bus {
         };
         let out = step
             .module
-            .call(self, step_ctx, &step.local_target, input)
+            .call(
+                &self.for_caller(&step.module_name),
+                step_ctx,
+                &step.local_target,
+                input,
+            )
             .await;
         drop(guard);
         out
@@ -1105,12 +1217,19 @@ impl Bus {
                 ..ctx
             };
             step.module
-                .call(self, next_ctx, &step.local_target, input)
+                .call(
+                    &self.for_caller(&step.module_name),
+                    next_ctx,
+                    &step.local_target,
+                    input,
+                )
                 .await
         } else if let Some(parent) = self.parent() {
             parent.call_with(ctx, &chain.original_target, input).await
-        } else {
+        } else if ctx.requires_handled() {
             Err(BusError::not_found(&chain.original_target))
+        } else {
+            Ok(input)
         }
     }
 
@@ -1128,14 +1247,23 @@ impl Bus {
         target: &str,
         input: Frame,
     ) -> Result<BoxStream<'static, Result<Frame, BusError>>, BusError> {
+        if let Some(caller) = &self.bound_caller {
+            ctx.caller = caller.to_string();
+        }
         if ctx.trace_id.is_empty() {
             ctx.trace_id = Uuid::new_v4().to_string();
         }
+        self.check_emit(&ctx.caller, target, &input)?;
+        let requires_handled = ctx.requires_handled();
         let Some((chain_id, steps)) = self.begin_chain(target)? else {
             if let Some(parent) = self.parent() {
                 return Box::pin(parent.open_with(ctx, target, input)).await;
             }
-            return Err(BusError::not_found(target));
+            return if requires_handled {
+                Err(BusError::not_found(target))
+            } else {
+                Ok(stream::empty().boxed())
+            };
         };
         let guard = ChainGuard {
             bus: self.clone(),
@@ -1149,7 +1277,12 @@ impl Bus {
         };
         let inner = step
             .module
-            .open(self, step_ctx, &step.local_target, input)
+            .open(
+                &self.for_caller(&step.module_name),
+                step_ctx,
+                &step.local_target,
+                input,
+            )
             .await?;
         Ok(Box::pin(stream::unfold(
             (inner, guard),
@@ -1178,16 +1311,26 @@ impl Bus {
                 ..ctx
             };
             step.module
-                .open(self, next_ctx, &step.local_target, input)
+                .open(
+                    &self.for_caller(&step.module_name),
+                    next_ctx,
+                    &step.local_target,
+                    input,
+                )
                 .await
         } else if let Some(parent) = self.parent() {
             parent.open_with(ctx, &chain.original_target, input).await
-        } else {
+        } else if ctx.requires_handled() {
             Err(BusError::not_found(&chain.original_target))
+        } else {
+            Ok(stream::empty().boxed())
         }
     }
 
     pub fn link_send(&self, frame: Frame) -> Result<(), BusError> {
+        if let Some(caller) = &self.bound_caller {
+            self.check_emit(caller, "link.send", &frame)?;
+        }
         let senders = {
             let table = self.upgrade()?;
             let table = table.read().expect("orchestrator lock");
@@ -1211,9 +1354,8 @@ impl Bus {
     }
 
     pub async fn link_receive(&self, frame: Frame) -> Result<(), BusError> {
-        let specific = format!("link.frame:{}", frame.head);
-        self.emit_simple("link.frame", frame.clone()).await;
-        self.emit_simple(&specific, frame.clone()).await;
+        let target = format!("link.frame:{}", frame.head);
+        let _ = self.call(&target, frame.clone()).await;
         for child in self.children() {
             let _ = Box::pin(child.link_receive(frame.clone())).await;
         }
@@ -1221,7 +1363,7 @@ impl Bus {
     }
 
     pub async fn link_open(&self, peer_meta: Frame) -> Result<(), BusError> {
-        self.emit_simple("link.open", peer_meta.clone()).await;
+        let _ = self.call("link.open", peer_meta.clone()).await;
         for child in self.children() {
             let _ = Box::pin(child.link_open(peer_meta.clone())).await;
         }
@@ -1229,7 +1371,7 @@ impl Bus {
     }
 
     pub async fn link_close(&self) -> Result<(), BusError> {
-        self.emit_simple("link.close", Frame::empty()).await;
+        let _ = self.call("link.close", Frame::empty()).await;
         for child in self.children() {
             let _ = Box::pin(child.link_close()).await;
         }
@@ -1245,31 +1387,6 @@ impl Bus {
             .children
             .retain(|child| child.table.strong_count() > 0);
         table.children.clone()
-    }
-
-    pub async fn emit(&self, ctx: CallContext, topic: &str, event: Frame) {
-        let subscribers: Vec<Arc<dyn BusModule>> = {
-            let Ok(table) = self.upgrade() else {
-                return;
-            };
-            let table = table.read().expect("orchestrator lock");
-            table
-                .topics
-                .get(topic)
-                .into_iter()
-                .flatten()
-                .map(|&idx| table.modules[idx].module.clone())
-                .collect()
-        };
-        for module in subscribers {
-            module
-                .on_event(self, ctx.clone(), topic, event.clone())
-                .await;
-        }
-    }
-
-    pub async fn emit_simple(&self, topic: &str, event: Frame) {
-        self.emit(CallContext::default(), topic, event).await;
     }
 }
 
@@ -1503,18 +1620,6 @@ mod host {
                 .with(|mut access| StreamReader::new(&mut access, FrameProducer { stream }))
                 .map_err(|err| BusError::internal(err.to_string()))
         }
-
-        async fn emit(
-            accessor: &Accessor<T, Self>,
-            mut ctx: CallContext,
-            topic: String,
-            event: Frame,
-        ) {
-            ctx.caller = HostState::module_name(accessor);
-            HostState::bus_for(accessor, ctx.chain_id)
-                .emit(ctx, &topic, event)
-                .await;
-        }
     }
 
     struct FrameProducer {
@@ -1741,13 +1846,6 @@ mod host {
             tx: UnboundedSender<Result<Frame, BusError>>,
             ready: tokio::sync::oneshot::Sender<Result<(), BusError>>,
         },
-        OnEvent {
-            bus: Bus,
-            ctx: CallContext,
-            topic: String,
-            event: Frame,
-            reply: tokio::sync::oneshot::Sender<()>,
-        },
     }
 
     struct ActorHandle {
@@ -1801,7 +1899,7 @@ mod host {
             let bundle_ctx = self.bundle_ctx.clone();
             let has_pump = self
                 .manifest
-                .routes
+                .accepts
                 .iter()
                 .any(|route| route == "__ride_pump")
                 || self
@@ -1923,33 +2021,6 @@ mod host {
                                             Ok(())
                                         });
                                     }
-                                    WasmCommand::OnEvent {
-                                        bus,
-                                        ctx,
-                                        topic,
-                                        event,
-                                        reply,
-                                    } => {
-                                        let chain_id = ctx.chain_id;
-                                        accessor.with(|mut access| {
-                                            access.get().register_bus(chain_id, bus)
-                                        });
-                                        let inst = instance.clone();
-                                        let module_name = module_name.clone();
-                                        let _ = accessor.spawn(async move |acc| {
-                                            let _ = inst
-                                                .call_on_event(acc, ctx, topic, event)
-                                                .await
-                                                .map_err(|err| {
-                                                    BusError::trapped(&module_name, err.to_string())
-                                                });
-                                            acc.with(|mut access| {
-                                                access.get().unregister_bus(chain_id)
-                                            });
-                                            let _ = reply.send(());
-                                            Ok(())
-                                        });
-                                    }
                                 }
                             }
                         })
@@ -2033,33 +2104,6 @@ mod host {
                 .boxed())
             })
         }
-
-        fn on_event(
-            &self,
-            bus: &Bus,
-            ctx: CallContext,
-            topic: &str,
-            event: Frame,
-        ) -> BoxFuture<'_, ()> {
-            let sender = self.sender(bus);
-            let bus = bus.clone();
-            let topic = topic.to_string();
-            Box::pin(async move {
-                let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-                if sender
-                    .send(WasmCommand::OnEvent {
-                        bus,
-                        ctx,
-                        topic,
-                        event,
-                        reply: reply_tx,
-                    })
-                    .is_ok()
-                {
-                    let _ = reply_rx.await;
-                }
-            })
-        }
     }
 }
 
@@ -2074,7 +2118,7 @@ mod tests {
         assert!(WIT_DEFINITION.contains("package ride:kernel@0.1.0;"));
         assert!(WIT_DEFINITION.contains("interface bus"));
         assert!(WIT_DEFINITION.contains("next: async func"));
-        assert!(WIT_DEFINITION.contains("export manifest: func() -> module-manifest"));
+        assert!(!WIT_DEFINITION.contains("export manifest"));
         assert!(!WIT_DEFINITION.contains("register-provider"));
         assert!(!WIT_DEFINITION.contains("register-tool"));
         assert!(!WIT_DEFINITION.contains("chat-row"));
@@ -2094,7 +2138,7 @@ mod tests {
         fn manifest(&self) -> ModuleManifest {
             ModuleManifest::new("intercept")
                 .with_phase(ModulePhase::Intercept)
-                .with_route("*")
+                .with_accept("*")
         }
 
         fn call(
@@ -2129,7 +2173,7 @@ mod tests {
         fn manifest(&self) -> ModuleManifest {
             ModuleManifest::new("extension")
                 .with_phase(ModulePhase::Extension)
-                .with_route("app.*")
+                .with_accept("app.*")
         }
 
         fn call(
@@ -2164,7 +2208,7 @@ mod tests {
         fn manifest(&self) -> ModuleManifest {
             ModuleManifest::new("core")
                 .with_phase(ModulePhase::Core)
-                .with_route("app.*")
+                .with_accept("app.*")
         }
 
         fn call(
@@ -2265,7 +2309,7 @@ mod tests {
         fn manifest(&self) -> ModuleManifest {
             ModuleManifest::new("fallible")
                 .with_phase(ModulePhase::Core)
-                .with_route("test.stream")
+                .with_accept("test.stream")
         }
 
         fn open(
@@ -2309,7 +2353,7 @@ mod tests {
         fn manifest(&self) -> ModuleManifest {
             ModuleManifest::new(self.name)
                 .with_phase(ModulePhase::Core)
-                .with_route("*")
+                .with_accept("*")
                 .with_capability(Capability::tool("search", r#"{"type":"object"}"#))
         }
 
@@ -2380,7 +2424,11 @@ mod tests {
         // must win over it, and a target only the wildcard matches must flow
         // through `bus.next` rather than being misread as a tool call.
         let other = bus.call("other.op", Frame::empty()).await;
-        assert!(other.is_err());
+        assert!(other.is_ok());
+        let missing = bus
+            .call_with(CallContext::required(), "other.op", Frame::empty())
+            .await;
+        assert_eq!(missing.unwrap_err().status(), Some(404));
 
         assert_eq!(
             alpha_seen.lock().unwrap().as_slice(),
@@ -2403,7 +2451,7 @@ mod tests {
                 ModuleManifest::new("scoped")
                     .with_target(self.0)
                     .with_phase(ModulePhase::Core)
-                    .with_route("scoped.op")
+                    .with_accept("scoped.op")
             }
 
             fn call(
@@ -2426,7 +2474,16 @@ mod tests {
                 .bus()
                 .call("scoped.op", Frame::empty())
                 .await
-                .is_err()
+                .is_ok()
+        );
+        assert_eq!(
+            kernel_orch
+                .bus()
+                .call_with(CallContext::required(), "scoped.op", Frame::empty())
+                .await
+                .unwrap_err()
+                .status(),
+            Some(404)
         );
 
         let client_orch = Orchestrator::for_client()
@@ -2450,27 +2507,29 @@ mod tests {
             fn manifest(&self) -> ModuleManifest {
                 ModuleManifest::new("daemon-sync")
                     .with_phase(ModulePhase::Core)
-                    .with_route("sync.state")
-                    .with_subscriptions(["link.open", "link.frame:client.delta"])
+                    .with_accept("sync.state")
+                    .with_accepts(["link.open", "link.frame:client.delta"])
+                    .with_emits(["link.frame:daemon.snapshot", "link.frame:daemon.ack"])
             }
 
-            fn on_event(
+            fn call(
                 &self,
                 bus: &Bus,
-                _ctx: CallContext,
-                topic: &str,
-                event: Frame,
-            ) -> BoxFuture<'_, ()> {
+                ctx: CallContext,
+                target: &str,
+                input: Frame,
+            ) -> BoxFuture<'_, Result<Frame, BusError>> {
                 let bus = bus.clone();
-                let topic = topic.to_string();
+                let target = target.to_string();
                 Box::pin(async move {
-                    if topic == "link.open" {
+                    if target == "link.open" {
                         let _ = bus.link_send(Frame::new("daemon.snapshot", b"v1".to_vec()));
-                    } else if topic == "link.frame:client.delta" {
+                    } else if target == "link.frame:client.delta" {
                         let mut ack = b"ack:".to_vec();
-                        ack.extend_from_slice(&event.body);
+                        ack.extend_from_slice(&input.body);
                         let _ = bus.link_send(Frame::new("daemon.ack", ack));
                     }
+                    bus.next(ctx, input).await
                 })
             }
         }
@@ -2483,28 +2542,30 @@ mod tests {
             fn manifest(&self) -> ModuleManifest {
                 ModuleManifest::client("client-sync")
                     .with_phase(ModulePhase::Core)
-                    .with_route("sync.state")
-                    .with_subscriptions(["link.frame:daemon.snapshot", "link.frame:daemon.ack"])
+                    .with_accept("sync.state")
+                    .with_accepts(["link.frame:daemon.snapshot", "link.frame:daemon.ack"])
+                    .with_emit("link.frame:client.delta")
             }
 
-            fn on_event(
+            fn call(
                 &self,
                 bus: &Bus,
-                _ctx: CallContext,
-                topic: &str,
-                event: Frame,
-            ) -> BoxFuture<'_, ()> {
+                ctx: CallContext,
+                target: &str,
+                input: Frame,
+            ) -> BoxFuture<'_, Result<Frame, BusError>> {
                 let bus = bus.clone();
-                let topic = topic.to_string();
+                let target = target.to_string();
                 let log = self.log.clone();
                 Box::pin(async move {
-                    let text = String::from_utf8_lossy(&event.body).into_owned();
-                    log.lock().unwrap().push(format!("{topic}={text}"));
-                    if topic == "link.frame:daemon.snapshot" {
+                    let text = String::from_utf8_lossy(&input.body).into_owned();
+                    log.lock().unwrap().push(format!("{target}={text}"));
+                    if target == "link.frame:daemon.snapshot" {
                         let _ = bus
                             .call("link.send", Frame::new("client.delta", b"op2".to_vec()))
                             .await;
                     }
+                    bus.next(ctx, input).await
                 })
             }
         }
@@ -2537,6 +2598,195 @@ mod tests {
                 "link.frame:daemon.ack=ack:op2",
             ]
         );
+    }
+
+    // ---- Explicit emits / accepts ACL ----
+
+    struct HookEmitter {
+        log: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl BusModule for HookEmitter {
+        fn manifest(&self) -> ModuleManifest {
+            ModuleManifest::new("hook-emitter")
+                .with_phase(ModulePhase::Core)
+                .with_accept("a.emit")
+                .with_emits(["ride-std.hook.*", "ride-std.ghost.*"])
+        }
+
+        fn call(
+            &self,
+            bus: &Bus,
+            ctx: CallContext,
+            target: &str,
+            input: Frame,
+        ) -> BoxFuture<'_, Result<Frame, BusError>> {
+            let bus = bus.clone();
+            let log = self.log.clone();
+            let target = target.to_string();
+            Box::pin(async move {
+                if target != "a.emit" {
+                    return bus.next(ctx, input).await;
+                }
+                let ok = bus
+                    .call(
+                        "ride-std.hook.turn_end",
+                        Frame::new("turn_end", b"x".to_vec()),
+                    )
+                    .await;
+                log.lock().unwrap().push(format!("turn_end={}", ok.is_ok()));
+                let nobody = bus
+                    .call("ride-std.ghost.nobody", Frame::new("nobody", Vec::new()))
+                    .await;
+                log.lock()
+                    .unwrap()
+                    .push(format!("nobody={}", nobody.is_ok()));
+                let required = bus
+                    .call_with(
+                        CallContext::required(),
+                        "ride-std.ghost.nobody",
+                        Frame::new("nobody", Vec::new()),
+                    )
+                    .await;
+                log.lock().unwrap().push(format!(
+                    "required={}",
+                    required
+                        .as_ref()
+                        .err()
+                        .map(|err| err.code.as_str())
+                        .unwrap_or("ok")
+                ));
+                let denied = bus
+                    .call("other.topic", Frame::new("other", Vec::new()))
+                    .await;
+                log.lock().unwrap().push(format!(
+                    "denied={}",
+                    denied
+                        .as_ref()
+                        .err()
+                        .map(|err| err.code.as_str())
+                        .unwrap_or("ok")
+                ));
+                let denied_open = bus.open("other.topic", Frame::empty()).await;
+                log.lock().unwrap().push(format!(
+                    "denied_open={}",
+                    denied_open
+                        .as_ref()
+                        .err()
+                        .map(|err| err.code.as_str())
+                        .unwrap_or("ok")
+                ));
+                Ok(Frame::empty())
+            })
+        }
+    }
+
+    struct HookObserver {
+        name: &'static str,
+        pattern: &'static str,
+        log: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl BusModule for HookObserver {
+        fn manifest(&self) -> ModuleManifest {
+            ModuleManifest::new(self.name)
+                .with_phase(ModulePhase::Extension)
+                .with_accept(self.pattern)
+        }
+
+        fn call(
+            &self,
+            bus: &Bus,
+            ctx: CallContext,
+            target: &str,
+            input: Frame,
+        ) -> BoxFuture<'_, Result<Frame, BusError>> {
+            let bus = bus.clone();
+            let name = self.name;
+            let log = self.log.clone();
+            let target = target.to_string();
+            Box::pin(async move {
+                log.lock().unwrap().push(format!("{name}:{target}"));
+                bus.next(ctx, input).await
+            })
+        }
+    }
+
+    struct Bystander {
+        log: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl BusModule for Bystander {
+        fn manifest(&self) -> ModuleManifest {
+            ModuleManifest::new("bystander")
+                .with_phase(ModulePhase::Extension)
+                .with_accept("other.topic")
+        }
+
+        fn call(
+            &self,
+            bus: &Bus,
+            ctx: CallContext,
+            target: &str,
+            input: Frame,
+        ) -> BoxFuture<'_, Result<Frame, BusError>> {
+            let bus = bus.clone();
+            let log = self.log.clone();
+            let target = target.to_string();
+            Box::pin(async move {
+                log.lock().unwrap().push(format!("bystander:{target}"));
+                bus.next(ctx, input).await
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn undeclared_emits_are_rejected_and_only_matching_accepts_receive_frames() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let bus = Orchestrator::new()
+            .with_module(HookEmitter { log: log.clone() })
+            .with_module(HookObserver {
+                name: "b1",
+                pattern: "ride-std.hook.*",
+                log: log.clone(),
+            })
+            .with_module(HookObserver {
+                name: "b2",
+                pattern: "ride-std.hook.turn_end",
+                log: log.clone(),
+            })
+            .with_module(Bystander { log: log.clone() })
+            .bus();
+
+        bus.call("a.emit", Frame::empty()).await.unwrap();
+        let held = log.lock().unwrap().clone();
+        assert_eq!(
+            held,
+            vec![
+                "b1:ride-std.hook.turn_end".to_string(),
+                "b2:ride-std.hook.turn_end".to_string(),
+                "turn_end=true".to_string(),
+                "nobody=true".to_string(),
+                "required=not_found".to_string(),
+                "denied=undeclared_emit".to_string(),
+                "denied_open=undeclared_emit".to_string(),
+            ]
+        );
+        assert!(!held.iter().any(|line| line.starts_with("bystander:")));
+    }
+
+    #[test]
+    fn bare_wildcard_in_emits_is_rejected_at_manifest_parse() {
+        let bundle = |emits: &str| {
+            format!(
+                r#"{{"name":"acl","version":"0.1.0","protocol":"0.1.0","modules":[{{"name":"m","emits":[{emits}],"accepts":["*"]}}]}}"#
+            )
+        };
+        assert!(BundleManifest::parse(&bundle(r#""*""#)).is_err());
+        assert!(BundleManifest::parse(&bundle(r#""""#)).is_err());
+        assert!(BundleManifest::parse(&bundle(r#"".*""#)).is_err());
+        assert!(BundleManifest::parse(&bundle(r#"":*""#)).is_err());
+        assert!(BundleManifest::parse(&bundle(r#""ride-std.*""#)).is_ok());
     }
 
     #[test]

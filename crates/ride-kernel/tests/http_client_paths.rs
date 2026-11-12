@@ -329,21 +329,26 @@ async fn daemon_and_client_modules_sync_over_the_single_shared_link_socket() {
         fn manifest(&self) -> ModuleManifest {
             ModuleManifest::new("daemon-echo")
                 .with_capability(Capability::sync("sync.echo"))
-                .with_subscription("link.frame:client.ping")
+                .with_accept("link.frame:client.ping")
+                .with_emit("link.frame:daemon.pong")
         }
 
-        fn on_event(
+        fn call(
             &self,
             bus: &Bus,
-            _ctx: CallContext,
-            _topic: &str,
-            event: Frame,
-        ) -> BoxFuture<'_, ()> {
+            ctx: CallContext,
+            target: &str,
+            input: Frame,
+        ) -> BoxFuture<'_, Result<Frame, ride_kernel::BusError>> {
             let bus = bus.clone();
+            let target = target.to_string();
             Box::pin(async move {
-                let mut reply = b"pong:".to_vec();
-                reply.extend_from_slice(&event.body);
-                let _ = bus.link_send(Frame::new("daemon.pong", reply));
+                if target == "link.frame:client.ping" {
+                    let mut reply = b"pong:".to_vec();
+                    reply.extend_from_slice(&input.body);
+                    let _ = bus.link_send(Frame::new("daemon.pong", reply));
+                }
+                bus.next(ctx, input).await
             })
         }
     }

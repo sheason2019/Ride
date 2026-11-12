@@ -182,12 +182,12 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     assert_eq!(manifest.phase, ride_kernel::ModulePhase::Core);
     assert!(
         manifest
-            .routes
+            .accepts
             .iter()
             .any(|route| route == "workspace.open")
     );
-    assert!(manifest.routes.iter().any(|route| route == "http.handle"));
-    assert!(manifest.routes.iter().any(|route| route == "http.ws"));
+    assert!(manifest.accepts.iter().any(|route| route == "http.handle"));
+    assert!(manifest.accepts.iter().any(|route| route == "http.ws"));
     assert!(manifest.provides.iter().any(|cap| cap.name == "ai.stream"));
 
     // 2. Spin up a local mock OpenAI SSE server. `PWD` is the workspace the

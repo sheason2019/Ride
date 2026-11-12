@@ -13,6 +13,9 @@ mod wasm_server;
 
 pub const PROTOCOL_VERSION: &str = "0.1.0";
 
+/// The context key that asks the bus to refuse an unhandled message.
+pub const REQUIRE_HANDLED_KEY: &str = "bus.require_handled";
+
 pub use ai::{
     ApiType, AuthStyle, ContentBlock, Effort, FinishReason, ImageSource, ModelConfig,
     ProviderConfig, Role, Thinking, ToolCall, ToolCallArgument, ToolCallStart, ToolResult,
@@ -168,6 +171,19 @@ impl CallContext {
         self.set(key, val);
         self
     }
+
+    pub fn required() -> Self {
+        Self::default().require_handled()
+    }
+
+    pub fn require_handled(mut self) -> Self {
+        self.set(REQUIRE_HANDLED_KEY, "true");
+        self
+    }
+
+    pub fn requires_handled(&self) -> bool {
+        self.get(REQUIRE_HANDLED_KEY) == Some("true")
+    }
 }
 
 impl Default for ResourceSnapshot {
@@ -290,7 +306,7 @@ type SelfType<T> = T;
 pub struct StdComponent;
 
 impl Guest for StdComponent {
-    async fn call(_ctx: CallContext, target: String, input: Frame) -> Result<Frame, BusError> {
+    async fn call(ctx: CallContext, target: String, input: Frame) -> Result<Frame, BusError> {
         if target == "__ride_pump" {
             crate::rt::pump_forever().await;
             return Ok(Frame::empty());
@@ -298,7 +314,7 @@ impl Guest for StdComponent {
         if target.starts_with("client.") {
             wasm_client::handle_call(target, input).await
         } else {
-            wasm_server::handle_call(target, input).await
+            wasm_server::handle_call(ctx, target, input).await
         }
     }
 
@@ -312,10 +328,6 @@ impl Guest for StdComponent {
         } else {
             wasm_server::handle_open(target, input).await
         }
-    }
-
-    async fn on_event(_ctx: CallContext, topic: String, event: Frame) {
-        wasm_server::handle_on_event(topic, event).await;
     }
 }
 

@@ -48,8 +48,38 @@ fn daemon_state() -> Result<Arc<HostedDaemonState>, BusError> {
         .ok_or_else(|| BusError::new("unavailable", "workspace not opened").with_status(503))
 }
 
-pub async fn handle_call(target: String, input: Frame) -> Result<Frame, BusError> {
+pub async fn handle_call(
+    ctx: CallContext,
+    target: String,
+    input: Frame,
+) -> Result<Frame, BusError> {
     match target.as_str() {
+        "config.providers" => {
+            if let Ok(map) = serde_json::from_slice::<BTreeMap<String, ProviderConfig>>(&input.body)
+            {
+                crate::ai::set_providers(map);
+            }
+            bus::next(ctx, input).await
+        }
+        "http.ws.in" => {
+            if let Ok(text) = String::from_utf8(input.body.clone())
+                && let Some(tx) = WS_INBOUND
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&input.head)
+                    .cloned()
+            {
+                let _ = tx.send(text);
+            }
+            bus::next(ctx, input).await
+        }
+        "http.ws.close" => {
+            WS_INBOUND
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&input.head);
+            bus::next(ctx, input).await
+        }
         "workspace.open" => {
             let init: WorkspaceOpenInit =
                 serde_json::from_slice(&input.body).map_err(|e| e.to_string())?;
@@ -114,35 +144,6 @@ pub async fn handle_call(target: String, input: Frame) -> Result<Frame, BusError
         other => Err(BusError::not_found(format!(
             "unknown ride-std service `{other}`"
         ))),
-    }
-}
-
-pub async fn handle_on_event(topic: String, event: Frame) {
-    match topic.as_str() {
-        "config.providers" => {
-            if let Ok(map) = serde_json::from_slice::<BTreeMap<String, ProviderConfig>>(&event.body)
-            {
-                crate::ai::set_providers(map);
-            }
-        }
-        "http.ws.in" => {
-            if let Ok(text) = String::from_utf8(event.body.clone())
-                && let Some(tx) = WS_INBOUND
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get(&event.head)
-                    .cloned()
-            {
-                let _ = tx.send(text);
-            }
-        }
-        "http.ws.close" => {
-            WS_INBOUND
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&event.head);
-        }
-        _ => {}
     }
 }
 

@@ -39,7 +39,7 @@ interface types {
     }
 }
 
-/// Microkernel RPC, Koa onion middleware (`next`), fallible streaming, and read-only event fan-out.
+/// Microkernel RPC, Koa onion middleware (`next`), and fallible streaming.
 interface bus {
     use types.{bus-error, call-context, capability, frame};
 
@@ -50,8 +50,6 @@ interface bus {
 
     open: async func(ctx: call-context, target: string, input: frame) -> result<stream<result<frame, bus-error>>, bus-error>;
     next-open: async func(ctx: call-context, input: frame) -> result<stream<result<frame, bus-error>>, bus-error>;
-
-    emit: async func(ctx: call-context, topic: string, event: frame);
 }
 
 world module {
@@ -61,5 +59,4 @@ world module {
 
     export call: async func(ctx: call-context, target: string, input: frame) -> result<frame, bus-error>;
     export open: async func(ctx: call-context, target: string, input: frame) -> result<stream<result<frame, bus-error>>, bus-error>;
-    export on-event: async func(ctx: call-context, topic: string, event: frame);
 }

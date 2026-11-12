@@ -264,7 +264,7 @@ impl BusModule for HttpHostModule {
         ModuleManifest::new("ride-kernel-http")
             .with_target(self.target)
             .with_phase(ModulePhase::Core)
-            .with_routes([
+            .with_accepts([
                 "http.sse",
                 "http.sse.stream",
                 "http.fetch",
@@ -555,7 +555,7 @@ impl BusModule for SysHostModule {
         ModuleManifest::new("ride-kernel-sys")
             .with_target(self.target)
             .with_phase(ModulePhase::Core)
-            .with_routes([
+            .with_accepts([
                 "sys.sleep",
                 "sys.info",
                 "sys.machine_code",
@@ -1857,18 +1857,20 @@ async fn handle_bus_request(State(state): State<ServerState>, req: Request<Body>
                                     let Some(Ok(msg)) = incoming else { break };
                                     heard = Instant::now();
                                     if let Message::Text(text) = msg {
-                                        bus.emit_simple(
-                                            "http.ws.in",
-                                            Frame::new(&conn_id, text.as_bytes().to_vec()),
-                                        )
-                                        .await;
+                                        let _ = bus
+                                            .call(
+                                                "http.ws.in",
+                                                Frame::new(&conn_id, text.as_bytes().to_vec()),
+                                            )
+                                            .await;
                                     } else if matches!(msg, Message::Close(_)) {
                                         break;
                                     }
                                 }
                             }
                         }
-                        bus.emit_simple("http.ws.close", Frame::new(&conn_id, Vec::new()))
+                        let _ = bus
+                            .call("http.ws.close", Frame::new(&conn_id, Vec::new()))
                             .await;
                         let _ = out.close().await;
                     });

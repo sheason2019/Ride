@@ -11,9 +11,9 @@ fn write_bundle(dir: &Path, name: &str, permissions: &str, modules: &[(&str, &st
     std::fs::create_dir_all(dir).unwrap();
     let modules: Vec<String> = modules
         .iter()
-        .map(|(module, routes)| {
+        .map(|(module, accepts)| {
             format!(
-                r#"{{"name":"{module}","target":"kernel","wasm":"ride_std.wasm","phase":"core","routes":{routes}}}"#
+                r#"{{"name":"{module}","target":"kernel","wasm":"ride_std.wasm","phase":"core","accepts":{accepts}}}"#
             )
         })
         .collect();
