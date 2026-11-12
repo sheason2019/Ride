@@ -50,13 +50,13 @@ pub struct SourcesInput {
     pub tips: Option<String>,
 }
 
-pub(in crate::machine::tools) struct Sources {
+pub(crate) struct Sources {
     ride: Weak<Ride>,
     writable: bool,
 }
 
 impl Sources {
-    pub(in crate::machine::tools) fn new(ride: Weak<Ride>, writable: bool) -> Self {
+    pub(crate) fn new(ride: Weak<Ride>, writable: bool) -> Self {
         Self { ride, writable }
     }
 }

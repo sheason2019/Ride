@@ -1,13 +1,11 @@
 //! Media files, served and uploaded by path.
 
-use crate::client::cache::Cache;
-use crate::client::http::header_value;
-use crate::client::http::{ApiError, ServeError, ServerResponse, Session};
+use crate::platform::wire::header_value;
+use crate::server::response::{ServeError, ServerResponse};
 use crate::workspace::Ride;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Seek, SeekFrom};
-use std::path::{Path as FsPath, PathBuf};
-use std::sync::Arc;
+use std::path::Path as FsPath;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MediaStat {
@@ -164,55 +162,4 @@ fn io_response(err: std::io::Error) -> ServerResponse {
     } else {
         ServerResponse::text(500, err.to_string())
     }
-}
-
-#[derive(Debug, Clone)]
-pub struct Media {
-    session: Arc<Session>,
-    cache: Cache,
-}
-
-impl Media {
-    pub(crate) fn new(session: Arc<Session>, cache: Cache) -> Self {
-        Self { session, cache }
-    }
-
-    pub async fn read(&self, context: &str, path: &str) -> Result<Vec<u8>, ApiError> {
-        let kept = self.path(context, path).await?;
-        std::fs::read(&kept).map_err(|err| ApiError::Other(format!("{}: {err}", kept.display())))
-    }
-
-    pub async fn path(&self, context: &str, path: &str) -> Result<PathBuf, ApiError> {
-        let relative = path.trim_start_matches('/');
-        let kept = self
-            .cache
-            .media(context, relative)
-            .ok_or_else(|| ApiError::Other(format!("not a media path: {path}")))?;
-        if std::fs::metadata(&kept).is_ok() {
-            return Ok(kept);
-        }
-        let remote = route(context, relative);
-        self.session.download(&remote, &kept).await?;
-        Ok(kept)
-    }
-}
-
-pub(crate) fn route(context: &str, path: &str) -> String {
-    format!("/api/media/{}/{}", encode(context), encode_path(path))
-}
-
-fn encode_path(path: &str) -> String {
-    path.split('/').map(encode).collect::<Vec<_>>().join("/")
-}
-
-fn encode(segment: &str) -> String {
-    let mut out = String::with_capacity(segment.len());
-    for byte in segment.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(char::from(byte));
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
 }

@@ -1,9 +1,9 @@
-//! Host/WIT primitives: async runtime, filesystem mapping, HTTP client, and
-//! path helpers. This layer only talks to `ride:kernel/{sys,process,config-store}`
-//! and `wasi:http`.
+//! Host/WIT primitives: async runtime, filesystem mapping, HTTP client, paths,
+//! config persistence, and pure wire helpers.
 
 pub mod config;
 pub mod fs;
 pub mod http;
 pub mod paths;
 pub mod rt;
+pub mod wire;

@@ -12,16 +12,20 @@ use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
 use crate::ai::ContentBlock;
+use crate::client::api_error::ApiError;
 use crate::client::cache::Cache;
-use crate::client::http::{ApiError, Failure, Session, SseStream};
+use crate::client::domains::Agents;
+use crate::client::domains::Health;
+use crate::client::domains::{Bundles, Media};
+use crate::client::http::{Session, SseStream};
+use crate::client::replica::{Part, Prompts, Replica};
 use crate::machine::dispatch::{DispatchStream, Message, serve};
 use crate::platform::paths::{DEFAULT_PORT, RidePaths, local_url};
+use crate::platform::rt::ResourceSnapshot;
 use crate::platform::rt::{AbortGuard, sleep, spawn, spawn_abortable};
-use crate::server::bundles::Bundles;
-use crate::server::media::Media;
-use crate::server::prompts::{Part, Prompts, Replica, SyncFrame};
-use crate::view::health::{Health, ResourceSnapshot};
-use crate::view::status::{AgentChange, AgentInfo, Agents, ModelEntry};
+use crate::platform::wire::Failure;
+use crate::view::SyncFrame;
+use crate::view::status::{AgentChange, AgentInfo, ModelEntry};
 
 const REOPEN: Duration = Duration::from_millis(500);
 
@@ -679,7 +683,7 @@ mod tests {
     }
 
     fn attach(state: &State, records: Vec<prompts::Model>) {
-        let replica = crate::server::prompts::history_of(&records);
+        let replica = crate::client::replica::history_of(&records);
         state.history.send_modify(|h| *h = Some(replica));
     }
 

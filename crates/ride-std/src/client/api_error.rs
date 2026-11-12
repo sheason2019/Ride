@@ -1,6 +1,6 @@
 //! What can go wrong between here and a daemon.
 
-use serde::{Deserialize, Serialize};
+use crate::platform::wire::Failure;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -34,6 +34,15 @@ impl From<crate::BusError> for ApiError {
     }
 }
 
+impl From<Failure> for ApiError {
+    fn from(failure: Failure) -> Self {
+        ApiError::Api {
+            status: failure.status.unwrap_or(500),
+            failure,
+        }
+    }
+}
+
 impl ApiError {
     pub fn status(&self) -> Option<u16> {
         match self {
@@ -54,68 +63,6 @@ impl ApiError {
 
     pub fn reason(&self) -> String {
         self.failure().message
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Error)]
-#[error("{message}")]
-pub struct Failure {
-    pub code: String,
-    pub message: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<u16>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub detail: Option<String>,
-}
-
-impl Failure {
-    pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            message: message.into(),
-            status: None,
-            detail: None,
-        }
-    }
-
-    pub fn with_status(mut self, status: u16) -> Self {
-        self.status = Some(status);
-        self
-    }
-
-    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
-        self.detail = Some(detail.into());
-        self
-    }
-
-    pub(crate) fn from_http(status: u16, body: &str) -> Self {
-        #[derive(Deserialize)]
-        struct Envelope {
-            error: serde_json::Value,
-        }
-        let parsed =
-            serde_json::from_str::<Envelope>(body)
-                .ok()
-                .and_then(|envelope| match envelope.error {
-                    serde_json::Value::String(message) => Some(Failure::new("api", message)),
-                    other => serde_json::from_value::<Failure>(other).ok(),
-                });
-        match parsed {
-            Some(mut failure) => {
-                if failure.status.is_none() {
-                    failure.status = Some(status);
-                }
-                failure
-            }
-            None => {
-                let message = if body.trim().is_empty() {
-                    format!("HTTP {status}")
-                } else {
-                    body.trim().to_string()
-                };
-                Failure::new("api", message).with_status(status)
-            }
-        }
     }
 }
 

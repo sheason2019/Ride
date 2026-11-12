@@ -10,11 +10,9 @@ pub mod sources;
 pub mod view;
 pub mod workspace;
 
-mod typed_exports;
-
 wit_bindgen::generate!({
     path: "../ride-kernel/wit",
-    world: "std-guest-all",
+    world: "std-guest",
     generate_all,
     generate_unused_types: true,
     additional_derives: [
@@ -25,6 +23,8 @@ wit_bindgen::generate!({
 });
 
 pub use ride::kernel::types::BusError;
+
+use crate::exports::ride::kernel::task::Guest as TaskGuest;
 pub use ride::kernel::ui::{
     AgentView, AskAnswerView, AskOptionView, AskQuestionView, AttachmentInput, ChatImage, ChatPart,
     ChatRow, InboxLine, MenuAnswer, MenuItem, MenuKind, ModelView, ResourceSnapshot, RowSlot,
@@ -180,6 +180,12 @@ impl Default for ChatRow {
             images: Vec::new(),
             parts: Vec::new(),
         }
+    }
+}
+
+impl TaskGuest for StdComponent {
+    async fn pump() {
+        crate::platform::rt::pump_forever().await;
     }
 }
 

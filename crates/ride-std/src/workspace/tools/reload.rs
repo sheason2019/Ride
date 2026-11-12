@@ -10,12 +10,12 @@ use crate::workspace::tools::{ToolEvent, TypedTool};
 use futures::stream::{self, BoxStream, StreamExt};
 use std::sync::Weak;
 
-pub(in crate::machine::tools) struct Reload {
+pub(crate) struct Reload {
     ride: Weak<Ride>,
 }
 
 impl Reload {
-    pub(in crate::machine::tools) fn new(ride: Weak<Ride>) -> Self {
+    pub(crate) fn new(ride: Weak<Ride>) -> Self {
         Self { ride }
     }
 }

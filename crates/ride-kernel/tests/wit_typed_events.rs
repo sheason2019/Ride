@@ -140,7 +140,7 @@ async fn pure_wat_listeners_weave_types_next_and_concurrent_turns() {
     let intercept = prepare(
         &runtime,
         TYPES_WAT,
-        manifest("intercept", ModulePhase::Intercept, true),
+        manifest("intercept", ModulePhase::Intercept, true).with_emit("test:events/counter@0.1.0"),
         &sandbox,
     );
     let extension = prepare(

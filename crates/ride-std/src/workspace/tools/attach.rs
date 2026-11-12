@@ -20,18 +20,14 @@ pub struct AttachInput {
     pub path: String,
 }
 
-pub(in crate::machine::tools) struct Attach {
+pub(crate) struct Attach {
     ride: Weak<Ride>,
     agent_id: String,
     cwd: Option<PathBuf>,
 }
 
 impl Attach {
-    pub(in crate::machine::tools) fn new(
-        ride: Weak<Ride>,
-        agent_id: String,
-        cwd: Option<PathBuf>,
-    ) -> Self {
+    pub(crate) fn new(ride: Weak<Ride>, agent_id: String, cwd: Option<PathBuf>) -> Self {
         Self {
             ride,
             agent_id,

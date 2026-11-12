@@ -29,7 +29,7 @@ fn typed_error(err: crate::ride::kernel::types::BusError) -> crate::BusError {
     }
 }
 
-pub const MAX_SOCKET_FRAME_BYTES: usize = 1024 * 1024 * 1024;
+pub use crate::platform::wire::MAX_SOCKET_FRAME_BYTES;
 const ZIP: &str = "application/zip";
 const STEADY: Duration = Duration::from_secs(10);
 const TAKEOVER_EVERY: u32 = 8;

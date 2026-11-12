@@ -476,7 +476,7 @@ fn event_schema(
     let comp_ty = component.component_type();
     let mut schema = EventSchema::default();
     for (name, item) in comp_ty.imports(engine) {
-        if name.starts_with("wasi:") || name.starts_with("ride:kernel/") {
+        if name.starts_with("wasi:") {
             continue;
         }
         let ComponentItem::ComponentInstance(instance) = item.ty else {
@@ -489,25 +489,23 @@ fn event_schema(
             schema.type_imports.push(name.to_string());
             continue;
         }
-        let also_exported = comp_ty.exports(engine).any(|(export_name, export)| {
-            wit_interface_matches(export_name, name)
-                && matches!(export.ty, ComponentItem::ComponentInstance(_))
-        });
         let declared = manifest
             .emits
             .iter()
-            .any(|event| wit_interface_matches(event, name))
-            || (also_exported
-                && manifest
-                    .accepts
-                    .iter()
-                    .any(|accept| wit_interface_matches(accept, name)));
+            .any(|event| wit_interface_matches(event, name));
         if !declared {
             return Err(format!(
                 "module `{}` imports WIT interface `{name}` without declaring it in `emits`",
                 manifest.name
             ));
         }
+        if host_import(name) {
+            continue;
+        }
+        let also_exported = comp_ty.exports(engine).any(|(export_name, export)| {
+            wit_interface_matches(export_name, name)
+                && matches!(export.ty, ComponentItem::ComponentInstance(_))
+        });
         schema.imports.push(event_interface(
             component,
             engine,
@@ -518,9 +516,6 @@ fn event_schema(
         )?);
     }
     for declared in &manifest.accepts {
-        if host_export(declared) {
-            continue;
-        }
         let found = comp_ty
             .exports(engine)
             .find(|(name, item)| {
@@ -534,6 +529,9 @@ fn event_schema(
                 manifest.name
             ));
         };
+        if host_export(declared) {
+            continue;
+        }
         let imports_same_iface = schema
             .imports
             .iter()
@@ -1111,7 +1109,6 @@ struct ModuleEntry {
     module: Arc<dyn BusModule>,
     manifest: ModuleManifest,
     permissions: BundlePermissions,
-    prefix: String,
     order: usize,
     events: EventSchema,
 }
@@ -1220,12 +1217,10 @@ impl Orchestrator {
         }
         let order = table.modules.len();
         let permissions = module.permissions();
-        let prefix = unique_prefix(&table, &manifest.name);
         table.modules.push(ModuleEntry {
             module,
             manifest,
             permissions,
-            prefix,
             order,
             events: schema,
         });
@@ -1312,60 +1307,12 @@ fn check_event_compatibility(
     Ok(())
 }
 
-fn sanitize_module_prefix(module_name: &str) -> String {
-    let sanitized: String = module_name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let trimmed = sanitized.trim_matches('_');
-    if trimmed.is_empty() {
-        "module".to_string()
-    } else {
-        trimmed.to_string()
-    }
-}
-
-fn unique_prefix(table: &RoutingTable, module_name: &str) -> String {
-    let base = sanitize_module_prefix(module_name);
-    let mut prefix = base.clone();
-    let mut n = 2;
-    while table.modules.iter().any(|entry| entry.prefix == prefix) {
-        prefix = format!("{base}_{n}");
-        n += 1;
-    }
-    prefix
-}
-
 fn phase_rank(phase: ModulePhase) -> u8 {
     match phase {
         ModulePhase::Intercept => 0,
         ModulePhase::Extension => 1,
         ModulePhase::Core => 2,
     }
-}
-
-/// Turns `(module, name)` pairs into unique tool names, prefixing collisions.
-pub fn disambiguate_names(entries: &[(String, String)]) -> Vec<String> {
-    let mut counts: HashMap<&str, usize> = HashMap::new();
-    for (_, name) in entries {
-        *counts.entry(name.as_str()).or_default() += 1;
-    }
-    entries
-        .iter()
-        .map(|(module, name)| {
-            if counts[name.as_str()] >= 2 {
-                format!("{}__{name}", sanitize_module_prefix(module))
-            } else {
-                name.clone()
-            }
-        })
-        .collect()
 }
 
 impl Bus {
@@ -1760,7 +1707,7 @@ mod host {
     pub mod bindings {
         wasmtime::component::bindgen!({
             path: "wit",
-            world: "kernel-host-all",
+            world: "kernel-host",
             exports: { default: async },
             additional_derives: [
                 PartialEq,
@@ -2025,15 +1972,6 @@ mod host {
     impl bindings::ride::kernel::daemon_ctl::Host for HostState {}
     impl bindings::ride::kernel::ws::Host for HostState {}
 
-    fn typed_error(err: BusError) -> TypedBusError {
-        TypedBusError {
-            code: err.code,
-            message: err.message,
-            status: err.status,
-            detail: err.detail,
-        }
-    }
-
     fn typed_internal(message: impl Into<String>) -> TypedBusError {
         TypedBusError {
             code: "internal".into(),
@@ -2073,15 +2011,7 @@ mod host {
         }
 
         async fn info(accessor: &Accessor<T, Self>) -> TypedResourceSnapshot {
-            let snapshot = accessor
-                .with(|mut access| access.get().sampler.lock().expect("sampler lock").refresh());
-            TypedResourceSnapshot {
-                pid: snapshot.pid,
-                process_cpu_pct: snapshot.process_cpu_pct,
-                process_mem_bytes: snapshot.process_mem_bytes,
-                host_cpu_pct: snapshot.host_cpu_pct,
-                host_mem_used_bytes: snapshot.host_mem_used_bytes,
-            }
+            accessor.with(|mut access| access.get().sampler.lock().expect("sampler lock").refresh())
         }
 
         async fn machine_code(_accessor: &Accessor<T, Self>) -> String {
@@ -2162,9 +2092,7 @@ mod host {
                     detail: None,
                 });
             }
-            let stream = crate::host::run_stdio_stream(req)
-                .await
-                .map_err(typed_error)?;
+            let stream = crate::host::run_stdio_stream(req).await?;
             accessor
                 .with(|mut access| {
                     StreamReader::new(
@@ -2194,7 +2122,7 @@ mod host {
                 });
             };
             let loaded = crate::host::DaemonConfig::load(paths.root().to_path_buf())
-                .map_err(|err| typed_error(err.into()))?;
+                .map_err(BusError::from)?;
             auth.admit(loaded.remote_secret.clone())
                 .map_err(|err| typed_internal(err.to_string()))?;
             serde_json::to_string(&loaded.config).map_err(|err| typed_internal(err.to_string()))
@@ -2207,8 +2135,7 @@ mod host {
             let paths = accessor.with(|mut access| access.get().bundle_ctx.paths.clone());
             let config: serde_json::Value = serde_json::from_str(&config_json)
                 .map_err(|err| typed_internal(err.to_string()))?;
-            crate::host::DaemonConfig::save_config(paths.root(), &config)
-                .map_err(|err| typed_error(err.into()))
+            crate::host::DaemonConfig::save_config(paths.root(), &config).map_err(Into::into)
         }
     }
 
@@ -2221,7 +2148,7 @@ mod host {
             let paths = home.map(crate::host::RidePaths::new).unwrap_or(default);
             crate::host::Daemon::embedded_in(&paths)
                 .await
-                .map_err(|err| typed_error(err.into()))
+                .map_err(Into::into)
         }
 
         async fn running_url(accessor: &Accessor<T, Self>, home: Option<String>) -> Option<String> {
@@ -2237,7 +2164,7 @@ mod host {
             req: ws::WsConnect,
         ) -> Result<StreamReader<ws::WsEvent>, TypedBusError> {
             let ws = accessor.with(|mut access| access.get().ws.clone());
-            let stream = ws.open(req).await.map_err(typed_error)?;
+            let stream = ws.open(req).await?;
             accessor
                 .with(|mut access| {
                     StreamReader::new(
@@ -2257,12 +2184,12 @@ mod host {
             text: String,
         ) -> Result<(), TypedBusError> {
             let ws = accessor.with(|mut access| access.get().ws.clone());
-            ws.send(&ws_id, text).map_err(typed_error)
+            ws.send(&ws_id, text)
         }
 
         async fn close(accessor: &Accessor<T, Self>, ws_id: String) -> Result<(), TypedBusError> {
             let ws = accessor.with(|mut access| access.get().ws.clone());
-            ws.close(&ws_id).map_err(typed_error)
+            ws.close(&ws_id)
         }
     }
 
@@ -2506,12 +2433,13 @@ mod host {
             bus: Bus,
             bundle_ctx: &BundleContext,
             schema: &EventSchema,
+            accepts: &[String],
         ) -> Result<(Store<HostState>, Instance, LoadedExports), String> {
             let mut linker = Linker::new(&self.engine);
             wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(|err| err.to_string())?;
             wasmtime_wasi::p3::add_to_linker(&mut linker).map_err(|err| err.to_string())?;
             wasmtime_wasi_http::p3::add_to_linker(&mut linker).map_err(|err| err.to_string())?;
-            bindings::KernelHostAll::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
+            bindings::KernelHost::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
                 .map_err(|err| err.to_string())?;
             for type_iface in &schema.type_imports {
                 let _ = linker.instance(type_iface).map_err(|err| err.to_string())?;
@@ -2622,22 +2550,46 @@ mod host {
                 .await
                 .map_err(|err| err.to_string())?;
             let pre = instance.instance_pre(&store);
-            let client = bindings::exports::ride::kernel::client::GuestIndices::new(&pre)
-                .ok()
-                .and_then(|indices| indices.load(&mut store, &instance).ok());
-            let workspace = bindings::exports::ride::kernel::workspace::GuestIndices::new(&pre)
-                .ok()
-                .and_then(|indices| indices.load(&mut store, &instance).ok());
-            let http_gateway =
-                bindings::exports::ride::kernel::http_gateway::GuestIndices::new(&pre)
-                    .ok()
-                    .and_then(|indices| indices.load(&mut store, &instance).ok());
-            let ws_gateway = bindings::exports::ride::kernel::ws_gateway::GuestIndices::new(&pre)
-                .ok()
-                .and_then(|indices| indices.load(&mut store, &instance).ok());
-            let task = bindings::exports::ride::kernel::task::GuestIndices::new(&pre)
-                .ok()
-                .and_then(|indices| indices.load(&mut store, &instance).ok());
+            let declared = |iface: &str| {
+                accepts
+                    .iter()
+                    .any(|accept| wit_interface_matches(accept, iface))
+            };
+            let client = declared("ride:kernel/client@0.1.0")
+                .then(|| {
+                    bindings::exports::ride::kernel::client::GuestIndices::new(&pre)
+                        .ok()
+                        .and_then(|indices| indices.load(&mut store, &instance).ok())
+                })
+                .flatten();
+            let workspace = declared("ride:kernel/workspace@0.1.0")
+                .then(|| {
+                    bindings::exports::ride::kernel::workspace::GuestIndices::new(&pre)
+                        .ok()
+                        .and_then(|indices| indices.load(&mut store, &instance).ok())
+                })
+                .flatten();
+            let http_gateway = declared("ride:kernel/http-gateway@0.1.0")
+                .then(|| {
+                    bindings::exports::ride::kernel::http_gateway::GuestIndices::new(&pre)
+                        .ok()
+                        .and_then(|indices| indices.load(&mut store, &instance).ok())
+                })
+                .flatten();
+            let ws_gateway = declared("ride:kernel/ws-gateway@0.1.0")
+                .then(|| {
+                    bindings::exports::ride::kernel::ws_gateway::GuestIndices::new(&pre)
+                        .ok()
+                        .and_then(|indices| indices.load(&mut store, &instance).ok())
+                })
+                .flatten();
+            let task = declared("ride:kernel/task@0.1.0")
+                .then(|| {
+                    bindings::exports::ride::kernel::task::GuestIndices::new(&pre)
+                        .ok()
+                        .and_then(|indices| indices.load(&mut store, &instance).ok())
+                })
+                .flatten();
             Ok((
                 store,
                 instance,
@@ -2776,10 +2728,11 @@ mod host {
             let module_name = self.manifest.name.clone();
             let bundle_ctx = self.bundle_ctx.clone();
             let schema = self.event_schema.clone();
+            let accepts = self.manifest.accepts.clone();
             let abort = wasm_executor()
                 .spawn(async move {
                     let (mut store, instance, exports) = match runtime
-                        .instantiate(&component, init_bus, &bundle_ctx, &schema)
+                        .instantiate(&component, init_bus, &bundle_ctx, &schema, &accepts)
                         .await
                     {
                         Ok(value) => value,

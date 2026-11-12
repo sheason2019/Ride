@@ -7,11 +7,22 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::ai::{ContentBlock, ToolResult};
-use crate::server::media::MediaStat;
+use crate::ai::{ContentBlock, ImageSource, ToolResult};
+use crate::workspace::Prompt as WorkspacePrompt;
 use crate::workspace::store::model::prompts;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MediaStat {
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+    #[serde(default)]
+    pub bytes: Option<u64>,
+}
 pub use crate::{
     AskAnswerView, AskOptionView, AskQuestionView, ChatImage, ChatPart, ChatRow, InboxLine,
     SenderView,
@@ -953,6 +964,7 @@ mod tests {
     use super::*;
     use crate::ai::{ImageSource, Prompt as AiPrompt, Role, Thinking, ToolCall};
     use crate::workspace::store::model::prompts;
+
     use crate::workspace::{Notice, Prompt, Sender, SenderInfo, State};
     use serde_json::json;
     use uuid::Uuid;
@@ -1578,5 +1590,58 @@ mod tests {
         assert_eq!(part.output.as_deref(), Some("plain output"));
         assert_eq!(part.exit_code, None);
         assert!(!part.cut);
+    }
+}
+
+/// Every `asset:<path>` a record names, in its text, its images and its tool
+/// results.
+pub(crate) fn media_paths(records: &[prompts::Model]) -> Vec<String> {
+    let mut paths = std::collections::HashSet::new();
+    for record in records {
+        if let WorkspacePrompt::Provider(prompt) = &record.prompt {
+            for block in &prompt.content {
+                match block {
+                    ContentBlock::Text { text } => collect_media_paths(text, &mut paths),
+                    ContentBlock::Image { source } => collect_image_path(source, &mut paths),
+                    ContentBlock::ToolResult(result) => {
+                        for inner in &result.content {
+                            match inner {
+                                ContentBlock::Text { text } => {
+                                    collect_media_paths(text, &mut paths)
+                                }
+                                ContentBlock::Image { source } => {
+                                    collect_image_path(source, &mut paths)
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    paths.into_iter().collect()
+}
+
+fn collect_image_path(source: &ImageSource, paths: &mut std::collections::HashSet<String>) {
+    if let ImageSource::Url { url } = source
+        && let Some(relative) = url.strip_prefix("asset:")
+    {
+        paths.insert(relative.trim_start_matches('/').to_string());
+    }
+}
+
+fn collect_media_paths(text: &str, paths: &mut std::collections::HashSet<String>) {
+    let mut rest = text;
+    while let Some(at) = rest.find("asset:") {
+        let tail = &rest[at + "asset:".len()..];
+        let end = tail
+            .find(|c: char| c.is_whitespace() || matches!(c, ')' | '"' | '\'' | '>' | '<'))
+            .unwrap_or(tail.len());
+        if end > 0 && end <= 512 {
+            paths.insert(tail[..end].trim_start_matches('/').to_string());
+        }
+        rest = &tail[end..];
     }
 }

@@ -10,8 +10,8 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use uuid::Uuid;
 
 use super::{CONNECT_ID_HEADER, Call, DispatchFrame, DispatchStream, Message, Request};
-use crate::client::http::header_value;
-use crate::client::sse::json_stream;
+use crate::platform::wire::header_value;
+use crate::platform::wire::json_stream;
 
 #[derive(Debug, thiserror::Error)]
 #[error("no live call with that task id")]

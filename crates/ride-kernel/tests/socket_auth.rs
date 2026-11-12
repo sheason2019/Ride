@@ -16,7 +16,7 @@ async fn socket_auth_rejects_unauthenticated_upgrades_at_host_gateway() {
     .await
     .expect("daemon boots");
 
-    let url = format!("ws://127.0.0.1:{}/api/link", daemon.port);
+    let url = format!("ws://127.0.0.1:{}/api/models/events", daemon.port);
     let refused = tokio_tungstenite::connect_async(url.clone())
         .await
         .expect_err("an unauthenticated upgrade is refused");

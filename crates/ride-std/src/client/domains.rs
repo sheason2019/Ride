@@ -1,5 +1,155 @@
-pub use crate::server::agents::{AgentChange, AgentInfo, Agents, CreateAgent, ModelEntry};
-pub use crate::server::bundles::Bundles;
-pub use crate::server::media::Media;
-pub use crate::server::prompts::Prompts;
-pub use crate::view::health::Health;
+//! Client-side domain dialers: agents, bundles, media, and health.
+
+use crate::client::api_error::ApiError;
+use crate::client::cache::Cache;
+use crate::client::http::{Session, SseStream};
+use crate::platform::config::SettingsFile;
+use crate::platform::wire::media_route;
+use crate::view::status::{AgentChange, AgentInfo, CreateAgent, ModelEntry};
+use crate::workspace::{ImportSummary, RideConfig, RideConfigPatch};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+#[derive(Debug, Clone)]
+pub struct Agents {
+    session: Arc<Session>,
+}
+
+impl Agents {
+    pub(crate) fn new(session: Arc<Session>) -> Self {
+        Self { session }
+    }
+
+    pub async fn create(
+        &self,
+        name: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<AgentInfo, ApiError> {
+        let body = CreateAgent {
+            name: name.to_string(),
+            model: model.map(str::to_string),
+            effort: effort.map(str::to_string),
+        };
+        self.session.send("POST", "/api/agents", &body).await
+    }
+
+    pub async fn get(&self, agent_id: &str) -> Result<AgentInfo, ApiError> {
+        self.session
+            .send("GET", &format!("/api/agents/{agent_id}"), &())
+            .await
+    }
+
+    pub async fn self_state(&self, id: &str) -> Result<crate::workspace::AgentSelf, ApiError> {
+        self.session
+            .send("GET", &format!("/api/agents/{id}/self"), &())
+            .await
+    }
+
+    pub async fn delete(&self, agent_id: &str) -> Result<Vec<String>, ApiError> {
+        self.session
+            .send("DELETE", &format!("/api/agents/{agent_id}"), &())
+            .await
+    }
+
+    pub async fn export(&self, agent_id: &str) -> Result<Vec<u8>, ApiError> {
+        self.session
+            .bytes(&format!("/api/agents/{agent_id}/export"))
+            .await
+    }
+
+    pub fn changes(&self) -> SseStream<AgentChange> {
+        self.session.live(|| "/api/agents/events".to_string())
+    }
+
+    pub fn watch_models(&self) -> SseStream<Vec<ModelEntry>> {
+        self.session.live(|| "/api/models/events".to_string())
+    }
+
+    pub async fn config(&self) -> Result<RideConfig, ApiError> {
+        self.session.send("GET", "/api/config", &()).await
+    }
+
+    pub async fn export_settings(&self) -> Result<String, ApiError> {
+        let config = self.config().await?;
+        SettingsFile::of(config).to_json().map_err(ApiError::Other)
+    }
+
+    pub async fn import_settings(&self, raw: &str) -> Result<Vec<ModelEntry>, ApiError> {
+        let config = SettingsFile::parse(raw).map_err(ApiError::Other)?;
+        self.replace_config(&config).await
+    }
+
+    pub async fn replace_config(&self, config: &RideConfig) -> Result<Vec<ModelEntry>, ApiError> {
+        self.session.send("PUT", "/api/config", config).await
+    }
+
+    pub async fn save_config(&self, patch: &RideConfigPatch) -> Result<Vec<ModelEntry>, ApiError> {
+        self.session.send("PATCH", "/api/config", patch).await
+    }
+
+    pub async fn reload(&self) -> Result<Vec<ModelEntry>, ApiError> {
+        self.session.send("POST", "/api/config/reload", &()).await
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Bundles {
+    session: Arc<Session>,
+}
+
+impl Bundles {
+    pub(crate) fn new(session: Arc<Session>) -> Self {
+        Self { session }
+    }
+
+    pub async fn import(&self, bytes: Vec<u8>) -> Result<ImportSummary, ApiError> {
+        self.session.post_bytes("/api/bundles/import", bytes).await
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Media {
+    session: Arc<Session>,
+    cache: Cache,
+}
+
+impl Media {
+    pub(crate) fn new(session: Arc<Session>, cache: Cache) -> Self {
+        Self { session, cache }
+    }
+
+    pub async fn read(&self, context: &str, path: &str) -> Result<Vec<u8>, ApiError> {
+        let kept = self.path(context, path).await?;
+        std::fs::read(&kept).map_err(|err| ApiError::Other(format!("{}: {err}", kept.display())))
+    }
+
+    pub async fn path(&self, context: &str, path: &str) -> Result<PathBuf, ApiError> {
+        let relative = path.trim_start_matches('/');
+        let kept = self
+            .cache
+            .media(context, relative)
+            .ok_or_else(|| ApiError::Other(format!("not a media path: {path}")))?;
+        if std::fs::metadata(&kept).is_ok() {
+            return Ok(kept);
+        }
+        let remote = media_route(context, relative);
+        self.session.download(&remote, &kept).await?;
+        Ok(kept)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Health {
+    session: Arc<Session>,
+}
+
+impl Health {
+    pub(crate) fn new(session: Arc<Session>) -> Self {
+        Self { session }
+    }
+
+    pub fn events(&self) -> SseStream<crate::ResourceSnapshot> {
+        self.session.live(|| "/api/health/events".to_string())
+    }
+}

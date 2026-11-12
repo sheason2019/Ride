@@ -20,7 +20,7 @@ pub struct MediaInput {
     flow: Option<String>,
 }
 
-pub(in crate::machine::tools) struct Media {
+pub(crate) struct Media {
     ride: Weak<Ride>,
     agent_id: String,
     writable: bool,

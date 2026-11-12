@@ -1,14 +1,6 @@
-//! Process resource health stream, sampled via the host's `"sys.info"` capability.
+//! Pure process-resource display formatting.
 
-use crate::client::http::{Session, SseStream};
-use crate::client::sse::json_stream;
-pub use crate::platform::rt::ResourceSnapshot;
-use crate::platform::rt::{sleep, spawn, sys_info};
-use futures::Stream;
-use futures::stream::BoxStream;
-use std::sync::Arc;
-use std::time::Duration;
-use tokio::sync::watch;
+use crate::platform::rt::ResourceSnapshot;
 
 pub fn resource_line(
     daemon: Option<&ResourceSnapshot>,
@@ -31,86 +23,6 @@ pub fn resource_line(
         "PERFORMANCE USAGE - {daemon} | {}",
         side(client_label, client)
     )
-}
-
-pub struct ResourceHub {
-    sender: watch::Sender<ResourceSnapshot>,
-}
-
-impl ResourceHub {
-    pub fn new() -> Arc<Self> {
-        let (sender, mut receiver) = watch::channel(ResourceSnapshot::default());
-        let hub = Arc::new(Self { sender });
-        let weak_hub = Arc::downgrade(&hub);
-        spawn(async move {
-            if let Some(hub) = weak_hub.upgrade() {
-                hub.publish(sys_info().await);
-            }
-            loop {
-                tokio::select! {
-                    _ = sleep(Duration::from_secs(1)) => {
-                        let Some(hub) = weak_hub.upgrade() else {
-                            break;
-                        };
-                        hub.publish(sys_info().await);
-                    }
-                    changed = receiver.changed() => {
-                        if changed.is_err() {
-                            break;
-                        }
-                    }
-                }
-            }
-        });
-        hub
-    }
-
-    pub fn subscribe(&self) -> watch::Receiver<ResourceSnapshot> {
-        self.sender.subscribe()
-    }
-
-    fn publish(&self, snapshot: ResourceSnapshot) -> bool {
-        self.sender.send_if_modified(|current| {
-            if *current == snapshot {
-                false
-            } else {
-                *current = snapshot;
-                true
-            }
-        })
-    }
-
-    fn snapshots(&self) -> impl Stream<Item = ResourceSnapshot> + Send + use<> {
-        let mut resources = self.subscribe();
-        async_stream::stream! {
-            loop {
-                let snapshot = *resources.borrow_and_update();
-                yield snapshot;
-                if resources.changed().await.is_err() {
-                    break;
-                }
-            }
-        }
-    }
-}
-
-pub(crate) fn ws_events(hub: &Arc<ResourceHub>) -> BoxStream<'static, String> {
-    json_stream(hub.snapshots())
-}
-
-#[derive(Debug, Clone)]
-pub struct Health {
-    session: Arc<Session>,
-}
-
-impl Health {
-    pub(crate) fn new(session: Arc<Session>) -> Self {
-        Self { session }
-    }
-
-    pub fn events(&self) -> SseStream<ResourceSnapshot> {
-        self.session.live(|| "/api/health/events".to_string())
-    }
 }
 
 #[cfg(test)]

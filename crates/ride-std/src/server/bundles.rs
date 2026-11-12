@@ -1,8 +1,7 @@
 //! Portable Agent bundles, both ends.
 
-use crate::client::http::{ApiError, ServeError, ServerResponse, Session};
-use crate::workspace::{ImportSummary, Ride};
-use std::sync::Arc;
+use crate::server::response::{ServeError, ServerResponse};
+use crate::workspace::Ride;
 
 const MAX_IMPORT_BYTES: usize = 512 * 1024 * 1024;
 
@@ -28,19 +27,4 @@ pub(crate) async fn handle_import_bundle(
         200,
         &workspace.import_bundle(body).await?,
     ))
-}
-
-#[derive(Debug, Clone)]
-pub struct Bundles {
-    session: Arc<Session>,
-}
-
-impl Bundles {
-    pub(crate) fn new(session: Arc<Session>) -> Self {
-        Self { session }
-    }
-
-    pub async fn import(&self, bytes: Vec<u8>) -> Result<ImportSummary, ApiError> {
-        self.session.post_bytes("/api/bundles/import", bytes).await
-    }
 }

@@ -1,7 +1,7 @@
 //! Serving adapter responses and domain-error status mapping.
 
-pub use crate::client::api_error::Failure;
-pub use crate::client::http::header_value;
+pub use crate::platform::wire::Failure;
+pub use crate::platform::wire::header_value;
 
 use serde::Serialize;
 

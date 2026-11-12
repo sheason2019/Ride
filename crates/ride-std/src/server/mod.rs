@@ -12,18 +12,18 @@ pub mod health;
 pub mod media;
 pub mod prompts;
 pub mod response;
+pub mod tools;
 
 pub use crate::platform::config::{DaemonConfig, WorkspaceOpenInit};
 
-use crate::client::http::{ServeError, ServerResponse};
-use crate::exports::ride::kernel::http_gateway::{ExecStep, HttpRequest, HttpResponse};
-use crate::exports::ride::kernel::workspace::WorkspaceInit;
-use crate::exports::ride::kernel::ws_gateway::WsOpen;
+use crate::exports::ride::kernel::http_gateway::{self, ExecStep, HttpRequest, HttpResponse};
+use crate::exports::ride::kernel::workspace::{self, WorkspaceInit};
+use crate::exports::ride::kernel::ws_gateway::{self, WsOpen};
 use crate::machine::dispatch::{self, Attachment, Machines, serve_own_client};
-use crate::machine::tools;
 use crate::server::health::ResourceHub;
+use crate::server::response::{ServeError, ServerResponse};
 use crate::workspace::Ride;
-use crate::{BusError, wit_stream};
+use crate::{BusError, StdComponent, wit_stream};
 use futures::StreamExt;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
@@ -295,4 +295,40 @@ fn decode_media_path(path: &str) -> String {
         .map(percent_decode)
         .collect::<Vec<_>>()
         .join("/")
+}
+
+impl workspace::Guest for StdComponent {
+    async fn open(init: WorkspaceInit) -> Result<(), BusError> {
+        crate::server::open_workspace(init).await
+    }
+}
+
+impl http_gateway::Guest for StdComponent {
+    async fn handle(req: HttpRequest) -> Result<HttpResponse, BusError> {
+        crate::server::handle_http(req).await
+    }
+
+    async fn exec_line(task_id: String, line: Vec<u8>) -> Result<ExecStep, BusError> {
+        crate::server::exec_line(task_id, line)
+    }
+
+    async fn exec_eof(task_id: String, rest: Vec<u8>) -> Result<Vec<u8>, BusError> {
+        crate::server::exec_eof(task_id, rest)
+    }
+}
+
+impl ws_gateway::Guest for StdComponent {
+    async fn open(
+        req: WsOpen,
+    ) -> Result<wit_bindgen::StreamReader<Result<String, BusError>>, BusError> {
+        crate::server::open_ws(req).await
+    }
+
+    async fn inbound(conn_id: String, text: String) -> Result<(), BusError> {
+        crate::server::ws_inbound(conn_id, text)
+    }
+
+    async fn close(conn_id: String) -> Result<(), BusError> {
+        crate::server::ws_close(conn_id)
+    }
 }
