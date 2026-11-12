@@ -1,5 +1,5 @@
 //! Declarative WASIp3 protocol `ride:kernel@0.1.0`: WIT-generated
-//! [`Capability`], [`CallContext`], [`BusError`], and [`Frame`], together with
+//! [`CallContext`], [`BusError`], and [`Frame`], together with
 //! the host-side `bundle.json` model ([`BundleManifest`], [`ModuleManifest`],
 //! [`ModuleTarget`], [`ModulePhase`], [`DangerousPermission`]), [`Bus`],
 //! [`BusModule`], [`Bundle`], [`Orchestrator`], and the Wasmtime 50 Component
@@ -16,7 +16,7 @@ use std::sync::{Arc, RwLock, Weak};
 use tokio::sync::mpsc::{self, UnboundedSender};
 use uuid::Uuid;
 
-pub use host::bindings::ride::kernel::types::{BusError, CallContext, Capability, Frame};
+pub use host::bindings::ride::kernel::types::{BusError, CallContext, Frame};
 pub use host::ui_bindings::ride::kernel::ui::{
     AgentView, AskAnswerView, AskOptionView, AskQuestionView, AttachmentInput, ChatImage, ChatPart,
     ChatRow, InboxLine, MenuAnswer, MenuItem, MenuKind, ModelView, ResourceSnapshot, RowSlot,
@@ -30,6 +30,21 @@ pub const PROTOCOL_VERSION: &str = "0.1.0";
 
 /// The context key that asks the bus to refuse an unhandled message.
 pub const REQUIRE_HANDLED_KEY: &str = "bus.require_handled";
+
+/// The canonical WIT type key shared by independently generated bindings.
+pub fn wit_type_key<T: 'static>() -> String {
+    let raw = std::any::type_name::<T>();
+    let raw = raw.split('<').next().unwrap_or(raw);
+    let segments: Vec<&str> = raw.split("::").collect();
+    if segments.len() >= 4 {
+        let [ns, pkg, iface, ty] = segments[segments.len() - 4..] else {
+            unreachable!()
+        };
+        format!("{ns}:{pkg}/{iface}.{ty}")
+    } else {
+        segments.last().copied().unwrap_or(raw).to_string()
+    }
+}
 
 /// The raw WIT source defining `ride:kernel@0.1.0` (WASIp3).
 pub const WIT_DEFINITION: &str = include_str!("../wit/ride.wit");
@@ -164,8 +179,6 @@ pub struct ModuleManifest {
     /// interceptors) routed to this module.
     #[serde(default)]
     pub accepts: Vec<String>,
-    #[serde(default)]
-    pub provides: Vec<Capability>,
     /// Matching rules for `ratatui` / `flutter` view modules.
     #[serde(default)]
     pub selectors: Vec<ViewSelector>,
@@ -181,7 +194,6 @@ impl ModuleManifest {
             wasm: None,
             emits: Vec::new(),
             accepts: Vec::new(),
-            provides: Vec::new(),
             selectors: Vec::new(),
         }
     }
@@ -225,16 +237,6 @@ impl ModuleManifest {
         S: Into<String>,
     {
         self.accepts.extend(patterns.into_iter().map(Into::into));
-        self
-    }
-
-    pub fn with_capability(mut self, capability: Capability) -> Self {
-        self.provides.push(capability);
-        self
-    }
-
-    pub fn with_capabilities(mut self, capabilities: impl IntoIterator<Item = Capability>) -> Self {
-        self.provides.extend(capabilities);
         self
     }
 
@@ -364,7 +366,7 @@ impl BusError {
     pub fn not_found(target: impl AsRef<str>) -> Self {
         Self::new(
             "not_found",
-            format!("no module provides `{}`", target.as_ref()),
+            format!("no module handles `{}`", target.as_ref()),
         )
         .with_status(404)
     }
@@ -423,26 +425,77 @@ impl Default for CallContext {
 }
 
 impl CallContext {
-    pub fn get(&self, key: &str) -> Option<&str> {
+    pub fn get_bytes(&self, key: &str) -> Option<&[u8]> {
         self.bag
             .iter()
             .find(|(k, _)| k == key)
-            .map(|(_, v)| v.as_str())
+            .map(|(_, v)| v.as_slice())
+    }
+
+    pub fn set_bytes(&mut self, key: impl Into<String>, bytes: impl Into<Vec<u8>>) {
+        let key = key.into();
+        let bytes = bytes.into();
+        if let Some(entry) = self.bag.iter_mut().find(|(k, _)| *k == key) {
+            entry.1 = bytes;
+        } else {
+            self.bag.push((key, bytes));
+        }
+    }
+
+    pub fn get(&self, key: &str) -> Option<&str> {
+        std::str::from_utf8(self.get_bytes(key)?).ok()
     }
 
     pub fn set(&mut self, key: impl Into<String>, val: impl Into<String>) {
-        let key = key.into();
-        let val = val.into();
-        if let Some(entry) = self.bag.iter_mut().find(|(k, _)| *k == key) {
-            entry.1 = val;
-        } else {
-            self.bag.push((key, val));
-        }
+        self.set_bytes(key, val.into().into_bytes());
     }
 
     pub fn with(mut self, key: impl Into<String>, val: impl Into<String>) -> Self {
         self.set(key, val);
         self
+    }
+
+    pub fn provide<T: Serialize + 'static>(mut self, value: &T) -> Result<Self, BusError> {
+        self.insert_typed(value)?;
+        Ok(self)
+    }
+
+    pub fn insert_typed<T: Serialize + 'static>(&mut self, value: &T) -> Result<(), BusError> {
+        let body = serde_json::to_vec(value).map_err(|err| BusError::internal(err.to_string()))?;
+        self.set_bytes(wit_type_key::<T>(), body);
+        Ok(())
+    }
+
+    pub fn extract<T: DeserializeOwned + 'static>(&self) -> Result<Option<T>, BusError> {
+        let Some(bytes) = self.get_bytes(&wit_type_key::<T>()) else {
+            return Ok(None);
+        };
+        serde_json::from_slice(bytes)
+            .map(Some)
+            .map_err(|err| BusError::invalid(err.to_string()))
+    }
+
+    pub fn require<T: DeserializeOwned + 'static>(&self) -> Result<T, BusError> {
+        self.extract::<T>()?.ok_or_else(|| {
+            BusError::new(
+                "missing_context",
+                format!(
+                    "required WIT context `{}` not found in CallContext",
+                    wit_type_key::<T>()
+                ),
+            )
+            .with_status(400)
+        })
+    }
+
+    pub fn remove_typed<T: 'static>(&mut self) -> bool {
+        let key = wit_type_key::<T>();
+        if let Some(index) = self.bag.iter().position(|(k, _)| *k == key) {
+            self.bag.remove(index);
+            true
+        } else {
+            false
+        }
     }
 
     pub fn required() -> Self {
@@ -528,36 +581,6 @@ impl Default for ChatRow {
     }
 }
 
-impl Capability {
-    pub fn new(kind: impl Into<String>, name: impl Into<String>, meta: impl Into<String>) -> Self {
-        Self {
-            kind: kind.into(),
-            name: name.into(),
-            meta: meta.into(),
-        }
-    }
-
-    pub fn agent(name: impl Into<String>) -> Self {
-        Self::new("agent", name, "")
-    }
-
-    pub fn provider(name: impl Into<String>) -> Self {
-        Self::new("provider", name, "")
-    }
-
-    pub fn sync(name: impl Into<String>) -> Self {
-        Self::new("sync", name, "")
-    }
-
-    pub fn tool(name: impl Into<String>, schema_meta: impl Into<String>) -> Self {
-        Self::new("tool", name, schema_meta)
-    }
-
-    pub fn http(method: impl AsRef<str>, path: impl AsRef<str>) -> Self {
-        Self::new("http", format!("{} {}", method.as_ref(), path.as_ref()), "")
-    }
-}
-
 impl Default for Frame {
     fn default() -> Self {
         Self {
@@ -588,6 +611,25 @@ impl Frame {
     }
 
     pub fn decode<T: DeserializeOwned>(&self) -> Result<T, BusError> {
+        serde_json::from_slice(&self.body).map_err(|err| BusError::internal(err.to_string()))
+    }
+
+    pub fn from_wit<T: Serialize + 'static>(value: &T) -> Result<Self, BusError> {
+        let body = serde_json::to_vec(value).map_err(|err| BusError::internal(err.to_string()))?;
+        Ok(Self {
+            head: wit_type_key::<T>(),
+            body,
+        })
+    }
+
+    pub fn to_wit<T: DeserializeOwned + 'static>(&self) -> Result<T, BusError> {
+        let expected = wit_type_key::<T>();
+        if !self.head.is_empty() && self.head != expected {
+            return Err(BusError::invalid(format!(
+                "expected frame `{expected}`, got `{}`",
+                self.head
+            )));
+        }
         serde_json::from_slice(&self.body).map_err(|err| BusError::internal(err.to_string()))
     }
 }
@@ -707,24 +749,6 @@ impl Bundle {
 
 type LinkSenders = Arc<std::sync::Mutex<Vec<UnboundedSender<Frame>>>>;
 
-/// One target a module accepts: an exact name, a `prefix.*` wildcard, or `*`.
-#[derive(Debug, Clone)]
-struct AcceptEntry {
-    pattern: String,
-    /// What the module's `call`/`open` receives; `None` passes the real target.
-    local_target: Option<String>,
-}
-
-impl AcceptEntry {
-    fn matches(&self, target: &str) -> bool {
-        pattern_matches(&self.pattern, target)
-    }
-
-    fn specificity(&self) -> u8 {
-        specificity(&self.pattern)
-    }
-}
-
 /// Whether `pattern` matches `target`: `*` matches every public target,
 /// `prefix.*` and `prefix:*` match a non-empty suffix, and anything else is
 /// an exact name.
@@ -794,7 +818,6 @@ struct ModuleEntry {
     permissions: BundlePermissions,
     prefix: String,
     order: usize,
-    accepts: Vec<AcceptEntry>,
 }
 
 #[derive(Clone)]
@@ -926,37 +949,12 @@ impl Orchestrator {
         let order = table.modules.len();
         let permissions = module.permissions();
         let prefix = unique_prefix(&table, &manifest.name);
-        let mut accepts = Vec::new();
-        for pattern in &manifest.accepts {
-            accepts.push(AcceptEntry {
-                pattern: pattern.clone(),
-                local_target: None,
-            });
-        }
-        for cap in &manifest.provides {
-            if cap.kind == "tool" {
-                accepts.push(AcceptEntry {
-                    pattern: format!("{prefix}__{}", cap.name),
-                    local_target: Some(cap.name.clone()),
-                });
-                accepts.push(AcceptEntry {
-                    pattern: cap.name.clone(),
-                    local_target: Some(cap.name.clone()),
-                });
-            } else {
-                accepts.push(AcceptEntry {
-                    pattern: cap.name.clone(),
-                    local_target: None,
-                });
-            }
-        }
         table.modules.push(ModuleEntry {
             module,
             manifest,
             permissions,
             prefix,
             order,
-            accepts,
         });
     }
 
@@ -1009,26 +1007,63 @@ fn phase_rank(phase: ModulePhase) -> u8 {
 fn chain_for(table: &RoutingTable, target: &str) -> Vec<ChainStep> {
     let mut steps = Vec::new();
     for entry in &table.modules {
-        if let Some(best) = entry
+        let direct = entry
+            .manifest
             .accepts
             .iter()
-            .filter(|route| route.matches(target))
-            .max_by_key(|route| route.specificity())
+            .filter(|pattern| pattern_matches(pattern, target))
+            .max_by_key(|pattern| specificity(pattern));
+        let local_target = if direct.is_some() {
+            target.to_string()
+        } else if let Some(unprefixed) = unprefixed_target(&entry.prefix, target)
+            && entry
+                .manifest
+                .accepts
+                .iter()
+                .any(|pattern| pattern_matches(pattern, &unprefixed))
         {
-            steps.push(ChainStep {
-                module: entry.module.clone(),
-                module_name: entry.manifest.name.clone(),
-                local_target: best
-                    .local_target
-                    .clone()
-                    .unwrap_or_else(|| target.to_string()),
-                phase: entry.manifest.phase,
-                order: entry.order,
-            });
-        }
+            unprefixed
+        } else {
+            continue;
+        };
+        steps.push(ChainStep {
+            module: entry.module.clone(),
+            module_name: entry.manifest.name.clone(),
+            local_target,
+            phase: entry.manifest.phase,
+            order: entry.order,
+        });
     }
     steps.sort_by_key(|step| (phase_rank(step.phase), step.order));
     steps
+}
+
+fn unprefixed_target(prefix: &str, target: &str) -> Option<String> {
+    let marker = format!("{prefix}__");
+    if let Some(rest) = target.strip_prefix(&marker) {
+        return Some(rest.to_string());
+    }
+    let (namespace, tail) = target.split_once('.')?;
+    let rest = tail.strip_prefix(&marker)?;
+    Some(format!("{namespace}.{rest}"))
+}
+
+/// Turns `(module, name)` pairs into unique tool names, prefixing collisions.
+pub fn disambiguate_names(entries: &[(String, String)]) -> Vec<String> {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for (_, name) in entries {
+        *counts.entry(name.as_str()).or_default() += 1;
+    }
+    entries
+        .iter()
+        .map(|(module, name)| {
+            if counts[name.as_str()] >= 2 {
+                format!("{}__{name}", sanitize_module_prefix(module))
+            } else {
+                name.clone()
+            }
+        })
+        .collect()
 }
 
 impl Bus {
@@ -1072,53 +1107,6 @@ impl Bus {
             .modules
             .iter()
             .any(|entry| entry.manifest.name == caller && entry.permissions.allows(permission))
-    }
-
-    pub fn catalog(&self, kind: &str) -> Vec<Capability> {
-        let mut entries = Vec::new();
-        self.collect_catalog(kind, &mut entries);
-        let mut counts: HashMap<String, usize> = HashMap::new();
-        for (cap, _) in &entries {
-            if cap.kind == "tool" {
-                *counts.entry(cap.name.clone()).or_default() += 1;
-            }
-        }
-        let mut out: Vec<Capability> = Vec::with_capacity(entries.len());
-        for (mut cap, prefix) in entries {
-            if cap.kind == "tool" && counts.get(&cap.name).copied().unwrap_or(0) >= 2 {
-                cap.name = format!("{prefix}__{}", cap.name);
-            }
-            if !out.iter().any(|existing| existing.name == cap.name) {
-                out.push(cap);
-            }
-        }
-        out
-    }
-
-    fn collect_catalog(&self, kind: &str, out: &mut Vec<(Capability, String)>) {
-        let Ok(table) = self.upgrade() else {
-            return;
-        };
-        let (modules, parent) = {
-            let table = table.read().expect("orchestrator lock");
-            let modules: Vec<(Capability, String)> = table
-                .modules
-                .iter()
-                .flat_map(|entry| {
-                    entry
-                        .manifest
-                        .provides
-                        .iter()
-                        .filter(|cap| kind.is_empty() || cap.kind == kind)
-                        .map(|cap| (cap.clone(), entry.prefix.clone()))
-                })
-                .collect();
-            (modules, table.parent.clone())
-        };
-        out.extend(modules);
-        if let Some(parent) = parent {
-            parent.collect_catalog(kind, out);
-        }
     }
 
     fn chain(&self, chain_id: u64) -> Result<Option<ActiveChain>, BusError> {
@@ -1174,7 +1162,13 @@ impl Bus {
         let requires_handled = ctx.requires_handled();
         let Some((chain_id, steps)) = self.begin_chain(target)? else {
             if let Some(parent) = self.parent() {
-                return Box::pin(parent.call_with(ctx, target, input)).await;
+                let parent_ctx = CallContext {
+                    chain_id: 0,
+                    chain_step: 0,
+                    caller: String::new(),
+                    ..ctx
+                };
+                return Box::pin(parent.call_with(parent_ctx, target, input)).await;
             }
             return if requires_handled {
                 Err(BusError::not_found(target))
@@ -1225,7 +1219,15 @@ impl Bus {
                 )
                 .await
         } else if let Some(parent) = self.parent() {
-            parent.call_with(ctx, &chain.original_target, input).await
+            let parent_ctx = CallContext {
+                chain_id: 0,
+                chain_step: 0,
+                caller: String::new(),
+                ..ctx
+            };
+            parent
+                .call_with(parent_ctx, &chain.original_target, input)
+                .await
         } else if ctx.requires_handled() {
             Err(BusError::not_found(&chain.original_target))
         } else {
@@ -1257,7 +1259,13 @@ impl Bus {
         let requires_handled = ctx.requires_handled();
         let Some((chain_id, steps)) = self.begin_chain(target)? else {
             if let Some(parent) = self.parent() {
-                return Box::pin(parent.open_with(ctx, target, input)).await;
+                let parent_ctx = CallContext {
+                    chain_id: 0,
+                    chain_step: 0,
+                    caller: String::new(),
+                    ..ctx
+                };
+                return Box::pin(parent.open_with(parent_ctx, target, input)).await;
             }
             return if requires_handled {
                 Err(BusError::not_found(target))
@@ -1319,7 +1327,15 @@ impl Bus {
                 )
                 .await
         } else if let Some(parent) = self.parent() {
-            parent.open_with(ctx, &chain.original_target, input).await
+            let parent_ctx = CallContext {
+                chain_id: 0,
+                chain_step: 0,
+                caller: String::new(),
+                ..ctx
+            };
+            parent
+                .open_with(parent_ctx, &chain.original_target, input)
+                .await
         } else if ctx.requires_handled() {
             Err(BusError::not_found(&chain.original_target))
         } else {
@@ -1510,10 +1526,6 @@ mod host {
             }
         }
 
-        fn bus<T>(accessor: &Accessor<T, HasSelf<Self>>) -> Bus {
-            accessor.with(|mut access| access.get().bus.clone())
-        }
-
         fn bus_for<T>(accessor: &Accessor<T, HasSelf<Self>>, chain_id: u64) -> Bus {
             accessor.with(|mut access| {
                 let state = access.get();
@@ -1565,10 +1577,6 @@ mod host {
     impl bindings::ride::kernel::bus::Host for HostState {}
 
     impl<T: 'static> bindings::ride::kernel::bus::HostWithStore<T> for HasSelf<HostState> {
-        async fn catalog(accessor: &Accessor<T, Self>, kind: String) -> Vec<Capability> {
-            HostState::bus(accessor).catalog(&kind)
-        }
-
         async fn call(
             accessor: &Accessor<T, Self>,
             mut ctx: CallContext,
@@ -1901,12 +1909,7 @@ mod host {
                 .manifest
                 .accepts
                 .iter()
-                .any(|route| route == "__ride_pump")
-                || self
-                    .manifest
-                    .provides
-                    .iter()
-                    .any(|cap| cap.name == "__ride_pump");
+                .any(|route| route == "__ride_pump");
             let abort = wasm_executor()
                 .spawn(async move {
                     let Ok((mut store, instance)) = runtime
@@ -2119,6 +2122,9 @@ mod tests {
         assert!(WIT_DEFINITION.contains("interface bus"));
         assert!(WIT_DEFINITION.contains("next: async func"));
         assert!(!WIT_DEFINITION.contains("export manifest"));
+        assert!(!WIT_DEFINITION.contains("capability"));
+        assert!(!WIT_DEFINITION.contains("catalog"));
+        assert!(WIT_DEFINITION.contains("bag: list<tuple<string, list<u8>>>"));
         assert!(!WIT_DEFINITION.contains("register-provider"));
         assert!(!WIT_DEFINITION.contains("register-tool"));
         assert!(!WIT_DEFINITION.contains("chat-row"));
@@ -2342,19 +2348,19 @@ mod tests {
         assert!(stream.next().await.is_none());
     }
 
-    // ---- Tool name disambiguation ----
+    // ---- Onion tool collection ----
 
-    struct ToolModule {
+    struct ToolPlugin {
         name: &'static str,
         seen: Arc<Mutex<Vec<String>>>,
+        collected: Arc<Mutex<Vec<(String, String)>>>,
     }
 
-    impl BusModule for ToolModule {
+    impl BusModule for ToolPlugin {
         fn manifest(&self) -> ModuleManifest {
             ModuleManifest::new(self.name)
-                .with_phase(ModulePhase::Core)
-                .with_accept("*")
-                .with_capability(Capability::tool("search", r#"{"type":"object"}"#))
+                .with_phase(ModulePhase::Extension)
+                .with_accepts(["tools.collect", "tool.search"])
         }
 
         fn call(
@@ -2367,76 +2373,123 @@ mod tests {
             let name = self.name;
             let target = target.to_string();
             let seen = self.seen.clone();
+            let collected = self.collected.clone();
             let bus = bus.clone();
             Box::pin(async move {
                 seen.lock().unwrap().push(target.clone());
-                if target != "search" {
-                    return bus.next(ctx, input).await;
+                match target.as_str() {
+                    "tools.collect" => {
+                        collected
+                            .lock()
+                            .unwrap()
+                            .push((name.to_string(), "search".to_string()));
+                        bus.next(ctx, input).await
+                    }
+                    "tool.search" => {
+                        Ok(Frame::new("tool", format!("{name}:{target}").into_bytes()))
+                    }
+                    _ => bus.next(ctx, input).await,
                 }
-                Ok(Frame::new("tool", format!("{name}:{target}").into_bytes()))
+            })
+        }
+    }
+
+    struct ToolCollector {
+        collected: Arc<Mutex<Vec<(String, String)>>>,
+    }
+
+    impl BusModule for ToolCollector {
+        fn manifest(&self) -> ModuleManifest {
+            ModuleManifest::new("tool-collector")
+                .with_phase(ModulePhase::Core)
+                .with_accept("tools.collect")
+        }
+
+        fn call(
+            &self,
+            _bus: &Bus,
+            _ctx: CallContext,
+            _target: &str,
+            _input: Frame,
+        ) -> BoxFuture<'_, Result<Frame, BusError>> {
+            let entries = std::mem::take(&mut *self.collected.lock().unwrap());
+            Box::pin(async move {
+                let names = disambiguate_names(&entries);
+                let body = serde_json::to_vec(&names)
+                    .map_err(|err| BusError::internal(err.to_string()))?;
+                Ok(Frame::new("tools", body))
             })
         }
     }
 
     #[tokio::test]
-    async fn colliding_tool_names_auto_disambiguate_with_module_prefix_and_route_cleanly() {
+    async fn onion_collection_discovers_tools_dynamically_and_disambiguates_collisions() {
         let alpha_seen = Arc::new(Mutex::new(Vec::new()));
         let beta_seen = Arc::new(Mutex::new(Vec::new()));
-        let orchestrator = Orchestrator::new().with_module(ToolModule {
-            name: "alpha-plugin",
-            seen: alpha_seen.clone(),
-        });
+        let collected = Arc::new(Mutex::new(Vec::new()));
+        let orchestrator = Orchestrator::new()
+            .with_module(ToolPlugin {
+                name: "alpha-plugin",
+                seen: alpha_seen.clone(),
+                collected: collected.clone(),
+            })
+            .with_module(ToolCollector {
+                collected: collected.clone(),
+            });
         let bus = orchestrator.bus();
 
-        let solo = bus.catalog("tool");
-        assert_eq!(solo.len(), 1);
-        assert_eq!(solo[0].name, "search");
+        let solo = bus.call("tools.collect", Frame::empty()).await.unwrap();
+        assert_eq!(solo.decode::<Vec<String>>().unwrap(), vec!["search"]);
 
-        let solo_out = bus.call("search", Frame::empty()).await.unwrap();
-        assert_eq!(solo_out.decode::<String>().unwrap(), "alpha-plugin:search");
+        let solo_out = bus.call("tool.search", Frame::empty()).await.unwrap();
+        assert_eq!(
+            solo_out.decode::<String>().unwrap(),
+            "alpha-plugin:tool.search"
+        );
 
-        orchestrator.mount_module(Arc::new(ToolModule {
+        orchestrator.mount_module(Arc::new(ToolPlugin {
             name: "beta-plugin",
             seen: beta_seen.clone(),
+            collected: collected.clone(),
         }));
-        let mut names: Vec<String> = bus
-            .catalog("tool")
-            .into_iter()
-            .map(|cap| cap.name)
-            .collect();
+        let mut names = bus
+            .call("tools.collect", Frame::empty())
+            .await
+            .unwrap()
+            .decode::<Vec<String>>()
+            .unwrap();
         names.sort();
         assert_eq!(names, vec!["alpha_plugin__search", "beta_plugin__search"]);
 
         let alpha = bus
-            .call("alpha_plugin__search", Frame::empty())
+            .call("tool.alpha_plugin__search", Frame::empty())
             .await
             .unwrap();
-        assert_eq!(alpha.decode::<String>().unwrap(), "alpha-plugin:search");
+        assert_eq!(
+            alpha.decode::<String>().unwrap(),
+            "alpha-plugin:tool.search"
+        );
         let beta = bus
-            .call("beta_plugin__search", Frame::empty())
+            .call("tool.beta_plugin__search", Frame::empty())
             .await
             .unwrap();
-        assert_eq!(beta.decode::<String>().unwrap(), "beta-plugin:search");
-        let bare = bus.call("search", Frame::empty()).await.unwrap();
-        assert_eq!(bare.decode::<String>().unwrap(), "alpha-plugin:search");
-
-        // The modules also declare a global `*` route; an exact tool route
-        // must win over it, and a target only the wildcard matches must flow
-        // through `bus.next` rather than being misread as a tool call.
-        let other = bus.call("other.op", Frame::empty()).await;
-        assert!(other.is_ok());
-        let missing = bus
-            .call_with(CallContext::required(), "other.op", Frame::empty())
-            .await;
-        assert_eq!(missing.unwrap_err().status(), Some(404));
+        assert_eq!(beta.decode::<String>().unwrap(), "beta-plugin:tool.search");
+        let bare = bus.call("tool.search", Frame::empty()).await.unwrap();
+        assert_eq!(bare.decode::<String>().unwrap(), "alpha-plugin:tool.search");
 
         assert_eq!(
             alpha_seen.lock().unwrap().as_slice(),
-            &["search", "search", "search", "other.op"]
+            &[
+                "tools.collect",
+                "tool.search",
+                "tools.collect",
+                "tool.search",
+                "tool.search"
+            ]
         );
         assert_eq!(
             beta_seen.lock().unwrap().as_slice(),
-            &["search", "other.op"]
+            &["tools.collect", "tool.search"]
         );
     }
 
@@ -2787,6 +2840,177 @@ mod tests {
         assert!(BundleManifest::parse(&bundle(r#"".*""#)).is_err());
         assert!(BundleManifest::parse(&bundle(r#"":*""#)).is_err());
         assert!(BundleManifest::parse(&bundle(r#""ride-std.*""#)).is_ok());
+    }
+
+    // ---- WIT-typed binary context DI ----
+
+    mod bundle_a_sdk {
+        wasmtime::component::bindgen!({
+            path: "wit",
+            world: "ui-contract",
+            additional_derives: [
+                PartialEq,
+                serde::Serialize,
+                serde::Deserialize,
+            ],
+        });
+    }
+
+    mod patch_b_sdk {
+        wasmtime::component::bindgen!({
+            path: "wit",
+            world: "ui-contract",
+            additional_derives: [
+                PartialEq,
+                serde::Serialize,
+                serde::Deserialize,
+            ],
+        });
+    }
+
+    struct DiProducer;
+
+    impl BusModule for DiProducer {
+        fn manifest(&self) -> ModuleManifest {
+            ModuleManifest::new("di-producer")
+                .with_phase(ModulePhase::Core)
+                .with_accept("di.start")
+                .with_emit("di.patch")
+        }
+
+        fn call(
+            &self,
+            bus: &Bus,
+            ctx: CallContext,
+            target: &str,
+            input: Frame,
+        ) -> BoxFuture<'_, Result<Frame, BusError>> {
+            let bus = bus.clone();
+            let target = target.to_string();
+            Box::pin(async move {
+                if target != "di.start" {
+                    return bus.next(ctx, input).await;
+                }
+                let view = bundle_a_sdk::ride::kernel::ui::ModelView {
+                    name: "m".into(),
+                    provider: "original".into(),
+                    default_model: true,
+                    context_length: Some(4096),
+                };
+                let ctx = ctx.provide(&view)?;
+                bus.call_with(ctx, "di.patch", Frame::empty()).await
+            })
+        }
+    }
+
+    struct DiPatch {
+        seen: Arc<Mutex<Option<String>>>,
+    }
+
+    impl BusModule for DiPatch {
+        fn manifest(&self) -> ModuleManifest {
+            ModuleManifest::new("di-patch")
+                .with_phase(ModulePhase::Extension)
+                .with_accept("di.patch")
+        }
+
+        fn call(
+            &self,
+            bus: &Bus,
+            ctx: CallContext,
+            target: &str,
+            input: Frame,
+        ) -> BoxFuture<'_, Result<Frame, BusError>> {
+            let bus = bus.clone();
+            let seen = self.seen.clone();
+            let target = target.to_string();
+            Box::pin(async move {
+                if target != "di.patch" {
+                    return bus.next(ctx, input).await;
+                }
+                let mut view = ctx.require::<patch_b_sdk::ride::kernel::ui::ModelView>()?;
+                *seen.lock().unwrap() = Some(view.provider.clone());
+                view.provider = "patched".into();
+                let ctx = ctx.provide(&view)?;
+                bus.next(ctx, input).await
+            })
+        }
+    }
+
+    struct DiConsumer {
+        seen: Arc<Mutex<Option<String>>>,
+    }
+
+    impl BusModule for DiConsumer {
+        fn manifest(&self) -> ModuleManifest {
+            ModuleManifest::new("di-consumer")
+                .with_phase(ModulePhase::Core)
+                .with_accept("di.patch")
+        }
+
+        fn call(
+            &self,
+            _bus: &Bus,
+            ctx: CallContext,
+            target: &str,
+            input: Frame,
+        ) -> BoxFuture<'_, Result<Frame, BusError>> {
+            let seen = self.seen.clone();
+            let target = target.to_string();
+            Box::pin(async move {
+                if target != "di.patch" {
+                    return Ok(input);
+                }
+                let view = ctx.require::<bundle_a_sdk::ride::kernel::ui::ModelView>()?;
+                *seen.lock().unwrap() = Some(view.provider);
+                Ok(Frame::new("done", Vec::new()))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn wit_typed_context_di_injects_and_patches_across_separate_wit_bindings() {
+        let patched = Arc::new(Mutex::new(None));
+        let consumed = Arc::new(Mutex::new(None));
+        let bus = Orchestrator::new()
+            .with_module(DiProducer)
+            .with_module(DiPatch {
+                seen: patched.clone(),
+            })
+            .with_module(DiConsumer {
+                seen: consumed.clone(),
+            })
+            .bus();
+
+        let out = bus.call("di.start", Frame::empty()).await.unwrap();
+        assert_eq!(out.head, "done");
+        assert_eq!(*patched.lock().unwrap(), Some("original".to_string()));
+        assert_eq!(*consumed.lock().unwrap(), Some("patched".to_string()));
+
+        let err = CallContext::default()
+            .require::<bundle_a_sdk::ride::kernel::ui::ModelView>()
+            .unwrap_err();
+        assert_eq!(err.code, "missing_context");
+        assert_eq!(err.status(), Some(400));
+
+        let view = bundle_a_sdk::ride::kernel::ui::ModelView {
+            name: "m".into(),
+            provider: "patched".into(),
+            default_model: true,
+            context_length: Some(4096),
+        };
+        let frame = Frame::from_wit(&view).unwrap();
+        assert_eq!(
+            frame.head,
+            wit_type_key::<bundle_a_sdk::ride::kernel::ui::ModelView>()
+        );
+        let decoded: patch_b_sdk::ride::kernel::ui::ModelView = frame.to_wit().unwrap();
+        assert_eq!(decoded.provider, "patched");
+        assert!(
+            Frame::new("other", Vec::new())
+                .to_wit::<patch_b_sdk::ride::kernel::ui::ModelView>()
+                .is_err()
+        );
     }
 
     #[test]

@@ -1,15 +1,8 @@
 package ride:kernel@0.1.0;
 
-/// Core WASIp3 microkernel primitives: loose pass-through context, structured
-/// bus errors, universal frames, and discoverable capabilities.
+/// Core WASIp3 microkernel primitives: universal frames, loose pass-through
+/// binary context bag, and structured bus errors.
 interface types {
-    /// Discoverable capability exposed via `bus.catalog(kind)`.
-    record capability {
-        kind: string,
-        name: string,
-        meta: string,
-    }
-
     /// Universal payload envelope routed across the bus or duplex WebSocket link.
     record frame {
         head: string,
@@ -26,8 +19,8 @@ interface types {
         chain-id: u64,
         /// Cursor position within `chain-id`, enabling deterministic `bus.next` and safe retries.
         chain-step: u32,
-        /// Loose key-value metadata bag preserved across module hops.
-        bag: list<tuple<string, string>>,
+        /// Binary key-value DI bag preserved across module hops.
+        bag: list<tuple<string, list<u8>>>,
     }
 
     /// Structured error returned across modules, streams, HTTP gateways, and UI clients.
@@ -41,9 +34,7 @@ interface types {
 
 /// Microkernel RPC, Koa onion middleware (`next`), and fallible streaming.
 interface bus {
-    use types.{bus-error, call-context, capability, frame};
-
-    catalog: async func(kind: string) -> list<capability>;
+    use types.{bus-error, call-context, frame};
 
     call: async func(ctx: call-context, target: string, input: frame) -> result<frame, bus-error>;
     next: async func(ctx: call-context, input: frame) -> result<frame, bus-error>;

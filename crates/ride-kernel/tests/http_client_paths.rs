@@ -320,7 +320,7 @@ async fn a_client_takes_over_when_the_daemon_hosting_its_home_stops() {
 #[tokio::test]
 async fn daemon_and_client_modules_sync_over_the_single_shared_link_socket() {
     use futures::future::BoxFuture;
-    use ride_kernel::{Bus, BusModule, CallContext, Capability, ModuleManifest};
+    use ride_kernel::{Bus, BusModule, CallContext, ModuleManifest};
     use std::sync::{Arc, Mutex};
 
     struct DaemonEchoModule;
@@ -328,7 +328,6 @@ async fn daemon_and_client_modules_sync_over_the_single_shared_link_socket() {
     impl BusModule for DaemonEchoModule {
         fn manifest(&self) -> ModuleManifest {
             ModuleManifest::new("daemon-echo")
-                .with_capability(Capability::sync("sync.echo"))
                 .with_accept("link.frame:client.ping")
                 .with_emit("link.frame:daemon.pong")
         }

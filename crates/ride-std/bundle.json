@@ -36,13 +36,11 @@
         "config.providers",
         "ai.configure",
         "ai.api_types",
-        "ai.provider.*"
-      ],
-      "provides": [
-        { "kind": "provider", "name": "ai.stream", "meta": "" },
-        { "kind": "provider", "name": "ai.openai_chat_complete", "meta": "" },
-        { "kind": "provider", "name": "ai.openai_responses", "meta": "" },
-        { "kind": "provider", "name": "ai.anthropic_messages", "meta": "" }
+        "ai.provider.*",
+        "ai.stream",
+        "ai.openai_chat_complete",
+        "ai.openai_responses",
+        "ai.anthropic_messages"
       ]
     },
     {

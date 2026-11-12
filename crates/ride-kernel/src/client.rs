@@ -437,7 +437,7 @@ impl KernelClient {
         }
     }
 
-    // ---- Static Capability & Auth Helpers (Executed inside ride_std.wasm) ----
+    // ---- Static metadata & Auth Helpers (Executed inside ride_std.wasm) ----
 
     pub fn meta() -> &'static ClientMeta {
         static META: OnceLock<ClientMeta> = OnceLock::new();

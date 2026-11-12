@@ -24,8 +24,8 @@ pub use host::{
 pub use wasm::{
     AgentView, AskAnswerView, AskOptionView, AskQuestionView, AttachmentInput, Bundle,
     BundleContext, BundleManifest, BundlePermissions, Bus, BusError, BusModule, CallContext,
-    Capability, ChatImage, ChatPart, ChatRow, DangerousPermission, Frame, InboxLine, MenuAnswer,
-    MenuItem, MenuKind, ModelView, ModuleManifest, ModulePhase, ModuleTarget, Orchestrator,
-    PROTOCOL_VERSION, ResourceSnapshot, RowSlot, SenderView, ViewSelector, WIT_DEFINITION,
-    WasmModule, WasmRuntime, WithdrawnView, bindings, ui_bindings,
+    ChatImage, ChatPart, ChatRow, DangerousPermission, Frame, InboxLine, MenuAnswer, MenuItem,
+    MenuKind, ModelView, ModuleManifest, ModulePhase, ModuleTarget, Orchestrator, PROTOCOL_VERSION,
+    ResourceSnapshot, RowSlot, SenderView, ViewSelector, WIT_DEFINITION, WasmModule, WasmRuntime,
+    WithdrawnView, bindings, disambiguate_names, ui_bindings, wit_type_key,
 };
