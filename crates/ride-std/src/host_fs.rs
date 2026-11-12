@@ -14,7 +14,7 @@ pub const HOST_ROOT: &str = "/host";
 pub const BUNDLE_ROOT: &str = "/bundle";
 
 /// The host directory behind this bundle's `/bundle` mount, as the host
-/// passed it to `workspace.open`.
+/// passed it to the `workspace.open` typed export.
 static BUNDLE_HOST_DIR: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);
 
 pub(crate) fn set_bundle_host_dir(dir: PathBuf) {

@@ -82,7 +82,7 @@ fn manifest(name: &str, phase: ModulePhase, listens: bool) -> ModuleManifest {
         .with_target(ModuleTarget::Kernel)
         .with_phase(phase);
     if listens {
-        manifest = manifest.with_listen("test:events/counter@0.1.0");
+        manifest = manifest.with_accept("test:events/counter@0.1.0");
     }
     manifest
 }
@@ -197,7 +197,7 @@ async fn boot_scans_and_mounts_external_wat_bundles() {
         std::fs::write(
             bundle.join("bundle.json"),
             format!(
-                r#"{{"name":"{name}","version":"0.1.0","protocol":"0.1.0","modules":[{{"name":"{name}","target":"kernel","wasm":"module.wat","phase":"{phase}","listens":["test:events/counter@0.1.0"]}}]}}"#
+                r#"{{"name":"{name}","version":"0.1.0","protocol":"0.1.0","modules":[{{"name":"{name}","target":"kernel","wasm":"module.wat","phase":"{phase}","accepts":["test:events/counter@0.1.0"]}}]}}"#
             ),
         )
         .unwrap();

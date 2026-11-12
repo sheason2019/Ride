@@ -147,43 +147,43 @@ pub enum Message {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Frame {
+pub enum DispatchFrame {
     OutputDelta(ToolOutputDelta),
     Done(Vec<ContentBlock>),
     Error(String),
 }
 
-impl Frame {
+impl DispatchFrame {
     pub fn is_terminal(&self) -> bool {
-        !matches!(self, Frame::OutputDelta(_))
+        !matches!(self, DispatchFrame::OutputDelta(_))
     }
 }
 
-impl From<ToolEvent> for Frame {
+impl From<ToolEvent> for DispatchFrame {
     fn from(event: ToolEvent) -> Self {
         match event {
-            ToolEvent::OutputDelta(delta) => Frame::OutputDelta(delta),
-            ToolEvent::Done(Ok(blocks)) => Frame::Done(blocks),
-            ToolEvent::Done(Err(err)) => Frame::Error(err.to_string()),
+            ToolEvent::OutputDelta(delta) => DispatchFrame::OutputDelta(delta),
+            ToolEvent::Done(Ok(blocks)) => DispatchFrame::Done(blocks),
+            ToolEvent::Done(Err(err)) => DispatchFrame::Error(err.to_string()),
         }
     }
 }
 
-impl From<Frame> for ToolEvent {
-    fn from(frame: Frame) -> Self {
+impl From<DispatchFrame> for ToolEvent {
+    fn from(frame: DispatchFrame) -> Self {
         match frame {
-            Frame::OutputDelta(delta) => ToolEvent::OutputDelta(delta),
-            Frame::Done(blocks) => ToolEvent::Done(Ok(blocks)),
-            Frame::Error(message) => ToolEvent::Done(Err(message.into())),
+            DispatchFrame::OutputDelta(delta) => ToolEvent::OutputDelta(delta),
+            DispatchFrame::Done(blocks) => ToolEvent::Done(Ok(blocks)),
+            DispatchFrame::Error(message) => ToolEvent::Done(Err(message.into())),
         }
     }
 }
 
-pub type FrameStream = BoxStream<'static, Frame>;
+pub type DispatchStream = BoxStream<'static, DispatchFrame>;
 
 pub(crate) async fn serve<C, F>(mut messages: impl Stream<Item = Message> + Unpin, carry: C)
 where
-    C: Fn(String, FrameStream) -> F,
+    C: Fn(String, DispatchStream) -> F,
     F: Future<Output = ()> + Send + 'static,
 {
     let mut running: HashMap<String, AbortGuard> = HashMap::new();
@@ -208,9 +208,9 @@ where
     }
 }
 
-pub(crate) fn run(call: Call, budget: Duration) -> FrameStream {
+pub(crate) fn run(call: Call, budget: Duration) -> DispatchStream {
     if cfg!(any(target_os = "android", target_os = "ios")) {
-        let unsupported = Frame::Error(format!(
+        let unsupported = DispatchFrame::Error(format!(
             "tool `{}` is not supported on {}",
             call.tool,
             std::env::consts::OS,
@@ -221,20 +221,20 @@ pub(crate) fn run(call: Call, budget: Duration) -> FrameStream {
     async_stream::stream! {
         let tools = dispatch_tools(&call.caller);
         let Some(tool) = tools.iter().find(|tool| tool.spec().name == call.tool) else {
-            yield Frame::Error(format!("this machine has no tool `{}`", call.tool));
+            yield DispatchFrame::Error(format!("this machine has no tool `{}`", call.tool));
             return;
         };
         let mut events = tool.call(call.input);
         loop {
             let remaining = budget.saturating_sub(started.elapsed());
             if remaining.is_zero() {
-                yield Frame::Error("timed out".into());
+                yield DispatchFrame::Error("timed out".into());
                 return;
             }
             let frame = match timeout(remaining, events.next()).await {
-                Ok(Some(event)) => Frame::from(event),
-                Ok(None) => Frame::Error("the tool ended without an answer".into()),
-                Err(()) => Frame::Error("timed out".into()),
+                Ok(Some(event)) => DispatchFrame::from(event),
+                Ok(None) => DispatchFrame::Error("the tool ended without an answer".into()),
+                Err(()) => DispatchFrame::Error("timed out".into()),
             };
             let terminal = frame.is_terminal();
             yield frame;

@@ -2,7 +2,7 @@
 //! `"sys.stdio"` capability and delivers inbound prompts to subscribed agents.
 
 use crate::ai::ContentBlock;
-use crate::rt::WireStdioRequest;
+use crate::ride::kernel::process;
 use crate::runtime::agent_runtime::{InboxItem, Sender, SenderInfo};
 use crate::runtime::config::SourceConfig;
 use crate::runtime::ride::Ride;
@@ -21,12 +21,12 @@ pub(super) async fn start(
     source: &SourceConfig,
     ride: Weak<Ride>,
 ) -> Result<BoxFuture<'static, ()>, String> {
-    let mut lines = crate::rt::stdio_stream(WireStdioRequest {
+    let mut lines = crate::rt::stdio_stream(process::StdioRequest {
         name: name.clone(),
         command: source.command.clone(),
         args: source.args.clone(),
-        env: source.env.clone(),
-        cwd: crate::host_fs::bundle_host_path(root),
+        env: source.env.clone().into_iter().collect(),
+        cwd: crate::host_fs::bundle_host_path(root).display().to_string(),
     })
     .await?;
 
@@ -34,10 +34,7 @@ pub(super) async fn start(
     let tips = source.tips.clone();
     Ok(Box::pin(async move {
         let mut dedup: VecDeque<String> = VecDeque::new();
-        while let Some(Ok(frame)) = lines.next().await {
-            let Ok(text) = String::from_utf8(frame.body) else {
-                continue;
-            };
+        while let Some(Ok(text)) = lines.next().await {
             let Ok(message): Result<Value, _> = serde_json::from_str(&text) else {
                 eprintln!("source `{name}`: unreadable line: {text}");
                 continue;

@@ -13,7 +13,7 @@ fn write_bundle(dir: &Path, name: &str, permissions: &str, modules: &[(&str, &st
         .iter()
         .map(|(module, accepts)| {
             format!(
-                r#"{{"name":"{module}","target":"kernel","wasm":"ride_std.wasm","phase":"core","events":["ride:std/before-turn@0.1.0","ride:std/before-tool@0.1.0"],"accepts":{accepts}}}"#
+                r#"{{"name":"{module}","target":"kernel","wasm":"ride_std.wasm","phase":"core","emits":["ride:std/before-turn@0.1.0","ride:std/before-tool@0.1.0"],"accepts":{accepts}}}"#
             )
         })
         .collect();
@@ -50,15 +50,15 @@ async fn bundle_manifest_shares_one_sandbox_and_grants_only_declared_permissions
         "sandbox-a",
         "",
         &[
-            ("alpha", r#"["workspace.open"]"#),
-            ("beta", r#"["workspace.open"]"#),
+            ("alpha", r#"["ride:kernel/workspace@0.1.0"]"#),
+            ("beta", r#"["ride:kernel/workspace@0.1.0"]"#),
         ],
     );
     write_bundle(
         &dir_b,
         "sandbox-b",
         r#""host_fs", "host_exec", "host_env", "host_net""#,
-        &[("gamma", r#"["workspace.open"]"#)],
+        &[("gamma", r#"["ride:kernel/workspace@0.1.0"]"#)],
     );
 
     let runtime = WasmRuntime::new().expect("wasmtime 50 runtime initializes");

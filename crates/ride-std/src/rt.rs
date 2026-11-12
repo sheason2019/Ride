@@ -1,57 +1,15 @@
 //! Pure WIT-backed async runtime, timers, wire envelopes, and host capability
 //! calls inside `ride_std.wasm` (zero native-mode compatibility shims).
 
-use crate::Frame;
 pub use crate::ResourceSnapshot;
 use crate::ride::kernel::{process, sys};
 use futures::FutureExt;
 use futures::future::{AbortHandle, Abortable, BoxFuture, Either};
 use futures::stream::{BoxStream, FuturesUnordered, StreamExt};
-use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use std::future::Future;
-use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::time::Duration;
 use tokio::sync::mpsc;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WireWsOpen {
-    pub conn_id: String,
-    pub path: String,
-    pub query: String,
-    pub headers: Vec<(String, String)>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WireWsConnect {
-    pub url: String,
-    pub headers: Vec<(String, String)>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WireSysEnv {
-    pub cwd: String,
-    pub os: String,
-    pub arch: String,
-    pub machine_code: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WireBashRequest {
-    pub command: String,
-    pub timeout_ms: u64,
-    pub cwd: Option<PathBuf>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WireStdioRequest {
-    pub name: String,
-    pub command: String,
-    pub args: Vec<String>,
-    pub env: BTreeMap<String, String>,
-    pub cwd: PathBuf,
-}
 
 #[derive(Clone, Debug)]
 pub struct AbortGuard {
@@ -142,44 +100,25 @@ where
     }
 }
 
-pub fn bash_stream(req: WireBashRequest) -> BoxStream<'static, Result<Frame, String>> {
+pub fn bash_stream(
+    req: process::BashRequest,
+) -> BoxStream<'static, Result<process::BashEvent, String>> {
     Box::pin(async_stream::try_stream! {
-        let mut reader = process::bash(process::BashRequest {
-            command: req.command,
-            timeout_ms: req.timeout_ms,
-            cwd: req.cwd.map(|cwd| cwd.display().to_string()),
-        })
-        .await
-        .map_err(|err| err.message)?;
+        let mut reader = process::bash(req).await.map_err(|err| err.message)?;
         while let Some(event) = reader.next().await {
-            match event {
-                process::BashEvent::Stdout(text) => yield Frame::new("stdout", text.into_bytes()),
-                process::BashEvent::Stderr(text) => yield Frame::new("stderr", text.into_bytes()),
-                process::BashEvent::Exit(code) => {
-                    yield Frame::new("exit", code.to_string().into_bytes())
-                }
-                process::BashEvent::Cut => yield Frame::new("cut", b"-1".to_vec()),
-            }
+            yield event;
         }
     })
 }
 
 pub async fn stdio_stream(
-    req: WireStdioRequest,
-) -> Result<BoxStream<'static, Result<Frame, String>>, String> {
-    let mut reader = process::stdio(process::StdioRequest {
-        name: req.name,
-        command: req.command,
-        args: req.args,
-        env: req.env.into_iter().collect(),
-        cwd: req.cwd.display().to_string(),
-    })
-    .await
-    .map_err(|err| err.message)?;
+    req: process::StdioRequest,
+) -> Result<BoxStream<'static, Result<String, String>>, String> {
+    let mut reader = process::stdio(req).await.map_err(|err| err.message)?;
     let stream = async_stream::stream! {
         while let Some(item) = reader.next().await {
             match item {
-                Ok(line) => yield Ok(Frame::new("line", line.into_bytes())),
+                Ok(line) => yield Ok(line),
                 Err(err) => yield Err(err.message),
             }
         }

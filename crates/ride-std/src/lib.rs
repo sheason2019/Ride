@@ -16,9 +16,6 @@ mod wasm_server;
 
 pub const PROTOCOL_VERSION: &str = "0.1.0";
 
-/// The context key that asks the bus to refuse an unhandled message.
-pub const REQUIRE_HANDLED_KEY: &str = "bus.require_handled";
-
 pub use ai::{
     ApiType, AuthStyle, ContentBlock, Effort, FinishReason, ImageSource, ModelConfig,
     ProviderConfig, Role, Thinking, ToolCall, ToolCallArgument, ToolCallStart, ToolResult,
@@ -49,6 +46,7 @@ wit_bindgen::generate!({
     ],
 });
 
+pub use ride::kernel::types::BusError;
 pub use ride::kernel::ui::{
     AgentView, AskAnswerView, AskOptionView, AskQuestionView, AttachmentInput, ChatImage, ChatPart,
     ChatRow, InboxLine, MenuAnswer, MenuItem, MenuKind, ModelView, ResourceSnapshot, RowSlot,
@@ -123,55 +121,6 @@ impl From<String> for BusError {
 impl From<&str> for BusError {
     fn from(message: &str) -> Self {
         Self::internal(message)
-    }
-}
-
-impl Default for CallContext {
-    fn default() -> Self {
-        Self {
-            trace_id: String::new(),
-            caller: String::new(),
-            chain_id: 0,
-            chain_step: 0,
-            bag: Vec::new(),
-        }
-    }
-}
-
-impl CallContext {
-    pub fn get(&self, key: &str) -> Option<&str> {
-        self.bag
-            .iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| v.as_str())
-    }
-
-    pub fn set(&mut self, key: impl Into<String>, val: impl Into<String>) {
-        let key = key.into();
-        let val = val.into();
-        if let Some(entry) = self.bag.iter_mut().find(|(k, _)| *k == key) {
-            entry.1 = val;
-        } else {
-            self.bag.push((key, val));
-        }
-    }
-
-    pub fn with(mut self, key: impl Into<String>, val: impl Into<String>) -> Self {
-        self.set(key, val);
-        self
-    }
-
-    pub fn required() -> Self {
-        Self::default().require_handled()
-    }
-
-    pub fn require_handled(mut self) -> Self {
-        self.set(REQUIRE_HANDLED_KEY, "true");
-        self
-    }
-
-    pub fn requires_handled(&self) -> bool {
-        self.get(REQUIRE_HANDLED_KEY) == Some("true")
     }
 }
 
@@ -256,68 +205,6 @@ impl Default for ChatRow {
     }
 }
 
-impl Default for Frame {
-    fn default() -> Self {
-        Self {
-            head: String::new(),
-            body: Vec::new(),
-        }
-    }
-}
-
-impl Frame {
-    pub fn empty() -> Self {
-        Self::default()
-    }
-
-    pub fn new(head: impl Into<String>, body: impl Into<Vec<u8>>) -> Self {
-        Self {
-            head: head.into(),
-            body: body.into(),
-        }
-    }
-
-    pub fn json<T: serde::Serialize>(head: impl Into<String>, value: &T) -> Result<Self, BusError> {
-        let body = serde_json::to_vec(value).map_err(|err| BusError::internal(err.to_string()))?;
-        Ok(Self {
-            head: head.into(),
-            body,
-        })
-    }
-
-    pub fn decode<T: serde::de::DeserializeOwned>(&self) -> Result<SelfType<T>, BusError> {
-        serde_json::from_slice(&self.body).map_err(|err| BusError::internal(err.to_string()))
-    }
-}
-
-type SelfType<T> = T;
-
 pub struct StdComponent;
-
-impl Guest for StdComponent {
-    async fn call(ctx: CallContext, target: String, input: Frame) -> Result<Frame, BusError> {
-        if target == "__ride_pump" {
-            crate::rt::pump_forever().await;
-            return Ok(Frame::empty());
-        }
-        if target.starts_with("client.") {
-            wasm_client::handle_call(target, input).await
-        } else {
-            wasm_server::handle_call(ctx, target, input).await
-        }
-    }
-
-    async fn open(
-        _ctx: CallContext,
-        target: String,
-        input: Frame,
-    ) -> Result<wit_bindgen::StreamReader<Result<Frame, BusError>>, BusError> {
-        if target.starts_with("client.") {
-            wasm_client::handle_open(target, input).await
-        } else {
-            wasm_server::handle_open(target, input).await
-        }
-    }
-}
 
 export!(StdComponent);

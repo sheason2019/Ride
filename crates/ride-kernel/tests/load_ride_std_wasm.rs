@@ -41,7 +41,7 @@ impl BusModule for PolicyPatch {
     fn manifest(&self) -> ModuleManifest {
         ModuleManifest::new("policy-patch")
             .with_phase(ModulePhase::Intercept)
-            .with_listens(["ride:std/before-turn@0.1.0", "ride:std/before-tool@0.1.0"])
+            .with_accepts(["ride:std/before-turn@0.1.0", "ride:std/before-tool@0.1.0"])
     }
 
     fn event_schema(&self) -> EventSchema {
@@ -253,11 +253,20 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         manifest
             .accepts
             .iter()
-            .any(|route| route == "workspace.open")
+            .any(|route| route == "ride:kernel/workspace@0.1.0")
     );
-    assert!(manifest.accepts.iter().any(|route| route == "http.handle"));
-    assert!(manifest.accepts.iter().any(|route| route == "http.ws"));
-    assert!(manifest.accepts.iter().any(|target| target == "ai.stream"));
+    assert!(
+        manifest
+            .accepts
+            .iter()
+            .any(|route| route == "ride:kernel/http-gateway@0.1.0")
+    );
+    assert!(
+        manifest
+            .accepts
+            .iter()
+            .any(|route| route == "ride:kernel/ws-gateway@0.1.0")
+    );
 
     let base_events = module.event_schema();
     let patch_schema = EventSchema {

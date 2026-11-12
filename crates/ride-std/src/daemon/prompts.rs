@@ -28,7 +28,7 @@ use uuid::Uuid;
 /// word that says the opening is over.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum Frame {
+pub enum SyncFrame {
     /// One update of the conversation, as the document's own bytes, base64.
     Update { update: String },
     /// The opening is over: what follows is only what moves. Carries the
@@ -368,7 +368,7 @@ pub(crate) async fn ws_stream(
         let Some(pieces) = pieces else { return };
         for piece in pieces {
             if !piece.is_empty()
-                && let Ok(text) = serde_json::to_string(&Frame::Update {
+                && let Ok(text) = serde_json::to_string(&SyncFrame::Update {
                     update: encode(&piece),
                 })
             {
@@ -376,14 +376,14 @@ pub(crate) async fn ws_stream(
             }
         }
         let Some(vv) = encode_vv(&since) else { return };
-        if let Ok(ready_text) = serde_json::to_string(&Frame::Ready { vv }) {
+        if let Ok(ready_text) = serde_json::to_string(&SyncFrame::Ready { vv }) {
             yield ready_text;
         }
         loop {
             tokio::select! {
                 incoming = inbound.recv() => {
                     let Some(text) = incoming else { break };
-                    let Ok(Frame::Update { update }) = serde_json::from_str(&text) else {
+                    let Ok(SyncFrame::Update { update }) = serde_json::from_str(&text) else {
                         continue;
                     };
                     let Ok(bytes) = decode(&update) else { continue };
@@ -408,7 +408,7 @@ pub(crate) async fn ws_stream(
                     if bytes.is_empty() {
                         continue;
                     }
-                    if let Ok(text) = serde_json::to_string(&Frame::Update {
+                    if let Ok(text) = serde_json::to_string(&SyncFrame::Update {
                         update: encode(&bytes),
                     }) {
                         yield text;
@@ -1297,7 +1297,7 @@ impl Prompts {
 
     /// Sends `bytes` as an `Update` frame over the active conversation socket.
     pub(crate) async fn write_update(&self, bytes: &[u8]) -> bool {
-        let Ok(text) = serde_json::to_string(&Frame::Update {
+        let Ok(text) = serde_json::to_string(&SyncFrame::Update {
             update: encode(bytes),
         }) else {
             return false;
@@ -1312,7 +1312,7 @@ impl Prompts {
 
     /// The agent's stream: the live state, the ops this copy lacks, `ready`,
     /// and a frame for every change after.
-    pub fn events(&self, agent_id: &str) -> SseStream<Frame> {
+    pub fn events(&self, agent_id: &str) -> SseStream<SyncFrame> {
         let prompts = self.clone();
         let agent_id = agent_id.to_string();
         self.session.live_duplex(move || {

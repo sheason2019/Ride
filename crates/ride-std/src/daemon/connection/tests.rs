@@ -9,7 +9,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use super::run;
 use super::serve_own_client;
 use super::server::{Attachment, UnknownTask};
-use super::{Call, Frame, FrameStream, Machines, Message, Request};
+use super::{Call, DispatchFrame, DispatchStream, Machines, Message, Request};
 
 fn bash(command: &str) -> Call {
     Call {
@@ -38,21 +38,21 @@ fn machine(
     machines.attach(connect_id, Some(machine), "/work", "linux", "x86_64")
 }
 
-fn stdout(text: &str) -> Frame {
-    Frame::OutputDelta(ToolOutputDelta::Stdout(text.into()))
+fn stdout(text: &str) -> DispatchFrame {
+    DispatchFrame::OutputDelta(ToolOutputDelta::Stdout(text.into()))
 }
 
-fn done() -> Frame {
-    Frame::Done(vec![ContentBlock::Text { text: "ok".into() }])
+fn done() -> DispatchFrame {
+    DispatchFrame::Done(vec![ContentBlock::Text { text: "ok".into() }])
 }
 
 /// A call's frames, folded: its stdout, and how it ended.
-async fn settle(mut frames: FrameStream) -> (String, Frame) {
+async fn settle(mut frames: DispatchStream) -> (String, DispatchFrame) {
     let mut out = String::new();
     while let Some(frame) = frames.next().await {
         match frame {
-            Frame::OutputDelta(ToolOutputDelta::Stdout(text)) => out.push_str(&text),
-            Frame::OutputDelta(ToolOutputDelta::Stderr(_)) => {}
+            DispatchFrame::OutputDelta(ToolOutputDelta::Stdout(text)) => out.push_str(&text),
+            DispatchFrame::OutputDelta(ToolOutputDelta::Stderr(_)) => {}
             terminal => return (out, terminal),
         }
     }
@@ -123,7 +123,7 @@ async fn a_call_to_a_connection_that_is_not_live_fails_by_its_id() {
     let frames = machines.dispatch("c9", bash("echo hi"), Duration::from_secs(1));
     let (_, end) = settle(frames).await;
     assert!(
-        matches!(&end, Frame::Error(e) if e.contains("c9")),
+        matches!(&end, DispatchFrame::Error(e) if e.contains("c9")),
         "{end:?}"
     );
 }
@@ -167,7 +167,10 @@ async fn a_call_past_its_budget_times_out_and_is_cancelled() {
     let started = Instant::now();
     let (out, end) = caller.await.unwrap();
     assert_eq!(out, "y\n");
-    assert_eq!(end, Frame::Error("dispatch timed out after 300ms".into()));
+    assert_eq!(
+        end,
+        DispatchFrame::Error("dispatch timed out after 300ms".into())
+    );
     assert!(started.elapsed() < Duration::from_secs(5));
     assert_eq!(next_cancel(&mut inbox).await, request.task_id);
     assert!(matches!(
@@ -203,7 +206,7 @@ async fn closing_the_feed_fails_the_calls_it_carried() {
     drop(feed);
 
     let (_, end) = caller.await.unwrap();
-    assert_eq!(end, Frame::Error("connection closed".into()));
+    assert_eq!(end, DispatchFrame::Error("connection closed".into()));
     assert!(
         tokio::time::timeout(Duration::from_secs(5), inbox.recv())
             .await
@@ -284,13 +287,13 @@ async fn a_connection_that_is_gone_fails_by_its_id() {
     assert!(machines.list().is_empty());
     let (_, end) = settle(machines.dispatch("c1", bash("echo hi"), Duration::from_secs(1))).await;
     assert!(
-        matches!(&end, Frame::Error(e) if e.contains("c1")),
+        matches!(&end, DispatchFrame::Error(e) if e.contains("c1")),
         "{end:?}"
     );
     // The machine alone names no place to run.
     let (_, end) = settle(machines.dispatch("m1", bash("echo hi"), Duration::from_secs(1))).await;
     assert!(
-        matches!(&end, Frame::Error(_)),
+        matches!(&end, DispatchFrame::Error(_)),
         "a machine is not a connection: {end:?}"
     );
 }
@@ -310,7 +313,7 @@ async fn a_call_runs_the_tool_through_a_hosted_client() {
     let frames = machines.dispatch("c1", bash("echo hello"), Duration::from_secs(5));
     let (out, end) = settle(frames).await;
     assert!(out.contains("hello"));
-    assert!(matches!(end, Frame::Done(_)), "{end:?}");
+    assert!(matches!(end, DispatchFrame::Done(_)), "{end:?}");
 }
 
 #[tokio::test]
@@ -319,7 +322,7 @@ async fn a_tool_the_machine_lacks_fails_by_name() {
     call.tool = "list_agents".into();
     let (_, end) = settle(run(call, Duration::from_secs(5))).await;
     assert!(
-        matches!(&end, Frame::Error(e) if e.contains("list_agents")),
+        matches!(&end, DispatchFrame::Error(e) if e.contains("list_agents")),
         "{end:?}"
     );
 }
@@ -386,7 +389,7 @@ async fn the_daemon_serves_itself_as_one_machine_among_the_others() {
     // process, through the feed the daemon holds for itself.
     let (out, ended) = settle(machines.dispatch("c-server", bash("echo hi"), BUDGET)).await;
     assert!(out.contains("hi"), "{out:?} {ended:?}");
-    assert!(matches!(ended, Frame::Done(_)), "{ended:?}");
+    assert!(matches!(ended, DispatchFrame::Done(_)), "{ended:?}");
 
     drop(own);
     assert!(machines.list().is_empty());

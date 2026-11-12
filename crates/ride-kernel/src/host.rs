@@ -5,14 +5,13 @@
 //! access to TCP sockets or child processes; outbound HTTP is mediated by the
 //! `wasi:http` hooks. [`KernelHost`] mounts [`WsHostModule`] and
 //! [`SysHostModule`] onto the kernel [`Bus`] and bridges inbound Axum
-//! HTTP/WebSocket traffic onto `"http.handle"` and `"http.ws"`.
+//! HTTP/WebSocket traffic onto the typed `http-gateway` and `ws-gateway`.
 
 use crate::auth::{AuthGate, AuthReply, ClientCredential};
 pub use crate::wasm::ResourceSnapshot;
 use crate::wasm::{
-    BundleContext, BundleManifest, Bus, BusError, BusModule, CallContext, DangerousPermission,
-    Frame, ModuleManifest, ModulePhase, ModuleTarget, Orchestrator, WasmRuntime, http_gateway,
-    workspace, ws_gateway,
+    BundleContext, BundleManifest, BusError, ModuleManifest, ModuleTarget, Orchestrator,
+    WasmRuntime, http_gateway, workspace, ws_gateway,
 };
 use axum::Router;
 use axum::body::Body;
@@ -21,7 +20,6 @@ use axum::extract::{FromRequestParts, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use fs2::FileExt;
-use futures::future::BoxFuture;
 use futures::stream::{BoxStream, StreamExt};
 use futures::{SinkExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
@@ -110,92 +108,26 @@ pub fn resource_line(
     )
 }
 
-// ---- Wire payloads shared over the kernel Bus ----
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WireHttpRequest {
-    pub method: String,
-    pub path: String,
-    pub query: String,
-    pub headers: Vec<(String, String)>,
-    pub body_b64: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WireHttpResponse {
-    pub status: u16,
-    pub headers: Vec<(String, String)>,
-    pub body_b64: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WireWsOpen {
-    pub conn_id: String,
-    pub path: String,
-    pub query: String,
-    pub headers: Vec<(String, String)>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WireWsConnect {
-    pub url: String,
-    pub headers: Vec<(String, String)>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WireSysEnv {
-    pub cwd: String,
-    pub os: String,
-    pub arch: String,
-    pub machine_code: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WireBashRequest {
-    pub command: String,
-    pub timeout_ms: u64,
-    pub cwd: Option<PathBuf>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WireStdioRequest {
-    pub name: String,
-    pub command: String,
-    pub args: Vec<String>,
-    pub env: std::collections::BTreeMap<String, String>,
-    pub cwd: PathBuf,
-}
-
-// ---- Outbound WebSocket Host Module ----
+// ---- Outbound WebSocket Host ----
 
 type WsOutbounds = Arc<Mutex<std::collections::HashMap<String, mpsc::Sender<String>>>>;
 
 #[derive(Clone)]
-pub struct WsHostModule {
-    target: ModuleTarget,
+pub struct WsHost {
     socket: ClientSocket,
     ws_outbounds: WsOutbounds,
     auth: Option<ClientCredential>,
 }
 
-impl Default for WsHostModule {
+impl Default for WsHost {
     fn default() -> Self {
-        Self::new()
+        Self::new(None)
     }
 }
 
-impl WsHostModule {
-    pub fn new() -> Self {
-        Self::for_target(ModuleTarget::Kernel, None)
-    }
-
-    pub fn for_client(auth: ClientCredential) -> Self {
-        Self::for_target(ModuleTarget::Client, Some(auth))
-    }
-
-    pub fn for_target(target: ModuleTarget, auth: Option<ClientCredential>) -> Self {
+impl WsHost {
+    pub fn new(auth: Option<ClientCredential>) -> Self {
         Self {
-            target,
             socket: ClientSocket::new(),
             ws_outbounds: Arc::default(),
             auth,
@@ -226,306 +158,76 @@ impl WsHostModule {
         ));
         Ok(())
     }
-}
 
-impl BusModule for WsHostModule {
-    fn manifest(&self) -> ModuleManifest {
-        ModuleManifest::new("ride-kernel-ws")
-            .with_target(self.target)
-            .with_phase(ModulePhase::Core)
-            .with_accepts(["ws.open", "ws.send", "ws.close"])
-    }
-
-    fn call(
+    pub async fn open(
         &self,
-        _bus: &Bus,
-        _ctx: CallContext,
-        target: &str,
-        input: Frame,
-    ) -> BoxFuture<'_, Result<Frame, BusError>> {
-        let ws_outbounds = self.ws_outbounds.clone();
-        let target = target.to_string();
-        Box::pin(async move {
-            match target.as_str() {
-                "ws.send" => {
-                    let tx = ws_outbounds
-                        .lock()
-                        .expect("ws_outbounds lock")
-                        .get(&input.head)
-                        .cloned();
-                    let Some(tx) = tx else {
-                        return Err("socket closed".into());
-                    };
-                    let text = String::from_utf8(input.body).map_err(|e| e.to_string())?;
-                    tx.try_send(text)
-                        .map_err(|_| "socket send buffer full or closed".to_string())?;
-                    Ok(Frame::empty())
-                }
-                "ws.close" => {
-                    ws_outbounds
-                        .lock()
-                        .expect("ws_outbounds lock")
-                        .remove(&input.head);
-                    Ok(Frame::empty())
-                }
-                other => Err(BusError::not_found(format!(
-                    "unknown ws host service `{other}`"
-                ))),
-            }
-        })
-    }
-
-    fn open(
-        &self,
-        _bus: &Bus,
-        _ctx: CallContext,
-        target: &str,
-        input: Frame,
-    ) -> BoxFuture<'_, Result<BoxStream<'static, Result<Frame, BusError>>, BusError>> {
-        let socket = self.socket.clone();
-        let ws_outbounds = self.ws_outbounds.clone();
-        let auth = self.auth.clone();
-        let target = target.to_string();
-        Box::pin(async move {
-            match target.as_str() {
-                "ws.open" => {
-                    let mut req: WireWsConnect = input.decode()?;
-                    Self::authorize(&auth, &mut req.headers)?;
-                    let (mut inbound, egress) = socket
-                        .connect_ws(&req.url, &req.headers)
-                        .await
-                        .map_err(|(status, msg)| match status {
-                            Some(code) => BusError::new("http", msg).with_status(code),
-                            None => BusError::internal(msg),
-                        })?;
-                    let ws_id = Uuid::new_v4().to_string();
-                    ws_outbounds
-                        .lock()
-                        .expect("ws_outbounds lock")
-                        .insert(ws_id.clone(), egress);
-                    struct WsDropGuard {
-                        id: String,
-                        map: WsOutbounds,
-                    }
-                    impl Drop for WsDropGuard {
-                        fn drop(&mut self) {
-                            self.map.lock().expect("ws_outbounds lock").remove(&self.id);
-                        }
-                    }
-                    let guard = WsDropGuard {
-                        id: ws_id.clone(),
-                        map: ws_outbounds,
-                    };
-                    let stream = async_stream::stream! {
-                        let _guard = guard;
-                        yield Ok(Frame::new("open", ws_id.into_bytes()));
-                        while let Some(item) = inbound.next().await {
-                            match item {
-                                Ok(text) => yield Ok(Frame::new("text", text.into_bytes())),
-                                Err(err) => {
-                                    yield Ok(Frame::new("err", err.into_bytes()));
-                                    break;
-                                }
-                            }
-                        }
-                    };
-                    Ok(Box::pin(stream) as BoxStream<'static, Result<Frame, BusError>>)
-                }
-                other => Err(BusError::not_found(format!(
-                    "unknown ws host stream `{other}`"
-                ))),
-            }
-        })
-    }
-}
-
-// ---- OS / Process / Telemetry Host Module ----
-
-pub struct SysHostModule {
-    target: ModuleTarget,
-    sampler: Arc<Mutex<ResourceSampler>>,
-    auth: Option<AuthGate>,
-    paths: RidePaths,
-}
-
-impl SysHostModule {
-    pub fn new(auth: AuthGate, paths: RidePaths) -> Self {
-        Self::for_target(ModuleTarget::Kernel, Some(auth), paths)
-    }
-
-    pub fn for_client(paths: RidePaths) -> Self {
-        Self::for_target(ModuleTarget::Client, None, paths)
-    }
-
-    pub fn for_target(target: ModuleTarget, auth: Option<AuthGate>, paths: RidePaths) -> Self {
-        Self {
-            target,
-            sampler: Arc::new(Mutex::new(ResourceSampler::new())),
-            auth,
-            paths,
+        mut req: crate::wasm::ws::WsConnect,
+    ) -> Result<BoxStream<'static, Result<crate::wasm::ws::WsEvent, BusError>>, BusError> {
+        Self::authorize(&self.auth, &mut req.headers)?;
+        let (mut inbound, egress) = self
+            .socket
+            .connect_ws(&req.url, &req.headers)
+            .await
+            .map_err(|(status, msg)| match status {
+                Some(code) => BusError::new("http", msg).with_status(code),
+                None => BusError::internal(msg),
+            })?;
+        let ws_id = Uuid::new_v4().to_string();
+        self.ws_outbounds
+            .lock()
+            .expect("ws_outbounds lock")
+            .insert(ws_id.clone(), egress);
+        struct WsDropGuard {
+            id: String,
+            map: WsOutbounds,
         }
-    }
-}
-
-impl BusModule for SysHostModule {
-    fn manifest(&self) -> ModuleManifest {
-        ModuleManifest::new("ride-kernel-sys")
-            .with_target(self.target)
-            .with_phase(ModulePhase::Core)
-            .with_accepts([
-                "sys.sleep",
-                "sys.info",
-                "sys.machine_code",
-                "sys.env",
-                "sys.bash",
-                "sys.stdio",
-                "sys.config.load",
-                "sys.config.save",
-                "daemon.embedded",
-                "daemon.running_url",
-            ])
-    }
-
-    fn call(
-        &self,
-        bus: &Bus,
-        ctx: CallContext,
-        target: &str,
-        input: Frame,
-    ) -> BoxFuture<'_, Result<Frame, BusError>> {
-        let sampler = self.sampler.clone();
-        let auth = self.auth.clone();
-        let paths = self.paths.clone();
-        let host_env = bus.caller_has_permission(&ctx.caller, DangerousPermission::HostEnv);
-        let target = target.to_string();
-        Box::pin(async move {
-            match target.as_str() {
-                "sys.sleep" => {
-                    let ms: u64 = input
-                        .head
-                        .parse()
-                        .ok()
-                        .or_else(|| std::str::from_utf8(&input.body).ok()?.parse().ok())
-                        .unwrap_or(0);
-                    if ms > 0 {
-                        tokio::time::sleep(Duration::from_millis(ms)).await;
-                    }
-                    Ok(Frame::empty())
-                }
-                "sys.info" => {
-                    let snap = sampler.lock().expect("sampler lock").refresh();
-                    Frame::json("sys.info", &snap)
-                }
-                "sys.machine_code" => Ok(Frame::new(
-                    "sys.machine_code",
-                    host_machine_code().into_bytes(),
-                )),
-                "sys.env" => {
-                    let cwd = if host_env {
-                        std::env::current_dir()
-                            .map(|d| d.display().to_string())
-                            .unwrap_or_default()
-                    } else {
-                        "/bundle".into()
-                    };
-                    let machine_code = if host_env {
-                        host_machine_code()
-                    } else {
-                        String::new()
-                    };
-                    Frame::json(
-                        "sys.env",
-                        &WireSysEnv {
-                            cwd,
-                            os: std::env::consts::OS.into(),
-                            arch: std::env::consts::ARCH.into(),
-                            machine_code,
-                        },
-                    )
-                }
-                "sys.config.load" => {
-                    let Some(auth) = auth else {
-                        return Err(BusError::new(
-                            "unavailable",
-                            "config is served by the kernel host",
-                        ));
-                    };
-                    let loaded = DaemonConfig::load(paths.root().to_path_buf())?;
-                    auth.admit(loaded.remote_secret.clone())
-                        .map_err(|err| BusError::internal(err.to_string()))?;
-                    Frame::json("sys.config.load", &loaded.config)
-                }
-                "sys.config.save" => {
-                    let config: Value = input.decode()?;
-                    DaemonConfig::save_config(paths.root(), &config)?;
-                    Frame::json("sys.config.save", &config)
-                }
-                "daemon.embedded" => {
-                    let paths = if input.head.is_empty() {
-                        RidePaths::default()
-                    } else {
-                        RidePaths::new(input.head)
-                    };
-                    let url = Daemon::embedded_in(&paths)
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    Ok(Frame::new("daemon.embedded", url.into_bytes()))
-                }
-                "daemon.running_url" => {
-                    let paths = if input.head.is_empty() {
-                        RidePaths::default()
-                    } else {
-                        RidePaths::new(input.head)
-                    };
-                    let url = Daemon::running_url(&paths).unwrap_or_default();
-                    Ok(Frame::new("daemon.running_url", url.into_bytes()))
-                }
-                other => Err(BusError::not_found(format!(
-                    "unknown sys host service `{other}`"
-                ))),
+        impl Drop for WsDropGuard {
+            fn drop(&mut self) {
+                self.map.lock().expect("ws_outbounds lock").remove(&self.id);
             }
-        })
-    }
-
-    fn open(
-        &self,
-        bus: &Bus,
-        ctx: CallContext,
-        target: &str,
-        input: Frame,
-    ) -> BoxFuture<'_, Result<BoxStream<'static, Result<Frame, BusError>>, BusError>> {
-        let allowed = bus.caller_has_permission(&ctx.caller, DangerousPermission::HostExec);
-        let target = target.to_string();
-        Box::pin(async move {
-            match target.as_str() {
-                "sys.bash" => {
-                    if !allowed {
-                        return Err(denied_host_exec());
+        }
+        let guard = WsDropGuard {
+            id: ws_id.clone(),
+            map: self.ws_outbounds.clone(),
+        };
+        let stream = async_stream::stream! {
+            use crate::wasm::ws::WsEvent;
+            let _guard = guard;
+            yield Ok(WsEvent::Opened(ws_id));
+            while let Some(item) = inbound.next().await {
+                match item {
+                    Ok(text) => yield Ok(WsEvent::Text(text)),
+                    Err(err) => {
+                        yield Ok(WsEvent::Closed(err));
+                        break;
                     }
-                    let req: WireBashRequest = input.decode()?;
-                    Ok(run_bash_stream(req))
                 }
-                "sys.stdio" => {
-                    if !allowed {
-                        return Err(denied_host_exec());
-                    }
-                    let req: WireStdioRequest = input.decode()?;
-                    run_stdio_stream(req).await
-                }
-                other => Err(BusError::not_found(format!(
-                    "unknown sys host stream `{other}`"
-                ))),
             }
-        })
+        };
+        Ok(Box::pin(stream))
     }
-}
 
-fn denied_host_exec() -> BusError {
-    BusError::new(
-        "permission_denied",
-        "bundle lacks dangerous permission `host_exec`",
-    )
-    .with_status(403)
+    pub fn send(&self, ws_id: &str, text: String) -> Result<(), BusError> {
+        let tx = self
+            .ws_outbounds
+            .lock()
+            .expect("ws_outbounds lock")
+            .get(ws_id)
+            .cloned();
+        let Some(tx) = tx else {
+            return Err("socket closed".into());
+        };
+        tx.try_send(text)
+            .map_err(|_| BusError::internal("socket send buffer full or closed"))
+    }
+
+    pub fn close(&self, ws_id: &str) -> Result<(), BusError> {
+        self.ws_outbounds
+            .lock()
+            .expect("ws_outbounds lock")
+            .remove(ws_id);
+        Ok(())
+    }
 }
 
 static DECLARED_MACHINE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -610,9 +312,10 @@ impl Drop for ProcessGroup {
 
 fn pump_pipe(
     pipe: Option<impl AsyncRead + Unpin + Send + 'static>,
-    head: &'static str,
-    tx: mpsc::UnboundedSender<Frame>,
+    stderr: bool,
+    tx: mpsc::UnboundedSender<crate::wasm::process::BashEvent>,
 ) -> tokio::task::JoinHandle<()> {
+    use crate::wasm::process::BashEvent;
     tokio::spawn(async move {
         let Some(mut pipe) = pipe else { return };
         let mut buf = [0u8; 4096];
@@ -634,7 +337,11 @@ fn pump_pipe(
                         let text = String::from_utf8_lossy(&pending).into_owned();
                         pending = rest;
                         if !text.is_empty() {
-                            let _ = tx.send(Frame::new(head, text.into_bytes()));
+                            let _ = tx.send(if stderr {
+                                BashEvent::Stderr(text)
+                            } else {
+                                BashEvent::Stdout(text)
+                            });
                         }
                     }
                 }
@@ -642,13 +349,20 @@ fn pump_pipe(
         }
         if !pending.is_empty() {
             let text = String::from_utf8_lossy(&pending).into_owned();
-            let _ = tx.send(Frame::new(head, text.into_bytes()));
+            let _ = tx.send(if stderr {
+                BashEvent::Stderr(text)
+            } else {
+                BashEvent::Stdout(text)
+            });
         }
     })
 }
 
-pub fn run_bash_stream(req: WireBashRequest) -> BoxStream<'static, Result<Frame, BusError>> {
-    let (tx, mut rx) = mpsc::unbounded_channel::<Frame>();
+pub fn run_bash_stream(
+    req: crate::wasm::process::BashRequest,
+) -> BoxStream<'static, Result<crate::wasm::process::BashEvent, BusError>> {
+    use crate::wasm::process::BashEvent;
+    let (tx, mut rx) = mpsc::unbounded_channel::<BashEvent>();
     let abort = tokio::spawn(async move {
         let mut shell = if cfg!(windows) {
             let mut cmd = tokio::process::Command::new("powershell");
@@ -671,14 +385,14 @@ pub fn run_bash_stream(req: WireBashRequest) -> BoxStream<'static, Result<Frame,
         let mut child = match shell.spawn() {
             Ok(c) => c,
             Err(err) => {
-                let _ = tx.send(Frame::new("stderr", format!("spawn failed: {err}").into_bytes()));
-                let _ = tx.send(Frame::new("exit", b"-1".to_vec()));
+                let _ = tx.send(BashEvent::Stderr(format!("spawn failed: {err}")));
+                let _ = tx.send(BashEvent::Exit(-1));
                 return;
             }
         };
         let mut group = ProcessGroup(child.id());
-        let mut out_task = pump_pipe(child.stdout.take(), "stdout", tx.clone());
-        let mut err_task = pump_pipe(child.stderr.take(), "stderr", tx.clone());
+        let mut out_task = pump_pipe(child.stdout.take(), false, tx.clone());
+        let mut err_task = pump_pipe(child.stderr.take(), true, tx.clone());
         let budget = Duration::from_millis(req.timeout_ms.max(1));
         let (code, mut cut) = tokio::select! {
             _ = tx.closed() => {
@@ -691,7 +405,7 @@ pub fn run_bash_stream(req: WireBashRequest) -> BoxStream<'static, Result<Frame,
             outcome = tokio::time::timeout(budget, child.wait()) => match outcome {
                 Ok(Ok(status)) => (status.code().unwrap_or(-1), false),
                 Ok(Err(err)) => {
-                    let _ = tx.send(Frame::new("stderr", format!("wait failed: {err}").into_bytes()));
+                    let _ = tx.send(BashEvent::Stderr(format!("wait failed: {err}")));
                     (-1, false)
                 }
                 Err(_) => {
@@ -713,9 +427,9 @@ pub fn run_bash_stream(req: WireBashRequest) -> BoxStream<'static, Result<Frame,
             cut = true;
         }
         if cut {
-            let _ = tx.send(Frame::new("cut", b"-1".to_vec()));
+            let _ = tx.send(BashEvent::Cut);
         } else {
-            let _ = tx.send(Frame::new("exit", code.to_string().into_bytes()));
+            let _ = tx.send(BashEvent::Exit(code));
         }
     })
     .abort_handle();
@@ -729,19 +443,19 @@ pub fn run_bash_stream(req: WireBashRequest) -> BoxStream<'static, Result<Frame,
     let guard = AbortBash(abort);
     async_stream::stream! {
         let _guard = guard;
-        while let Some(frame) = rx.recv().await {
-            yield Ok(frame);
+        while let Some(event) = rx.recv().await {
+            yield Ok(event);
         }
     }
     .boxed()
 }
 
 pub(crate) async fn run_stdio_stream(
-    req: WireStdioRequest,
-) -> Result<BoxStream<'static, Result<Frame, BusError>>, BusError> {
+    req: crate::wasm::process::StdioRequest,
+) -> Result<BoxStream<'static, Result<Result<String, BusError>, BusError>>, BusError> {
     let mut child = tokio::process::Command::new(&req.command)
         .args(&req.args)
-        .envs(&req.env)
+        .envs(req.env)
         .current_dir(&req.cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -784,11 +498,18 @@ pub(crate) async fn run_stdio_stream(
             req.name
         )));
     }
-    let stream = async_stream::try_stream! {
+    let stream = async_stream::stream! {
         let _child = child;
         let _stdin = stdin;
-        while let Some(line) = lines.next_line().await.map_err(|e| e.to_string())? {
-            yield Frame::new("line", line.into_bytes());
+        loop {
+            match lines.next_line().await {
+                Ok(Some(line)) => yield Ok(Ok(line)),
+                Ok(None) => break,
+                Err(err) => {
+                    yield Ok(Err(BusError::internal(err.to_string())));
+                    break;
+                }
+            }
         }
     };
     Ok(Box::pin(stream))
@@ -952,8 +673,7 @@ fn mount_external_bundles(
     Ok(())
 }
 
-/// Boots an [`Orchestrator`] hosting `wasm_bytes` alongside [`WsHostModule`]
-/// and [`SysHostModule`].
+/// Boots an [`Orchestrator`] hosting `wasm_bytes` with typed host capabilities.
 pub fn boot_wasm_orchestrator(
     wasm_bytes: &[u8],
     paths: &RidePaths,
@@ -970,16 +690,12 @@ pub fn boot_wasm_orchestrator(
     .with_paths(paths.clone());
     let wasm = global_wasm_runtime()?;
     let prepared = wasm.prepare_module(module, context, wasm_bytes)?;
-    let orchestrator = Orchestrator::new()
-        .with_module(WsHostModule::new())
-        .with_module(SysHostModule::new(auth, paths.clone()))
-        .with_module(prepared);
+    let orchestrator = Orchestrator::new().with_module(prepared);
     mount_external_bundles(wasm, paths, ModuleTarget::Kernel, None, &orchestrator)?;
     Ok(orchestrator)
 }
 
-/// Boots a `ModuleTarget::Client` [`Orchestrator`] hosting `wasm_bytes`
-/// alongside client-targeted [`WsHostModule`] and [`SysHostModule`].
+/// Boots a `ModuleTarget::Client` [`Orchestrator`] hosting `wasm_bytes`.
 pub fn boot_client_orchestrator(
     wasm_bytes: &[u8],
     paths: &RidePaths,
@@ -996,10 +712,7 @@ pub fn boot_client_orchestrator(
     .with_paths(paths.clone());
     let wasm = global_wasm_runtime()?;
     let prepared = wasm.prepare_module(module, context, wasm_bytes)?;
-    let orchestrator = Orchestrator::for_client()
-        .with_module(WsHostModule::for_client(credential.clone()))
-        .with_module(SysHostModule::for_client(paths.clone()))
-        .with_module(prepared);
+    let orchestrator = Orchestrator::for_client().with_module(prepared);
     mount_external_bundles(
         wasm,
         paths,
@@ -1506,9 +1219,9 @@ struct ServerState {
     auth: AuthGate,
 }
 
-/// Binds an Axum TCP/WebSocket server on `bind` and routes all `/api/link`,
-/// WebSocket upgrades (`"http.ws"`), and HTTP requests (`"http.handle"`) onto
-/// `orchestrator`, authenticating every request at the socket boundary.
+/// Binds an Axum TCP/WebSocket server on `bind` and routes every HTTP request
+/// and WebSocket upgrade through the typed `http-gateway` / `ws-gateway`
+/// exports, authenticating at the socket boundary.
 pub async fn serve_orchestrator_http(
     orchestrator: Orchestrator,
     bind: impl ToSocketAddrs,

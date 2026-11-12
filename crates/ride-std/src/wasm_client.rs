@@ -7,22 +7,23 @@
 //! or CLI (`ride-cli`).
 
 use crate::ai::{ApiType, ContentBlock, Effort, ImageSource, Role};
-use crate::daemon::agents::{AgentInfo, ModelEntry, state_label, time_label, token_count};
+use crate::daemon::agents::{AgentInfo, ModelEntry, state_label, time_label};
 use crate::daemon::commands::Menu;
 use crate::daemon::http::{ApiError, Failure};
 use crate::daemon::prompts::Replica;
 use crate::daemon::{DaemonClient, RidePaths, view};
+use crate::exports::ride::kernel::client::{
+    AgentsSnapshot, ClientInit, ClientMeta, FixtureState, HistorySummary, MenuMatches,
+    ModelsSnapshot, ScreenUpdate, SlashResolution, WatchEvent,
+};
 use crate::runtime::store::model::prompts;
 use crate::runtime::{
     Conversation, InboxEntry, InboxItem, Prompt, RideConfig, RideConfigPatch, State, Status,
-    content_path, is_safe_relative, prompt_blocks, slash,
+    prompt_blocks, slash,
 };
-use crate::{
-    AgentView, AttachmentInput, BusError, Frame, InboxLine, ModelView, RowSlot, WithdrawnView,
-    wit_stream,
-};
+use crate::{AgentView, AttachmentInput, BusError, ModelView, RowSlot, WithdrawnView, wit_stream};
 use futures::StreamExt;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -63,26 +64,6 @@ fn from_api_err(err: ApiError) -> BusError {
 
 fn invalid_err(msg: impl Into<String>) -> BusError {
     BusError::invalid(msg)
-}
-
-#[derive(Deserialize)]
-struct ClientInit {
-    mode: String,
-    #[serde(default)]
-    url: Option<String>,
-    #[serde(default)]
-    home: Option<String>,
-}
-
-#[derive(Serialize)]
-struct HistorySummary {
-    agent_id: String,
-    doc_id: u64,
-    row_count: usize,
-    state_label: Option<String>,
-    busy: bool,
-    inbox: Vec<InboxLine>,
-    live_json: String,
 }
 
 fn to_agent_view(info: &AgentInfo) -> AgentView {
@@ -188,272 +169,246 @@ fn menu_kind_slug(kind: crate::MenuKind) -> &'static str {
     }
 }
 
-pub async fn handle_call(target: String, input: Frame) -> Result<Frame, BusError> {
-    match target.as_str() {
-        "client.meta" => {
-            let efforts: Vec<&'static str> = Effort::ALL.iter().map(|e| e.name()).collect();
-            let api_types: Vec<&'static str> = ApiType::ALL.iter().map(|a| a.name()).collect();
-            let menu = Menu::default();
-            let slash_count = slash::commands().len();
-            Frame::json(
-                "client.meta",
-                &json!({
-                    "efforts": efforts,
-                    "api_types": api_types,
-                    "default_api_type": ApiType::default().name(),
-                    "menu_items": menu.items,
-                    "slash_count": slash_count,
-                }),
-            )
-        }
-        "client.menu_matching" => {
-            let menu = Menu::default();
-            let items: Vec<_> = menu.matching(&input.head).into_iter().cloned().collect();
-            let raw_json = serde_json::to_string(&items).unwrap_or_else(|_| "[]".into());
-            Frame::json(
-                "client.menu_matching",
-                &json!({
-                    "raw_json": raw_json,
-                    "items": items,
-                }),
-            )
-        }
-        "client.resolve_slash" => {
-            #[derive(Deserialize)]
-            struct Req {
-                line: String,
-                selected: usize,
-            }
-            let req: Req = input.decode()?;
-            let menu = Menu::default();
-            let resolved = menu.answer(&req.line, req.selected).map(|ans| {
-                let raw_json = serde_json::to_string(&json!({
-                    "name": ans.name,
-                    "args": ans.args,
-                    "line": ans.line,
-                    "kind": ans.kind.map(menu_kind_slug),
-                }))
-                .unwrap_or_default();
-                json!({
-                    "raw_json": raw_json,
-                    "answer": ans,
-                })
-            });
-            Frame::json("client.resolve_slash", &resolved)
-        }
-        "client.config_issues" => {
-            let raw = String::from_utf8(input.body).map_err(|e| invalid_err(e.to_string()))?;
-            let config: RideConfig =
-                serde_json::from_str(&raw).map_err(|e| invalid_err(format!("config: {e}")))?;
-            let issues =
-                serde_json::to_string(&config.issues()).map_err(|e| invalid_err(e.to_string()))?;
-            Ok(Frame::new("client.config_issues", issues.into_bytes()))
-        }
-        "client.is_safe_relative" => Ok(Frame::new(
-            if is_safe_relative(&input.head) {
-                "true"
-            } else {
-                "false"
-            },
-            Vec::new(),
-        )),
-        "client.token_count" => {
-            let n: u64 = input.head.parse().unwrap_or(0);
-            Ok(Frame::new(
-                "client.token_count",
-                token_count(n).into_bytes(),
-            ))
-        }
-        "client.content_path" => Ok(Frame::new(
-            "client.content_path",
-            content_path(&input.body).into_bytes(),
-        )),
-        "client.fixture.create" => handle_fixture_create(input),
-        "client.fixture.set_state" => handle_fixture_set_state(input),
-        "client.fixture.slot_at" => handle_fixture_slot_at(input),
-        "client.init" => {
-            crate::rt::refresh_host_env().await;
-            let init: ClientInit = input.decode()?;
-            let client = match init.mode.as_str() {
-                "connect" => DaemonClient::connect(init.url).await,
-                "files" => {
-                    let home = init
-                        .home
-                        .map(RidePaths::new)
-                        .unwrap_or_else(RidePaths::default);
-                    DaemonClient::with_files(home, init.url.unwrap_or_default())
-                }
-                "token" => DaemonClient::with_token(init.url.unwrap_or_default()),
-                _ => DaemonClient::new(init.url.unwrap_or_default()),
-            };
-            let url = client.url().to_string();
-            *CLIENT.write().unwrap_or_else(|e| e.into_inner()) = Some(client);
-            Frame::json("client.init", &json!({ "url": url }))
-        }
-        "client.select" => {
-            *SELECTED_AGENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(input.head.clone());
-            current_client()?.select(&input.head);
-            Ok(Frame::empty())
-        }
-        "client.unselect" => {
-            *SELECTED_AGENT.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            current_client()?.unselect();
-            Ok(Frame::empty())
-        }
-        "client.rescreen" => {
-            current_client()?.rescreen(&input.head);
-            Ok(Frame::empty())
-        }
-        "client.refresh_pending" => {
-            current_client()?.refresh_pending(&input.head);
-            Ok(Frame::empty())
-        }
-        "client.slot_at" => {
-            #[derive(Deserialize)]
-            struct Req {
-                agent_id: String,
-                index: usize,
-            }
-            let req: Req = input.decode()?;
-            let client = current_client()?;
-            let selected = SELECTED_AGENT
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
-            let agent_id = if req.agent_id.is_empty() {
-                selected.clone().unwrap_or_default()
-            } else {
-                req.agent_id.clone()
-            };
-            let slot = {
-                let history = client.history();
-                let held = history.borrow();
-                let replica = if selected.as_deref() == Some(agent_id.as_str()) {
-                    held.clone()
-                        .or_else(|| client.prompts.replica_of(&agent_id))
-                } else {
-                    client
-                        .prompts
-                        .replica_of(&agent_id)
-                        .or_else(|| held.clone())
-                };
-                replica.and_then(|rep| compute_slot(&rep, Some(&client), &agent_id, req.index))
-            };
-            Frame::json("client.slot_at", &slot)
-        }
-        "client.media_size" => {
-            #[derive(Deserialize)]
-            struct Req {
-                context: String,
-                path: String,
-            }
-            let req: Req = input.decode()?;
-            let size = current_client()?.prompts.held_size(&req.context, &req.path);
-            Frame::json("client.media_size", &size)
-        }
-        "client.media_path" => {
-            #[derive(Deserialize)]
-            struct Req {
-                context: String,
-                path: String,
-            }
-            let req: Req = input.decode()?;
-            let kept = current_client()?
-                .media
-                .path(&req.context, &req.path)
-                .await
-                .map_err(from_api_err)?;
-            Ok(Frame::new(
-                "client.media_path",
-                kept.to_string_lossy().into_owned().into_bytes(),
-            ))
-        }
-        "client.media_read" => {
-            #[derive(Deserialize)]
-            struct Req {
-                context: String,
-                path: String,
-            }
-            let req: Req = input.decode()?;
-            let bytes = current_client()?
-                .media
-                .read(&req.context, &req.path)
-                .await
-                .map_err(from_api_err)?;
-            Ok(Frame::new("client.media_read", bytes))
-        }
-        "client.export_agent" => {
-            let bytes = current_client()?
-                .agents
-                .export(&input.head)
-                .await
-                .map_err(from_api_err)?;
-            Ok(Frame::new("client.export_agent", bytes))
-        }
-        "client.import_bundle" => {
-            let summary = current_client()?
-                .bundles
-                .import(input.body)
-                .await
-                .map_err(from_api_err)?;
-            let text = serde_json::to_string(&summary).map_err(|e| invalid_err(e.to_string()))?;
-            Ok(Frame::new("client.import_bundle", text.into_bytes()))
-        }
-        "client.link_send" => {
-            current_client()?.link_send(input)?;
-            Ok(Frame::empty())
-        }
-        "client.prompts_apply" => {
-            #[derive(Deserialize)]
-            struct Req {
-                agent_id: String,
-                update: String,
-            }
-            let req: Req = input.decode()?;
-            current_client()?
-                .prompts
-                .apply_update(&req.agent_id, &req.update)
-                .await
-                .map_err(from_api_err)?;
-            Ok(Frame::empty())
-        }
-        "client.command" => {
-            let cmd: Value =
-                serde_json::from_slice(&input.body).map_err(|e| invalid_err(e.to_string()))?;
-            let out = handle_command(cmd).await?;
-            Ok(Frame::new("client.command", out.into_bytes()))
-        }
-        other => Err(BusError::not_found(format!(
-            "unknown ride-std-client service `{other}`"
-        ))),
+pub fn meta() -> ClientMeta {
+    ClientMeta {
+        efforts: Effort::ALL.iter().map(|e| e.name().to_string()).collect(),
+        api_types: ApiType::ALL.iter().map(|a| a.name().to_string()).collect(),
+        default_api_type: ApiType::default().name().to_string(),
+        menu_items: Menu::default().items,
+        slash_count: slash::commands().len() as u64,
     }
 }
 
-pub async fn handle_open(
-    target: String,
-    input: Frame,
-) -> Result<wit_bindgen::StreamReader<Result<Frame, BusError>>, BusError> {
-    match target.as_str() {
-        "client.watch" => open_client_watch(),
-        "client.watch_row" => open_watch_row(input),
-        "client.agents_stream" => open_agents_stream(),
-        "client.prompts_stream" => open_prompts_stream(input.head),
-        other => Err(BusError::not_found(format!(
-            "unknown ride-std-client stream `{other}`"
-        ))),
+pub fn menu_matching(input: String) -> MenuMatches {
+    let menu = Menu::default();
+    let items: Vec<_> = menu.matching(&input).into_iter().cloned().collect();
+    MenuMatches {
+        raw_json: serde_json::to_string(&items).unwrap_or_else(|_| "[]".into()),
+        items,
     }
 }
 
-fn open_client_watch() -> Result<wit_bindgen::StreamReader<Result<Frame, BusError>>, BusError> {
+pub fn resolve_slash(line: String, selected: u64) -> Option<SlashResolution> {
+    let menu = Menu::default();
+    menu.answer(&line, selected as usize).map(|ans| {
+        let raw_json = serde_json::to_string(&json!({
+            "name": ans.name,
+            "args": ans.args,
+            "line": ans.line,
+            "kind": ans.kind.map(menu_kind_slug),
+        }))
+        .unwrap_or_default();
+        SlashResolution {
+            raw_json,
+            answer: ans,
+        }
+    })
+}
+
+pub fn config_issues(raw_config: String) -> Result<String, BusError> {
+    let config: RideConfig =
+        serde_json::from_str(&raw_config).map_err(|e| invalid_err(format!("config: {e}")))?;
+    serde_json::to_string(&config.issues()).map_err(|e| invalid_err(e.to_string()))
+}
+
+pub fn is_safe_relative(path: String) -> bool {
+    crate::runtime::is_safe_relative(&path)
+}
+
+pub fn token_count(n: u64) -> String {
+    crate::daemon::agents::token_count(n)
+}
+
+pub fn content_path(bytes: Vec<u8>) -> String {
+    crate::runtime::content_path(&bytes)
+}
+
+pub fn fixture_create(spec_json: String) -> Result<HistorySummary, BusError> {
+    let req: FixtureCreateReq =
+        serde_json::from_str(&spec_json).map_err(|e| invalid_err(e.to_string()))?;
+    let conv = Conversation::from_records(&req.records).map_err(|e| e.to_string())?;
+    if let Some(st) = &req.state {
+        conv.set_state(st).map_err(|e| e.to_string())?;
+    }
+    for entry in &req.inbox {
+        conv.inbox_append(entry).map_err(|e| e.to_string())?;
+    }
+    let replica = Replica::from_view(conv).map_err(|e| e.to_string())?;
+    let doc_id = NEXT_FIXTURE_ID.fetch_add(1, Ordering::SeqCst);
+    let st = replica.view().state();
+    let summary = HistorySummary {
+        agent_id: format!("fixture-{doc_id}"),
+        doc_id,
+        row_count: replica.row_len() as u64,
+        state_label: st.as_ref().map(state_label).map(str::to_string),
+        busy: st.as_ref().is_some_and(Status::is_busy),
+        inbox: replica.inbox(),
+        live_json: serde_json::to_string(&replica.live_data()).unwrap_or_default(),
+    };
+    FIXTURES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(doc_id, replica);
+    Ok(summary)
+}
+
+pub fn fixture_set_state(doc_id: u64, state_json: String) -> Result<FixtureState, BusError> {
+    let state: Status =
+        serde_json::from_str(&state_json).map_err(|e| invalid_err(e.to_string()))?;
+    let guard = FIXTURES.lock().unwrap_or_else(|e| e.into_inner());
+    let replica = guard.get(&doc_id).ok_or("unknown fixture")?;
+    replica
+        .view()
+        .set_state(&state)
+        .map_err(|e| e.to_string())?;
+    let st = replica.view().state();
+    Ok(FixtureState {
+        state_label: st.as_ref().map(state_label).map(str::to_string),
+        busy: st.as_ref().is_some_and(Status::is_busy),
+    })
+}
+
+pub fn fixture_slot_at(doc_id: u64, index: u64) -> Option<RowSlot> {
+    let replica = FIXTURES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&doc_id)
+        .cloned()
+        .ok_or("unknown fixture")
+        .ok()?;
+    compute_slot(&replica, None, "", index as usize)
+}
+
+pub async fn init(init: ClientInit) -> Result<String, BusError> {
+    crate::rt::refresh_host_env().await;
+    let client = match init.mode.as_str() {
+        "connect" => DaemonClient::connect(init.url).await,
+        "files" => {
+            let home = init
+                .home
+                .map(RidePaths::new)
+                .unwrap_or_else(RidePaths::default);
+            DaemonClient::with_files(home, init.url.unwrap_or_default())
+        }
+        "token" => DaemonClient::with_token(init.url.unwrap_or_default()),
+        _ => DaemonClient::new(init.url.unwrap_or_default()),
+    };
+    let url = client.url().to_string();
+    *CLIENT.write().unwrap_or_else(|e| e.into_inner()) = Some(client);
+    Ok(url)
+}
+
+pub fn select(agent_id: String) -> Result<(), BusError> {
+    *SELECTED_AGENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(agent_id.clone());
+    current_client()?.select(&agent_id);
+    Ok(())
+}
+
+pub fn unselect() -> Result<(), BusError> {
+    *SELECTED_AGENT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    current_client()?.unselect();
+    Ok(())
+}
+
+pub fn rescreen(agent_id: String) -> Result<(), BusError> {
+    current_client()?.rescreen(&agent_id);
+    Ok(())
+}
+
+pub fn refresh_pending(agent_id: String) -> Result<(), BusError> {
+    current_client()?.refresh_pending(&agent_id);
+    Ok(())
+}
+
+pub fn slot_at(agent_id: String, index: u64) -> Result<Option<RowSlot>, BusError> {
     let client = current_client()?;
-    let (mut writer, reader) = wit_stream::new::<Result<Frame, BusError>>();
+    let selected = SELECTED_AGENT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let agent_id = if agent_id.is_empty() {
+        selected.clone().unwrap_or_default()
+    } else {
+        agent_id
+    };
+    let slot = {
+        let history = client.history();
+        let held = history.borrow();
+        let replica = if selected.as_deref() == Some(agent_id.as_str()) {
+            held.clone()
+                .or_else(|| client.prompts.replica_of(&agent_id))
+        } else {
+            client
+                .prompts
+                .replica_of(&agent_id)
+                .or_else(|| held.clone())
+        };
+        replica.and_then(|rep| compute_slot(&rep, Some(&client), &agent_id, index as usize))
+    };
+    Ok(slot)
+}
+
+pub fn media_size(context: String, path: String) -> Result<Option<(u32, u32)>, BusError> {
+    Ok(current_client()?.prompts.held_size(&context, &path))
+}
+
+pub async fn media_path(context: String, path: String) -> Result<String, BusError> {
+    let kept = current_client()?
+        .media
+        .path(&context, &path)
+        .await
+        .map_err(from_api_err)?;
+    Ok(kept.to_string_lossy().into_owned())
+}
+
+pub async fn media_read(context: String, path: String) -> Result<Vec<u8>, BusError> {
+    current_client()?
+        .media
+        .read(&context, &path)
+        .await
+        .map_err(from_api_err)
+}
+
+pub async fn export_agent(agent_id: String) -> Result<Vec<u8>, BusError> {
+    current_client()?
+        .agents
+        .export(&agent_id)
+        .await
+        .map_err(from_api_err)
+}
+
+pub async fn import_bundle(bytes: Vec<u8>) -> Result<String, BusError> {
+    let summary = current_client()?
+        .bundles
+        .import(bytes)
+        .await
+        .map_err(from_api_err)?;
+    serde_json::to_string(&summary).map_err(|e| invalid_err(e.to_string()))
+}
+
+pub async fn prompts_apply(agent_id: String, update: String) -> Result<(), BusError> {
+    current_client()?
+        .prompts
+        .apply_update(&agent_id, &update)
+        .await
+        .map(drop)
+        .map_err(from_api_err)
+}
+
+pub async fn command(cmd_json: String) -> Result<String, BusError> {
+    let cmd: Value = serde_json::from_str(&cmd_json).map_err(|e| invalid_err(e.to_string()))?;
+    handle_command(cmd).await
+}
+
+pub fn watch() -> Result<wit_bindgen::StreamReader<Result<WatchEvent, BusError>>, BusError> {
+    let client = current_client()?;
+    let (mut writer, reader) = wit_stream::new::<Result<WatchEvent, BusError>>();
     let mut agents = client.agent_list();
     let mut models = client.models();
     let mut resources = client.resources();
     let mut errors = client.errors();
     let mut history = client.history();
     let mut screens = client.take_screens();
-    let mut link_rx = client.link_subscribe();
 
     crate::rt::spawn(async move {
         let init_agents = agents.borrow_and_update().clone();
@@ -490,7 +445,10 @@ fn open_client_watch() -> Result<wit_bindgen::StreamReader<Result<Frame, BusErro
                 Ok(()) = resources.changed() => {
                     let held = *resources.borrow_and_update();
                     if let Some(snap) = held
-                        && write_json(&mut writer, "resources", &snap).await.is_err()
+                        && writer
+                            .write_one(Ok(WatchEvent::Resources(snap)))
+                            .await
+                            .is_some()
                     {
                         break;
                     }
@@ -502,29 +460,21 @@ fn open_client_watch() -> Result<wit_bindgen::StreamReader<Result<Frame, BusErro
                         .cloned()
                         .or(err.agent.clone())
                         .map(to_bus_error);
-                    if write_json(&mut writer, "errors", &view).await.is_err() {
+                    if writer
+                        .write_one(Ok(WatchEvent::Errors(view)))
+                        .await
+                        .is_some()
+                    {
                         break;
                     }
                 }
                 Ok(()) = history.changed() => {
-                    let selected_id = SELECTED_AGENT
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .clone()
-                        .unwrap_or_default();
-                    let summary = history.borrow_and_update().as_ref().map(|rep| {
-                        let st = rep.view().state();
-                        HistorySummary {
-                            agent_id: selected_id,
-                            doc_id: rep.view().doc_id(),
-                            row_count: rep.row_len(),
-                            state_label: st.as_ref().map(state_label).map(str::to_string),
-                            busy: st.as_ref().is_some_and(Status::is_busy),
-                            inbox: rep.inbox(),
-                            live_json: serde_json::to_string(&rep.live_data()).unwrap_or_default(),
-                        }
-                    });
-                    if write_json(&mut writer, "history", &summary).await.is_err() {
+                    let summary = current_history(history.borrow_and_update().as_ref());
+                    if writer
+                        .write_one(Ok(WatchEvent::History(summary)))
+                        .await
+                        .is_some()
+                    {
                         break;
                     }
                 }
@@ -534,32 +484,15 @@ fn open_client_watch() -> Result<wit_bindgen::StreamReader<Result<Frame, BusErro
                         None => futures::future::pending().await,
                     }
                 } => {
-                    let selected_id = SELECTED_AGENT
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .clone()
-                        .unwrap_or_default();
-                    let summary = history.borrow().as_ref().map(|rep| {
-                        let st = rep.view().state();
-                        HistorySummary {
-                            agent_id: selected_id,
-                            doc_id: rep.view().doc_id(),
-                            row_count: rep.row_len(),
-                            state_label: st.as_ref().map(state_label).map(str::to_string),
-                            busy: st.as_ref().is_some_and(Status::is_busy),
-                            inbox: rep.inbox(),
-                            live_json: serde_json::to_string(&rep.live_data()).unwrap_or_default(),
-                        }
-                    });
-                    if write_json(&mut writer, "screen", &json!({ "part": part, "history": summary }))
+                    let summary = current_history(history.borrow().as_ref());
+                    if writer
+                        .write_one(Ok(WatchEvent::Screen(ScreenUpdate {
+                            part_json: serde_json::to_string(&part).unwrap_or_default(),
+                            history: summary,
+                        })))
                         .await
-                        .is_err()
+                        .is_some()
                     {
-                        break;
-                    }
-                }
-                Ok(link_frame) = link_rx.recv() => {
-                    if write_json(&mut writer, "link", &link_frame).await.is_err() {
                         break;
                     }
                 }
@@ -570,75 +503,95 @@ fn open_client_watch() -> Result<wit_bindgen::StreamReader<Result<Frame, BusErro
     Ok(reader)
 }
 
-async fn write_json<T: Serialize>(
-    writer: &mut wit_bindgen::StreamWriter<Result<Frame, BusError>>,
-    head: &str,
-    val: &T,
+fn current_history(rep: Option<&Replica>) -> Option<HistorySummary> {
+    rep.map(|rep| {
+        let selected_id = SELECTED_AGENT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or_default();
+        let st = rep.view().state();
+        HistorySummary {
+            agent_id: selected_id,
+            doc_id: rep.view().doc_id(),
+            row_count: rep.row_len() as u64,
+            state_label: st.as_ref().map(state_label).map(str::to_string),
+            busy: st.as_ref().is_some_and(Status::is_busy),
+            inbox: rep.inbox(),
+            live_json: serde_json::to_string(&rep.live_data()).unwrap_or_default(),
+        }
+    })
+}
+
+async fn write_agents(
+    writer: &mut wit_bindgen::StreamWriter<Result<WatchEvent, BusError>>,
+    list: &[AgentInfo],
 ) -> Result<(), ()> {
-    let Ok(frame) = Frame::json(head, val) else {
-        return Ok(());
+    let views: Vec<AgentView> = list.iter().map(to_agent_view).collect();
+    let snapshot = AgentsSnapshot {
+        views,
+        raw_json: serde_json::to_string(&json!(list)).unwrap_or_else(|_| "[]".into()),
     };
-    if writer.write_one(Ok(frame)).await.is_some() {
+    if writer
+        .write_one(Ok(WatchEvent::Agents(snapshot)))
+        .await
+        .is_some()
+    {
         Err(())
     } else {
         Ok(())
     }
 }
 
-async fn write_agents(
-    writer: &mut wit_bindgen::StreamWriter<Result<Frame, BusError>>,
-    list: &[AgentInfo],
-) -> Result<(), ()> {
-    let views: Vec<AgentView> = list.iter().map(to_agent_view).collect();
-    write_json(writer, "agents", &json!({ "views": views, "raw": list })).await
-}
-
 async fn write_models(
-    writer: &mut wit_bindgen::StreamWriter<Result<Frame, BusError>>,
+    writer: &mut wit_bindgen::StreamWriter<Result<WatchEvent, BusError>>,
     list: &[ModelEntry],
 ) -> Result<(), ()> {
     let views: Vec<ModelView> = list.iter().map(to_model_view).collect();
-    write_json(writer, "models", &json!({ "views": views, "raw": list })).await
+    let snapshot = ModelsSnapshot {
+        views,
+        raw_json: serde_json::to_string(&json!(list)).unwrap_or_else(|_| "[]".into()),
+    };
+    if writer
+        .write_one(Ok(WatchEvent::Models(snapshot)))
+        .await
+        .is_some()
+    {
+        Err(())
+    } else {
+        Ok(())
+    }
 }
 
-fn open_watch_row(
-    input: Frame,
-) -> Result<wit_bindgen::StreamReader<Result<Frame, BusError>>, BusError> {
-    #[derive(Deserialize)]
-    struct Req {
-        agent_id: String,
-        index: usize,
-    }
-    let req: Req = input.decode()?;
+pub fn watch_row(
+    agent_id: String,
+    index: u64,
+) -> Result<wit_bindgen::StreamReader<bool>, BusError> {
     let client = current_client()?;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
     let tx_row = tx.clone();
-    let watched = client.prompts.watch_row(&req.agent_id, req.index, move || {
-        let _ = tx_row.send(());
-    });
+    let watched = client
+        .prompts
+        .watch_row(&agent_id, index as usize, move || {
+            let _ = tx_row.send(());
+        });
     let mut history = client.history();
-    let (mut writer, reader) = wit_stream::new::<Result<Frame, BusError>>();
+    let (mut writer, reader) = wit_stream::new::<bool>();
     crate::rt::spawn(async move {
         let _watched = watched;
-        if writer
-            .write_one(Ok(Frame::new("tick", Vec::new())))
-            .await
-            .is_some()
-        {
+        if writer.write_one(true).await.is_some() {
             return;
         }
         loop {
             tokio::select! {
                 Some(()) = rx.recv() => {
                     while rx.try_recv().is_ok() {}
-                    if writer.write_one(Ok(Frame::new("tick", Vec::new()))).await.is_some() {
+                    if writer.write_one(true).await.is_some() {
                         break;
                     }
                 }
                 res = history.changed() => {
-                    if res.is_err()
-                        || writer.write_one(Ok(Frame::new("tick", Vec::new()))).await.is_some()
-                    {
+                    if res.is_err() || writer.write_one(true).await.is_some() {
                         break;
                     }
                 }
@@ -648,14 +601,16 @@ fn open_watch_row(
     Ok(reader)
 }
 
-fn open_agents_stream() -> Result<wit_bindgen::StreamReader<Result<Frame, BusError>>, BusError> {
+pub fn agents_stream() -> Result<wit_bindgen::StreamReader<Result<String, BusError>>, BusError> {
     let client = current_client()?;
     let mut stream = client.agents.changes();
-    let (mut writer, reader) = wit_stream::new::<Result<Frame, BusError>>();
+    let (mut writer, reader) = wit_stream::new::<Result<String, BusError>>();
     crate::rt::spawn(async move {
         while let Some(item) = stream.next().await {
             let out = match item {
-                Ok(change) => Frame::json("ok", &change),
+                Ok(change) => {
+                    serde_json::to_string(&change).map_err(|err| invalid_err(err.to_string()))
+                }
                 Err(err) => Err(from_api_err(err)),
             };
             if writer.write_one(out).await.is_some() {
@@ -666,16 +621,18 @@ fn open_agents_stream() -> Result<wit_bindgen::StreamReader<Result<Frame, BusErr
     Ok(reader)
 }
 
-fn open_prompts_stream(
+pub fn prompts_stream(
     agent_id: String,
-) -> Result<wit_bindgen::StreamReader<Result<Frame, BusError>>, BusError> {
+) -> Result<wit_bindgen::StreamReader<Result<String, BusError>>, BusError> {
     let client = current_client()?;
     let mut stream = client.prompts.events(&agent_id);
-    let (mut writer, reader) = wit_stream::new::<Result<Frame, BusError>>();
+    let (mut writer, reader) = wit_stream::new::<Result<String, BusError>>();
     crate::rt::spawn(async move {
         while let Some(item) = stream.next().await {
             let out = match item {
-                Ok(frame) => Frame::json("ok", &frame),
+                Ok(frame) => {
+                    serde_json::to_string(&frame).map_err(|err| invalid_err(err.to_string()))
+                }
                 Err(err) => Err(from_api_err(err)),
             };
             if writer.write_one(out).await.is_some() {
@@ -952,72 +909,4 @@ struct FixtureCreateReq {
     state: Option<Status>,
     #[serde(default)]
     inbox: Vec<InboxEntry>,
-}
-
-fn handle_fixture_create(input: Frame) -> Result<Frame, BusError> {
-    let req: FixtureCreateReq = input.decode()?;
-    let conv = Conversation::from_records(&req.records).map_err(|e| e.to_string())?;
-    if let Some(st) = &req.state {
-        conv.set_state(st).map_err(|e| e.to_string())?;
-    }
-    for entry in &req.inbox {
-        conv.inbox_append(entry).map_err(|e| e.to_string())?;
-    }
-    let replica = Replica::from_view(conv).map_err(|e| e.to_string())?;
-    let doc_id = NEXT_FIXTURE_ID.fetch_add(1, Ordering::SeqCst);
-    let st = replica.view().state();
-    let summary = HistorySummary {
-        agent_id: format!("fixture-{doc_id}"),
-        doc_id,
-        row_count: replica.row_len(),
-        state_label: st.as_ref().map(state_label).map(str::to_string),
-        busy: st.as_ref().is_some_and(Status::is_busy),
-        inbox: replica.inbox(),
-        live_json: serde_json::to_string(&replica.live_data()).unwrap_or_default(),
-    };
-    FIXTURES
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(doc_id, replica);
-    Frame::json("client.fixture.create", &summary)
-}
-
-fn handle_fixture_set_state(input: Frame) -> Result<Frame, BusError> {
-    #[derive(Deserialize)]
-    struct Req {
-        doc_id: u64,
-        state: Status,
-    }
-    let req: Req = input.decode()?;
-    let guard = FIXTURES.lock().unwrap_or_else(|e| e.into_inner());
-    let replica = guard.get(&req.doc_id).ok_or("unknown fixture")?;
-    replica
-        .view()
-        .set_state(&req.state)
-        .map_err(|e| e.to_string())?;
-    let st = replica.view().state();
-    Frame::json(
-        "client.fixture.set_state",
-        &json!({
-            "state_label": st.as_ref().map(state_label),
-            "busy": st.as_ref().is_some_and(Status::is_busy),
-        }),
-    )
-}
-
-fn handle_fixture_slot_at(input: Frame) -> Result<Frame, BusError> {
-    #[derive(Deserialize)]
-    struct Req {
-        doc_id: u64,
-        index: usize,
-    }
-    let req: Req = input.decode()?;
-    let replica = FIXTURES
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&req.doc_id)
-        .cloned()
-        .ok_or("unknown fixture")?;
-    let slot = compute_slot(&replica, None, "", req.index);
-    Frame::json("client.fixture.slot_at", &slot)
 }

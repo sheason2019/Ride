@@ -1,25 +1,20 @@
 //! Complete Wasm daemon server (`StdComponent`) executing inside `ride-kernel`.
 //!
-//! Hosts the workspace (`Ride`), `Machines`, `OwnClient`,
-//! `ResourceHub`, all HTTP routes (`"http.handle"` / `"http.exec.*"`), all
-//! WebSocket streams (`"http.ws"` / `"http.ws.in"` / `"http.ws.close"`), and
-//! AI protocol streaming (`"ai.stream"` / `"ai.<protocol>"`).
+//! Hosts the workspace (`Ride`), `Machines`, `OwnClient`, and `ResourceHub`
+//! behind the strongly-typed `workspace`, `http-gateway`, and `ws-gateway`
+//! WIT exports.
 
-use crate::ai::{ApiType, Protocol, ProviderConfig, ProviderStreamRequest, ToolCalls};
 use crate::daemon::connection::{self, Attachment, Machines, serve_own_client};
 use crate::daemon::health::ResourceHub;
 use crate::daemon::http::{ServeError, ServerResponse};
 use crate::daemon::{WorkspaceOpenInit, agents, bundles, media, prompts, tools};
-use crate::ride::kernel::bus;
-use crate::rt::WireWsOpen;
+use crate::exports::ride::kernel::http_gateway::{ExecStep, HttpRequest, HttpResponse};
+use crate::exports::ride::kernel::workspace::WorkspaceInit;
+use crate::exports::ride::kernel::ws_gateway::WsOpen;
 use crate::runtime::Ride;
-use crate::wasi_http::{self, HttpSseRequest};
-use crate::{BusError, CallContext, Frame, wit_stream};
-use base64::Engine;
+use crate::{BusError, wit_stream};
 use futures::StreamExt;
-use serde::{Deserialize, Serialize};
-use serde_json::json;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
@@ -36,22 +31,6 @@ impl Drop for HostedDaemonState {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct WireHttpRequest {
-    pub(crate) method: String,
-    pub(crate) path: String,
-    pub(crate) query: String,
-    pub(crate) headers: Vec<(String, String)>,
-    pub(crate) body_b64: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct WireHttpResponse {
-    pub(crate) status: u16,
-    pub(crate) headers: Vec<(String, String)>,
-    pub(crate) body_b64: String,
-}
-
 static STATE: LazyLock<RwLock<Option<Arc<HostedDaemonState>>>> =
     LazyLock::new(|| RwLock::new(None));
 
@@ -66,123 +45,128 @@ fn daemon_state() -> Result<Arc<HostedDaemonState>, BusError> {
         .ok_or_else(|| BusError::new("unavailable", "workspace not opened").with_status(503))
 }
 
-pub async fn handle_call(
-    ctx: CallContext,
-    target: String,
-    input: Frame,
-) -> Result<Frame, BusError> {
-    match target.as_str() {
-        "config.providers" => {
-            if let Ok(map) = serde_json::from_slice::<BTreeMap<String, ProviderConfig>>(&input.body)
-            {
-                crate::ai::set_providers(map);
-            }
-            bus::next(ctx, input).await
+pub async fn open_workspace(init: WorkspaceInit) -> Result<(), BusError> {
+    let config = serde_json::from_str(&init.config_json)
+        .map_err(|err| BusError::invalid(err.to_string()))?;
+    open_workspace_inner(WorkspaceOpenInit {
+        config,
+        bundle_host_dir: std::path::PathBuf::from(init.bundle_host_dir),
+        machine_code: init.machine_code,
+        host_os: init.host_os,
+        host_arch: init.host_arch,
+    })
+    .await
+}
+
+pub async fn handle_http(req: HttpRequest) -> Result<HttpResponse, BusError> {
+    let resp = dispatch_http(&req).await;
+    Ok(HttpResponse {
+        status: resp.status,
+        headers: resp.headers,
+        body: resp.body,
+    })
+}
+
+pub fn exec_line(task_id: String, line: Vec<u8>) -> Result<ExecStep, BusError> {
+    let state = daemon_state()?;
+    let (done, body) = connection::server::exec_line(&state.machines, &task_id, &line)?;
+    Ok(ExecStep { done, body })
+}
+
+pub fn exec_eof(task_id: String, rest: Vec<u8>) -> Result<Vec<u8>, BusError> {
+    let state = daemon_state()?;
+    connection::server::exec_eof(&state.machines, &task_id, &rest)
+        .map_err(|err| BusError::invalid(err))
+}
+
+pub async fn open_ws(
+    req: WsOpen,
+) -> Result<wit_bindgen::StreamReader<Result<String, BusError>>, BusError> {
+    let state = daemon_state()?;
+
+    let (in_tx, in_rx) = unbounded_channel::<String>();
+    let conn_id = req.conn_id.clone();
+
+    let mut text_stream = match req.path.as_str() {
+        "/api/models/events" => agents::ws_models(state.workspace.clone()),
+        "/api/agents/events" => agents::ws_changes(state.workspace.clone())
+            .await
+            .map_err(ServeError::into_ws_error)?,
+        "/api/health/events" => crate::daemon::health::ws_events(&state.health),
+        "/api/dispatch" => {
+            connection::server::ws_dispatch(&state.machines, &req.headers, &req.query)?
         }
-        "http.ws.in" => {
-            if let Ok(text) = String::from_utf8(input.body.clone())
-                && let Some(tx) = WS_INBOUND
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get(&input.head)
-                    .cloned()
+        other => {
+            if let Some(rest) = other.strip_prefix("/api/agents/")
+                && let Some(id) = rest.strip_suffix("/events")
+                && !id.contains('/')
             {
-                let _ = tx.send(text);
+                prompts::ws_stream(
+                    state.workspace.clone(),
+                    percent_decode(id),
+                    &req.query,
+                    in_rx,
+                )
+                .await
+                .map_err(ServeError::into_ws_error)?
+            } else {
+                return Err(BusError::not_found("not found"));
             }
-            bus::next(ctx, input).await
         }
-        "http.ws.close" => {
-            WS_INBOUND
+    };
+
+    WS_INBOUND
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(conn_id.clone(), in_tx);
+
+    let (mut writer, reader) = wit_stream::new::<Result<String, BusError>>();
+    crate::rt::spawn(async move {
+        let mut closed_probe = WS_INBOUND
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&conn_id);
+        while closed_probe {
+            let Some(text) = text_stream.next().await else {
+                break;
+            };
+            if writer.write_one(Ok(text)).await.is_some() {
+                break;
+            }
+            closed_probe = WS_INBOUND
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .remove(&input.head);
-            bus::next(ctx, input).await
+                .contains_key(&conn_id);
         }
-        "workspace.open" => {
-            let init: WorkspaceOpenInit =
-                serde_json::from_slice(&input.body).map_err(|e| e.to_string())?;
-            open_workspace(init).await?;
-            Ok(Frame {
-                head: "workspace.open".into(),
-                body: Vec::new(),
-            })
-        }
-        "http.handle" => {
-            let req: WireHttpRequest =
-                serde_json::from_slice(&input.body).map_err(|e| e.to_string())?;
-            let resp = dispatch_http(req).await;
-            let wire = WireHttpResponse {
-                status: resp.status,
-                headers: resp.headers,
-                body_b64: base64::engine::general_purpose::STANDARD.encode(&resp.body),
-            };
-            Ok(Frame {
-                head: wire.status.to_string(),
-                body: serde_json::to_vec(&wire).map_err(|e| e.to_string())?,
-            })
-        }
-        "http.exec.line" => {
-            let state = daemon_state()?;
-            let (done, body) =
-                connection::server::exec_line(&state.machines, &input.head, &input.body)?;
-            Ok(Frame {
-                head: if done { "done".into() } else { "more".into() },
-                body,
-            })
-        }
-        "http.exec.eof" => {
-            let state = daemon_state()?;
-            let body = connection::server::exec_eof(&state.machines, &input.head, &input.body)?;
-            Ok(Frame {
-                head: "done".into(),
-                body,
-            })
-        }
-        "ai.configure" => {
-            let map: BTreeMap<String, ProviderConfig> =
-                serde_json::from_slice(&input.body).map_err(|err| err.to_string())?;
-            crate::ai::set_providers(map);
-            Ok(Frame {
-                head: String::new(),
-                body: Vec::new(),
-            })
-        }
-        "ai.api_types" => {
-            let all: Vec<&'static str> = ApiType::ALL.into_iter().map(ApiType::name).collect();
-            let body = serde_json::to_vec(&json!({
-                "all": all,
-                "default": ApiType::default().name(),
-            }))
-            .map_err(|err| err.to_string())?;
-            Ok(Frame {
-                head: "ai.api_types".into(),
-                body,
-            })
-        }
-        other => Err(BusError::not_found(format!(
-            "unknown ride-std service `{other}`"
-        ))),
-    }
+        WS_INBOUND
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&conn_id);
+    });
+    Ok(reader)
 }
 
-pub async fn handle_open(
-    target: String,
-    input: Frame,
-) -> Result<wit_bindgen::StreamReader<Result<Frame, BusError>>, BusError> {
-    if target == "http.ws" {
-        let open_req: WireWsOpen =
-            serde_json::from_slice(&input.body).map_err(|e| e.to_string())?;
-        return open_ws(open_req).await;
+pub fn ws_inbound(conn_id: String, text: String) -> Result<(), BusError> {
+    if let Some(tx) = WS_INBOUND
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&conn_id)
+        .cloned()
+    {
+        let _ = tx.send(text);
     }
-    if target.starts_with("ai.") {
-        return open_ai_stream(&target, input).await;
-    }
-    Err(BusError::not_found(format!(
-        "unknown ride-std stream `{target}`"
-    )))
+    Ok(())
 }
 
-async fn open_workspace(init: WorkspaceOpenInit) -> Result<(), BusError> {
+pub fn ws_close(conn_id: String) -> Result<(), BusError> {
+    WS_INBOUND
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&conn_id);
+    Ok(())
+}
+
+async fn open_workspace_inner(init: WorkspaceOpenInit) -> Result<(), BusError> {
     connection::set_host_identity(init.machine_code.clone(), init.host_os, init.host_arch);
     crate::host_fs::set_bundle_host_dir(init.bundle_host_dir.clone());
     let root = std::path::PathBuf::from(crate::host_fs::BUNDLE_ROOT);
@@ -215,10 +199,8 @@ async fn open_workspace(init: WorkspaceOpenInit) -> Result<(), BusError> {
     Ok(())
 }
 
-async fn dispatch_http(req: WireHttpRequest) -> ServerResponse {
-    let body = base64::engine::general_purpose::STANDARD
-        .decode(req.body_b64.as_bytes())
-        .unwrap_or_default();
+async fn dispatch_http(req: &HttpRequest) -> ServerResponse {
+    let body = req.body.clone();
     let state = match daemon_state() {
         Ok(s) => s,
         Err(msg) => return ServerResponse::text(503, msg.message),
@@ -275,144 +257,6 @@ async fn dispatch_http(req: WireHttpRequest) -> ServerResponse {
         Ok(resp) => resp,
         Err(err) => err.into_response(),
     }
-}
-
-async fn open_ws(
-    req: WireWsOpen,
-) -> Result<wit_bindgen::StreamReader<Result<Frame, BusError>>, BusError> {
-    let state = daemon_state()?;
-
-    let (in_tx, in_rx) = unbounded_channel::<String>();
-    let conn_id = req.conn_id.clone();
-
-    let mut text_stream = match req.path.as_str() {
-        "/api/models/events" => agents::ws_models(state.workspace.clone()),
-        "/api/agents/events" => agents::ws_changes(state.workspace.clone())
-            .await
-            .map_err(ServeError::into_ws_error)?,
-        "/api/health/events" => crate::daemon::health::ws_events(&state.health),
-        "/api/dispatch" => {
-            connection::server::ws_dispatch(&state.machines, &req.headers, &req.query)?
-        }
-        other => {
-            if let Some(rest) = other.strip_prefix("/api/agents/")
-                && let Some(id) = rest.strip_suffix("/events")
-                && !id.contains('/')
-            {
-                prompts::ws_stream(
-                    state.workspace.clone(),
-                    percent_decode(id),
-                    &req.query,
-                    in_rx,
-                )
-                .await
-                .map_err(ServeError::into_ws_error)?
-            } else {
-                return Err(BusError::not_found("not found"));
-            }
-        }
-    };
-
-    WS_INBOUND
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(conn_id.clone(), in_tx);
-
-    let (mut writer, reader) = wit_stream::new::<Result<Frame, BusError>>();
-    crate::rt::spawn(async move {
-        let mut closed_probe = WS_INBOUND
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains_key(&conn_id);
-        while closed_probe {
-            let Some(text) = text_stream.next().await else {
-                break;
-            };
-            let frame = Frame {
-                head: "ws".into(),
-                body: text.into_bytes(),
-            };
-            if writer.write_one(Ok(frame)).await.is_some() {
-                break;
-            }
-            closed_probe = WS_INBOUND
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .contains_key(&conn_id);
-        }
-        WS_INBOUND
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&conn_id);
-    });
-    Ok(reader)
-}
-
-async fn open_ai_stream(
-    target: &str,
-    input: Frame,
-) -> Result<wit_bindgen::StreamReader<Result<Frame, BusError>>, BusError> {
-    let req: ProviderStreamRequest =
-        serde_json::from_slice(&input.body).map_err(|err| err.to_string())?;
-    let provider_name = if !req.provider.is_empty() {
-        req.provider.as_str()
-    } else {
-        input.head.as_str()
-    };
-    let endpoint = crate::ai::resolve_endpoint(target, provider_name)?;
-    let protocol = Protocol::new(&endpoint);
-    let (url, headers, body) =
-        protocol.http_spec(&req.model, &req.session, &req.prompts, &req.tools);
-    let sse_req = HttpSseRequest {
-        url: url.clone(),
-        headers,
-        body,
-    };
-    let (mut writer, reader) = wit_stream::new::<Result<Frame, BusError>>();
-    crate::rt::spawn(async move {
-        let mut calls = ToolCalls::default();
-        let mut sse = wasi_http::sse_stream(sse_req);
-        while let Some(item) = sse.next().await {
-            let data = match item {
-                Ok(data) => data,
-                Err(err) => {
-                    let _ = writer
-                        .write_one(Err(BusError::new("http", err).with_status(502)))
-                        .await;
-                    return;
-                }
-            };
-            match protocol.step_frame(&mut calls, &data) {
-                Ok(Some(deltas)) => {
-                    for delta in deltas {
-                        if let Ok(body) = serde_json::to_vec(&delta) {
-                            let out = Frame {
-                                head: "delta".into(),
-                                body,
-                            };
-                            if writer.write_one(Ok(out)).await.is_some() {
-                                return;
-                            }
-                        }
-                    }
-                }
-                Ok(None) => break,
-                Err(_) => return,
-            }
-        }
-        for delta in calls.stop_all() {
-            if let Ok(body) = serde_json::to_vec(&delta) {
-                let out = Frame {
-                    head: "delta".into(),
-                    body,
-                };
-                if writer.write_one(Ok(out)).await.is_some() {
-                    return;
-                }
-            }
-        }
-    });
-    Ok(reader)
 }
 
 fn percent_decode(input: &str) -> String {

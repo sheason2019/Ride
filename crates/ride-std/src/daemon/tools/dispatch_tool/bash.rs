@@ -1,7 +1,7 @@
-//! Bash: delegates command execution to the kernel host's `"sys.bash"` stream
+//! Bash: delegates command execution to the kernel host's `process.bash` stream
 //! capability, forwarding real-time stdout/stderr increments and exit/cut status.
 
-use crate::rt::WireBashRequest;
+use crate::ride::kernel::process;
 use crate::runtime::tools::ToolOutputDelta;
 use futures::StreamExt;
 use schemars::JsonSchema;
@@ -28,36 +28,26 @@ pub async fn run(
     out: UnboundedSender<ToolOutputDelta>,
     cwd: Option<std::path::PathBuf>,
 ) -> std::io::Result<Exit> {
-    let mut stream = crate::rt::bash_stream(WireBashRequest {
+    let mut stream = crate::rt::bash_stream(process::BashRequest {
         command: command.to_string(),
         timeout_ms: u64::try_from(budget.as_millis()).unwrap_or(u64::MAX),
-        cwd,
+        cwd: cwd.map(|cwd| cwd.display().to_string()),
     });
     let mut exit = Exit::Cut;
     while let Some(item) = stream.next().await {
-        let frame = item.map_err(std::io::Error::other)?;
-        match frame.head.as_str() {
-            "stdout" => {
-                let _ = out.send(ToolOutputDelta::Stdout(
-                    String::from_utf8_lossy(&frame.body).into_owned(),
-                ));
+        match item.map_err(std::io::Error::other)? {
+            process::BashEvent::Stdout(text) => {
+                let _ = out.send(ToolOutputDelta::Stdout(text));
             }
-            "stderr" => {
-                let _ = out.send(ToolOutputDelta::Stderr(
-                    String::from_utf8_lossy(&frame.body).into_owned(),
-                ));
+            process::BashEvent::Stderr(text) => {
+                let _ = out.send(ToolOutputDelta::Stderr(text));
             }
-            "exit" => {
-                let code = std::str::from_utf8(&frame.body)
-                    .ok()
-                    .and_then(|s| s.parse::<i32>().ok())
-                    .unwrap_or(-1);
+            process::BashEvent::Exit(code) => {
                 exit = Exit::Code(code);
             }
-            "cut" => {
+            process::BashEvent::Cut => {
                 exit = Exit::Cut;
             }
-            _ => {}
         }
     }
     Ok(exit)

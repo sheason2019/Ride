@@ -9,7 +9,7 @@ use serde_json::json;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use uuid::Uuid;
 
-use super::{CONNECT_ID_HEADER, Call, Frame, FrameStream, Message, Request};
+use super::{CONNECT_ID_HEADER, Call, DispatchFrame, DispatchStream, Message, Request};
 use crate::daemon::http::header_value;
 use crate::daemon::http::sse::json_stream;
 
@@ -55,7 +55,7 @@ impl Link {
 struct Owed {
     connect_id: String,
     link: Uuid,
-    caller: UnboundedSender<Frame>,
+    caller: UnboundedSender<DispatchFrame>,
 }
 
 impl Machines {
@@ -88,7 +88,7 @@ impl Machines {
         (attachment, rx)
     }
 
-    pub fn deliver(&self, task_id: &str, frame: Frame) -> Result<(), UnknownTask> {
+    pub fn deliver(&self, task_id: &str, frame: DispatchFrame) -> Result<(), UnknownTask> {
         let mut state = self.lock();
         let owed = state.calls.get(task_id).ok_or(UnknownTask)?;
         let terminal = frame.is_terminal();
@@ -114,7 +114,7 @@ impl Machines {
         listed
     }
 
-    pub fn dispatch(&self, name: &str, call: Call, timeout: Duration) -> FrameStream {
+    pub fn dispatch(&self, name: &str, call: Call, timeout: Duration) -> DispatchStream {
         let task_id = Uuid::new_v4().to_string();
         let request = Message::Dispatch(Request {
             task_id: task_id.clone(),
@@ -123,7 +123,7 @@ impl Machines {
         });
         let mut state = self.lock();
         let Some(link) = find(&state, name).filter(|link| link.inbox.send(request).is_ok()) else {
-            let offline = Frame::Error(format!("machine `{name}` is not online"));
+            let offline = DispatchFrame::Error(format!("machine `{name}` is not online"));
             return stream::iter([offline]).boxed();
         };
         let (caller, frames) = unbounded_channel();
@@ -170,7 +170,9 @@ impl Drop for Attachment {
         state.calls.retain(|_, owed| {
             let lost = owed.link == self.link;
             if lost {
-                let _ = owed.caller.send(Frame::Error("connection closed".into()));
+                let _ = owed
+                    .caller
+                    .send(DispatchFrame::Error("connection closed".into()));
             }
             !lost
         });
@@ -202,23 +204,23 @@ impl Drop for Lease {
 
 fn relay(
     lease: Lease,
-    mut frames: UnboundedReceiver<Frame>,
+    mut frames: UnboundedReceiver<DispatchFrame>,
     budget: Duration,
-) -> impl Stream<Item = Frame> + Send {
+) -> impl Stream<Item = DispatchFrame> + Send {
     let started = Instant::now();
     async_stream::stream! {
         let _lease = lease;
         loop {
             let remaining = budget.saturating_sub(started.elapsed());
             if remaining.is_zero() {
-                yield Frame::Error(format!("dispatch timed out after {}ms", budget.as_millis()));
+                yield DispatchFrame::Error(format!("dispatch timed out after {}ms", budget.as_millis()));
                 return;
             }
             match crate::rt::timeout(remaining, frames.recv()).await {
                 Ok(Some(frame)) => yield frame,
                 Ok(None) => return,
                 Err(()) => {
-                    yield Frame::Error(format!("dispatch timed out after {}ms", budget.as_millis()));
+                    yield DispatchFrame::Error(format!("dispatch timed out after {}ms", budget.as_millis()));
                     return;
                 }
             }
@@ -281,7 +283,10 @@ pub(crate) fn exec_eof(
     match deliver_line(machines, task_id, buffer) {
         Ok(true) => Ok(serde_json::to_vec(&json!({ "accepted": true })).unwrap()),
         Ok(false) => {
-            match machines.deliver(task_id, Frame::Error("the client's stream ended".into())) {
+            match machines.deliver(
+                task_id,
+                DispatchFrame::Error("the client's stream ended".into()),
+            ) {
                 Ok(()) => Ok(serde_json::to_vec(&json!({ "accepted": true })).unwrap()),
                 Err(err) => Err(format!(
                     "404:{}",
@@ -297,7 +302,7 @@ pub(crate) fn exec_eof(
 }
 
 fn deliver_line(machines: &Machines, task_id: &str, line: &[u8]) -> Result<bool, UnknownTask> {
-    let Ok(frame) = serde_json::from_slice::<Frame>(line) else {
+    let Ok(frame) = serde_json::from_slice::<DispatchFrame>(line) else {
         return Ok(false);
     };
     let terminal = frame.is_terminal();

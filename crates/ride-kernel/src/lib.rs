@@ -23,11 +23,10 @@ pub use host::{
 };
 pub use wasm::{
     AgentView, AskAnswerView, AskOptionView, AskQuestionView, AttachmentInput, Bundle,
-    BundleContext, BundleManifest, BundlePermissions, Bus, BusError, BusModule, CallContext,
-    ChatImage, ChatPart, ChatRow, DangerousPermission, EventFunction, EventInterface,
-    EventInvocation, EventSchema, EventShape, Frame, InboxLine, MenuAnswer, MenuItem, MenuKind,
-    ModelView, ModuleManifest, ModulePhase, ModuleTarget, Orchestrator, PROTOCOL_VERSION,
-    ResourceSnapshot, RowSlot, SenderView, Val, ViewSelector, WIT_DEFINITION, WasmModule,
-    WasmRuntime, WithdrawnView, bindings, disambiguate_names, http_gateway, task,
-    wit_interface_matches, workspace, ws_gateway,
+    BundleContext, BundleManifest, BundlePermissions, Bus, BusError, BusModule, ChatImage,
+    ChatPart, ChatRow, ClientCall, ClientReply, DangerousPermission, EventFunction, EventInterface,
+    EventInvocation, EventSchema, EventShape, InboxLine, MenuAnswer, MenuItem, MenuKind, ModelView,
+    ModuleManifest, ModulePhase, ModuleTarget, Orchestrator, PROTOCOL_VERSION, ResourceSnapshot,
+    RowSlot, SenderView, Val, ViewSelector, WIT_DEFINITION, WasmModule, WasmRuntime, WithdrawnView,
+    bindings, disambiguate_names, http_gateway, task, wit_interface_matches, workspace, ws_gateway,
 };

@@ -1,28 +1,7 @@
 package ride:kernel@0.1.0;
 
-/// Core WASIp3 microkernel primitives: universal frames, loose pass-through
-/// context, and structured bus errors.
+/// Core WASIp3 microkernel primitives: structured errors only.
 interface types {
-    /// Universal payload envelope routed across the bus or duplex WebSocket link.
-    record frame {
-        head: string,
-        body: list<u8>,
-    }
-
-    /// Loose pass-through context propagated across Koa middleware and cross-module calls.
-    /// Named `call-context` to avoid colliding with `std::task::Context` in Rust.
-    record call-context {
-        trace-id: string,
-        /// Stamped by the kernel host with the immediate calling module's name (unforgeable by guests).
-        caller: string,
-        /// Active onion chain handle managed by the kernel (`0` outside an active chain).
-        chain-id: u64,
-        /// Cursor position within `chain-id`, enabling deterministic `bus.next` and safe retries.
-        chain-step: u32,
-        /// Loose string key-value metadata preserved across module hops.
-        bag: list<tuple<string, string>>,
-    }
-
     /// Structured error returned across modules, streams, HTTP gateways, and UI clients.
     record bus-error {
         code: string,
@@ -31,27 +10,6 @@ interface types {
         detail: option<string>,
     }
 }
-
-/// Microkernel RPC, Koa onion middleware (`next`), and fallible streaming.
-interface bus {
-    use types.{bus-error, call-context, frame};
-
-    call: async func(ctx: call-context, target: string, input: frame) -> result<frame, bus-error>;
-    next: async func(ctx: call-context, input: frame) -> result<frame, bus-error>;
-
-    open: async func(ctx: call-context, target: string, input: frame) -> result<stream<result<frame, bus-error>>, bus-error>;
-    next-open: async func(ctx: call-context, input: frame) -> result<stream<result<frame, bus-error>>, bus-error>;
-}
-
-world module {
-    import types;
-    import bus;
-    use types.{bus-error, call-context, frame};
-
-    export call: async func(ctx: call-context, target: string, input: frame) -> result<frame, bus-error>;
-    export open: async func(ctx: call-context, target: string, input: frame) -> result<stream<result<frame, bus-error>>, bus-error>;
-}
-
 
 /// Optional background async executor pump exported by stateful Wasm components.
 interface task {
@@ -317,8 +275,6 @@ world kernel-host {
 }
 
 world kernel-host-all {
-    include module;
-
     import ui;
     import sys;
     import process;
@@ -334,8 +290,6 @@ world kernel-host-all {
 }
 
 world std-guest-all {
-    include module;
-
     import ui;
     import sys;
     import process;

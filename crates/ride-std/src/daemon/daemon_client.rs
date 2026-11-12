@@ -1,5 +1,5 @@
 //! The daemon client: one session, the dialing end of every domain, and the
-//! background tasks serving dispatch, `/api/link`, and live state streams.
+//! background tasks serving dispatch and live state streams.
 
 use std::future::ready;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -8,19 +8,18 @@ use std::time::Duration;
 use futures::StreamExt;
 use futures::future::pending;
 use futures::stream::BoxStream;
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
-use crate::Frame as KernelFrame;
 use crate::ai::ContentBlock;
 use crate::daemon::agents::{AgentChange, AgentInfo, Agents, ModelEntry};
 use crate::daemon::bundles::Bundles;
 use crate::daemon::cache::Cache;
-use crate::daemon::connection::{FrameStream, Message, serve};
+use crate::daemon::connection::{DispatchStream, Message, serve};
 use crate::daemon::health::{Health, ResourceSnapshot};
 use crate::daemon::http::{ApiError, Failure, Session, SseStream};
 use crate::daemon::media::Media;
-use crate::daemon::prompts::{Frame, Part, Prompts, Replica};
+use crate::daemon::prompts::{Part, Prompts, Replica, SyncFrame};
 use crate::daemon::{DEFAULT_PORT, RidePaths, local_url};
 use crate::rt::{AbortGuard, sleep, spawn, spawn_abortable};
 
@@ -41,17 +40,13 @@ struct Running {
     state: Arc<State>,
     selects: mpsc::UnboundedSender<Option<String>>,
     screens: Mutex<Option<mpsc::UnboundedReceiver<Part>>>,
-    link_out: mpsc::UnboundedSender<KernelFrame>,
-    link_in: broadcast::Sender<KernelFrame>,
     dispatch: AbortGuard,
-    link: AbortGuard,
     streams: AbortGuard,
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
         self.dispatch.abort();
-        self.link.abort();
         self.streams.abort();
     }
 }
@@ -128,17 +123,12 @@ impl DaemonClient {
             },
             selected,
         );
-        let (link_out, link_rx) = mpsc::unbounded_channel::<KernelFrame>();
-        let (link_in, _) = broadcast::channel::<KernelFrame>(256);
         let running = Running {
             url,
             state,
             selects,
             screens: Mutex::new(Some(raw_screens)),
-            link_out,
-            link_in: link_in.clone(),
-            dispatch: spawn_abortable(serve_dispatch(session.clone())),
-            link: spawn_abortable(serve_link(session, link_rx, link_in)),
+            dispatch: spawn_abortable(serve_dispatch(session)),
             streams: spawn_abortable(follow),
         };
         Self {
@@ -153,20 +143,6 @@ impl DaemonClient {
 
     pub fn url(&self) -> &str {
         &self.running.url
-    }
-
-    /// Sends a frame over the shared `/api/link` WebSocket to the daemon's
-    /// kernel orchestrator.
-    pub fn link_send(&self, frame: KernelFrame) -> Result<(), String> {
-        self.running
-            .link_out
-            .send(frame)
-            .map_err(|_| "link closed".into())
-    }
-
-    /// Subscribes to frames arriving from the daemon over `/api/link`.
-    pub fn link_subscribe(&self) -> broadcast::Receiver<KernelFrame> {
-        self.running.link_in.subscribe()
     }
 
     pub fn agent_list(&self) -> watch::Receiver<Option<Vec<AgentInfo>>> {
@@ -410,12 +386,12 @@ impl State {
         self.publish_live(agent_id);
     }
 
-    async fn apply_step(state: Arc<State>, agent_id: &str, frame: Frame, prompts: &Prompts) {
+    async fn apply_step(state: Arc<State>, agent_id: &str, frame: SyncFrame, prompts: &Prompts) {
         if lock(&state.selected).as_deref() != Some(agent_id) {
             return;
         }
         match frame {
-            Frame::Update { update } => {
+            SyncFrame::Update { update } => {
                 match prompts.apply_update(agent_id, &update).await {
                     Ok(landed) => lock(&state.server_vv)
                         .get_or_insert_with(loro::VersionVector::new)
@@ -429,7 +405,7 @@ impl State {
                 state.set_error(|e| &mut e.agent, None);
                 state.land(agent_id, prompts);
             }
-            Frame::Ready { vv } => {
+            SyncFrame::Ready { vv } => {
                 if prompts.view_of(agent_id).is_none() {
                     let empty = loro::LoroDoc::new()
                         .export(loro::ExportMode::Snapshot)
@@ -569,32 +545,6 @@ async fn serve_dispatch(session: Arc<Session>) {
     }
 }
 
-async fn serve_link(
-    session: Arc<Session>,
-    mut link_rx: mpsc::UnboundedReceiver<KernelFrame>,
-    link_in: broadcast::Sender<KernelFrame>,
-) {
-    loop {
-        if let Ok((mut inbound, egress)) = session.socket::<KernelFrame>("/api/link").await {
-            loop {
-                tokio::select! {
-                    Some(outbound) = link_rx.recv() => {
-                        let Ok(text) = serde_json::to_string(&outbound) else { continue };
-                        if egress.send(text).await.is_err() {
-                            break;
-                        }
-                    }
-                    next = inbound.next() => {
-                        let Some(Ok(frame)) = next else { break };
-                        let _ = link_in.send(frame);
-                    }
-                }
-            }
-        }
-        sleep(REOPEN).await;
-    }
-}
-
 fn feed_path() -> String {
     let cwd = crate::daemon::connection::host_cwd();
     let machine = crate::daemon::connection::machine_code();
@@ -608,7 +558,7 @@ fn feed_path() -> String {
     format!("/api/dispatch?{query}")
 }
 
-fn ndjson_body(frames: FrameStream) -> BoxStream<'static, Result<bytes::Bytes, std::io::Error>> {
+fn ndjson_body(frames: DispatchStream) -> BoxStream<'static, Result<bytes::Bytes, std::io::Error>> {
     frames
         .map(|frame| {
             let line = serde_json::to_string(&frame).unwrap_or_default() + "\n";
@@ -631,7 +581,7 @@ async fn follow(
     let mut changes = domains.agents.changes();
     let mut model_lists = domains.agents.watch_models();
     let mut snapshots = domains.health.events();
-    let mut watched: Option<(String, SseStream<Frame>)> = None;
+    let mut watched: Option<(String, SseStream<SyncFrame>)> = None;
     let mut resync = state.resync.subscribe();
     let prompts = domains.prompts.clone();
     let (written, mut writes) = mpsc::unbounded_channel::<String>();
@@ -693,8 +643,8 @@ fn read_row<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Option<T>
 }
 
 async fn next_step(
-    watched: &mut Option<(String, SseStream<Frame>)>,
-) -> (String, Option<Result<Frame, ApiError>>) {
+    watched: &mut Option<(String, SseStream<SyncFrame>)>,
+) -> (String, Option<Result<SyncFrame, ApiError>>) {
     match watched {
         Some((agent_id, steps)) => (agent_id.clone(), steps.next().await),
         None => pending().await,
