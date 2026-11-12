@@ -27,5 +27,5 @@ pub use wasm::{
     ChatImage, ChatPart, ChatRow, DangerousPermission, Frame, InboxLine, MenuAnswer, MenuItem,
     MenuKind, ModelView, ModuleManifest, ModulePhase, ModuleTarget, Orchestrator, PROTOCOL_VERSION,
     ResourceSnapshot, RowSlot, SenderView, ViewSelector, WIT_DEFINITION, WasmModule, WasmRuntime,
-    WithdrawnView, bindings, disambiguate_names, ui_bindings, wit_type_key,
+    WithdrawnView, bindings, disambiguate_names, ui_bindings,
 };

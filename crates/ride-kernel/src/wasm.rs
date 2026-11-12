@@ -31,21 +31,6 @@ pub const PROTOCOL_VERSION: &str = "0.1.0";
 /// The context key that asks the bus to refuse an unhandled message.
 pub const REQUIRE_HANDLED_KEY: &str = "bus.require_handled";
 
-/// The canonical WIT type key shared by independently generated bindings.
-pub fn wit_type_key<T: 'static>() -> String {
-    let raw = std::any::type_name::<T>();
-    let raw = raw.split('<').next().unwrap_or(raw);
-    let segments: Vec<&str> = raw.split("::").collect();
-    if segments.len() >= 4 {
-        let [ns, pkg, iface, ty] = segments[segments.len() - 4..] else {
-            unreachable!()
-        };
-        format!("{ns}:{pkg}/{iface}.{ty}")
-    } else {
-        segments.last().copied().unwrap_or(raw).to_string()
-    }
-}
-
 /// The raw WIT source defining `ride:kernel@0.1.0` (WASIp3).
 pub const WIT_DEFINITION: &str = include_str!("../wit/ride.wit");
 
@@ -181,6 +166,12 @@ pub struct ModuleManifest {
     /// interceptors) routed to this module.
     #[serde(default)]
     pub accepts: Vec<String>,
+    /// Outbound strongly-typed WIT event interfaces this module may import.
+    #[serde(default)]
+    pub events: Vec<String>,
+    /// Inbound strongly-typed WIT event interfaces this module exports.
+    #[serde(default)]
+    pub listens: Vec<String>,
     /// Matching rules for `ratatui` / `flutter` view modules.
     #[serde(default)]
     pub selectors: Vec<ViewSelector>,
@@ -196,6 +187,8 @@ impl ModuleManifest {
             wasm: None,
             emits: Vec::new(),
             accepts: Vec::new(),
+            events: Vec::new(),
+            listens: Vec::new(),
             selectors: Vec::new(),
         }
     }
@@ -239,6 +232,34 @@ impl ModuleManifest {
         S: Into<String>,
     {
         self.accepts.extend(patterns.into_iter().map(Into::into));
+        self
+    }
+
+    pub fn with_event(mut self, iface: impl Into<String>) -> Self {
+        self.events.push(iface.into());
+        self
+    }
+
+    pub fn with_events<I, S>(mut self, ifaces: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.events.extend(ifaces.into_iter().map(Into::into));
+        self
+    }
+
+    pub fn with_listen(mut self, iface: impl Into<String>) -> Self {
+        self.listens.push(iface.into());
+        self
+    }
+
+    pub fn with_listens<I, S>(mut self, ifaces: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.listens.extend(ifaces.into_iter().map(Into::into));
         self
     }
 
@@ -302,7 +323,83 @@ fn validate_module_patterns(module: &ModuleManifest) -> Result<(), String> {
             module.name
         ));
     }
+    for iface in module.events.iter().chain(&module.listens) {
+        if !valid_wit_interface(iface) {
+            return Err(format!(
+                "module `{}` has an invalid WIT event interface `{iface}`",
+                module.name
+            ));
+        }
+    }
     Ok(())
+}
+
+fn valid_wit_interface(iface: &str) -> bool {
+    if iface.is_empty() || iface.contains('*') {
+        return false;
+    }
+    let Some((package, interface)) = iface.split_once('/') else {
+        return false;
+    };
+    if package.is_empty() || interface.is_empty() || interface.contains('/') {
+        return false;
+    }
+    let Some((namespace, name)) = package.split_once(':') else {
+        return false;
+    };
+    if namespace.is_empty() || name.is_empty() || name.contains(':') {
+        return false;
+    }
+    match interface.split_once('@') {
+        Some((base, version)) => !base.is_empty() && !version.is_empty(),
+        None => true,
+    }
+}
+
+/// Whether two WIT interface names are Semver-compatible.
+pub fn wit_interface_matches(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let Some((base_a, version_a)) = a.split_once('@') else {
+        return false;
+    };
+    let Some((base_b, version_b)) = b.split_once('@') else {
+        return false;
+    };
+    if base_a != base_b {
+        return false;
+    }
+    let Some((major_a, minor_a, _)) = parse_wit_version(version_a) else {
+        return false;
+    };
+    let Some((major_b, minor_b, _)) = parse_wit_version(version_b) else {
+        return false;
+    };
+    if major_a == 0 || major_b == 0 {
+        major_a == 0 && major_b == 0 && minor_a == minor_b
+    } else {
+        major_a == major_b
+    }
+}
+
+fn parse_wit_version(version: &str) -> Option<(u64, u64, u64)> {
+    let version = version
+        .split_once('-')
+        .map(|(version, _)| version)
+        .unwrap_or(version);
+    let version = version
+        .split_once('+')
+        .map(|(version, _)| version)
+        .unwrap_or(version);
+    let mut parts = version.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
 }
 
 /// Where a bundle's modules run and what they may reach.
@@ -434,77 +531,26 @@ impl Default for CallContext {
 }
 
 impl CallContext {
-    pub fn get_bytes(&self, key: &str) -> Option<&[u8]> {
+    pub fn get(&self, key: &str) -> Option<&str> {
         self.bag
             .iter()
             .find(|(k, _)| k == key)
-            .map(|(_, v)| v.as_slice())
-    }
-
-    pub fn set_bytes(&mut self, key: impl Into<String>, bytes: impl Into<Vec<u8>>) {
-        let key = key.into();
-        let bytes = bytes.into();
-        if let Some(entry) = self.bag.iter_mut().find(|(k, _)| *k == key) {
-            entry.1 = bytes;
-        } else {
-            self.bag.push((key, bytes));
-        }
-    }
-
-    pub fn get(&self, key: &str) -> Option<&str> {
-        std::str::from_utf8(self.get_bytes(key)?).ok()
+            .map(|(_, v)| v.as_str())
     }
 
     pub fn set(&mut self, key: impl Into<String>, val: impl Into<String>) {
-        self.set_bytes(key, val.into().into_bytes());
+        let key = key.into();
+        let val = val.into();
+        if let Some(entry) = self.bag.iter_mut().find(|(k, _)| *k == key) {
+            entry.1 = val;
+        } else {
+            self.bag.push((key, val));
+        }
     }
 
     pub fn with(mut self, key: impl Into<String>, val: impl Into<String>) -> Self {
         self.set(key, val);
         self
-    }
-
-    pub fn provide<T: Serialize + 'static>(mut self, value: &T) -> Result<Self, BusError> {
-        self.insert_typed(value)?;
-        Ok(self)
-    }
-
-    pub fn insert_typed<T: Serialize + 'static>(&mut self, value: &T) -> Result<(), BusError> {
-        let body = serde_json::to_vec(value).map_err(|err| BusError::internal(err.to_string()))?;
-        self.set_bytes(wit_type_key::<T>(), body);
-        Ok(())
-    }
-
-    pub fn extract<T: DeserializeOwned + 'static>(&self) -> Result<Option<T>, BusError> {
-        let Some(bytes) = self.get_bytes(&wit_type_key::<T>()) else {
-            return Ok(None);
-        };
-        serde_json::from_slice(bytes)
-            .map(Some)
-            .map_err(|err| BusError::invalid(err.to_string()))
-    }
-
-    pub fn require<T: DeserializeOwned + 'static>(&self) -> Result<T, BusError> {
-        self.extract::<T>()?.ok_or_else(|| {
-            BusError::new(
-                "missing_context",
-                format!(
-                    "required WIT context `{}` not found in CallContext",
-                    wit_type_key::<T>()
-                ),
-            )
-            .with_status(400)
-        })
-    }
-
-    pub fn remove_typed<T: 'static>(&mut self) -> bool {
-        let key = wit_type_key::<T>();
-        if let Some(index) = self.bag.iter().position(|(k, _)| *k == key) {
-            self.bag.remove(index);
-            true
-        } else {
-            false
-        }
     }
 
     pub fn required() -> Self {
@@ -620,25 +666,6 @@ impl Frame {
     }
 
     pub fn decode<T: DeserializeOwned>(&self) -> Result<T, BusError> {
-        serde_json::from_slice(&self.body).map_err(|err| BusError::internal(err.to_string()))
-    }
-
-    pub fn from_wit<T: Serialize + 'static>(value: &T) -> Result<Self, BusError> {
-        let body = serde_json::to_vec(value).map_err(|err| BusError::internal(err.to_string()))?;
-        Ok(Self {
-            head: wit_type_key::<T>(),
-            body,
-        })
-    }
-
-    pub fn to_wit<T: DeserializeOwned + 'static>(&self) -> Result<T, BusError> {
-        let expected = wit_type_key::<T>();
-        if !self.head.is_empty() && self.head != expected {
-            return Err(BusError::invalid(format!(
-                "expected frame `{expected}`, got `{}`",
-                self.head
-            )));
-        }
         serde_json::from_slice(&self.body).map_err(|err| BusError::internal(err.to_string()))
     }
 }
@@ -2228,7 +2255,7 @@ mod tests {
         assert!(!WIT_DEFINITION.contains("export manifest"));
         assert!(!WIT_DEFINITION.contains("capability"));
         assert!(!WIT_DEFINITION.contains("catalog"));
-        assert!(WIT_DEFINITION.contains("bag: list<tuple<string, list<u8>>>"));
+        assert!(WIT_DEFINITION.contains("bag: list<tuple<string, string>>"));
         assert!(!WIT_DEFINITION.contains("register-provider"));
         assert!(!WIT_DEFINITION.contains("register-tool"));
         assert!(!WIT_DEFINITION.contains("chat-row"));
@@ -2944,177 +2971,6 @@ mod tests {
         assert!(BundleManifest::parse(&bundle(r#"".*""#)).is_err());
         assert!(BundleManifest::parse(&bundle(r#"":*""#)).is_err());
         assert!(BundleManifest::parse(&bundle(r#""ride-std.*""#)).is_ok());
-    }
-
-    // ---- WIT-typed binary context DI ----
-
-    mod bundle_a_sdk {
-        wasmtime::component::bindgen!({
-            path: "wit",
-            world: "ui-contract",
-            additional_derives: [
-                PartialEq,
-                serde::Serialize,
-                serde::Deserialize,
-            ],
-        });
-    }
-
-    mod patch_b_sdk {
-        wasmtime::component::bindgen!({
-            path: "wit",
-            world: "ui-contract",
-            additional_derives: [
-                PartialEq,
-                serde::Serialize,
-                serde::Deserialize,
-            ],
-        });
-    }
-
-    struct DiProducer;
-
-    impl BusModule for DiProducer {
-        fn manifest(&self) -> ModuleManifest {
-            ModuleManifest::new("di-producer")
-                .with_phase(ModulePhase::Core)
-                .with_accept("di.start")
-                .with_emit("di.patch")
-        }
-
-        fn call(
-            &self,
-            bus: &Bus,
-            ctx: CallContext,
-            target: &str,
-            input: Frame,
-        ) -> BoxFuture<'_, Result<Frame, BusError>> {
-            let bus = bus.clone();
-            let target = target.to_string();
-            Box::pin(async move {
-                if target != "di.start" {
-                    return bus.next(ctx, input).await;
-                }
-                let view = bundle_a_sdk::ride::kernel::ui::ModelView {
-                    name: "m".into(),
-                    provider: "original".into(),
-                    default_model: true,
-                    context_length: Some(4096),
-                };
-                let ctx = ctx.provide(&view)?;
-                bus.call_with(ctx, "di.patch", Frame::empty()).await
-            })
-        }
-    }
-
-    struct DiPatch {
-        seen: Arc<Mutex<Option<String>>>,
-    }
-
-    impl BusModule for DiPatch {
-        fn manifest(&self) -> ModuleManifest {
-            ModuleManifest::new("di-patch")
-                .with_phase(ModulePhase::Extension)
-                .with_accept("di.patch")
-        }
-
-        fn call(
-            &self,
-            bus: &Bus,
-            ctx: CallContext,
-            target: &str,
-            input: Frame,
-        ) -> BoxFuture<'_, Result<Frame, BusError>> {
-            let bus = bus.clone();
-            let seen = self.seen.clone();
-            let target = target.to_string();
-            Box::pin(async move {
-                if target != "di.patch" {
-                    return bus.next(ctx, input).await;
-                }
-                let mut view = ctx.require::<patch_b_sdk::ride::kernel::ui::ModelView>()?;
-                *seen.lock().unwrap() = Some(view.provider.clone());
-                view.provider = "patched".into();
-                let ctx = ctx.provide(&view)?;
-                bus.next(ctx, input).await
-            })
-        }
-    }
-
-    struct DiConsumer {
-        seen: Arc<Mutex<Option<String>>>,
-    }
-
-    impl BusModule for DiConsumer {
-        fn manifest(&self) -> ModuleManifest {
-            ModuleManifest::new("di-consumer")
-                .with_phase(ModulePhase::Core)
-                .with_accept("di.patch")
-        }
-
-        fn call(
-            &self,
-            _bus: &Bus,
-            ctx: CallContext,
-            target: &str,
-            input: Frame,
-        ) -> BoxFuture<'_, Result<Frame, BusError>> {
-            let seen = self.seen.clone();
-            let target = target.to_string();
-            Box::pin(async move {
-                if target != "di.patch" {
-                    return Ok(input);
-                }
-                let view = ctx.require::<bundle_a_sdk::ride::kernel::ui::ModelView>()?;
-                *seen.lock().unwrap() = Some(view.provider);
-                Ok(Frame::new("done", Vec::new()))
-            })
-        }
-    }
-
-    #[tokio::test]
-    async fn wit_typed_context_di_injects_and_patches_across_separate_wit_bindings() {
-        let patched = Arc::new(Mutex::new(None));
-        let consumed = Arc::new(Mutex::new(None));
-        let bus = Orchestrator::new()
-            .with_module(DiProducer)
-            .with_module(DiPatch {
-                seen: patched.clone(),
-            })
-            .with_module(DiConsumer {
-                seen: consumed.clone(),
-            })
-            .bus();
-
-        let out = bus.call("di.start", Frame::empty()).await.unwrap();
-        assert_eq!(out.head, "done");
-        assert_eq!(*patched.lock().unwrap(), Some("original".to_string()));
-        assert_eq!(*consumed.lock().unwrap(), Some("patched".to_string()));
-
-        let err = CallContext::default()
-            .require::<bundle_a_sdk::ride::kernel::ui::ModelView>()
-            .unwrap_err();
-        assert_eq!(err.code, "missing_context");
-        assert_eq!(err.status(), Some(400));
-
-        let view = bundle_a_sdk::ride::kernel::ui::ModelView {
-            name: "m".into(),
-            provider: "patched".into(),
-            default_model: true,
-            context_length: Some(4096),
-        };
-        let frame = Frame::from_wit(&view).unwrap();
-        assert_eq!(
-            frame.head,
-            wit_type_key::<bundle_a_sdk::ride::kernel::ui::ModelView>()
-        );
-        let decoded: patch_b_sdk::ride::kernel::ui::ModelView = frame.to_wit().unwrap();
-        assert_eq!(decoded.provider, "patched");
-        assert!(
-            Frame::new("other", Vec::new())
-                .to_wit::<patch_b_sdk::ride::kernel::ui::ModelView>()
-                .is_err()
-        );
     }
 
     #[test]

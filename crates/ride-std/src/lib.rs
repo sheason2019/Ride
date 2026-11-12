@@ -17,21 +17,6 @@ pub const PROTOCOL_VERSION: &str = "0.1.0";
 /// The context key that asks the bus to refuse an unhandled message.
 pub const REQUIRE_HANDLED_KEY: &str = "bus.require_handled";
 
-/// The canonical WIT type key shared by independently generated bindings.
-pub fn wit_type_key<T: 'static>() -> String {
-    let raw = std::any::type_name::<T>();
-    let raw = raw.split('<').next().unwrap_or(raw);
-    let segments: Vec<&str> = raw.split("::").collect();
-    if segments.len() >= 4 {
-        let [ns, pkg, iface, ty] = segments[segments.len() - 4..] else {
-            unreachable!()
-        };
-        format!("{ns}:{pkg}/{iface}.{ty}")
-    } else {
-        segments.last().copied().unwrap_or(raw).to_string()
-    }
-}
-
 pub use ai::{
     ApiType, AuthStyle, ContentBlock, Effort, FinishReason, ImageSource, ModelConfig,
     ProviderConfig, Role, Thinking, ToolCall, ToolCallArgument, ToolCallStart, ToolResult,
@@ -166,80 +151,26 @@ impl Default for CallContext {
 }
 
 impl CallContext {
-    pub fn get_bytes(&self, key: &str) -> Option<&[u8]> {
+    pub fn get(&self, key: &str) -> Option<&str> {
         self.bag
             .iter()
             .find(|(k, _)| k == key)
-            .map(|(_, v)| v.as_slice())
-    }
-
-    pub fn set_bytes(&mut self, key: impl Into<String>, bytes: impl Into<Vec<u8>>) {
-        let key = key.into();
-        let bytes = bytes.into();
-        if let Some(entry) = self.bag.iter_mut().find(|(k, _)| *k == key) {
-            entry.1 = bytes;
-        } else {
-            self.bag.push((key, bytes));
-        }
-    }
-
-    pub fn get(&self, key: &str) -> Option<&str> {
-        std::str::from_utf8(self.get_bytes(key)?).ok()
+            .map(|(_, v)| v.as_str())
     }
 
     pub fn set(&mut self, key: impl Into<String>, val: impl Into<String>) {
-        self.set_bytes(key, val.into().into_bytes());
+        let key = key.into();
+        let val = val.into();
+        if let Some(entry) = self.bag.iter_mut().find(|(k, _)| *k == key) {
+            entry.1 = val;
+        } else {
+            self.bag.push((key, val));
+        }
     }
 
     pub fn with(mut self, key: impl Into<String>, val: impl Into<String>) -> Self {
         self.set(key, val);
         self
-    }
-
-    pub fn provide<T: serde::Serialize + 'static>(mut self, value: &T) -> Result<Self, BusError> {
-        self.insert_typed(value)?;
-        Ok(self)
-    }
-
-    pub fn insert_typed<T: serde::Serialize + 'static>(
-        &mut self,
-        value: &T,
-    ) -> Result<(), BusError> {
-        let body = serde_json::to_vec(value).map_err(|err| BusError::internal(err.to_string()))?;
-        self.set_bytes(wit_type_key::<T>(), body);
-        Ok(())
-    }
-
-    pub fn extract<T: serde::de::DeserializeOwned + 'static>(&self) -> Result<Option<T>, BusError> {
-        let Some(bytes) = self.get_bytes(&wit_type_key::<T>()) else {
-            return Ok(None);
-        };
-        serde_json::from_slice(bytes)
-            .map(Some)
-            .map_err(|err| BusError::invalid(err.to_string()))
-    }
-
-    pub fn require<T: serde::de::DeserializeOwned + 'static>(&self) -> Result<T, BusError> {
-        self.extract::<T>()?.ok_or_else(|| {
-            BusError::new(
-                "missing_context",
-                format!(
-                    "required WIT context `{}` not found in CallContext",
-                    wit_type_key::<T>()
-                ),
-            )
-            .with_status(400)
-        })
-    }
-
-    pub fn remove_typed<T: 'static>(&mut self) -> bool {
-        let key = wit_type_key::<T>();
-        if let Some(index) = self.bag.iter().position(|(k, _)| *k == key) {
-            self.bag.remove(index);
-            true
-        } else {
-            false
-        }
     }
 
     pub fn required() -> Self {
@@ -367,25 +298,6 @@ impl Frame {
     }
 
     pub fn decode<T: serde::de::DeserializeOwned>(&self) -> Result<SelfType<T>, BusError> {
-        serde_json::from_slice(&self.body).map_err(|err| BusError::internal(err.to_string()))
-    }
-
-    pub fn from_wit<T: serde::Serialize + 'static>(value: &T) -> Result<Self, BusError> {
-        let body = serde_json::to_vec(value).map_err(|err| BusError::internal(err.to_string()))?;
-        Ok(Self {
-            head: wit_type_key::<T>(),
-            body,
-        })
-    }
-
-    pub fn to_wit<T: serde::de::DeserializeOwned + 'static>(&self) -> Result<T, BusError> {
-        let expected = wit_type_key::<T>();
-        if !self.head.is_empty() && self.head != expected {
-            return Err(BusError::invalid(format!(
-                "expected frame `{expected}`, got `{}`",
-                self.head
-            )));
-        }
         serde_json::from_slice(&self.body).map_err(|err| BusError::internal(err.to_string()))
     }
 }
