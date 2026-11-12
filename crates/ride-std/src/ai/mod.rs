@@ -10,49 +10,19 @@ pub mod config {
 }
 
 pub use error::ProviderError;
-pub use protocol::{Protocol, ProviderStreamRequest, ToolCalls};
+pub use protocol::{Protocol, ToolCalls};
 pub use types::{
     ApiType, AuthStyle, ContentBlock, Effort, FinishReason, ImageSource, ModelConfig, Prompt,
     PromptDelta, ProviderConfig, Role, Thinking, ToolCall, ToolCallArgument, ToolCallStart,
     ToolResult, ToolSpec, Usage,
 };
 
-use crate::agent::ProviderModule;
-use crate::wasi_http::{self, HttpSseRequest};
+use crate::platform::http as wasi_http;
+use crate::platform::http::HttpSseRequest;
+use crate::workspace::engine::ProviderModule;
 use futures::StreamExt;
 use futures::stream::BoxStream;
-use std::collections::BTreeMap;
 use std::error::Error;
-use std::sync::{LazyLock, RwLock};
-
-static PROVIDERS: LazyLock<RwLock<BTreeMap<String, ProviderConfig>>> =
-    LazyLock::new(|| RwLock::new(BTreeMap::new()));
-
-pub fn set_providers(providers: BTreeMap<String, ProviderConfig>) {
-    *PROVIDERS.write().unwrap_or_else(|e| e.into_inner()) = providers;
-}
-
-pub fn resolve_endpoint(target: &str, provider_name: &str) -> Result<ProviderConfig, String> {
-    let key = target
-        .strip_prefix("ai.provider.")
-        .unwrap_or(provider_name)
-        .trim();
-    let guard = PROVIDERS.read().unwrap_or_else(|e| e.into_inner());
-    let mut endpoint = if let Some(found) = guard.get(key) {
-        found.clone()
-    } else if guard.len() == 1 {
-        guard.values().next().expect("one provider").clone()
-    } else {
-        return Err(format!("unknown AI provider `{key}`"));
-    };
-    match target {
-        "ai.openai_chat_complete" => endpoint.api_type = ApiType::OpenAiChatComplete,
-        "ai.openai_responses" => endpoint.api_type = ApiType::OpenAiResponses,
-        "ai.anthropic_messages" => endpoint.api_type = ApiType::AnthropicMessages,
-        _ => {}
-    }
-    Ok(endpoint)
-}
 
 pub struct AiProvider {
     endpoint: ProviderConfig,

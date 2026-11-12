@@ -1,38 +1,16 @@
-//! Pure WIT/Wasm Ride standard library (`ride-std`), merging `ai`, `agent`,
-//! `runtime`, and `daemon` (both `Kernel` server and `Client` local-first sync)
-//! into a single WASIp3 component loaded and hosted by `ride-kernel`.
+//! Pure WIT/Wasm Ride standard library (`ride-std`) hosted by `ride-kernel`.
 
-pub mod agent;
 pub mod ai;
-pub mod daemon;
+pub mod client;
 pub mod events;
-pub mod host_fs;
-pub mod rt;
-pub mod runtime;
+pub mod machine;
+pub mod platform;
+pub mod server;
+pub mod sources;
+pub mod view;
+pub mod workspace;
+
 mod typed_exports;
-mod wasi_http;
-mod wasm_client;
-mod wasm_server;
-
-pub const PROTOCOL_VERSION: &str = "0.1.0";
-
-pub use ai::{
-    ApiType, AuthStyle, ContentBlock, Effort, FinishReason, ImageSource, ModelConfig,
-    ProviderConfig, Role, Thinking, ToolCall, ToolCallArgument, ToolCallStart, ToolResult,
-    ToolSpec, Usage,
-};
-pub use daemon::{
-    Cache, DEFAULT_PORT, DaemonClient, DaemonConfig, Failure, RidePaths, SettingsFile,
-    StreamErrors, WorkspaceOpenInit, agents, bundles, commands, daemon_url, declare_machine,
-    health, http, is_loopback, local_url, media, prompts, tools, view,
-};
-pub use runtime::{
-    AgentError, AgentRuntime, AgentRuntimeEvent, AgentSelf, Compaction, Conversation, History,
-    ImportSummary, InboxEntry, InboxItem, MAX_MEDIA_BYTES, MAX_VIDEO_BYTES, MemoryNode, MemoryRead,
-    Notice, PersonaState, Prompt, Ride, RideConfig, RideConfigPatch, RideError, Sender, SenderInfo,
-    Settings, Spent, State, Status, ToolOutputDelta, config, content_path, image_type,
-    is_safe_relative, media_type, memory_tree, prompt_blocks, slash, store,
-};
 
 wit_bindgen::generate!({
     path: "../ride-kernel/wit",

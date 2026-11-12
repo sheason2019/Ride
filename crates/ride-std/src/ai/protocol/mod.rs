@@ -11,20 +11,8 @@ use crate::ai::types::{
     ContentBlock, ImageSource, Prompt, PromptDelta, Tool, ToolCall, ToolCallArgument, ToolCallStart,
 };
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-
-/// Payload received on `"ai.stream"` (or `"ai.<protocol>"`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ProviderStreamRequest {
-    #[serde(default)]
-    pub provider: String,
-    pub model: ModelConfig,
-    pub session: String,
-    pub prompts: Vec<Prompt>,
-    pub tools: Vec<Tool>,
-}
 
 /// The wire format an endpoint speaks, bound to one [`ProviderConfig`].
 pub struct Protocol {
