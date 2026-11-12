@@ -20,13 +20,13 @@ use wasmtime::component::types::{ComponentFunc, ComponentInstance, ComponentItem
 use wasmtime::component::{Component, ComponentExportIndex, Type};
 
 pub use host::bindings::ride::kernel::types::{BusError, CallContext, Frame};
-pub use host::ui_bindings::ride::kernel::ui::{
+pub use host::bindings::ride::kernel::ui::{
     AgentView, AskAnswerView, AskOptionView, AskQuestionView, AttachmentInput, ChatImage, ChatPart,
     ChatRow, InboxLine, MenuAnswer, MenuItem, MenuKind, ModelView, ResourceSnapshot, RowSlot,
     SenderView, WithdrawnView,
 };
 pub(crate) use host::wasm_executor;
-pub use host::{WasmModule, WasmRuntime, bindings, ui_bindings};
+pub use host::{WasmModule, WasmRuntime, bindings};
 
 /// The WIT protocol version of `ride:kernel`.
 pub const PROTOCOL_VERSION: &str = "0.1.0";
@@ -2063,9 +2063,9 @@ impl Drop for ChainGuard {
 
 mod host {
     use super::*;
-    use kernel_host_bindings::ride::kernel::types::BusError as TypedBusError;
-    use kernel_host_bindings::ride::kernel::ui::ResourceSnapshot as TypedResourceSnapshot;
-    use kernel_host_bindings::ride::kernel::{process, sys, ws};
+    use bindings::ride::kernel::types::BusError as TypedBusError;
+    use bindings::ride::kernel::ui::ResourceSnapshot as TypedResourceSnapshot;
+    use bindings::ride::kernel::{process, sys, ws};
     use std::pin::Pin;
     use std::task::{Context, Poll};
     use wasmtime::component::{
@@ -2078,32 +2078,8 @@ mod host {
     pub mod bindings {
         wasmtime::component::bindgen!({
             path: "wit",
-            world: "module",
+            world: "kernel-host-all",
             exports: { default: async },
-            additional_derives: [
-                PartialEq,
-                serde::Serialize,
-                serde::Deserialize,
-            ],
-        });
-    }
-
-    pub mod kernel_host_bindings {
-        wasmtime::component::bindgen!({
-            path: "wit",
-            world: "kernel-host",
-            additional_derives: [
-                PartialEq,
-                serde::Serialize,
-                serde::Deserialize,
-            ],
-        });
-    }
-
-    pub mod ui_bindings {
-        wasmtime::component::bindgen!({
-            path: "wit",
-            world: "ui-contract",
             additional_derives: [
                 PartialEq,
                 serde::Serialize,
@@ -2413,13 +2389,12 @@ mod host {
     }
 
     impl bindings::ride::kernel::types::Host for HostState {}
-    impl kernel_host_bindings::ride::kernel::types::Host for HostState {}
-    impl kernel_host_bindings::ride::kernel::ui::Host for HostState {}
-    impl kernel_host_bindings::ride::kernel::sys::Host for HostState {}
-    impl kernel_host_bindings::ride::kernel::process::Host for HostState {}
-    impl kernel_host_bindings::ride::kernel::config_store::Host for HostState {}
-    impl kernel_host_bindings::ride::kernel::daemon_ctl::Host for HostState {}
-    impl kernel_host_bindings::ride::kernel::ws::Host for HostState {}
+    impl bindings::ride::kernel::ui::Host for HostState {}
+    impl bindings::ride::kernel::sys::Host for HostState {}
+    impl bindings::ride::kernel::process::Host for HostState {}
+    impl bindings::ride::kernel::config_store::Host for HostState {}
+    impl bindings::ride::kernel::daemon_ctl::Host for HostState {}
+    impl bindings::ride::kernel::ws::Host for HostState {}
 
     impl bindings::ride::kernel::bus::Host for HostState {}
 
@@ -2567,7 +2542,7 @@ mod host {
         }
     }
 
-    impl<T: 'static> kernel_host_bindings::ride::kernel::sys::HostWithStore<T> for HasSelf<HostState> {
+    impl<T: 'static> bindings::ride::kernel::sys::HostWithStore<T> for HasSelf<HostState> {
         async fn sleep(_accessor: &Accessor<T, Self>, ms: u64) {
             if ms > 0 {
                 tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
@@ -2613,9 +2588,7 @@ mod host {
         }
     }
 
-    impl<T: 'static> kernel_host_bindings::ride::kernel::process::HostWithStore<T>
-        for HasSelf<HostState>
-    {
+    impl<T: 'static> bindings::ride::kernel::process::HostWithStore<T> for HasSelf<HostState> {
         async fn bash(
             accessor: &Accessor<T, Self>,
             req: process::BashRequest,
@@ -2699,9 +2672,7 @@ mod host {
         }
     }
 
-    impl<T: 'static> kernel_host_bindings::ride::kernel::config_store::HostWithStore<T>
-        for HasSelf<HostState>
-    {
+    impl<T: 'static> bindings::ride::kernel::config_store::HostWithStore<T> for HasSelf<HostState> {
         async fn load(accessor: &Accessor<T, Self>) -> Result<String, TypedBusError> {
             let (auth, paths) = accessor.with(|mut access| {
                 let ctx = &access.get().bundle_ctx;
@@ -2734,9 +2705,7 @@ mod host {
         }
     }
 
-    impl<T: 'static> kernel_host_bindings::ride::kernel::daemon_ctl::HostWithStore<T>
-        for HasSelf<HostState>
-    {
+    impl<T: 'static> bindings::ride::kernel::daemon_ctl::HostWithStore<T> for HasSelf<HostState> {
         async fn embedded(
             accessor: &Accessor<T, Self>,
             home: Option<String>,
@@ -2755,7 +2724,7 @@ mod host {
         }
     }
 
-    impl<T: 'static> kernel_host_bindings::ride::kernel::ws::HostWithStore<T> for HasSelf<HostState> {
+    impl<T: 'static> bindings::ride::kernel::ws::HostWithStore<T> for HasSelf<HostState> {
         async fn open(
             accessor: &Accessor<T, Self>,
             req: ws::WsConnect,
@@ -3069,18 +3038,13 @@ mod host {
             bundle_ctx: &BundleContext,
             schema: &EventSchema,
             has_bus_exports: bool,
-        ) -> Result<(Store<HostState>, Instance, Option<bindings::Module>), String> {
+        ) -> Result<(Store<HostState>, Instance, Option<bindings::KernelHostAll>), String> {
             let mut linker = Linker::new(&self.engine);
             wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(|err| err.to_string())?;
             wasmtime_wasi::p3::add_to_linker(&mut linker).map_err(|err| err.to_string())?;
             wasmtime_wasi_http::p3::add_to_linker(&mut linker).map_err(|err| err.to_string())?;
-            bindings::Module::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
+            bindings::KernelHostAll::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
                 .map_err(|err| err.to_string())?;
-            kernel_host_bindings::KernelHost::add_to_linker::<_, HasSelf<_>>(
-                &mut linker,
-                |state| state,
-            )
-            .map_err(|err| err.to_string())?;
             for type_iface in &schema.type_imports {
                 let _ = linker.instance(type_iface).map_err(|err| err.to_string())?;
             }
@@ -3196,7 +3160,10 @@ mod host {
                 .await
                 .map_err(|err| err.to_string())?;
             let module = if has_bus_exports {
-                Some(bindings::Module::new(&mut store, &instance).map_err(|err| err.to_string())?)
+                Some(
+                    bindings::KernelHostAll::new(&mut store, &instance)
+                        .map_err(|err| err.to_string())?,
+                )
             } else {
                 None
             };
