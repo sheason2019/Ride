@@ -9,6 +9,7 @@ pub mod events;
 pub mod host_fs;
 pub mod rt;
 pub mod runtime;
+mod typed_exports;
 mod wasi_http;
 mod wasm_client;
 mod wasm_server;
@@ -38,7 +39,7 @@ pub use runtime::{
 
 wit_bindgen::generate!({
     path: "../ride-kernel/wit",
-    world: "module",
+    world: "std-guest-all",
     generate_all,
     generate_unused_types: true,
     additional_derives: [
@@ -48,35 +49,7 @@ wit_bindgen::generate!({
     ],
 });
 
-mod typed_wit {
-    wit_bindgen::generate!({
-        path: "../ride-kernel/wit",
-        world: "std-host",
-        generate_all,
-        generate_unused_types: true,
-        additional_derives: [
-            PartialEq,
-            serde::Serialize,
-            serde::Deserialize,
-        ],
-    });
-}
-
-mod ui_wit {
-    wit_bindgen::generate!({
-        path: "../ride-kernel/wit",
-        world: "ui-contract",
-        generate_all,
-        generate_unused_types: true,
-        additional_derives: [
-            PartialEq,
-            serde::Serialize,
-            serde::Deserialize,
-        ],
-    });
-}
-
-pub use ui_wit::ride::kernel::ui::{
+pub use ride::kernel::ui::{
     AgentView, AskAnswerView, AskOptionView, AskQuestionView, AttachmentInput, ChatImage, ChatPart,
     ChatRow, InboxLine, MenuAnswer, MenuItem, MenuKind, ModelView, ResourceSnapshot, RowSlot,
     SenderView, WithdrawnView,

@@ -316,6 +316,38 @@ world kernel-host {
     export client;
 }
 
+world kernel-host-all {
+    include module;
+
+    import ui;
+    import sys;
+    import process;
+    import config-store;
+    import daemon-ctl;
+    import ws;
+
+    export task;
+    export ws-gateway;
+    export client;
+}
+
+world std-guest-all {
+    include module;
+
+    import ui;
+    import sys;
+    import process;
+    import config-store;
+    import daemon-ctl;
+    import ws;
+
+    export task;
+    export workspace;
+    export http-gateway;
+    export ws-gateway;
+    export client;
+}
+
 world std-host {
     import types;
     import ui;

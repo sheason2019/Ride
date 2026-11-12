@@ -78,7 +78,7 @@ impl DaemonClient {
     pub async fn connect(url: Option<String>) -> Self {
         let paths = RidePaths::default();
         let running = if url.is_none() {
-            crate::typed_wit::ride::kernel::daemon_ctl::running_url(Some(
+            crate::ride::kernel::daemon_ctl::running_url(Some(
                 paths.root().to_string_lossy().into_owned(),
             ))
             .await

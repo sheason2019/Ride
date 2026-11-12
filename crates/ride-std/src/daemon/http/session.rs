@@ -17,10 +17,10 @@ use super::sse::SseStream;
 use super::{ApiError, Failure};
 use crate::daemon::RidePaths;
 use crate::daemon::connection::{CONNECT_ID_HEADER, connect_id};
-use crate::typed_wit::ride::kernel::{daemon_ctl, ws};
+use crate::ride::kernel::{daemon_ctl, ws};
 use crate::wasi_http;
 
-fn typed_error(err: crate::typed_wit::ride::kernel::types::BusError) -> crate::BusError {
+fn typed_error(err: crate::ride::kernel::types::BusError) -> crate::BusError {
     crate::BusError {
         code: err.code,
         message: err.message,

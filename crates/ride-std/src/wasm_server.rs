@@ -37,19 +37,19 @@ impl Drop for HostedDaemonState {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct WireHttpRequest {
-    method: String,
-    path: String,
-    query: String,
-    headers: Vec<(String, String)>,
-    body_b64: String,
+pub(crate) struct WireHttpRequest {
+    pub(crate) method: String,
+    pub(crate) path: String,
+    pub(crate) query: String,
+    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) body_b64: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct WireHttpResponse {
-    status: u16,
-    headers: Vec<(String, String)>,
-    body_b64: String,
+pub(crate) struct WireHttpResponse {
+    pub(crate) status: u16,
+    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) body_b64: String,
 }
 
 static STATE: LazyLock<RwLock<Option<Arc<HostedDaemonState>>>> =

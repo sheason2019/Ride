@@ -98,7 +98,7 @@ impl Default for DaemonConfig {
 /// Reads the workspace's config from the host's `<ride_home>/config.json`.
 /// The host owns the file, its `remote_secret`, and every key.
 pub async fn load_config() -> Result<crate::runtime::RideConfig, String> {
-    let raw = crate::typed_wit::ride::kernel::config_store::load()
+    let raw = crate::ride::kernel::config_store::load()
         .await
         .map_err(|err| err.message)?;
     serde_json::from_str(&raw).map_err(|err| err.to_string())
@@ -107,7 +107,7 @@ pub async fn load_config() -> Result<crate::runtime::RideConfig, String> {
 /// Writes `config` back to the host's `config.json`, keeping its secret.
 pub async fn save_config(config: &crate::runtime::RideConfig) -> Result<(), String> {
     let raw = serde_json::to_string(config).map_err(|err| err.to_string())?;
-    crate::typed_wit::ride::kernel::config_store::save(raw)
+    crate::ride::kernel::config_store::save(raw)
         .await
         .map_err(|err| err.message)
 }

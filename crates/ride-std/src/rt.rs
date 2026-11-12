@@ -3,7 +3,7 @@
 
 use crate::Frame;
 pub use crate::ResourceSnapshot;
-use crate::typed_wit::ride::kernel::{process, sys};
+use crate::ride::kernel::{process, sys};
 use futures::FutureExt;
 use futures::future::{AbortHandle, Abortable, BoxFuture, Either};
 use futures::stream::{BoxStream, FuturesUnordered, StreamExt};
