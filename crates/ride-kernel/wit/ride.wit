@@ -327,6 +327,8 @@ world kernel-host-all {
     import ws;
 
     export task;
+    export workspace;
+    export http-gateway;
     export ws-gateway;
     export client;
 }

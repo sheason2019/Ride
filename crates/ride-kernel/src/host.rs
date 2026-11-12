@@ -11,7 +11,8 @@ use crate::auth::{AuthGate, AuthReply, ClientCredential};
 pub use crate::wasm::ResourceSnapshot;
 use crate::wasm::{
     BundleContext, BundleManifest, Bus, BusError, BusModule, CallContext, DangerousPermission,
-    Frame, ModuleManifest, ModulePhase, ModuleTarget, Orchestrator, WasmRuntime,
+    Frame, ModuleManifest, ModulePhase, ModuleTarget, Orchestrator, WasmRuntime, http_gateway,
+    workspace, ws_gateway,
 };
 use axum::Router;
 use axum::body::Body;
@@ -19,7 +20,6 @@ use axum::extract::ws::{Message, WebSocketUpgrade};
 use axum::extract::{FromRequestParts, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
-use base64::Engine;
 use fs2::FileExt;
 use futures::future::BoxFuture;
 use futures::stream::{BoxStream, StreamExt};
@@ -847,34 +847,33 @@ impl Drop for HostedWasmServer {
     }
 }
 
-/// Boots `wasm_bytes` onto a fresh [`Orchestrator`] (with [`WsHostModule`]
-/// and [`SysHostModule`]), calls `"workspace.open"` with `init_frame`, and
-/// starts serving HTTP + WebSocket on `bind`.
+/// Boots `wasm_bytes` onto a fresh [`Orchestrator`], calls the typed
+/// `workspace.open` export, and starts serving HTTP + WebSocket on `bind`.
 pub async fn serve_wasm_daemon(
     wasm_bytes: &[u8],
-    init_frame: Frame,
+    mut init: workspace::WorkspaceInit,
     bind: SocketAddr,
 ) -> Result<HostedWasmServer, String> {
-    let home = serde_json::from_slice::<Value>(&init_frame.body)
-        .ok()
-        .and_then(|value| value["config"]["home"].as_str().map(PathBuf::from))
+    let mut config: Value = serde_json::from_str(&init.config_json)
+        .map_err(|err| format!("workspace.open init: {err}"))?;
+    let home = config["home"]
+        .as_str()
+        .map(PathBuf::from)
         .unwrap_or_else(|| RidePaths::default().root().to_path_buf());
     let paths = RidePaths::new(home);
     let bundle = ride_std_bundle(&paths)?;
-    let mut init: Value = serde_json::from_slice(&init_frame.body)
-        .map_err(|err| format!("workspace.open init: {err}"))?;
-    init["bundle_host_dir"] = serde_json::json!(paths.bundle_sandbox(&bundle.name));
+    init.bundle_host_dir = paths.bundle_sandbox(&bundle.name).display().to_string();
     let auth = AuthGate::open(&paths).map_err(|err| err.to_string())?;
-    auth.admit(init["config"]["remote_secret"].as_str().map(str::to_string))
+    auth.admit(config["remote_secret"].as_str().map(str::to_string))
         .map_err(|err| err.to_string())?;
-    if let Some(config) = init["config"].as_object_mut() {
-        config.remove("remote_secret");
+    if let Some(object) = config.as_object_mut() {
+        object.remove("remote_secret");
     }
-    let init_frame = Frame::json(&init_frame.head, &init).map_err(|err| err.message)?;
+    init.config_json = serde_json::to_string(&config).map_err(|err| err.to_string())?;
     let orchestrator = boot_wasm_orchestrator(wasm_bytes, &paths, auth.clone())?;
     orchestrator
         .bus()
-        .call("workspace.open", init_frame)
+        .workspace_open(init)
         .await
         .map_err(|err| err.to_string())?;
     let (bound, server) = serve_orchestrator_http(orchestrator.clone(), bind, auth)
@@ -1386,15 +1385,16 @@ impl Daemon {
 
         let wasm_bytes = ride_std_wasm_bytes(Some(paths.root())).map_err(DaemonError::Wasm)?;
         let addr = SocketAddr::new(config.bind, config.port);
-        let init_json = serde_json::to_vec(&serde_json::json!({
-            "config": config,
-            "machine_code": host_machine_code(),
-            "host_os": std::env::consts::OS,
-            "host_arch": std::env::consts::ARCH,
-        }))
-        .map_err(|e| DaemonError::Wasm(e.to_string()))?;
+        let init = workspace::WorkspaceInit {
+            config_json: serde_json::to_string(&config)
+                .map_err(|e| DaemonError::Wasm(e.to_string()))?,
+            bundle_host_dir: String::new(),
+            machine_code: host_machine_code(),
+            host_os: std::env::consts::OS.to_string(),
+            host_arch: std::env::consts::ARCH.to_string(),
+        };
 
-        let server = serve_wasm_daemon(&wasm_bytes, Frame::new("workspace.open", init_json), addr)
+        let server = serve_wasm_daemon(&wasm_bytes, init, addr)
             .await
             .map_err(|err| {
                 if err.starts_with("bind ") {
@@ -1533,7 +1533,6 @@ pub async fn serve_orchestrator_http(
             axum::routing::post(handle_auth_challenge),
         )
         .route("/api/auth/token", axum::routing::post(handle_auth_token))
-        .route("/api/link", axum::routing::get(handle_link_ws))
         .fallback(handle_bus_request)
         .with_state(state);
     let app = app.layer(axum::middleware::from_fn(
@@ -1600,63 +1599,6 @@ fn auth_reply_response(reply: AuthReply) -> Response {
     (status, headers, reply.body).into_response()
 }
 
-async fn handle_link_ws(
-    State(state): State<ServerState>,
-    headers: HeaderMap,
-    upgrade: WebSocketUpgrade,
-) -> Response {
-    let headers: Vec<(String, String)> = headers
-        .iter()
-        .filter_map(|(k, v)| Some((k.as_str().to_string(), v.to_str().ok()?.to_string())))
-        .collect();
-    if let Err((status, reason)) = state.auth.authorize("GET", &headers) {
-        let status = StatusCode::from_u16(status).unwrap_or(StatusCode::UNAUTHORIZED);
-        return (status, reason).into_response();
-    }
-    let orchestrator = state.orchestrator;
-    let mut stopped = state.stopped;
-    upgrade
-        .max_message_size(MAX_SOCKET_FRAME_BYTES)
-        .max_frame_size(MAX_SOCKET_FRAME_BYTES)
-        .on_upgrade(move |socket| async move {
-            let (mut out, mut input) = socket.split();
-            let (link_tx, mut link_rx) = mpsc::unbounded_channel::<Frame>();
-            orchestrator.attach_link(link_tx);
-            let bus = orchestrator.bus();
-            let _ = bus.link_open(Frame::empty()).await;
-            let mut beat = tokio::time::interval(PING_EVERY);
-            beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            let mut heard = Instant::now();
-            loop {
-                tokio::select! {
-                    _ = stopped.changed() => break,
-                    _ = beat.tick() => {
-                        if heard.elapsed() >= QUIET_AFTER
-                            || out.send(Message::Ping(Vec::new().into())).await.is_err()
-                        {
-                            break;
-                        }
-                    }
-                    Some(outbound) = link_rx.recv() => {
-                        let Ok(text) = serde_json::to_string(&outbound) else { continue };
-                        if out.send(Message::Text(text.into())).await.is_err() {
-                            break;
-                        }
-                    }
-                    frame = input.next() => {
-                        let Some(Ok(message)) = frame else { break };
-                        heard = Instant::now();
-                        let Message::Text(text) = message else { continue };
-                        let Ok(inbound) = serde_json::from_str::<Frame>(&text) else { continue };
-                        let _ = bus.link_receive(inbound).await;
-                    }
-                }
-            }
-            let _ = bus.link_close().await;
-            let _ = out.close().await;
-        })
-}
-
 async fn handle_bus_request(State(state): State<ServerState>, req: Request<Body>) -> Response {
     let auth = state.auth.clone();
     let orchestrator = state.orchestrator;
@@ -1680,16 +1622,13 @@ async fn handle_bus_request(State(state): State<ServerState>, req: Request<Body>
 
     if let Ok(upgrade) = WebSocketUpgrade::from_request_parts(&mut parts, &orchestrator).await {
         let conn_id = Uuid::new_v4().to_string();
-        let open_req = WireWsOpen {
+        let open_req = ws_gateway::WsOpen {
             conn_id: conn_id.clone(),
             path,
             query,
             headers,
         };
-        let Ok(frame) = Frame::json(&conn_id, &open_req) else {
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        };
-        match bus.open("http.ws", frame).await {
+        match bus.ws_gateway_open(open_req).await {
             Ok(mut outbound) => {
                 return upgrade
                     .max_message_size(MAX_SOCKET_FRAME_BYTES)
@@ -1710,8 +1649,7 @@ async fn handle_bus_request(State(state): State<ServerState>, req: Request<Body>
                                     }
                                 }
                                 item = outbound.next() => {
-                                    let Some(Ok(frame)) = item else { break };
-                                    let Ok(text) = String::from_utf8(frame.body) else { continue };
+                                    let Some(Ok(text)) = item else { break };
                                     if out.send(Message::Text(text.into())).await.is_err() {
                                         break;
                                     }
@@ -1721,10 +1659,7 @@ async fn handle_bus_request(State(state): State<ServerState>, req: Request<Body>
                                     heard = Instant::now();
                                     if let Message::Text(text) = msg {
                                         let _ = bus
-                                            .call(
-                                                "http.ws.in",
-                                                Frame::new(&conn_id, text.as_bytes().to_vec()),
-                                            )
+                                            .ws_gateway_inbound(conn_id.clone(), text.to_string())
                                             .await;
                                     } else if matches!(msg, Message::Close(_)) {
                                         break;
@@ -1732,9 +1667,7 @@ async fn handle_bus_request(State(state): State<ServerState>, req: Request<Body>
                                 }
                             }
                         }
-                        let _ = bus
-                            .call("http.ws.close", Frame::new(&conn_id, Vec::new()))
-                            .await;
+                        let _ = bus.ws_gateway_close(conn_id.clone()).await;
                         let _ = out.close().await;
                     });
             }
@@ -1752,20 +1685,17 @@ async fn handle_bus_request(State(state): State<ServerState>, req: Request<Body>
             buffer.extend_from_slice(&chunk);
             while let Some(newline) = buffer.iter().position(|&b| b == b'\n') {
                 let line: Vec<u8> = buffer.drain(..=newline).collect();
-                match bus.call("http.exec.line", Frame::new(&task_id, line)).await {
-                    Ok(resp) if resp.head == "done" => {
-                        return exec_json_response(StatusCode::OK, &resp.body);
+                match bus.http_exec_line(task_id.clone(), line).await {
+                    Ok(step) if step.done => {
+                        return exec_json_response(StatusCode::OK, &step.body);
                     }
                     Ok(_) => {}
                     Err(err) => return bus_error_to_response(&err),
                 }
             }
         }
-        return match bus
-            .call("http.exec.eof", Frame::new(&task_id, buffer))
-            .await
-        {
-            Ok(resp) => exec_json_response(StatusCode::OK, &resp.body),
+        return match bus.http_exec_eof(task_id, buffer).await {
+            Ok(body) => exec_json_response(StatusCode::OK, &body),
             Err(err) => bus_error_to_response(&err),
         };
     }
@@ -1774,25 +1704,19 @@ async fn handle_bus_request(State(state): State<ServerState>, req: Request<Body>
         Ok(b) => b,
         Err(err) => return (StatusCode::BAD_REQUEST, err.to_string()).into_response(),
     };
-    let wire_req = WireHttpRequest {
+    let req = http_gateway::HttpRequest {
         method,
         path,
         query,
         headers,
-        body_b64: base64::engine::general_purpose::STANDARD.encode(&body_bytes),
+        body: body_bytes.to_vec(),
     };
-    let Ok(req_frame) = Frame::json("http.request", &wire_req) else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    match bus.call("http.handle", req_frame).await {
-        Ok(resp_frame) => {
-            let Ok(wire_resp) = resp_frame.decode::<WireHttpResponse>() else {
-                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-            };
+    match bus.http_handle(req).await {
+        Ok(resp) => {
             let status =
-                StatusCode::from_u16(wire_resp.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                StatusCode::from_u16(resp.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
             let mut header_map = HeaderMap::new();
-            for (k, v) in wire_resp.headers {
+            for (k, v) in resp.headers {
                 if let (Ok(name), Ok(val)) = (
                     HeaderName::from_bytes(k.as_bytes()),
                     HeaderValue::from_str(&v),
@@ -1800,10 +1724,7 @@ async fn handle_bus_request(State(state): State<ServerState>, req: Request<Body>
                     header_map.insert(name, val);
                 }
             }
-            let body = base64::engine::general_purpose::STANDARD
-                .decode(wire_resp.body_b64.as_bytes())
-                .unwrap_or_default();
-            (status, header_map, body).into_response()
+            (status, header_map, resp.body).into_response()
         }
         Err(err) => bus_error_to_response(&err),
     }

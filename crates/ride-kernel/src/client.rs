@@ -10,9 +10,10 @@ use crate::auth::{ClientCredential, SESSION_COOKIE, Stretch, TokenIssuer, proof}
 use crate::host::{
     DEFAULT_PORT, Daemon, RidePaths, boot_client_orchestrator, local_url, ride_std_wasm_bytes,
 };
-use crate::wasm::wasm_executor;
+use crate::wasm::client::{ClientInit, WatchEvent};
+use crate::wasm::{ClientCall, ClientReply, wasm_executor};
 use crate::{
-    AgentView, Bus, BusError, Frame, InboxLine, MenuAnswer, MenuItem, ModelView, Orchestrator,
+    AgentView, Bus, BusError, InboxLine, MenuAnswer, MenuItem, ModelView, Orchestrator,
     ResourceSnapshot, RowSlot,
 };
 use futures::stream::{BoxStream, StreamExt};
@@ -20,7 +21,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{mpsc, watch};
 
 /// Alias matching the client surface used across CLI, TUI, GUI, and tests.
 pub type DaemonClient = KernelClient;
@@ -89,10 +90,9 @@ fn utility_bus() -> &'static Bus {
     BUS.get_or_init(|| UTILITY.bus())
 }
 
-fn block_call(bus: &Bus, topic: &str, frame: Frame) -> Result<Frame, BusError> {
+fn block_client(bus: &Bus, call: ClientCall) -> Result<ClientReply, BusError> {
     let bus = bus.clone();
-    let topic = topic.to_string();
-    futures::executor::block_on(async move { bus.call(&topic, frame).await })
+    futures::executor::block_on(async move { bus.client_call(call).await })
 }
 
 #[derive(Clone)]
@@ -115,31 +115,21 @@ pub struct ReplicaHandle {
     live_json: String,
 }
 
-#[derive(Deserialize)]
-struct HistorySummaryWire {
-    agent_id: String,
-    doc_id: u64,
-    row_count: usize,
-    state_label: Option<String>,
-    busy: bool,
-    inbox: Vec<InboxLine>,
-    live_json: String,
-}
-
 impl ReplicaHandle {
     /// Creates an in-memory Wasm Loro `Conversation` + `Replica` fixture inside
     /// `ride_std.wasm` from JSON `{ records, state, inbox }`.
     pub fn fixture(spec: Value) -> Self {
-        let frame = Frame::json("client.fixture.create", &spec).expect("fixture JSON encodes");
-        let out = block_call(utility_bus(), "client.fixture.create", frame)
+        let reply = block_client(utility_bus(), ClientCall::FixtureCreate(spec.to_string()))
             .expect("ride_std.wasm creates fixture replica");
-        let summary: HistorySummaryWire = out.decode().expect("fixture summary decodes");
+        let ClientReply::FixtureCreate(summary) = reply else {
+            panic!("ride_std.wasm returns a fixture summary");
+        };
         Self {
             source: ReplicaSource::Fixture {
                 doc_id: summary.doc_id,
             },
             doc_id: summary.doc_id,
-            row_count: summary.row_count,
+            row_count: summary.row_count as usize,
             state_label: summary.state_label,
             busy: summary.busy,
             inbox: summary.inbox,
@@ -152,16 +142,12 @@ impl ReplicaHandle {
         let ReplicaSource::Fixture { doc_id } = self.source else {
             return;
         };
-        let req = Frame::json(
-            "client.fixture.set_state",
-            &json!({ "doc_id": doc_id, "state": state }),
-        )
-        .expect("state JSON encodes");
-        if let Ok(out) = block_call(utility_bus(), "client.fixture.set_state", req)
-            && let Ok(val) = out.decode::<Value>()
+        let state = serde_json::to_string(&state).expect("state JSON encodes");
+        if let Ok(ClientReply::FixtureSetState(next)) =
+            block_client(utility_bus(), ClientCall::FixtureSetState(doc_id, state))
         {
-            self.state_label = val["state_label"].as_str().map(str::to_string);
-            self.busy = val["busy"].as_bool().unwrap_or(false);
+            self.state_label = next.state_label;
+            self.busy = next.busy;
         }
     }
 
@@ -194,22 +180,21 @@ impl ReplicaHandle {
     pub fn slot_at(&self, index: usize) -> Option<RowSlot> {
         match &self.source {
             ReplicaSource::Live { bus, agent_id } => {
-                let req = Frame::json(
-                    "client.slot_at",
-                    &json!({ "agent_id": agent_id, "index": index }),
-                )
-                .ok()?;
-                let out = block_call(bus, "client.slot_at", req).ok()?;
-                out.decode::<Option<RowSlot>>().ok().flatten()
+                match block_client(bus, ClientCall::SlotAt(agent_id.clone(), index as u64)).ok()? {
+                    ClientReply::SlotAt(slot) => slot,
+                    _ => None,
+                }
             }
             ReplicaSource::Fixture { doc_id } => {
-                let req = Frame::json(
-                    "client.fixture.slot_at",
-                    &json!({ "doc_id": doc_id, "index": index }),
+                match block_client(
+                    utility_bus(),
+                    ClientCall::FixtureSlotAt(*doc_id, index as u64),
                 )
-                .ok()?;
-                let out = block_call(utility_bus(), "client.fixture.slot_at", req).ok()?;
-                out.decode::<Option<RowSlot>>().ok().flatten()
+                .ok()?
+                {
+                    ClientReply::FixtureSlotAt(slot) => slot,
+                    _ => None,
+                }
             }
         }
     }
@@ -228,7 +213,6 @@ struct ClientInner {
     errors: watch::Receiver<Option<BusError>>,
     history: watch::Receiver<Option<ReplicaHandle>>,
     screens: Mutex<Option<mpsc::UnboundedReceiver<Value>>>,
-    link_tx: broadcast::Sender<Frame>,
     _watch_abort: AbortGuard,
 }
 
@@ -299,15 +283,18 @@ impl KernelClient {
             .expect("ride_std.wasm client orchestrator boots");
         let bus = orchestrator.bus();
 
-        let mut guest_init = init.clone();
-        if let Some(object) = guest_init.as_object_mut() {
-            object.remove("token");
-        }
-        let init_frame = Frame::json("client.init", &guest_init).expect("client.init JSON encodes");
-        let init_reply = block_call(&bus, "client.init", init_frame)
-            .expect("ride_std.wasm client.init succeeds");
-        let init_val: Value = init_reply.decode().unwrap_or_else(|_| json!({}));
-        let url = init_val["url"].as_str().unwrap_or_default().to_string();
+        let init_reply = block_client(
+            &bus,
+            ClientCall::Init(ClientInit {
+                mode: init["mode"].as_str().unwrap_or_default().to_string(),
+                url: init["url"].as_str().map(str::to_string),
+                home: init["home"].as_str().map(str::to_string),
+            }),
+        )
+        .expect("ride_std.wasm client.init succeeds");
+        let ClientReply::Init(url) = init_reply else {
+            panic!("ride_std.wasm client.init returns a url");
+        };
 
         let (agents_tx, agents) = watch::channel(None);
         let (agents_raw_tx, agents_raw) = watch::channel(None);
@@ -317,101 +304,75 @@ impl KernelClient {
         let (errors_tx, errors) = watch::channel(None);
         let (history_tx, history) = watch::channel(None);
         let (screens_tx, screens_rx) = mpsc::unbounded_channel();
-        let (link_tx, _) = broadcast::channel(64);
 
         let watch_bus = bus.clone();
-        let link_out = link_tx.clone();
         let abort = wasm_executor()
             .spawn(async move {
-                let Ok(mut stream) = watch_bus.open("client.watch", Frame::empty()).await else {
+                let Ok(mut stream) = watch_bus.client_watch().await else {
                     return;
                 };
                 while let Some(item) = stream.next().await {
-                    let frame = match item {
-                        Ok(frame) => frame,
+                    let event = match item {
+                        Ok(event) => event,
                         Err(err) => {
                             let _ = errors_tx.send(Some(err));
                             break;
                         }
                     };
-                    match frame.head.as_str() {
-                        "agents" => {
-                            if let Ok(val) = frame.decode::<Value>() {
-                                if let Ok(views) =
-                                    serde_json::from_value::<Vec<AgentView>>(val["views"].clone())
-                                {
-                                    let _ = agents_tx.send(Some(views));
-                                }
-                                let _ = agents_raw_tx.send(Some(val["raw"].clone()));
-                            }
+                    match event {
+                        WatchEvent::Agents(snapshot) => {
+                            let _ = agents_tx.send(Some(snapshot.views));
+                            let raw =
+                                serde_json::from_str(&snapshot.raw_json).unwrap_or(Value::Null);
+                            let _ = agents_raw_tx.send(Some(raw));
                         }
-                        "models" => {
-                            if let Ok(val) = frame.decode::<Value>() {
-                                if let Ok(views) =
-                                    serde_json::from_value::<Vec<ModelView>>(val["views"].clone())
-                                {
-                                    let _ = models_tx.send(Some(views));
-                                }
-                                let _ = models_raw_tx.send(Some(val["raw"].clone()));
-                            }
+                        WatchEvent::Models(snapshot) => {
+                            let _ = models_tx.send(Some(snapshot.views));
+                            let raw =
+                                serde_json::from_str(&snapshot.raw_json).unwrap_or(Value::Null);
+                            let _ = models_raw_tx.send(Some(raw));
                         }
-                        "resources" => {
-                            if let Ok(snap) = frame.decode::<ResourceSnapshot>() {
-                                let _ = resources_tx.send(Some(snap));
-                            }
+                        WatchEvent::Resources(snapshot) => {
+                            let _ = resources_tx.send(Some(snapshot));
                         }
-                        "errors" => {
-                            if let Ok(err) = frame.decode::<Option<BusError>>() {
-                                let _ = errors_tx.send(err);
-                            }
+                        WatchEvent::Errors(err) => {
+                            let _ = errors_tx.send(err);
                         }
-                        "history" => {
-                            if let Ok(summary) = frame.decode::<Option<HistorySummaryWire>>() {
-                                let handle = summary.map(|s| ReplicaHandle {
+                        WatchEvent::History(summary) => {
+                            let handle = summary.map(|s| ReplicaHandle {
+                                source: ReplicaSource::Live {
+                                    bus: watch_bus.clone(),
+                                    agent_id: s.agent_id,
+                                },
+                                doc_id: s.doc_id,
+                                row_count: s.row_count as usize,
+                                state_label: s.state_label,
+                                busy: s.busy,
+                                inbox: s.inbox,
+                                live_json: s.live_json,
+                            });
+                            let _ = history_tx.send(handle);
+                        }
+                        WatchEvent::Screen(screen) => {
+                            if let Some(s) = screen.history {
+                                let handle = ReplicaHandle {
                                     source: ReplicaSource::Live {
                                         bus: watch_bus.clone(),
                                         agent_id: s.agent_id,
                                     },
                                     doc_id: s.doc_id,
-                                    row_count: s.row_count,
+                                    row_count: s.row_count as usize,
                                     state_label: s.state_label,
                                     busy: s.busy,
                                     inbox: s.inbox,
                                     live_json: s.live_json,
-                                });
-                                let _ = history_tx.send(handle);
+                                };
+                                let _ = history_tx.send(Some(handle));
                             }
+                            let part =
+                                serde_json::from_str(&screen.part_json).unwrap_or(Value::Null);
+                            let _ = screens_tx.send(part);
                         }
-                        "screen" => {
-                            if let Ok(val) = frame.decode::<Value>() {
-                                if let Ok(Some(s)) =
-                                    serde_json::from_value::<Option<HistorySummaryWire>>(
-                                        val["history"].clone(),
-                                    )
-                                {
-                                    let handle = ReplicaHandle {
-                                        source: ReplicaSource::Live {
-                                            bus: watch_bus.clone(),
-                                            agent_id: s.agent_id,
-                                        },
-                                        doc_id: s.doc_id,
-                                        row_count: s.row_count,
-                                        state_label: s.state_label,
-                                        busy: s.busy,
-                                        inbox: s.inbox,
-                                        live_json: s.live_json,
-                                    };
-                                    let _ = history_tx.send(Some(handle));
-                                }
-                                let _ = screens_tx.send(val["part"].clone());
-                            }
-                        }
-                        "link" => {
-                            if let Ok(lf) = frame.decode::<Frame>() {
-                                let _ = link_out.send(lf);
-                            }
-                        }
-                        _ => {}
                     }
                 }
             })
@@ -431,7 +392,6 @@ impl KernelClient {
                 errors,
                 history,
                 screens: Mutex::new(Some(screens_rx)),
-                link_tx,
                 _watch_abort: AbortGuard(abort),
             }),
         }
@@ -442,85 +402,73 @@ impl KernelClient {
     pub fn meta() -> &'static ClientMeta {
         static META: OnceLock<ClientMeta> = OnceLock::new();
         META.get_or_init(|| {
-            let out = block_call(utility_bus(), "client.meta", Frame::empty())
-                .expect("client.meta succeeds");
-            out.decode().expect("ClientMeta decodes")
+            let reply =
+                block_client(utility_bus(), ClientCall::Meta).expect("client.meta succeeds");
+            let ClientReply::Meta(meta) = reply else {
+                panic!("client.meta returns metadata");
+            };
+            ClientMeta {
+                efforts: meta.efforts,
+                api_types: meta.api_types,
+                default_api_type: meta.default_api_type,
+                menu_items: meta.menu_items,
+                slash_count: meta.slash_count as usize,
+            }
         })
     }
 
     pub fn menu_matching(input: &str) -> (String, Vec<MenuItem>) {
-        #[derive(Deserialize)]
-        struct Resp {
-            raw_json: String,
-            items: Vec<MenuItem>,
-        }
-        let Ok(out) = block_call(
-            utility_bus(),
-            "client.menu_matching",
-            Frame::new(input, Vec::new()),
-        ) else {
+        let Ok(ClientReply::MenuMatching(matches)) =
+            block_client(utility_bus(), ClientCall::MenuMatching(input.to_string()))
+        else {
             return ("[]".into(), Vec::new());
         };
-        out.decode::<Resp>()
-            .map(|r| (r.raw_json, r.items))
-            .unwrap_or_else(|_| ("[]".into(), Vec::new()))
+        (matches.raw_json, matches.items)
     }
 
     pub fn resolve_slash(line: &str, selected: usize) -> Option<(String, MenuAnswer)> {
-        #[derive(Deserialize)]
-        struct Resp {
-            raw_json: String,
-            answer: MenuAnswer,
-        }
-        let req = Frame::json(
-            "client.resolve_slash",
-            &json!({ "line": line, "selected": selected }),
+        let reply = block_client(
+            utility_bus(),
+            ClientCall::ResolveSlash(line.to_string(), selected as u64),
         )
         .ok()?;
-        let out = block_call(utility_bus(), "client.resolve_slash", req).ok()?;
-        let resp: Option<Resp> = out.decode().ok()?;
-        resp.map(|r| (r.raw_json, r.answer))
+        let ClientReply::ResolveSlash(resolution) = reply else {
+            return None;
+        };
+        resolution.map(|r| (r.raw_json, r.answer))
     }
 
     pub fn config_issues(raw_config: &str) -> Result<String, BusError> {
-        let out = block_call(
+        match block_client(
             utility_bus(),
-            "client.config_issues",
-            Frame::new("client.config_issues", raw_config.as_bytes().to_vec()),
-        )?;
-        String::from_utf8(out.body).map_err(|e| BusError::invalid(e.to_string()))
+            ClientCall::ConfigIssues(raw_config.to_string()),
+        )? {
+            ClientReply::ConfigIssues(issues) => Ok(issues),
+            _ => Err(BusError::internal(
+                "client.config_issues returned no issues",
+            )),
+        }
     }
 
     pub fn is_safe_relative(path: &str) -> bool {
-        block_call(
-            utility_bus(),
-            "client.is_safe_relative",
-            Frame::new(path, Vec::new()),
+        matches!(
+            block_client(utility_bus(), ClientCall::IsSafeRelative(path.to_string())),
+            Ok(ClientReply::IsSafeRelative(true))
         )
-        .map(|f| f.head == "true")
-        .unwrap_or(false)
     }
 
     pub fn token_count(n: u64) -> String {
-        block_call(
-            utility_bus(),
-            "client.token_count",
-            Frame::new(n.to_string(), Vec::new()),
-        )
-        .ok()
-        .and_then(|f| String::from_utf8(f.body).ok())
-        .unwrap_or_else(|| n.to_string())
+        match block_client(utility_bus(), ClientCall::TokenCount(n)) {
+            Ok(ClientReply::TokenCount(text)) => text,
+            _ => n.to_string(),
+        }
     }
 
     pub fn content_path(bytes: &[u8]) -> String {
-        block_call(
-            utility_bus(),
-            "client.content_path",
-            Frame::new("client.content_path", bytes.to_vec()),
-        )
-        .ok()
-        .and_then(|f| String::from_utf8(f.body).ok())
-        .unwrap_or_default()
+        match block_client(utility_bus(), ClientCall::ContentPath(bytes.to_vec())) {
+            Ok(ClientReply::ContentPath(path)) => path,
+            _ => String::new(),
+        }
     }
 
     pub async fn probe(url: &str, token: Option<&str>) -> Result<(), BusError> {
@@ -669,70 +617,56 @@ impl KernelClient {
             .take()
     }
 
-    pub fn link_subscribe(&self) -> broadcast::Receiver<Frame> {
-        self.inner.link_tx.subscribe()
-    }
-
     // ---- Selection & Synchronous Viewport Queries ----
 
     pub fn select(&self, id: &str) {
-        let _ = block_call(&self.inner.bus, "client.select", Frame::new(id, Vec::new()));
+        let _ = block_client(&self.inner.bus, ClientCall::Select(id.to_string()));
     }
 
     pub fn unselect(&self) {
-        let _ = block_call(&self.inner.bus, "client.unselect", Frame::empty());
+        let _ = block_client(&self.inner.bus, ClientCall::Unselect);
     }
 
     pub fn rescreen(&self, id: &str) {
-        let _ = block_call(
-            &self.inner.bus,
-            "client.rescreen",
-            Frame::new(id, Vec::new()),
-        );
+        let _ = block_client(&self.inner.bus, ClientCall::Rescreen(id.to_string()));
     }
 
     pub fn refresh_pending(&self, id: &str) {
-        let _ = block_call(
-            &self.inner.bus,
-            "client.refresh_pending",
-            Frame::new(id, Vec::new()),
-        );
+        let _ = block_client(&self.inner.bus, ClientCall::RefreshPending(id.to_string()));
     }
 
     pub fn slot_at(&self, agent_id: &str, index: usize) -> Option<RowSlot> {
-        let req = Frame::json(
-            "client.slot_at",
-            &json!({ "agent_id": agent_id, "index": index }),
+        match block_client(
+            &self.inner.bus,
+            ClientCall::SlotAt(agent_id.to_string(), index as u64),
         )
-        .ok()?;
-        let out = block_call(&self.inner.bus, "client.slot_at", req).ok()?;
-        out.decode::<Option<RowSlot>>().ok().flatten()
+        .ok()?
+        {
+            ClientReply::SlotAt(slot) => slot,
+            _ => None,
+        }
     }
 
     pub fn media_size(&self, context: &str, path: &str) -> Option<(u32, u32)> {
-        let req = Frame::json(
-            "client.media_size",
-            &json!({ "context": context, "path": path }),
+        match block_client(
+            &self.inner.bus,
+            ClientCall::MediaSize(context.to_string(), path.to_string()),
         )
-        .ok()?;
-        let out = block_call(&self.inner.bus, "client.media_size", req).ok()?;
-        out.decode().ok().flatten()
+        .ok()?
+        {
+            ClientReply::MediaSize(size) => size,
+            _ => None,
+        }
     }
 
     pub fn watch_row(&self, agent_id: &str, index: usize) -> BoxStream<'static, ()> {
         let bus = self.inner.bus.clone();
         let agent_id = agent_id.to_string();
         Box::pin(async_stream::stream! {
-            let Ok(req) = Frame::json(
-                "client.watch_row",
-                &json!({ "agent_id": agent_id, "index": index }),
-            ) else {
+            let Ok(mut stream) = bus.client_watch_row(agent_id, index as u64).await else {
                 return;
             };
-            let Ok(mut stream) = bus.open("client.watch_row", req).await else {
-                return;
-            };
-            while let Some(Ok(_)) = stream.next().await {
+            while let Some(()) = stream.next().await {
                 yield ();
             }
         })
@@ -741,7 +675,7 @@ impl KernelClient {
     pub fn agents_stream(&self) -> BoxStream<'static, Result<Value, BusError>> {
         let bus = self.inner.bus.clone();
         Box::pin(async_stream::stream! {
-            let mut stream = match bus.open("client.agents_stream", Frame::empty()).await {
+            let mut stream = match bus.client_agents().await {
                 Ok(s) => s,
                 Err(e) => {
                     yield Err(e);
@@ -750,7 +684,8 @@ impl KernelClient {
             };
             while let Some(item) = stream.next().await {
                 match item {
-                    Ok(frame) => yield frame.decode::<Value>(),
+                    Ok(text) => yield serde_json::from_str::<Value>(&text)
+                        .map_err(|e| BusError::invalid(e.to_string())),
                     Err(e) => yield Err(e),
                 }
             }
@@ -761,10 +696,7 @@ impl KernelClient {
         let bus = self.inner.bus.clone();
         let agent_id = agent_id.to_string();
         Box::pin(async_stream::stream! {
-            let mut stream = match bus
-                .open("client.prompts_stream", Frame::new(agent_id, Vec::new()))
-                .await
-            {
+            let mut stream = match bus.client_prompts(agent_id).await {
                 Ok(s) => s,
                 Err(e) => {
                     yield Err(e);
@@ -773,7 +705,8 @@ impl KernelClient {
             };
             while let Some(item) = stream.next().await {
                 match item {
-                    Ok(frame) => yield frame.decode::<Value>(),
+                    Ok(text) => yield serde_json::from_str::<Value>(&text)
+                        .map_err(|e| BusError::invalid(e.to_string())),
                     Err(e) => yield Err(e),
                 }
             }
@@ -783,9 +716,15 @@ impl KernelClient {
     // ---- Async Commands & Binary Transfers ----
 
     pub async fn command(&self, cmd: Value) -> Result<String, BusError> {
-        let req = Frame::json("client.command", &cmd)?;
-        let out = self.inner.bus.call("client.command", req).await?;
-        String::from_utf8(out.body).map_err(|e| BusError::invalid(e.to_string()))
+        match self
+            .inner
+            .bus
+            .client_call(ClientCall::Command(cmd.to_string()))
+            .await?
+        {
+            ClientReply::Command(text) => Ok(text),
+            _ => Err(BusError::internal("client.command returned no text")),
+        }
     }
 
     pub async fn command_json(&self, cmd: Value) -> Result<Value, BusError> {
@@ -794,12 +733,14 @@ impl KernelClient {
     }
 
     pub async fn media_path(&self, context: &str, path: &str) -> Result<PathBuf, BusError> {
-        let req = Frame::json(
-            "client.media_path",
-            &json!({ "context": context, "path": path }),
-        )?;
-        let out = self.inner.bus.call("client.media_path", req).await?;
-        let s = String::from_utf8(out.body).map_err(|e| BusError::invalid(e.to_string()))?;
+        let reply = self
+            .inner
+            .bus
+            .client_call(ClientCall::MediaPath(context.to_string(), path.to_string()))
+            .await?;
+        let ClientReply::MediaPath(s) = reply else {
+            return Err(BusError::internal("client.media_path returned no path"));
+        };
         let path = PathBuf::from(s);
         Ok(match path.strip_prefix("/bundle") {
             Ok(relative) if relative.as_os_str().is_empty() => self.inner.sandbox_dir.clone(),
@@ -809,52 +750,49 @@ impl KernelClient {
     }
 
     pub async fn media_read(&self, context: &str, path: &str) -> Result<Vec<u8>, BusError> {
-        let req = Frame::json(
-            "client.media_read",
-            &json!({ "context": context, "path": path }),
-        )?;
-        let out = self.inner.bus.call("client.media_read", req).await?;
-        Ok(out.body)
+        match self
+            .inner
+            .bus
+            .client_call(ClientCall::MediaRead(context.to_string(), path.to_string()))
+            .await?
+        {
+            ClientReply::MediaRead(bytes) => Ok(bytes),
+            _ => Err(BusError::internal("client.media_read returned no bytes")),
+        }
     }
 
     pub async fn export_agent(&self, id: &str) -> Result<Vec<u8>, BusError> {
-        let out = self
+        match self
             .inner
             .bus
-            .call("client.export_agent", Frame::new(id, Vec::new()))
-            .await?;
-        Ok(out.body)
+            .client_call(ClientCall::ExportAgent(id.to_string()))
+            .await?
+        {
+            ClientReply::ExportAgent(bytes) => Ok(bytes),
+            _ => Err(BusError::internal("client.export_agent returned no bytes")),
+        }
     }
 
     pub async fn import_bundle(&self, bytes: Vec<u8>) -> Result<String, BusError> {
-        let out = self
+        match self
             .inner
             .bus
-            .call(
-                "client.import_bundle",
-                Frame::new("client.import_bundle", bytes),
-            )
-            .await?;
-        String::from_utf8(out.body).map_err(|e| BusError::invalid(e.to_string()))
-    }
-
-    pub async fn link_send(&self, frame: Frame) -> Result<(), BusError> {
-        self.inner
-            .bus
-            .call("client.link_send", frame)
-            .await
-            .map(|_| ())
+            .client_call(ClientCall::ImportBundle(bytes))
+            .await?
+        {
+            ClientReply::ImportBundle(text) => Ok(text),
+            _ => Err(BusError::internal("client.import_bundle returned no text")),
+        }
     }
 
     pub async fn prompts_apply(&self, agent_id: &str, update: &str) -> Result<(), BusError> {
-        let req = Frame::json(
-            "client.prompts_apply",
-            &json!({ "agent_id": agent_id, "update": update }),
-        )?;
         self.inner
             .bus
-            .call("client.prompts_apply", req)
+            .client_call(ClientCall::PromptsApply(
+                agent_id.to_string(),
+                update.to_string(),
+            ))
             .await
-            .map(|_| ())
+            .map(drop)
     }
 }

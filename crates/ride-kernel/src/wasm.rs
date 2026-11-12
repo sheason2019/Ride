@@ -19,6 +19,7 @@ pub use wasmtime::component::Val;
 use wasmtime::component::types::{ComponentFunc, ComponentInstance, ComponentItem};
 use wasmtime::component::{Component, ComponentExportIndex, Type};
 
+pub use bindings::exports::ride::kernel::{client, http_gateway, task, workspace, ws_gateway};
 pub use host::bindings::ride::kernel::types::{BusError, CallContext, Frame};
 pub use host::bindings::ride::kernel::ui::{
     AgentView, AskAnswerView, AskOptionView, AskQuestionView, AttachmentInput, ChatImage, ChatPart,
@@ -951,6 +952,58 @@ impl EventSchema {
     }
 }
 
+/// One strongly-typed client call routed to the `client` export.
+#[derive(Clone)]
+pub enum ClientCall {
+    Meta,
+    MenuMatching(String),
+    ResolveSlash(String, u64),
+    ConfigIssues(String),
+    IsSafeRelative(String),
+    TokenCount(u64),
+    ContentPath(Vec<u8>),
+    FixtureCreate(String),
+    FixtureSetState(u64, String),
+    FixtureSlotAt(u64, u64),
+    Init(bindings::exports::ride::kernel::client::ClientInit),
+    Select(String),
+    Unselect,
+    Rescreen(String),
+    RefreshPending(String),
+    SlotAt(String, u64),
+    MediaSize(String, String),
+    MediaPath(String, String),
+    MediaRead(String, String),
+    ExportAgent(String),
+    ImportBundle(Vec<u8>),
+    PromptsApply(String, String),
+    Command(String),
+}
+
+/// The typed result of a [`ClientCall`].
+#[derive(Clone)]
+pub enum ClientReply {
+    Meta(bindings::exports::ride::kernel::client::ClientMeta),
+    MenuMatching(bindings::exports::ride::kernel::client::MenuMatches),
+    ResolveSlash(Option<bindings::exports::ride::kernel::client::SlashResolution>),
+    ConfigIssues(String),
+    IsSafeRelative(bool),
+    TokenCount(String),
+    ContentPath(String),
+    FixtureCreate(bindings::exports::ride::kernel::client::HistorySummary),
+    FixtureSetState(bindings::exports::ride::kernel::client::FixtureState),
+    FixtureSlotAt(Option<bindings::ride::kernel::ui::RowSlot>),
+    Init(String),
+    Unit,
+    SlotAt(Option<bindings::ride::kernel::ui::RowSlot>),
+    MediaSize(Option<(u32, u32)>),
+    MediaPath(String),
+    MediaRead(Vec<u8>),
+    ExportAgent(Vec<u8>),
+    ImportBundle(String),
+    Command(String),
+}
+
 /// One dynamic event call handed to a listener module.
 #[derive(Clone)]
 pub struct EventInvocation {
@@ -1006,6 +1059,113 @@ pub trait BusModule: Send + Sync + 'static {
     ) -> BoxFuture<'_, Result<Vec<Val>, BusError>> {
         let _ = (bus, invocation);
         Box::pin(async { Err(BusError::internal("module does not export WIT events")) })
+    }
+
+    fn client_call(
+        &self,
+        bus: &Bus,
+        call: ClientCall,
+    ) -> BoxFuture<'_, Result<ClientReply, BusError>> {
+        let _ = (bus, call);
+        Box::pin(async { Err(BusError::not_found("client")) })
+    }
+
+    fn client_watch(
+        &self,
+        bus: &Bus,
+    ) -> BoxFuture<'_, Result<BoxStream<'static, Result<client::WatchEvent, BusError>>, BusError>>
+    {
+        let _ = bus;
+        Box::pin(async { Err(BusError::not_found("client")) })
+    }
+
+    fn client_watch_row(
+        &self,
+        bus: &Bus,
+        agent_id: String,
+        index: u64,
+    ) -> BoxFuture<'_, Result<BoxStream<'static, ()>, BusError>> {
+        let _ = (bus, agent_id, index);
+        Box::pin(async { Err(BusError::not_found("client")) })
+    }
+
+    fn client_agents(
+        &self,
+        bus: &Bus,
+    ) -> BoxFuture<'_, Result<BoxStream<'static, Result<String, BusError>>, BusError>> {
+        let _ = bus;
+        Box::pin(async { Err(BusError::not_found("client")) })
+    }
+
+    fn client_prompts(
+        &self,
+        bus: &Bus,
+        agent_id: String,
+    ) -> BoxFuture<'_, Result<BoxStream<'static, Result<String, BusError>>, BusError>> {
+        let _ = (bus, agent_id);
+        Box::pin(async { Err(BusError::not_found("client")) })
+    }
+
+    fn workspace_open(
+        &self,
+        bus: &Bus,
+        init: workspace::WorkspaceInit,
+    ) -> BoxFuture<'_, Result<(), BusError>> {
+        let _ = (bus, init);
+        Box::pin(async { Err(BusError::not_found("workspace")) })
+    }
+
+    fn http_handle(
+        &self,
+        bus: &Bus,
+        req: http_gateway::HttpRequest,
+    ) -> BoxFuture<'_, Result<http_gateway::HttpResponse, BusError>> {
+        let _ = (bus, req);
+        Box::pin(async { Err(BusError::not_found("http-gateway")) })
+    }
+
+    fn http_exec_line(
+        &self,
+        bus: &Bus,
+        task_id: String,
+        line: Vec<u8>,
+    ) -> BoxFuture<'_, Result<http_gateway::ExecStep, BusError>> {
+        let _ = (bus, task_id, line);
+        Box::pin(async { Err(BusError::not_found("http-gateway")) })
+    }
+
+    fn http_exec_eof(
+        &self,
+        bus: &Bus,
+        task_id: String,
+        rest: Vec<u8>,
+    ) -> BoxFuture<'_, Result<Vec<u8>, BusError>> {
+        let _ = (bus, task_id, rest);
+        Box::pin(async { Err(BusError::not_found("http-gateway")) })
+    }
+
+    fn ws_gateway_open(
+        &self,
+        bus: &Bus,
+        req: ws_gateway::WsOpen,
+    ) -> BoxFuture<'_, Result<BoxStream<'static, Result<String, BusError>>, BusError>> {
+        let _ = (bus, req);
+        Box::pin(async { Err(BusError::not_found("ws-gateway")) })
+    }
+
+    fn ws_gateway_inbound(
+        &self,
+        bus: &Bus,
+        conn_id: String,
+        text: String,
+    ) -> BoxFuture<'_, Result<(), BusError>> {
+        let _ = (bus, conn_id, text);
+        Box::pin(async { Err(BusError::not_found("ws-gateway")) })
+    }
+
+    fn ws_gateway_close(&self, bus: &Bus, conn_id: String) -> BoxFuture<'_, Result<(), BusError>> {
+        let _ = (bus, conn_id);
+        Box::pin(async { Err(BusError::not_found("ws-gateway")) })
     }
 }
 
@@ -1983,6 +2143,202 @@ impl Bus {
         }
     }
 
+    pub async fn client_call(&self, call: ClientCall) -> Result<ClientReply, BusError> {
+        let modules: Vec<Arc<dyn BusModule>> = {
+            let table = self.upgrade()?;
+            let table = table.read().expect("orchestrator lock");
+            table
+                .modules
+                .iter()
+                .map(|entry| entry.module.clone())
+                .collect()
+        };
+        for module in modules {
+            match module.client_call(self, call.clone()).await {
+                Ok(reply) => return Ok(reply),
+                Err(err) if err.code == "not_found" => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(BusError::not_found("client"))
+    }
+
+    fn modules(&self) -> Result<Vec<Arc<dyn BusModule>>, BusError> {
+        let table = self.upgrade()?;
+        let table = table.read().expect("orchestrator lock");
+        Ok(table
+            .modules
+            .iter()
+            .map(|entry| entry.module.clone())
+            .collect())
+    }
+
+    pub async fn client_watch(
+        &self,
+    ) -> Result<BoxStream<'static, Result<client::WatchEvent, BusError>>, BusError> {
+        for module in self.modules()? {
+            match module.client_watch(self).await {
+                Ok(stream) => return Ok(stream),
+                Err(err) if err.code == "not_found" => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(BusError::not_found("client"))
+    }
+
+    pub async fn client_watch_row(
+        &self,
+        agent_id: impl Into<String>,
+        index: u64,
+    ) -> Result<BoxStream<'static, ()>, BusError> {
+        let agent_id = agent_id.into();
+        for module in self.modules()? {
+            match module.client_watch_row(self, agent_id.clone(), index).await {
+                Ok(stream) => return Ok(stream),
+                Err(err) if err.code == "not_found" => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(BusError::not_found("client"))
+    }
+
+    pub async fn client_agents(
+        &self,
+    ) -> Result<BoxStream<'static, Result<String, BusError>>, BusError> {
+        for module in self.modules()? {
+            match module.client_agents(self).await {
+                Ok(stream) => return Ok(stream),
+                Err(err) if err.code == "not_found" => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(BusError::not_found("client"))
+    }
+
+    pub async fn client_prompts(
+        &self,
+        agent_id: impl Into<String>,
+    ) -> Result<BoxStream<'static, Result<String, BusError>>, BusError> {
+        let agent_id = agent_id.into();
+        for module in self.modules()? {
+            match module.client_prompts(self, agent_id.clone()).await {
+                Ok(stream) => return Ok(stream),
+                Err(err) if err.code == "not_found" => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(BusError::not_found("client"))
+    }
+
+    pub async fn workspace_open(&self, init: workspace::WorkspaceInit) -> Result<(), BusError> {
+        for module in self.modules()? {
+            match module.workspace_open(self, init.clone()).await {
+                Ok(()) => return Ok(()),
+                Err(err) if err.code == "not_found" => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(BusError::not_found("workspace"))
+    }
+
+    pub async fn http_handle(
+        &self,
+        req: http_gateway::HttpRequest,
+    ) -> Result<http_gateway::HttpResponse, BusError> {
+        for module in self.modules()? {
+            match module.http_handle(self, req.clone()).await {
+                Ok(resp) => return Ok(resp),
+                Err(err) if err.code == "not_found" => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(BusError::not_found("http-gateway"))
+    }
+
+    pub async fn http_exec_line(
+        &self,
+        task_id: impl Into<String>,
+        line: Vec<u8>,
+    ) -> Result<http_gateway::ExecStep, BusError> {
+        let task_id = task_id.into();
+        for module in self.modules()? {
+            match module
+                .http_exec_line(self, task_id.clone(), line.clone())
+                .await
+            {
+                Ok(step) => return Ok(step),
+                Err(err) if err.code == "not_found" => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(BusError::not_found("http-gateway"))
+    }
+
+    pub async fn http_exec_eof(
+        &self,
+        task_id: impl Into<String>,
+        rest: Vec<u8>,
+    ) -> Result<Vec<u8>, BusError> {
+        let task_id = task_id.into();
+        for module in self.modules()? {
+            match module
+                .http_exec_eof(self, task_id.clone(), rest.clone())
+                .await
+            {
+                Ok(body) => return Ok(body),
+                Err(err) if err.code == "not_found" => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(BusError::not_found("http-gateway"))
+    }
+
+    pub async fn ws_gateway_open(
+        &self,
+        req: ws_gateway::WsOpen,
+    ) -> Result<BoxStream<'static, Result<String, BusError>>, BusError> {
+        for module in self.modules()? {
+            match module.ws_gateway_open(self, req.clone()).await {
+                Ok(stream) => return Ok(stream),
+                Err(err) if err.code == "not_found" => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(BusError::not_found("ws-gateway"))
+    }
+
+    pub async fn ws_gateway_inbound(
+        &self,
+        conn_id: impl Into<String>,
+        text: impl Into<String>,
+    ) -> Result<(), BusError> {
+        let conn_id = conn_id.into();
+        let text = text.into();
+        for module in self.modules()? {
+            match module
+                .ws_gateway_inbound(self, conn_id.clone(), text.clone())
+                .await
+            {
+                Ok(()) => return Ok(()),
+                Err(err) if err.code == "not_found" => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(BusError::not_found("ws-gateway"))
+    }
+
+    pub async fn ws_gateway_close(&self, conn_id: impl Into<String>) -> Result<(), BusError> {
+        let conn_id = conn_id.into();
+        for module in self.modules()? {
+            match module.ws_gateway_close(self, conn_id.clone()).await {
+                Ok(()) => return Ok(()),
+                Err(err) if err.code == "not_found" => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(BusError::not_found("ws-gateway"))
+    }
+
     pub fn link_send(&self, frame: Frame) -> Result<(), BusError> {
         if let Some(caller) = &self.bound_caller {
             self.check_emit(caller, "link.send", &frame)?;
@@ -2470,6 +2826,28 @@ mod host {
         }
     }
 
+    fn client_ok<T, R>(
+        result: wasmtime::Result<T>,
+        reply: fn(T) -> R,
+        module_name: &str,
+    ) -> Result<R, BusError> {
+        result
+            .map(reply)
+            .map_err(|err| BusError::trapped(module_name, err.to_string()))
+    }
+
+    fn client_inner<T, R>(
+        result: wasmtime::Result<Result<T, BusError>>,
+        reply: fn(T) -> R,
+        module_name: &str,
+    ) -> Result<R, BusError> {
+        match result {
+            Ok(Ok(value)) => Ok(reply(value)),
+            Ok(Err(err)) => Err(err),
+            Err(err) => Err(BusError::trapped(module_name, err.to_string())),
+        }
+    }
+
     struct TypedFrameProducer<T> {
         stream: BoxStream<'static, Result<Frame, BusError>>,
         map: fn(Frame) -> Option<T>,
@@ -2851,6 +3229,34 @@ mod host {
         }
     }
 
+    struct ChannelConsumer<T> {
+        tx: UnboundedSender<T>,
+    }
+
+    impl<T: wasmtime::component::Lift + Send + Sync + 'static> StreamConsumer<HostState>
+        for ChannelConsumer<T>
+    {
+        type Item = T;
+
+        fn poll_consume(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            mut store: StoreContextMut<HostState>,
+            mut source: Source<'_, Self::Item>,
+            _finish: bool,
+        ) -> Poll<wasmtime::Result<StreamResult>> {
+            let count = source.remaining(&mut store).max(1);
+            let mut batch = Vec::with_capacity(count);
+            source.read(&mut store, &mut batch)?;
+            for item in batch {
+                if self.tx.send(item).is_err() {
+                    return Poll::Ready(Ok(StreamResult::Dropped));
+                }
+            }
+            Poll::Ready(Ok(StreamResult::Completed))
+        }
+    }
+
     /// The Wasmtime 50 WASIp3 Component Model runtime that loads declarative
     /// `ride:kernel/module@0.1.0` components and [`Bundle`]s.
     #[derive(Clone)]
@@ -3038,7 +3444,7 @@ mod host {
             bundle_ctx: &BundleContext,
             schema: &EventSchema,
             has_bus_exports: bool,
-        ) -> Result<(Store<HostState>, Instance, Option<bindings::KernelHostAll>), String> {
+        ) -> Result<(Store<HostState>, Instance, LoadedExports), String> {
             let mut linker = Linker::new(&self.engine);
             wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(|err| err.to_string())?;
             wasmtime_wasi::p3::add_to_linker(&mut linker).map_err(|err| err.to_string())?;
@@ -3167,9 +3573,46 @@ mod host {
             } else {
                 None
             };
-            Ok((store, instance, module))
+            let pre = instance.instance_pre(&store);
+            let client = bindings::exports::ride::kernel::client::GuestIndices::new(&pre)
+                .ok()
+                .and_then(|indices| indices.load(&mut store, &instance).ok());
+            let workspace = bindings::exports::ride::kernel::workspace::GuestIndices::new(&pre)
+                .ok()
+                .and_then(|indices| indices.load(&mut store, &instance).ok());
+            let http_gateway =
+                bindings::exports::ride::kernel::http_gateway::GuestIndices::new(&pre)
+                    .ok()
+                    .and_then(|indices| indices.load(&mut store, &instance).ok());
+            let ws_gateway = bindings::exports::ride::kernel::ws_gateway::GuestIndices::new(&pre)
+                .ok()
+                .and_then(|indices| indices.load(&mut store, &instance).ok());
+            let task = bindings::exports::ride::kernel::task::GuestIndices::new(&pre)
+                .ok()
+                .and_then(|indices| indices.load(&mut store, &instance).ok());
+            Ok((
+                store,
+                instance,
+                LoadedExports {
+                    module,
+                    client,
+                    workspace,
+                    http_gateway,
+                    ws_gateway,
+                    task,
+                },
+            ))
         }
     }
+    struct LoadedExports {
+        module: Option<bindings::KernelHostAll>,
+        client: Option<bindings::exports::ride::kernel::client::Guest>,
+        workspace: Option<bindings::exports::ride::kernel::workspace::Guest>,
+        http_gateway: Option<bindings::exports::ride::kernel::http_gateway::Guest>,
+        ws_gateway: Option<bindings::exports::ride::kernel::ws_gateway::Guest>,
+        task: Option<bindings::exports::ride::kernel::task::Guest>,
+    }
+
     enum WasmCommand {
         Call {
             bus: Bus,
@@ -3190,6 +3633,64 @@ mod host {
             bus: Bus,
             invocation: EventInvocation,
             reply: tokio::sync::oneshot::Sender<Result<Vec<Val>, BusError>>,
+        },
+        Client {
+            call: ClientCall,
+            reply: tokio::sync::oneshot::Sender<Result<ClientReply, BusError>>,
+        },
+        ClientWatch {
+            reply: tokio::sync::oneshot::Sender<
+                Result<BoxStream<'static, Result<client::WatchEvent, BusError>>, BusError>,
+            >,
+        },
+        ClientWatchRow {
+            agent_id: String,
+            index: u64,
+            reply: tokio::sync::oneshot::Sender<Result<BoxStream<'static, ()>, BusError>>,
+        },
+        ClientAgents {
+            reply: tokio::sync::oneshot::Sender<
+                Result<BoxStream<'static, Result<String, BusError>>, BusError>,
+            >,
+        },
+        ClientPrompts {
+            agent_id: String,
+            reply: tokio::sync::oneshot::Sender<
+                Result<BoxStream<'static, Result<String, BusError>>, BusError>,
+            >,
+        },
+        WorkspaceOpen {
+            init: workspace::WorkspaceInit,
+            reply: tokio::sync::oneshot::Sender<Result<(), BusError>>,
+        },
+        HttpHandle {
+            req: http_gateway::HttpRequest,
+            reply: tokio::sync::oneshot::Sender<Result<http_gateway::HttpResponse, BusError>>,
+        },
+        HttpExecLine {
+            task_id: String,
+            line: Vec<u8>,
+            reply: tokio::sync::oneshot::Sender<Result<http_gateway::ExecStep, BusError>>,
+        },
+        HttpExecEof {
+            task_id: String,
+            rest: Vec<u8>,
+            reply: tokio::sync::oneshot::Sender<Result<Vec<u8>, BusError>>,
+        },
+        WsGatewayOpen {
+            req: ws_gateway::WsOpen,
+            reply: tokio::sync::oneshot::Sender<
+                Result<BoxStream<'static, Result<String, BusError>>, BusError>,
+            >,
+        },
+        WsGatewayInbound {
+            conn_id: String,
+            text: String,
+            reply: tokio::sync::oneshot::Sender<Result<(), BusError>>,
+        },
+        WsGatewayClose {
+            conn_id: String,
+            reply: tokio::sync::oneshot::Sender<Result<(), BusError>>,
         },
     }
 
@@ -3246,15 +3747,9 @@ mod host {
             let bundle_ctx = self.bundle_ctx.clone();
             let schema = self.event_schema.clone();
             let has_bus_exports = self.has_bus_exports;
-            let has_pump = has_bus_exports
-                && self
-                    .manifest
-                    .accepts
-                    .iter()
-                    .any(|route| route == "__ride_pump");
             let abort = wasm_executor()
                 .spawn(async move {
-                    let (mut store, instance, module) = match runtime
+                    let (mut store, instance, exports) = match runtime
                         .instantiate(
                             &component,
                             init_bus,
@@ -3281,6 +3776,78 @@ mod host {
                                             err.clone(),
                                         )));
                                     }
+                                    WasmCommand::Client { reply, .. } => {
+                                        let _ = reply.send(Err(BusError::trapped(
+                                            &module_name,
+                                            err.clone(),
+                                        )));
+                                    }
+                                    WasmCommand::ClientWatch { reply } => {
+                                        let _ = reply.send(Err(BusError::trapped(
+                                            &module_name,
+                                            err.clone(),
+                                        )));
+                                    }
+                                    WasmCommand::ClientWatchRow { reply, .. } => {
+                                        let _ = reply.send(Err(BusError::trapped(
+                                            &module_name,
+                                            err.clone(),
+                                        )));
+                                    }
+                                    WasmCommand::ClientAgents { reply } => {
+                                        let _ = reply.send(Err(BusError::trapped(
+                                            &module_name,
+                                            err.clone(),
+                                        )));
+                                    }
+                                    WasmCommand::ClientPrompts { reply, .. } => {
+                                        let _ = reply.send(Err(BusError::trapped(
+                                            &module_name,
+                                            err.clone(),
+                                        )));
+                                    }
+                                    WasmCommand::WorkspaceOpen { reply, .. } => {
+                                        let _ = reply.send(Err(BusError::trapped(
+                                            &module_name,
+                                            err.clone(),
+                                        )));
+                                    }
+                                    WasmCommand::HttpHandle { reply, .. } => {
+                                        let _ = reply.send(Err(BusError::trapped(
+                                            &module_name,
+                                            err.clone(),
+                                        )));
+                                    }
+                                    WasmCommand::HttpExecLine { reply, .. } => {
+                                        let _ = reply.send(Err(BusError::trapped(
+                                            &module_name,
+                                            err.clone(),
+                                        )));
+                                    }
+                                    WasmCommand::HttpExecEof { reply, .. } => {
+                                        let _ = reply.send(Err(BusError::trapped(
+                                            &module_name,
+                                            err.clone(),
+                                        )));
+                                    }
+                                    WasmCommand::WsGatewayOpen { reply, .. } => {
+                                        let _ = reply.send(Err(BusError::trapped(
+                                            &module_name,
+                                            err.clone(),
+                                        )));
+                                    }
+                                    WasmCommand::WsGatewayInbound { reply, .. } => {
+                                        let _ = reply.send(Err(BusError::trapped(
+                                            &module_name,
+                                            err.clone(),
+                                        )));
+                                    }
+                                    WasmCommand::WsGatewayClose { reply, .. } => {
+                                        let _ = reply.send(Err(BusError::trapped(
+                                            &module_name,
+                                            err.clone(),
+                                        )));
+                                    }
                                     WasmCommand::InvokeEvent { reply, .. } => {
                                         let _ = reply.send(Err(BusError::trapped(
                                             &module_name,
@@ -3293,20 +3860,18 @@ mod host {
                         }
                     };
                     let instance = Arc::new(instance);
-                    let module = module.map(Arc::new);
+                    let module = exports.module.map(Arc::new);
+                    let client = exports.client.map(Arc::new);
+                    let workspace = exports.workspace.map(Arc::new);
+                    let http_gateway = exports.http_gateway.map(Arc::new);
+                    let ws_gateway = exports.ws_gateway.map(Arc::new);
+                    let task = exports.task.map(Arc::new);
                     let _ = store
                         .run_concurrent(async move |accessor| {
-                            if has_pump && let Some(module) = &module {
-                                let module = module.clone();
+                            if let Some(task) = &task {
+                                let task = task.clone();
                                 let _ = accessor.spawn(async move |acc| {
-                                    let _ = module
-                                        .call_call(
-                                            acc,
-                                            CallContext::default(),
-                                            "__ride_pump".into(),
-                                            Frame::empty(),
-                                        )
-                                        .await;
+                                    let _ = task.call_pump(acc).await;
                                     Ok(())
                                 });
                             }
@@ -3406,6 +3971,493 @@ mod host {
                                             acc.with(|mut access| {
                                                 access.get().unregister_bus(chain_id)
                                             });
+                                            Ok(())
+                                        });
+                                    }
+                                    WasmCommand::Client { call, reply } => {
+                                        let Some(client) = client.clone() else {
+                                            let _ = reply.send(Err(BusError::not_found("client")));
+                                            continue;
+                                        };
+                                        let module_name = module_name.clone();
+                                        let _ = accessor.spawn(async move |acc| {
+                                            let res = match call {
+                                                ClientCall::Meta => client_ok(
+                                                    client.call_meta(acc).await,
+                                                    ClientReply::Meta,
+                                                    &module_name,
+                                                ),
+                                                ClientCall::MenuMatching(input) => client_ok(
+                                                    client.call_menu_matching(acc, input).await,
+                                                    ClientReply::MenuMatching,
+                                                    &module_name,
+                                                ),
+                                                ClientCall::ResolveSlash(line, selected) => {
+                                                    client_ok(
+                                                        client
+                                                            .call_resolve_slash(acc, line, selected)
+                                                            .await,
+                                                        ClientReply::ResolveSlash,
+                                                        &module_name,
+                                                    )
+                                                }
+                                                ClientCall::ConfigIssues(raw) => client_inner(
+                                                    client.call_config_issues(acc, raw).await,
+                                                    ClientReply::ConfigIssues,
+                                                    &module_name,
+                                                ),
+                                                ClientCall::IsSafeRelative(path) => client_ok(
+                                                    client.call_is_safe_relative(acc, path).await,
+                                                    ClientReply::IsSafeRelative,
+                                                    &module_name,
+                                                ),
+                                                ClientCall::TokenCount(n) => client_ok(
+                                                    client.call_token_count(acc, n).await,
+                                                    ClientReply::TokenCount,
+                                                    &module_name,
+                                                ),
+                                                ClientCall::ContentPath(bytes) => client_ok(
+                                                    client.call_content_path(acc, bytes).await,
+                                                    ClientReply::ContentPath,
+                                                    &module_name,
+                                                ),
+                                                ClientCall::FixtureCreate(spec) => client_inner(
+                                                    client.call_fixture_create(acc, spec).await,
+                                                    ClientReply::FixtureCreate,
+                                                    &module_name,
+                                                ),
+                                                ClientCall::FixtureSetState(doc_id, state) => {
+                                                    client_inner(
+                                                        client
+                                                            .call_fixture_set_state(
+                                                                acc, doc_id, state,
+                                                            )
+                                                            .await,
+                                                        ClientReply::FixtureSetState,
+                                                        &module_name,
+                                                    )
+                                                }
+                                                ClientCall::FixtureSlotAt(doc_id, index) => {
+                                                    client_ok(
+                                                        client
+                                                            .call_fixture_slot_at(
+                                                                acc, doc_id, index,
+                                                            )
+                                                            .await,
+                                                        ClientReply::FixtureSlotAt,
+                                                        &module_name,
+                                                    )
+                                                }
+                                                ClientCall::Init(init) => client_inner(
+                                                    client.call_init(acc, init).await,
+                                                    ClientReply::Init,
+                                                    &module_name,
+                                                ),
+                                                ClientCall::Select(agent) => client_inner(
+                                                    client.call_select(acc, agent).await,
+                                                    |()| ClientReply::Unit,
+                                                    &module_name,
+                                                ),
+                                                ClientCall::Unselect => client_inner(
+                                                    client.call_unselect(acc).await,
+                                                    |()| ClientReply::Unit,
+                                                    &module_name,
+                                                ),
+                                                ClientCall::Rescreen(agent) => client_inner(
+                                                    client.call_rescreen(acc, agent).await,
+                                                    |()| ClientReply::Unit,
+                                                    &module_name,
+                                                ),
+                                                ClientCall::RefreshPending(agent) => client_inner(
+                                                    client.call_refresh_pending(acc, agent).await,
+                                                    |()| ClientReply::Unit,
+                                                    &module_name,
+                                                ),
+                                                ClientCall::SlotAt(agent, index) => client_inner(
+                                                    client.call_slot_at(acc, agent, index).await,
+                                                    ClientReply::SlotAt,
+                                                    &module_name,
+                                                ),
+                                                ClientCall::MediaSize(context, path) => {
+                                                    client_inner(
+                                                        client
+                                                            .call_media_size(acc, context, path)
+                                                            .await,
+                                                        ClientReply::MediaSize,
+                                                        &module_name,
+                                                    )
+                                                }
+                                                ClientCall::MediaPath(context, path) => {
+                                                    client_inner(
+                                                        client
+                                                            .call_media_path(acc, context, path)
+                                                            .await,
+                                                        ClientReply::MediaPath,
+                                                        &module_name,
+                                                    )
+                                                }
+                                                ClientCall::MediaRead(context, path) => {
+                                                    client_inner(
+                                                        client
+                                                            .call_media_read(acc, context, path)
+                                                            .await,
+                                                        ClientReply::MediaRead,
+                                                        &module_name,
+                                                    )
+                                                }
+                                                ClientCall::ExportAgent(agent) => client_inner(
+                                                    client.call_export_agent(acc, agent).await,
+                                                    ClientReply::ExportAgent,
+                                                    &module_name,
+                                                ),
+                                                ClientCall::ImportBundle(bytes) => client_inner(
+                                                    client.call_import_bundle(acc, bytes).await,
+                                                    ClientReply::ImportBundle,
+                                                    &module_name,
+                                                ),
+                                                ClientCall::PromptsApply(agent, update) => {
+                                                    client_inner(
+                                                        client
+                                                            .call_prompts_apply(acc, agent, update)
+                                                            .await,
+                                                        |()| ClientReply::Unit,
+                                                        &module_name,
+                                                    )
+                                                }
+                                                ClientCall::Command(command) => client_inner(
+                                                    client.call_command(acc, command).await,
+                                                    ClientReply::Command,
+                                                    &module_name,
+                                                ),
+                                            };
+                                            let _ = reply.send(res);
+                                            Ok(())
+                                        });
+                                    }
+                                    WasmCommand::ClientWatch { reply } => {
+                                        let Some(client) = client.clone() else {
+                                            let _ = reply.send(Err(BusError::not_found("client")));
+                                            continue;
+                                        };
+                                        let module_name = module_name.clone();
+                                        let _ = accessor.spawn(async move |acc| {
+                                            let res = match client.call_watch(acc).await {
+                                                Ok(Ok(reader)) => {
+                                                    let (tx, rx) = mpsc::unbounded_channel();
+                                                    match acc.with(|mut access| {
+                                                        reader.pipe(
+                                                            &mut access,
+                                                            ChannelConsumer { tx },
+                                                        )
+                                                    }) {
+                                                        Ok(()) => Ok(stream::unfold(
+                                                            rx,
+                                                            |mut rx| async move {
+                                                                rx.recv()
+                                                                    .await
+                                                                    .map(|item| (item, rx))
+                                                            },
+                                                        )
+                                                        .boxed()),
+                                                        Err(err) => {
+                                                            Err(BusError::internal(err.to_string()))
+                                                        }
+                                                    }
+                                                }
+                                                Ok(Err(err)) => Err(err),
+                                                Err(err) => Err(BusError::trapped(
+                                                    &module_name,
+                                                    err.to_string(),
+                                                )),
+                                            };
+                                            let _ = reply.send(res);
+                                            Ok(())
+                                        });
+                                    }
+                                    WasmCommand::ClientWatchRow {
+                                        agent_id,
+                                        index,
+                                        reply,
+                                    } => {
+                                        let Some(client) = client.clone() else {
+                                            let _ = reply.send(Err(BusError::not_found("client")));
+                                            continue;
+                                        };
+                                        let module_name = module_name.clone();
+                                        let _ = accessor.spawn(async move |acc| {
+                                            let res = match client
+                                                .call_watch_row(acc, agent_id, index)
+                                                .await
+                                            {
+                                                Ok(Ok(reader)) => {
+                                                    let (tx, rx) = mpsc::unbounded_channel();
+                                                    match acc.with(|mut access| {
+                                                        reader.pipe(
+                                                            &mut access,
+                                                            ChannelConsumer { tx },
+                                                        )
+                                                    }) {
+                                                        Ok(()) => Ok(stream::unfold(
+                                                            rx,
+                                                            |mut rx| async move {
+                                                                rx.recv().await.map(|_| ((), rx))
+                                                            },
+                                                        )
+                                                        .boxed()),
+                                                        Err(err) => {
+                                                            Err(BusError::internal(err.to_string()))
+                                                        }
+                                                    }
+                                                }
+                                                Ok(Err(err)) => Err(err),
+                                                Err(err) => Err(BusError::trapped(
+                                                    &module_name,
+                                                    err.to_string(),
+                                                )),
+                                            };
+                                            let _ = reply.send(res);
+                                            Ok(())
+                                        });
+                                    }
+                                    WasmCommand::ClientAgents { reply } => {
+                                        let Some(client) = client.clone() else {
+                                            let _ = reply.send(Err(BusError::not_found("client")));
+                                            continue;
+                                        };
+                                        let module_name = module_name.clone();
+                                        let _ = accessor.spawn(async move |acc| {
+                                            let res = match client.call_agents_stream(acc).await {
+                                                Ok(Ok(reader)) => {
+                                                    let (tx, rx) = mpsc::unbounded_channel();
+                                                    match acc.with(|mut access| {
+                                                        reader.pipe(
+                                                            &mut access,
+                                                            ChannelConsumer { tx },
+                                                        )
+                                                    }) {
+                                                        Ok(()) => Ok(stream::unfold(
+                                                            rx,
+                                                            |mut rx| async move {
+                                                                rx.recv()
+                                                                    .await
+                                                                    .map(|item| (item, rx))
+                                                            },
+                                                        )
+                                                        .boxed()),
+                                                        Err(err) => {
+                                                            Err(BusError::internal(err.to_string()))
+                                                        }
+                                                    }
+                                                }
+                                                Ok(Err(err)) => Err(err),
+                                                Err(err) => Err(BusError::trapped(
+                                                    &module_name,
+                                                    err.to_string(),
+                                                )),
+                                            };
+                                            let _ = reply.send(res);
+                                            Ok(())
+                                        });
+                                    }
+                                    WasmCommand::ClientPrompts { agent_id, reply } => {
+                                        let Some(client) = client.clone() else {
+                                            let _ = reply.send(Err(BusError::not_found("client")));
+                                            continue;
+                                        };
+                                        let module_name = module_name.clone();
+                                        let _ = accessor.spawn(async move |acc| {
+                                            let res = match client
+                                                .call_prompts_stream(acc, agent_id)
+                                                .await
+                                            {
+                                                Ok(Ok(reader)) => {
+                                                    let (tx, rx) = mpsc::unbounded_channel();
+                                                    match acc.with(|mut access| {
+                                                        reader.pipe(
+                                                            &mut access,
+                                                            ChannelConsumer { tx },
+                                                        )
+                                                    }) {
+                                                        Ok(()) => Ok(stream::unfold(
+                                                            rx,
+                                                            |mut rx| async move {
+                                                                rx.recv()
+                                                                    .await
+                                                                    .map(|item| (item, rx))
+                                                            },
+                                                        )
+                                                        .boxed()),
+                                                        Err(err) => {
+                                                            Err(BusError::internal(err.to_string()))
+                                                        }
+                                                    }
+                                                }
+                                                Ok(Err(err)) => Err(err),
+                                                Err(err) => Err(BusError::trapped(
+                                                    &module_name,
+                                                    err.to_string(),
+                                                )),
+                                            };
+                                            let _ = reply.send(res);
+                                            Ok(())
+                                        });
+                                    }
+                                    WasmCommand::WorkspaceOpen { init, reply } => {
+                                        let Some(workspace) = workspace.clone() else {
+                                            let _ =
+                                                reply.send(Err(BusError::not_found("workspace")));
+                                            continue;
+                                        };
+                                        let module_name = module_name.clone();
+                                        let _ = accessor.spawn(async move |acc| {
+                                            let res = client_inner(
+                                                workspace.call_open(acc, init).await,
+                                                |()| (),
+                                                &module_name,
+                                            );
+                                            let _ = reply.send(res);
+                                            Ok(())
+                                        });
+                                    }
+                                    WasmCommand::HttpHandle { req, reply } => {
+                                        let Some(http_gateway) = http_gateway.clone() else {
+                                            let _ = reply
+                                                .send(Err(BusError::not_found("http-gateway")));
+                                            continue;
+                                        };
+                                        let module_name = module_name.clone();
+                                        let _ = accessor.spawn(async move |acc| {
+                                            let res = client_inner(
+                                                http_gateway.call_handle(acc, req).await,
+                                                |resp| resp,
+                                                &module_name,
+                                            );
+                                            let _ = reply.send(res);
+                                            Ok(())
+                                        });
+                                    }
+                                    WasmCommand::HttpExecLine {
+                                        task_id,
+                                        line,
+                                        reply,
+                                    } => {
+                                        let Some(http_gateway) = http_gateway.clone() else {
+                                            let _ = reply
+                                                .send(Err(BusError::not_found("http-gateway")));
+                                            continue;
+                                        };
+                                        let module_name = module_name.clone();
+                                        let _ = accessor.spawn(async move |acc| {
+                                            let res = client_inner(
+                                                http_gateway
+                                                    .call_exec_line(acc, task_id, line)
+                                                    .await,
+                                                |step| step,
+                                                &module_name,
+                                            );
+                                            let _ = reply.send(res);
+                                            Ok(())
+                                        });
+                                    }
+                                    WasmCommand::HttpExecEof {
+                                        task_id,
+                                        rest,
+                                        reply,
+                                    } => {
+                                        let Some(http_gateway) = http_gateway.clone() else {
+                                            let _ = reply
+                                                .send(Err(BusError::not_found("http-gateway")));
+                                            continue;
+                                        };
+                                        let module_name = module_name.clone();
+                                        let _ = accessor.spawn(async move |acc| {
+                                            let res = client_inner(
+                                                http_gateway
+                                                    .call_exec_eof(acc, task_id, rest)
+                                                    .await,
+                                                |body| body,
+                                                &module_name,
+                                            );
+                                            let _ = reply.send(res);
+                                            Ok(())
+                                        });
+                                    }
+                                    WasmCommand::WsGatewayOpen { req, reply } => {
+                                        let Some(ws_gateway) = ws_gateway.clone() else {
+                                            let _ =
+                                                reply.send(Err(BusError::not_found("ws-gateway")));
+                                            continue;
+                                        };
+                                        let module_name = module_name.clone();
+                                        let _ = accessor.spawn(async move |acc| {
+                                            let res = match ws_gateway.call_open(acc, req).await {
+                                                Ok(Ok(reader)) => {
+                                                    let (tx, rx) = mpsc::unbounded_channel();
+                                                    match acc.with(|mut access| {
+                                                        reader.pipe(
+                                                            &mut access,
+                                                            ChannelConsumer { tx },
+                                                        )
+                                                    }) {
+                                                        Ok(()) => Ok(stream::unfold(
+                                                            rx,
+                                                            |mut rx| async move {
+                                                                rx.recv()
+                                                                    .await
+                                                                    .map(|item| (item, rx))
+                                                            },
+                                                        )
+                                                        .boxed()),
+                                                        Err(err) => {
+                                                            Err(BusError::internal(err.to_string()))
+                                                        }
+                                                    }
+                                                }
+                                                Ok(Err(err)) => Err(err),
+                                                Err(err) => Err(BusError::trapped(
+                                                    &module_name,
+                                                    err.to_string(),
+                                                )),
+                                            };
+                                            let _ = reply.send(res);
+                                            Ok(())
+                                        });
+                                    }
+                                    WasmCommand::WsGatewayInbound {
+                                        conn_id,
+                                        text,
+                                        reply,
+                                    } => {
+                                        let Some(ws_gateway) = ws_gateway.clone() else {
+                                            let _ =
+                                                reply.send(Err(BusError::not_found("ws-gateway")));
+                                            continue;
+                                        };
+                                        let module_name = module_name.clone();
+                                        let _ = accessor.spawn(async move |acc| {
+                                            let res = client_inner(
+                                                ws_gateway.call_inbound(acc, conn_id, text).await,
+                                                |()| (),
+                                                &module_name,
+                                            );
+                                            let _ = reply.send(res);
+                                            Ok(())
+                                        });
+                                    }
+                                    WasmCommand::WsGatewayClose { conn_id, reply } => {
+                                        let Some(ws_gateway) = ws_gateway.clone() else {
+                                            let _ =
+                                                reply.send(Err(BusError::not_found("ws-gateway")));
+                                            continue;
+                                        };
+                                        let module_name = module_name.clone();
+                                        let _ = accessor.spawn(async move |acc| {
+                                            let res = client_inner(
+                                                ws_gateway.call_close(acc, conn_id).await,
+                                                |()| (),
+                                                &module_name,
+                                            );
+                                            let _ = reply.send(res);
                                             Ok(())
                                         });
                                     }
@@ -3550,6 +4602,232 @@ mod host {
                     .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
                 rx.await
                     .map_err(|_| BusError::new("module_cancelled", "wasm module event cancelled"))?
+            })
+        }
+
+        fn client_call(
+            &self,
+            bus: &Bus,
+            call: ClientCall,
+        ) -> BoxFuture<'_, Result<ClientReply, BusError>> {
+            let sender = self.sender(bus);
+            Box::pin(async move {
+                let (reply, rx) = tokio::sync::oneshot::channel();
+                sender
+                    .send(WasmCommand::Client { call, reply })
+                    .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
+                rx.await.map_err(|_| {
+                    BusError::new("module_cancelled", "wasm module client call cancelled")
+                })?
+            })
+        }
+
+        fn client_watch(
+            &self,
+            bus: &Bus,
+        ) -> BoxFuture<'_, Result<BoxStream<'static, Result<client::WatchEvent, BusError>>, BusError>>
+        {
+            let sender = self.sender(bus);
+            Box::pin(async move {
+                let (reply, rx) = tokio::sync::oneshot::channel();
+                sender
+                    .send(WasmCommand::ClientWatch { reply })
+                    .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
+                rx.await.map_err(|_| {
+                    BusError::new("module_cancelled", "wasm module client watch cancelled")
+                })?
+            })
+        }
+
+        fn client_watch_row(
+            &self,
+            bus: &Bus,
+            agent_id: String,
+            index: u64,
+        ) -> BoxFuture<'_, Result<BoxStream<'static, ()>, BusError>> {
+            let sender = self.sender(bus);
+            Box::pin(async move {
+                let (reply, rx) = tokio::sync::oneshot::channel();
+                sender
+                    .send(WasmCommand::ClientWatchRow {
+                        agent_id,
+                        index,
+                        reply,
+                    })
+                    .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
+                rx.await.map_err(|_| {
+                    BusError::new("module_cancelled", "wasm module client watch-row cancelled")
+                })?
+            })
+        }
+
+        fn client_agents(
+            &self,
+            bus: &Bus,
+        ) -> BoxFuture<'_, Result<BoxStream<'static, Result<String, BusError>>, BusError>> {
+            let sender = self.sender(bus);
+            Box::pin(async move {
+                let (reply, rx) = tokio::sync::oneshot::channel();
+                sender
+                    .send(WasmCommand::ClientAgents { reply })
+                    .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
+                rx.await.map_err(|_| {
+                    BusError::new("module_cancelled", "wasm module client agents cancelled")
+                })?
+            })
+        }
+
+        fn client_prompts(
+            &self,
+            bus: &Bus,
+            agent_id: String,
+        ) -> BoxFuture<'_, Result<BoxStream<'static, Result<String, BusError>>, BusError>> {
+            let sender = self.sender(bus);
+            Box::pin(async move {
+                let (reply, rx) = tokio::sync::oneshot::channel();
+                sender
+                    .send(WasmCommand::ClientPrompts { agent_id, reply })
+                    .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
+                rx.await.map_err(|_| {
+                    BusError::new("module_cancelled", "wasm module client prompts cancelled")
+                })?
+            })
+        }
+
+        fn workspace_open(
+            &self,
+            bus: &Bus,
+            init: workspace::WorkspaceInit,
+        ) -> BoxFuture<'_, Result<(), BusError>> {
+            let sender = self.sender(bus);
+            Box::pin(async move {
+                let (reply, rx) = tokio::sync::oneshot::channel();
+                sender
+                    .send(WasmCommand::WorkspaceOpen { init, reply })
+                    .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
+                rx.await.map_err(|_| {
+                    BusError::new("module_cancelled", "wasm module workspace open cancelled")
+                })?
+            })
+        }
+
+        fn http_handle(
+            &self,
+            bus: &Bus,
+            req: http_gateway::HttpRequest,
+        ) -> BoxFuture<'_, Result<http_gateway::HttpResponse, BusError>> {
+            let sender = self.sender(bus);
+            Box::pin(async move {
+                let (reply, rx) = tokio::sync::oneshot::channel();
+                sender
+                    .send(WasmCommand::HttpHandle { req, reply })
+                    .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
+                rx.await.map_err(|_| {
+                    BusError::new("module_cancelled", "wasm module http handle cancelled")
+                })?
+            })
+        }
+
+        fn http_exec_line(
+            &self,
+            bus: &Bus,
+            task_id: String,
+            line: Vec<u8>,
+        ) -> BoxFuture<'_, Result<http_gateway::ExecStep, BusError>> {
+            let sender = self.sender(bus);
+            Box::pin(async move {
+                let (reply, rx) = tokio::sync::oneshot::channel();
+                sender
+                    .send(WasmCommand::HttpExecLine {
+                        task_id,
+                        line,
+                        reply,
+                    })
+                    .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
+                rx.await.map_err(|_| {
+                    BusError::new("module_cancelled", "wasm module http exec-line cancelled")
+                })?
+            })
+        }
+
+        fn http_exec_eof(
+            &self,
+            bus: &Bus,
+            task_id: String,
+            rest: Vec<u8>,
+        ) -> BoxFuture<'_, Result<Vec<u8>, BusError>> {
+            let sender = self.sender(bus);
+            Box::pin(async move {
+                let (reply, rx) = tokio::sync::oneshot::channel();
+                sender
+                    .send(WasmCommand::HttpExecEof {
+                        task_id,
+                        rest,
+                        reply,
+                    })
+                    .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
+                rx.await.map_err(|_| {
+                    BusError::new("module_cancelled", "wasm module http exec-eof cancelled")
+                })?
+            })
+        }
+
+        fn ws_gateway_open(
+            &self,
+            bus: &Bus,
+            req: ws_gateway::WsOpen,
+        ) -> BoxFuture<'_, Result<BoxStream<'static, Result<String, BusError>>, BusError>> {
+            let sender = self.sender(bus);
+            Box::pin(async move {
+                let (reply, rx) = tokio::sync::oneshot::channel();
+                sender
+                    .send(WasmCommand::WsGatewayOpen { req, reply })
+                    .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
+                rx.await.map_err(|_| {
+                    BusError::new("module_cancelled", "wasm module ws-gateway open cancelled")
+                })?
+            })
+        }
+
+        fn ws_gateway_inbound(
+            &self,
+            bus: &Bus,
+            conn_id: String,
+            text: String,
+        ) -> BoxFuture<'_, Result<(), BusError>> {
+            let sender = self.sender(bus);
+            Box::pin(async move {
+                let (reply, rx) = tokio::sync::oneshot::channel();
+                sender
+                    .send(WasmCommand::WsGatewayInbound {
+                        conn_id,
+                        text,
+                        reply,
+                    })
+                    .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
+                rx.await.map_err(|_| {
+                    BusError::new(
+                        "module_cancelled",
+                        "wasm module ws-gateway inbound cancelled",
+                    )
+                })?
+            })
+        }
+
+        fn ws_gateway_close(
+            &self,
+            bus: &Bus,
+            conn_id: String,
+        ) -> BoxFuture<'_, Result<(), BusError>> {
+            let sender = self.sender(bus);
+            Box::pin(async move {
+                let (reply, rx) = tokio::sync::oneshot::channel();
+                sender
+                    .send(WasmCommand::WsGatewayClose { conn_id, reply })
+                    .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
+                rx.await.map_err(|_| {
+                    BusError::new("module_cancelled", "wasm module ws-gateway close cancelled")
+                })?
             })
         }
 

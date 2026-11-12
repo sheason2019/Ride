@@ -28,5 +28,6 @@ pub use wasm::{
     EventInvocation, EventSchema, EventShape, Frame, InboxLine, MenuAnswer, MenuItem, MenuKind,
     ModelView, ModuleManifest, ModulePhase, ModuleTarget, Orchestrator, PROTOCOL_VERSION,
     ResourceSnapshot, RowSlot, SenderView, Val, ViewSelector, WIT_DEFINITION, WasmModule,
-    WasmRuntime, WithdrawnView, bindings, disambiguate_names, wit_interface_matches,
+    WasmRuntime, WithdrawnView, bindings, disambiguate_names, http_gateway, task,
+    wit_interface_matches, workspace, ws_gateway,
 };

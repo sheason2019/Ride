@@ -309,8 +309,8 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
     // 3. Boot `ride_std.wasm` inside `ride-kernel::host::serve_wasm_daemon` without touching ride-std server code natively.
-    let init_json = serde_json::to_vec(&json!({
-        "config": {
+    let init = ride_kernel::workspace::WorkspaceInit {
+        config_json: serde_json::to_string(&json!({
             "home": home.path(),
             "bind": "127.0.0.1",
             "port": 0,
@@ -327,16 +327,17 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
                     }
                 }
             }
-        },
-        "machine_code": "wasm01",
-        "host_os": std::env::consts::OS,
-        "host_arch": std::env::consts::ARCH,
-    }))
-    .unwrap();
+        }))
+        .unwrap(),
+        bundle_host_dir: String::new(),
+        machine_code: "wasm01".into(),
+        host_os: std::env::consts::OS.into(),
+        host_arch: std::env::consts::ARCH.into(),
+    };
 
     let hosted = ride_kernel::host::serve_wasm_daemon(
         &wasm_bytes,
-        ride_kernel::Frame::new("workspace.open", init_json),
+        init,
         SocketAddr::from(([127, 0, 0, 1], 0)),
     )
     .await

@@ -9,7 +9,7 @@ use std::net::SocketAddr;
 use std::path::Path;
 
 use futures::StreamExt;
-use ride_kernel::{DaemonClient, Frame, RidePaths};
+use ride_kernel::{DaemonClient, RidePaths};
 use serde_json::json;
 
 async fn start_daemon(home: &Path) -> (SocketAddr, ride_kernel::Daemon) {
@@ -315,77 +315,4 @@ async fn a_client_takes_over_when_the_daemon_hosting_its_home_stops() {
         .await
         .expect("both agents listed by the new daemon");
     assert_eq!(*client.errors().borrow(), None);
-}
-
-#[tokio::test]
-async fn daemon_and_client_modules_sync_over_the_single_shared_link_socket() {
-    use futures::future::BoxFuture;
-    use ride_kernel::{Bus, BusModule, CallContext, ModuleManifest};
-    use std::sync::{Arc, Mutex};
-
-    struct DaemonEchoModule;
-
-    impl BusModule for DaemonEchoModule {
-        fn manifest(&self) -> ModuleManifest {
-            ModuleManifest::new("daemon-echo")
-                .with_accept("link.frame:client.ping")
-                .with_emit("link.frame:daemon.pong")
-        }
-
-        fn call(
-            &self,
-            bus: &Bus,
-            ctx: CallContext,
-            target: &str,
-            input: Frame,
-        ) -> BoxFuture<'_, Result<Frame, ride_kernel::BusError>> {
-            let bus = bus.clone();
-            let target = target.to_string();
-            Box::pin(async move {
-                if target == "link.frame:client.ping" {
-                    let mut reply = b"pong:".to_vec();
-                    reply.extend_from_slice(&input.body);
-                    let _ = bus.link_send(Frame::new("daemon.pong", reply));
-                }
-                bus.next(ctx, input).await
-            })
-        }
-    }
-
-    let home = tempfile::tempdir().unwrap();
-    let (addr, daemon) = start_daemon(home.path()).await;
-    daemon
-        .orchestrator()
-        .mount_module(Arc::new(DaemonEchoModule));
-
-    let received = Arc::new(Mutex::new(Vec::new()));
-    let client = DaemonClient::with_files(RidePaths::new(home.path()), format!("http://{addr}"));
-    let mut link_rx = client.link_subscribe();
-    let recv_clone = received.clone();
-    tokio::spawn(async move {
-        while let Ok(frame) = link_rx.recv().await {
-            if frame.head == "daemon.pong" {
-                let text = String::from_utf8_lossy(&frame.body).into_owned();
-                recv_clone.lock().unwrap().push(text);
-            }
-        }
-    });
-
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        loop {
-            if client
-                .link_send(Frame::new("client.ping", b"hello".to_vec()))
-                .await
-                .is_ok()
-                && !received.lock().unwrap().is_empty()
-            {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .expect("daemon and client modules synced over /api/link");
-
-    assert_eq!(received.lock().unwrap()[0], "pong:hello");
 }
