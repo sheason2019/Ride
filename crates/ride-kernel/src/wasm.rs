@@ -2071,6 +2071,18 @@ mod host {
         });
     }
 
+    pub mod kernel_host_bindings {
+        wasmtime::component::bindgen!({
+            path: "wit",
+            world: "kernel-host",
+            additional_derives: [
+                PartialEq,
+                serde::Serialize,
+                serde::Deserialize,
+            ],
+        });
+    }
+
     pub mod ui_bindings {
         wasmtime::component::bindgen!({
             path: "wit",
