@@ -15,8 +15,9 @@ use std::path::Path;
 use std::sync::{Arc, RwLock, Weak};
 use tokio::sync::mpsc::{self, UnboundedSender};
 use uuid::Uuid;
+pub use wasmtime::component::Val;
 use wasmtime::component::types::{ComponentFunc, ComponentInstance, ComponentItem};
-use wasmtime::component::{Component, ComponentExportIndex, Type, Val};
+use wasmtime::component::{Component, ComponentExportIndex, Type};
 
 pub use host::bindings::ride::kernel::types::{BusError, CallContext, Frame};
 pub use host::ui_bindings::ride::kernel::ui::{

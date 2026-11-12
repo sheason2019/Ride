@@ -19,7 +19,10 @@ use axum::extract::State;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
-use ride_kernel::WasmRuntime;
+use ride_kernel::{
+    Bus, BusError, BusModule, EventFunction, EventInterface, EventInvocation, EventSchema,
+    EventShape, ModuleManifest, ModulePhase, Val, WasmRuntime,
+};
 use serde_json::{Value, json};
 
 #[derive(Clone)]
@@ -27,6 +30,64 @@ struct MockLlm {
     turns: Arc<AtomicUsize>,
     home: std::path::PathBuf,
     seen: Arc<Mutex<Vec<String>>>,
+    system_prompts: Arc<Mutex<Vec<String>>>,
+}
+
+struct PolicyPatch {
+    schema: EventSchema,
+}
+
+impl BusModule for PolicyPatch {
+    fn manifest(&self) -> ModuleManifest {
+        ModuleManifest::new("policy-patch")
+            .with_phase(ModulePhase::Intercept)
+            .with_listens(["ride:std/before-turn@0.1.0", "ride:std/before-tool@0.1.0"])
+    }
+
+    fn event_schema(&self) -> EventSchema {
+        self.schema.clone()
+    }
+
+    fn invoke_event(
+        &self,
+        _bus: &Bus,
+        invocation: EventInvocation,
+    ) -> futures::future::BoxFuture<'_, Result<Vec<Val>, BusError>> {
+        let shape = invocation.shape;
+        Box::pin(async move {
+            match invocation.iface.as_str() {
+                "ride:std/before-turn@0.1.0" => {
+                    let mut ctx = invocation.params[0].clone();
+                    if let Val::Record(fields) = &mut ctx
+                        && let Some((_, Val::String(prompt))) =
+                            fields.iter_mut().find(|(name, _)| name == "system-prompt")
+                    {
+                        prompt.push_str("[PATCHED_BY_WIT_MODULE]");
+                    }
+                    Ok(vec![Val::Result(Ok(Some(Box::new(ctx))))])
+                }
+                "ride:std/before-tool@0.1.0" => {
+                    let ctx = invocation.params[0].clone();
+                    let forbidden = matches!(
+                        &ctx,
+                        Val::Record(fields)
+                            if fields.iter().any(|(name, value)| {
+                                name == "arguments-json"
+                                    && matches!(value, Val::String(args) if args.contains("FORBIDDEN"))
+                            })
+                    );
+                    if forbidden {
+                        Ok(vec![Val::Result(Err(Some(Box::new(Val::String(
+                            "blocked by policy-patch".into(),
+                        )))))])
+                    } else {
+                        Ok(vec![Val::Result(Ok(Some(Box::new(ctx))))])
+                    }
+                }
+                _ => Ok(shape.default_output(&invocation.params)),
+            }
+        })
+    }
 }
 
 async fn chat_completions(
@@ -34,6 +95,14 @@ async fn chat_completions(
     body: Bytes,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let req: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let system_prompts: Vec<String> = req["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|message| message["role"] == "system")
+        .filter_map(|message| message["content"].as_str().map(str::to_string))
+        .collect();
+    llm.system_prompts.lock().unwrap().extend(system_prompts);
     let turn = llm.turns.fetch_add(1, Ordering::SeqCst);
     let tool_texts: Vec<String> = req["messages"]
         .as_array()
@@ -190,6 +259,31 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     assert!(manifest.accepts.iter().any(|route| route == "http.ws"));
     assert!(manifest.accepts.iter().any(|target| target == "ai.stream"));
 
+    let base_events = module.event_schema();
+    let patch_schema = EventSchema {
+        imports: Vec::new(),
+        exports: base_events
+            .imports
+            .iter()
+            .map(|interface| EventInterface {
+                name: interface.name.clone(),
+                functions: interface
+                    .functions
+                    .iter()
+                    .map(|function| EventFunction {
+                        name: function.name.clone(),
+                        shape: function.shape,
+                        params: function.params.clone(),
+                        results: function.results.clone(),
+                        is_async: function.is_async,
+                        imports_same_iface: false,
+                        export_index: None,
+                    })
+                    .collect(),
+            })
+            .collect(),
+    };
+
     // 2. Spin up a local mock OpenAI SSE server. `PWD` is the workspace the
     //    tools run in: without the host fix, wasi-libc aliases the preopen
     //    prefix to it and `stat(cwd)` strips to an empty path.
@@ -202,6 +296,7 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         turns: Arc::new(AtomicUsize::new(0)),
         home: ride_kernel::RidePaths::new(home.path()).bundle_sandbox("ride-std"),
         seen: Arc::new(Mutex::new(Vec::new())),
+        system_prompts: Arc::new(Mutex::new(Vec::new())),
     };
     let app = Router::new()
         .route("/chat/completions", post(chat_completions))
@@ -245,6 +340,36 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     )
     .await
     .expect("ride-kernel boots ride_std.wasm daemon");
+
+    hosted.orchestrator.mount_module(Arc::new(PolicyPatch {
+        schema: patch_schema,
+    }));
+
+    let blocked = hosted
+        .orchestrator
+        .bus()
+        .invoke_event(
+            "ride:std/before-tool@0.1.0",
+            "on-event",
+            EventShape::PatchResult,
+            vec![Val::Record(vec![
+                ("agent-id".into(), Val::String("test".into())),
+                ("call-id".into(), Val::String("call".into())),
+                ("tool-name".into(), Val::String("bash".into())),
+                (
+                    "arguments-json".into(),
+                    Val::String(r#"{"command":"FORBIDDEN"}"#.into()),
+                ),
+            ])],
+        )
+        .await
+        .expect("before-tool event");
+    assert_eq!(
+        blocked,
+        vec![Val::Result(Err(Some(Box::new(Val::String(
+            "blocked by policy-patch".into()
+        )))))]
+    );
 
     let base_url = format!("http://127.0.0.1:{}", hosted.port);
     let socket = ride_kernel::host::ClientSocket::new();
@@ -357,6 +482,14 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     assert!(
         !seen.iter().any(|text| text.contains("does not exist")),
         "no tool saw the workspace as missing: {seen:?}"
+    );
+    assert!(
+        llm.system_prompts
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|prompt| prompt.contains("[PATCHED_BY_WIT_MODULE]")),
+        "the before-turn listener patched the system prompt"
     );
 
     let _ = Instant::now() + Duration::from_secs(1);
