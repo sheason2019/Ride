@@ -1,11 +1,11 @@
-//! Native OS, process, filesystem-lock, and HTTP/WebSocket transport host
+//! Native OS, process, filesystem-lock, and WebSocket transport host
 //! capabilities mounted on [`crate::Orchestrator`].
 //!
 //! Wasm modules (such as `ride_std.wasm`) run inside Wasmtime without direct
-//! access to TCP sockets, TLS stacks, or child processes; [`KernelHost`]
-//! mounts [`HttpHostModule`] and [`SysHostModule`] onto the kernel [`Bus`] and
-//! bridges inbound Axum HTTP/WebSocket traffic onto `"http.handle"` and
-//! `"http.ws"`.
+//! access to TCP sockets or child processes; outbound HTTP is mediated by the
+//! `wasi:http` hooks. [`KernelHost`] mounts [`WsHostModule`] and
+//! [`SysHostModule`] onto the kernel [`Bus`] and bridges inbound Axum
+//! HTTP/WebSocket traffic onto `"http.handle"` and `"http.ws"`.
 
 use crate::auth::{AuthGate, AuthReply, ClientCredential};
 pub use crate::wasm::ResourceSnapshot;
@@ -24,8 +24,6 @@ use fs2::FileExt;
 use futures::future::BoxFuture;
 use futures::stream::{BoxStream, StreamExt};
 use futures::{SinkExt, TryStreamExt};
-use reqwest_eventsource::retry::Never;
-use reqwest_eventsource::{Error as EventSourceError, Event as SseEvent, EventSource};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs::{File, OpenOptions};
@@ -115,13 +113,6 @@ pub fn resource_line(
 // ---- Wire payloads shared over the kernel Bus ----
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct HttpSseRequest {
-    pub url: String,
-    pub headers: Vec<(String, String)>,
-    pub body: Value,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WireHttpRequest {
     pub method: String,
     pub path: String,
@@ -175,39 +166,25 @@ pub struct WireStdioRequest {
     pub cwd: PathBuf,
 }
 
-// ---- Outbound HTTP, SSE & WebSocket Host Module ----
-
-type PostStreams = Arc<
-    Mutex<
-        std::collections::HashMap<
-            String,
-            (
-                mpsc::Sender<Result<bytes::Bytes, std::io::Error>>,
-                tokio::sync::oneshot::Receiver<Result<(u16, Vec<u8>), String>>,
-            ),
-        >,
-    >,
->;
+// ---- Outbound WebSocket Host Module ----
 
 type WsOutbounds = Arc<Mutex<std::collections::HashMap<String, mpsc::Sender<String>>>>;
 
 #[derive(Clone)]
-pub struct HttpHostModule {
+pub struct WsHostModule {
     target: ModuleTarget,
-    client: reqwest::Client,
     socket: ClientSocket,
-    post_streams: PostStreams,
     ws_outbounds: WsOutbounds,
     auth: Option<ClientCredential>,
 }
 
-impl Default for HttpHostModule {
+impl Default for WsHostModule {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl HttpHostModule {
+impl WsHostModule {
     pub fn new() -> Self {
         Self::for_target(ModuleTarget::Kernel, None)
     }
@@ -217,17 +194,9 @@ impl HttpHostModule {
     }
 
     pub fn for_target(target: ModuleTarget, auth: Option<ClientCredential>) -> Self {
-        let client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(30))
-            .read_timeout(Duration::from_secs(120))
-            .pool_max_idle_per_host(0)
-            .build()
-            .expect("static reqwest client builds");
         Self {
             target,
-            client,
             socket: ClientSocket::new(),
-            post_streams: Arc::default(),
             ws_outbounds: Arc::default(),
             auth,
         }
@@ -259,22 +228,12 @@ impl HttpHostModule {
     }
 }
 
-impl BusModule for HttpHostModule {
+impl BusModule for WsHostModule {
     fn manifest(&self) -> ModuleManifest {
-        ModuleManifest::new("ride-kernel-http")
+        ModuleManifest::new("ride-kernel-ws")
             .with_target(self.target)
             .with_phase(ModulePhase::Core)
-            .with_accepts([
-                "http.sse",
-                "http.sse.stream",
-                "http.fetch",
-                "http.stream.open",
-                "http.stream.chunk",
-                "http.stream.end",
-                "ws.open",
-                "ws.send",
-                "ws.close",
-            ])
+            .with_accepts(["ws.open", "ws.send", "ws.close"])
     }
 
     fn call(
@@ -284,126 +243,10 @@ impl BusModule for HttpHostModule {
         target: &str,
         input: Frame,
     ) -> BoxFuture<'_, Result<Frame, BusError>> {
-        let client = self.client.clone();
-        let socket = self.socket.clone();
-        let post_streams = self.post_streams.clone();
         let ws_outbounds = self.ws_outbounds.clone();
-        let auth = self.auth.clone();
         let target = target.to_string();
         Box::pin(async move {
             match target.as_str() {
-                "http.sse" => {
-                    let mut req: HttpSseRequest = input.decode()?;
-                    Self::authorize(&auth, &mut req.headers)?;
-                    let mut builder = client.post(&req.url).json(&req.body);
-                    for (k, v) in &req.headers {
-                        builder = builder.header(k, v);
-                    }
-                    let mut events = EventSource::new(builder).map_err(|e| e.to_string())?;
-                    events.set_retry_policy(Box::new(Never));
-                    let mut events = std::pin::pin!(events);
-                    let mut frames = Vec::new();
-                    while let Some(ev) = events.next().await {
-                        match ev {
-                            Ok(SseEvent::Open) => continue,
-                            Ok(SseEvent::Message(msg)) => frames.push(msg.data),
-                            Err(EventSourceError::StreamEnded) => break,
-                            Err(err) => return Err(BusError::internal(err.to_string())),
-                        }
-                    }
-                    Frame::json("http.sse", &frames)
-                }
-                "http.fetch" => {
-                    let mut req: WireHttpRequest = input.decode()?;
-                    Self::authorize(&auth, &mut req.headers)?;
-                    let method = reqwest::Method::from_bytes(req.method.as_bytes())
-                        .map_err(|e| e.to_string())?;
-                    let body = base64::engine::general_purpose::STANDARD
-                        .decode(req.body_b64.as_bytes())
-                        .map_err(|e| e.to_string())?;
-                    let mut builder = client.request(method, &req.path);
-                    for (k, v) in &req.headers {
-                        builder = builder.header(k, v);
-                    }
-                    if !body.is_empty() {
-                        builder = builder.body(body);
-                    }
-                    let resp = builder.send().await.map_err(|e| e.to_string())?;
-                    let status = resp.status().as_u16();
-                    let headers = resp
-                        .headers()
-                        .iter()
-                        .filter_map(|(k, v)| {
-                            Some((k.as_str().to_string(), v.to_str().ok()?.into()))
-                        })
-                        .collect();
-                    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
-                    Frame::json(
-                        &status.to_string(),
-                        &WireHttpResponse {
-                            status,
-                            headers,
-                            body_b64: base64::engine::general_purpose::STANDARD.encode(&bytes),
-                        },
-                    )
-                }
-                "http.stream.open" => {
-                    let mut req: WireHttpRequest = input.decode()?;
-                    Self::authorize(&auth, &mut req.headers)?;
-                    let stream_id = Uuid::new_v4().to_string();
-                    let (tx, rx) = mpsc::channel::<Result<bytes::Bytes, std::io::Error>>(64);
-                    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-                    let url = req.path;
-                    let headers = req.headers;
-                    tokio::spawn(async move {
-                        let body_stream = futures::stream::unfold(rx, |mut rx| async move {
-                            let chunk = rx.recv().await?;
-                            Some((chunk, rx))
-                        })
-                        .boxed();
-                        let _ = done_tx.send(socket.post_stream(&url, &headers, body_stream).await);
-                    });
-                    post_streams
-                        .lock()
-                        .expect("post_streams lock")
-                        .insert(stream_id.clone(), (tx, done_rx));
-                    Ok(Frame::new(stream_id, Vec::new()))
-                }
-                "http.stream.chunk" => {
-                    let tx = post_streams
-                        .lock()
-                        .expect("post_streams lock")
-                        .get(&input.head)
-                        .map(|(tx, _)| tx.clone());
-                    let Some(tx) = tx else {
-                        return Err("stream closed".into());
-                    };
-                    tx.send(Ok(bytes::Bytes::from(input.body)))
-                        .await
-                        .map_err(|_| "stream receiver dropped".to_string())?;
-                    Ok(Frame::empty())
-                }
-                "http.stream.end" => {
-                    let removed = post_streams
-                        .lock()
-                        .expect("post_streams lock")
-                        .remove(&input.head);
-                    let Some((tx, done_rx)) = removed else {
-                        return Err("stream not found".into());
-                    };
-                    drop(tx);
-                    let (status, bytes) = done_rx
-                        .await
-                        .map_err(|_| "stream task cancelled".to_string())??;
-                    Frame::json(
-                        &status.to_string(),
-                        &WireHttpResponse {
-                            status,
-                            headers: Vec::new(),
-                            body_b64: base64::engine::general_purpose::STANDARD.encode(&bytes),
-                        },
-                    )
-                }
                 "ws.send" => {
                     let tx = ws_outbounds
                         .lock()
@@ -426,7 +269,7 @@ impl BusModule for HttpHostModule {
                     Ok(Frame::empty())
                 }
                 other => Err(BusError::not_found(format!(
-                    "unknown http host service `{other}`"
+                    "unknown ws host service `{other}`"
                 ))),
             }
         })
@@ -439,38 +282,12 @@ impl BusModule for HttpHostModule {
         target: &str,
         input: Frame,
     ) -> BoxFuture<'_, Result<BoxStream<'static, Result<Frame, BusError>>, BusError>> {
-        let client = self.client.clone();
         let socket = self.socket.clone();
         let ws_outbounds = self.ws_outbounds.clone();
         let auth = self.auth.clone();
         let target = target.to_string();
         Box::pin(async move {
             match target.as_str() {
-                "http.sse.stream" => {
-                    let mut req: HttpSseRequest = input.decode()?;
-                    Self::authorize(&auth, &mut req.headers)?;
-                    let stream = async_stream::try_stream! {
-                        let mut builder = client.post(&req.url).json(&req.body);
-                        for (k, v) in &req.headers {
-                            builder = builder.header(k, v);
-                        }
-                        let mut events = EventSource::new(builder)
-                            .map_err(|e| BusError::internal(e.to_string()))?;
-                        events.set_retry_policy(Box::new(Never));
-                        let mut events = std::pin::pin!(events);
-                        while let Some(ev) = events.next().await {
-                            match ev {
-                                Ok(SseEvent::Open) => continue,
-                                Ok(SseEvent::Message(msg)) => {
-                                    yield Frame::new("sse", msg.data.into_bytes());
-                                }
-                                Err(EventSourceError::StreamEnded) => break,
-                                Err(err) => Err(BusError::internal(err.to_string()))?,
-                            }
-                        }
-                    };
-                    Ok(Box::pin(stream) as BoxStream<'static, Result<Frame, BusError>>)
-                }
                 "ws.open" => {
                     let mut req: WireWsConnect = input.decode()?;
                     Self::authorize(&auth, &mut req.headers)?;
@@ -515,7 +332,7 @@ impl BusModule for HttpHostModule {
                     Ok(Box::pin(stream) as BoxStream<'static, Result<Frame, BusError>>)
                 }
                 other => Err(BusError::not_found(format!(
-                    "unknown http host stream `{other}`"
+                    "unknown ws host stream `{other}`"
                 ))),
             }
         })
@@ -1030,7 +847,7 @@ impl Drop for HostedWasmServer {
     }
 }
 
-/// Boots `wasm_bytes` onto a fresh [`Orchestrator`] (with [`HttpHostModule`]
+/// Boots `wasm_bytes` onto a fresh [`Orchestrator`] (with [`WsHostModule`]
 /// and [`SysHostModule`]), calls `"workspace.open"` with `init_frame`, and
 /// starts serving HTTP + WebSocket on `bind`.
 pub async fn serve_wasm_daemon(
@@ -1104,7 +921,7 @@ fn bundle_module<'a>(
         })
 }
 
-/// Boots an [`Orchestrator`] hosting `wasm_bytes` alongside [`HttpHostModule`]
+/// Boots an [`Orchestrator`] hosting `wasm_bytes` alongside [`WsHostModule`]
 /// and [`SysHostModule`].
 pub fn boot_wasm_orchestrator(
     wasm_bytes: &[u8],
@@ -1121,13 +938,13 @@ pub fn boot_wasm_orchestrator(
     let wasm = global_wasm_runtime()?;
     let prepared = wasm.prepare_module(module, context, wasm_bytes)?;
     Ok(Orchestrator::new()
-        .with_module(HttpHostModule::new())
+        .with_module(WsHostModule::new())
         .with_module(SysHostModule::new(auth, paths.clone()))
         .with_module(prepared))
 }
 
 /// Boots a `ModuleTarget::Client` [`Orchestrator`] hosting `wasm_bytes`
-/// alongside client-targeted [`HttpHostModule`] and [`SysHostModule`].
+/// alongside client-targeted [`WsHostModule`] and [`SysHostModule`].
 pub fn boot_client_orchestrator(
     wasm_bytes: &[u8],
     paths: &RidePaths,
@@ -1139,11 +956,12 @@ pub fn boot_client_orchestrator(
         manifest.name.clone(),
         paths.bundle_sandbox(&manifest.name),
         manifest.permissions.clone(),
-    );
+    )
+    .with_client_auth(credential.clone());
     let wasm = global_wasm_runtime()?;
     let prepared = wasm.prepare_module(module, context, wasm_bytes)?;
     Ok(Orchestrator::for_client()
-        .with_module(HttpHostModule::for_client(credential))
+        .with_module(WsHostModule::for_client(credential))
         .with_module(SysHostModule::for_client(paths.clone()))
         .with_module(prepared))
 }
@@ -2017,22 +1835,6 @@ impl ClientSocket {
             .collect();
         let bytes = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
         Ok((status, out_headers, bytes))
-    }
-
-    pub async fn post_stream(
-        &self,
-        url: &str,
-        headers: &[(String, String)],
-        lines: BoxStream<'static, Result<bytes::Bytes, std::io::Error>>,
-    ) -> Result<(u16, Vec<u8>), String> {
-        let mut req = self.http.post(url).body(reqwest::Body::wrap_stream(lines));
-        for (k, v) in headers {
-            req = req.header(k, v);
-        }
-        let resp = req.send().await.map_err(|e| e.to_string())?;
-        let status = resp.status().as_u16();
-        let bytes = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
-        Ok((status, bytes))
     }
 
     pub async fn connect_ws(

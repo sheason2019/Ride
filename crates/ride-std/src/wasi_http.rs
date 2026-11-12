@@ -1,0 +1,304 @@
+//! Native WASIp3 HTTP client used by AI streaming and daemon sessions.
+//!
+//! The host links `wasi:http@0.3.0` directly; requests never travel over the
+//! kernel bus. The three primitives here replace the old internal HTTP/SSE
+//! routes.
+
+use bytes::Bytes;
+use futures::StreamExt;
+use futures::stream::BoxStream;
+use serde_json::Value;
+use wit_bindgen::rt::async_support::{FutureReader, FutureWriter, StreamResult};
+
+wit_bindgen::generate!({
+    path: "wit",
+    world: "http-client",
+    generate_all,
+});
+
+use self::wasi::http::client;
+use self::wasi::http::types::{ErrorCode, Fields, Method, Request, Response, Scheme};
+
+/// Payload sent to the native HTTP client for one SSE request.
+#[derive(Debug, Clone)]
+pub struct HttpSseRequest {
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Value,
+}
+
+const FORBIDDEN_HEADERS: &[&str] = &[
+    "connection",
+    "content-length",
+    "host",
+    "http2-settings",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "proxy-connection",
+    "transfer-encoding",
+    "upgrade",
+];
+
+fn fields(headers: &[(String, String)]) -> Result<Fields, String> {
+    let fields = Fields::new();
+    for (name, value) in headers {
+        if FORBIDDEN_HEADERS
+            .iter()
+            .any(|forbidden| name.eq_ignore_ascii_case(forbidden))
+        {
+            continue;
+        }
+        fields
+            .append(name, value.as_bytes())
+            .map_err(|err| format!("invalid header `{name}`: {err:?}"))?;
+    }
+    Ok(fields)
+}
+
+fn method(name: &str) -> Method {
+    match name.to_ascii_lowercase().as_str() {
+        "get" => Method::Get,
+        "head" => Method::Head,
+        "post" => Method::Post,
+        "put" => Method::Put,
+        "delete" => Method::Delete,
+        "connect" => Method::Connect,
+        "options" => Method::Options,
+        "trace" => Method::Trace,
+        "patch" => Method::Patch,
+        other => Method::Other(other.to_string()),
+    }
+}
+
+fn authority(url: &url::Url) -> Result<String, String> {
+    let host = url.host_str().ok_or("url has no host")?;
+    let host = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    Ok(match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host,
+    })
+}
+
+fn path_with_query(url: &url::Url) -> String {
+    let path = if url.path().is_empty() {
+        "/"
+    } else {
+        url.path()
+    };
+    match url.query() {
+        Some(query) => format!("{path}?{query}"),
+        None => path.to_string(),
+    }
+}
+
+fn configure(request: &mut Request, url: &url::Url, name: &str) -> Result<(), String> {
+    let scheme = match url.scheme() {
+        "http" => Scheme::Http,
+        "https" => Scheme::Https,
+        other => Scheme::Other(other.to_string()),
+    };
+    request
+        .set_method(&method(name))
+        .map_err(|()| format!("invalid method `{name}`"))?;
+    request
+        .set_scheme(Some(&scheme))
+        .map_err(|()| format!("invalid scheme for `{url}`"))?;
+    request
+        .set_authority(Some(&authority(url)?))
+        .map_err(|()| format!("invalid authority for `{url}`"))?;
+    request
+        .set_path_with_query(Some(&path_with_query(url)))
+        .map_err(|()| format!("invalid path for `{url}`"))?;
+    Ok(())
+}
+
+fn trailers() -> (
+    FutureWriter<Result<Option<Fields>, ErrorCode>>,
+    FutureReader<Result<Option<Fields>, ErrorCode>>,
+) {
+    wit_future::new::<Result<Option<Fields>, ErrorCode>>(|| Ok(None))
+}
+
+fn error(code: ErrorCode) -> String {
+    format!("{code:?}")
+}
+
+/// Performs one request and returns its status, headers, and complete body.
+pub async fn request(
+    name: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: Option<Vec<u8>>,
+) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
+    let url = url::Url::parse(url).map_err(|err| format!("invalid url: {err}"))?;
+    let fields = fields(headers)?;
+    let (body_rx, trailers_rx) = match body {
+        Some(body) => {
+            let (mut body_tx, body_rx) = wit_stream::new::<u8>();
+            let (trailers_tx, trailers_rx) = trailers();
+            crate::rt::spawn(async move {
+                let _ = body_tx.write_all(body).await;
+                drop(body_tx);
+                let _ = trailers_tx.write(Ok(None)).await;
+            });
+            (Some(body_rx), trailers_rx)
+        }
+        None => {
+            let (trailers_tx, trailers_rx) = trailers();
+            drop(trailers_tx);
+            (None, trailers_rx)
+        }
+    };
+    let (mut request, transmitted) = Request::new(fields, body_rx, trailers_rx, None);
+    configure(&mut request, &url, name)?;
+    let response = client::send(request).await.map_err(error)?;
+    let status = response.get_status_code();
+    let out_headers = response
+        .get_headers()
+        .copy_all()
+        .into_iter()
+        .map(|(name, value)| (name, String::from_utf8_lossy(&value).into_owned()))
+        .collect();
+    let (mut body_rx, _trailers_rx) = Response::consume_body(response, transmitted);
+    let mut body = Vec::new();
+    loop {
+        let (result, chunk) = body_rx.read(Vec::with_capacity(16384)).await;
+        body.extend_from_slice(&chunk);
+        if matches!(result, StreamResult::Dropped) {
+            break;
+        }
+    }
+    Ok((status, out_headers, body))
+}
+
+/// Streams `chunks` as a request body and returns the response status and body.
+pub async fn post_stream(
+    url: &str,
+    headers: &[(String, String)],
+    mut chunks: BoxStream<'static, Result<Bytes, std::io::Error>>,
+) -> Result<(u16, Vec<u8>), String> {
+    let url = url::Url::parse(url).map_err(|err| format!("invalid url: {err}"))?;
+    let fields = fields(headers)?;
+    let (mut body_tx, body_rx) = wit_stream::new::<u8>();
+    let (trailers_tx, trailers_rx) = trailers();
+    let (mut request, transmitted) = Request::new(fields, Some(body_rx), trailers_rx, None);
+    configure(&mut request, &url, "POST")?;
+    crate::rt::spawn(async move {
+        while let Some(Ok(chunk)) = chunks.next().await {
+            if chunk.is_empty() {
+                continue;
+            }
+            if !body_tx.write_all(chunk.to_vec()).await.is_empty() {
+                break;
+            }
+        }
+        drop(body_tx);
+        let _ = trailers_tx.write(Ok(None)).await;
+    });
+    let response = client::send(request).await.map_err(error)?;
+    let status = response.get_status_code();
+    let (mut body_rx, _trailers_rx) = Response::consume_body(response, transmitted);
+    let mut body = Vec::new();
+    loop {
+        let (result, chunk) = body_rx.read(Vec::with_capacity(16384)).await;
+        body.extend_from_slice(&chunk);
+        if matches!(result, StreamResult::Dropped) {
+            break;
+        }
+    }
+    Ok((status, body))
+}
+
+/// Streams SSE `data:` payloads from one provider request.
+pub fn sse_stream(req: HttpSseRequest) -> BoxStream<'static, Result<String, String>> {
+    Box::pin(async_stream::try_stream! {
+        let url = url::Url::parse(&req.url).map_err(|err| format!("invalid url: {err}"))?;
+        let mut headers = req.headers.clone();
+        if !headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        {
+            headers.push(("content-type".into(), "application/json".into()));
+        }
+        let fields = fields(&headers)?;
+        let body = serde_json::to_vec(&req.body).map_err(|err| err.to_string())?;
+        let (mut body_tx, body_rx) = wit_stream::new::<u8>();
+        let (trailers_tx, trailers_rx) = trailers();
+        let (mut request, transmitted) = Request::new(fields, Some(body_rx), trailers_rx, None);
+        configure(&mut request, &url, "POST")?;
+        crate::rt::spawn(async move {
+            let _ = body_tx.write_all(body).await;
+            drop(body_tx);
+            let _ = trailers_tx.write(Ok(None)).await;
+        });
+        let response = client::send(request).await.map_err(error)?;
+        let status = response.get_status_code();
+        let (mut body_rx, _trailers_rx) = Response::consume_body(response, transmitted);
+        if !(200..300).contains(&status) {
+            let mut text = Vec::new();
+            loop {
+                let (result, chunk) = body_rx.read(Vec::with_capacity(16384)).await;
+                text.extend_from_slice(&chunk);
+                if matches!(result, StreamResult::Dropped) {
+                    break;
+                }
+            }
+            Err(format!("HTTP {status}: {}", String::from_utf8_lossy(&text)))?;
+        }
+        let mut pending = Vec::new();
+        loop {
+            let (result, chunk) = body_rx.read(Vec::with_capacity(16384)).await;
+            pending.extend_from_slice(&chunk);
+            while let Some((end, delimiter)) = sse_boundary(&pending) {
+                let event = pending[..end].to_vec();
+                pending.drain(..end + delimiter);
+                if let Some(data) = sse_data(&event) {
+                    yield data;
+                }
+            }
+            if matches!(result, StreamResult::Dropped) {
+                break;
+            }
+        }
+        if let Some(data) = sse_data(&pending) {
+            yield data;
+        }
+    })
+}
+
+fn sse_boundary(bytes: &[u8]) -> Option<(usize, usize)> {
+    let crlf = bytes.windows(4).position(|window| window == b"\r\n\r\n");
+    let lf = bytes.windows(2).position(|window| window == b"\n\n");
+    let cr = bytes.windows(2).position(|window| window == b"\r\r");
+    let candidates = [
+        crlf.map(|index| (index, 4)),
+        lf.map(|index| (index, 2)),
+        cr.map(|index| (index, 2)),
+    ];
+    candidates
+        .into_iter()
+        .flatten()
+        .min_by_key(|(index, _)| *index)
+}
+
+fn sse_data(event: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(event);
+    let data: Vec<&str> = text
+        .split('\n')
+        .filter_map(|line| {
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            let value = line.strip_prefix("data:")?;
+            Some(value.strip_prefix(' ').unwrap_or(value))
+        })
+        .collect();
+    if data.is_empty() {
+        None
+    } else {
+        Some(data.join("\n"))
+    }
+}

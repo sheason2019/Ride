@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "protocol": "0.1.0",
   "permissions": {
-    "dangerous": ["host_fs", "host_exec", "host_env"]
+    "dangerous": ["host_fs", "host_exec", "host_env", "host_net"]
   },
   "modules": [
     {
@@ -12,9 +12,6 @@
       "wasm": "ride_std.wasm",
       "phase": "core",
       "emits": [
-        "http.sse",
-        "http.sse.stream",
-        "http.fetch",
         "sys.sleep",
         "sys.info",
         "sys.machine_code",
@@ -49,10 +46,6 @@
       "wasm": "ride_std.wasm",
       "phase": "core",
       "emits": [
-        "http.fetch",
-        "http.stream.open",
-        "http.stream.chunk",
-        "http.stream.end",
         "ws.open",
         "ws.send",
         "ws.close",

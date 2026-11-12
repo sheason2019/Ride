@@ -18,7 +18,7 @@ pub use types::{
 };
 
 use crate::agent::ProviderModule;
-use crate::rt::HttpSseRequest;
+use crate::wasi_http::{self, HttpSseRequest};
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use std::collections::BTreeMap;
@@ -76,15 +76,12 @@ impl ProviderModule for AiProvider {
         let (url, headers, body) = protocol.http_spec(model, session, &prompts, &tools);
         let req = HttpSseRequest { url, headers, body };
         Box::pin(async_stream::try_stream! {
-            let mut sse = crate::rt::sse_stream(req);
+            let mut sse = wasi_http::sse_stream(req);
             let mut calls = ToolCalls::default();
-            while let Some(frame) = sse.next().await {
-                let frame = frame.map_err(|e| -> Box<dyn Error + Send + Sync> {
+            while let Some(data) = sse.next().await {
+                let data = data.map_err(|e| -> Box<dyn Error + Send + Sync> {
                     Box::new(ProviderError::Transport(e))
                 })?;
-                let Ok(data) = String::from_utf8(frame.body) else {
-                    continue;
-                };
                 match protocol.step_frame(&mut calls, &data) {
                     Ok(Some(deltas)) => {
                         for delta in deltas {

@@ -57,7 +57,7 @@ async fn bundle_manifest_shares_one_sandbox_and_grants_only_declared_permissions
     write_bundle(
         &dir_b,
         "sandbox-b",
-        r#""host_fs", "host_exec", "host_env""#,
+        r#""host_fs", "host_exec", "host_env", "host_net""#,
         &[("gamma", r#"["workspace.open"]"#)],
     );
 
@@ -76,6 +76,7 @@ async fn bundle_manifest_shares_one_sandbox_and_grants_only_declared_permissions
         assert!(!bus_a.caller_has_permission(module, DangerousPermission::HostFs));
         assert!(!bus_a.caller_has_permission(module, DangerousPermission::HostExec));
         assert!(!bus_a.caller_has_permission(module, DangerousPermission::HostEnv));
+        assert!(!bus_a.caller_has_permission(module, DangerousPermission::HostNet));
     }
 
     // The two sibling modules name the same directory: what one writes, the
@@ -101,6 +102,7 @@ async fn bundle_manifest_shares_one_sandbox_and_grants_only_declared_permissions
     assert!(bus_b.caller_has_permission("gamma", DangerousPermission::HostFs));
     assert!(bus_b.caller_has_permission("gamma", DangerousPermission::HostExec));
     assert!(bus_b.caller_has_permission("gamma", DangerousPermission::HostEnv));
+    assert!(bus_b.caller_has_permission("gamma", DangerousPermission::HostNet));
 }
 
 #[test]

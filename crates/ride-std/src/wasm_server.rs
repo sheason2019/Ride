@@ -11,11 +11,13 @@ use crate::daemon::health::ResourceHub;
 use crate::daemon::http::{ServeError, ServerResponse};
 use crate::daemon::{WorkspaceOpenInit, agents, bundles, media, prompts, tools};
 use crate::ride::kernel::bus;
-use crate::rt::{HttpSseRequest, WireHttpRequest, WireHttpResponse, WireWsOpen};
+use crate::rt::WireWsOpen;
 use crate::runtime::Ride;
+use crate::wasi_http::{self, HttpSseRequest};
 use crate::{BusError, CallContext, Frame, wit_stream};
 use base64::Engine;
 use futures::StreamExt;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
@@ -32,6 +34,22 @@ impl Drop for HostedDaemonState {
     fn drop(&mut self) {
         drop(self.own_client.take());
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct WireHttpRequest {
+    method: String,
+    path: String,
+    query: String,
+    headers: Vec<(String, String)>,
+    body_b64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct WireHttpResponse {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body_b64: String,
 }
 
 static STATE: LazyLock<RwLock<Option<Arc<HostedDaemonState>>>> =
@@ -350,86 +368,50 @@ async fn open_ai_stream(
         headers,
         body,
     };
-    let req_frame = Frame {
-        head: url,
-        body: serde_json::to_vec(&sse_req).map_err(|err| err.to_string())?,
-    };
-
     let (mut writer, reader) = wit_stream::new::<Result<Frame, BusError>>();
-    match bus::open(
-        CallContext::default(),
-        "http.sse.stream".into(),
-        req_frame.clone(),
-    )
-    .await
-    {
-        Ok(mut sse_reader) => {
-            crate::rt::spawn(async move {
-                let mut calls = ToolCalls::default();
-                while let Some(item) = sse_reader.next().await {
-                    let frame = match item {
-                        Ok(frame) => frame,
-                        Err(err) => {
-                            let _ = writer.write_one(Err(err)).await;
-                            return;
-                        }
-                    };
-                    let Ok(data) = String::from_utf8(frame.body) else {
-                        continue;
-                    };
-                    match protocol.step_frame(&mut calls, &data) {
-                        Ok(Some(deltas)) => {
-                            for delta in deltas {
-                                if let Ok(body) = serde_json::to_vec(&delta) {
-                                    let out = Frame {
-                                        head: "delta".into(),
-                                        body,
-                                    };
-                                    if writer.write_one(Ok(out)).await.is_some() {
-                                        return;
-                                    }
-                                }
+    crate::rt::spawn(async move {
+        let mut calls = ToolCalls::default();
+        let mut sse = wasi_http::sse_stream(sse_req);
+        while let Some(item) = sse.next().await {
+            let data = match item {
+                Ok(data) => data,
+                Err(err) => {
+                    let _ = writer
+                        .write_one(Err(BusError::new("http", err).with_status(502)))
+                        .await;
+                    return;
+                }
+            };
+            match protocol.step_frame(&mut calls, &data) {
+                Ok(Some(deltas)) => {
+                    for delta in deltas {
+                        if let Ok(body) = serde_json::to_vec(&delta) {
+                            let out = Frame {
+                                head: "delta".into(),
+                                body,
+                            };
+                            if writer.write_one(Ok(out)).await.is_some() {
+                                return;
                             }
                         }
-                        Ok(None) => break,
-                        Err(_) => return,
                     }
                 }
-                for delta in calls.stop_all() {
-                    if let Ok(body) = serde_json::to_vec(&delta) {
-                        let out = Frame {
-                            head: "delta".into(),
-                            body,
-                        };
-                        if writer.write_one(Ok(out)).await.is_some() {
-                            return;
-                        }
-                    }
-                }
-            });
+                Ok(None) => break,
+                Err(_) => return,
+            }
         }
-        Err(_) => {
-            let resp = bus::call(CallContext::default(), "http.sse".into(), req_frame).await?;
-            let raw_frames: Vec<String> =
-                serde_json::from_slice(&resp.body).map_err(|err| err.to_string())?;
-            let deltas = protocol
-                .parse_frames(&raw_frames)
-                .map_err(|err| err.to_string())?;
-            crate::rt::spawn(async move {
-                for delta in deltas {
-                    if let Ok(body) = serde_json::to_vec(&delta) {
-                        let out = Frame {
-                            head: "delta".into(),
-                            body,
-                        };
-                        if writer.write_one(Ok(out)).await.is_some() {
-                            return;
-                        }
-                    }
+        for delta in calls.stop_all() {
+            if let Ok(body) = serde_json::to_vec(&delta) {
+                let out = Frame {
+                    head: "delta".into(),
+                    body,
+                };
+                if writer.write_one(Ok(out)).await.is_some() {
+                    return;
                 }
-            });
+            }
         }
-    }
+    });
     Ok(reader)
 }
 

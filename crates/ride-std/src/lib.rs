@@ -8,6 +8,7 @@ pub mod daemon;
 pub mod host_fs;
 pub mod rt;
 pub mod runtime;
+mod wasi_http;
 mod wasm_client;
 mod wasm_server;
 

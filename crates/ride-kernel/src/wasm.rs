@@ -84,6 +84,8 @@ pub enum DangerousPermission {
     HostExec,
     /// Read host environment variables (never `PWD`).
     HostEnv,
+    /// Reach the network through `wasi:http`.
+    HostNet,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -309,6 +311,7 @@ pub struct BundleContext {
     pub bundle_name: String,
     pub sandbox_dir: std::path::PathBuf,
     pub permissions: BundlePermissions,
+    pub client_auth: Option<crate::auth::ClientCredential>,
 }
 
 impl BundleContext {
@@ -321,7 +324,13 @@ impl BundleContext {
             bundle_name: bundle_name.into(),
             sandbox_dir: sandbox_dir.into(),
             permissions,
+            client_auth: None,
         }
+    }
+
+    pub fn with_client_auth(mut self, credential: crate::auth::ClientCredential) -> Self {
+        self.client_auth = Some(credential);
+        self
     }
 
     pub fn allows(&self, permission: DangerousPermission) -> bool {
@@ -1464,6 +1473,8 @@ mod host {
         chain_buses: HashMap<u64, (Bus, usize)>,
         module_name: String,
         wasi: WasiCtx,
+        http_ctx: wasmtime_wasi_http::WasiHttpCtx,
+        http_hooks: RideHttpHooks,
         table: ResourceTable,
     }
 
@@ -1476,8 +1487,95 @@ mod host {
         }
     }
 
+    impl wasmtime_wasi_http::WasiHttpView for HostState {
+        fn http(&mut self) -> wasmtime_wasi_http::WasiHttpCtxView<'_> {
+            wasmtime_wasi_http::WasiHttpCtxView {
+                ctx: &mut self.http_ctx,
+                table: &mut self.table,
+                hooks: &mut self.http_hooks,
+            }
+        }
+    }
+
+    struct RideHttpHooks {
+        allow_net: bool,
+        client_auth: Option<crate::auth::ClientCredential>,
+    }
+
+    impl wasmtime_wasi_http::WasiHttpHooks for RideHttpHooks {
+        fn send_request(
+            &mut self,
+            mut request: http::Request<wasmtime_wasi_http::WasiBody>,
+            options: Option<wasmtime_wasi_http::RequestOptions>,
+            fut: Box<
+                dyn std::future::Future<Output = Result<(), wasmtime_wasi_http::Error>> + Send,
+            >,
+        ) -> Box<
+            dyn std::future::Future<
+                    Output = Result<
+                        (
+                            http::Response<wasmtime_wasi_http::WasiBody>,
+                            Box<
+                                dyn std::future::Future<
+                                        Output = Result<(), wasmtime_wasi_http::Error>,
+                                    > + Send,
+                            >,
+                        ),
+                        wasmtime_wasi_http::Error,
+                    >,
+                > + Send,
+        > {
+            let _ = fut;
+            if !self.allow_net {
+                return Box::new(async { Err(wasmtime_wasi_http::Error::HttpRequestDenied) });
+            }
+            if let Some(auth) = &self.client_auth
+                && !request.headers().contains_key(http::header::COOKIE)
+            {
+                let token = match auth.token() {
+                    Ok(token) => token,
+                    Err(err) => {
+                        let message = err.to_string();
+                        return Box::new(async move {
+                            Err(wasmtime_wasi_http::Error::InternalError(Some(message)))
+                        });
+                    }
+                };
+                let cookie = format!("{}={token}", crate::auth::SESSION_COOKIE);
+                match http::HeaderValue::from_str(&cookie) {
+                    Ok(value) => {
+                        request.headers_mut().insert(http::header::COOKIE, value);
+                    }
+                    Err(err) => {
+                        let message = err.to_string();
+                        return Box::new(async move {
+                            Err(wasmtime_wasi_http::Error::InternalError(Some(message)))
+                        });
+                    }
+                }
+            }
+            Box::new(async move {
+                use http_body_util::BodyExt;
+                let (response, io) =
+                    wasmtime_wasi_http::default_send_request(request, options).await?;
+                Ok((
+                    response.map(BodyExt::boxed_unsync),
+                    Box::new(io)
+                        as Box<
+                            dyn std::future::Future<Output = Result<(), wasmtime_wasi_http::Error>>
+                                + Send,
+                        >,
+                ))
+            })
+        }
+    }
+
     impl HostState {
         fn new(bus: Bus, module_name: impl Into<String>, bundle_ctx: BundleContext) -> Self {
+            let http_hooks = RideHttpHooks {
+                allow_net: bundle_ctx.allows(DangerousPermission::HostNet),
+                client_auth: bundle_ctx.client_auth.clone(),
+            };
             let mut builder = WasiCtxBuilder::new();
             builder
                 .allow_blocking_current_thread(true)
@@ -1522,6 +1620,8 @@ mod host {
                 chain_buses: HashMap::new(),
                 module_name: module_name.into(),
                 wasi: builder.build(),
+                http_ctx: wasmtime_wasi_http::WasiHttpCtx::new(),
+                http_hooks,
                 table: ResourceTable::new(),
             }
         }
@@ -1826,6 +1926,7 @@ mod host {
             let mut linker = Linker::new(&self.engine);
             wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(|err| err.to_string())?;
             wasmtime_wasi::p3::add_to_linker(&mut linker).map_err(|err| err.to_string())?;
+            wasmtime_wasi_http::p3::add_to_linker(&mut linker).map_err(|err| err.to_string())?;
             bindings::Module::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
                 .map_err(|err| err.to_string())?;
             let mut store = Store::new(

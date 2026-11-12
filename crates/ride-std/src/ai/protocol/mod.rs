@@ -15,14 +15,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-/// Payload sent over the kernel bus to `"http.sse.stream"` or `"http.sse"`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct HttpSseRequest {
-    pub url: String,
-    pub headers: Vec<(String, String)>,
-    pub body: Value,
-}
-
 /// Payload received on `"ai.stream"` (or `"ai.<protocol>"`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderStreamRequest {

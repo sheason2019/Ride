@@ -8,36 +8,12 @@ use futures::FutureExt;
 use futures::future::{AbortHandle, Abortable, BoxFuture, Either};
 use futures::stream::{BoxStream, FuturesUnordered, StreamExt};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::time::Duration;
 use tokio::sync::mpsc;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct HttpSseRequest {
-    pub url: String,
-    pub headers: Vec<(String, String)>,
-    pub body: Value,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WireHttpRequest {
-    pub method: String,
-    pub path: String,
-    pub query: String,
-    pub headers: Vec<(String, String)>,
-    pub body_b64: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WireHttpResponse {
-    pub status: u16,
-    pub headers: Vec<(String, String)>,
-    pub body_b64: String,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WireWsOpen {
@@ -169,33 +145,6 @@ where
         Either::Left((val, _)) => Ok(val),
         Either::Right(((), _)) => Err(()),
     }
-}
-
-pub fn sse_stream(req: HttpSseRequest) -> BoxStream<'static, Result<Frame, String>> {
-    Box::pin(async_stream::try_stream! {
-        let body = serde_json::to_vec(&req).map_err(|e| e.to_string())?;
-        let in_frame = Frame::new(req.url, body);
-        match bus::open(CallContext::default(), "http.sse.stream".into(), in_frame.clone()).await {
-            Ok(mut reader) => {
-                while let Some(item) = reader.next().await {
-                    match item {
-                        Ok(frame) => yield frame,
-                        Err(err) => Err(err.to_string())?,
-                    }
-                }
-            }
-            Err(_) => {
-                let resp = bus::call(CallContext::default(), "http.sse".into(), in_frame)
-                    .await
-                    .map_err(|err| err.to_string())?;
-                let frames: Vec<String> =
-                    serde_json::from_slice(&resp.body).map_err(|e| e.to_string())?;
-                for data in frames {
-                    yield Frame::new("sse", data.into_bytes());
-                }
-            }
-        }
-    })
 }
 
 pub fn bash_stream(req: WireBashRequest) -> BoxStream<'static, Result<Frame, String>> {

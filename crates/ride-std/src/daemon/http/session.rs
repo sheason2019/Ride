@@ -1,13 +1,11 @@
 //! Pure WIT-backed HTTP and WebSocket client session (`Session`).
 //!
-//! All network and embedded-daemon operations travel over `ride:kernel/bus`
-//! (`"http.fetch"`, `"http.stream.*"`, `"ws.open"`, `"ws.send"`, `"daemon.embedded"`),
-//! with zero native-mode compatibility branches.
+//! Network requests use native `wasi:http@0.3.0`; WebSocket dialing and
+//! embedded-daemon takeover travel over `ride:kernel/bus`.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use base64::Engine as _;
 use futures::StreamExt;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
@@ -20,7 +18,8 @@ use super::{ApiError, Failure};
 use crate::daemon::RidePaths;
 use crate::daemon::connection::{CONNECT_ID_HEADER, connect_id};
 use crate::ride::kernel::bus;
-use crate::rt::{WireHttpRequest, WireHttpResponse, WireWsConnect};
+use crate::rt::WireWsConnect;
+use crate::wasi_http;
 use crate::{CallContext, Frame};
 
 pub const MAX_SOCKET_FRAME_BYTES: usize = 1024 * 1024 * 1024;
@@ -91,20 +90,10 @@ impl Session {
         headers: &[(String, String)],
         body: Option<Vec<u8>>,
     ) -> Result<(u16, Vec<u8>), ApiError> {
-        let wire = WireHttpRequest {
-            method: method.to_string(),
-            path: url.to_string(),
-            query: String::new(),
-            headers: headers.to_vec(),
-            body_b64: base64::engine::general_purpose::STANDARD.encode(body.unwrap_or_default()),
-        };
-        let req = Frame::json("http.fetch", &wire)?;
-        let resp = bus::call(CallContext::default(), "http.fetch".into(), req).await?;
-        let decoded: WireHttpResponse = resp.decode()?;
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(decoded.body_b64.as_bytes())
-            .map_err(|e| ApiError::Transport(e.to_string()))?;
-        Ok((decoded.status, bytes))
+        let (status, _headers, bytes) = wasi_http::request(method, url, headers, body)
+            .await
+            .map_err(ApiError::Transport)?;
+        Ok((status, bytes))
     }
 
     async fn send_authorized(
@@ -335,42 +324,13 @@ impl Session {
     pub(crate) async fn post_stream(
         &self,
         path: &str,
-        mut chunks: BoxStream<'static, Result<bytes::Bytes, std::io::Error>>,
+        chunks: BoxStream<'static, Result<bytes::Bytes, std::io::Error>>,
     ) -> Result<(u16, Vec<u8>), ApiError> {
         let headers = Self::request_headers();
-        let wire = WireHttpRequest {
-            method: "POST".into(),
-            path: self.url(path),
-            query: String::new(),
-            headers,
-            body_b64: String::new(),
-        };
-        let open_req = Frame::json("http.stream.open", &wire)?;
-        let opened = bus::call(CallContext::default(), "http.stream.open".into(), open_req).await?;
-        let stream_id = opened.head;
-        while let Some(Ok(chunk)) = chunks.next().await {
-            if bus::call(
-                CallContext::default(),
-                "http.stream.chunk".into(),
-                Frame::new(&stream_id, chunk.to_vec()),
-            )
+        let (status, bytes) = wasi_http::post_stream(&self.url(path), &headers, chunks)
             .await
-            .is_err()
-            {
-                break;
-            }
-        }
-        let resp = bus::call(
-            CallContext::default(),
-            "http.stream.end".into(),
-            Frame::new(&stream_id, Vec::new()),
-        )
-        .await?;
-        let decoded: WireHttpResponse = resp.decode()?;
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(decoded.body_b64.as_bytes())
-            .map_err(|e| ApiError::Transport(e.to_string()))?;
-        Ok((decoded.status, bytes))
+            .map_err(ApiError::Transport)?;
+        Ok((status, bytes))
     }
 
     fn json_of(status: u16, bytes: Vec<u8>) -> Result<Value, ApiError> {
