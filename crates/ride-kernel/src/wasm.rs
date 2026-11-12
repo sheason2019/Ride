@@ -518,9 +518,17 @@ fn event_schema(
         let ComponentItem::ComponentInstance(instance) = item.ty else {
             continue;
         };
-        let also_exported = comp_ty
-            .get_export(engine, name)
-            .is_some_and(|export| matches!(export.ty, ComponentItem::ComponentInstance(_)));
+        let is_types_only = instance
+            .exports(engine)
+            .all(|(_, export)| matches!(export.ty, ComponentItem::Type(_)));
+        if is_types_only {
+            schema.type_imports.push(name.to_string());
+            continue;
+        }
+        let also_exported = comp_ty.exports(engine).any(|(export_name, export)| {
+            wit_interface_matches(export_name, name)
+                && matches!(export.ty, ComponentItem::ComponentInstance(_))
+        });
         let declared = manifest
             .events
             .iter()
@@ -899,6 +907,8 @@ pub struct EventInterface {
 pub struct EventSchema {
     pub imports: Vec<EventInterface>,
     pub exports: Vec<EventInterface>,
+    /// Pure type-definition WIT interfaces imported for nominal type sharing.
+    pub type_imports: Vec<String>,
 }
 
 impl EventSchema {
@@ -2093,6 +2103,7 @@ mod host {
         next_step: usize,
         iface: String,
         func: String,
+        bus: Bus,
     }
 
     struct TaskGroupTracker {
@@ -2146,7 +2157,9 @@ mod host {
         params: Vec<Val>,
         hop: Option<ActiveEventHop>,
     ) -> Result<Vec<Val>, BusError> {
-        if let Some(hop) = hop.filter(|hop| hop.iface == iface && hop.func == func) {
+        if let Some(hop) =
+            hop.filter(|hop| wit_interface_matches(&hop.iface, &iface) && hop.func == func)
+        {
             bus.continue_event(hop.chain_id, hop.next_step, params)
                 .await
         } else if bus.has_event_listeners(&iface, &func) {
@@ -2327,9 +2340,7 @@ mod host {
         }
 
         fn ensure_bus(&mut self, bus: Bus) {
-            if self.bus.upgrade().is_err() {
-                self.bus = bus;
-            }
+            self.bus = bus;
         }
 
         fn register_bus(&mut self, chain_id: u64, bus: Bus) {
@@ -2667,12 +2678,14 @@ mod host {
             wasmtime_wasi_http::p3::add_to_linker(&mut linker).map_err(|err| err.to_string())?;
             bindings::Module::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
                 .map_err(|err| err.to_string())?;
+            for type_iface in &schema.type_imports {
+                let _ = linker.instance(type_iface).map_err(|err| err.to_string())?;
+            }
             for interface in &schema.imports {
                 let mut instance = linker
                     .instance(&interface.name)
                     .map_err(|err| err.to_string())?;
                 for function in &interface.functions {
-                    let bus = bus.clone();
                     let iface = interface.name.clone();
                     let func_name = function.name.clone();
                     let shape = function.shape;
@@ -2682,7 +2695,6 @@ mod host {
                                 &function.name,
                                 move |accessor, func_ty, params, results| {
                                     let _ = func_ty;
-                                    let bus = bus.clone();
                                     let iface = iface.clone();
                                     let func_name = func_name.clone();
                                     let params = params.to_vec();
@@ -2704,6 +2716,10 @@ mod host {
                                                 .cloned()
                                         })
                                     });
+                                    let bus =
+                                        hop.as_ref().map(|hop| hop.bus.clone()).unwrap_or_else(
+                                            || accessor.with(|mut access| access.get().bus.clone()),
+                                        );
                                     Box::pin(async move {
                                         let out = dispatch_event(
                                             bus, iface, func_name, shape, params, hop,
@@ -2721,7 +2737,6 @@ mod host {
                                 &function.name,
                                 move |store, func_ty, params, results| {
                                     let _ = func_ty;
-                                    let bus = bus.clone();
                                     let iface = iface.clone();
                                     let func_name = func_name.clone();
                                     let params = params.to_vec();
@@ -2739,6 +2754,10 @@ mod host {
                                             .get(&group)
                                             .cloned()
                                     });
+                                    let bus = hop
+                                        .as_ref()
+                                        .map(|hop| hop.bus.clone())
+                                        .unwrap_or_else(|| store.data().bus.clone());
                                     Box::new(async move {
                                         let out = dispatch_event(
                                             bus, iface, func_name, shape, params, hop,
@@ -2798,6 +2817,7 @@ mod host {
             ready: tokio::sync::oneshot::Sender<Result<(), BusError>>,
         },
         InvokeEvent {
+            bus: Bus,
             invocation: EventInvocation,
             reply: tokio::sync::oneshot::Sender<Result<Vec<Val>, BusError>>,
         },
@@ -2864,7 +2884,7 @@ mod host {
                     .any(|route| route == "__ride_pump");
             let abort = wasm_executor()
                 .spawn(async move {
-                    let Ok((mut store, instance, module)) = runtime
+                    let (mut store, instance, module) = match runtime
                         .instantiate(
                             &component,
                             init_bus,
@@ -2874,8 +2894,33 @@ mod host {
                             has_bus_exports,
                         )
                         .await
-                    else {
-                        return;
+                    {
+                        Ok(value) => value,
+                        Err(err) => {
+                            while let Some(cmd) = rx.recv().await {
+                                match cmd {
+                                    WasmCommand::Call { reply, .. } => {
+                                        let _ = reply.send(Err(BusError::trapped(
+                                            &module_name,
+                                            err.clone(),
+                                        )));
+                                    }
+                                    WasmCommand::Open { ready, .. } => {
+                                        let _ = ready.send(Err(BusError::trapped(
+                                            &module_name,
+                                            err.clone(),
+                                        )));
+                                    }
+                                    WasmCommand::InvokeEvent { reply, .. } => {
+                                        let _ = reply.send(Err(BusError::trapped(
+                                            &module_name,
+                                            err.clone(),
+                                        )));
+                                    }
+                                }
+                            }
+                            return;
+                        }
                     };
                     let instance = Arc::new(instance);
                     let module = module.map(Arc::new);
@@ -2994,7 +3039,14 @@ mod host {
                                             Ok(())
                                         });
                                     }
-                                    WasmCommand::InvokeEvent { invocation, reply } => {
+                                    WasmCommand::InvokeEvent {
+                                        bus,
+                                        invocation,
+                                        reply,
+                                    } => {
+                                        accessor.with(|mut access| {
+                                            access.get().ensure_bus(bus.clone())
+                                        });
                                         let instance = instance.clone();
                                         let schema = schema.clone();
                                         let module_name = module_name.clone();
@@ -3004,6 +3056,7 @@ mod host {
                                                 &instance,
                                                 &schema,
                                                 &module_name,
+                                                bus,
                                                 invocation,
                                             )
                                             .await;
@@ -3030,6 +3083,7 @@ mod host {
         instance: &Instance,
         schema: &EventSchema,
         module_name: &str,
+        bus: Bus,
         invocation: EventInvocation,
     ) -> Result<Vec<Val>, BusError> {
         let function = schema
@@ -3075,6 +3129,7 @@ mod host {
                             next_step: invocation.next_step,
                             iface: invocation.iface.clone(),
                             func: invocation.func.clone(),
+                            bus,
                         },
                     );
             });
@@ -3113,10 +3168,15 @@ mod host {
             invocation: EventInvocation,
         ) -> BoxFuture<'_, Result<Vec<Val>, BusError>> {
             let sender = self.sender(bus);
+            let bus = bus.clone();
             Box::pin(async move {
                 let (reply, rx) = tokio::sync::oneshot::channel();
                 sender
-                    .send(WasmCommand::InvokeEvent { invocation, reply })
+                    .send(WasmCommand::InvokeEvent {
+                        bus,
+                        invocation,
+                        reply,
+                    })
                     .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
                 rx.await
                     .map_err(|_| BusError::new("module_cancelled", "wasm module event cancelled"))?
@@ -3967,6 +4027,7 @@ mod tests {
                 .into_iter()
                 .collect(),
             exports: vec![interface],
+            type_imports: Vec::new(),
         }
     }
 
@@ -4407,10 +4468,7 @@ mod tests {
             .find(|module| module.target == ModuleTarget::Kernel && module.name == "ride-std")
             .expect("kernel ride-std module")
             .clone();
-        let wasm_path = root.join("target/wasm32-wasip2/release/ride_std.wasm");
-        let bytes = std::fs::read(&wasm_path).unwrap_or_else(|err| {
-            panic!("{}: {err}", wasm_path.display());
-        });
+        let bytes = crate::host::ride_std_wasm_bytes(None).expect("ride_std.wasm");
         let context = BundleContext::new(
             manifest.name.clone(),
             root.join("ride-std"),
@@ -4418,7 +4476,7 @@ mod tests {
         );
         let runtime = WasmRuntime::new().expect("wasmtime 50 runtime initializes");
         let prepared = runtime
-            .prepare_module(module, context, &bytes)
+            .prepare_module(module, context, bytes)
             .expect("ride-std prepares");
         let schema = prepared.event_schema();
         assert!(schema.imports.iter().any(|interface| {

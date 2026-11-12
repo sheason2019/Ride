@@ -13,7 +13,7 @@ fn write_bundle(dir: &Path, name: &str, permissions: &str, modules: &[(&str, &st
         .iter()
         .map(|(module, accepts)| {
             format!(
-                r#"{{"name":"{module}","target":"kernel","wasm":"ride_std.wasm","phase":"core","accepts":{accepts}}}"#
+                r#"{{"name":"{module}","target":"kernel","wasm":"ride_std.wasm","phase":"core","events":["ride:std/before-turn@0.1.0","ride:std/before-tool@0.1.0"],"accepts":{accepts}}}"#
             )
         })
         .collect();

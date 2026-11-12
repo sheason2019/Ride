@@ -282,6 +282,7 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
                     .collect(),
             })
             .collect(),
+        type_imports: Vec::new(),
     };
 
     // 2. Spin up a local mock OpenAI SSE server. `PWD` is the workspace the
