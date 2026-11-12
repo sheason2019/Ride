@@ -8,7 +8,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ride_kernel::InboxLine;
 
-use crate::chat::{control, user_prompt};
+use crate::chat::user_prompt;
 use crate::text::{body_width, with_lead, wrapped};
 use crate::theme::*;
 
@@ -26,8 +26,8 @@ pub fn render(items: &[InboxLine], frame: &mut Frame, area: Rect) {
 }
 
 /// The message exactly as the chat draws it once taken in — the same wrap,
-/// the same mark, the same control line — only dimmed while it waits, and
-/// the newest told it can be taken back.
+/// the same mark — only dimmed while it waits, and the newest told it can be
+/// taken back.
 fn lines(items: &[InboxLine], width: usize) -> Vec<Line<'static>> {
     if items.is_empty() {
         return Vec::new();
@@ -56,13 +56,7 @@ fn lines(items: &[InboxLine], width: usize) -> Vec<Line<'static>> {
 /// there is one, stands at the row's far right.
 fn one(item: &InboxLine, hint: &str, width: usize) -> Vec<Line<'static>> {
     let waiting = Style::new().fg(THINKING_FG);
-    let mut drawn = if item.kind == "control" {
-        item.action
-            .as_deref()
-            .map_or_else(|| Vec::new(), |action| control::lines_of(action, width))
-    } else {
-        user_prompt::styled(&item.text, None, waiting, width)
-    };
+    let mut drawn = user_prompt::styled(&item.text, None, waiting, width);
     if !hint.is_empty() {
         if let Some(last) = drawn.last_mut() {
             let used: usize = last
@@ -86,16 +80,7 @@ mod tests {
     fn prompt(text: &str) -> InboxLine {
         InboxLine {
             kind: "prompt".into(),
-            action: None,
             text: text.to_string(),
-        }
-    }
-
-    fn control(action: &str) -> InboxLine {
-        InboxLine {
-            kind: "control".into(),
-            action: Some(action.into()),
-            text: String::new(),
         }
     }
 
@@ -146,20 +131,6 @@ mod tests {
             rows.last().unwrap().trim().is_empty(),
             "a blank line closes the queue: {:?}",
             rows.last()
-        );
-    }
-
-    /// A control reads the line the chat gives it, not a name of its own.
-    #[test]
-    fn a_control_reads_the_line_the_chat_gives_it() {
-        let items = [control("story_start")];
-        let rows = rendered(&items, 40);
-        assert_eq!(
-            rows,
-            [
-                format!(" story started{}↑ edit", " ".repeat(20)),
-                "                                        ".to_string()
-            ]
         );
     }
 

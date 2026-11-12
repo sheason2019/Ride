@@ -19,8 +19,8 @@ use uuid::Uuid;
 pub use host::bindings::ride::kernel::types::{BusError, CallContext, Capability, Frame};
 pub use host::ui_bindings::ride::kernel::ui::{
     AgentView, AskAnswerView, AskOptionView, AskQuestionView, AttachmentInput, ChatImage, ChatPart,
-    ChatRow, InboxLine, MenuAnswer, MenuItem, MenuKind, ModelView, NarratorView, ResourceSnapshot,
-    RowSlot, SenderView, WithdrawnView,
+    ChatRow, InboxLine, MenuAnswer, MenuItem, MenuKind, ModelView, ResourceSnapshot, RowSlot,
+    SenderView, WithdrawnView,
 };
 pub(crate) use host::wasm_executor;
 pub use host::{WasmModule, WasmRuntime, bindings, ui_bindings};
@@ -434,7 +434,6 @@ impl Default for ChatPart {
             kind: String::new(),
             text: None,
             name: None,
-            avatar: None,
             streaming: false,
             block: None,
             ended: false,
@@ -468,7 +467,6 @@ impl Default for ChatPart {
             questions: None,
             outcome: None,
             answers: None,
-            action: None,
             notice: None,
             failed: false,
         }

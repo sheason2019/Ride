@@ -9,34 +9,6 @@ import '../l10n/l10n.dart';
 import 'image_preview.dart';
 import 'media_picture.dart';
 
-/// Reference images, as thumbnails; one opens whole when it is clicked.
-class ReferenceImages extends StatelessWidget {
-  const ReferenceImages({
-    super.key,
-    required this.ride,
-    required this.owner,
-    required this.urls,
-  });
-
-  final Ride ride;
-
-  /// The conversation or Story whose media directory the handles name.
-  final String owner;
-  final List<String> urls;
-
-  @override
-  Widget build(BuildContext context) {
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      children: [
-        for (final url in urls)
-          MediaThumb(ride: ride, owner: owner, url: url, size: 56),
-      ],
-    );
-  }
-}
-
 /// A card's portrait, small and square: a missing one is a visible gray block.
 class MediaAvatar extends StatelessWidget {
   const MediaAvatar({

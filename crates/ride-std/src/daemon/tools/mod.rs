@@ -32,7 +32,7 @@ pub(crate) fn offered(ride: Weak<Ride>, machines: Machines) -> Offered {
             .into_iter()
             .filter(|tool| {
                 let name = tool.spec().name;
-                name != INSTRUCTIONS_TOOL || (!caller.narrator && !caller.subagent)
+                name != INSTRUCTIONS_TOOL || !caller.subagent
             })
             .map(|tool| {
                 let dispatched = Dispatched::new(tool.as_ref(), machines.clone(), caller.clone());
@@ -127,7 +127,6 @@ mod tests {
             agent_id: "a".into(),
             vision: false,
             subagent: false,
-            narrator: false,
             cwd: None,
         };
         let offered = offered(Weak::new(), Machines::default());

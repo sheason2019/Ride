@@ -1,6 +1,5 @@
 import 'package:fluent_ui/fluent_ui.dart';
 
-import '../forms/story_logs_panel.dart' show kindLabel;
 import '../l10n/l10n.dart';
 import '../src/rust/api.dart' as rust;
 import '../theme.dart';
@@ -27,8 +26,7 @@ class ToolRow extends StatelessWidget {
   bool get _failed => part.failed();
   bool get _running => part.running();
   bool get _unfinished => part.unfinished();
-  bool get _story => part.category() == 'story';
-  bool get _prose => _story || part.category() == 'prose';
+  bool get _prose => part.category() == 'prose';
 
   @override
   Widget build(BuildContext context) {
@@ -172,19 +170,11 @@ class ToolRow extends StatelessWidget {
     );
   }
 
-  /// The call's one line: a story tool reads as its kind and title, a search
-  /// as its pattern and path, anything else as what it concerned.
+  /// The call's one line: a search as its pattern and path, anything else as
+  /// what it concerned.
   String _line(BuildContext context) {
     final target = part.target() ?? '';
     final location = part.location() ?? '';
-    if (_story) {
-      final tag = part.tag() ?? '';
-      final kind = tag.isEmpty ? '' : kindLabel(context.l10n, tag);
-      return [
-        if (kind.isNotEmpty) kind,
-        if (target.isNotEmpty) target,
-      ].join(' · ');
-    }
     if (target.isNotEmpty && location.isNotEmpty) {
       return context.l10n.toolTargetInLocation(target, location);
     }
@@ -235,22 +225,6 @@ class ToolRow extends StatelessWidget {
   ) {
     final l10n = context.l10n;
     return switch (verb) {
-      'cast-add' => (
-        running ? l10n.toolCastAdding : l10n.toolCastAdded,
-        FluentIcons.contact,
-      ),
-      'cast-remove' => (
-        running ? l10n.toolCastRemoving : l10n.toolCastRemoved,
-        FluentIcons.contact,
-      ),
-      'cast-update' => (
-        running ? l10n.toolCastUpdating : l10n.toolCastUpdated,
-        FluentIcons.contact,
-      ),
-      'log-add' => (
-        running ? l10n.toolLogAdding : l10n.toolLogAdded,
-        FluentIcons.history,
-      ),
       'run' => (
         running ? l10n.toolCommandRunning : l10n.toolCommand,
         FluentIcons.command_prompt,
@@ -287,10 +261,6 @@ class ToolRow extends StatelessWidget {
         running ? l10n.toolAgentsListing : l10n.toolAgentsListed,
         FluentIcons.people,
       ),
-      'logs' => (
-        running ? l10n.toolLogsReading : l10n.toolLogsRead,
-        FluentIcons.history,
-      ),
       'instructions' => (
         running ? l10n.toolInstructionsReading : l10n.toolInstructionsRead,
         FluentIcons.script,
@@ -298,22 +268,6 @@ class ToolRow extends StatelessWidget {
       'machines' => (
         running ? l10n.toolMachinesListing : l10n.toolMachinesList,
         FluentIcons.system,
-      ),
-      'script-read' => (
-        running ? l10n.toolScriptReading : l10n.toolScriptRead,
-        FluentIcons.script,
-      ),
-      'script-publish' => (
-        running ? l10n.toolStoryPublishing : l10n.toolStoryPublished,
-        FluentIcons.completed,
-      ),
-      'script-update' => (
-        running ? l10n.toolScriptUpdating : l10n.toolScriptUpdated,
-        FluentIcons.script,
-      ),
-      'reference' => (
-        running ? l10n.toolReferenceViewing : l10n.toolReferenceViewed,
-        FluentIcons.picture,
       ),
       'media-update' => (
         running ? l10n.toolMediaUpdating : l10n.toolMediaUpdated,
@@ -339,10 +293,6 @@ class ToolRow extends StatelessWidget {
         running ? l10n.toolMemoryUpdating : l10n.toolMemoryUpdated,
         FluentIcons.library,
       ),
-      'cast-list' => (
-        running ? l10n.toolCastListing : l10n.toolCastList,
-        FluentIcons.contact_list,
-      ),
       'sources-set' => (
         running ? l10n.toolSourcesUpdating : l10n.toolSourcesUpdated,
         FluentIcons.plug,
@@ -354,10 +304,6 @@ class ToolRow extends StatelessWidget {
       'sources-read' => (
         running ? l10n.toolSourcesReading : l10n.toolSourcesRead,
         FluentIcons.plug,
-      ),
-      'archive' => (
-        running ? l10n.toolStoryArchiving : l10n.toolStoryArchived,
-        FluentIcons.archive,
       ),
       _ => (null, FluentIcons.repair),
     };

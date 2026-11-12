@@ -160,7 +160,6 @@ mod tests {
             agent_id: "a".into(),
             vision: false,
             subagent: false,
-            narrator: false,
             cwd: None,
         }
     }

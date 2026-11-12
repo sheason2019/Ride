@@ -1,10 +1,10 @@
 //! What a history row holds, and who sent it.
 //!
 //! A [`Prompt`] is what the provider is sent, where a compaction cut the
-//! history, a control the host sent, or a notice the agent never reads. Who
-//! sent a prompt is kept on its row beside it, as the agent's entry carries
-//! it; the model reads it as a line before the prompt. A row and an entry turn
-//! into each other. System prompts are worked out, not kept.
+//! history, or a notice the agent never reads. Who sent a prompt is kept on
+//! its row beside it, as the agent's entry carries it; the model reads it as a
+//! line before the prompt. A row and an entry turn into each other. System
+//! prompts are worked out, not kept.
 
 use crate::agent::{Body, Entry};
 use crate::ai::{ContentBlock, ImageSource};
@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
-pub use crate::agent::{Compaction, Control, ControlAction, Notice};
+pub use crate::agent::{Compaction, Notice};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -22,7 +22,6 @@ pub enum Prompt {
     /// A prompt as the provider is sent it.
     Provider(crate::ai::Prompt),
     Compaction(Compaction),
-    Control(Control),
     Notice(Notice),
 }
 
@@ -31,7 +30,6 @@ impl From<Body> for Prompt {
         match body {
             Body::Provider(prompt) => Prompt::Provider(prompt),
             Body::Compaction(compaction) => Prompt::Compaction(compaction),
-            Body::Control(control) => Prompt::Control(control),
             Body::Notice(notice) => Prompt::Notice(notice),
         }
     }
@@ -42,40 +40,10 @@ impl From<Prompt> for Body {
         match prompt {
             Prompt::Provider(prompt) => Body::Provider(prompt),
             Prompt::Compaction(compaction) => Body::Compaction(compaction),
-            Prompt::Control(control) => Body::Control(control),
             Prompt::Notice(notice) => Body::Notice(notice),
         }
     }
 }
-
-/// The cue a Story's Start control sends the narrator.
-const STORY_START: &str = "[Story control: start]\n\
-现在开始故事。先建立开场场景与处境，然后给玩家第一批选择。这是界面指令，不是主角说的话。";
-
-/// The cue a Story's Continue control sends the narrator.
-const STORY_CONTINUE: &str = "[Story control: continue]\n\
-从故事停下的地方继续，然后给玩家接下来的选择。这是界面指令，不是主角说的话。";
-
-/// The control a Story's Start/Continue button sends: clients render the
-/// action, while the narrator reads the cue as a user prompt.
-pub fn narrator_control(action: ControlAction) -> Control {
-    let text = match action {
-        ControlAction::StoryStart => STORY_START,
-        // A resolved advance is never Continue alone: it arrived as one of
-        // the two above, or as an advance the runtime already settled.
-        ControlAction::StoryContinue | ControlAction::StoryAdvance => STORY_CONTINUE,
-        ControlAction::ScriptUpdated => SCRIPT_UPDATED,
-    };
-    Control {
-        action,
-        content: vec![ContentBlock::Text { text: text.into() }],
-    }
-}
-
-/// A legacy script-update cue kept for records written before scripts became
-/// immutable.
-const SCRIPT_UPDATED: &str = "[Script update]\n\
-本次游玩开始后剧本已经固定。继续之前先用 `instructions` 读一遍。";
 
 /// How far an answer or a summary got, as its row keeps it; every other row
 /// is done. The agent's [`crate::agent::State`], in a column.

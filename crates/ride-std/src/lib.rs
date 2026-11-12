@@ -21,16 +21,14 @@ pub use ai::{
 pub use daemon::{
     Cache, DEFAULT_PORT, DaemonClient, DaemonConfig, Failure, RidePaths, SettingsFile,
     StreamErrors, WorkspaceOpenInit, agents, bundles, commands, daemon_url, declare_machine,
-    health, http, is_loopback, local_url, media, narrators, prompts, stories, tools, view,
+    health, http, is_loopback, local_url, media, prompts, tools, view,
 };
 pub use runtime::{
-    AgentError, AgentRuntime, AgentRuntimeEvent, AgentSelf, Compaction, Control, ControlAction,
-    Conversation, History, ImportSummary, InboxEntry, InboxItem, LogEntry, LogFilter, LogKind,
-    LogPage, LogScope, LogSource, MAX_MEDIA_BYTES, MAX_VIDEO_BYTES, MemoryNode, MemoryRead, Notice,
-    PersonaState, Prompt, Ride, RideConfig, RideConfigPatch, RideError, Sender, SenderInfo,
+    AgentError, AgentRuntime, AgentRuntimeEvent, AgentSelf, Compaction, Conversation, History,
+    ImportSummary, InboxEntry, InboxItem, MAX_MEDIA_BYTES, MAX_VIDEO_BYTES, MemoryNode, MemoryRead,
+    Notice, PersonaState, Prompt, Ride, RideConfig, RideConfigPatch, RideError, Sender, SenderInfo,
     Settings, Spent, State, Status, ToolOutputDelta, config, content_path, image_type,
-    is_safe_relative, log_page, media_type, memory_tree, narrator_control, prompt_blocks, say,
-    slash, store,
+    is_safe_relative, media_type, memory_tree, prompt_blocks, slash, store,
 };
 
 wit_bindgen::generate!({
@@ -61,8 +59,8 @@ mod ui_wit {
 
 pub use ui_wit::ride::kernel::ui::{
     AgentView, AskAnswerView, AskOptionView, AskQuestionView, AttachmentInput, ChatImage, ChatPart,
-    ChatRow, InboxLine, MenuAnswer, MenuItem, MenuKind, ModelView, NarratorView, ResourceSnapshot,
-    RowSlot, SenderView, WithdrawnView,
+    ChatRow, InboxLine, MenuAnswer, MenuItem, MenuKind, ModelView, ResourceSnapshot, RowSlot,
+    SenderView, WithdrawnView,
 };
 
 impl BusError {
@@ -200,7 +198,6 @@ impl Default for ChatPart {
             kind: String::new(),
             text: None,
             name: None,
-            avatar: None,
             streaming: false,
             block: None,
             ended: false,
@@ -234,7 +231,6 @@ impl Default for ChatPart {
             questions: None,
             outcome: None,
             answers: None,
-            action: None,
             notice: None,
             failed: false,
         }

@@ -19,9 +19,7 @@ use crate::daemon::connection::{FrameStream, Message, serve};
 use crate::daemon::health::{Health, ResourceSnapshot};
 use crate::daemon::http::{ApiError, Failure, Session, SseStream};
 use crate::daemon::media::Media;
-use crate::daemon::narrators::{NarratorChange, NarratorInfo, Narrators};
 use crate::daemon::prompts::{Frame, Part, Prompts, Replica};
-use crate::daemon::stories::{Stories, StoryInfo};
 use crate::daemon::{DEFAULT_PORT, RidePaths, local_url};
 use crate::ride::kernel::bus;
 use crate::rt::{AbortGuard, sleep, spawn, spawn_abortable};
@@ -32,9 +30,7 @@ const REOPEN: Duration = Duration::from_millis(500);
 #[derive(Clone)]
 pub struct DaemonClient {
     pub agents: Agents,
-    pub stories: Stories,
     pub bundles: Bundles,
-    pub narrators: Narrators,
     pub media: Media,
     pub prompts: Prompts,
     pub health: Health,
@@ -62,24 +58,6 @@ impl Drop for Running {
 }
 
 impl DaemonClient {
-    pub async fn start_save(
-        &self,
-        story_id: &str,
-        model: Option<&str>,
-    ) -> Result<String, ApiError> {
-        let info = self.stories.start_narrator(story_id, model).await?;
-        let id = info.record.id;
-        if let Err(err) = self
-            .prompts
-            .control(&id, crate::agent::ControlAction::StoryStart)
-            .await
-        {
-            let _ = self.narrators.delete(&id).await;
-            return Err(err);
-        }
-        Ok(id)
-    }
-
     pub async fn start_agent(
         &self,
         name: &str,
@@ -133,10 +111,8 @@ impl DaemonClient {
         let session = Arc::new(Session::new(local, base_url));
         let url = session.base_url().to_string();
         let cache = Cache::of(&url);
-        let (agents, narrators, stories, bundles, media, prompts, health) = (
+        let (agents, bundles, media, prompts, health) = (
             Agents::new(session.clone()),
-            Narrators::new(session.clone()),
-            Stories::new(session.clone()),
             Bundles::new(session.clone()),
             Media::new(session.clone(), cache.clone()),
             Prompts::new(session.clone(), cache.clone()),
@@ -153,8 +129,6 @@ impl DaemonClient {
             state.clone(),
             Followed {
                 agents: agents.clone(),
-                narrators: narrators.clone(),
-                stories: stories.clone(),
                 prompts: prompts.clone(),
                 health: health.clone(),
             },
@@ -175,8 +149,6 @@ impl DaemonClient {
         };
         Self {
             agents,
-            narrators,
-            stories,
             bundles,
             media,
             prompts,
@@ -205,14 +177,6 @@ impl DaemonClient {
 
     pub fn agent_list(&self) -> watch::Receiver<Option<Vec<AgentInfo>>> {
         self.running.state.agent_list.subscribe()
-    }
-
-    pub fn story_list(&self) -> watch::Receiver<Option<Vec<StoryInfo>>> {
-        self.running.state.story_list.subscribe()
-    }
-
-    pub fn narrator_list(&self) -> watch::Receiver<Option<Vec<NarratorInfo>>> {
-        self.running.state.narrator_list.subscribe()
     }
 
     pub fn models(&self) -> watch::Receiver<Option<Vec<ModelEntry>>> {
@@ -281,8 +245,6 @@ impl DaemonClient {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StreamErrors {
     pub agents: Option<Failure>,
-    pub stories: Option<Failure>,
-    pub narrators: Option<Failure>,
     pub agent: Option<Failure>,
     pub models: Option<Failure>,
     pub health: Option<Failure>,
@@ -290,15 +252,9 @@ pub struct StreamErrors {
 
 impl StreamErrors {
     pub fn daemon(&self) -> Option<&Failure> {
-        [
-            &self.agents,
-            &self.stories,
-            &self.narrators,
-            &self.models,
-            &self.health,
-        ]
-        .into_iter()
-        .find_map(|error| error.as_ref())
+        [&self.agents, &self.models, &self.health]
+            .into_iter()
+            .find_map(|error| error.as_ref())
     }
 }
 
@@ -306,8 +262,6 @@ type Slot = fn(&mut StreamErrors) -> &mut Option<Failure>;
 
 struct State {
     agent_list: watch::Sender<Option<Vec<AgentInfo>>>,
-    story_list: watch::Sender<Option<Vec<StoryInfo>>>,
-    narrator_list: watch::Sender<Option<Vec<NarratorInfo>>>,
     models: watch::Sender<Option<Vec<ModelEntry>>>,
     resources: watch::Sender<Option<ResourceSnapshot>>,
     history: watch::Sender<Option<Replica>>,
@@ -330,8 +284,6 @@ impl Default for State {
     fn default() -> Self {
         Self {
             agent_list: watch::channel(None).0,
-            story_list: watch::channel(None).0,
-            narrator_list: watch::channel(None).0,
             models: watch::channel(None).0,
             resources: watch::channel(None).0,
             history: watch::channel(None).0,
@@ -361,28 +313,9 @@ impl State {
             return;
         };
         let mut agents = Vec::new();
-        let mut stories = Vec::new();
-        let mut narrators = Vec::new();
         for owner in cache.owners() {
             let dir = cache.owner(&owner);
-            if let Some(info) = read_row::<StoryInfo>(&dir.join("story.json")) {
-                stories.push(info);
-                continue;
-            }
-            if let Some(mut info) = read_row::<NarratorInfo>(&dir.join("agent.json")) {
-                info.status = crate::agent::Status::Idle;
-                info.busy = false;
-                info.failed = None;
-                info.interrupted = false;
-                narrators.push(info);
-            } else if let Some(mut info) = read_row::<AgentInfo>(&dir.join("agent.json")) {
-                if info.record.is_narrator() {
-                    eprintln!(
-                        "warning: save `{}` cannot be listed: its Story is missing",
-                        info.record.id
-                    );
-                    continue;
-                }
+            if let Some(mut info) = read_row::<AgentInfo>(&dir.join("agent.json")) {
                 info.status = crate::agent::Status::Idle;
                 info.busy = false;
                 info.failed = None;
@@ -393,14 +326,6 @@ impl State {
         if !agents.is_empty() {
             self.agent_list.send_modify(|list| {
                 AgentChange::Snapshot(agents).apply(list.get_or_insert_default());
-            });
-        }
-        if !stories.is_empty() {
-            self.story_list.send_replace(Some(stories));
-        }
-        if !narrators.is_empty() {
-            self.narrator_list.send_modify(|list| {
-                NarratorChange::Snapshot(narrators).apply(list.get_or_insert_default());
             });
         }
     }
@@ -431,45 +356,6 @@ impl State {
             }
             AgentChange::Changed(info) => self.keep_row(&info.record.id, "agent.json", info),
             AgentChange::Removed(id) => self.forget_row(id),
-        }
-    }
-
-    fn apply_narrator_change(&self, change: &NarratorChange) {
-        let before: Vec<(String, String)> = self
-            .narrator_list
-            .borrow()
-            .as_ref()
-            .map(|list| {
-                list.iter()
-                    .map(|info| (info.record.id.clone(), info.story.id.clone()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        self.narrator_list
-            .send_modify(|list| change.apply(list.get_or_insert_default()));
-        if matches!(change, NarratorChange::Snapshot(_)) {
-            self.clear_daemon_errors();
-        }
-        match change {
-            NarratorChange::Snapshot(all) => {
-                for info in all {
-                    self.keep_row(&info.record.id, "agent.json", info);
-                }
-                let kept: Vec<&str> = all.iter().map(|info| info.record.id.as_str()).collect();
-                for (id, _) in before {
-                    if !kept.contains(&id.as_str()) {
-                        self.forget_row(&id);
-                    }
-                }
-            }
-            NarratorChange::Changed(info) => self.keep_row(&info.record.id, "agent.json", info),
-            NarratorChange::Removed(id) => self.forget_row(id),
-        }
-    }
-
-    fn apply_story_list(&self, stories: &[StoryInfo]) {
-        for info in stories {
-            self.keep_row(&info.record.id, "story.json", info);
         }
     }
 
@@ -639,8 +525,6 @@ impl State {
         self.errors.send_if_modified(|errors| {
             let had = errors.daemon().is_some();
             errors.agents = None;
-            errors.stories = None;
-            errors.narrators = None;
             errors.models = None;
             errors.health = None;
             had
@@ -741,8 +625,6 @@ fn ndjson_body(frames: FrameStream) -> BoxStream<'static, Result<bytes::Bytes, s
 
 struct Followed {
     agents: Agents,
-    narrators: Narrators,
-    stories: Stories,
     prompts: Prompts,
     health: Health,
 }
@@ -753,8 +635,6 @@ async fn follow(
     mut selected: mpsc::UnboundedReceiver<Option<String>>,
 ) {
     let mut changes = domains.agents.changes();
-    let mut narrator_changes = domains.narrators.changes();
-    let mut story_changes = domains.stories.changes();
     let mut model_lists = domains.agents.watch_models();
     let mut snapshots = domains.health.events();
     let mut watched: Option<(String, SseStream<Frame>)> = None;
@@ -774,16 +654,6 @@ async fn follow(
                 Ok(change) => state.apply_change(&change),
                 Err(err) => state.set_error(|e| &mut e.agents, Some(err.failure())),
             },
-            Some(change) = narrator_changes.next() => match change {
-                Ok(change) => state.apply_narrator_change(&change),
-                Err(err) => state.set_error(|e| &mut e.narrators, Some(err.failure())),
-            },
-            Some(stories) = story_changes.next() => {
-                state.heard(|e| &mut e.stories, stories, |stories| {
-                    state.apply_story_list(&stories);
-                    state.story_list.send_replace(Some(stories));
-                });
-            }
             Some(models) = model_lists.next() => {
                 state.heard(|e| &mut e.models, models, |models| {
                     state.models.send_replace(Some(models));

@@ -13,8 +13,8 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Alignment, Constraint};
 use ratatui::widgets::Paragraph;
 use ride_kernel::{
-    AgentView, AttachmentInput, BusError, Daemon, DaemonClient, MenuKind, ModelView, NarratorView,
-    WithdrawnView, is_loopback,
+    AgentView, AttachmentInput, BusError, Daemon, DaemonClient, MenuKind, ModelView, WithdrawnView,
+    is_loopback,
 };
 use serde_json::json;
 use std::io::stdout;
@@ -32,8 +32,7 @@ use crate::chat::help_card::HelpCard;
 use crate::composer::Composer;
 use crate::disconnected::Disconnected;
 use crate::inbox;
-use crate::narrator_picker::NarratorPicker;
-use crate::session::{SessionInfo, SessionKind};
+use crate::session::SessionInfo;
 
 /// How long a submit keeps the composer's height when nothing confirms
 /// it: the echo, a listing change, or this beat, whichever comes first.
@@ -87,8 +86,6 @@ pub struct App {
 
     pub picker: AgentPicker,
 
-    pub narrator_picker: NarratorPicker,
-
     pub model_selector: ModelSelector,
 
     pub disconnected: Disconnected,
@@ -105,7 +102,7 @@ impl App {
         let mut app = Self {
             chat: Chat::new(client.history()),
             client,
-            session: agent.map(SessionInfo::Agent),
+            session: agent.map(SessionInfo),
             pending_model,
             in_flight: 0,
             held_editor: None,
@@ -120,7 +117,6 @@ impl App {
             resources: ResourceMonitor::new(),
             mode: AppMode::Chat,
             picker: AgentPicker::default(),
-            narrator_picker: NarratorPicker::default(),
             model_selector: ModelSelector::default(),
             disconnected: Disconnected::default(),
             rebind_streams: false,
@@ -208,11 +204,6 @@ impl App {
 
     pub fn update_layout(&mut self, size: ratatui::layout::Size) {
         self.term_size = size;
-        self.chat.set_story(
-            self.session
-                .as_ref()
-                .is_some_and(|s| s.kind() == SessionKind::Narrator),
-        );
         let queue_h = inbox::height(&self.chat.inbox(), self.term_size.width as usize);
         self.layout.msg_view_width = size.width.max(1) as usize;
 
@@ -544,13 +535,11 @@ async fn run_terminal(
         app.client.unselect();
     }
     let mut agent_list = app.client.agent_list();
-    let mut narrator_list = app.client.narrator_list();
     let mut models = app.client.models();
     let mut resources = app.client.resources();
     let mut history = app.client.history();
     let mut errors = app.client.errors();
     agent_list.mark_changed();
-    narrator_list.mark_changed();
     models.mark_changed();
     resources.mark_changed();
     history.mark_changed();
@@ -563,7 +552,6 @@ async fn run_terminal(
     enum Wake {
         Event(Option<ClientEvent>),
         Agents,
-        Narrators,
         Models,
         Resources,
         History,
@@ -581,13 +569,11 @@ async fn run_terminal(
             app.rebind_streams = false;
             screens = app.client.take_screens();
             agent_list = app.client.agent_list();
-            narrator_list = app.client.narrator_list();
             models = app.client.models();
             resources = app.client.resources();
             history = app.client.history();
             errors = app.client.errors();
             agent_list.mark_changed();
-            narrator_list.mark_changed();
             models.mark_changed();
             resources.mark_changed();
             history.mark_changed();
@@ -622,7 +608,6 @@ async fn run_terminal(
         let wake = tokio::select! {
             ev = bus.next() => Wake::Event(ev),
             Ok(()) = agent_list.changed() => Wake::Agents,
-            Ok(()) = narrator_list.changed() => Wake::Narrators,
             Ok(()) = models.changed() => Wake::Models,
             Ok(()) = resources.changed() => Wake::Resources,
             Ok(()) = history.changed() => Wake::History,
@@ -674,13 +659,6 @@ async fn run_terminal(
                 let listed = agent_list.borrow_and_update().clone();
                 if let Some(agents) = listed {
                     show_agents(app, agents);
-                }
-                dirty = true;
-            }
-            Wake::Narrators => {
-                app.release_held_editor();
-                if let Some(narrators) = narrator_list.borrow_and_update().clone() {
-                    show_narrators(app, narrators);
                 }
                 dirty = true;
             }
@@ -770,19 +748,8 @@ fn handle_input(app: &mut App, input: InputEvent, bus: &BusHandle) -> bool {
                     submit_chat(app, bus);
                 }
                 focus::Outcome::OpenAgentPicker => {
-                    let current = app.session.as_ref();
-                    app.picker.open(
-                        current
-                            .filter(|s| s.kind() == SessionKind::Agent)
-                            .map(SessionInfo::id),
-                    );
-                    app.narrator_picker
-                        .open(current.and_then(SessionInfo::narrator_id));
-                    app.mode = if current.is_some_and(|s| s.kind().is_narrator()) {
-                        AppMode::NarratorPicker
-                    } else {
-                        AppMode::AgentPicker
-                    };
+                    app.picker.open(app.session.as_ref().map(SessionInfo::id));
+                    app.mode = AppMode::AgentPicker;
                 }
                 focus::Outcome::PickerSelect => {
                     let selected = app.picker.selected_agent_cloned();
@@ -790,25 +757,8 @@ fn handle_input(app: &mut App, input: InputEvent, bus: &BusHandle) -> bool {
                     if let Some(agent) = selected
                         && app.session.as_ref().map(SessionInfo::id) != Some(agent.id.as_str())
                     {
-                        switch_to_session(app, SessionInfo::Agent(agent));
+                        switch_to_session(app, SessionInfo(agent));
                     }
-                }
-                focus::Outcome::NarratorSelect => {
-                    let selected = app.narrator_picker.selected_narrator().cloned();
-                    app.mode = AppMode::Chat;
-                    if let Some(narrator) = selected
-                        && app.session.as_ref().and_then(SessionInfo::narrator_id)
-                            != Some(narrator.id.as_str())
-                    {
-                        switch_to_session(app, SessionInfo::Narrator(narrator));
-                    }
-                }
-                focus::Outcome::ToggleSessionPicker => {
-                    app.mode = match app.mode {
-                        AppMode::AgentPicker => AppMode::NarratorPicker,
-                        AppMode::NarratorPicker => AppMode::AgentPicker,
-                        _ => app.mode,
-                    };
                 }
                 focus::Outcome::PickerDeleteConfirm => handle_picker_delete(app, bus),
                 focus::Outcome::PickerCreateAgent => request_create_agent(app, bus),
@@ -828,7 +778,7 @@ fn handle_input(app: &mut App, input: InputEvent, bus: &BusHandle) -> bool {
         }
         InputEvent::Paste(text) => match focus::focus_of(app) {
             focus::Focus::Disconnected => app.disconnected.paste(&text),
-            focus::Focus::AgentPicker | focus::Focus::NarratorPicker => {}
+            focus::Focus::AgentPicker => {}
             _ => {
                 if text.is_empty() {
                     let _ = app.composer.attach_from_clipboard();
@@ -867,40 +817,20 @@ fn handle_input(app: &mut App, input: InputEvent, bus: &BusHandle) -> bool {
 /// changes, or is left for another once it is gone.
 fn show_agents(app: &mut App, agents: Vec<AgentView>) {
     app.picker.sync(&agents);
-    if let Some(SessionInfo::Agent(agent)) = &app.session {
-        let current_id = agent.id.clone();
+    if let Some(session) = &app.session {
+        let current_id = session.id().to_string();
         match app.picker.agent(&current_id) {
-            Some(current) => app.session = Some(SessionInfo::Agent(current.clone())),
+            Some(current) => app.session = Some(SessionInfo(current.clone())),
             None => {
                 let next = app
                     .picker
                     .selected_agent_cloned()
                     .or_else(|| app.picker.rows().first().map(|row| row.agent.clone()));
                 match next {
-                    Some(next) => switch_to_session(app, SessionInfo::Agent(next)),
+                    Some(next) => switch_to_session(app, SessionInfo(next)),
                     None => enter_new_agent(app),
                 }
             }
-        }
-    }
-}
-
-/// Narrators follow their own listing; agent updates never replace it.
-fn show_narrators(app: &mut App, narrators: Vec<NarratorView>) {
-    app.narrator_picker.sync(&narrators);
-    if let Some(session) = &app.session
-        && session.kind().is_narrator()
-    {
-        let current_id = session.narrator_id().unwrap_or_default().to_string();
-        match app.narrator_picker.narrator(&current_id) {
-            Some(current) => app.session = Some(SessionInfo::Narrator(current.clone())),
-            None => match app.narrator_picker.selected_narrator().cloned() {
-                Some(next) => switch_to_session(app, SessionInfo::Narrator(next)),
-                None => {
-                    enter_new_agent(app);
-                    app.mode = AppMode::NarratorPicker;
-                }
-            },
         }
     }
 }
@@ -919,7 +849,7 @@ fn handle_action(app: &mut App, act: ActionResult) {
                 && app.session.is_none()
             {
                 let latest = app.picker.agent(&agent.id).cloned().unwrap_or(agent);
-                switch_to_session(app, SessionInfo::Agent(latest));
+                switch_to_session(app, SessionInfo(latest));
             }
             // A post to the agent switched away from was dropped from the count.
             if !agent_id.is_empty()
@@ -988,7 +918,7 @@ fn handle_action(app: &mut App, act: ActionResult) {
             // message waits, unlike the one a submit from scratch sends.
             app.leave_agent_picker();
             let latest = app.picker.agent(&agent.id).cloned().unwrap_or(agent);
-            switch_to_session(app, SessionInfo::Agent(latest));
+            switch_to_session(app, SessionInfo(latest));
         }
         ActionResult::AgentCreated(Err(err)) => {
             if !app.picker.apply_create_error(&err) {
@@ -1014,7 +944,6 @@ fn handle_action(app: &mut App, act: ActionResult) {
                 app.cwd_display = if local { cwd_display() } else { String::new() };
                 app.git_branch = if local { git_branch() } else { None };
                 app.picker = AgentPicker::default();
-                app.narrator_picker = NarratorPicker::default();
                 app.model_selector = Default::default();
                 app.rebind_streams = true;
                 app.last_error = None;
@@ -1041,7 +970,7 @@ fn handle_action(app: &mut App, act: ActionResult) {
 
 fn request_reconnect(app: &mut App, url: String, secret: Option<String>, bus: &BusHandle) {
     app.disconnected.begin_connect(&url);
-    let preferred = app.session.as_ref().map(|s| (s.kind(), s.id().to_string()));
+    let preferred = app.session.as_ref().map(|s| s.id().to_string());
     bus.push_action(async move {
         let client = match secret {
             Some(secret) => match DaemonClient::login(&url, &secret).await {
@@ -1080,21 +1009,11 @@ fn request_reconnect(app: &mut App, url: String, secret: Option<String>, bus: &B
 
 async fn resolve_session(
     client: &DaemonClient,
-    preferred: Option<(SessionKind, String)>,
+    preferred: Option<String>,
 ) -> Result<Option<SessionInfo>, String> {
     match preferred {
-        Some((SessionKind::Narrator, id)) => {
-            let _ = first_told(client, client.models()).await?;
-            let narrators = first_told(client, client.narrator_list()).await?;
-            Ok(narrators
-                .into_iter()
-                .find(|c| c.id == id)
-                .map(SessionInfo::Narrator))
-        }
-        Some((SessionKind::Agent, id)) => Ok(resolve_agent(client, Some(&id))
-            .await?
-            .map(SessionInfo::Agent)),
-        None => Ok(resolve_agent(client, None).await?.map(SessionInfo::Agent)),
+        Some(id) => Ok(resolve_agent(client, Some(&id)).await?.map(SessionInfo)),
+        None => Ok(resolve_agent(client, None).await?.map(SessionInfo)),
     }
 }
 
@@ -1456,9 +1375,6 @@ fn dispatch_slash(app: &mut App, bus: &BusHandle) -> bool {
                 ActionResult::Reloaded,
             );
         }
-        MenuKind::New if app.session.as_ref().is_some_and(|s| s.kind().is_narrator()) => {
-            app.set_client_error("Story creation is not available in the TUI yet. Use the GUI.");
-        }
         MenuKind::New if answer.args.is_empty() => enter_new_agent(app),
         MenuKind::Models if answer.args.is_empty() => match app.client.models().borrow().clone() {
             Some(models) => {
@@ -1625,7 +1541,7 @@ mod tests {
     #[tokio::test]
     async fn prepare_chat_submit_works_while_agent_busy() {
         let mut app = test_app();
-        let Some(SessionInfo::Agent(agent)) = app.session.as_mut() else {
+        let Some(SessionInfo(agent)) = app.session.as_mut() else {
             panic!("expected agent")
         };
         agent.state_label = "answering".into();
@@ -1876,96 +1792,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn tab_switches_selectors_and_opens_an_existing_narrator() {
-        use crate::narrator_picker::fixtures::narrator;
-        let mut app = test_app();
-        let bus = BusHandle::for_test();
-        show_agents(&mut app, vec![agent("a1", "idle")]);
-        show_narrators(&mut app, vec![narrator("c1")]);
-        let press = |app: &mut App, code| {
-            handle_input(
-                app,
-                InputEvent::Key(KeyEvent::new(code, KeyModifiers::NONE)),
-                &bus,
-            )
-        };
-        press(&mut app, KeyCode::Left);
-        assert_eq!(app.mode, AppMode::AgentPicker);
-        press(&mut app, KeyCode::Tab);
-        assert_eq!(app.mode, AppMode::NarratorPicker);
-        press(&mut app, KeyCode::Enter);
-        assert_eq!(app.mode, AppMode::Chat);
-        assert!(matches!(&app.session, Some(SessionInfo::Narrator(c)) if c.id == "c1"));
-        assert_eq!(app.current_model().as_deref(), Some("test-model"));
-        press(&mut app, KeyCode::Left);
-        assert_eq!(app.mode, AppMode::NarratorPicker);
-        press(&mut app, KeyCode::BackTab);
-        assert_eq!(app.mode, AppMode::AgentPicker);
-        press(&mut app, KeyCode::Enter);
-        assert!(matches!(&app.session, Some(SessionInfo::Agent(a)) if a.id == "a1"));
-        assert_eq!(
-            bus.pending_actions(),
-            0,
-            "selecting does not create anything"
-        );
-    }
-
-    #[tokio::test]
-    async fn narrator_updates_are_independent_and_removal_leaves_its_history() {
-        use crate::narrator_picker::fixtures::narrator;
-        let mut app = test_app();
-        switch_to_session(&mut app, SessionInfo::Narrator(narrator("c1")));
-        show_agents(&mut app, vec![]);
-        assert_eq!(app.session.as_ref().unwrap().id(), "c1");
-        let mut renamed = narrator("c1");
-        renamed.name = "Sophy".into();
-        renamed.state_label = "answering".into();
-        // A listing's `busy` is its status' shape as one flag, as the daemon
-        // sends it.
-        renamed.busy = true;
-        show_narrators(&mut app, vec![renamed]);
-        assert_eq!(app.session.as_ref().unwrap().name(), "Sophy");
-        assert!(app.is_agent_busy());
-        show_narrators(&mut app, vec![]);
-        assert!(app.session.is_none());
-        assert_eq!(app.mode, AppMode::NarratorPicker);
-        assert!(!app.is_agent_busy());
-    }
-
-    #[tokio::test]
-    async fn narrator_commands_use_the_current_runtime_but_new_is_not_offered() {
-        use crate::narrator_picker::fixtures::narrator;
-        let mut app = test_app();
-        let bus = BusHandle::for_test();
-        app.composer.menu.items.push(ride_kernel::MenuItem {
-            name: "new".into(),
-            usage: "/new [name]".into(),
-            description: "Create a new agent".into(),
-            kind: MenuKind::New,
-        });
-        switch_to_session(&mut app, SessionInfo::Narrator(narrator("c1")));
-        for line in ["/new", "/new other"] {
-            app.composer.core.input = line.into();
-            dispatch_slash(&mut app, &bus);
-            assert!(app.last_error.as_deref().unwrap().contains("GUI"));
-            assert_eq!(bus.pending_actions(), 0);
-            assert_eq!(app.session.as_ref().unwrap().id(), "c1");
-        }
-        request_interrupt(&app, &bus);
-        request_take_back(&app, &bus);
-        send_slash(&app, "/models other-model".into(), &bus);
-        app.composer.core.input = "hello".into();
-        submit_chat(&mut app, &bus);
-        assert_eq!(
-            bus.pending_actions(),
-            4,
-            "all existing runtime operations are queued"
-        );
-    }
-    /// The badge reads the document, not the listing: the listing row lags
-    /// the run by a round trip, and the two saying different things is a
-    /// state a screen shows that the daemon never had.
     #[tokio::test]
     async fn the_badge_reads_the_run_off_the_document() {
         use crate::chat::history_list::fixtures;

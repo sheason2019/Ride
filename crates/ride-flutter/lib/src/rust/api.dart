@@ -9,7 +9,7 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `agent`, `emit_text`, `emit`, `forward`, `inbox_json`, `invalid`, `log_scope`, `prompt_content`, `required`, `shaped`, `stop`
+// These functions are ignored because they are not marked as `pub`: `agent`, `emit_text`, `emit`, `forward`, `invalid`, `shaped`, `stop`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Inner`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `drop`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`
 
@@ -53,11 +53,9 @@ String? daemonToken({required String url}) =>
 Future<Gui> start({String? url, String? token}) =>
     RustLib.instance.api.crateApiStart(url: url, token: token);
 
-/// Whether a daemon answers at `url`, and whether `token` is accepted.
 Future<void> probe({required String url, String? token}) =>
     RustLib.instance.api.crateApiProbe(url: url, token: token);
 
-/// The token a daemon at `url` issues for its secret.
 Future<String> login({required String url, required String secret}) =>
     RustLib.instance.api.crateApiLogin(url: url, secret: secret);
 
@@ -79,34 +77,17 @@ abstract class Gui implements RustOpaqueInterface {
 
   /// Every stream the screen draws from, as JSON events: the selected
   /// agent's screen as it moves, and the lists it shows.
-  ///
-  /// A screen that comes back — a hot restart, a page rebuilt, a client
-  /// attached again — calls this once more with a new sink. The parts of
-  /// the screen are handed to a task started at the first call, and that
-  /// task outlives the sinks it writes to: it is started once, and every
-  /// later call only takes the new sink. Starting a second task would need
-  /// a second receiver, which a channel has only one of — the first task
-  /// would hold it, the second would read nothing, and the screen would
-  /// stop moving with nothing wrong to see.
   Stream<String> events();
 
   /// Agent `id`'s bundle, as the daemon exports it.
   Future<Uint8List> exportAgent({required String id});
 
-  /// Story `id`'s bundle, as the daemon exports it: the client writes the
-  /// file, so an export always lands on this device.
-  Future<Uint8List> exportStory({required String id});
-
   /// Imports a bundle's bytes; what it brought, as JSON.
   Future<String> importBundle({required List<int> bytes});
 
   /// The live state beside the selected conversation's rows, as JSON: what
-  /// the agent is doing, the inbox, the questions and the running calls. A
-  /// screen asks for it when it is told that half moved.
+  /// the agent is doing, the inbox, the questions and the running calls.
   String liveState();
-
-  /// The kinds a log entry of `scope` may have, in menu order.
-  List<String> logKinds({required String scope});
 
   /// Whether `path` is a media path that stays under its owner.
   bool mediaOk({required String path});
@@ -135,20 +116,9 @@ abstract class Gui implements RustOpaqueInterface {
   String? resolveSlash({required String line, required int selected});
 
   /// Row `index` of the selected conversation, shaped for a screen.
-  ///
-  /// Nothing about what is unfolded travels here: the document holds every
-  /// thought whole, and which of them a reader has opened is the screen's
-  /// own state, where it already lives.
   RowView? row({required int index});
 
   /// How many rows the selected conversation lists.
-  ///
-  /// Read from the copy this client holds, which is the same document the
-  /// daemon serves — the length of its list of prompts, one read. It is not
-  /// told over the stream: a screen that waited to be told would draw
-  /// whatever it was last told, however much the conversation had grown
-  /// since, and a message that told it only when the number *changed* would
-  /// leave it behind for good the first time one of those was missed.
   int rowCount();
 
   /// Selects `id` for the screen and the streams this bridge holds.
@@ -179,15 +149,11 @@ abstract class ImageRef implements RustOpaqueInterface {
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<PartView>>
 abstract class PartView implements RustOpaqueInterface {
-  String? action();
-
   String? alt();
 
   Object? answers();
 
   String? arguments();
-
-  String? avatar();
 
   int? block();
 
@@ -254,7 +220,6 @@ abstract class PartView implements RustOpaqueInterface {
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<RowView>>
 abstract class RowView implements RustOpaqueInterface {
-  /// The record this row is, which is what it stands for whoever asks.
   String id();
 
   List<ImageRef> images();
@@ -265,18 +230,8 @@ abstract class RowView implements RustOpaqueInterface {
 
   SenderRef? sender();
 
-  /// The row as it stands now, shaped once for everything a screen draws of
-  /// it: the id, the role, the sender, the images and the parts together.
   RowShape? shape();
 
-  /// Announces this row whenever its record moves.
-  ///
-  /// What is watched is the record's own map, so an answer taking sixty
-  /// writes a second wakes that answer and no other row: the document is
-  /// never asked who moved, because only the row that did is listening.
-  ///
-  /// The stream ends when the sink is dropped — when the row holding it is
-  /// gone — and the watch ends with it.
   Stream<void> watch();
 }
 
@@ -317,9 +272,6 @@ class Failure implements FrbException {
           detail == other.detail;
 }
 
-/// A row's whole shape, read in one crossing: what a screen draws of one
-/// record. Asking for the role, the parts, the images and the sender each
-/// shaped the row anew — four reads of the document for one draw.
 class RowShape {
   final String id;
   final String role;

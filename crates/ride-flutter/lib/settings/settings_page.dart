@@ -399,7 +399,7 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   /// The workspace's media generation, offered to every agent beside the
-  /// workspace's models. Stories keep their own flow.
+  /// workspace's models.
   Widget _media(BuildContext context) {
     final l10n = context.l10n;
     final theme = FluentTheme.of(context);

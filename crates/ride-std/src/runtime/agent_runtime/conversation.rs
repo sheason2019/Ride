@@ -40,8 +40,7 @@ use super::{Sender, SenderInfo, State};
 use crate::agent::Status;
 use crate::ai::{ContentBlock, ImageSource, PromptDelta, Role, Thinking, ToolCall, ToolResult};
 use crate::runtime::error::RideError;
-use crate::runtime::ride::logs::LogEntry;
-use crate::runtime::store::model::{characters, prompts};
+use crate::runtime::store::model::prompts;
 use chrono::{DateTime, Utc};
 use loro::{
     Container, ContainerTrait, ExportMode, LoroDoc, LoroList, LoroMap, LoroText, Subscription,
@@ -87,16 +86,11 @@ const SIGNATURE: &str = "signature";
 /// its own history, so a rewind takes the total back with everything else —
 /// nothing is counted again by walking the records.
 const SPENT: &str = "spent";
-/// A save's log entries, oldest first: what the tools wrote, and the choices
-/// the playthrough recorded.
-const LOGS: &str = "logs";
 /// The messages waiting to be taken in, oldest first: what a client appended
 /// and the agent has yet to read. Each entry is one JSON line by its id, so
 /// the list only ever grows at its end and loses from the middle — a client
 /// and the daemon never rewrite what the other wrote.
 const INBOX: &str = "inbox";
-/// A save's cast, by character id.
-const CAST: &str = "cast";
 /// An agent's self: the persona it wrote for itself, and the memory tree it
 /// keeps. Both follow the conversation, so a rewind takes back what a
 /// discarded answer wrote and a fork carries what it can reach.
@@ -171,23 +165,18 @@ struct Open {
 /// list and the turn is a record like any other.
 ///
 /// What a client asks of the agent arrives here, and the role says what it
-/// is: a user's words wait as a prompt, a host's control and a tool's answer
-/// as the entries the agent already knows how to take in. One list, since all
-/// of it is one thing — a turn the agent has not read yet.
+/// is: a user's words wait as a prompt, a tool's answer as the entry the
+/// agent already knows how to take in. One list, since all of it is one
+/// thing — a turn the agent has not read yet.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InboxEntry {
     /// The id the entry is known by, along every side: the id the take-in
     /// names, and the one a take-back removes.
     pub id: Uuid,
-    /// What the entry is to the agent, and what it carries. The role is the
-    /// whole of the distinction: a control is not a second shape of entry,
-    /// it is a user prompt the host wrote.
+    /// What the entry is to the agent, and what it carries.
     pub role: Role,
     /// The blocks it carries.
     pub content: Vec<ContentBlock>,
-    /// The control it names, when it is one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub control: Option<crate::agent::ControlAction>,
     /// When it left its sender.
     pub sent_at: DateTime<Utc>,
     /// Who wrote it, as the record it becomes will say: a client names the
@@ -477,38 +466,6 @@ impl Conversation {
     /// The memory tree the document holds, by name.
     pub fn memory(&self) -> Vec<crate::runtime::ride::self_state::MemoryNode> {
         memory_of(&self.doc)
-    }
-
-    /// Adds one log entry, oldest last.
-    pub(crate) async fn append_log(&self, entry: &LogEntry) -> Result<(), RideError> {
-        push_data(&self.doc.get_list(LOGS), &serde_json::to_value(entry)?)?;
-        self.doc.commit();
-        Ok(())
-    }
-
-    /// The log entries the document holds, oldest first.
-    pub fn logs(&self) -> Vec<LogEntry> {
-        logs_of(&self.doc)
-    }
-
-    /// Writes `card` over the one of its id, a field each: the cast is a map,
-    /// so a card that changes takes only the fields that moved.
-    pub(crate) async fn put_character(&self, card: &characters::Model) -> Result<(), RideError> {
-        self.put_child(CAST, &card.id, &serde_json::to_value(card)?)?;
-        self.doc.commit();
-        Ok(())
-    }
-
-    /// Retires the card `id`; what it logged stays.
-    pub(crate) async fn remove_character(&self, id: &str) -> Result<(), RideError> {
-        self.doc.get_map(CAST).delete(id).map_err(corrupt)?;
-        self.doc.commit();
-        Ok(())
-    }
-
-    /// The cast the document holds, in its order.
-    pub fn characters(&self) -> Vec<characters::Model> {
-        characters_of(&self.doc)
     }
 
     /// Writes `value` as the data of the root map `key` names.
@@ -1574,8 +1531,8 @@ fn state_at(meta: &LoroMap) -> State {
     }
 }
 
-/// A record as its own map holds it: its fields, then its content. A control
-/// or a notice carries its content in its fields and has none of its own.
+/// A record as its own map holds it: its fields, then its content. A notice
+/// carries its content in its fields and has none of its own.
 fn record_of(map: &LoroMap) -> Option<prompts::Model> {
     let mut model = prompts::Model {
         id: uuid_at(map, "id")?,
@@ -1611,10 +1568,6 @@ fn prompt_of(map: &LoroMap) -> Option<super::Prompt> {
             content: blocks_of(map),
         }),
         "notice" => super::Prompt::Notice(notice_of(&prompt)?),
-        "control" => super::Prompt::Control(super::Control {
-            action: control_action(&prompt)?,
-            content: blocks_of(map),
-        }),
         _ => return None,
     })
 }
@@ -1626,17 +1579,6 @@ fn notice_of(prompt: &LoroMap) -> Option<super::Notice> {
         "failed" => super::Notice::Failed {
             message: string_at(prompt, "message").unwrap_or_default(),
         },
-        _ => return None,
-    })
-}
-
-/// What a control asked the agent to do.
-fn control_action(prompt: &LoroMap) -> Option<super::ControlAction> {
-    Some(match string_at(prompt, "action")?.as_str() {
-        "story_start" => super::ControlAction::StoryStart,
-        "story_continue" => super::ControlAction::StoryContinue,
-        "story_advance" => super::ControlAction::StoryAdvance,
-        "script_updated" => super::ControlAction::ScriptUpdated,
         _ => return None,
     })
 }
@@ -1823,13 +1765,13 @@ fn inline_image_dropped(block: &ContentBlock) -> Option<ContentBlock> {
     }
 }
 
-/// The blocks a record's content holds; a control or a notice keeps its
-/// content in its fields and has none of its own.
+/// The blocks a record's content holds; a notice keeps its content in its
+/// fields and has none of its own.
 fn content_of(record: &prompts::Model) -> &[ContentBlock] {
     match &record.prompt {
         super::Prompt::Provider(prompt) => &prompt.content,
         super::Prompt::Compaction(compaction) => &compaction.content,
-        super::Prompt::Control(_) | super::Prompt::Notice(_) => &[],
+        super::Prompt::Notice(_) => &[],
     }
 }
 
@@ -1935,18 +1877,6 @@ fn entries_of(doc: &LoroDoc) -> Vec<prompts::Model> {
         .collect()
 }
 
-fn logs_of(doc: &LoroDoc) -> Vec<LogEntry> {
-    let serde_json::Value::Array(items) =
-        serde_json::Value::from(doc.get_list(LOGS).get_deep_value())
-    else {
-        return Vec::new();
-    };
-    items
-        .into_iter()
-        .filter_map(|item| serde_json::from_value(item).ok())
-        .collect()
-}
-
 /// The persona the document holds.
 fn persona_of(doc: &LoroDoc) -> Option<crate::runtime::ride::self_state::PersonaState> {
     let map = doc.get_map(PERSONA_STATE);
@@ -1976,30 +1906,13 @@ fn memory_of(doc: &LoroDoc) -> Vec<crate::runtime::ride::self_state::MemoryNode>
     nodes
 }
 
-/// The cast the document holds, in its order.
-fn characters_of(doc: &LoroDoc) -> Vec<characters::Model> {
-    let serde_json::Value::Object(map) =
-        serde_json::Value::from(doc.get_map(CAST).get_deep_value())
-    else {
-        return Vec::new();
-    };
-    let mut cards: Vec<characters::Model> = map
-        .values()
-        .filter_map(|value| serde_json::from_value(value.clone()).ok())
-        .collect();
-    cards.sort_by(|left, right| {
-        (left.position, left.created_at).cmp(&(right.position, right.created_at))
-    });
-    cards
-}
-
-/// The content a prompt carries, for the row being written into; a control
-/// or a notice never is.
+/// The content a prompt carries, for the row being written into; a notice
+/// never is.
 fn content_mut(prompt: &mut super::Prompt) -> Option<&mut Vec<ContentBlock>> {
     match prompt {
         super::Prompt::Provider(prompt) => Some(&mut prompt.content),
         super::Prompt::Compaction(compaction) => Some(&mut compaction.content),
-        super::Prompt::Control(_) | super::Prompt::Notice(_) => None,
+        super::Prompt::Notice(_) => None,
     }
 }
 
@@ -2011,10 +1924,6 @@ fn write_inbox(map: &LoroMap, entry: &InboxEntry) -> Result<(), RideError> {
     map.insert("role", role_name(entry.role)).map_err(corrupt)?;
     map.insert("sent_at", entry.sent_at.to_rfc3339())
         .map_err(corrupt)?;
-    match entry.control {
-        Some(action) => map.insert("control", action.name()).map_err(corrupt)?,
-        None => map.delete("control").map_err(corrupt)?,
-    };
     match entry.taken {
         Some(at) => map.insert("taken", at.to_rfc3339()).map_err(corrupt)?,
         None => {
@@ -2062,22 +1971,10 @@ fn inbox_at(map: &LoroMap) -> Option<InboxEntry> {
         id: uuid_at(map, "id")?,
         // An entry written before the field was kept is a user's message.
         role: role_of(map).unwrap_or(Role::User),
-        control: string_at(map, "control").and_then(|name| control_named(&name)),
         content: blocks_of(map),
         sent_at: time_at(map, "sent_at")?,
         taken: time_at(map, "taken"),
         sender: map_at(map, "sender").and_then(|sender| sender_info_at(&sender)),
-    })
-}
-
-/// The control a name stands for.
-fn control_named(name: &str) -> Option<crate::agent::ControlAction> {
-    Some(match name {
-        "story_start" => crate::agent::ControlAction::StoryStart,
-        "story_continue" => crate::agent::ControlAction::StoryContinue,
-        "story_advance" => crate::agent::ControlAction::StoryAdvance,
-        "script_updated" => crate::agent::ControlAction::ScriptUpdated,
-        _ => return None,
     })
 }
 
@@ -2503,7 +2400,6 @@ mod tests {
         let entry = InboxEntry {
             id: Uuid::from_u128(7),
             role: Role::User,
-            control: None,
             content: vec![ContentBlock::Text {
                 text: "hello".into(),
             }],
@@ -2855,7 +2751,6 @@ mod tests {
         let entry = InboxEntry {
             id: Uuid::from_u128(7),
             role: Role::User,
-            control: None,
             content: vec![ContentBlock::Text {
                 text: "hello".into(),
             }],
@@ -2893,7 +2788,6 @@ mod tests {
         let entry = InboxEntry {
             id: Uuid::now_v7(),
             role: Role::User,
-            control: None,
             content: vec![ContentBlock::Text {
                 text: "off it goes".into(),
             }],
@@ -2925,7 +2819,6 @@ mod tests {
         let entry = InboxEntry {
             id: Uuid::from_u128(7),
             role: Role::User,
-            control: None,
             content: vec![ContentBlock::Text {
                 text: "hello".into(),
             }],
@@ -2972,7 +2865,6 @@ mod tests {
         let first = InboxEntry {
             id: Uuid::from_u128(7),
             role: Role::User,
-            control: None,
             content: vec![ContentBlock::Text {
                 text: "first".into(),
             }],
@@ -2983,7 +2875,6 @@ mod tests {
         let second = InboxEntry {
             id: Uuid::from_u128(8),
             role: Role::User,
-            control: None,
             content: vec![ContentBlock::Text {
                 text: "second".into(),
             }],
@@ -3026,7 +2917,6 @@ mod tests {
         let first = InboxEntry {
             id: Uuid::from_u128(7),
             role: Role::User,
-            control: None,
             content: vec![ContentBlock::Text {
                 text: "first".into(),
             }],
@@ -3037,7 +2927,6 @@ mod tests {
         let second = InboxEntry {
             id: Uuid::from_u128(8),
             role: Role::User,
-            control: None,
             content: vec![ContentBlock::Text {
                 text: "second".into(),
             }],

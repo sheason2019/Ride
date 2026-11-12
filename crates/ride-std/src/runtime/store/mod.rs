@@ -1,6 +1,5 @@
-//! What a workspace keeps on disk: one directory per agent and per Story,
-//! a JSON document for the row each one is, and JSON lines for the events
-//! written about it.
+//! What a workspace keeps on disk: one directory per agent, a JSON document
+//! for its row, and JSON lines for the events written about it.
 //!
 //! Every write replaces a file whole (through a temporary file and a rename)
 //! or appends one line; every operation holds one workspace-wide lock, so a
@@ -24,15 +23,8 @@ use tokio::sync::Mutex;
 pub const AGENT: &str = "agent.json";
 /// The directory an agent's sub-agents keep their files in.
 pub const SUB_AGENTS: &str = "sub-agent";
-/// A Story's row, inside its directory.
-pub const STORY: &str = "story.json";
 /// Where an agent's persona versions are appended.
 /// Where an agent's memory changes are appended.
-/// Where a Narrator's cast changes are appended.
-
-/// Where a Narrator's Story-level log entries are appended.
-
-/// Where a Narrator's per-character log entries are appended.
 
 /// What a listing of a directory's sub-directories was at the look it was
 /// taken: the directory's own modification time is what every create, remove
@@ -95,21 +87,8 @@ impl Store {
         self.agents().join(id)
     }
 
-    /// Where a Story's Narrator saves keep their files.
-    pub fn saves(&self, story_id: &str) -> PathBuf {
-        self.story(story_id).join("saves")
-    }
-
-    /// Where Narrator `narrator_id` keeps its files: its row, its
-    /// conversation, its cast and its logs, inside the Story it plays.
-    pub fn save(&self, story_id: &str, narrator_id: &str) -> PathBuf {
-        self.saves(story_id).join(narrator_id)
-    }
-
-    /// Where agent `id` keeps its files, whichever kind it is: under
-    /// `agents/` for an ordinary agent, under the Story it plays for a
-    /// Narrator save, or under the agent that delegated it, in that agent's
-    /// `sub-agent/` directory.
+    /// Where agent `id` keeps its files: under `agents/`, or under the agent
+    /// that delegated it, in that agent's `sub-agent/` directory.
     pub async fn agent_home(&self, id: &str) -> Result<Option<PathBuf>, RideError> {
         // The ordinary case first: the agent sits under `agents/` by its own
         // name, one stat away, where the walk below reads a listing a level.
@@ -125,22 +104,13 @@ impl Store {
         if let Some(home) = self.find_home(&self.agents(), id).await? {
             return Ok(Some(home));
         }
-        for story in self.dirs(&self.stories()).await? {
-            if let Some(home) = self.find_home(&story.join("saves"), id).await? {
-                return Ok(Some(home));
-            }
-        }
         Ok(None)
     }
 
-    /// Every agent row, oldest first: ordinary agents, their sub-agents, and
-    /// Narrator saves with theirs.
+    /// Every agent row, oldest first: agents and their sub-agents.
     pub async fn agent_rows(&self) -> Result<Vec<agents::Model>, RideError> {
         let mut rows = Vec::new();
-        let mut homes = self.homes_in(&self.agents()).await?;
-        for story in self.dirs(&self.stories()).await? {
-            homes.extend(self.homes_in(&story.join("saves")).await?);
-        }
+        let homes = self.homes_in(&self.agents()).await?;
         for dir in homes {
             if let Some(row) = self.read::<agents::Model>(&dir.join(AGENT)).await? {
                 rows.push(row);
@@ -186,15 +156,6 @@ impl Store {
     fn plain(id: &str) -> bool {
         let mut parts = Path::new(id).components();
         matches!(parts.next(), Some(std::path::Component::Normal(_))) && parts.next().is_none()
-    }
-
-    /// The directory every Story's files sit under.
-    pub fn stories(&self) -> PathBuf {
-        self.root.join("stories")
-    }
-
-    pub fn story(&self, id: &str) -> PathBuf {
-        self.stories().join(id)
     }
 
     /// The document at `path`, or none when there is no file.

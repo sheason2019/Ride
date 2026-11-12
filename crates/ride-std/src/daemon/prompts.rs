@@ -12,7 +12,7 @@ use crate::daemon::cache::Cache;
 use crate::daemon::http::{ApiError, ServeError, Session, SseStream};
 use crate::daemon::media::MediaStat as AssetStat;
 use crate::runtime::store::model::prompts;
-use crate::runtime::{ControlAction, Conversation, InboxItem, Prompt, Ride, RideError};
+use crate::runtime::{Conversation, InboxItem, Prompt, Ride, RideError};
 use base64::Engine;
 use chrono::Utc;
 use futures::stream::BoxStream;
@@ -144,10 +144,9 @@ async fn consume_inbox(
 /// stands — the entry stays in the document, and the next pass tries again.
 ///
 /// What the entry is decides what the agent is handed: a user's words as a
-/// prompt, a control as the control it names, an answer as the tool result
-/// the run is waiting on. The role is the whole of the distinction, and the
-/// document keeps one list for all of it because all of it is one thing — a
-/// turn the agent has not read yet.
+/// prompt, an answer as the tool result the run is waiting on. The role is
+/// the whole of the distinction, and the document keeps one list for all of
+/// it because all of it is one thing — a turn the agent has not read yet.
 async fn take_in(
     workspace: &Arc<Ride>,
     agent_id: &str,
@@ -161,12 +160,7 @@ async fn take_in(
         return true;
     }
     let item = match entry.role {
-        // A control is not a message: it says what the host asks, and its
-        // blocks are the words the model reads in place of a user's.
-        crate::ai::Role::User => match entry.control {
-            Some(action) => crate::runtime::InboxItem::Control(action),
-            None => crate::runtime::InboxItem::Prompt(entry.content.clone()),
-        },
+        crate::ai::Role::User => crate::runtime::InboxItem::Prompt(entry.content.clone()),
         role => {
             eprintln!("warning: inbox entry {id} of {agent_id} asks as {role:?}");
             let _ = agent.history().inbox_remove(&id).await;
@@ -177,7 +171,6 @@ async fn take_in(
         crate::runtime::InboxItem::Prompt(content) => {
             crate::runtime::InboxItem::Prompt(workspace.externalize_images(agent_id, content).await)
         }
-        other => other,
     };
     match agent.send_as(content, entry.sender.clone(), entry.id).await {
         // Taken in: the entry waits for the `TookIn` its send brings, and
@@ -557,19 +550,6 @@ impl Replica {
             .cloned()
             .collect()
     }
-
-    /// One page of the save's log, newest first, from the copy held.
-    fn logs(&self, filter: &crate::runtime::LogFilter) -> crate::runtime::LogPage {
-        crate::runtime::log_page(self.view.logs(), filter)
-    }
-
-    /// A character card from the copy held.
-    fn character(&self, id: &str) -> Option<crate::runtime::store::model::characters::Model> {
-        self.view
-            .characters()
-            .into_iter()
-            .find(|card| card.id == id)
-    }
 }
 
 /// What a message carries, with its pictures kept as files and named by the
@@ -775,7 +755,7 @@ pub struct LiveData {
     pub inbox: Vec<crate::daemon::view::InboxLine>,
     /// Whether a run is in flight.
     pub busy: bool,
-    /// Whether the conversation has a row already: a Story's stage.
+    /// Whether the conversation has a row already.
     pub started: bool,
     /// The slash catalog a screen offers, as one menu.
     pub menu: crate::daemon::commands::Menu,
@@ -953,30 +933,6 @@ impl Prompts {
         Ok(landed)
     }
 
-    /// One page of the save's log, newest first, read from this client's copy.
-    pub async fn logs(
-        &self,
-        narrator_id: &str,
-        filter: &crate::runtime::LogFilter,
-    ) -> Result<crate::runtime::LogPage, ApiError> {
-        self.ensure(narrator_id).await?;
-        self.on_copy(narrator_id, |replica| Ok(replica.logs(filter)))
-    }
-
-    /// The character card `character` of the save, from this client's copy.
-    pub async fn character(
-        &self,
-        narrator_id: &str,
-        character: &str,
-    ) -> Result<crate::runtime::store::model::characters::Model, ApiError> {
-        self.ensure(narrator_id).await?;
-        self.on_copy(narrator_id, |replica| {
-            replica
-                .character(character)
-                .ok_or_else(|| ApiError::Other(format!("unknown character `{character}`")))
-        })
-    }
-
     /// What a media file this client keeps came to, read once: the file is
     /// opened for its size, its pixels and its type the first time a row draws
     /// it, and every frame after that takes the answer already here.
@@ -1088,7 +1044,6 @@ impl Prompts {
         replica: &Replica,
         agent: &str,
         index: usize,
-        avatars: &HashMap<String, String>,
     ) -> Option<crate::daemon::view::ChatRow> {
         // The row at the place the screen draws it at: one record read from
         // the document this copy holds, and the number of rows beside it.
@@ -1109,7 +1064,7 @@ impl Prompts {
         let kinds = self.held_kinds(agent, &paths);
         let (record, _) = records.split_first()?;
         Some(crate::daemon::view::row(
-            record, &answers, index, len, &sizes, &kinds, avatars,
+            record, &answers, index, len, &sizes, &kinds,
         ))
     }
 
@@ -1232,7 +1187,6 @@ impl Prompts {
         crate::runtime::InboxEntry {
             id: Uuid::new_v4(),
             role,
-            control: None,
             content,
             sent_at: chrono::Utc::now(),
             taken: None,
@@ -1315,19 +1269,6 @@ impl Prompts {
         // The document carries it: a wish is a write like any other, and what
         // the daemon makes of it comes back the way a state always does.
         self.send_doc_update(agent_id);
-        Ok(())
-    }
-
-    /// A control to the agent: the words the model reads in place of a
-    /// user's, and the move a screen shows. It is a turn like any other, so
-    /// it waits in the inbox the way a message does.
-    pub async fn control(&self, agent_id: &str, action: ControlAction) -> Result<(), ApiError> {
-        let mut entry = self.entry(
-            crate::ai::Role::User,
-            crate::runtime::narrator_control(action).content,
-        );
-        entry.control = Some(action);
-        self.ask_with_turn(agent_id, entry).await?;
         Ok(())
     }
 

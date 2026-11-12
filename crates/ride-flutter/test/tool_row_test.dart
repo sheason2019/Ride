@@ -25,54 +25,8 @@ Future<void> _pump(
 }
 
 void main() {
-  testWidgets('a script change names the script, not JSON', (tester) async {
-    await _pump(tester, {
-      'kind': 'tool',
-      'name': 'story',
-      'verb': 'script-update',
-      'category': 'plain',
-      'target': 'Ashfall',
-      'arguments': '{\n  "action": "write"\n}',
-    });
 
-    expect(find.text('Script updated'), findsOneWidget);
-    expect(find.text('Ashfall'), findsOneWidget);
-    expect(find.text('story'), findsNothing);
-  });
 
-  testWidgets('a cast update names the character and its images', (
-    tester,
-  ) async {
-    await _pump(tester, {
-      'kind': 'tool',
-      'name': 'cast',
-      'verb': 'cast-add',
-      'category': 'story',
-      'target': 'Ash',
-      'reference_images': 2,
-    });
-
-    expect(find.text('Character added'), findsOneWidget);
-    expect(find.text('Ash'), findsOneWidget);
-    expect(find.text('2 reference images'), findsOneWidget);
-    expect(find.byType(Card), findsNothing);
-  });
-
-  testWidgets('a log entry shows its kind and title on one line', (
-    tester,
-  ) async {
-    await _pump(tester, {
-      'kind': 'tool',
-      'name': 'log',
-      'verb': 'log-add',
-      'category': 'story',
-      'tag': 'beat',
-      'target': 'The crystal vein',
-    });
-
-    expect(find.text('Development logged'), findsOneWidget);
-    expect(find.text('Beat · The crystal vein'), findsOneWidget);
-  });
 
   testWidgets('other tools keep a friendly line with their summary', (
     tester,
@@ -134,31 +88,7 @@ void main() {
     expect(find.text('asset:avatars/fifi.png'), findsOneWidget);
   });
 
-  testWidgets('a cast update names the character it saved', (tester) async {
-    await _pump(tester, {
-      'kind': 'tool',
-      'name': 'cast',
-      'verb': 'cast-update',
-      'category': 'story',
-      'target': 'Ash',
-    });
 
-    expect(find.text('Character updated'), findsOneWidget);
-    expect(find.text('Ash'), findsOneWidget);
-  });
-
-  testWidgets('publishing a story reads as its own action', (tester) async {
-    await _pump(tester, {
-      'kind': 'tool',
-      'name': 'story',
-      'verb': 'script-publish',
-      'category': 'plain',
-      'target': 'Ashfall',
-    });
-
-    expect(find.text('Story published'), findsOneWidget);
-    expect(find.text('Ashfall'), findsOneWidget);
-  });
 
   testWidgets('a returned call shows how long it took', (tester) async {
     await _pump(tester, {
@@ -288,14 +218,14 @@ void main() {
   ) async {
     await _pump(tester, {
       'kind': 'tool',
-      'name': 'cast',
-      'verb': 'cast-update',
-      'category': 'story',
-      'target': 'Ash',
+      'name': 'read',
+      'verb': 'read',
+      'category': 'plain',
+      'target': 'a.txt',
       'unfinished': true,
     });
 
-    expect(find.text('Character updated'), findsOneWidget);
+    expect(find.text('Read file'), findsOneWidget);
     expect(find.text('unfinished'), findsOneWidget);
     expect(find.byType(ProgressRing), findsNothing);
   });
@@ -368,8 +298,8 @@ void main() {
   ) async {
     await _pump(tester, {
       'kind': 'tool',
-      'name': 'casts',
-      'verb': 'cast-list',
+      'name': 'read',
+      'verb': 'read',
       'category': 'plain',
       'output': 'Ash · Fifi',
     }, open: true);

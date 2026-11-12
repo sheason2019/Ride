@@ -3,10 +3,15 @@
 //! back what a discarded answer wrote, and a fork carries what it can reach.
 
 use crate::agent::Answer;
+use crate::ai::{ContentBlock, ImageSource, Role};
+use crate::runtime::agent_runtime::{AgentRuntime, Prompt};
+use crate::runtime::ride::Ride;
 use crate::runtime::ride::self_state::{
     MEMORY_DIR, MEMORY_LOG, MemoryNode, memory_children, memory_find, memory_path,
 };
 use crate::runtime::tools::{Context, ToolEvent, TypedTool, json, once};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use futures::stream::BoxStream;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -57,9 +62,9 @@ impl TypedTool for Persona {
                 (Some(asset), None) => Some(ride.set_avatar(&self.0.agent_id, &asset).await?),
                 (None, Some(index)) => {
                     let runtime = self.0.runtime().await?;
-                    let picked = super::characters::picked_images(&runtime, &[index]).await?;
+                    let picked = picked_images(&runtime, &[index]).await?;
                     let owner = self.0.owner().await?;
-                    let asset = super::characters::store_media(&ride, &owner, picked, "avatar")
+                    let asset = store_media(&ride, &owner, picked, "avatar")
                         .await?
                         .into_iter()
                         .next()
@@ -167,14 +172,14 @@ impl TypedTool for Memory {
         - 同名同父的节点会被更新（`log` 同名即追加改写），不是重复创建。\n\
         - `tree`/`search`/`read` 看已有的；`move` 改父（`node` + `parent`）；`forget` 删除。\n\
         - `record` 读 [record:UUID] 引用的原始提示词，只在核对引用细节时用。\n\
-        Narrator 和 sub-agent 没有记忆树，只用 `record`。只记值得以后回看的事件与结论，\
+        sub-agent 没有记忆树，只用 `record`。只记值得以后回看的事件与结论，\
         不记过程噪音。";
     type Input = MemoryInput;
 
     fn execute(&self, input: MemoryInput) -> BoxStream<'_, ToolEvent> {
         once(async move {
             let ride = self.0.ride()?;
-            let personal = !self.0.narrator && !self.0.subagent;
+            let personal = !self.0.subagent;
             match input.action {
                 MemoryAction::Record => {
                     let record = input
@@ -418,4 +423,117 @@ fn node_json(nodes: &[MemoryNode], id: &str) -> Answer {
             "name": node.name,
         }
     }))
+}
+
+/// Writes picked data URLs into the owner's media directory, so cards and the
+/// script hold handles instead of full images; a handle is kept as it is.
+pub(super) async fn store_media(
+    ride: &Ride,
+    owner: &str,
+    urls: Vec<String>,
+    kind: &str,
+) -> Result<Vec<String>, String> {
+    let mut stored = Vec::with_capacity(urls.len());
+    for url in urls {
+        if url.starts_with("asset:") {
+            stored.push(url);
+            continue;
+        }
+        let Some((media_type, bytes)) = data_url(&url) else {
+            stored.push(url);
+            continue;
+        };
+        let ext = match media_type {
+            "image/png" => "png",
+            "image/jpeg" => "jpg",
+            "image/webp" => "webp",
+            "image/gif" => "gif",
+            _ => {
+                stored.push(url);
+                continue;
+            }
+        };
+        let folder = if kind == "avatar" {
+            "avatars"
+        } else {
+            "attachments"
+        };
+        let relative = format!("{folder}/{}.{ext}", Uuid::new_v4());
+        ride.media_write(owner, &relative, &bytes)
+            .await
+            .map_err(|err| err.to_string())?;
+        stored.push(format!("asset:{relative}"));
+    }
+    Ok(stored)
+}
+
+/// The images `picks` names from the thread's latest message that carried
+/// any, as stored.
+pub(super) async fn picked_images(
+    runtime: &AgentRuntime,
+    picks: &[usize],
+) -> Result<Vec<String>, String> {
+    if picks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let images = latest_images(runtime).await?;
+    if images.is_empty() {
+        return Err("the user has not sent an image to attach".into());
+    }
+    picks
+        .iter()
+        .map(|&at| {
+            images.get(at).cloned().ok_or_else(|| {
+                format!(
+                    "image index {at} is out of range: the latest image message has {} image(s)",
+                    images.len()
+                )
+            })
+        })
+        .collect()
+}
+
+/// How far back a thread looks for the message that carried the images it is
+/// asked to attach.
+const LATEST_IMAGES_PAGE: u32 = 50;
+
+/// The images of the most recent user message that carried any, as stored.
+async fn latest_images(runtime: &AgentRuntime) -> Result<Vec<String>, String> {
+    let page = runtime
+        .history()
+        .page(None, LATEST_IMAGES_PAGE)
+        .await
+        .map_err(|err| err.to_string())?;
+    Ok(page
+        .iter()
+        .rev()
+        .filter(|row| row.sender.is_some())
+        .filter_map(|row| match &row.prompt {
+            Prompt::Provider(prompt) if prompt.role == Role::User => Some(&prompt.content),
+            _ => None,
+        })
+        .map(|content| content.iter().filter_map(image_url).collect::<Vec<_>>())
+        .find(|images| !images.is_empty())
+        .unwrap_or_default())
+}
+
+/// One image block as the URL a card keeps.
+fn image_url(block: &ContentBlock) -> Option<String> {
+    match block {
+        ContentBlock::Image {
+            source: ImageSource::Base64 { media_type, data },
+        } => Some(format!("data:{media_type};base64,{data}")),
+        ContentBlock::Image {
+            source: ImageSource::Url { url },
+        } => Some(url.clone()),
+        _ => None,
+    }
+}
+
+/// The media type and bytes of a base64 data URL.
+fn data_url(url: &str) -> Option<(&str, Vec<u8>)> {
+    let rest = url.strip_prefix("data:")?;
+    let (meta, data) = rest.split_once(',')?;
+    let media_type = meta.strip_suffix(";base64")?;
+    Some((media_type, STANDARD.decode(data).ok()?))
 }

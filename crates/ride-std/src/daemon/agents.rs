@@ -465,7 +465,7 @@ pub(crate) async fn ws_changes(
 async fn change(workspace: &Ride, id: String) -> Option<AgentChange> {
     let read = async {
         let record = workspace.agent(&id).await?.record().await?;
-        if record.parent_id.is_some() || record.is_narrator() {
+        if record.parent_id.is_some() {
             return Ok(None);
         }
         Ok(Some(AgentInfo::read(workspace, record).await?))

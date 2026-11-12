@@ -13,7 +13,6 @@ pub mod inbox;
 pub mod loader;
 pub mod markdown;
 pub mod model_selector;
-pub mod narrator_picker;
 pub mod paste_burst;
 pub mod resource_monitor;
 pub mod session;

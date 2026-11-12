@@ -24,7 +24,6 @@ class Ride extends ChangeNotifier {
       final prefs = (jsonDecode(rust.loadPrefs()) as Map)
           .cast<String, dynamic>();
       sidebarShown = prefs['sidebar'] != 'hidden';
-      sidebarMode = prefs['sidebar_mode'] == 'stories' ? 'stories' : 'agents';
       themeMode = switch (prefs['theme']) {
         'light' => 'light',
         'dark' => 'dark',
@@ -67,15 +66,6 @@ class Ride extends ChangeNotifier {
 
   List<Map<String, dynamic>> agents = [];
 
-  /// Narrator saves: the conversations a Story's playthrough holds.
-  List<Map<String, dynamic>> narrators = [];
-
-  /// Published Stories, newest first: what the Stories sidebar lists.
-  List<Map<String, dynamic>> stories = [];
-
-  /// Bumped whenever the Narrator list changes, so a Story's logs can refetch
-  /// its first page after the daemon reports a change.
-  int narratorRevision = 0;
   List<Map<String, dynamic>> models = [];
 
   /// Whether the daemon's model list has arrived; an empty list before then
@@ -91,7 +81,7 @@ class Ride extends ChangeNotifier {
   /// listings do not carry sub-agents, so the screen reads this one.
   Map<String, dynamic>? subAgent;
 
-  /// Whether the conversation has a row: what a Story’s stage reads.
+  /// Whether the conversation has a row.
   bool started = false;
 
   /// The rows the copy this client holds lists. The list itself lives in the
@@ -189,7 +179,6 @@ class Ride extends ChangeNotifier {
 
   /// What the window remembers between runs, as the Rust GUI keeps it.
   bool sidebarShown = true;
-  String sidebarMode = 'agents';
 
   /// The narrow layout's drawer: transient, never persisted.
   bool drawerShown = false;
@@ -244,12 +233,6 @@ class Ride extends ChangeNotifier {
     if (!drawerShown) return;
     drawerShown = false;
     notifyListeners();
-  }
-
-  rust.Failure? setSidebarMode(String mode) {
-    sidebarMode = mode;
-    notifyListeners();
-    return _save('sidebar_mode', mode);
   }
 
   rust.Failure? setThemeMode(String mode) {
@@ -399,9 +382,6 @@ class Ride extends ChangeNotifier {
     _drafts.clear();
     _draftAttachments.clear();
     agents = [];
-    narrators = [];
-    stories = [];
-    narratorRevision = 0;
     models = [];
     modelsReady = false;
     menu = [];
@@ -455,13 +435,6 @@ class Ride extends ChangeNotifier {
         .whereType<Map>()
         .map((issue) => issue.cast<String, dynamic>())
         .toList();
-  }
-
-  /// The kinds a log entry of `scope` may have, from the domain.
-  List<String> logKinds(String scope) {
-    final gui = _gui;
-    if (gui == null) return const [];
-    return gui.logKinds(scope: scope);
   }
 
   /// Stops the selected agent's run, beside a question or a turn; answers
@@ -528,12 +501,6 @@ class Ride extends ChangeNotifier {
     final raw = await gui.send(command: jsonEncode(command));
     if (raw.isEmpty) return {};
     return (jsonDecode(raw) as Map).cast<String, dynamic>();
-  }
-
-  /// Story [id]'s full bundle, as the daemon exported it: the client writes
-  /// the file, so an export always lands on this device.
-  Future<Uint8List> exportStory(String id) async {
-    return _liveGui().exportStory(id: id);
   }
 
   /// Agent [id]'s full bundle, as the daemon exported it.
@@ -715,7 +682,7 @@ class Ride extends ChangeNotifier {
     }
   }
 
-  /// Selects [id]: an agent or a Story's Narrator.
+  /// Selects agent [id].
   void select(String id) {
     if (selected == id) return;
     subAgent = null;
@@ -895,11 +862,6 @@ class Ride extends ChangeNotifier {
     switch (event['type']) {
       case 'agents':
         agents = _list(event['data']);
-      case 'narrators':
-        narrators = _list(event['data']);
-        narratorRevision++;
-      case 'stories':
-        stories = _list(event['data']);
       case 'models':
         models = _list(event['data']);
         modelsReady = true;
@@ -1015,52 +977,10 @@ class Ride extends ChangeNotifier {
     for (final agent in agents) {
       if (agent['id'] == id) return agent;
     }
-    for (final narrator in narrators) {
-      if (narrator['id'] == id) return narrator;
-    }
     final sub = subAgent;
     if (sub != null && sub['id'] == id) return sub;
     return null;
   }
-
-  Map<String, dynamic>? storyOf(String id) {
-    for (final story in stories) {
-      if (story['id'] == id) return story;
-    }
-    return null;
-  }
-
-  /// The Stories as the sidebar reads them: the most recently played first,
-  /// then by when the Story was published. The order is composed here, at
-  /// read time, because the Story stream carries no save activity; both
-  /// timestamps are the domain's.
-  List<Map<String, dynamic>> get storiesByActivity {
-    final played = <String, DateTime>{};
-    for (final narrator in narrators) {
-      final storyId = '${narrator['story_id'] ?? ''}';
-      if (storyId.isEmpty) continue;
-      final at = seenAt(narrator);
-      final known = played[storyId];
-      if (known == null || at.isAfter(known)) played[storyId] = at;
-    }
-    final ordered = [...stories];
-    ordered.sort((a, b) {
-      final at = played['${a['id']}'] ?? seenAt(a);
-      final bt = played['${b['id']}'] ?? seenAt(b);
-      return bt.compareTo(at);
-    });
-    return ordered;
-  }
-
-  /// Every Narrator save the Story `storyId` holds, as the domain lists
-  /// them: the most recently active first.
-  List<Map<String, dynamic>> narratorsOf(String storyId) => narrators
-      .where((row) => row['story_id'] == storyId)
-      .toList(growable: false);
-
-  /// Whether the open conversation is a save of the Story `storyId`.
-  bool isPlaying(String storyId) =>
-      recordOf(selected ?? '')?['story_id'] == storyId;
 
   /// When the domain says the row last did something: every listing row
   /// names one.

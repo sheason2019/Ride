@@ -82,25 +82,14 @@ impl Ride {
     /// The agent named `name`, if there is one.
     pub async fn agent_named(&self, name: &str) -> Result<Option<agents::Model>, RideError> {
         Ok(self
-            .all_agents()
+            .agents()
             .await?
             .into_iter()
             .find(|agent| agent.name == name))
     }
 
-    /// Every ordinary agent, in the order they were created. Narrators are
-    /// agents too, but they are listed through their own view.
+    /// Every agent, in the order they were created.
     pub async fn agents(&self) -> Result<Vec<agents::Model>, RideError> {
-        Ok(self
-            .all_agents()
-            .await?
-            .into_iter()
-            .filter(|agent| agent.role == agents::AGENT_ROLE)
-            .collect())
-    }
-
-    /// Every agent row, Narrators included.
-    pub(crate) async fn all_agents(&self) -> Result<Vec<agents::Model>, RideError> {
         self.store.agent_rows().await
     }
 
@@ -137,17 +126,8 @@ impl Ride {
     }
 
     /// Deletes an agent and its sub-agents, and returns every id deleted. A
-    /// loop in flight is stopped first. A Narrator is deleted through its
-    /// save's own path, so its cast and logs go with it.
+    /// loop in flight is stopped first.
     pub async fn delete_agent(&self, id: &str) -> Result<Vec<String>, RideError> {
-        if self
-            .agent_record(id)
-            .await
-            .is_ok_and(|record| record.is_narrator())
-        {
-            Box::pin(self.delete_narrator(id)).await?;
-            return Ok(vec![id.to_string()]);
-        }
         let family = self.family(id).await?;
         // One at a time per agent: a delete and an open of the same agent
         // take turns, so nothing is made again for a directory on its way
@@ -179,7 +159,7 @@ impl Ride {
 
     /// Agent `id` and its sub-agents, all the way down.
     async fn family(&self, id: &str) -> Result<Vec<String>, RideError> {
-        let all = self.all_agents().await?;
+        let all = self.agents().await?;
         if !all.iter().any(|agent| agent.id == id) {
             return Err(RideError::UnknownAgent { id: id.to_string() });
         }
@@ -196,7 +176,7 @@ impl Ride {
     }
 
     /// Drops everything agent `id` keeps of its own: its row, its
-    /// conversation, its persona, memory, cast and logs.
+    /// conversation, its persona and its memory.
     pub(crate) async fn remove_agent_files(&self, id: &str) {
         if let Ok(Some(home)) = self.store.agent_home(id).await {
             let _ = self.store.remove_dir(&home).await;
@@ -227,9 +207,6 @@ impl Ride {
             parent_id: parent.map(str::to_string),
             description: None,
             avatar: None,
-            role: agents::AGENT_ROLE.to_string(),
-            story_id: None,
-            archived: false,
         };
         let home = self.home_for(&record.id, parent).await?;
         self.store.write(&home.join(AGENT), &record).await?;

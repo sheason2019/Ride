@@ -10,18 +10,16 @@ use crate::ai::{ApiType, ContentBlock, Effort, ImageSource, Role};
 use crate::daemon::agents::{AgentInfo, ModelEntry, state_label, time_label, token_count};
 use crate::daemon::commands::Menu;
 use crate::daemon::http::{ApiError, Failure};
-use crate::daemon::narrators::NarratorInfo;
 use crate::daemon::prompts::Replica;
 use crate::daemon::{DaemonClient, RidePaths, view};
 use crate::runtime::store::model::prompts;
 use crate::runtime::{
-    ControlAction, Conversation, InboxEntry, InboxItem, LogFilter, LogKind, LogScope, Prompt,
-    RideConfig, RideConfigPatch, State, Status, content_path, is_safe_relative, prompt_blocks,
-    slash,
+    Conversation, InboxEntry, InboxItem, Prompt, RideConfig, RideConfigPatch, State, Status,
+    content_path, is_safe_relative, prompt_blocks, slash,
 };
 use crate::{
-    AgentView, AttachmentInput, BusError, Frame, InboxLine, ModelView, NarratorView, RowSlot,
-    WithdrawnView, wit_stream,
+    AgentView, AttachmentInput, BusError, Frame, InboxLine, ModelView, RowSlot, WithdrawnView,
+    wit_stream,
 };
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -104,19 +102,6 @@ fn to_agent_view(info: &AgentInfo) -> AgentView {
     }
 }
 
-fn to_narrator_view(info: &NarratorInfo) -> NarratorView {
-    NarratorView {
-        id: info.record.id.clone(),
-        name: info.record.name.clone(),
-        story_id: info.record.story_id.clone(),
-        model: info.record.model.clone(),
-        description: info.description().map(str::to_string),
-        state_label: info.state_label().to_string(),
-        status_label: info.status_label.clone(),
-        busy: info.busy,
-    }
-}
-
 fn to_model_view(entry: &ModelEntry) -> ModelView {
     ModelView {
         name: entry.name.clone(),
@@ -150,13 +135,7 @@ fn compute_slot(
         && results.iter().all(|r| r.ended_at.is_some())
         && view::record_calls(&record).len() <= results.len();
     let row = if let Some(client) = client {
-        let narrators = client.narrator_list();
-        let held_narrators = narrators.borrow();
-        let avatars =
-            view::conversation_avatars(agent_id, held_narrators.as_deref()).unwrap_or_default();
-        client
-            .prompts
-            .row_view(replica, agent_id, index, &avatars)?
+        client.prompts.row_view(replica, agent_id, index)?
     } else {
         let answers = view::answers(results.iter());
         view::row(
@@ -164,7 +143,6 @@ fn compute_slot(
             &answers,
             index,
             total,
-            &HashMap::new(),
             &HashMap::new(),
             &HashMap::new(),
         )
@@ -181,7 +159,8 @@ fn unpacked_withdrawn(item: InboxItem) -> WithdrawnView {
     let inbox_json = serde_json::to_string(&line).unwrap_or_else(|_| "null".into());
     let text = line.text;
     let mut images = Vec::new();
-    if let InboxItem::Prompt(content) = item {
+    let InboxItem::Prompt(content) = item;
+    {
         for block in content {
             if let ContentBlock::Image {
                 source: ImageSource::Base64 { media_type, data },
@@ -269,12 +248,6 @@ pub async fn handle_call(target: String, input: Frame) -> Result<Frame, BusError
             let issues =
                 serde_json::to_string(&config.issues()).map_err(|e| invalid_err(e.to_string()))?;
             Ok(Frame::new("client.config_issues", issues.into_bytes()))
-        }
-        "client.log_kinds" => {
-            let kinds = LogScope::kinds_for(&input.head)
-                .ok_or_else(|| invalid_err(format!("unknown log scope `{}`", input.head)))?;
-            let list: Vec<&'static str> = kinds.into_iter().map(|k| k.as_str()).collect();
-            Frame::json("client.log_kinds", &list)
         }
         "client.is_safe_relative" => Ok(Frame::new(
             if is_safe_relative(&input.head) {
@@ -409,14 +382,6 @@ pub async fn handle_call(target: String, input: Frame) -> Result<Frame, BusError
                 .map_err(from_api_err)?;
             Ok(Frame::new("client.media_read", bytes))
         }
-        "client.export_story" => {
-            let bytes = current_client()?
-                .stories
-                .export(&input.head)
-                .await
-                .map_err(from_api_err)?;
-            Ok(Frame::new("client.export_story", bytes))
-        }
         "client.export_agent" => {
             let bytes = current_client()?
                 .agents
@@ -483,8 +448,6 @@ fn open_client_watch() -> Result<wit_bindgen::StreamReader<Result<Frame, BusErro
     let client = current_client()?;
     let (mut writer, reader) = wit_stream::new::<Result<Frame, BusError>>();
     let mut agents = client.agent_list();
-    let mut stories = client.story_list();
-    let mut narrators = client.narrator_list();
     let mut models = client.models();
     let mut resources = client.resources();
     let mut errors = client.errors();
@@ -496,18 +459,6 @@ fn open_client_watch() -> Result<wit_bindgen::StreamReader<Result<Frame, BusErro
         let init_agents = agents.borrow_and_update().clone();
         if let Some(list) = init_agents
             && write_agents(&mut writer, &list).await.is_err()
-        {
-            return;
-        }
-        let init_stories = stories.borrow_and_update().clone();
-        if let Some(list) = init_stories
-            && write_json(&mut writer, "stories", &list).await.is_err()
-        {
-            return;
-        }
-        let init_narrators = narrators.borrow_and_update().clone();
-        if let Some(list) = init_narrators
-            && write_narrators(&mut writer, &list).await.is_err()
         {
             return;
         }
@@ -524,22 +475,6 @@ fn open_client_watch() -> Result<wit_bindgen::StreamReader<Result<Frame, BusErro
                     let held = agents.borrow_and_update().clone();
                     if let Some(list) = held
                         && write_agents(&mut writer, &list).await.is_err()
-                    {
-                        break;
-                    }
-                }
-                Ok(()) = stories.changed() => {
-                    let held = stories.borrow_and_update().clone();
-                    if let Some(list) = held
-                        && write_json(&mut writer, "stories", &list).await.is_err()
-                    {
-                        break;
-                    }
-                }
-                Ok(()) = narrators.changed() => {
-                    let held = narrators.borrow_and_update().clone();
-                    if let Some(list) = held
-                        && write_narrators(&mut writer, &list).await.is_err()
                     {
                         break;
                     }
@@ -656,14 +591,6 @@ async fn write_agents(
 ) -> Result<(), ()> {
     let views: Vec<AgentView> = list.iter().map(to_agent_view).collect();
     write_json(writer, "agents", &json!({ "views": views, "raw": list })).await
-}
-
-async fn write_narrators(
-    writer: &mut wit_bindgen::StreamWriter<Result<Frame, BusError>>,
-    list: &[NarratorInfo],
-) -> Result<(), ()> {
-    let views: Vec<NarratorView> = list.iter().map(to_narrator_view).collect();
-    write_json(writer, "narrators", &json!({ "views": views, "raw": list })).await
 }
 
 async fn write_models(
@@ -784,17 +711,6 @@ async fn handle_command(command: Value) -> Result<String, BusError> {
                 .map_err(from_api_err)?;
             Ok("{}".into())
         }
-        "control" => {
-            let id = req_str(&command, "agent_id")?;
-            let action: ControlAction = serde_json::from_value(command["action"].clone())
-                .map_err(|e| invalid_err(e.to_string()))?;
-            client
-                .prompts
-                .control(id, action)
-                .await
-                .map_err(from_api_err)?;
-            Ok("{}".into())
-        }
         "slash" => {
             let id = req_str(&command, "agent_id")?;
             let line = req_str(&command, "line")?;
@@ -896,84 +812,10 @@ async fn handle_command(command: Value) -> Result<String, BusError> {
             let deleted = client.agents.delete(id).await.map_err(from_api_err)?;
             Ok(serde_json::to_string(&deleted).unwrap_or_else(|_| "[]".into()))
         }
-        "start_save" => {
-            let story = req_str(&command, "story")?;
-            let model = command["model"].as_str();
-            let id = client
-                .start_save(story, model)
-                .await
-                .map_err(from_api_err)?;
-            Ok(json!({ "id": id }).to_string())
-        }
-        "start_narrator" => {
-            let story = req_str(&command, "story")?;
-            let model = command["model"].as_str();
-            let info = client
-                .stories
-                .start_narrator(story, model)
-                .await
-                .map_err(from_api_err)?;
-            Ok(json!({ "view": to_narrator_view(&info), "raw": info }).to_string())
-        }
-        "delete_story" => {
-            let id = req_str(&command, "id")?;
-            let out = client.stories.delete(id).await.map_err(from_api_err)?;
-            Ok(json!({ "id": out }).to_string())
-        }
-        "delete_narrator" => {
-            let id = req_str(&command, "id")?;
-            let out = client.narrators.delete(id).await.map_err(from_api_err)?;
-            Ok(json!({ "id": out }).to_string())
-        }
-        "character" => {
-            let narrator = command["narrator"].as_str().unwrap_or_default();
-            let id = command["id"].as_str().unwrap_or_default();
-            let card = client
-                .prompts
-                .character(narrator, id)
-                .await
-                .map_err(from_api_err)?;
-            Ok(json!({ "character": card }).to_string())
-        }
         "self" => {
             let id = req_str(&command, "id")?;
             let state = client.agents.self_state(id).await.map_err(from_api_err)?;
             Ok(json!({ "self": state }).to_string())
-        }
-        "narrator_logs" => {
-            let narrator = req_str(&command, "narrator")?;
-            let scope_name = req_str(&command, "scope")?;
-            let character = (scope_name == "character")
-                .then(|| req_str(&command, "character"))
-                .transpose()?;
-            let scope = LogScope::parse(scope_name, character).ok_or_else(|| {
-                invalid_err(match scope_name {
-                    "character" => "a character log names a character".to_string(),
-                    other => format!("unknown log scope `{other}`"),
-                })
-            })?;
-            let log_kind = command["kind"]
-                .as_str()
-                .map(|k| {
-                    LogKind::parse(k).ok_or_else(|| invalid_err(format!("unknown log kind `{k}`")))
-                })
-                .transpose()?;
-            let limit = command["limit"]
-                .as_u64()
-                .ok_or_else(|| invalid_err("a limit is needed"))? as usize;
-            let filter = LogFilter {
-                scope,
-                kind: log_kind,
-                query: command["query"].as_str().map(str::to_string),
-                before: command["before"].as_str().map(str::to_string),
-                limit,
-            };
-            let page = client
-                .prompts
-                .logs(narrator, &filter)
-                .await
-                .map_err(from_api_err)?;
-            serde_json::to_string(&page).map_err(|e| invalid_err(e.to_string()))
         }
         "config" => {
             let config = client.agents.config().await.map_err(from_api_err)?;

@@ -54,7 +54,6 @@ impl<M> Entry<M> {
         match &self.body {
             Body::Provider(prompt) => !prompt.content.is_empty(),
             Body::Compaction(_) => self.state == State::Done,
-            Body::Control(control) => !control.content.is_empty(),
             Body::Notice(_) => false,
         }
     }
@@ -87,34 +86,7 @@ pub fn context<M>(entries: &[Entry<M>]) -> Option<Usage> {
 pub enum Body {
     Provider(Prompt),
     Compaction(Compaction),
-    Control(Control),
     Notice(Notice),
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Control {
-    pub action: ControlAction,
-    pub content: Vec<ContentBlock>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ControlAction {
-    StoryStart,
-    StoryContinue,
-    StoryAdvance,
-    ScriptUpdated,
-}
-
-impl ControlAction {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::StoryStart => "story_start",
-            Self::StoryContinue => "story_continue",
-            Self::StoryAdvance => "story_advance",
-            Self::ScriptUpdated => "script_updated",
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -145,7 +117,6 @@ pub fn render<M>(entry: &Entry<M>) -> Option<Prompt> {
     match &entry.body {
         Body::Provider(prompt) => Some(prompt.clone()),
         Body::Compaction(Compaction { content }) => Some(Prompt::new(Role::User, content.clone())),
-        Body::Control(Control { content, .. }) => Some(Prompt::new(Role::User, content.clone())),
         Body::Notice(_) => None,
     }
 }
@@ -203,7 +174,6 @@ pub struct View<'a, M> {
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum Ask<M> {
     Prompt(Vec<ContentBlock>, Option<M>),
-    Control(Control),
     Compaction,
 }
 

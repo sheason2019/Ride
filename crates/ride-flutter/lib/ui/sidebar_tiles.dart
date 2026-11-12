@@ -11,76 +11,6 @@ import 'context_menu.dart';
 import 'reference_images.dart';
 import 'time_label.dart';
 
-class StoryTile extends StatelessWidget {
-  const StoryTile({
-    super.key,
-    required this.ride,
-    required this.story,
-    required this.closeOnSelect,
-  });
-
-  final Ride ride;
-  final Map<String, dynamic> story;
-  final bool closeOnSelect;
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    final id = "${story["id"]}";
-    final name = "${story["name"] ?? id}";
-    final showing = GoRouterState.of(context).pathParameters['storyId'] == id;
-    final selected = showing || ride.isPlaying(id);
-    return _SidebarTile(
-      selected: selected,
-      onPressed: () {
-        context.go(storyProfilePath(id));
-        if (closeOnSelect) ride.hideDrawer();
-      },
-      menuBuilder: (_, close) => MenuFlyout(
-        items: [
-          MenuFlyoutItem(
-            text: Text(l10n.storyProfile),
-            leading: const Icon(FluentIcons.edit, size: 12),
-            onPressed: () {
-              close();
-              ride.hideDrawer();
-              context.go(storyProfilePath(id));
-            },
-          ),
-          MenuFlyoutItem(
-            text: Text(l10n.exportStory),
-            leading: const Icon(FluentIcons.upload, size: 12),
-            onPressed: () {
-              close();
-              ride.hideDrawer();
-              exportStoryBundle(context, ride, id, name);
-            },
-          ),
-          MenuFlyoutItem(
-            text: Text(l10n.deleteStory),
-            leading: const Icon(FluentIcons.delete, size: 12),
-            onPressed: () {
-              close();
-              _deleteStory(context, ride, id, name);
-            },
-          ),
-        ],
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              name,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 13.5, height: 1),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 class AgentTile extends StatelessWidget {
   const AgentTile({
     super.key,
@@ -206,30 +136,6 @@ class AgentTile extends StatelessWidget {
 /// first.
 const _avatarSize = 48.0;
 const _avatarRadius = 8.0;
-
-Future<void> _deleteStory(
-  BuildContext context,
-  Ride ride,
-  String id,
-  String name,
-) async {
-  final l10n = context.l10n;
-  final sure = await confirmAction(
-    context,
-    title: l10n.deleteStoryTitle(name),
-    body: l10n.deleteStoryBody,
-  );
-  if (!sure || !context.mounted) return;
-  final router = GoRouter.of(context);
-  final location = GoRouterState.of(context).matchedLocation;
-  try {
-    await ride.send({'type': 'delete_story', 'id': id});
-  } catch (e) {
-    if (context.mounted) await showFailureDialog(context, e);
-    return;
-  }
-  if (location.startsWith('/stories/$id')) router.go('/');
-}
 
 Future<void> _deleteAgent(
   BuildContext context,

@@ -4,43 +4,15 @@ import 'package:go_router/go_router.dart';
 import 'package:ride_gui/app/router.dart';
 import 'package:ride_gui/app_state.dart';
 import 'package:ride_gui/chat/chat_view.dart';
-import 'package:ride_gui/forms/story_profile_page.dart';
 import 'package:ride_gui/l10n/l10n.dart';
 import 'package:ride_gui/ui/reference_images.dart';
 import 'package:ride_gui/ui/sidebar_tiles.dart';
 
-Ride narratorRide({bool withStory = false}) => Ride()
-  ..stubCommands()
-  ..stories = [
-    if (withStory)
-      {
-        'id': 'story-1',
-        'name': 'Ashfall',
-        'description': 'A mystery in the ash.',
-        'attachments': const <String>[],
-      },
-  ]
-  ..narrators = [
-    {
-      'id': 'save-1',
-      'name': 'Ashfall',
-      'role': 'narrator',
-      'story_id': 'story-1',
-      'model': 'test-model',
-      'created_at': '2026-10-25T10:00:00Z',
-      'seen_at': '2026-10-25T10:00:00Z',
-      'characters': const <Map<String, dynamic>>[],
-    },
-  ]
-  ..selected = 'save-1';
-
 Future<GoRouter> pumpRouter(
   WidgetTester tester, {
-  String mode = 'agents',
   Ride? ride,
 }) async {
   final state = (ride ?? Ride())..stubCommands();
-  state.sidebarMode = mode;
   final router = rideRouter(state);
   addTearDown(router.dispose);
   await tester.pumpWidget(
@@ -162,21 +134,6 @@ void main() {
     );
   });
 
-  testWidgets('the Stories tab offers the same menu', (tester) async {
-    await pumpRouter(tester, mode: 'stories');
-    await tester.tap(find.byKey(const ValueKey('new:item')));
-    await tester.pumpAndSettle();
-    final menu = find.byType(MenuFlyout);
-    expect(menu, findsOneWidget);
-    expect(
-      find.descendant(of: menu, matching: find.text('New agent')),
-      findsOneWidget,
-    );
-    expect(
-      find.descendant(of: menu, matching: find.text('Import…')),
-      findsOneWidget,
-    );
-  });
 
   testWidgets('a new agent opens a conversation with nothing said', (
     tester,
@@ -211,43 +168,7 @@ void main() {
     expect(find.byKey(const ValueKey('new:agent')), findsOneWidget);
   });
 
-  testWidgets('the Narrator header opens its save details', (tester) async {
-    final ride = narratorRide();
-    await pumpRouter(tester, ride: ride);
 
-    final details = find.descendant(
-      of: find.byType(ChatView),
-      matching: find.byIcon(FluentIcons.save),
-    );
-    expect(details, findsOneWidget);
-
-    await tester.tap(details);
-    await tester.pumpAndSettle();
-
-    expect(
-      find.text("This save's cast and logs. The script stays with the Story."),
-      findsOneWidget,
-    );
-    expect(find.text('Continue playing'), findsOneWidget);
-    expect(ride.selected, 'save-1');
-  });
-
-  testWidgets('the Narrator header goes back to its Story', (tester) async {
-    final ride = narratorRide(withStory: true);
-    await pumpRouter(tester, ride: ride);
-
-    final back = find.descendant(
-      of: find.byType(ChatView),
-      matching: find.byIcon(FluentIcons.back),
-    );
-    expect(back, findsOneWidget);
-
-    await tester.tap(back);
-    await tester.pumpAndSettle();
-
-    expect(find.byType(StoryProfilePage), findsOneWidget);
-    expect(ride.selected, 'save-1');
-  });
 
   testWidgets('an ordinary agent has a Persona page', (tester) async {
     final router = await pumpRouter(tester);
@@ -260,16 +181,6 @@ void main() {
     expect(find.byTooltip('Export agent'), findsOneWidget);
   });
 
-  testWidgets('a Story profile exports from its header', (tester) async {
-    final router = await pumpRouter(
-      tester,
-      ride: narratorRide(withStory: true),
-    );
-    router.go('/stories/story-1/profile');
-    await tester.pumpAndSettle();
-    expect(find.text('Ashfall'), findsWidgets);
-    expect(find.byTooltip('Export story'), findsOneWidget);
-  });
 
   testWidgets('agent tiles line up with each other', (tester) async {
     final ride = Ride()
@@ -365,41 +276,4 @@ void main() {
     expect(find.text('No long-term memories yet.'), findsOneWidget);
   });
 
-  testWidgets('a profile holds a save above it and a card under the save', (
-    tester,
-  ) async {
-    final router = await pumpRouter(tester);
-
-    router.go('/stories/story-1/profile');
-    await tester.pumpAndSettle();
-    expect(find.text('Story profile'), findsWidgets);
-    expect(
-      find.descendant(
-        of: find.byType(StoryProfilePage),
-        matching: find.byIcon(FluentIcons.back),
-      ),
-      findsNothing,
-    );
-
-    router.go(
-      '/stories/story-1/profile/narrators/narrator-1/characters/char-1',
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('Character details'), findsOneWidget);
-
-    await tester.tap(find.byIcon(FluentIcons.back));
-    await tester.pumpAndSettle();
-    expect(find.text('The Narrator save does not exist.'), findsOneWidget);
-
-    await tester.tap(find.byIcon(FluentIcons.back));
-    await tester.pumpAndSettle();
-    expect(find.text('Story profile'), findsWidgets);
-    expect(
-      find.descendant(
-        of: find.byType(StoryProfilePage),
-        matching: find.byIcon(FluentIcons.back),
-      ),
-      findsNothing,
-    );
-  });
 }

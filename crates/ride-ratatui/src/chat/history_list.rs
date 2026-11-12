@@ -2,7 +2,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::chat::compact_summary;
-use crate::chat::control;
 use crate::chat::help_card::{self, HelpCard};
 use crate::chat::tool_card::ToolView;
 use crate::chat::user_prompt;
@@ -100,7 +99,6 @@ pub struct HistoryList {
     pub dirty: bool,
     width: usize,
     gap: usize,
-    is_story: bool,
     cached_help: Option<(HelpCard, RenderedRow)>,
     /// Which thoughts the reader unfolded, by the row and block they stand at.
     thinking_overrides: HashMap<(usize, usize), bool>,
@@ -124,7 +122,6 @@ impl Default for HistoryList {
             dirty: true,
             width: 0,
             gap: MSG_GAP,
-            is_story: false,
             cached_help: None,
             thinking_overrides: HashMap::new(),
             thinking_headers: Vec::new(),
@@ -143,17 +140,6 @@ impl HistoryList {
             slot.rendered = None;
         }
         self.dirty = true;
-    }
-
-    /// Render mode is part of the cache identity.
-    pub fn set_story(&mut self, is_story: bool) {
-        if self.is_story != is_story {
-            self.is_story = is_story;
-            for slot in self.slots.iter_mut().flatten() {
-                slot.rendered = None;
-            }
-            self.dirty = true;
-        }
     }
 
     /// Requests that at least `lines` of older history above the current window
@@ -280,7 +266,6 @@ impl HistoryList {
         if let Some(replica) = replica
             && total > 0
         {
-            let is_story = self.is_story;
             let folds = Folds {
                 thinking: &self.thinking_overrides,
                 tool: &self.tool_overrides,
@@ -301,15 +286,8 @@ impl HistoryList {
                 let mut idx = total;
                 while idx > 0 && gathered < target_tail_lines {
                     idx -= 1;
-                    let lines = ensure_slot_rendered(
-                        &mut self.slots,
-                        replica,
-                        idx,
-                        total,
-                        width,
-                        is_story,
-                        &folds,
-                    );
+                    let lines =
+                        ensure_slot_rendered(&mut self.slots, replica, idx, total, width, &folds);
                     if lines > 0 {
                         gathered += lines + gap;
                     }
@@ -320,15 +298,7 @@ impl HistoryList {
                 // and re-render any slot in `first_loaded..total` whose `rendered` was
                 // cleared (e.g. by resize or fold toggle).
                 for idx in self.first_loaded..total {
-                    ensure_slot_rendered(
-                        &mut self.slots,
-                        replica,
-                        idx,
-                        total,
-                        width,
-                        is_story,
-                        &folds,
-                    );
+                    ensure_slot_rendered(&mut self.slots, replica, idx, total, width, &folds);
                 }
             }
 
@@ -361,15 +331,8 @@ impl HistoryList {
             while self.first_loaded > 0 && (need_anchor || extra > 0) {
                 self.first_loaded -= 1;
                 let idx = self.first_loaded;
-                let lines = ensure_slot_rendered(
-                    &mut self.slots,
-                    replica,
-                    idx,
-                    total,
-                    width,
-                    is_story,
-                    &folds,
-                );
+                let lines =
+                    ensure_slot_rendered(&mut self.slots, replica, idx, total, width, &folds);
                 if let Some(Some(slot)) = self.slots.get(idx)
                     && slot.is_row()
                 {
@@ -523,7 +486,6 @@ fn ensure_slot_rendered(
     index: usize,
     total: usize,
     width: usize,
-    is_story: bool,
     folds: &Folds<'_>,
 ) -> usize {
     let last = index + 1 == total;
@@ -571,14 +533,7 @@ fn ensure_slot_rendered(
                 .collect::<Vec<_>>()
                 .join("\n")
         });
-        slot.rendered = Some(row_lines(
-            row,
-            index,
-            width,
-            is_story,
-            prompt.as_deref(),
-            folds,
-        ));
+        slot.rendered = Some(row_lines(row, index, width, prompt.as_deref(), folds));
         slot.was_last = last;
     }
     slot.rendered.as_ref().map_or(0, |r| r.lines.len())
@@ -636,7 +591,6 @@ fn row_lines(
     row: &ChatRow,
     key: usize,
     width: usize,
-    is_story: bool,
     user_text: Option<&str>,
     folds: &Folds<'_>,
 ) -> RenderedRow {
@@ -664,13 +618,6 @@ fn row_lines(
             };
             notice_lines(&text, width)
         }
-        "control" => row
-            .parts
-            .first()
-            .and_then(|part| part.action.as_deref())
-            .map_or_else(RenderedRow::default, |action| {
-                control::lines_of(action, width).into()
-            }),
         "report" => {
             let text = row
                 .parts
@@ -687,29 +634,19 @@ fn row_lines(
         }
         "user" => {
             let body = user_text.unwrap_or_default();
-            let chrome = if is_story {
-                None
-            } else {
-                row.sender.as_ref().map(user_prompt::info_chrome_label)
-            };
+            let chrome = row.sender.as_ref().map(user_prompt::info_chrome_label);
             let mut lines = user_prompt::lines(body.trim(), chrome, width);
             for _ in &row.images {
                 lines.push(placeholder("[image]"));
             }
             lines.into()
         }
-        _ => answer_lines(row, key, width, is_story, folds),
+        _ => answer_lines(row, key, width, folds),
     }
 }
 
 /// An answer, written or being written: its parts, separated by a blank line.
-fn answer_lines(
-    row: &ChatRow,
-    key: usize,
-    width: usize,
-    is_story: bool,
-    folds: &Folds<'_>,
-) -> RenderedRow {
+fn answer_lines(row: &ChatRow, key: usize, width: usize, folds: &Folds<'_>) -> RenderedRow {
     let mut out_lines = Vec::new();
     let mut thinking_headers = Vec::new();
     let mut tool_headers = Vec::new();
@@ -763,9 +700,8 @@ fn answer_lines(
                 if has_text {
                     marked_reply = true;
                 }
-                markdown_lines(part, width, is_story, is_lead)
+                markdown_lines(part, width, is_lead)
             }
-            "say" => say_lines(part, row.live, width),
             "thinking" => crate::chat::thinking_block::lines(part, width, opened, row.live),
             "tool" => tool_lines(part, key, width, folds),
             "ask" => ask_lines(part, width),
@@ -798,18 +734,10 @@ fn answer_lines(
 
 /// A reply's prose at the body's lead; its first line opens on a hollow
 /// circle, the mark of an answer.
-fn markdown_lines(part: &ChatPart, width: usize, is_story: bool, lead: bool) -> Vec<Line<'static>> {
+fn markdown_lines(part: &ChatPart, width: usize, lead: bool) -> Vec<Line<'static>> {
     let text = part.text.as_deref().unwrap_or_default();
     let indent = CONTENT_PAD + LEAD;
-    let mut lines = if is_story {
-        let theme = crate::theme::MarkdownTheme {
-            text_fg: crate::theme::MUTED_FG,
-            ..crate::theme::MD_NORMAL
-        };
-        crate::markdown::render_lines_at(text, width, theme, indent)
-    } else {
-        crate::markdown::render_lines_at(text, width, crate::theme::MD_NORMAL, indent)
-    };
+    let mut lines = crate::markdown::render_lines_at(text, width, crate::theme::MD_NORMAL, indent);
     lines.retain(|line| !line.spans.is_empty());
     if lines.is_empty() {
         lines.push(Line::from(""));
@@ -827,13 +755,6 @@ fn markdown_lines(part: &ChatPart, width: usize, is_story: bool, lead: bool) -> 
         }
     }
     lines
-}
-
-/// A speech: its name, then its body; the cursor stays while it is written.
-fn say_lines(part: &ChatPart, live: bool, width: usize) -> Vec<Line<'static>> {
-    let name = part.name.as_deref().unwrap_or_default();
-    let body = part.text.as_deref().unwrap_or_default();
-    crate::chat::character_dialogue::say_lines(name, body, live && part.streaming, width)
 }
 
 /// A tool call, as the view shaped it: what it was, what it said, and what
@@ -1326,37 +1247,6 @@ mod tests {
         assert!(buf.toggle_thinking_at(0));
         rebuild(&mut buf, &history);
         assert!(all_text(&buf).contains("initial continuation"));
-    }
-
-    /// A user's message carries no sender on any screen, story or not: the
-    /// machine it came from is the agent's to read, in the #[info] line.
-    /// The story chrome still drops around it.
-    #[test]
-    fn story_mode_drops_sender_chrome_and_invalidates_cached_agent_rows() {
-        let mut prompt = user(1, "hello");
-        prompt["sender"] = json!({
-            "from": {
-                "kind": "client",
-                "connect_id": "sender123",
-                "machine": "mq7f3a@c1",
-            },
-            "sent_at": "2026-01-01T00:00:00Z",
-        });
-        let records = [prompt, assistant(2, text("<say name='Sophy'>Hi</say>"))];
-        let mut buf = build(&records, "");
-        assert!(!all_text(&buf).contains("sender123"));
-        let history = history(&records, "");
-        let rows = Rows {
-            replica: Some(&history),
-            help: None,
-        };
-        buf.set_story(true);
-        buf.rebuild(&rows, 80);
-        assert!(!all_text(&buf).contains("sender123"));
-        assert!(all_text(&buf).contains("Sophy") && all_text(&buf).contains("Hi"));
-        buf.set_story(false);
-        buf.rebuild(&rows, 80);
-        assert!(!all_text(&buf).contains("sender123"));
     }
 
     #[test]

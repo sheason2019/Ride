@@ -6,7 +6,6 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 pub enum AppMode {
     Chat,
     AgentPicker,
-    NarratorPicker,
     Disconnected,
 }
 
@@ -14,7 +13,6 @@ pub enum AppMode {
 pub enum Focus {
     Disconnected,
     AgentPicker,
-    NarratorPicker,
     ModelSelector,
     Editor,
 }
@@ -29,10 +27,6 @@ pub enum Outcome {
     OpenAgentPicker,
 
     PickerSelect,
-
-    NarratorSelect,
-
-    ToggleSessionPicker,
 
     PickerDeleteConfirm,
 
@@ -72,9 +66,6 @@ pub fn focus_of(app: &App) -> Focus {
     if app.mode == AppMode::AgentPicker {
         return Focus::AgentPicker;
     }
-    if app.mode == AppMode::NarratorPicker {
-        return Focus::NarratorPicker;
-    }
     if app.model_selector.is_open() {
         return Focus::ModelSelector;
     }
@@ -91,7 +82,6 @@ pub fn route(app: &mut App, key: KeyEvent) -> Outcome {
     match focus_of(app) {
         Focus::Disconnected => app.disconnected.handle_key(key),
         Focus::AgentPicker => app.picker.handle_key(key),
-        Focus::NarratorPicker => app.narrator_picker.handle_key(key),
         Focus::ModelSelector => app.model_selector.handle_key(key),
         // Up on an empty composer takes back what is queued, before it
         // scrolls or recalls what was sent.
@@ -135,8 +125,6 @@ mod tests {
         app.model_selector.close();
         app.mode = AppMode::AgentPicker;
         assert_eq!(focus_of(&app), Focus::AgentPicker);
-        app.mode = AppMode::NarratorPicker;
-        assert_eq!(focus_of(&app), Focus::NarratorPicker);
     }
 
     fn ctrl_c() -> KeyEvent {
@@ -228,7 +216,7 @@ mod tests {
 
     #[tokio::test]
     async fn ctrl_c_quits_globally() {
-        for mode in [AppMode::Chat, AppMode::AgentPicker, AppMode::NarratorPicker] {
+        for mode in [AppMode::Chat, AppMode::AgentPicker] {
             let mut app = test_app();
             app.mode = mode;
             assert_eq!(

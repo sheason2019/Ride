@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 /// The answer budget of a model whose config names none.
 const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 8192;
 
-/// How much a workspace's media flow may hold, matching a Story's own flow.
+/// How much a workspace's media flow may hold.
 const MAX_MEDIA_FLOW: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

@@ -973,9 +973,9 @@ mod key_tests {
     }
 
     fn mark_busy(app: &mut crate::app::App) {
-        if let Some(crate::session::SessionInfo::Agent(agent)) = app.session.as_mut() {
-            agent.state_label = "answering".into();
-            agent.busy = true;
+        if let Some(session) = app.session.as_mut() {
+            session.0.state_label = "answering".into();
+            session.0.busy = true;
         }
     }
 

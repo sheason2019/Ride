@@ -53,7 +53,6 @@ class FakePart implements rust.PartView {
     this.partKind = 'markdown',
     this.partText,
     this.partName,
-    this.partAvatar,
     this.partBlock,
     this.partEnded = false,
     this.partStartedAt,
@@ -83,7 +82,6 @@ class FakePart implements rust.PartView {
     this.partOutcome,
     this.partAnswers,
     this.partSizes,
-    this.partAction,
     this.partNotice,
     this.partFailed = false,
   });
@@ -91,7 +89,6 @@ class FakePart implements rust.PartView {
   final String partKind;
   final String? partText;
   final String? partName;
-  final String? partAvatar;
   final int? partBlock;
   final bool partEnded;
   final String? partStartedAt;
@@ -121,7 +118,6 @@ class FakePart implements rust.PartView {
   final String? partOutcome;
   final Object? partAnswers;
   final Object? partSizes;
-  final String? partAction;
   final String? partNotice;
   final bool partFailed;
 
@@ -133,9 +129,6 @@ class FakePart implements rust.PartView {
 
   @override
   String? name() => partName;
-
-  @override
-  String? avatar() => partAvatar;
 
   @override
   int? block() => partBlock;
@@ -227,9 +220,6 @@ class FakePart implements rust.PartView {
   Object? sizes() => partSizes;
 
   @override
-  String? action() => partAction;
-
-  @override
   String? notice() => partNotice;
 
   @override
@@ -301,7 +291,6 @@ FakePart partOf(Map<String, dynamic> part) {
     partKind: '${part['kind'] ?? 'markdown'}',
     partText: part['text'] as String?,
     partName: part['name'] as String?,
-    partAvatar: part['avatar'] as String?,
     partBlock: (part['block'] as num?)?.toInt(),
     partEnded: part['ended'] == true,
     partStartedAt:
@@ -335,7 +324,6 @@ FakePart partOf(Map<String, dynamic> part) {
     partOutcome: part['outcome'] as String?,
     partAnswers: part['answers'],
     partSizes: part['sizes'],
-    partAction: part['action'] as String?,
     partNotice: part['notice'] as String?,
     partFailed: part['failed'] == true,
   );

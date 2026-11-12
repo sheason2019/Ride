@@ -18,13 +18,8 @@ pub struct Caller {
     /// Whether the agent is a sub-agent: some tools are a person's own.
     #[serde(default)]
     pub subagent: bool,
-    /// Whether the agent is a Story's Narrator: the same runtime and tools,
-    /// with the Story's extra tools and prompt.
-    #[serde(default)]
-    pub narrator: bool,
-    /// The directory this call runs in on its machine. A worker starts in the
-    /// Story's media directory; a dispatcher replaces it with the agent's
-    /// current tool context.
+    /// The directory this call runs in on its machine. A dispatcher replaces
+    /// it with the agent's current tool context.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<std::path::PathBuf>,
 }

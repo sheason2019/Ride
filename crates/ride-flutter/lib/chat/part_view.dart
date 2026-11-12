@@ -6,7 +6,6 @@ import '../app_state.dart';
 import '../l10n/l10n.dart';
 import '../src/rust/api.dart' as rust;
 import '../ui/disclosure.dart';
-import '../ui/reference_images.dart';
 import 'chat_image.dart';
 import 'chat_video.dart';
 import 'elapsed.dart';
@@ -15,8 +14,8 @@ import 'markdown.dart';
 import 'media.dart';
 import 'tool_row.dart';
 
-/// One part of a row, drawn by its kind: text, dialogue, a thought, a tool
-/// call, a question, an image, a notice or a control.
+/// One part of a row, drawn by its kind: text, a thought, a tool call, a
+/// question, an image, a notice or a file.
 class RowPart extends StatelessWidget {
   const RowPart({
     super.key,
@@ -37,7 +36,6 @@ class RowPart extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = FluentTheme.of(context);
     final muted = theme.resources.textFillColorSecondary;
-    final accent = theme.accentColor.defaultBrushFor(theme.brightness);
     final kind = part.kind();
     switch (kind) {
       case 'text':
@@ -89,72 +87,6 @@ class RowPart extends StatelessWidget {
             name: part.name() ?? '',
             size: part.size()?.toInt(),
           ),
-        );
-      case 'say':
-        final name = part.name() ?? '';
-        final text = part.text() ?? '';
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            MediaAvatar(
-              ride: ride,
-              owner: ride.selected ?? '',
-              url: part.avatar() ?? '',
-              size: 28,
-            ),
-            const SizedBox(width: 8),
-            Flexible(
-              child: LayoutBuilder(
-                builder: (context, constraints) => ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxWidth: constraints.maxWidth * 0.84,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (name.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.only(left: 2, bottom: 4),
-                          child: Text(
-                            name,
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
-                              color: accent,
-                            ),
-                          ),
-                        ),
-                      Container(
-                        decoration: BoxDecoration(
-                          color: theme.resources.cardBackgroundFillColorDefault,
-                          border: Border.all(
-                            color: theme.resources.surfaceStrokeColorDefault,
-                          ),
-                          borderRadius: const BorderRadius.only(
-                            topLeft: Radius.circular(4),
-                            topRight: Radius.circular(10),
-                            bottomLeft: Radius.circular(10),
-                            bottomRight: Radius.circular(10),
-                          ),
-                        ),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 13,
-                          vertical: 9,
-                        ),
-                        child: markdownBody(
-                          context: context,
-                          text: text,
-                          styleSheet: markdownStyle(context),
-                          ride: ride,
-                          sizes: (part.sizes() as Map?)?.cast<String, dynamic>(),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ],
         );
       case 'thinking':
         // Whether it is open is the screen's own: the part carries the whole

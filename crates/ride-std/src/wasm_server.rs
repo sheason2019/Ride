@@ -9,9 +9,7 @@ use crate::ai::{ApiType, Protocol, ProviderConfig, ProviderStreamRequest, ToolCa
 use crate::daemon::connection::{self, Attachment, Machines, serve_own_client};
 use crate::daemon::health::ResourceHub;
 use crate::daemon::http::{ServeError, ServerResponse};
-use crate::daemon::{
-    WorkspaceOpenInit, agents, bundles, media, narrators, prompts, stories, tools,
-};
+use crate::daemon::{WorkspaceOpenInit, agents, bundles, media, prompts, tools};
 use crate::ride::kernel::bus;
 use crate::rt::{HttpSseRequest, WireHttpRequest, WireHttpResponse, WireWsOpen};
 use crate::runtime::Ride;
@@ -238,25 +236,6 @@ async fn dispatch_http(req: WireHttpRequest) -> ServerResponse {
                 } else {
                     return ServerResponse::text(404, "not found");
                 }
-            } else if let Some(rest) = path.strip_prefix("/api/stories/") {
-                if let Some(id) = rest.strip_suffix("/narrators")
-                    && method == "POST"
-                {
-                    stories::handle_start_narrator(ws, &percent_decode(id), &body).await
-                } else if let Some(id) = rest.strip_suffix("/export")
-                    && method == "GET"
-                {
-                    bundles::handle_export_story(ws, &percent_decode(id)).await
-                } else if !rest.contains('/') && method == "DELETE" {
-                    stories::handle_delete_story(ws, &percent_decode(rest)).await
-                } else {
-                    return ServerResponse::text(404, "not found");
-                }
-            } else if let Some(id) = path.strip_prefix("/api/narrators/")
-                && !id.contains('/')
-                && method == "DELETE"
-            {
-                narrators::handle_delete_narrator(ws, &percent_decode(id)).await
             } else if let Some(rest) = path.strip_prefix("/api/media/")
                 && let Some((ctx_enc, rel_enc)) = rest.split_once('/')
             {
@@ -290,12 +269,6 @@ async fn open_ws(
     let mut text_stream = match req.path.as_str() {
         "/api/models/events" => agents::ws_models(state.workspace.clone()),
         "/api/agents/events" => agents::ws_changes(state.workspace.clone())
-            .await
-            .map_err(ServeError::into_ws_error)?,
-        "/api/stories/events" => stories::ws_changes(state.workspace.clone())
-            .await
-            .map_err(ServeError::into_ws_error)?,
-        "/api/narrators/events" => narrators::ws_changes(state.workspace.clone())
             .await
             .map_err(ServeError::into_ws_error)?,
         "/api/health/events" => crate::daemon::health::ws_events(&state.health),

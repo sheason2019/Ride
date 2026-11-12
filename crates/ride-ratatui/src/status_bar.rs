@@ -6,7 +6,7 @@ use ratatui::text::Span;
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 
-use crate::session::{SessionInfo, SessionKind};
+use crate::session::SessionInfo;
 use crate::text::CONTENT_PAD;
 use crate::theme::{BG, ERROR_FG, MUTED_FG};
 
@@ -29,11 +29,7 @@ pub fn render(
     let (agent_label, status_label) = match session {
         Some(session) => (
             format!(
-                "({}{}) {}",
-                match session.kind() {
-                    SessionKind::Narrator => "narrator: ",
-                    SessionKind::Agent => "",
-                },
+                "({}) {}",
                 session.name(),
                 session.model().unwrap_or("(not set)"),
             ),

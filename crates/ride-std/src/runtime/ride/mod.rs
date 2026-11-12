@@ -5,14 +5,10 @@
 
 mod agents;
 mod bundle;
-pub(crate) mod characters;
-pub mod logs;
 pub(crate) mod media;
-pub(crate) mod narrators;
 pub(crate) mod self_state;
 pub use bundle::ImportSummary;
 pub use self_state::{AgentSelf, MemoryNode, PersonaState, memory_tree};
-pub(crate) mod stories;
 
 use crate::runtime::agent_runtime::{AgentRuntime, Settings};
 use crate::runtime::config::RideConfig;
@@ -31,7 +27,6 @@ pub struct Ride {
     pub root: PathBuf,
     pub settings: Arc<Settings>,
     pub changes: broadcast::Sender<String>,
-    pub story_changes: broadcast::Sender<String>,
     pub reloads: broadcast::Sender<()>,
     pub(crate) store: Store,
     tools: Offered,
@@ -64,7 +59,6 @@ impl Ride {
             Self {
                 settings: Arc::new(Settings::load(config)),
                 changes: broadcast::channel(CHANGES).0,
-                story_changes: broadcast::channel(CHANGES).0,
                 reloads: broadcast::channel(1).0,
                 store,
                 tools: tools::offered(me.clone(), host),

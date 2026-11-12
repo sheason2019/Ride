@@ -74,7 +74,7 @@ impl History {
     }
 
     /// Writes `snapshot` as the whole conversation kept under `home`: what an
-    /// import of a save leaves, its log, cast and self included.
+    /// import of an agent leaves, its self included.
     pub(crate) async fn write_snapshot(home: &Path, snapshot: &[u8]) -> Result<(), RideError> {
         Conversation::write_snapshot(Self::conversation(home), snapshot).await
     }
@@ -253,7 +253,6 @@ mod tests {
         super::super::InboxEntry {
             id: Uuid::from_u128(n),
             role: crate::ai::Role::User,
-            control: None,
             content: text(body),
             sent_at: chrono::Utc::now(),
             taken: None,

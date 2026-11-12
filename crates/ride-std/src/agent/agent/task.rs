@@ -528,10 +528,6 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
                     self.append(Body::Provider(prompt), meta).await?;
                     self.run().answer_due = true;
                 }
-                Ask::Control(control) => {
-                    self.append(Body::Control(control), None).await?;
-                    self.run().answer_due = true;
-                }
                 Ask::Compaction => {}
             }
             self.queue.pop_front();

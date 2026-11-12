@@ -20,7 +20,6 @@ import 'end_follow_physics.dart';
 import 'help_card.dart';
 import 'inbox.dart';
 import 'loading_panel.dart';
-import 'narrator_controls.dart';
 import 'record_row.dart';
 import 'slash.dart';
 
@@ -321,18 +320,6 @@ class _ChatViewState extends State<ChatView>
     return ride.send({'type': 'slash', 'line': line});
   }
 
-  /// The button that starts or continues a Story: a control, so no free prompt
-  /// is needed to move it.
-  Future<void> _advance() async {
-    try {
-      await ride.send({'type': 'control', 'action': 'story_advance'});
-      _toEnd();
-    } catch (e) {
-      if (!mounted) return;
-      await showFailureDialog(context, e);
-    }
-  }
-
   Future<void> _takeBack() async {
     final Map<String, dynamic> reply;
     try {
@@ -354,16 +341,11 @@ class _ChatViewState extends State<ChatView>
   Widget build(BuildContext context) {
     final selected = ride.selected!;
     final record = ride.recordOf(selected);
-    // The listing that names this conversation has not arrived yet: drawing
-    // it as an ordinary agent would send a Story's first message wrong.
+    // The listing that names this conversation has not arrived yet.
     if (record == null) return const LoadingPanel();
-    final narrator = '${record['role'] ?? ''}' == 'narrator';
-    final storyId = '${record['story_id'] ?? ''}';
-    final ordinary = !narrator;
     final avatar = '${record['avatar'] ?? ''}'.trim();
     final parent = '${record['parent_id'] ?? ''}'.trim();
     final busy = ride.busyOf(selected);
-    final archived = narrator && record['archived'] == true;
     // A message waiting in the inbox counts as a start: it already left,
     // its row in the chat only a confirmation away.
     final started = ride.started || ride.inbox.isNotEmpty;
@@ -376,34 +358,16 @@ class _ChatViewState extends State<ChatView>
           ride: ride,
           margin: const EdgeInsets.only(top: 12, bottom: 20),
         ),
-      // The Story's own control is a row of its flow, not a bar under it: an
-      // empty Story shows it as the list's only row.
-      if (narrator)
-        NarratorControls(
-          ride: ride,
-          busy: busy,
-          archived: archived,
-          started: started,
-          onAdvance: _advance,
-          onInterrupt: _interrupt,
-        ),
     ];
     _pinToEnd(ride.rowCount + footers.length);
     return Column(
       children: [
         Container(
           height: 46,
-          padding: EdgeInsets.symmetric(horizontal: narrator ? 12 : 18),
+          padding: const EdgeInsets.symmetric(horizontal: 18),
           child: Row(
             children: [
-              if (narrator && storyId.isNotEmpty) ...[
-                IconAction(
-                  tooltip: context.l10n.storyProfile,
-                  icon: FluentIcons.back,
-                  onPressed: () => context.go(storyProfilePath(storyId)),
-                ),
-                const SizedBox(width: 6),
-              ] else if (parent.isNotEmpty) ...[
+              if (parent.isNotEmpty) ...[
                 IconAction(
                   tooltip: context.l10n.backToParentAgent,
                   icon: FluentIcons.back,
@@ -431,16 +395,7 @@ class _ChatViewState extends State<ChatView>
                   ),
                 ),
               ),
-              if (narrator) ...[
-                if (storyId.isNotEmpty)
-                  IconAction(
-                    tooltip: context.l10n.saveDetails,
-                    icon: FluentIcons.save,
-                    onPressed: () => context.go(savePath(storyId, selected)),
-                  ),
-              ],
-              if (ordinary)
-                Tooltip(
+              Tooltip(
                   message: context.l10n.agentSelf,
                   useMousePosition: false,
                   child: Semantics(
@@ -475,7 +430,7 @@ class _ChatViewState extends State<ChatView>
               // Nothing is known yet: the same spinner the list shows while
               // it settles covers this, so a conversation is one wait.
               ? const LoadingPanel()
-              : !started && !narrator
+              : !started
               ? Center(child: Text(context.l10n.saySomethingToStart))
               : Stack(
                   children: [
@@ -535,7 +490,7 @@ class _ChatViewState extends State<ChatView>
                                   key: ValueKey(id ?? index),
                                   ride: ride,
                                   index: index,
-                                  hideSender: narrator,
+                                  hideSender: false,
                                   onToggleThinking: _toggleThinking,
                                   onToggleTool: _toggleTool,
                                   onToggleReport: _toggleReport,
@@ -554,19 +509,7 @@ class _ChatViewState extends State<ChatView>
                 ),
         ),
         if (ride.inbox.isNotEmpty) Inbox(ride: ride),
-        if (narrator)
-          Padding(
-            padding: const EdgeInsets.only(top: 2, bottom: 10),
-            child: readingColumn(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [UsageLine(ride: ride)],
-              ),
-            ),
-          )
-        else
-          Composer(
+        Composer(
             key: _composerKey,
             ride: ride,
             text: _text,

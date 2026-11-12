@@ -5,9 +5,7 @@ pub mod commands;
 pub mod health;
 pub mod http;
 pub mod media;
-pub mod narrators;
 pub mod prompts;
-pub mod stories;
 pub mod tools;
 pub mod view;
 

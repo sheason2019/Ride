@@ -1,14 +1,11 @@
-//! Portable Story and Agent bundles. A bundle is a zip holding one
-//! `manifest.json` and the owner's `media/` files. Import always creates new
-//! agent ids; each agent's conversation comes along to its own directory.
+//! Portable Agent bundles. A bundle is a zip holding one `manifest.json` and
+//! the owner's `media/` files. Import always creates new agent ids; each
+//! agent's conversation comes along to its own directory.
 
 use super::Ride;
 use crate::runtime::agent_runtime::History;
 use crate::runtime::error::RideError;
-use crate::runtime::store::{
-    AGENT, STORY,
-    model::{agents, stories},
-};
+use crate::runtime::store::{AGENT, model::agents};
 use base64::Engine;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -29,7 +26,6 @@ const MAX_ENTRIES: usize = 4096;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum BundleKind {
-    Story,
     Agent,
 }
 
@@ -37,22 +33,6 @@ enum BundleKind {
 struct Envelope {
     schema: u32,
     kind: BundleKind,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct StoryBundle {
-    schema: u32,
-    kind: BundleKind,
-    exported_at: DateTime<Utc>,
-    story: stories::Model,
-    narrators: Vec<NarratorBundle>,
-    media: Vec<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct NarratorBundle {
-    agent: agents::Model,
-    conversation: ConversationBundle,
 }
 
 /// One conversation as a bundle carries it: the document whole, base64 — its
@@ -82,19 +62,10 @@ struct AgentRecord {
 pub struct ImportSummary {
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub story: Option<ImportedStory>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<ImportedAgent>,
     pub media_files: usize,
     #[serde(default)]
     pub warnings: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ImportedStory {
-    pub id: String,
-    pub name: String,
-    pub saves: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -110,67 +81,13 @@ struct MediaFile {
 }
 
 impl Ride {
-    /// A full Story bundle: the script, every Narrator save, their cast and
-    /// logs, the conversation each save keeps, and the Story media.
-    pub async fn export_story(&self, story_id: &str) -> Result<Vec<u8>, RideError> {
-        let story = self.story_record(story_id).await?;
-        if story.published_at.is_none() {
-            return Err(RideError::Usage {
-                usage: "publish the Story before exporting it".into(),
-            });
-        }
-        let narrators: Vec<agents::Model> = self
-            .all_agents()
-            .await?
-            .into_iter()
-            .filter(|agent| agent.role == agents::NARRATOR_ROLE)
-            .filter(|agent| agent.story_id.as_deref() == Some(story_id))
-            .collect();
-        let mut bundles = Vec::with_capacity(narrators.len());
-        let mut media = Vec::new();
-        for narrator in narrators {
-            let runtime = self.narrator(&narrator.id).await?;
-            if runtime.status().is_busy() {
-                return Err(RideError::Usage {
-                    usage: "cannot export a Story while one of its saves is running".into(),
-                });
-            }
-            let conversation = ConversationBundle {
-                snapshot: base64::engine::general_purpose::STANDARD
-                    .encode(runtime.history().snapshot().await?),
-            };
-            media.extend(
-                self.collect_media(&narrator.id, &format!("saves/{}", narrator.id))
-                    .await?,
-            );
-            bundles.push(NarratorBundle {
-                agent: narrator,
-                conversation,
-            });
-        }
-        media.extend(self.collect_media(story_id, "story").await?);
-        let media_names = media.iter().map(|file| file.relative.clone()).collect();
-        self.pack(
-            StoryBundle {
-                schema: SCHEMA,
-                kind: BundleKind::Story,
-                exported_at: Utc::now(),
-                story,
-                narrators: bundles,
-                media: media_names,
-            },
-            media,
-        )
-        .await
-    }
-
-    /// A full Agent bundle: one top-level ordinary Agent, every descendant,
-    /// their self state, the conversation each keeps, and the owner's media.
+    /// A full Agent bundle: one top-level Agent, every descendant, their self
+    /// state, the conversation each keeps, and the owner's media.
     pub async fn export_agent(&self, agent_id: &str) -> Result<Vec<u8>, RideError> {
         let root = self.agent_record(agent_id).await?;
-        if !root.is_agent() || root.parent_id.is_some() {
+        if root.parent_id.is_some() {
             return Err(RideError::Usage {
-                usage: "export a top-level ordinary Agent; Narrator saves belong to a Story".into(),
+                usage: "export a top-level Agent".into(),
             });
         }
         let all = self.agents().await?;
@@ -184,11 +101,6 @@ impl Ride {
         let mut queue = VecDeque::from([root]);
         let mut tree = Vec::new();
         while let Some(agent) = queue.pop_front() {
-            if !agent.is_agent() {
-                return Err(RideError::Usage {
-                    usage: "an Agent bundle cannot contain a Narrator save".into(),
-                });
-            }
             let runtime = self.agent(&agent.id).await?;
             if runtime.status().is_busy() {
                 return Err(RideError::Usage {
@@ -222,8 +134,8 @@ impl Ride {
         .await
     }
 
-    /// Imports one Story or Agent bundle. Every object is new; names that
-    /// already exist are suffixed, and references are remapped.
+    /// Imports one Agent bundle. Every object is new; names that already
+    /// exist are suffixed, and references are remapped.
     pub async fn import_bundle(&self, bytes: Vec<u8>) -> Result<ImportSummary, RideError> {
         if bytes.len() > MAX_BUNDLE_BYTES {
             return Err(RideError::Usage {
@@ -238,11 +150,6 @@ impl Ride {
             });
         }
         match envelope.kind {
-            BundleKind::Story => {
-                let bundle: StoryBundle =
-                    serde_json::from_slice(&manifest).map_err(invalid_bundle)?;
-                self.import_story(bundle, media).await
-            }
             BundleKind::Agent => {
                 let bundle: AgentBundle =
                     serde_json::from_slice(&manifest).map_err(invalid_bundle)?;
@@ -274,139 +181,6 @@ impl Ride {
         build_zip(manifest, media).map_err(|usage| RideError::Usage { usage })
     }
 
-    async fn import_story(
-        &self,
-        bundle: StoryBundle,
-        media: BTreeMap<String, Vec<u8>>,
-    ) -> Result<ImportSummary, RideError> {
-        if bundle.schema != SCHEMA || bundle.kind != BundleKind::Story {
-            return Err(RideError::Usage {
-                usage: "the manifest is not a Story bundle".into(),
-            });
-        }
-        if bundle
-            .story
-            .description
-            .as_deref()
-            .map(str::trim)
-            .unwrap_or("")
-            .is_empty()
-        {
-            return Err(RideError::Usage {
-                usage: "the Story bundle has no script".into(),
-            });
-        }
-        let mut warnings = Vec::new();
-        let story_id = Uuid::new_v4().to_string();
-        let story_name = self
-            .unique_story_name(&bundle.story.name, &story_id)
-            .await?;
-        if bundle.story.published_at.is_none() {
-            warnings.push("the imported Story is a draft and has no author".into());
-        }
-        let story = stories::Model {
-            id: story_id.clone(),
-            name: story_name.clone(),
-            description: bundle.story.description,
-            attachments: bundle.story.attachments,
-            created_by: None,
-            created_at: bundle.story.created_at,
-            published_at: bundle.story.published_at,
-        };
-        self.store
-            .write(&self.store.story(&story_id).join(STORY), &story)
-            .await?;
-
-        let mut saved = 0usize;
-        let mut narrator_ids = Vec::new();
-        let mut written: Vec<String> = Vec::new();
-        let mut snapshots: Vec<(std::path::PathBuf, ConversationBundle)> = Vec::new();
-        let mut narrator_map: HashMap<String, String> = HashMap::new();
-        for narrator in bundle.narrators {
-            let bundle_id = narrator.agent.id.clone();
-            let result = self
-                .import_narrator(&story_id, narrator, &mut warnings, &mut written)
-                .await;
-            let (narrator_id, conversation) = match result {
-                Ok(made) => made,
-                Err(err) => {
-                    for id in &written {
-                        self.remove_agent_files(id).await;
-                    }
-                    self.store.remove_dir(&self.store.story(&story_id)).await?;
-                    return Err(err);
-                }
-            };
-            narrator_map.insert(bundle_id, narrator_id.clone());
-            snapshots.push((self.store.save(&story_id, &narrator_id), conversation));
-            written.push(narrator_id.clone());
-            narrator_ids.push(narrator_id);
-            saved += 1;
-        }
-        self.write_snapshots(&snapshots).await?;
-        let media_files = self
-            .write_story_media(&media, &story_id, &narrator_map, &mut warnings)
-            .await;
-        for id in narrator_ids {
-            let _ = self.changes.send(id);
-        }
-        let _ = self.story_changes.send(story_id.clone());
-        Ok(ImportSummary {
-            kind: "story".into(),
-            story: Some(ImportedStory {
-                id: story_id,
-                name: story_name,
-                saves: saved,
-            }),
-            agent: None,
-            media_files,
-            warnings,
-        })
-    }
-
-    /// Writes one save of an imported Story and its files: its card ids are
-    /// new, and everything that named them follows.
-    async fn import_narrator(
-        &self,
-        story_id: &str,
-        bundle: NarratorBundle,
-        warnings: &mut Vec<String>,
-        written: &mut Vec<String>,
-    ) -> Result<(String, ConversationBundle), RideError> {
-        if !bundle.agent.is_narrator() {
-            return Err(RideError::Usage {
-                usage: "a Story bundle contains a non-Narrator save".into(),
-            });
-        }
-        let narrator_id = Uuid::new_v4().to_string();
-        let narrator_name = self
-            .unique_agent_name(&bundle.agent.name, &narrator_id)
-            .await?;
-        if let Some(model) = bundle.agent.model.as_deref()
-            && self.settings.config().model(model).is_none()
-        {
-            warnings.push(format!("model `{model}` is not configured"));
-        }
-        let record = agents::Model {
-            id: narrator_id.clone(),
-            name: narrator_name,
-            model: bundle.agent.model,
-            effort: bundle.agent.effort,
-            created_at: bundle.agent.created_at,
-            parent_id: None,
-            description: bundle.agent.description,
-            avatar: bundle.agent.avatar,
-            role: agents::NARRATOR_ROLE.to_string(),
-            story_id: Some(story_id.to_string()),
-            archived: bundle.agent.archived,
-        };
-        let dir = self.store.save(story_id, &narrator_id);
-        self.store.write(&dir.join(AGENT), &record).await?;
-        written.push(narrator_id.clone());
-
-        Ok((narrator_id, bundle.conversation))
-    }
-
     async fn import_agent(
         &self,
         bundle: AgentBundle,
@@ -420,11 +194,6 @@ impl Ride {
         if bundle.agents.is_empty() {
             return Err(RideError::Usage {
                 usage: "the Agent bundle is empty".into(),
-            });
-        }
-        if bundle.agents.iter().any(|record| !record.agent.is_agent()) {
-            return Err(RideError::Usage {
-                usage: "an Agent bundle cannot contain Narrator saves".into(),
             });
         }
         let roots: Vec<&AgentRecord> = bundle
@@ -445,7 +214,7 @@ impl Ride {
             .collect();
         let mut children: HashMap<String, Vec<AgentRecord>> = HashMap::new();
         let mut root = None;
-        let saves = bundle.agents.len();
+        let agent_count = bundle.agents.len();
         for record in bundle.agents {
             match record.agent.parent_id.clone() {
                 Some(parent) if agent_map.contains_key(&parent) => {
@@ -510,9 +279,6 @@ impl Ride {
                 parent_id: parent,
                 description: agent.description,
                 avatar: agent.avatar,
-                role: agents::AGENT_ROLE.to_string(),
-                story_id: None,
-                archived: false,
             };
             let home = match self
                 .home_for(&new_id, written_agent.parent_id.as_deref())
@@ -552,18 +318,17 @@ impl Ride {
             .await;
         Ok(ImportSummary {
             kind: "agent".into(),
-            story: None,
             agent: Some(ImportedAgent {
                 id: root_id,
                 name: root_name,
-                agents: saves,
+                agents: agent_count,
             }),
             media_files,
             warnings,
         })
     }
 
-    /// Writes each imported save's conversation, whole, into its directory.
+    /// Writes each imported agent's conversation, whole, into its directory.
     async fn write_snapshots(
         &self,
         snapshots: &[(std::path::PathBuf, ConversationBundle)],
@@ -577,42 +342,6 @@ impl Ride {
             History::write_snapshot(home, &bytes).await?;
         }
         Ok(())
-    }
-
-    /// Writes a Story bundle's media: `story/<path>` into the Story itself,
-    /// `saves/<narrator>/<path>` into that save's directory.
-    async fn write_story_media(
-        &self,
-        media: &BTreeMap<String, Vec<u8>>,
-        story_id: &str,
-        narrators: &HashMap<String, String>,
-        warnings: &mut Vec<String>,
-    ) -> usize {
-        let mut copied = 0;
-        for (key, bytes) in media {
-            let resolved = if let Some(path) = key.strip_prefix("story/") {
-                Some((story_id.to_string(), path.to_string()))
-            } else if let Some(rest) = key.strip_prefix("saves/") {
-                if let Some((save, path)) = rest.split_once('/') {
-                    narrators
-                        .get(save)
-                        .map(|new| (new.clone(), path.to_string()))
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-            let Some((owner, path)) = resolved else {
-                warnings.push(format!("media `{key}` names no owner"));
-                continue;
-            };
-            match self.media_write(&owner, &path, bytes).await {
-                Ok(()) => copied += 1,
-                Err(err) => warnings.push(format!("media `{key}`: {err}")),
-            }
-        }
-        copied
     }
 
     /// Writes an Agent bundle's `agent/<path>` files under `owner`.
@@ -636,25 +365,11 @@ impl Ride {
         copied
     }
 
-    async fn unique_story_name(&self, name: &str, id: &str) -> Result<String, RideError> {
-        let base = name.trim();
-        let base = if base.is_empty() { "Story" } else { base };
-        let mut taken: Vec<String> = Vec::new();
-        for dir in self.store.dirs(&self.store.stories()).await? {
-            if let Some(story) = self.store.read::<stories::Model>(&dir.join(STORY)).await? {
-                taken.push(story.name);
-            }
-        }
-        Ok(unique(base, id, |name| {
-            taken.iter().any(|taken| taken == name)
-        }))
-    }
-
     async fn unique_agent_name(&self, name: &str, id: &str) -> Result<String, RideError> {
         let base = name.trim();
         let base = if base.is_empty() { "Agent" } else { base };
         let taken: Vec<String> = self
-            .all_agents()
+            .agents()
             .await?
             .into_iter()
             .map(|agent| agent.name)
@@ -830,46 +545,6 @@ fn safe_relative(relative: &str) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn a_story_bundle_round_trips_with_its_save_and_media() {
-        let ride = Ride::bare().await;
-        let narrator = ride
-            .create_narrator("One", None, Some("A story"))
-            .await
-            .unwrap();
-        let story_id = narrator.story_id.clone().expect("a Story");
-        ride.cast_create(&narrator.id, "Alice", Some("A hunter"), None, vec![])
-            .await
-            .unwrap();
-        ride.media_write(&story_id, "avatars/alice.png", b"png")
-            .await
-            .unwrap();
-
-        let bytes = ride.export_story(&story_id).await.unwrap();
-        let summary = ride.import_bundle(bytes).await.unwrap();
-        let imported = summary.story.expect("a Story summary");
-        assert_ne!(imported.id, story_id);
-        assert_eq!(imported.saves, 1);
-        assert_eq!(summary.media_files, 1);
-        assert!(
-            ride.media_path(&imported.id, "avatars/alice.png")
-                .await
-                .unwrap()
-                .exists()
-        );
-
-        let save = ride
-            .narrators()
-            .await
-            .unwrap()
-            .into_iter()
-            .find(|agent| agent.story_id.as_deref() == Some(imported.id.as_str()))
-            .expect("an imported save");
-        let cast = ride.narrator_characters(&save.id).await.unwrap();
-        assert_eq!(cast.len(), 1);
-        assert_eq!(cast[0].name, "Alice");
-    }
 
     #[tokio::test]
     async fn an_agent_bundle_round_trips_with_children_and_media() {

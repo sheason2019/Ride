@@ -259,8 +259,8 @@ fn memory_text(value: &str, kind: &str) -> Result<String, RideError> {
 }
 
 impl Ride {
-    /// The self of ordinary, top-level agent `id`; a Narrator or a sub-agent
-    /// has none. Read from the runtime's document — the one document the
+    /// The self of ordinary, top-level agent `id`; a sub-agent has none.
+    /// Read from the runtime's document — the one document the
     /// self is written through — so what a write left is what this reads.
     pub async fn agent_self(&self, id: &str) -> Result<AgentSelf, RideError> {
         let record = self.self_agent(id).await?;
@@ -557,7 +557,7 @@ impl Ride {
 
     async fn self_agent(&self, id: &str) -> Result<agents::Model, RideError> {
         let record = self.agent_record(id).await?;
-        if !record.is_agent() || record.parent_id.is_some() {
+        if record.parent_id.is_some() {
             return Err(RideError::Usage {
                 usage: "self state belongs to a top-level, ordinary agent".into(),
             });

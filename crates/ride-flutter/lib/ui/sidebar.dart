@@ -3,7 +3,6 @@ import 'package:go_router/go_router.dart';
 
 import '../app_state.dart';
 import '../dialogs/daemon_dialog.dart';
-import '../errors.dart';
 import '../l10n/l10n.dart';
 import '../theme.dart';
 import 'bundle_files.dart';
@@ -16,14 +15,13 @@ void _newAgent(BuildContext context, Ride ride) {
   context.go('/');
 }
 
-/// Brings an agent or a Story in from a bundle: one entry for both, since
-/// the bundle says which it holds.
+/// Brings an agent in from a bundle.
 Future<void> _import(BuildContext context, Ride ride) async {
   ride.hideDrawer();
   await importBundle(context, ride);
 }
 
-/// The one way something new starts, beside the tabs: a menu of an agent of
+/// The one way something new starts: a menu of an agent or
 /// one's own or a bundle from this device.
 class _NewItemButton extends StatefulWidget {
   const _NewItemButton({required this.ride});
@@ -122,42 +120,7 @@ class Sidebar extends StatelessWidget {
           height: 48,
           child: Row(
             children: [
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  child: Center(
-                    child: Container(
-                      padding: const EdgeInsets.all(3),
-                      decoration: BoxDecoration(
-                        color: theme.resources.controlFillColorSecondary,
-                        borderRadius: BorderRadius.circular(9),
-                        border: Border.all(
-                          color: theme.resources.controlStrokeColorDefault,
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: _ModeOption(
-                              label: l10n.stories,
-                              mode: 'stories',
-                              ride: ride,
-                            ),
-                          ),
-                          const SizedBox(width: 2),
-                          Expanded(
-                            child: _ModeOption(
-                              label: l10n.agents,
-                              mode: 'agents',
-                              ride: ride,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
+              const Spacer(),
               Padding(
                 padding: const EdgeInsets.only(right: 8),
                 child: _NewItemButton(ride: ride),
@@ -170,20 +133,12 @@ class Sidebar extends StatelessWidget {
           child: ListView(
             padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
             children: [
-              if (ride.sidebarMode == 'stories')
-                for (final story in ride.storiesByActivity)
-                  StoryTile(
-                    ride: ride,
-                    story: story,
-                    closeOnSelect: closeOnSelect,
-                  )
-              else
-                for (final agent in ride.agents)
-                  AgentTile(
-                    ride: ride,
-                    agent: agent,
-                    closeOnSelect: closeOnSelect,
-                  ),
+              for (final agent in ride.agents)
+                AgentTile(
+                  ride: ride,
+                  agent: agent,
+                  closeOnSelect: closeOnSelect,
+                ),
             ],
           ),
         ),
@@ -302,65 +257,6 @@ class Sidebar extends StatelessWidget {
           ),
         ),
       ],
-    );
-  }
-}
-
-class _ModeOption extends StatelessWidget {
-  const _ModeOption({
-    required this.label,
-    required this.mode,
-    required this.ride,
-  });
-
-  final String label;
-  final String mode;
-  final Ride ride;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = FluentTheme.of(context);
-    final selected = ride.sidebarMode == mode;
-    return SizedBox(
-      height: 26,
-      child: Button(
-        onPressed: () => reportFailure(context, ride.setSidebarMode(mode)),
-        style: ButtonStyle(
-          padding: const WidgetStatePropertyAll(
-            EdgeInsets.symmetric(horizontal: 6),
-          ),
-          elevation: const WidgetStatePropertyAll(0),
-          shape: const WidgetStatePropertyAll(
-            RoundedRectangleBorder(
-              borderRadius: BorderRadius.all(Radius.circular(6)),
-            ),
-          ),
-          backgroundColor: WidgetStateProperty.resolveWith((states) {
-            if (selected) {
-              return theme.resources.textFillColorPrimary.withValues(
-                alpha: 0.14,
-              );
-            }
-            return ButtonThemeData.buttonColor(
-              context,
-              states,
-              transparentWhenNone: true,
-            );
-          }),
-        ),
-        child: Text(
-          label,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            fontSize: 12.5,
-            fontWeight: FontWeight.w500,
-            color: selected
-                ? theme.resources.textFillColorPrimary
-                : theme.resources.textFillColorSecondary,
-          ),
-        ),
-      ),
     );
   }
 }

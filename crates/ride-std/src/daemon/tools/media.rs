@@ -42,8 +42,8 @@ impl TypedTool for Media {
         用户要求生成图片或其他媒体时，先读取 `enabled`、`flow` 和 `root`；`root` 是应用给出的绝对\
         路径，生成的文件直接写在其中，绝不要自己发明或拼接目录。`enabled`/`flow` 也可以修改，但\
         媒体设置通常只读；只有用户明确要求修改时才用 `enabled` 开关、用 `flow` 写入完整流程，凭据\
-        可以明文写入。只有 `enabled` 为 true 且 `flow` 非空时才按流程执行。顶层 Agent 和 Story 的\
-        Narrator 都可以修改；不要直接编辑 `config.json`。生成视频时输出 MP4（H.264 视频 + AAC \
+        可以明文写入。只有 `enabled` 为 true 且 `flow` 非空时才按流程执行。顶层 Agent 可以修改；\
+        不要直接编辑 `config.json`。生成视频时输出 MP4（H.264 视频 + AAC \
         音频），聊天会内联播放它。";
     type Input = MediaInput;
 

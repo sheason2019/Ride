@@ -131,18 +131,5 @@ mod tests {
                 .await
                 .is_err()
         );
-        let c = ride.create_narrator("c", None, None).await.unwrap();
-        let c = ride.narrator(&c.id).await.unwrap();
-        assert!(c.history().memory_read(original.id, 0, 4000).await.is_err());
-        let own = c
-            .history()
-            .append(
-                Uuid::now_v7(),
-                None,
-                Prompt::Provider(crate::ai::Prompt::new(Role::User, text("character"))),
-            )
-            .await
-            .unwrap();
-        assert!(c.history().memory_read(own.id, 0, 4000).await.is_ok());
     }
 }

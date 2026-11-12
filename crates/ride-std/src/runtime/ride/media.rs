@@ -1,16 +1,11 @@
 //! A workspace's media files, kept in the folder of whoever owns them: the
-//! `media/` under an agent's directory, a Narrator save's, or a Story's. A
-//! message or a card names a file by its path under that owner; nothing
-//! stores the bytes a second time. A Narrator also reads the Story's media,
-//! where the script's reference images are.
+//! `media/` under an agent's directory. A message names a file by its path
+//! under that owner; nothing stores the bytes a second time.
 
 use super::Ride;
 use crate::ai::{ContentBlock, ImageSource};
 use crate::runtime::error::RideError;
-use crate::runtime::store::{
-    AGENT, STORY, Store,
-    model::{agents, stories},
-};
+use crate::runtime::store::{AGENT, Store, model::agents};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use sha2::{Digest, Sha256};
@@ -27,52 +22,21 @@ pub const MAX_VIDEO_BYTES: usize = 512 * 1024 * 1024;
 const MEDIA: &str = "media";
 
 impl Ride {
-    /// The directory `owner` keeps its own media in: inside the folder of an
-    /// agent, a Narrator save, or a Story.
+    /// The directory `owner` keeps its own media in.
     pub async fn media_dir(&self, owner: &str) -> Result<PathBuf, RideError> {
         safe_owner(owner)?;
-        if let Some(home) = self.store.agent_home(owner).await? {
-            return Ok(home.join(MEDIA));
-        }
-        if self
+        let home = self
             .store
-            .read::<stories::Model>(&self.store.story(owner).join(STORY))
+            .agent_home(owner)
             .await?
-            .is_some()
-        {
-            return Ok(self.store.story(owner).join(MEDIA));
-        }
-        Err(RideError::UnknownAgent { id: owner.into() })
+            .ok_or_else(|| RideError::UnknownAgent { id: owner.into() })?;
+        Ok(home.join(MEDIA))
     }
 
-    /// The id whose media a conversation owns: a Story's id for the archive
-    /// itself, a Narrator save's id for the save and its workers, and the
-    /// top-level agent's id for an agent and its sub-agents.
+    /// The id whose media a conversation owns: the top-level agent's id for
+    /// an agent and its sub-agents.
     pub async fn media_owner(&self, id: &str) -> Result<String, RideError> {
         media_owner(&self.store, id).await
-    }
-
-    /// The directories `owner`'s media may be read from, its own first: a
-    /// Narrator also reads the media of the Story it plays.
-    async fn media_roots(&self, owner: &str) -> Result<Vec<PathBuf>, RideError> {
-        safe_owner(owner)?;
-        let mut roots = Vec::new();
-        if let Some(home) = self.store.agent_home(owner).await? {
-            roots.push(home.join(MEDIA));
-            if let Some(row) = self.store.read::<agents::Model>(&home.join(AGENT)).await? {
-                if let Some(story) = row.story_id {
-                    roots.push(self.store.story(&story).join(MEDIA));
-                }
-            }
-        } else if self
-            .store
-            .read::<stories::Model>(&self.store.story(owner).join(STORY))
-            .await?
-            .is_some()
-        {
-            roots.push(self.store.story(owner).join(MEDIA));
-        }
-        Ok(roots)
     }
 
     /// The file `relative` names under `owner`'s own directory. A relative
@@ -81,18 +45,9 @@ impl Ride {
         Ok(self.media_dir(owner).await?.join(safe_relative(relative)?))
     }
 
-    /// The file `relative` names, looked for in each of `owner`'s media
-    /// directories: its own first, then the Story's for a Narrator.
+    /// The file `relative` names under `owner`'s media directory.
     pub async fn media_find(&self, owner: &str, relative: &str) -> Result<PathBuf, RideError> {
-        let relative = safe_relative(relative)?;
-        for root in self.media_roots(owner).await? {
-            let path = root.join(&relative);
-            if std::fs::metadata(&path).is_ok() {
-                return Ok(path);
-            }
-        }
-        // Nothing holds it: the name the first directory would give it.
-        Ok(self.media_dir(owner).await?.join(relative))
+        self.media_path(owner, relative).await
     }
 
     /// The file a handle names: an `asset:<relative path>`, or a plain path
@@ -195,14 +150,10 @@ impl Ride {
     pub async fn place_image(&self, agent_id: &str, url: &str) -> Option<String> {
         let relative = url.strip_prefix("asset:")?;
         let owner = self.media_owner(agent_id).await.ok()?;
-        let roots = self.media_roots(&owner).await.ok()?;
-        for root in roots {
-            let path = root.join(relative);
-            if path.try_exists().unwrap_or(false) {
-                return Some(path.display().to_string());
-            }
-        }
-        None
+        let path = self.media_dir(&owner).await.ok()?.join(relative);
+        path.try_exists()
+            .unwrap_or(false)
+            .then(|| path.display().to_string())
     }
 
     /// The image an outgoing request's `url` names, read for the model: an
@@ -429,26 +380,15 @@ fn safe_relative(relative: &str) -> Result<PathBuf, RideError> {
     Ok(path)
 }
 
-/// The media owner an agent's files belong to. A Story is its own owner; a
-/// Narrator or its worker belongs to the Story it plays; any other agent
+/// The media owner an agent's files belong to: its top-level agent.
 /// belongs to the top of its parent chain.
 pub(crate) async fn media_owner(store: &Store, id: &str) -> Result<String, RideError> {
-    if store
-        .read::<stories::Model>(&store.story(id).join(STORY))
-        .await?
-        .is_some()
-    {
-        return Ok(id.to_string());
-    }
     let Some(home) = store.agent_home(id).await? else {
         return Err(RideError::UnknownAgent { id: id.to_string() });
     };
     let Some(mut agent) = store.read::<agents::Model>(&home.join(AGENT)).await? else {
         return Err(RideError::UnknownAgent { id: id.to_string() });
     };
-    if let Some(story) = agent.story_id.clone() {
-        return Ok(story);
-    }
     let mut owner = agent.id.clone();
     while let Some(parent) = agent.parent_id.clone() {
         let Some(next_home) = store.agent_home(&parent).await? else {
@@ -457,9 +397,6 @@ pub(crate) async fn media_owner(store: &Store, id: &str) -> Result<String, RideE
         let Some(next) = store.read::<agents::Model>(&next_home.join(AGENT)).await? else {
             break;
         };
-        if let Some(story) = next.story_id.clone() {
-            return Ok(story);
-        }
         owner = next.id.clone();
         agent = next;
     }

@@ -1,6 +1,6 @@
-//! The built-in tools, which reach the ride's agents and Stories and run in
-//! place beside them. Any other tool is the host's: it hands the ride the
-//! tools its agents are offered beside these.
+//! The built-in tools, which reach the ride's agents and run in place beside
+//! them. Any other tool is the host's: it hands the ride the tools its agents
+//! are offered beside these.
 //!
 //! A tool answers with what the model reads, and that is what is written down.
 
@@ -32,11 +32,8 @@ pub type Offered = Arc<dyn Fn(Caller, History) -> Vec<Box<dyn crate::agent::Tool
 pub(crate) struct Context {
     pub ride: Weak<Ride>,
     pub agent_id: String,
-    pub vision: bool,
     /// Whether this agent is a sub-agent: a worker has no self of its own.
     pub subagent: bool,
-    /// Whether this agent is a Story's Narrator.
-    pub narrator: bool,
 }
 
 impl Context {
@@ -44,8 +41,7 @@ impl Context {
         self.ride.upgrade().ok_or(RideError::Closed)
     }
 
-    /// The runtime the calling thread runs as: an agent, or a Story's
-    /// Narrator.
+    /// The runtime the calling thread runs as: an agent.
     async fn runtime(&self) -> Result<Arc<AgentRuntime>, RideError> {
         self.ride()?.agent(&self.agent_id).await
     }
@@ -56,7 +52,7 @@ impl Context {
         agent.record().await
     }
 
-    /// The Story or agent whose media directory this caller works in.
+    /// The agent whose media directory this caller works in.
     async fn owner(&self) -> Result<String, RideError> {
         self.ride()?.media_owner(&self.agent_id).await
     }
@@ -76,17 +72,14 @@ impl Context {
 }
 
 /// What an agent of `ride` is offered: what the host offers, then the
-/// built-in tools, run in place. A Narrator gets the same host tools and
-/// common built-ins, plus the Story tools its role adds.
+/// built-in tools, run in place.
 pub(crate) fn offered(ride: Weak<Ride>, host: Offered) -> Offered {
     Arc::new(move |caller: Caller, updates| {
         let agent_id = caller.agent_id.clone();
         let context = Context {
             ride: ride.clone(),
             agent_id: agent_id.clone(),
-            vision: caller.vision,
             subagent: caller.subagent,
-            narrator: caller.narrator,
         };
         let mut tools = host(caller, updates.clone());
         tools.extend(
@@ -216,105 +209,4 @@ fn once<'a>(answer: impl Future<Output = Answer> + Send + 'a) -> BoxStream<'a, T
 fn json(outcome: &impl Serialize) -> Answer {
     let text = serde_json::to_string(outcome)?;
     Ok(vec![ContentBlock::Text { text }])
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn context(ride: &Arc<Ride>, story: &str) -> Context {
-        Context {
-            ride: Arc::downgrade(ride),
-            agent_id: story.to_string(),
-            vision: false,
-            subagent: false,
-            narrator: true,
-        }
-    }
-
-    #[tokio::test]
-    async fn a_story_id_resolves_to_its_narrator() {
-        let ride = Ride::bare().await;
-        let story = ride.create_narrator("One", None, None).await.unwrap();
-        let narrator = ride.narrator(&story.id).await.unwrap();
-
-        let resolved = context(&ride, &story.id).runtime().await.unwrap();
-        assert!(Arc::ptr_eq(&resolved, &narrator));
-    }
-
-    #[tokio::test]
-    async fn the_narrator_stores_the_images_the_user_sent_as_media() {
-        use crate::ai::{ContentBlock, ImageSource, Role};
-        use crate::runtime::agent_runtime::{Prompt as RuntimePrompt, Sender, SenderInfo};
-
-        let ride = Ride::bare().await;
-        let story = ride.create_narrator("One", None, None).await.unwrap();
-        let story_id = story.story_id.clone().expect("a Story");
-        let narrator = ride.narrator(&story.id).await.unwrap();
-        // The picture is kept as media before the record is written, which is
-        // the only way an image reaches a conversation: the document holds a
-        // path, and the bytes are the store's.
-        let content = ride
-            .externalize_images(
-                &story.id,
-                vec![
-                    ContentBlock::Text {
-                        text: "this is Kela".into(),
-                    },
-                    ContentBlock::Image {
-                        source: ImageSource::Base64 {
-                            media_type: "image/png".into(),
-                            data: "aGk=".into(),
-                        },
-                    },
-                ],
-            )
-            .await;
-        assert!(
-            content.iter().any(|block| matches!(
-                block,
-                ContentBlock::Image {
-                    source: ImageSource::Url { .. }
-                }
-            )),
-            "the picture became the path it is kept at"
-        );
-        narrator
-            .history()
-            .append(
-                uuid::Uuid::now_v7(),
-                Some(SenderInfo {
-                    from: Sender::Anonymous,
-                    sent_at: chrono::Utc::now(),
-                }),
-                RuntimePrompt::Provider(crate::ai::Prompt::new(Role::User, content)),
-            )
-            .await
-            .unwrap();
-
-        let cast = built_in::characters::Cast(Arc::new(context(&ride, &story.id)));
-        let mut events = cast.call(serde_json::json!({
-            "action": "create",
-            "name": "Kela",
-            "persona": "A hunter",
-            "attachments": [0],
-        }));
-        loop {
-            match events.next().await.unwrap() {
-                ToolEvent::Done(answer) => {
-                    assert!(answer.is_ok(), "{answer:?}");
-                    break;
-                }
-                ToolEvent::OutputDelta(_) => panic!("cast has no output deltas"),
-            }
-        }
-
-        let cast = ride.narrator_characters(&story.id).await.unwrap();
-        assert_eq!(cast.len(), 1);
-        assert_eq!(cast[0].attachments.0.len(), 1);
-        let handle = &cast[0].attachments.0[0];
-        let relative = handle.strip_prefix("asset:").expect("a media handle");
-        let path = ride.media_path(&story_id, relative).await.unwrap();
-        assert_eq!(std::fs::read(path).unwrap(), b"hi");
-    }
 }

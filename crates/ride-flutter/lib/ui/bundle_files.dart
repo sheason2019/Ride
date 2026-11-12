@@ -50,24 +50,6 @@ Future<String?> openBundlePath(BuildContext context) async {
   }
 }
 
-Future<void> exportStoryBundle(
-  BuildContext context,
-  Ride ride,
-  String id,
-  String name,
-) async {
-  final path = await saveBundlePath(context, name);
-  if (path == null || !context.mounted) return;
-  try {
-    final bytes = await ride.exportStory(id);
-    await File(path).writeAsBytes(bytes, flush: true);
-    if (!context.mounted) return;
-    await _showExportNotice(context, path);
-  } catch (error) {
-    if (context.mounted) await showFailureDialog(context, error);
-  }
-}
-
 Future<void> exportAgentBundle(
   BuildContext context,
   Ride ride,
@@ -111,21 +93,12 @@ Future<void> importBundle(BuildContext context, Ride ride) async {
     if (!context.mounted) return;
     final l10n = context.l10n;
     final media = (summary['media_files'] as num?)?.toInt() ?? 0;
-    final story = summary['story'] as Map?;
     final agent = summary['agent'] as Map?;
     final warnings = ((summary['warnings'] as List?) ?? const [])
         .whereType<String>()
         .join('\n');
     final body = StringBuffer();
-    if (story != null) {
-      body.writeln(
-        l10n.importedStory(
-          '${story['name'] ?? ''}',
-          (story['saves'] as num?)?.toInt() ?? 0,
-          media,
-        ),
-      );
-    } else if (agent != null) {
+    if (agent != null) {
       body.writeln(
         l10n.importedAgent(
           '${agent['name'] ?? ''}',

@@ -1,82 +1,41 @@
-use ride_kernel::{AgentView, NarratorView};
-
-/// The kind of an existing conversation. A new session always creates an
-/// agent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SessionKind {
-    Agent,
-    Narrator,
-}
-
-impl SessionKind {
-    pub fn is_narrator(self) -> bool {
-        matches!(self, Self::Narrator)
-    }
-}
+use ride_kernel::AgentView;
 
 /// The current conversation, with its listing metadata kept in its own type.
 #[derive(Debug, Clone, PartialEq)]
-pub enum SessionInfo {
-    Agent(AgentView),
-    Narrator(NarratorView),
-}
+pub struct SessionInfo(pub AgentView);
 
 impl SessionInfo {
-    pub fn kind(&self) -> SessionKind {
-        match self {
-            Self::Agent(_) => SessionKind::Agent,
-            Self::Narrator(_) => SessionKind::Narrator,
-        }
-    }
-
     pub fn id(&self) -> &str {
-        match self {
-            Self::Agent(info) => &info.id,
-            Self::Narrator(info) => &info.id,
-        }
-    }
-
-    pub fn narrator_id(&self) -> Option<&str> {
-        match self {
-            Self::Narrator(info) => Some(&info.id),
-            Self::Agent(_) => None,
-        }
+        &self.0.id
     }
 
     pub fn name(&self) -> &str {
-        match self {
-            Self::Agent(info) => &info.name,
-            Self::Narrator(info) => &info.name,
-        }
+        &self.0.name
     }
 
     pub fn model(&self) -> Option<&str> {
-        match self {
-            Self::Agent(info) => info.model.as_deref(),
-            Self::Narrator(info) => info.model.as_deref(),
-        }
+        self.0.model.as_deref()
     }
 
     /// Whether its run is in flight, as the listing says.
     pub fn busy(&self) -> bool {
-        match self {
-            Self::Agent(info) => info.busy,
-            Self::Narrator(info) => info.busy,
-        }
+        self.0.busy
     }
 
     /// What the composer's badge says it is doing.
     pub fn state_label(&self) -> &str {
-        match self {
-            Self::Agent(info) => &info.state_label,
-            Self::Narrator(info) => &info.state_label,
-        }
+        &self.0.state_label
     }
 
     pub fn status_label(&self) -> String {
-        match self {
-            Self::Agent(info) => info.status_label.clone(),
-            Self::Narrator(info) => info.status_label.clone(),
-        }
+        self.0.status_label.clone()
+    }
+}
+
+impl std::ops::Deref for SessionInfo {
+    type Target = AgentView;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
     }
 }

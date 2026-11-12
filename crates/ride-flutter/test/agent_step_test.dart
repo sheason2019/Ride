@@ -149,16 +149,16 @@ void main() {
 
   test('the inbox is the list the domain sends', () {
     final ride = Ride()..selected = 'a1';
-    const control = {'kind': 'control', 'action': 'story_start', 'text': ''};
+    const message = {'kind': 'prompt', 'text': 'hello'};
     _state(ride, {'ids': [],  'inbox': const []});
     expect(ride.inbox, isEmpty);
 
     _state(ride, {
       'ids': [],
       
-      'inbox': [control],
+      'inbox': [message],
     });
-    expect(ride.inbox, [control]);
+    expect(ride.inbox, [message]);
   });
 
   test('the length a screen draws is the copy\'s, held or not', () {

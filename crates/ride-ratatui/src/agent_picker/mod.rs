@@ -246,7 +246,6 @@ impl AgentPicker {
             };
         }
         match key.code {
-            KeyCode::Tab | KeyCode::BackTab => Outcome::ToggleSessionPicker,
             KeyCode::Esc | KeyCode::Right => {
                 self.leave();
                 Outcome::LeavePicker(crate::focus::AppMode::Chat)
@@ -358,7 +357,7 @@ impl AgentPicker {
             self.selected_row().min(self.agent_count() - 1) + 1
         };
         let hint = format!(
-            "{count}/{}  Tab Narrators  ↑↓ select  Enter open  d delete  n new  Esc/→ back",
+            "{count}/{}  ↑↓ select  Enter open  d delete  n new  Esc/→ back",
             self.agent_count()
         );
         let mut items: Vec<_> = self.rows.iter().map(AgentRow::item).collect();
@@ -488,18 +487,6 @@ mod key_tests {
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
-    }
-
-    #[test]
-    fn tab_switches_modes_but_keeps_delete_confirmation_in_place() {
-        let mut picker = AgentPicker::default();
-        assert_eq!(
-            picker.handle_key(key(KeyCode::Tab)),
-            Outcome::ToggleSessionPicker
-        );
-        picker.set_confirm_for_test(DeleteConfirm::new("a1", "alice"));
-        assert_eq!(picker.handle_key(key(KeyCode::Tab)), Outcome::Continue);
-        assert!(picker.confirm().is_some());
     }
 
     fn listed_agent(id: &str, work: &str) -> AgentView {

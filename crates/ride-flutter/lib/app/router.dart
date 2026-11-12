@@ -4,33 +4,16 @@ import 'package:go_router/go_router.dart';
 import '../app_state.dart';
 import '../chat/chat_view.dart';
 import '../chat/new_chat_page.dart';
-import '../forms/character_detail_page.dart';
-import '../forms/save_page.dart';
 import '../forms/self_page.dart';
-import '../forms/story_profile_page.dart';
 import '../settings/settings_page.dart';
 import '../ui/shell.dart';
-
-/// The path of a Story archive.
-String storyProfilePath(String storyId) => '/stories/$storyId/profile';
-
-/// The path of one Narrator save of a Story.
-String savePath(String storyId, String narratorId) =>
-    '/stories/$storyId/profile/narrators/$narratorId';
 
 /// The path of an ordinary agent's self page.
 String selfPath(String agentId) => '/agents/$agentId/self';
 
-/// The path of one character card of a Narrator save.
-String characterDetailPath(
-  String storyId,
-  String narratorId,
-  String characterId,
-) => '/stories/$storyId/profile/narrators/$narratorId/characters/$characterId';
-
-/// The app's pages. The open conversation is the root; the archive, a
-/// character card and settings are nested above it, so the chat stays alive
-/// underneath and back returns to it.
+/// The app's pages. The open conversation is the root; an agent's self and
+/// settings are nested above it, so the chat stays alive underneath and back
+/// returns to it.
 GoRouter rideRouter(Ride ride) {
   return GoRouter(
     initialLocation: '/',
@@ -52,66 +35,6 @@ GoRouter rideRouter(Ride ride) {
               ),
             ),
             routes: [
-              GoRoute(
-                path: 'stories/:storyId/profile',
-                builder: (context, state) {
-                  final storyId = state.pathParameters['storyId']!;
-                  return _page(
-                    _Watch(
-                      ride: ride,
-                      builder: (context) => StoryProfilePage(
-                        key: ValueKey('story:$storyId'),
-                        ride: ride,
-                        storyId: storyId,
-                      ),
-                    ),
-                  );
-                },
-                routes: [
-                  GoRoute(
-                    path: 'narrators/:narratorId',
-                    builder: (context, state) {
-                      final storyId = state.pathParameters['storyId']!;
-                      final narratorId = state.pathParameters['narratorId']!;
-                      return _page(
-                        _Watch(
-                          ride: ride,
-                          builder: (context) => SavePage(
-                            key: ValueKey('save:$narratorId'),
-                            ride: ride,
-                            storyId: storyId,
-                            narratorId: narratorId,
-                          ),
-                        ),
-                      );
-                    },
-                    routes: [
-                      GoRoute(
-                        path: 'characters/:characterId',
-                        builder: (context, state) {
-                          final narratorId =
-                              state.pathParameters['narratorId']!;
-                          final characterId =
-                              state.pathParameters['characterId']!;
-                          return _page(
-                            _Watch(
-                              ride: ride,
-                              builder: (context) => CharacterDetailPage(
-                                key: ValueKey(
-                                  'character:$narratorId:$characterId',
-                                ),
-                                ride: ride,
-                                narratorId: narratorId,
-                                characterId: characterId,
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ],
-                  ),
-                ],
-              ),
               GoRoute(
                 path: 'agents/:agentId/self',
                 builder: (context, state) {
@@ -154,8 +77,7 @@ Widget _page(Widget child) {
   return ScaffoldPage(padding: EdgeInsets.zero, content: child);
 }
 
-/// The empty page: a new agent. A Story is authored by an agent, so there is
-/// no separate Story creation page.
+/// The empty page: a new agent.
 Widget _newChat(Ride ride) {
   return NewChatPage(key: const ValueKey('new:agent'), ride: ride);
 }

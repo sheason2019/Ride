@@ -24,12 +24,8 @@ impl ServeError {
         match self {
             ServeError::InvalidRequest(_) | ServeError::Body(_) => 400,
             ServeError::Domain(err) => match err {
-                RideError::UnknownAgent { .. }
-                | RideError::UnknownNarrator { .. }
-                | RideError::UnknownStory { .. }
-                | RideError::UnknownCharacter { .. } => 404,
+                RideError::UnknownAgent { .. } => 404,
                 RideError::AgentNameTaken { .. }
-                | RideError::CharacterNameTaken { .. }
                 | RideError::UnknownModel { .. }
                 | RideError::NoModel { .. }
                 | RideError::UnknownRecord { .. }
@@ -75,10 +71,6 @@ impl From<&RideError> for Failure {
             RideError::Json(_) => "json",
             RideError::Corrupt(_) => "corrupt",
             RideError::UnknownAgent { .. } => "unknown_agent",
-            RideError::UnknownNarrator { .. } => "unknown_narrator",
-            RideError::UnknownStory { .. } => "unknown_story",
-            RideError::UnknownCharacter { .. } => "unknown_character",
-            RideError::CharacterNameTaken { .. } => "character_name_taken",
             RideError::Closed => "closed",
             RideError::AgentNameTaken { .. } => "agent_name_taken",
             RideError::UnknownModel { .. } => "unknown_model",

@@ -15,8 +15,7 @@ import 'composer_input.dart';
 import 'help_card.dart';
 import 'slash.dart';
 
-/// The new-conversation page: the first message makes an agent. A Story is
-/// authored by an agent too; there is no separate Story creation page.
+/// The new-conversation page: the first message makes an agent.
 class NewChatPage extends StatefulWidget {
   const NewChatPage({super.key, required this.ride});
 

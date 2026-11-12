@@ -227,15 +227,10 @@ impl Gui {
             .and_then(|selected| selected.clone())?;
         let agents = self.inner.client.agent_list();
         let agents = agents.borrow();
-        let narrators = self.inner.client.narrator_list();
-        let narrators = narrators.borrow();
         let in_agents = agents
             .as_ref()
             .is_some_and(|list| list.iter().any(|info| info.id == id));
-        let in_narrators = narrators
-            .as_ref()
-            .is_some_and(|list| list.iter().any(|info| info.id == id));
-        if in_agents || in_narrators {
+        if in_agents {
             return Some(id);
         }
         let sub = self
@@ -247,7 +242,7 @@ impl Gui {
         if sub.as_deref() == Some(id.as_str()) {
             return Some(id);
         }
-        if agents.is_some() && narrators.is_some() {
+        if agents.is_some() {
             return None;
         }
         Some(id)
@@ -332,12 +327,6 @@ impl Gui {
         DaemonClient::is_safe_relative(&path)
     }
 
-    /// The kinds a log entry of `scope` may have, in menu order.
-    #[frb(sync)]
-    pub fn log_kinds(&self, scope: String) -> Result<Vec<String>, Failure> {
-        DaemonClient::log_kinds(&scope).map_err(Failure::from)
-    }
-
     /// The menu items `input`'s command name matches, as JSON: the list a
     /// screen offers while the name is being typed.
     #[frb(sync)]
@@ -396,15 +385,6 @@ impl Gui {
         }
     }
 
-    /// Story `id`'s bundle, as the daemon exports it.
-    pub async fn export_story(&self, id: String) -> Result<Vec<u8>, Failure> {
-        self.inner
-            .client
-            .export_story(&id)
-            .await
-            .map_err(Failure::from)
-    }
-
     /// Agent `id`'s bundle, as the daemon exports it.
     pub async fn export_agent(&self, id: String) -> Result<Vec<u8>, Failure> {
         self.inner
@@ -458,20 +438,6 @@ impl Gui {
         forward(
             &handle,
             &inner,
-            inner.client.story_list_raw(),
-            "stories",
-            |list| list.clone().unwrap_or(Value::Null),
-        );
-        forward(
-            &handle,
-            &inner,
-            inner.client.narrator_list_raw(),
-            "narrators",
-            |list| list.clone().unwrap_or(Value::Null),
-        );
-        forward(
-            &handle,
-            &inner,
             inner.client.models_raw(),
             "models",
             |list| list.clone().unwrap_or(Value::Null),
@@ -495,14 +461,14 @@ impl Gui {
         }
         if matches!(
             kind.as_str(),
-            "chat" | "control" | "slash" | "interrupt" | "withdraw" | "set_model" | "set_effort"
+            "chat" | "slash" | "interrupt" | "withdraw" | "set_model" | "set_effort"
         ) {
             let id = self.agent()?;
             cmd["agent_id"] = Value::String(id);
         }
         let raw = self.inner.client.command(cmd).await?;
         match kind.as_str() {
-            "delete_agent" | "delete_story" | "delete_narrator" => Ok("{}".into()),
+            "delete_agent" => Ok("{}".into()),
             "start_agent" => {
                 let parsed: Value = serde_json::from_str(&raw)?;
                 Ok(json!({ "id": parsed["id"] }).to_string())
@@ -703,11 +669,6 @@ impl PartView {
     }
 
     #[frb(sync)]
-    pub fn avatar(&self) -> Option<String> {
-        self.0.avatar.clone()
-    }
-
-    #[frb(sync)]
     pub fn block(&self) -> Option<u32> {
         self.0.block
     }
@@ -859,11 +820,6 @@ impl PartView {
             .sizes_json
             .as_deref()
             .and_then(|raw| serde_json::from_str(raw).ok())
-    }
-
-    #[frb(sync)]
-    pub fn action(&self) -> Option<String> {
-        self.0.action.clone()
     }
 
     #[frb(sync)]

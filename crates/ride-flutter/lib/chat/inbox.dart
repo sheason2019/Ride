@@ -3,12 +3,8 @@ import 'package:fluent_ui/fluent_ui.dart';
 import '../app_state.dart';
 import '../l10n/l10n.dart';
 import '../theme.dart';
-import '../ui/control_label.dart';
 
 String _itemText(AppLocalizations l10n, Map<String, dynamic> item) {
-  if (item['kind'] == 'control') {
-    return controlLabel(l10n, '${item['action'] ?? ''}');
-  }
   return '${item['text'] ?? ''}';
 }
 

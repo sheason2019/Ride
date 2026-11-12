@@ -1,10 +1,10 @@
 //! What this client has read of one daemon, kept as the daemon keeps it.
 //!
-//! A host's files hang under `<home>/cache/<host>`, and an owner's — an agent
-//! or a Story — under its id there: its row (`agent.json` / `story.json`),
-//! its conversation, its media, and, for a Story, the saves it holds. Reads
-//! are served from here and the pushes fill it, so a client starts on what it
-//! already has and a daemon that is away still leaves its conversations open.
+//! A host's files hang under `/bundle/cache/<host>`, and an owner's — an
+//! agent — under its id there: its row (`agent.json`), its conversation and
+//! its media. Reads are served from here and the pushes fill it, so a client
+//! starts on what it already has and a daemon that is away still leaves its
+//! conversations open.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -36,8 +36,7 @@ impl Cache {
         self.root.join(owner)
     }
 
-    /// The row of `owner`: `agent.json` for an agent, `story.json` for a
-    /// Story — the daemon's own names.
+    /// The row of `owner`: `agent.json` — the daemon's own name.
     pub fn row(&self, owner: &str, file: &str) -> PathBuf {
         self.owner(owner).join(file)
     }

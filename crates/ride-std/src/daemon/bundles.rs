@@ -1,21 +1,10 @@
-//! Portable Story and Agent bundles, both ends.
+//! Portable Agent bundles, both ends.
 
 use crate::daemon::http::{ApiError, ServeError, ServerResponse, Session};
 use crate::runtime::{ImportSummary, Ride};
 use std::sync::Arc;
 
 const MAX_IMPORT_BYTES: usize = 512 * 1024 * 1024;
-
-pub(crate) async fn handle_export_story(
-    workspace: &Ride,
-    id: &str,
-) -> Result<ServerResponse, ServeError> {
-    Ok(ServerResponse::bytes(
-        200,
-        "application/zip",
-        workspace.export_story(id).await?,
-    ))
-}
 
 pub(crate) async fn handle_export_agent(
     workspace: &Ride,

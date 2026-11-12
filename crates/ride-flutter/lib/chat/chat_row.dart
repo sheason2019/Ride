@@ -3,7 +3,6 @@ import 'package:fluent_ui/fluent_ui.dart';
 import '../app_state.dart';
 import '../l10n/l10n.dart';
 import '../src/rust/api.dart' as rust;
-import '../ui/control_label.dart';
 import '../ui/disclosure.dart';
 import '../ui/time_label.dart';
 import 'chat_image.dart';
@@ -118,19 +117,6 @@ class _ChatRowState extends State<ChatRow> {
                 onToggleTool: onToggleTool,
               ),
           ],
-        ),
-      );
-    }
-
-    if (role == 'control') {
-      final action = parts.isEmpty ? '' : (parts.first.action() ?? '');
-      return Padding(
-        padding: const EdgeInsets.only(bottom: 24),
-        child: Center(
-          child: Text(
-            controlLabel(context.l10n, action),
-            style: TextStyle(fontSize: 12.5, color: muted),
-          ),
         ),
       );
     }

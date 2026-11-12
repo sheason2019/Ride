@@ -1,7 +1,5 @@
-pub mod character_dialogue;
 pub mod chat_scroll;
 pub mod compact_summary;
-pub mod control;
 pub mod help_card;
 pub mod history_list;
 pub mod thinking_block;
@@ -93,10 +91,6 @@ impl Chat {
 
     pub fn mark_dirty(&mut self) {
         self.history_list.dirty = true;
-    }
-
-    pub fn set_story(&mut self, is_story: bool) {
-        self.history_list.set_story(is_story);
     }
 
     pub fn chat_scroll(&self) -> &ChatScroll {

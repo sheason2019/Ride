@@ -12,8 +12,8 @@ use crate::host::{
 };
 use crate::wasm::wasm_executor;
 use crate::{
-    AgentView, Bus, BusError, Frame, InboxLine, MenuAnswer, MenuItem, ModelView, NarratorView,
-    Orchestrator, ResourceSnapshot, RowSlot,
+    AgentView, Bus, BusError, Frame, InboxLine, MenuAnswer, MenuItem, ModelView, Orchestrator,
+    ResourceSnapshot, RowSlot,
 };
 use futures::stream::{BoxStream, StreamExt};
 use serde::Deserialize;
@@ -222,9 +222,6 @@ struct ClientInner {
     sandbox_dir: PathBuf,
     agents: watch::Receiver<Option<Vec<AgentView>>>,
     agents_raw: watch::Receiver<Option<Value>>,
-    stories_raw: watch::Receiver<Option<Value>>,
-    narrators: watch::Receiver<Option<Vec<NarratorView>>>,
-    narrators_raw: watch::Receiver<Option<Value>>,
     models: watch::Receiver<Option<Vec<ModelView>>>,
     models_raw: watch::Receiver<Option<Value>>,
     resources: watch::Receiver<Option<ResourceSnapshot>>,
@@ -314,9 +311,6 @@ impl KernelClient {
 
         let (agents_tx, agents) = watch::channel(None);
         let (agents_raw_tx, agents_raw) = watch::channel(None);
-        let (stories_raw_tx, stories_raw) = watch::channel(None);
-        let (narrators_tx, narrators) = watch::channel(None);
-        let (narrators_raw_tx, narrators_raw) = watch::channel(None);
         let (models_tx, models) = watch::channel(None);
         let (models_raw_tx, models_raw) = watch::channel(None);
         let (resources_tx, resources) = watch::channel(None);
@@ -349,21 +343,6 @@ impl KernelClient {
                                     let _ = agents_tx.send(Some(views));
                                 }
                                 let _ = agents_raw_tx.send(Some(val["raw"].clone()));
-                            }
-                        }
-                        "stories" => {
-                            if let Ok(val) = frame.decode::<Value>() {
-                                let _ = stories_raw_tx.send(Some(val));
-                            }
-                        }
-                        "narrators" => {
-                            if let Ok(val) = frame.decode::<Value>() {
-                                if let Ok(views) = serde_json::from_value::<Vec<NarratorView>>(
-                                    val["views"].clone(),
-                                ) {
-                                    let _ = narrators_tx.send(Some(views));
-                                }
-                                let _ = narrators_raw_tx.send(Some(val["raw"].clone()));
                             }
                         }
                         "models" => {
@@ -446,9 +425,6 @@ impl KernelClient {
                 sandbox_dir: paths.bundle_sandbox("ride-std"),
                 agents,
                 agents_raw,
-                stories_raw,
-                narrators,
-                narrators_raw,
                 models,
                 models_raw,
                 resources,
@@ -513,15 +489,6 @@ impl KernelClient {
             Frame::new("client.config_issues", raw_config.as_bytes().to_vec()),
         )?;
         String::from_utf8(out.body).map_err(|e| BusError::invalid(e.to_string()))
-    }
-
-    pub fn log_kinds(scope: &str) -> Result<Vec<String>, BusError> {
-        let out = block_call(
-            utility_bus(),
-            "client.log_kinds",
-            Frame::new(scope, Vec::new()),
-        )?;
-        out.decode()
     }
 
     pub fn is_safe_relative(path: &str) -> bool {
@@ -672,18 +639,6 @@ impl KernelClient {
 
     pub fn agent_list_raw(&self) -> watch::Receiver<Option<Value>> {
         self.inner.agents_raw.clone()
-    }
-
-    pub fn story_list_raw(&self) -> watch::Receiver<Option<Value>> {
-        self.inner.stories_raw.clone()
-    }
-
-    pub fn narrator_list(&self) -> watch::Receiver<Option<Vec<NarratorView>>> {
-        self.inner.narrators.clone()
-    }
-
-    pub fn narrator_list_raw(&self) -> watch::Receiver<Option<Value>> {
-        self.inner.narrators_raw.clone()
     }
 
     pub fn models(&self) -> watch::Receiver<Option<Vec<ModelView>>> {
@@ -859,15 +814,6 @@ impl KernelClient {
             &json!({ "context": context, "path": path }),
         )?;
         let out = self.inner.bus.call("client.media_read", req).await?;
-        Ok(out.body)
-    }
-
-    pub async fn export_story(&self, id: &str) -> Result<Vec<u8>, BusError> {
-        let out = self
-            .inner
-            .bus
-            .call("client.export_story", Frame::new(id, Vec::new()))
-            .await?;
         Ok(out.body)
     }
 

@@ -19,18 +19,6 @@ pub enum RideError {
     #[error("agent `{id}` not found")]
     UnknownAgent { id: String },
 
-    #[error("narrator save `{id}` not found")]
-    UnknownNarrator { id: String },
-
-    #[error("story `{id}` not found")]
-    UnknownStory { id: String },
-
-    #[error("character `{id}` not found")]
-    UnknownCharacter { id: String },
-
-    #[error("character name `{name}` is already taken in this story")]
-    CharacterNameTaken { name: String },
-
     #[error("the workspace is closed")]
     Closed,
 

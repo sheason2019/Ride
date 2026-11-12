@@ -851,17 +851,6 @@ pub fn compaction_node(text: &str, done: bool) -> TuiNode {
     )
 }
 
-pub fn control_node(action: &str) -> TuiNode {
-    let label = match action {
-        "story_start" => "story started",
-        "story_continue" => "story continued",
-        "story_advance" => "story advanced",
-        "script_updated" => "script updated",
-        other => other,
-    };
-    TuiNode::text(label, TuiTone::Muted)
-}
-
 pub fn thinking_node(text: &str, elapsed: Option<&str>, block: usize, open: bool) -> TuiNode {
     let header_text = match elapsed {
         Some(elapsed) => format!("THINKING · {elapsed}"),

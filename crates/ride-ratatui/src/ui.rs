@@ -30,9 +30,6 @@ pub fn draw(frame: &mut Frame, app: &App) {
             let area = frame.area();
             app.picker.render(frame, area);
         }
-        super::focus::Focus::NarratorPicker => {
-            app.narrator_picker.render(frame, frame.area());
-        }
         super::focus::Focus::ModelSelector | super::focus::Focus::Editor => {
             draw_chat(frame, app);
         }

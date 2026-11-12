@@ -13,7 +13,6 @@
 | --- | --- | --- | --- |
 | `Disconnected` | 全屏 | `Disconnected::handle_key` | `disconnected.rs` |
 | `AgentPicker` | 全屏 | `AgentPicker::handle_key` | `agent_picker/` |
-| `NarratorPicker` | 全屏 | `NarratorPicker::handle_key` | `narrator_picker.rs` |
 | `ModelSelector` | 聊天布局，占输入框的位置 | `ModelSelector::handle_key` | `model_selector.rs` |
 | `Ask` | 聊天布局，占输入框的位置 | `AskPanel::handle_key` | `ask.rs` |
 | `Editor` | 聊天布局 | `Composer::handle_key` | `composer/` |
@@ -21,8 +20,7 @@
 聊天布局（`ui.rs`）自上而下：消息区 `chat/`、`inbox.rs`、输入框位（`Composer`、`AskPanel` 或 `ModelSelector`）、
 `status_bar.rs`。全屏页面由 `AppMode`（在 `focus.rs`）决定。浮层的优先级只写在 `focus_of` 里。
 Ctrl+C 退出写在 `focus::route` 的最前面，对所有路由生效。
-Agent / Narrator 选择框通过 Tab 切换；当前会话由 `SessionInfo` 区分类型，Story 创作与开始游玩暂不提供。
-打开一个 Narrator 存档即进入它的会话。
+Agent 选择框列出所有会话；打开一个 Agent 即进入它的会话。
 
 ## 组件：一个模块，一个主类型
 

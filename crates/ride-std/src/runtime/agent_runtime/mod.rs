@@ -10,15 +10,11 @@ mod prompt;
 mod prompts;
 mod settings;
 
-pub(crate) use prompts::WORKER_MEDIA;
-
 pub use conversation::{Conversation, InboxEntry};
 pub use history::{History, Spent};
 pub use memory::MemoryRead;
 pub use prompt::prompt_blocks;
-pub use prompt::{
-    Compaction, Control, ControlAction, Notice, Prompt, Sender, SenderInfo, State, narrator_control,
-};
+pub use prompt::{Compaction, Notice, Prompt, Sender, SenderInfo, State};
 pub use settings::Settings;
 
 use crate::agent::{
@@ -53,12 +49,10 @@ pub enum AgentRuntimeEvent {
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum InboxItem {
     Prompt(Vec<ContentBlock>),
-    Control(ControlAction),
 }
 
 pub struct AgentRuntime {
     id: String,
-    narrator: bool,
     store: Store,
     home: std::path::PathBuf,
     history: History,
@@ -82,8 +76,6 @@ impl AgentRuntime {
             .agent_home(id)
             .await?
             .ok_or_else(|| RideError::UnknownAgent { id: id.to_string() })?;
-        let row = record_at(&store, &home).await?;
-        let narrator = row.is_narrator();
         let history = History::open(&home, id).await?;
         let (model, effort) = history.config();
         let row = record_at(&store, &home).await?;
@@ -138,7 +130,6 @@ impl AgentRuntime {
         let wanted = wanted(&agent, &history);
         Ok(Self {
             id: id.to_string(),
-            narrator,
             store,
             home,
             history,
@@ -183,15 +174,6 @@ impl AgentRuntime {
         self.update(|agent| agent.description = value).await
     }
 
-    pub async fn set_archived(&self, archived: bool) -> Result<(), RideError> {
-        if !self.narrator {
-            return Err(RideError::Usage {
-                usage: "only a Narrator save can be archived".into(),
-            });
-        }
-        self.update(|agent| agent.archived = archived).await
-    }
-
     pub async fn send(
         &self,
         item: InboxItem,
@@ -206,32 +188,9 @@ impl AgentRuntime {
         sender: Option<SenderInfo>,
         as_id: Uuid,
     ) -> Result<String, RideError> {
-        let narrator =
-            if self.narrator && matches!(item, InboxItem::Prompt(_) | InboxItem::Control(_)) {
-                Some(self.record().await?)
-            } else {
-                None
-            };
         self.configure.config().await?;
-        if let Some(narrator) = narrator
-            && narrator.archived
-        {
-            self.set_archived(false).await?;
-        }
         let ask = match item {
             InboxItem::Prompt(content) => Ask::Prompt(content, sender),
-            InboxItem::Control(action) => {
-                let action = if action == ControlAction::StoryAdvance {
-                    if self.history.entries().is_empty() {
-                        ControlAction::StoryStart
-                    } else {
-                        ControlAction::StoryContinue
-                    }
-                } else {
-                    action
-                };
-                Ask::Control(narrator_control(action))
-            }
         };
         if matches!(self.history.state(), Some(Status::Interrupted)) {
             let _ = self.history.set_state(&Status::Answering);
@@ -418,9 +377,7 @@ impl Configure {
     async fn config(&self) -> Result<Arc<AgentConfig<SenderInfo>>, RideError> {
         let row = record_at(&self.store, &self.home).await?;
         let subagent = row.parent_id.is_some();
-        let system_prompt = if row.is_narrator() {
-            self.settings.narrator_system_prompt()
-        } else if subagent {
+        let system_prompt = if subagent {
             self.settings.subagent_system_prompt()
         } else {
             self.settings.system_prompt()
@@ -438,7 +395,6 @@ impl Configure {
             agent_id: self.id.clone(),
             vision: model.sees_images(),
             subagent,
-            narrator: row.is_narrator(),
             cwd: None,
         };
         let provider: Arc<dyn ProviderModule> =

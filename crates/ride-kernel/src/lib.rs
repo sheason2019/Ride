@@ -25,7 +25,7 @@ pub use wasm::{
     AgentView, AskAnswerView, AskOptionView, AskQuestionView, AttachmentInput, Bundle,
     BundleContext, BundleManifest, BundlePermissions, Bus, BusError, BusModule, CallContext,
     Capability, ChatImage, ChatPart, ChatRow, DangerousPermission, Frame, InboxLine, MenuAnswer,
-    MenuItem, MenuKind, ModelView, ModuleManifest, ModulePhase, ModuleTarget, NarratorView,
-    Orchestrator, PROTOCOL_VERSION, ResourceSnapshot, RowSlot, SenderView, ViewSelector,
-    WIT_DEFINITION, WasmModule, WasmRuntime, WithdrawnView, bindings, ui_bindings,
+    MenuItem, MenuKind, ModelView, ModuleManifest, ModulePhase, ModuleTarget, Orchestrator,
+    PROTOCOL_VERSION, ResourceSnapshot, RowSlot, SenderView, ViewSelector, WIT_DEFINITION,
+    WasmModule, WasmRuntime, WithdrawnView, bindings, ui_bindings,
 };

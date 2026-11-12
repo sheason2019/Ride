@@ -231,9 +231,8 @@ impl ToolView<'_> {
     }
 }
 
-/// The call's headline, as the view names it — one line: a command, a
-/// path, a search, a sub-agent, or what a story tool touched — and a
-/// delegate's detail under it.
+/// The call's headline, as the view names it — one line: a command, a path,
+/// a search, a sub-agent — and a delegate's detail under it.
 /// `text` as one row of at most `width` columns: cut with an ellipsis when it
 /// does not fit, so what stands to its right is never pushed off the row.
 fn fit_one_line(text: &str, width: usize) -> String {
@@ -265,29 +264,20 @@ fn title_lines(call: &ToolView, width: usize) -> Vec<Line<'static>> {
         )
     };
     let target = call.target.unwrap_or_default();
-    let title = if call.category == Some("story") {
-        [call.tag, call.target]
-            .into_iter()
-            .flatten()
+    let title = match call.verb.unwrap_or_default() {
+        "run" => target.to_string(),
+        "delegate" => format!("Sub-agent: {target}"),
+        "read" | "write" | "edit" => tildify(target),
+        "search" => match call.location {
+            Some(path) => format!("{target}  in {}", tildify(path)),
+            None => target.to_string(),
+        },
+        _ if !target.is_empty() => target.to_string(),
+        _ => call
+            .arguments
             .filter(|text| !text.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · ")
-    } else {
-        match call.verb.unwrap_or_default() {
-            "run" => target.to_string(),
-            "delegate" => format!("Sub-agent: {target}"),
-            "read" | "write" | "edit" => tildify(target),
-            "search" => match call.location {
-                Some(path) => format!("{target}  in {}", tildify(path)),
-                None => target.to_string(),
-            },
-            _ if !target.is_empty() => target.to_string(),
-            _ => call
-                .arguments
-                .filter(|text| !text.is_empty())
-                .unwrap_or_default()
-                .to_string(),
-        }
+            .unwrap_or_default()
+            .to_string(),
     };
     let mut out = Vec::new();
     if !title.is_empty() {

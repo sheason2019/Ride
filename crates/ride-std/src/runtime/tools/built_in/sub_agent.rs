@@ -6,7 +6,7 @@
 use crate::agent::{Answer, Status};
 use crate::ai::ContentBlock;
 use crate::runtime::agent_runtime::{
-    AgentRuntime, AgentRuntimeEvent, InboxItem, Sender, SenderInfo, WORKER_MEDIA,
+    AgentRuntime, AgentRuntimeEvent, InboxItem, Sender, SenderInfo,
 };
 use crate::runtime::tools::{Context, ToolEvent, TypedTool, json, once};
 use futures::stream::BoxStream;
@@ -51,13 +51,7 @@ async fn run_sub_agent(context: Arc<Context>, input: SubAgentInput) -> Answer {
     let ride = context.ride()?;
     let me = context.me().await?;
     let (owner, owner_name, model, effort) = (me.id, me.name, me.model, me.effort);
-    // A Story's worker lives under the Story's id, so two Stories can both
-    // call their own worker "media".
-    let name = if context.narrator {
-        format!("{owner}:{requested}")
-    } else {
-        requested.clone()
-    };
+    let name = requested.clone();
     let record = match ride.agent_named(&name).await? {
         Some(agent) if agent.parent_id.as_deref() == Some(owner.as_str()) => agent,
         Some(_) => {
@@ -86,26 +80,7 @@ async fn run_sub_agent(context: Arc<Context>, input: SubAgentInput) -> Answer {
     // back — the id its take-in is told by — so another task's take-in, or
     // the idle the run before it ended in, does not end this task's watch.
     let updates = subagent.watch().await?;
-    let prompt = if context.narrator {
-        let root = match context.owner().await {
-            Ok(owner) => match ride.media_dir(&owner).await {
-                Ok(root) => {
-                    let _ = std::fs::create_dir_all(&root);
-                    Some(root.display().to_string())
-                }
-                Err(_) => None,
-            },
-            Err(_) => None,
-        };
-        match root {
-            Some(root) => {
-                format!("【媒体根目录】{root}\n\n{WORKER_MEDIA}\n\n{}", input.prompt)
-            }
-            None => format!("{WORKER_MEDIA}\n\n{}", input.prompt),
-        }
-    } else {
-        input.prompt
-    };
+    let prompt = input.prompt;
     let content = vec![ContentBlock::Text { text: prompt }];
     let sender = SenderInfo::now(Sender::Agent { name: owner_name });
     let item = subagent
