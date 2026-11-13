@@ -22,8 +22,11 @@ use axum::extract::State;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
-use ride_kernel::{AgentView, Daemon, DaemonClient, DaemonConfig, RidePaths};
+use ride_kernel::view::AgentView;
+use ride_kernel::{Daemon, DaemonClient, DaemonConfig, RidePaths};
 use serde_json::{Value, json};
+
+mod common;
 
 /// How long each wait in the test may take before it is called stuck.
 const WAIT: Duration = Duration::from_secs(30);
@@ -178,37 +181,18 @@ where
 
 /// The whole conversation the daemon serves, as its document holds it.
 async fn records_of(home: &std::path::Path, url: &str, agent_id: &str) -> Value {
-    use futures::StreamExt;
-    let reader = DaemonClient::with_files(RidePaths::new(home.to_path_buf()), url.to_string());
-    let mut opening = reader.prompts_stream(agent_id);
-    while let Some(Ok(frame)) = opening.next().await {
-        match frame["type"].as_str() {
-            Some("update") => {
-                reader
-                    .prompts_apply(agent_id, frame["update"].as_str().unwrap_or_default())
-                    .await
-                    .expect("the update applies");
-            }
-            Some("ready") => break,
-            _ => {}
-        }
-    }
-    reader
-        .command_json(json!({ "type": "inspect_doc", "agent_id": agent_id }))
-        .await
-        .expect("the document opens")
+    common::conversation_doc(home, url, agent_id).await
 }
 
 /// What the document says of the call `tool_use_id`: what its result printed,
 /// and whether the call has yet to answer.
 fn result_of(records: &Value, tool_use_id: &str) -> Option<(String, bool)> {
     for record in records["entries"].as_array().into_iter().flatten() {
-        let prompt = &record["prompt"];
-        for block in prompt["content"].as_array().into_iter().flatten() {
+        for block in record["blocks"].as_array().into_iter().flatten() {
             if block["type"] != json!("tool_result") || block["tool_use_id"] != json!(tool_use_id) {
                 continue;
             }
-            let printed = block["content"]
+            let printed = block["blocks"]
                 .as_array()
                 .into_iter()
                 .flatten()
@@ -243,17 +227,15 @@ async fn a_call_that_is_still_running_prints_into_the_document() {
     let url = format!("http://127.0.0.1:{}", daemon.port);
     let client = DaemonClient::with_files(RidePaths::new(home.path()), url.clone());
 
-    let agent = client
-        .command_json(json!({ "type": "create_agent", "name": "main" }))
+    let agent: AgentView = client
+        .create_agent("main", None, None)
         .await
         .expect("the agent is created");
-    let agent: AgentView =
-        serde_json::from_value(agent["view"].clone()).expect("the agent view decodes");
     let id = agent.id.clone();
     client.select(&id);
     tokio::time::sleep(Duration::from_millis(300)).await;
     client
-        .command_json(json!({ "type": "chat", "agent_id": id, "text": "run something" }))
+        .send_chat(&id, "run something", &[])
         .await
         .expect("the message is sent");
 

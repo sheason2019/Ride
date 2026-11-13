@@ -119,9 +119,18 @@ impl Media {
         Self { session, cache }
     }
 
-    pub async fn read(&self, context: &str, path: &str) -> Result<Vec<u8>, ApiError> {
-        let kept = self.path(context, path).await?;
-        std::fs::read(&kept).map_err(|err| ApiError::Other(format!("{}: {err}", kept.display())))
+    /// Stages `source` into `scope`'s media directory and answers the
+    /// `asset:` URL the conversation names: the bytes are hashed into their
+    /// path, so the same picture is one file however often it is staged.
+    pub async fn upload(&self, scope: &str, source: &std::path::Path) -> Result<String, ApiError> {
+        let bytes = std::fs::read(source)
+            .map_err(|err| ApiError::Other(format!("{}: {err}", source.display())))?;
+        let relative = crate::workspace::content_path(&bytes);
+        let route = media_route(scope, &relative);
+        self.session
+            .post_bytes::<crate::platform::wire::Kept>(&route, bytes)
+            .await?;
+        Ok(format!("asset:{relative}"))
     }
 
     pub async fn path(&self, context: &str, path: &str) -> Result<PathBuf, ApiError> {
@@ -136,20 +145,5 @@ impl Media {
         let remote = media_route(context, relative);
         self.session.download(&remote, &kept).await?;
         Ok(kept)
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct Health {
-    session: Arc<Session>,
-}
-
-impl Health {
-    pub(crate) fn new(session: Arc<Session>) -> Self {
-        Self { session }
-    }
-
-    pub fn events(&self) -> SseStream<crate::ResourceSnapshot> {
-        self.session.live(|| "/api/health/events".to_string())
     }
 }

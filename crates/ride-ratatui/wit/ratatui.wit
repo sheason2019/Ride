@@ -1,34 +1,46 @@
 package ride:ratatui@0.1.0;
 
-/// Declarative terminal UI component primitives and selectors of
-/// `ride:ratatui@0.1.0` targeting WASIp3.
-///
-/// Ratatui modules are strictly isolated to the TUI client (`target == ratatui`)
-/// and never loaded by the kernel or Flutter hosts.
-interface types {
-    /// Semantic color tone mapped to the active terminal theme.
-    enum tui-tone {
-        default-tone,
-        muted,
-        accent,
-        success,
-        warning,
-        error,
+interface context {
+    use ride:std/view@0.1.0.{chat-part, prompt-view};
+
+    type state-bag = list<tuple<string, string>>;
+
+    record render-row-context {
+        state: state-bag,
+        row: prompt-view,
+        node-json: option<string>,
     }
 
-    /// A declarative `TuiNode` component tree serialized as JSON, built from
-    /// the host's foundational TUI primitives (`v-stack`, `h-stack`, `gutter`,
-    /// `box-frame`, `rule`, `text`, `markdown`, `key-value`, `progress`, `fold`).
-    type tui-node-json = string;
+    record render-part-context {
+        state: state-bag,
+        index: u32,
+        part: chat-part,
+        live: bool,
+        open: bool,
+        node-json: option<string>,
+    }
 }
 
-/// The world implemented by every TUI view module (`target == ratatui`).
-world ratatui-module {
-    use types.{tui-node-json};
+interface render-row {
+    use ride:kernel/types@0.1.0.{bus-error};
+    use context.{render-row-context};
 
-    /// Declaratively projects a whole `ChatRow` (JSON) into a `TuiNode` tree.
-    export view-row: async func(row-json: string) -> result<option<tui-node-json>, string>;
+    handle: async func(ctx: render-row-context) -> result<render-row-context, bus-error>;
+}
 
-    /// Declaratively projects a single `ChatPart` (JSON) into a `TuiNode` tree.
-    export view-part: async func(part-json: string, live: bool) -> result<option<tui-node-json>, string>;
+interface render-part {
+    use ride:kernel/types@0.1.0.{bus-error};
+    use context.{render-part-context};
+
+    handle: async func(ctx: render-part-context) -> result<render-part-context, bus-error>;
+}
+
+world ratatui-guest {
+    import ride:kernel/types@0.1.0;
+    import ride:std/view@0.1.0;
+    import context;
+    import render-row;
+    import render-part;
+    export render-row;
+    export render-part;
 }

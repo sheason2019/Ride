@@ -175,31 +175,24 @@ async fn privileged_bundle_reads_host_cwd_even_when_pwd_matches() {
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     let created = client
-        .command_json(json!({
-            "type": "create_agent",
-            "name": "pwd-worker",
-            "model": "pwd-model",
-        }))
+        .create_agent("pwd-worker", Some("pwd-model"), None)
         .await
         .expect("create agent");
-    let agent_id = created["raw"]["id"].as_str().expect("an id").to_string();
+    let agent_id = created.id;
     client.select(&agent_id);
     client
-        .command_json(json!({
-            "type": "chat",
-            "agent_id": agent_id,
-            "text": "read the workspace",
-        }))
+        .send_chat(&agent_id, "read the workspace", &[])
         .await
         .expect("send a turn");
 
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        let doc = client
-            .command_json(json!({ "type": "inspect_doc", "agent_id": agent_id }))
+        let state = client
+            .get_agent(&agent_id)
             .await
-            .expect("inspect the conversation");
-        if doc["state_label"] == json!("idle") && provider.turns.load(Ordering::SeqCst) >= 5 {
+            .expect("inspect the conversation")
+            .state_label();
+        if state == "idle" && provider.turns.load(Ordering::SeqCst) >= 5 {
             break;
         }
         assert!(

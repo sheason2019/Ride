@@ -6,7 +6,7 @@
 //! line before the prompt. A row and an entry turn into each other. System
 //! prompts are worked out, not kept.
 
-use crate::ai::{ContentBlock, ImageSource};
+use crate::ai::ContentBlock;
 use crate::workspace::engine::{Body, Entry};
 use crate::workspace::store::model;
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -113,27 +113,6 @@ pub enum Sender {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tips: Option<String>,
     },
-}
-
-/// A person's message as the blocks an agent reads: its words, then each
-/// image as base64.
-pub fn prompt_blocks(text: &str, images: &[(String, String)]) -> Vec<ContentBlock> {
-    let mut blocks = Vec::new();
-    let text = text.trim();
-    if !text.is_empty() {
-        blocks.push(ContentBlock::Text {
-            text: text.to_string(),
-        });
-    }
-    for (media_type, data) in images {
-        blocks.push(ContentBlock::Image {
-            source: ImageSource::Base64 {
-                media_type: media_type.clone(),
-                data: data.clone(),
-            },
-        });
-    }
-    blocks
 }
 
 impl SenderInfo {

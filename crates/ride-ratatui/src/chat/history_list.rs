@@ -7,11 +7,12 @@ use crate::chat::tool_card::ToolView;
 use crate::chat::user_prompt;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ride_kernel::{ChatPart, ChatRow, ReplicaHandle, RowSlot};
-
-use crate::text::{
-    CONTENT_PAD, LEAD, blank_line, body_width, lead_span, with_edge, with_lead, wrapped,
+use ride_kernel::view::{
+    ChatPart, ContentPart, NoticePart, PromptRole, PromptStatus, PromptView, ToolStatus,
 };
+use ride_kernel::{BusModule, ReplicaHandle};
+
+use crate::text::{CONTENT_PAD, LEAD, blank_line, body_width, lead_span, with_lead, wrapped};
 use crate::theme::{BG, ERROR_FG};
 
 const MSG_GAP: usize = 1;
@@ -59,7 +60,9 @@ impl From<crate::component::CompiledTui> for RenderedRow {
 /// One record slot in the Loro conversation document, with its projected row
 /// and rendered lines kept statefully across frames.
 struct PlaceSlot {
-    slot: RowSlot,
+    /// The projected row; none at a document index holding a standalone
+    /// tool-result record the row above already absorbed.
+    view: Option<PromptView>,
     /// Whether this record was rendered as the tail of the conversation.
     was_last: bool,
     rendered: Option<RenderedRow>,
@@ -70,13 +73,19 @@ impl PlaceSlot {
     /// subsequent frames do not need to re-read its Loro container unless a
     /// new tool result record was just appended right after it.
     fn is_settled(&self) -> bool {
-        self.slot.settled
+        let Some(view) = &self.view else {
+            return true;
+        };
+        view.status != PromptStatus::Streaming
+            && view.parts.iter().all(
+                |part| !matches!(part, ChatPart::Tool(tool) if tool.status == ToolStatus::Running),
+            )
     }
 
     /// Whether this record is an Assistant/User/Notice/Control/Compaction row
     /// rather than a standalone `ToolResult` record.
     fn is_row(&self) -> bool {
-        self.slot.row.is_some()
+        self.view.is_some()
     }
 }
 
@@ -106,8 +115,8 @@ pub struct HistoryList {
     /// The same for the cards of tool calls.
     tool_overrides: HashMap<(usize, usize), bool>,
     tool_headers: Vec<(usize, usize, usize)>,
-    /// Declarative `RatatuiModule` registry for custom row and part rendering.
-    registry: crate::component::RatatuiRegistry,
+    /// The TUI presenter onion around the built-in renderer.
+    onion: crate::component::RatatuiOnion,
 }
 
 impl Default for HistoryList {
@@ -127,15 +136,22 @@ impl Default for HistoryList {
             thinking_headers: Vec::new(),
             tool_overrides: HashMap::new(),
             tool_headers: Vec::new(),
-            registry: crate::component::RatatuiRegistry::new(),
+            onion: crate::component::RatatuiOnion::new(),
         }
     }
 }
 
 impl HistoryList {
-    /// Registers a declarative [`crate::component::RatatuiModule`] into this list.
-    pub fn register_module(&mut self, module: impl crate::component::RatatuiModule) {
-        self.registry.register(module);
+    pub(crate) fn with_onion(onion: crate::component::RatatuiOnion) -> Self {
+        Self {
+            onion,
+            ..Self::default()
+        }
+    }
+
+    /// Mounts an external presenter plugin around the built-in renderer.
+    pub fn mount_module(&mut self, module: Arc<dyn BusModule>) {
+        self.onion.mount_module(module);
         for slot in self.slots.iter_mut().flatten() {
             slot.rendered = None;
         }
@@ -269,7 +285,7 @@ impl HistoryList {
             let folds = Folds {
                 thinking: &self.thinking_overrides,
                 tool: &self.tool_overrides,
-                registry: &self.registry,
+                onion: &self.onion,
             };
             let gap = self.gap;
 
@@ -499,19 +515,17 @@ fn ensure_slot_rendered(
         Some(slot) => !slot.is_settled() || last || next_unsettled,
     };
     if need_decode {
-        let Some(slot) = replica.slot_at(index) else {
-            return 0;
-        };
+        let view = replica.prompt_at(index);
         match &mut slots[index] {
             Some(held) => {
-                if held.slot != slot {
-                    held.slot = slot;
+                if held.view != view {
+                    held.view = view;
                     held.rendered = None;
                 }
             }
             None => {
                 slots[index] = Some(PlaceSlot {
-                    slot,
+                    view,
                     was_last: last,
                     rendered: None,
                 });
@@ -521,15 +535,15 @@ fn ensure_slot_rendered(
     let Some(slot) = slots[index].as_mut() else {
         return 0;
     };
-    let Some(row) = slot.slot.row.as_ref() else {
+    let Some(row) = slot.view.as_ref() else {
         return 0;
     };
-    let live_clock = !slot.slot.settled && (row.live || last);
+    let live_clock = !slot.is_settled() && (row.status == PromptStatus::Streaming || last);
     if slot.rendered.is_none() || slot.was_last != last || live_clock {
-        let prompt = (row.role == "user").then(|| {
+        let prompt = (row.role == PromptRole::User).then(|| {
             row.parts
                 .iter()
-                .filter_map(|part| part.text.clone())
+                .filter_map(part_text)
                 .collect::<Vec<_>>()
                 .join("\n")
         });
@@ -573,7 +587,7 @@ fn push_rendered(
 struct Folds<'a> {
     thinking: &'a HashMap<(usize, usize), bool>,
     tool: &'a HashMap<(usize, usize), bool>,
-    registry: &'a crate::component::RatatuiRegistry,
+    onion: &'a crate::component::RatatuiOnion,
 }
 
 impl Folds<'_> {
@@ -588,41 +602,38 @@ impl Folds<'_> {
 /// One row's lines, as the view model shapes it: its text, its thinking, a
 /// card for each tool call, its questions and its notices.
 fn row_lines(
-    row: &ChatRow,
+    row: &PromptView,
     key: usize,
     width: usize,
     user_text: Option<&str>,
     folds: &Folds<'_>,
 ) -> RenderedRow {
-    if let Some(node) = folds.registry.render_row(row) {
+    if let Some(node) = folds.onion.present_row(row) {
         return crate::component::compile(&node, width).into();
     }
-    match row.role.as_str() {
-        "compaction" => {
+    match row.role {
+        PromptRole::Compaction => {
             let text = row
                 .parts
                 .iter()
-                .filter_map(|part| part.text.as_deref())
+                .filter_map(part_text)
                 .collect::<Vec<_>>()
                 .join("\n");
-            compact_summary::lines(&text, width, !row.live && !row.cut).into()
+            compact_summary::lines(&text, width, row.status == PromptStatus::Complete).into()
         }
-        "notice" => {
-            let part = row.parts.first();
-            let text = match part.and_then(|part| part.notice.as_deref()) {
-                Some("interrupted") => "interrupted".to_string(),
-                _ => part
-                    .and_then(|part| part.text.as_deref())
-                    .unwrap_or_default()
-                    .to_string(),
+        PromptRole::Notice => {
+            let text = match row.parts.first() {
+                Some(ChatPart::Notice(NoticePart::Interrupted)) => "interrupted".to_string(),
+                Some(ChatPart::Notice(NoticePart::Failed(message))) => message.clone(),
+                _ => String::new(),
             };
             notice_lines(&text, width)
         }
-        "report" => {
+        PromptRole::Report => {
             let text = row
                 .parts
                 .iter()
-                .filter_map(|part| part.text.as_deref())
+                .filter_map(part_text)
                 .collect::<Vec<_>>()
                 .join("\n");
             let label = row
@@ -632,7 +643,7 @@ fn row_lines(
                 .unwrap_or_default();
             notice_lines(&format!("{label} reported new progress: {text}"), width)
         }
-        "user" => {
+        PromptRole::User => {
             let body = user_text.unwrap_or_default();
             let chrome = row.sender.as_ref().map(user_prompt::info_chrome_label);
             let mut lines = user_prompt::lines(body.trim(), chrome, width);
@@ -645,27 +656,30 @@ fn row_lines(
     }
 }
 
+fn part_text(part: &ChatPart) -> Option<&str> {
+    match part {
+        ChatPart::Content(content) => Some(&content.text),
+        ChatPart::Thinking(thinking) => Some(&thinking.text),
+        _ => None,
+    }
+}
+
 /// An answer, written or being written: its parts, separated by a blank line.
-fn answer_lines(row: &ChatRow, key: usize, width: usize, folds: &Folds<'_>) -> RenderedRow {
+fn answer_lines(row: &PromptView, key: usize, width: usize, folds: &Folds<'_>) -> RenderedRow {
     let mut out_lines = Vec::new();
     let mut thinking_headers = Vec::new();
     let mut tool_headers = Vec::new();
     let mut first = true;
     let mut marked_reply = false;
-    for part in &row.parts {
-        let block_idx = part.block.unwrap_or(0) as usize;
-        let is_thinking = part.kind == "thinking";
-        let opened = folds.is_open(key, block_idx, is_thinking);
-        if let Some(node) = folds
-            .registry
-            .render_part(part, row.live, opened)
-            .or_else(|| {
-                (part.kind == "tui")
-                    .then(|| part.text.as_deref())
-                    .flatten()
-                    .and_then(|json| serde_json::from_str::<crate::component::TuiNode>(json).ok())
-            })
-        {
+    for (part_index, part) in row.parts.iter().enumerate() {
+        let is_thinking = matches!(part, ChatPart::Thinking(_));
+        let opened = folds.is_open(key, part_index, is_thinking);
+        if let Some(node) = folds.onion.present_part(
+            part,
+            part_index as u32,
+            row.status == PromptStatus::Streaming,
+            opened,
+        ) {
             let compiled = crate::component::compile(&node, width);
             if compiled.lines.is_empty() {
                 continue;
@@ -678,37 +692,39 @@ fn answer_lines(row: &ChatRow, key: usize, width: usize, folds: &Folds<'_>) -> R
             thinking_headers.extend(
                 compiled
                     .thinking_headers
-                    .into_iter()
-                    .map(|(line, b)| (base + line, b)),
+                    .iter()
+                    .map(|&(line, block)| (base + line, block)),
             );
             tool_headers.extend(
                 compiled
                     .tool_headers
-                    .into_iter()
-                    .map(|(line, b)| (base + line, b)),
+                    .iter()
+                    .map(|&(line, block)| (base + line, block)),
             );
             out_lines.extend(compiled.lines);
             continue;
         }
-        let lines: Vec<Line<'static>> = match part.kind.as_str() {
-            "markdown" => {
-                let has_text = part
-                    .text
-                    .as_deref()
-                    .is_some_and(|text| !text.trim().is_empty());
+        let lines: Vec<Line<'static>> = match part {
+            ChatPart::Content(content) => {
+                let has_text = !content.text.trim().is_empty();
                 let is_lead = has_text && !marked_reply;
                 if has_text {
                     marked_reply = true;
                 }
-                markdown_lines(part, width, is_lead)
+                markdown_lines(content, width, is_lead)
             }
-            "thinking" => crate::chat::thinking_block::lines(part, width, opened, row.live),
-            "tool" => tool_lines(part, key, width, folds),
-            "ask" => ask_lines(part, width),
-            "image" => vec![placeholder("[image]")],
-            "file" => vec![placeholder(&file_placeholder(part))],
-            "video" => vec![placeholder("▶ video")],
-            _ => Vec::new(),
+            ChatPart::Thinking(thinking) => crate::chat::thinking_block::lines(
+                thinking,
+                part_index,
+                width,
+                opened,
+                row.status == PromptStatus::Streaming,
+            ),
+            ChatPart::Tool(tool) => tool_lines(tool, key, part_index, width, folds),
+            ChatPart::File(file) => vec![placeholder(&file_placeholder(file))],
+            ChatPart::Video(_) => vec![placeholder("▶ video")],
+            ChatPart::Notice(NoticePart::Interrupted) => vec![placeholder("interrupted")],
+            ChatPart::Notice(NoticePart::Failed(message)) => vec![placeholder(message)],
         };
         if lines.is_empty() {
             continue;
@@ -717,11 +733,13 @@ fn answer_lines(row: &ChatRow, key: usize, width: usize, folds: &Folds<'_>) -> R
             out_lines.push(blank_line(width));
         }
         first = false;
-        if part.kind == "thinking" {
-            thinking_headers.push((out_lines.len(), part.block.unwrap_or_default() as usize));
-        }
-        if part.kind == "tool" {
-            tool_headers.push((out_lines.len(), part.block.unwrap_or_default() as usize));
+        if matches!(part, ChatPart::Thinking(_) | ChatPart::Tool(_)) {
+            let headers = if matches!(part, ChatPart::Thinking(_)) {
+                &mut thinking_headers
+            } else {
+                &mut tool_headers
+            };
+            headers.push((out_lines.len(), part_index));
         }
         out_lines.extend(lines);
     }
@@ -734,8 +752,8 @@ fn answer_lines(row: &ChatRow, key: usize, width: usize, folds: &Folds<'_>) -> R
 
 /// A reply's prose at the body's lead; its first line opens on a hollow
 /// circle, the mark of an answer.
-fn markdown_lines(part: &ChatPart, width: usize, lead: bool) -> Vec<Line<'static>> {
-    let text = part.text.as_deref().unwrap_or_default();
+fn markdown_lines(part: &ContentPart, width: usize, lead: bool) -> Vec<Line<'static>> {
+    let text = part.text.as_str();
     let indent = CONTENT_PAD + LEAD;
     let mut lines = crate::markdown::render_lines_at(text, width, crate::theme::MD_NORMAL, indent);
     lines.retain(|line| !line.spans.is_empty());
@@ -759,71 +777,15 @@ fn markdown_lines(part: &ChatPart, width: usize, lead: bool) -> Vec<Line<'static
 
 /// A tool call, as the view shaped it: what it was, what it said, and what
 /// came back — a header that folds, and the account behind it.
-fn tool_lines(part: &ChatPart, key: usize, width: usize, folds: &Folds<'_>) -> Vec<Line<'static>> {
-    let open = folds.is_open(key, part.block.unwrap_or(0) as usize, false);
+fn tool_lines(
+    part: &ride_kernel::view::ToolPart,
+    key: usize,
+    index: usize,
+    width: usize,
+    folds: &Folds<'_>,
+) -> Vec<Line<'static>> {
+    let open = folds.is_open(key, index, false);
     ToolView::from(part).lines(width, open)
-}
-
-/// A call's questions where the call stands.
-fn ask_lines(part: &ChatPart, width: usize) -> Vec<Line<'static>> {
-    let body = Style::new()
-        .fg(crate::theme::TOOL_FG)
-        .bg(crate::theme::TOOL_OK_BG);
-    let muted = Style::new()
-        .fg(crate::theme::MUTED_FG)
-        .bg(crate::theme::TOOL_OK_BG);
-    let chosen = Style::new()
-        .fg(crate::theme::TEXT_FG)
-        .bg(crate::theme::TOOL_OK_BG);
-    let inner = width.saturating_sub(CONTENT_PAD).max(1);
-    let mut out = Vec::new();
-    for (at, question) in part.questions.iter().flatten().enumerate() {
-        if at > 0 {
-            out.push(Line::from(Span::styled(" ".repeat(width.max(1)), body)));
-        }
-        out.extend(with_edge(wrapped(&question.question, inner, body, 0), body));
-        let given: Vec<&str> = part
-            .answers
-            .iter()
-            .flatten()
-            .filter(|row| row.index as usize == at)
-            .flat_map(|row| row.answers.iter().map(String::as_str))
-            .collect();
-        if part.outcome.is_none() {
-            for option in &question.options {
-                out.extend(with_edge(
-                    wrapped(&format!("· {}", option.label), inner, body, 0),
-                    body,
-                ));
-            }
-        } else if given.is_empty() {
-            let mark = if part.outcome.as_deref() == Some("cancelled") {
-                "✗ cancelled"
-            } else {
-                "· skipped"
-            };
-            out.extend(with_edge(wrapped(mark, inner, muted, 0), muted));
-        } else {
-            for answer in given {
-                out.extend(with_edge(
-                    wrapped(&format!("✓ {answer}"), inner, chosen, 0),
-                    chosen,
-                ));
-                if let Some(option) = question
-                    .options
-                    .iter()
-                    .find(|option| option.label == answer)
-                    && !option.description.is_empty()
-                {
-                    out.extend(with_edge(
-                        wrapped(&option.description, inner.saturating_sub(2), muted, 0),
-                        muted,
-                    ));
-                }
-            }
-        }
-    }
-    out
 }
 
 /// One line moved in by the card's left padding.
@@ -891,9 +853,141 @@ pub(crate) mod fixtures {
         record
     }
 
-    /// A conversation of `records`, living inside `ride_std.wasm`.
+    /// A conversation of `records`, projected the way a screen reads one.
     pub fn history_of(records: &[Value]) -> ReplicaHandle {
-        ReplicaHandle::fixture(json!({ "records": records }))
+        let rows = records
+            .iter()
+            .filter(|record| record["prompt"]["role"] != "tool_result")
+            .map(|record| prompt(record, records))
+            .collect();
+        ReplicaHandle::fixture_of(rows, None, Vec::new())
+    }
+
+    fn prompt(record: &Value, records: &[Value]) -> ride_kernel::view::PromptView {
+        let prompt = &record["prompt"];
+        let kind = prompt["kind"].as_str().unwrap_or_default();
+        let role = match kind {
+            "notice" => ride_kernel::view::PromptRole::Notice,
+            "compaction" => ride_kernel::view::PromptRole::Compaction,
+            _ => match prompt["role"].as_str().unwrap_or_default() {
+                "user" => ride_kernel::view::PromptRole::User,
+                "assistant" => ride_kernel::view::PromptRole::Assistant,
+                _ => ride_kernel::view::PromptRole::Other,
+            },
+        };
+        let parts = if kind == "notice" {
+            vec![ride_kernel::view::ChatPart::Notice(
+                if prompt["notice"].as_str() == Some("interrupted") {
+                    ride_kernel::view::NoticePart::Interrupted
+                } else {
+                    ride_kernel::view::NoticePart::Failed(
+                        prompt["message"].as_str().unwrap_or_default().into(),
+                    )
+                },
+            )]
+        } else if role == ride_kernel::view::PromptRole::Assistant {
+            let answer = records.iter().find(|other| {
+                other["prompt"]["role"] == "tool_result"
+                    && other["id"]
+                        .as_str()
+                        .is_some_and(|_| other["prompt"]["content"] == prompt["content"])
+            });
+            content_parts(prompt, answer)
+        } else {
+            let text = content_text(prompt);
+            if text.is_empty() {
+                Vec::new()
+            } else {
+                vec![ride_kernel::view::ChatPart::Content(
+                    ride_kernel::view::ContentPart {
+                        text,
+                        image_sizes: Vec::new(),
+                    },
+                )]
+            }
+        };
+        ride_kernel::view::PromptView {
+            id: record["id"].as_str().unwrap_or_default().to_string(),
+            role,
+            status: match record["state"].as_str() {
+                Some("writing") => ride_kernel::view::PromptStatus::Streaming,
+                Some("cut") => ride_kernel::view::PromptStatus::Interrupted,
+                _ => ride_kernel::view::PromptStatus::Complete,
+            },
+            sender: None,
+            images: Vec::new(),
+            parts,
+        }
+    }
+
+    fn content_text(prompt: &Value) -> String {
+        prompt["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|block| block["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn content_parts(prompt: &Value, answer: Option<&Value>) -> Vec<ride_kernel::view::ChatPart> {
+        let answer = answer.and_then(|record| {
+            let text = content_text(&record["prompt"]);
+            let output: Value = serde_json::from_str(&text).ok()?;
+            Some((output, record["state"].as_str() == Some("writing")))
+        });
+        let mut parts = Vec::new();
+        for block in prompt["content"].as_array().into_iter().flatten() {
+            match block["type"].as_str().unwrap_or_default() {
+                "text" => parts.push(ride_kernel::view::ChatPart::Content(
+                    ride_kernel::view::ContentPart {
+                        text: block["text"].as_str().unwrap_or_default().to_string(),
+                        image_sizes: Vec::new(),
+                    },
+                )),
+                "thinking" => parts.push(ride_kernel::view::ChatPart::Thinking(
+                    ride_kernel::view::ThinkingPart {
+                        text: block["text"].as_str().unwrap_or_default().to_string(),
+                        started_at: None,
+                        ended_at: None,
+                        ended: true,
+                    },
+                )),
+                "tool_call" => {
+                    let (output, running) = answer
+                        .as_ref()
+                        .map(|(output, running)| {
+                            (
+                                Some(output["stdout"].as_str().unwrap_or_default().to_string()),
+                                *running,
+                            )
+                        })
+                        .unwrap_or((None, true));
+                    parts.push(ride_kernel::view::ChatPart::Tool(
+                        ride_kernel::view::ToolPart {
+                            call_id: block["id"].as_str().unwrap_or_default().to_string(),
+                            name: block["name"].as_str().unwrap_or_default().to_string(),
+                            verb: block["name"].as_str().map(str::to_string),
+                            summary: block["input"]["command"].as_str().map(str::to_string),
+                            arguments: Some(block["input"].to_string()),
+                            media: Vec::new(),
+                            output,
+                            stderr: None,
+                            exit_code: None,
+                            status: if running {
+                                ride_kernel::view::ToolStatus::Running
+                            } else {
+                                ride_kernel::view::ToolStatus::Succeeded
+                            },
+                            started_at: None,
+                            elapsed_ms: None,
+                        },
+                    ));
+                }
+                _ => {}
+            }
+        }
+        parts
     }
 }
 
@@ -1307,8 +1401,8 @@ mod tests {
 
 /// What a file part reads as before a client opens it: its name and, when it
 /// knows them, its bytes. The file itself waits for a client that downloads.
-fn file_placeholder(part: &ChatPart) -> String {
-    let name = part.name.as_deref().unwrap_or_default();
+fn file_placeholder(part: &ride_kernel::view::FilePart) -> String {
+    let name = part.name.as_str();
     match part.size {
         Some(bytes) => format!("[附件] {name} ({})", human_bytes(bytes)),
         None => format!("[附件] {name}"),

@@ -52,8 +52,8 @@ async fn run_sub_agent(context: Arc<Context>, input: SubAgentInput) -> Answer {
     let me = context.me().await?;
     let (owner, owner_name, model, effort) = (me.id, me.name, me.model, me.effort);
     let name = requested.clone();
-    let record = match ride.agent_named(&name).await? {
-        Some(agent) if agent.parent_id.as_deref() == Some(owner.as_str()) => agent,
+    let id = match ride.agent_named(&name).await? {
+        Some(agent) if agent.parent_id.as_deref() == Some(owner.as_str()) => agent.id,
         Some(_) => {
             return Err(format!(
                 "the name `{requested}` belongs to an agent that is not yours; choose another"
@@ -70,9 +70,10 @@ async fn run_sub_agent(context: Arc<Context>, input: SubAgentInput) -> Answer {
                 Some(&owner),
             )
             .await?
+            .id
         }
     };
-    let subagent = ride.agent(&record.id).await?;
+    let subagent = ride.agent(&id).await?;
     // The inbox is a queue, so a sub-agent already at work takes the task
     // behind the one it is doing: the queue itself waits the busy out, and
     // only a closed agent refuses, which the send below reports. Watching
@@ -83,6 +84,19 @@ async fn run_sub_agent(context: Arc<Context>, input: SubAgentInput) -> Answer {
     let prompt = input.prompt;
     let content = vec![ContentBlock::Text { text: prompt }];
     let sender = SenderInfo::now(Sender::Agent { name: owner_name });
+    let ingest = crate::onion::prompt_ingest(crate::ride::std::context::PromptIngestContext {
+        state: Vec::new(),
+        agent_id: id.clone(),
+        entry_id: Uuid::new_v4().to_string(),
+        content_json: serde_json::to_string(&content).unwrap_or_else(|_| "[]".into()),
+        sender_json: serde_json::to_string(&sender).ok(),
+        accepted: true,
+    })
+    .await?;
+    if !ingest.accepted {
+        return Err("the sub-agent task was refused by an onion policy".into());
+    }
+    let content: Vec<ContentBlock> = serde_json::from_str(&ingest.content_json).unwrap_or(content);
     let item = subagent
         .send(InboxItem::Prompt(content), Some(sender))
         .await?;

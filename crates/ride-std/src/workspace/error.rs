@@ -35,9 +35,6 @@ pub enum RideError {
     #[error("record `{id}` is not in agent `{agent_id}`'s history")]
     UnknownRecord { agent_id: String, id: Uuid },
 
-    #[error("question `{id}` is not waiting for an answer")]
-    UnknownQuestion { id: String },
-
     #[error("unknown command `/{name}`")]
     UnknownCommand { name: String },
 

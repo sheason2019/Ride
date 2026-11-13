@@ -3,7 +3,12 @@
   "version": "0.1.0",
   "protocol": "0.1.0",
   "permissions": {
-    "dangerous": ["host_fs", "host_exec", "host_env", "host_net"]
+    "dangerous": [
+      "host_fs",
+      "host_exec",
+      "host_env",
+      "host_net"
+    ]
   },
   "modules": [
     {
@@ -15,16 +20,25 @@
         "ride:kernel/sys@0.1.0",
         "ride:kernel/process@0.1.0",
         "ride:kernel/config-store@0.1.0",
-        "ride:kernel/daemon-ctl@0.1.0",
         "ride:kernel/ws@0.1.0",
-        "ride:std/before-turn@0.1.0",
-        "ride:std/before-tool@0.1.0"
+        "ride:std/prompt-ingest@0.1.0",
+        "ride:std/turn-prepare@0.1.0",
+        "ride:std/provider-request@0.1.0",
+        "ride:std/tool-catalog@0.1.0",
+        "ride:std/tool-execute@0.1.0",
+        "ride:std/slash@0.1.0",
+        "ride:std/chat@0.1.0",
+        "ride:std/agents@0.1.0"
       ],
       "accepts": [
-        "ride:kernel/task@0.1.0",
-        "ride:kernel/workspace@0.1.0",
-        "ride:kernel/http-gateway@0.1.0",
-        "ride:kernel/ws-gateway@0.1.0"
+        "ride:std/workspace-open@0.1.0",
+        "ride:std/prompt-ingest@0.1.0",
+        "ride:std/turn-prepare@0.1.0",
+        "ride:std/provider-request@0.1.0",
+        "ride:std/tool-catalog@0.1.0",
+        "ride:std/tool-execute@0.1.0",
+        "wasi:http/handler@0.3.0",
+        "ride:kernel/ws-listener@0.1.0"
       ]
     },
     {
@@ -36,14 +50,24 @@
         "ride:kernel/sys@0.1.0",
         "ride:kernel/process@0.1.0",
         "ride:kernel/config-store@0.1.0",
-        "ride:kernel/daemon-ctl@0.1.0",
         "ride:kernel/ws@0.1.0",
-        "ride:std/before-turn@0.1.0",
-        "ride:std/before-tool@0.1.0"
+        "ride:std/prompt-ingest@0.1.0",
+        "ride:std/turn-prepare@0.1.0",
+        "ride:std/provider-request@0.1.0",
+        "ride:std/tool-catalog@0.1.0",
+        "ride:std/tool-execute@0.1.0",
+        "ride:std/slash@0.1.0",
+        "ride:std/chat@0.1.0",
+        "ride:std/agents@0.1.0"
       ],
       "accepts": [
-        "ride:kernel/task@0.1.0",
-        "ride:kernel/client@0.1.0"
+        "ride:std/session@0.1.0",
+        "ride:std/slash@0.1.0",
+        "ride:std/chat@0.1.0",
+        "ride:std/agents@0.1.0",
+        "ride:std/settings@0.1.0",
+        "ride:std/session-stream@0.1.0",
+        "ride:kernel/ws-listener@0.1.0"
       ]
     }
   ]

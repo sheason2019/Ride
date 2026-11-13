@@ -1,14 +1,13 @@
 //! Complete Wasm daemon server (`StdComponent`) executing inside `ride-kernel`.
 //!
-//! Hosts the workspace (`Ride`), `Machines`, `OwnClient`, and `ResourceHub`
-//! behind the strongly-typed `workspace`, `http-gateway`, and `ws-gateway`
+//! Hosts the workspace (`Ride`), `Machines`, and `OwnClient`
+//! behind the strongly-typed `workspace`, `WASI HTTP handler`, and `ws-listener`
 //! WIT exports.
 
-//! Serving gateway: `ride:kernel/{workspace,http-gateway,ws-gateway}`.
+//! Serving gateway: `ride:std/workspace` with the kernel HTTP/WebSocket gateways.
 
 pub mod agents;
 pub mod bundles;
-pub mod health;
 pub mod media;
 pub mod prompts;
 pub mod response;
@@ -16,14 +15,15 @@ pub mod tools;
 
 pub use crate::platform::config::{DaemonConfig, WorkspaceOpenInit};
 
-use crate::exports::ride::kernel::http_gateway::{self, ExecStep, HttpRequest, HttpResponse};
-use crate::exports::ride::kernel::workspace::{self, WorkspaceInit};
-use crate::exports::ride::kernel::ws_gateway::{self, WsOpen};
+use crate::exports::ride::kernel::ws_listener;
+use crate::exports::ride::std::workspace_open::{self, WorkspaceOpenContext};
+use crate::exports::wasi::http::handler;
 use crate::machine::dispatch::{self, Attachment, Machines, serve_own_client};
-use crate::server::health::ResourceHub;
+use crate::ride::kernel::ws;
 use crate::server::response::{ServeError, ServerResponse};
+use crate::wasi::http::types::{ErrorCode, Fields, Method, Request, Response};
 use crate::workspace::Ride;
-use crate::{BusError, StdComponent, wit_stream};
+use crate::{BusError, StdComponent};
 use futures::StreamExt;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
@@ -32,7 +32,6 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 struct HostedDaemonState {
     workspace: Arc<Ride>,
     machines: Machines,
-    health: Arc<ResourceHub>,
     own_client: Option<Attachment>,
 }
 
@@ -56,20 +55,67 @@ fn daemon_state() -> Result<Arc<HostedDaemonState>, BusError> {
         .ok_or_else(|| BusError::new("unavailable", "workspace not opened").with_status(503))
 }
 
-pub async fn open_workspace(init: WorkspaceInit) -> Result<(), BusError> {
-    let config = serde_json::from_str(&init.config_json)
-        .map_err(|err| BusError::invalid(err.to_string()))?;
+pub async fn open_workspace(ctx: &WorkspaceOpenContext) -> Result<(), BusError> {
+    let config =
+        serde_json::from_str(&ctx.config_json).map_err(|err| BusError::invalid(err.to_string()))?;
     open_workspace_inner(WorkspaceOpenInit {
         config,
-        bundle_host_dir: std::path::PathBuf::from(init.bundle_host_dir),
-        machine_code: init.machine_code,
-        host_os: init.host_os,
-        host_arch: init.host_arch,
+        bundle_host_dir: std::path::PathBuf::from(&ctx.bundle_host_dir),
+        machine_code: ctx.machine_code.clone(),
+        host_os: ctx.host_os.clone(),
+        host_arch: ctx.host_arch.clone(),
     })
     .await
 }
 
-pub async fn handle_http(req: HttpRequest) -> Result<HttpResponse, BusError> {
+struct HttpRequest {
+    method: String,
+    path: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+struct HttpResponse {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+async fn handle_http(req: HttpRequest) -> Result<HttpResponse, BusError> {
+    if req.method == "POST"
+        && let Some(task_id) = req.path.strip_prefix("/api/exec/")
+    {
+        let state = daemon_state()?;
+        let mut start = 0usize;
+        for (at, byte) in req.body.iter().enumerate() {
+            if *byte != b'\n' {
+                continue;
+            }
+            let line = &req.body[start..=at];
+            start = at + 1;
+            match dispatch::server::exec_line(&state.machines, task_id, line) {
+                Ok((true, body)) => {
+                    return Ok(HttpResponse {
+                        status: 200,
+                        headers: vec![("content-type".into(), "application/json".into())],
+                        body,
+                    });
+                }
+                Ok((false, _)) => {}
+                Err(err) => return exec_error(err),
+            }
+        }
+        match dispatch::server::exec_eof(&state.machines, task_id, &req.body[start..]) {
+            Ok(body) => {
+                return Ok(HttpResponse {
+                    status: 200,
+                    headers: vec![("content-type".into(), "application/json".into())],
+                    body,
+                });
+            }
+            Err(err) => return exec_error(err),
+        }
+    }
     let resp = dispatch_http(&req).await;
     Ok(HttpResponse {
         status: resp.status,
@@ -78,34 +124,37 @@ pub async fn handle_http(req: HttpRequest) -> Result<HttpResponse, BusError> {
     })
 }
 
-pub fn exec_line(task_id: String, line: Vec<u8>) -> Result<ExecStep, BusError> {
-    let state = daemon_state()?;
-    let (done, body) = dispatch::server::exec_line(&state.machines, &task_id, &line)?;
-    Ok(ExecStep { done, body })
+fn exec_error(err: String) -> Result<HttpResponse, BusError> {
+    let status = err
+        .strip_prefix("404:")
+        .and_then(|body| {
+            Some(HttpResponse {
+                status: 404,
+                headers: vec![("content-type".into(), "application/json".into())],
+                body: body.as_bytes().to_vec(),
+            })
+        })
+        .unwrap_or(HttpResponse {
+            status: 500,
+            headers: vec![("content-type".into(), "text/plain".into())],
+            body: err.into_bytes(),
+        });
+    Ok(status)
 }
 
-pub fn exec_eof(task_id: String, rest: Vec<u8>) -> Result<Vec<u8>, BusError> {
-    let state = daemon_state()?;
-    dispatch::server::exec_eof(&state.machines, &task_id, &rest)
-        .map_err(|err| BusError::invalid(err))
-}
-
-pub async fn open_ws(
-    req: WsOpen,
-) -> Result<wit_bindgen::StreamReader<Result<String, BusError>>, BusError> {
+pub async fn serve_ws(conn: ws_listener::WsConnection) -> Result<(), BusError> {
     let state = daemon_state()?;
 
     let (in_tx, in_rx) = unbounded_channel::<String>();
-    let conn_id = req.conn_id.clone();
+    let conn_id = conn.conn_id.clone();
 
-    let mut text_stream = match req.path.as_str() {
+    let mut text_stream = match conn.path.as_str() {
         "/api/models/events" => agents::ws_models(state.workspace.clone()),
         "/api/agents/events" => agents::ws_changes(state.workspace.clone())
             .await
             .map_err(ServeError::into_ws_error)?,
-        "/api/health/events" => crate::server::health::ws_events(&state.health),
         "/api/dispatch" => {
-            dispatch::server::ws_dispatch(&state.machines, &req.headers, &req.query)?
+            dispatch::server::ws_dispatch(&state.machines, &conn.headers, &conn.query)?
         }
         other => {
             if let Some(rest) = other.strip_prefix("/api/agents/")
@@ -115,7 +164,7 @@ pub async fn open_ws(
                 prompts::ws_stream(
                     state.workspace.clone(),
                     percent_decode(id),
-                    &req.query,
+                    &conn.query,
                     in_rx,
                 )
                 .await
@@ -131,30 +180,25 @@ pub async fn open_ws(
         .unwrap_or_else(|e| e.into_inner())
         .insert(conn_id.clone(), in_tx);
 
-    let (mut writer, reader) = wit_stream::new::<Result<String, BusError>>();
     crate::platform::rt::spawn(async move {
-        let mut closed_probe = WS_INBOUND
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains_key(&conn_id);
-        while closed_probe {
-            let Some(text) = text_stream.next().await else {
-                break;
-            };
-            if writer.write_one(Ok(text)).await.is_some() {
+        while let Some(text) = text_stream.next().await {
+            if ws::send(conn_id.clone(), text).await.is_err() {
                 break;
             }
-            closed_probe = WS_INBOUND
+            if !WS_INBOUND
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .contains_key(&conn_id);
+                .contains_key(&conn_id)
+            {
+                break;
+            }
         }
         WS_INBOUND
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&conn_id);
     });
-    Ok(reader)
+    Ok(())
 }
 
 pub fn ws_inbound(conn_id: String, text: String) -> Result<(), BusError> {
@@ -175,6 +219,108 @@ pub fn ws_close(conn_id: String) -> Result<(), BusError> {
         .unwrap_or_else(|e| e.into_inner())
         .remove(&conn_id);
     Ok(())
+}
+
+fn method_name(method: Method) -> String {
+    match method {
+        Method::Get => "GET",
+        Method::Post => "POST",
+        Method::Put => "PUT",
+        Method::Delete => "DELETE",
+        Method::Patch => "PATCH",
+        Method::Head => "HEAD",
+        Method::Options => "OPTIONS",
+        Method::Connect => "CONNECT",
+        Method::Trace => "TRACE",
+        Method::Other(other) => return other,
+    }
+    .to_string()
+}
+
+async fn read_request_body(mut body: wit_bindgen::StreamReader<u8>) -> Vec<u8> {
+    let mut out = Vec::new();
+    loop {
+        let (result, chunk) = body.read(Vec::with_capacity(16384)).await;
+        out.extend_from_slice(&chunk);
+        if matches!(result, wit_bindgen::StreamResult::Dropped) {
+            break;
+        }
+    }
+    out
+}
+
+async fn stream_exec_body(
+    machines: &Machines,
+    task_id: &str,
+    body: &mut wit_bindgen::StreamReader<u8>,
+) -> HttpResponse {
+    let mut buffer = Vec::new();
+    loop {
+        let (result, chunk) = body.read(Vec::with_capacity(16384)).await;
+        buffer.extend_from_slice(&chunk);
+        while let Some(newline) = buffer.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = buffer.drain(..=newline).collect();
+            match dispatch::server::exec_line(machines, task_id, &line) {
+                Ok((true, body)) => {
+                    return HttpResponse {
+                        status: 200,
+                        headers: vec![("content-type".into(), "application/json".into())],
+                        body,
+                    };
+                }
+                Ok((false, _)) => {}
+                Err(err) => return exec_error_response(err),
+            }
+        }
+        if matches!(result, wit_bindgen::StreamResult::Dropped) {
+            break;
+        }
+    }
+    match dispatch::server::exec_eof(machines, task_id, &buffer) {
+        Ok(body) => HttpResponse {
+            status: 200,
+            headers: vec![("content-type".into(), "application/json".into())],
+            body,
+        },
+        Err(err) => exec_error_response(err),
+    }
+}
+
+fn exec_error_response(err: String) -> HttpResponse {
+    match err.strip_prefix("404:") {
+        Some(body) => HttpResponse {
+            status: 404,
+            headers: vec![("content-type".into(), "application/json".into())],
+            body: body.as_bytes().to_vec(),
+        },
+        None => HttpResponse {
+            status: 500,
+            headers: vec![("content-type".into(), "text/plain".into())],
+            body: err.into_bytes(),
+        },
+    }
+}
+
+async fn respond(resp: HttpResponse) -> Result<Response, ErrorCode> {
+    let entries: Vec<(String, Vec<u8>)> = resp
+        .headers
+        .iter()
+        .map(|(name, value)| (name.clone(), value.as_bytes().to_vec()))
+        .collect();
+    let fields = Fields::from_list(&entries).map_err(|_| ErrorCode::InternalError(None))?;
+    let (mut body_tx, body_rx) = crate::wit_stream::new::<u8>();
+    let (trailers_tx, trailers_rx) =
+        crate::wit_future::new::<Result<Option<Fields>, ErrorCode>>(|| Ok(None));
+    let (response, _transmitted) = Response::new(fields, Some(body_rx), trailers_rx);
+    response
+        .set_status_code(resp.status)
+        .map_err(|_| ErrorCode::InternalError(None))?;
+    crate::platform::rt::spawn(async move {
+        let _ = body_tx.write_all(resp.body).await;
+        drop(body_tx);
+        let _ = trailers_tx.write(Ok(None)).await;
+    });
+    Ok(response)
 }
 
 async fn open_workspace_inner(init: WorkspaceOpenInit) -> Result<(), BusError> {
@@ -199,12 +345,10 @@ async fn open_workspace_inner(init: WorkspaceOpenInit) -> Result<(), BusError> {
     );
 
     prompts::serve_inboxes(workspace.clone());
-    let health = ResourceHub::new();
 
     *STATE.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(HostedDaemonState {
         workspace,
         machines,
-        health,
         own_client: Some(own_client),
     }));
     Ok(())
@@ -297,38 +441,117 @@ fn decode_media_path(path: &str) -> String {
         .join("/")
 }
 
-impl workspace::Guest for StdComponent {
-    async fn open(init: WorkspaceInit) -> Result<(), BusError> {
-        crate::server::open_workspace(init).await
+impl workspace_open::Guest for StdComponent {
+    async fn handle(ctx: WorkspaceOpenContext) -> Result<WorkspaceOpenContext, BusError> {
+        crate::platform::rt::ensure_pump_started();
+        crate::server::open_workspace(&ctx).await?;
+        Ok(ctx)
     }
 }
 
-impl http_gateway::Guest for StdComponent {
-    async fn handle(req: HttpRequest) -> Result<HttpResponse, BusError> {
-        crate::server::handle_http(req).await
-    }
+macro_rules! server_handle {
+    ($module:ident, $context:ty, $core:ident) => {
+        impl crate::exports::ride::std::$module::Guest for StdComponent {
+            async fn handle(ctx: $context) -> Result<$context, BusError> {
+                crate::onion::$core(ctx).await
+            }
+        }
+    };
+}
 
-    async fn exec_line(task_id: String, line: Vec<u8>) -> Result<ExecStep, BusError> {
-        crate::server::exec_line(task_id, line)
-    }
+server_handle!(
+    turn_prepare,
+    crate::ride::std::context::TurnPrepareContext,
+    core_turn_prepare
+);
+server_handle!(
+    provider_request,
+    crate::ride::std::context::ProviderRequestContext,
+    core_provider_request
+);
+server_handle!(
+    tool_catalog,
+    crate::ride::std::context::ToolCatalogContext,
+    core_tool_catalog
+);
+server_handle!(
+    tool_execute,
+    crate::ride::std::context::ToolExecuteContext,
+    core_tool_execute
+);
+server_handle!(
+    prompt_ingest,
+    crate::ride::std::context::PromptIngestContext,
+    core_prompt_ingest
+);
 
-    async fn exec_eof(task_id: String, rest: Vec<u8>) -> Result<Vec<u8>, BusError> {
-        crate::server::exec_eof(task_id, rest)
+impl handler::Guest for StdComponent {
+    async fn handle(request: Request) -> Result<Response, ErrorCode> {
+        crate::platform::rt::ensure_pump_started();
+        let method = method_name(request.get_method());
+        let path_with_query = request.get_path_with_query().unwrap_or_default();
+        let path = path_with_query
+            .split_once('?')
+            .map(|(path, _)| path.to_string())
+            .unwrap_or(path_with_query);
+        let headers = request
+            .get_headers()
+            .copy_all()
+            .into_iter()
+            .map(|(name, value)| (name, String::from_utf8_lossy(&value).into_owned()))
+            .collect();
+        let (res_tx, res_rx) = crate::wit_future::new::<Result<(), ErrorCode>>(|| Ok(()));
+        let (mut body_rx, trailers) = Request::consume_body(request, res_rx);
+        if method == "POST"
+            && let Some(task_id) = path.strip_prefix("/api/exec/")
+        {
+            let resp = match daemon_state() {
+                Ok(state) => stream_exec_body(&state.machines, task_id, &mut body_rx).await,
+                Err(err) => HttpResponse {
+                    status: 503,
+                    headers: vec![("content-type".into(), "text/plain; charset=utf-8".into())],
+                    body: err.message.into_bytes(),
+                },
+            };
+            drop(body_rx);
+            let _ = res_tx.write(Ok(())).await;
+            drop(trailers);
+            return respond(resp).await;
+        }
+        let body = read_request_body(body_rx).await;
+        let _ = res_tx.write(Ok(())).await;
+        drop(trailers);
+        let resp = handle_http(HttpRequest {
+            method,
+            path,
+            headers,
+            body,
+        })
+        .await
+        .map_err(|err| ErrorCode::InternalError(Some(err.message)))?;
+        respond(resp).await
     }
 }
 
-impl ws_gateway::Guest for StdComponent {
-    async fn open(
-        req: WsOpen,
-    ) -> Result<wit_bindgen::StreamReader<Result<String, BusError>>, BusError> {
-        crate::server::open_ws(req).await
+impl ws_listener::Guest for StdComponent {
+    async fn on_open(conn: ws_listener::WsConnection) -> Result<(), BusError> {
+        crate::platform::rt::ensure_pump_started();
+        match serve_ws(conn).await {
+            Ok(()) => Ok(()),
+            Err(err) if err.code == "unavailable" => Ok(()),
+            Err(err) => Err(err),
+        }
     }
 
-    async fn inbound(conn_id: String, text: String) -> Result<(), BusError> {
-        crate::server::ws_inbound(conn_id, text)
+    async fn on_message(conn_id: String, text: String) -> Result<(), BusError> {
+        if crate::client::session::deliver_ws(&conn_id, text.clone()) {
+            return Ok(());
+        }
+        ws_inbound(conn_id, text)
     }
 
-    async fn close(conn_id: String) -> Result<(), BusError> {
-        crate::server::ws_close(conn_id)
+    async fn on_close(conn_id: String, reason: Option<String>) {
+        crate::client::session::close_ws(&conn_id, reason);
+        let _ = ws_close(conn_id);
     }
 }

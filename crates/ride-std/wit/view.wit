@@ -1,0 +1,224 @@
+package ride:std@0.1.0;
+
+/// Canonical domain and conversation models of `ride:std@0.1.0`.
+interface view {
+    // ---- 1. Conversation Turn & Parts ----
+
+    enum prompt-role {
+        user,
+        assistant,
+        report,
+        compaction,
+        notice,
+        other,
+    }
+
+    enum prompt-status {
+        streaming,
+        complete,
+        interrupted,
+    }
+
+    record sender-view {
+        label: string,
+        sent-at: option<string>,
+    }
+
+    record image-attachment {
+        url: string,
+        width: option<u32>,
+        height: option<u32>,
+    }
+
+    record image-dimension {
+        path: string,
+        width: u32,
+        height: u32,
+    }
+
+    /// Prose content (user/report plain text or assistant markdown) with known
+    /// pixel dimensions of referenced `asset:` images.
+    record content-part {
+        text: string,
+        image-sizes: list<image-dimension>,
+    }
+
+    record thinking-part {
+        text: string,
+        started-at: option<string>,
+        ended-at: option<string>,
+        ended: bool,
+    }
+
+    enum tool-status {
+        running,
+        succeeded,
+        failed,
+        timed-out,
+        unfinished,
+    }
+
+    record tool-part {
+        call-id: string,
+        name: string,
+        verb: option<string>,
+        summary: option<string>,
+        arguments: option<string>,
+        media: list<string>,
+        output: option<string>,
+        stderr: option<string>,
+        exit-code: option<s32>,
+        status: tool-status,
+        started-at: option<string>,
+        elapsed-ms: option<u64>,
+    }
+
+    record video-part {
+        url: string,
+        alt: string,
+        width: option<u32>,
+        height: option<u32>,
+        size: option<u64>,
+    }
+
+    record file-part {
+        url: string,
+        name: string,
+        size: option<u64>,
+    }
+
+    variant notice-part {
+        interrupted,
+        failed(string),
+    }
+
+    variant chat-part {
+        content(content-part),
+        thinking(thinking-part),
+        tool(tool-part),
+        video(video-part),
+        file(file-part),
+        notice(notice-part),
+    }
+
+    /// One projected conversation turn (`None` at a document index means an
+    /// absorbed standalone tool-result record).
+    record prompt-view {
+        id: string,
+        role: prompt-role,
+        status: prompt-status,
+        sender: option<sender-view>,
+        images: list<image-attachment>,
+        parts: list<chat-part>,
+    }
+
+    // ---- 2. URL-Only Message Draft ----
+
+    /// A user message draft or pending inbox item: text + media URLs
+    /// (`asset:...` or `https://...`; local files are staged to URLs first).
+    record message-draft {
+        text: string,
+        media: list<string>,
+    }
+
+    // ---- 3. Slash Commands ----
+
+    enum command-scope {
+        /// Handled locally by the client shell (`help`, `reload`, `exit`, UI pickers).
+        local,
+        /// Executed against the active agent session (`compact`, plugin commands).
+        agent,
+    }
+
+    record slash-command {
+        name: string,
+        usage: string,
+        description: string,
+        scope: command-scope,
+    }
+
+    // ---- 4. Agents, Self State, Bundles & Models ----
+
+    variant agent-state {
+        idle,
+        answering,
+        compacting,
+        interrupted,
+        failed(string),
+    }
+
+    record token-meter {
+        input-tokens: u64,
+        output-tokens: u64,
+        cache-read-tokens: u64,
+        cache-write-tokens: u64,
+        context-tokens: u64,
+        context-window: option<u32>,
+    }
+
+    record agent-view {
+        id: string,
+        name: string,
+        model: option<string>,
+        effort: option<string>,
+        description: option<string>,
+        avatar: option<string>,
+        parent-id: option<string>,
+        state: agent-state,
+        seen-at: string,
+        usage: token-meter,
+    }
+
+    enum memory-kind {
+        dir,
+        log,
+    }
+
+    record memory-node {
+        id: string,
+        parent-id: option<string>,
+        kind: memory-kind,
+        name: string,
+        text: string,
+        created-at: string,
+        updated-at: string,
+    }
+
+    record persona-view {
+        text: string,
+        updated-at: string,
+    }
+
+    record agent-self {
+        agent-id: string,
+        name: string,
+        description: option<string>,
+        avatar: option<string>,
+        persona: option<persona-view>,
+        memory: list<memory-node>,
+    }
+
+    record imported-agent {
+        id: string,
+        name: string,
+        agents: u32,
+    }
+
+    record import-summary {
+        kind: string,
+        agent: option<imported-agent>,
+        media-files: u32,
+        warnings: list<string>,
+    }
+
+    record model-view {
+        name: string,
+        provider: string,
+        id: option<string>,
+        default-model: bool,
+        context-length: option<u32>,
+        max-output-tokens: u32,
+        input-modalities: list<string>,
+        efforts: list<string>,
+    }
+}

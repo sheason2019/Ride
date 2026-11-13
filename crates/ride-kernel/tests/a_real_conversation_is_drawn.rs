@@ -116,8 +116,11 @@ async fn a_real_conversation_draws_its_rows() {
             let history = client.history();
             let held = history.borrow();
             let held = held.as_ref().expect("a copy");
-            let first = held.slot_at(0).expect("a row at the first place").id;
-            let last = held.slot_at(rows - 1).expect("a row at the last place").id;
+            let first = held.prompt_at(0).expect("a row at the first place").id;
+            let last = held
+                .prompt_at(rows - 1)
+                .expect("a row at the last place")
+                .id;
             println!(
                 "PROBE drew {rows} rows in {:?} (first {first}, last {last})",
                 opened.elapsed()

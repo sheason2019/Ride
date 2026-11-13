@@ -202,26 +202,7 @@ class _SettingsPageState extends State<SettingsPage> {
   /// The first config issue the domain reports, in this screen's words.
   String? _issueText(Map<String, dynamic> config) {
     final issues = ride.configIssues(config);
-    if (issues.isEmpty) return null;
-    final issue = issues.first;
-    final l10n = context.l10n;
-    return switch ('${issue['code']}') {
-      'provider_name_empty' => l10n.providerNameRequired,
-      'provider_base_url_empty' => l10n.providerBaseUrlRequired(
-        '${issue['provider'] ?? ''}',
-      ),
-      'model_name_empty' => l10n.modelNameRequired(
-        '${issue['provider'] ?? ''}',
-      ),
-      'model_name_duplicate' => l10n.modelNameDuplicate(
-        '${issue['model'] ?? ''}',
-      ),
-      'media_flow_required' => l10n.mediaFlowRequired,
-      'media_flow_too_long' => l10n.mediaFlowTooLong(
-        (issue['max'] as num?)?.toInt() ?? 0,
-      ),
-      _ => l10n.failureOther,
-    };
+    return issues.isEmpty ? null : issues.first;
   }
 
   Map<String, dynamic> _toConfig() {

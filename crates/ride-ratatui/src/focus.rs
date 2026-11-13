@@ -114,6 +114,7 @@ pub fn route(app: &mut App, key: KeyEvent) -> Outcome {
 mod tests {
     use super::*;
     use crate::app::test_app;
+    use crate::chat::history_list::fixtures;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     #[tokio::test]
@@ -133,8 +134,6 @@ mod tests {
 
     /// An app whose chat holds more lines than its viewport shows.
     fn scrollable_app() -> App {
-        use crate::chat::history_list::fixtures;
-
         let mut app = test_app();
         let history = fixtures::history_of(&[
             fixtures::user(1, "first message"),
@@ -230,21 +229,31 @@ mod tests {
     /// back; it must not fall through to history recall.
     #[tokio::test]
     async fn up_takes_back_a_waiting_message() {
-        use crate::chat::history_list::fixtures;
-
         let mut app = test_app();
-        let replica = ride_kernel::ReplicaHandle::fixture(serde_json::json!({
-            "records": [fixtures::user(1, "sent")],
-            "inbox": [{
-                "id": uuid::Uuid::from_u128(9),
-                "role": "user",
-                "control": null,
-                "content": [{ "type": "text", "text": "waiting" }],
-                "sent_at": "2026-01-01T00:00:00Z",
-                "taken": null,
-                "sender": null,
+        use ride_kernel::view::{
+            AgentState, ChatPart, ContentPart, MessageDraft, PromptRole, PromptStatus, PromptView,
+        };
+
+        let id = uuid::Uuid::from_u128(1).to_string();
+        let row = PromptView {
+            id,
+            role: PromptRole::User,
+            status: PromptStatus::Complete,
+            sender: None,
+            images: Vec::new(),
+            parts: vec![ChatPart::Content(ContentPart {
+                text: "sent".into(),
+                image_sizes: Vec::new(),
+            })],
+        };
+        let replica = ride_kernel::ReplicaHandle::fixture_of(
+            vec![row],
+            None::<AgentState>,
+            vec![MessageDraft {
+                text: "waiting".into(),
+                media: Vec::new(),
             }],
-        }));
+        );
         let (_, rx) = tokio::sync::watch::channel(Some(replica));
         app.chat = crate::chat::Chat::new(rx);
 

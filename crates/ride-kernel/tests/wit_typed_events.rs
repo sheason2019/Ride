@@ -5,8 +5,8 @@ use std::path::Path;
 
 use futures::future::join_all;
 use ride_kernel::{
-    AuthGate, BundleContext, BundlePermissions, EventShape, ModuleManifest, ModulePhase,
-    ModuleTarget, Orchestrator, RidePaths, Val, WasmModule, WasmRuntime,
+    AuthGate, BundleContext, BundlePermissions, ModuleManifest, ModulePhase, ModuleTarget,
+    Orchestrator, RidePaths, Val, WasmModule, WasmRuntime,
 };
 
 const TYPES_WAT: &str = r#"
@@ -107,14 +107,13 @@ async fn count_round_trip(bus: &ride_kernel::Bus) -> Vec<u32> {
         let bus = bus.clone();
         async move {
             let out = bus
-                .invoke_event(
+                .call_onion(
                     "test:events/counter@0.1.0",
                     "on-event",
-                    EventShape::PatchInfallible,
                     vec![Val::Record(vec![("count".into(), Val::U32(n))])],
                 )
                 .await
-                .expect("event dispatch");
+                .expect("onion dispatch");
             let Val::Record(fields) = out.first().cloned().expect("one result") else {
                 panic!("event returned a non-record");
             };
@@ -146,7 +145,7 @@ async fn pure_wat_listeners_weave_types_next_and_concurrent_turns() {
     let extension = prepare(
         &runtime,
         EXTENSION_WAT,
-        manifest("extension", ModulePhase::Extension, true),
+        manifest("core", ModulePhase::Core, true),
         &sandbox,
     );
     let bus = Orchestrator::new()
@@ -190,7 +189,7 @@ async fn boot_scans_and_mounts_external_wat_bundles() {
     let paths = RidePaths::new(home.path());
     for (dir, name, phase, wat) in [
         ("01-intercept", "intercept", "intercept", TYPES_WAT),
-        ("02-extension", "extension", "extension", EXTENSION_WAT),
+        ("02-core", "core", "core", EXTENSION_WAT),
     ] {
         let bundle = paths.root().join("bundles").join(dir);
         std::fs::create_dir_all(&bundle).unwrap();

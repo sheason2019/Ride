@@ -45,7 +45,7 @@ pub async fn run(
             process::BashEvent::Exit(code) => {
                 exit = Exit::Code(code);
             }
-            process::BashEvent::Cut => {
+            process::BashEvent::TimedOut => {
                 exit = Exit::Cut;
             }
         }

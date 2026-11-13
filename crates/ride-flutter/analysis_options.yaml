@@ -11,6 +11,7 @@ analyzer:
     - windows/**
     - macos/**
     - lib/src/rust/**
+    - lib/l10n/generated/**
 
     - rust_builder/cargokit/**
     - linux/**

@@ -64,7 +64,6 @@ class FakePart implements rust.PartView {
     this.partCategory,
     this.partTarget,
     this.partLocation,
-    this.partTag,
     this.partArguments,
     this.partExitCode,
     this.partCut = false,
@@ -74,13 +73,9 @@ class FakePart implements rust.PartView {
     this.partRunning = false,
     this.partSince,
     this.partUrl,
-    this.partAlt,
     this.partWidth,
     this.partHeight,
     this.partSize,
-    this.partQuestions,
-    this.partOutcome,
-    this.partAnswers,
     this.partSizes,
     this.partNotice,
     this.partFailed = false,
@@ -100,7 +95,6 @@ class FakePart implements rust.PartView {
   final String? partCategory;
   final String? partTarget;
   final String? partLocation;
-  final String? partTag;
   final String? partArguments;
   final int? partExitCode;
   final bool partCut;
@@ -110,13 +104,9 @@ class FakePart implements rust.PartView {
   final bool partRunning;
   final String? partSince;
   final String? partUrl;
-  final String? partAlt;
   final int? partWidth;
   final int? partHeight;
   final BigInt? partSize;
-  final Object? partQuestions;
-  final String? partOutcome;
-  final Object? partAnswers;
   final Object? partSizes;
   final String? partNotice;
   final bool partFailed;
@@ -166,9 +156,6 @@ class FakePart implements rust.PartView {
   String? location() => partLocation;
 
   @override
-  String? tag() => partTag;
-
-  @override
   String? arguments() => partArguments;
 
   @override
@@ -196,9 +183,6 @@ class FakePart implements rust.PartView {
   String? url() => partUrl;
 
   @override
-  String? alt() => partAlt;
-
-  @override
   int? width() => partWidth;
 
   @override
@@ -206,15 +190,6 @@ class FakePart implements rust.PartView {
 
   @override
   BigInt? size() => partSize;
-
-  @override
-  Object? questions() => partQuestions;
-
-  @override
-  String? outcome() => partOutcome;
-
-  @override
-  Object? answers() => partAnswers;
 
   @override
   Object? sizes() => partSizes;
@@ -304,7 +279,6 @@ FakePart partOf(Map<String, dynamic> part) {
     partCategory: part['category'] as String?,
     partTarget: part['target'] as String?,
     partLocation: part['location'] as String?,
-    partTag: part['tag'] as String?,
     partArguments: part['arguments'] as String?,
     partExitCode: (part['exit_code'] as num?)?.toInt(),
     partCut: part['cut'] == true,
@@ -316,13 +290,9 @@ FakePart partOf(Map<String, dynamic> part) {
         ? since.toUtc().toIso8601String()
         : since as String?,
     partUrl: part['url'] as String?,
-    partAlt: part['alt'] as String?,
     partWidth: (part['width'] as num?)?.toInt(),
     partHeight: (part['height'] as num?)?.toInt(),
     partSize: part['size'] is num ? BigInt.from(part['size'] as num) : null,
-    partQuestions: part['questions'],
-    partOutcome: part['outcome'] as String?,
-    partAnswers: part['answers'],
     partSizes: part['sizes'],
     partNotice: part['notice'] as String?,
     partFailed: part['failed'] == true,

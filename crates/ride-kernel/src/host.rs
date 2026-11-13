@@ -5,13 +5,12 @@
 //! access to TCP sockets or child processes; outbound HTTP is mediated by the
 //! `wasi:http` hooks. [`KernelHost`] mounts [`WsHostModule`] and
 //! [`SysHostModule`] onto the kernel [`Bus`] and bridges inbound Axum
-//! HTTP/WebSocket traffic onto the typed `http-gateway` and `ws-gateway`.
+//! HTTP/WebSocket traffic onto the typed `WASI HTTP handler` and `ws-listener`.
 
 use crate::auth::{AuthGate, AuthReply, ClientCredential};
-pub use crate::wasm::ResourceSnapshot;
 use crate::wasm::{
     BundleContext, BundleManifest, BusError, ModuleManifest, ModuleTarget, Orchestrator,
-    WasmRuntime, http_gateway, workspace, ws_gateway,
+    WasmRuntime, ws_listener,
 };
 use axum::Router;
 use axum::body::Body;
@@ -31,7 +30,6 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use sysinfo::{Pid, ProcessesToUpdate, System};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -41,74 +39,7 @@ pub const MAX_SOCKET_FRAME_BYTES: usize = 1024 * 1024 * 1024;
 pub const PING_EVERY: Duration = Duration::from_secs(10);
 pub const QUIET_AFTER: Duration = Duration::from_secs(30);
 
-// ---- Resource telemetry ----
-
-pub struct ResourceSampler {
-    sys: System,
-    pid: Pid,
-}
-
-impl Default for ResourceSampler {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl ResourceSampler {
-    pub fn new() -> Self {
-        let pid = sysinfo::get_current_pid().unwrap_or(Pid::from_u32(0));
-        let mut sampler = Self {
-            sys: System::new(),
-            pid,
-        };
-        let _ = sampler.refresh();
-        sampler
-    }
-
-    pub fn refresh(&mut self) -> ResourceSnapshot {
-        self.sys.refresh_cpu_usage();
-        self.sys.refresh_memory();
-        self.sys
-            .refresh_processes(ProcessesToUpdate::Some(&[self.pid]), true);
-        let ncpus = self.sys.cpus().len().max(1) as f32;
-        let (process_cpu_pct, process_mem_bytes) = match self.sys.process(self.pid) {
-            Some(proc) => (proc.cpu_usage() / ncpus, proc.memory()),
-            None => (0.0, 0),
-        };
-        ResourceSnapshot {
-            pid: self.pid.as_u32(),
-            process_cpu_pct,
-            process_mem_bytes,
-            host_cpu_pct: self.sys.global_cpu_usage(),
-            host_mem_used_bytes: self.sys.used_memory(),
-        }
-    }
-}
-
-pub fn resource_line(
-    daemon: Option<&ResourceSnapshot>,
-    client: &ResourceSnapshot,
-    client_label: &str,
-) -> String {
-    let side = |label: &str, snap: &ResourceSnapshot| {
-        let mib = snap.process_mem_bytes / (1024 * 1024);
-        let cpu = snap.process_cpu_pct.max(0.0);
-        format!("{label} CPU {cpu:.0}% MEM {mib}M")
-    };
-    if daemon.is_some_and(|d| d.pid == std::process::id()) {
-        return format!("PERFORMANCE USAGE - {}", side("DAEMON (embedded)", client));
-    }
-    let daemon = match daemon {
-        Some(d) => side("DAEMON", d),
-        None => "DAEMON CPU 0% MEM 0M".to_string(),
-    };
-    format!(
-        "PERFORMANCE USAGE - {daemon} | {}",
-        side(client_label, client)
-    )
-}
-
-// ---- Outbound WebSocket Host ----
+// ---- Kernel-managed WebSocket connections ----
 
 type WsOutbounds = Arc<Mutex<std::collections::HashMap<String, mpsc::Sender<String>>>>;
 
@@ -117,25 +48,25 @@ pub struct WsHost {
     socket: ClientSocket,
     ws_outbounds: WsOutbounds,
     auth: Option<ClientCredential>,
+    paths: Option<RidePaths>,
 }
 
 impl Default for WsHost {
     fn default() -> Self {
-        Self::new(None)
+        Self::new(None, None)
     }
 }
 
 impl WsHost {
-    pub fn new(auth: Option<ClientCredential>) -> Self {
+    pub fn new(auth: Option<ClientCredential>, paths: Option<RidePaths>) -> Self {
         Self {
             socket: ClientSocket::new(),
             ws_outbounds: Arc::default(),
             auth,
+            paths,
         }
     }
 
-    /// Adds this client's session cookie to an outbound request unless the
-    /// caller already set one.
     fn authorize(
         auth: &Option<ClientCredential>,
         headers: &mut Vec<(String, String)>,
@@ -159,60 +90,55 @@ impl WsHost {
         Ok(())
     }
 
-    pub async fn open(
+    pub async fn connect(
         &self,
-        mut req: crate::wasm::ws::WsConnect,
-    ) -> Result<BoxStream<'static, Result<crate::wasm::ws::WsEvent, BusError>>, BusError> {
-        Self::authorize(&self.auth, &mut req.headers)?;
-        let (mut inbound, egress) = self
-            .socket
-            .connect_ws(&req.url, &req.headers)
-            .await
-            .map_err(|(status, msg)| match status {
-                Some(code) => BusError::new("http", msg).with_status(code),
-                None => BusError::internal(msg),
-            })?;
-        let ws_id = Uuid::new_v4().to_string();
-        self.ws_outbounds
-            .lock()
-            .expect("ws_outbounds lock")
-            .insert(ws_id.clone(), egress);
-        struct WsDropGuard {
-            id: String,
-            map: WsOutbounds,
-        }
-        impl Drop for WsDropGuard {
-            fn drop(&mut self) {
-                self.map.lock().expect("ws_outbounds lock").remove(&self.id);
-            }
-        }
-        let guard = WsDropGuard {
-            id: ws_id.clone(),
-            map: self.ws_outbounds.clone(),
-        };
-        let stream = async_stream::stream! {
-            use crate::wasm::ws::WsEvent;
-            let _guard = guard;
-            yield Ok(WsEvent::Opened(ws_id));
-            while let Some(item) = inbound.next().await {
-                match item {
-                    Ok(text) => yield Ok(WsEvent::Text(text)),
-                    Err(err) => {
-                        yield Ok(WsEvent::Closed(err));
-                        break;
-                    }
+        conn_id: &str,
+        url: &str,
+        mut headers: Vec<(String, String)>,
+    ) -> Result<
+        (
+            BoxStream<'static, Result<String, String>>,
+            mpsc::Sender<String>,
+        ),
+        BusError,
+    > {
+        Self::authorize(&self.auth, &mut headers)?;
+        let dial = self.socket.connect_ws(url, &headers).await;
+        let dial = match dial {
+            Ok(value) => Ok(value),
+            Err((status, msg)) => {
+                if status.is_none()
+                    && crate::host::is_loopback(url)
+                    && let Some(paths) = &self.paths
+                {
+                    let _ = Daemon::embedded_in(paths).await;
+                    self.socket.connect_ws(url, &headers).await
+                } else {
+                    Err((status, msg))
                 }
             }
         };
-        Ok(Box::pin(stream))
+        let (inbound, egress) = dial.map_err(|(status, msg)| match status {
+            Some(code) => BusError::new("http", msg).with_status(code),
+            None => BusError::internal(msg),
+        })?;
+        self.register(conn_id, egress.clone());
+        Ok((inbound, egress))
     }
 
-    pub fn send(&self, ws_id: &str, text: String) -> Result<(), BusError> {
+    pub fn register(&self, conn_id: &str, sender: mpsc::Sender<String>) {
+        self.ws_outbounds
+            .lock()
+            .expect("ws_outbounds lock")
+            .insert(conn_id.to_string(), sender);
+    }
+
+    pub fn send(&self, conn_id: &str, text: String) -> Result<(), BusError> {
         let tx = self
             .ws_outbounds
             .lock()
             .expect("ws_outbounds lock")
-            .get(ws_id)
+            .get(conn_id)
             .cloned();
         let Some(tx) = tx else {
             return Err("socket closed".into());
@@ -221,12 +147,11 @@ impl WsHost {
             .map_err(|_| BusError::internal("socket send buffer full or closed"))
     }
 
-    pub fn close(&self, ws_id: &str) -> Result<(), BusError> {
+    pub fn close(&self, conn_id: &str) {
         self.ws_outbounds
             .lock()
             .expect("ws_outbounds lock")
-            .remove(ws_id);
-        Ok(())
+            .remove(conn_id);
     }
 }
 
@@ -427,7 +352,7 @@ pub fn run_bash_stream(
             cut = true;
         }
         if cut {
-            let _ = tx.send(BashEvent::Cut);
+            let _ = tx.send(BashEvent::TimedOut);
         } else {
             let _ = tx.send(BashEvent::Exit(code));
         }
@@ -572,7 +497,7 @@ impl Drop for HostedWasmServer {
 /// `workspace.open` export, and starts serving HTTP + WebSocket on `bind`.
 pub async fn serve_wasm_daemon(
     wasm_bytes: &[u8],
-    mut init: workspace::WorkspaceInit,
+    mut init: crate::std_bindings::WorkspaceOpenContext,
     bind: SocketAddr,
 ) -> Result<HostedWasmServer, String> {
     let mut config: Value = serde_json::from_str(&init.config_json)
@@ -592,9 +517,7 @@ pub async fn serve_wasm_daemon(
     }
     init.config_json = serde_json::to_string(&config).map_err(|err| err.to_string())?;
     let orchestrator = boot_wasm_orchestrator(wasm_bytes, &paths, auth.clone())?;
-    orchestrator
-        .bus()
-        .workspace_open(init)
+    crate::std_bindings::workspace_open(&orchestrator.bus(), init)
         .await
         .map_err(|err| err.to_string())?;
     let (bound, server) = serve_orchestrator_http(orchestrator.clone(), bind, auth)
@@ -673,6 +596,20 @@ fn mount_external_bundles(
     Ok(())
 }
 
+/// Boots an [`Orchestrator`] for `target` with every external bundle mounted.
+///
+/// The runtime is the same persisted Wasmtime engine the daemon uses, so a
+/// target's modules keep one actor and one compiled component per bundle.
+pub fn boot_target_orchestrator(
+    target: ModuleTarget,
+    paths: &RidePaths,
+) -> Result<Orchestrator, String> {
+    let wasm = global_wasm_runtime()?;
+    let orchestrator = Orchestrator::for_target(target);
+    mount_external_bundles(wasm, paths, target, None, &orchestrator)?;
+    Ok(orchestrator)
+}
+
 /// Boots an [`Orchestrator`] hosting `wasm_bytes` with typed host capabilities.
 pub fn boot_wasm_orchestrator(
     wasm_bytes: &[u8],
@@ -700,6 +637,7 @@ pub fn boot_client_orchestrator(
     wasm_bytes: &[u8],
     paths: &RidePaths,
     credential: ClientCredential,
+    allow_takeover: bool,
 ) -> Result<Orchestrator, String> {
     let manifest = ride_std_bundle(paths)?;
     let module = bundle_module(&manifest, ModuleTarget::Client, "ride-std-client")?.clone();
@@ -709,7 +647,8 @@ pub fn boot_client_orchestrator(
         manifest.permissions.clone(),
     )
     .with_client_auth(credential.clone())
-    .with_paths(paths.clone());
+    .with_paths(paths.clone())
+    .with_embedded_takeover(allow_takeover);
     let wasm = global_wasm_runtime()?;
     let prepared = wasm.prepare_module(module, context, wasm_bytes)?;
     let orchestrator = Orchestrator::for_client().with_module(prepared);
@@ -1098,7 +1037,8 @@ impl Daemon {
 
         let wasm_bytes = ride_std_wasm_bytes(Some(paths.root())).map_err(DaemonError::Wasm)?;
         let addr = SocketAddr::new(config.bind, config.port);
-        let init = workspace::WorkspaceInit {
+        let init = crate::std_bindings::WorkspaceOpenContext {
+            state: Vec::new(),
             config_json: serde_json::to_string(&config)
                 .map_err(|e| DaemonError::Wasm(e.to_string()))?,
             bundle_host_dir: String::new(),
@@ -1220,7 +1160,7 @@ struct ServerState {
 }
 
 /// Binds an Axum TCP/WebSocket server on `bind` and routes every HTTP request
-/// and WebSocket upgrade through the typed `http-gateway` / `ws-gateway`
+/// and WebSocket upgrade through the typed WASI HTTP handler / ws-listener
 /// exports, authenticating at the socket boundary.
 pub async fn serve_orchestrator_http(
     orchestrator: Orchestrator,
@@ -1335,121 +1275,65 @@ async fn handle_bus_request(State(state): State<ServerState>, req: Request<Body>
 
     if let Ok(upgrade) = WebSocketUpgrade::from_request_parts(&mut parts, &orchestrator).await {
         let conn_id = Uuid::new_v4().to_string();
-        let open_req = ws_gateway::WsOpen {
+        let (egress, mut outbound) = mpsc::channel::<String>(256);
+        if let Err(err) = bus.attach_ws(conn_id.clone(), egress).await {
+            return bus_error_to_response(&err);
+        }
+        let conn = ws_listener::WsConnection {
             conn_id: conn_id.clone(),
             path,
             query,
             headers,
         };
-        match bus.ws_gateway_open(open_req).await {
-            Ok(mut outbound) => {
-                return upgrade
-                    .max_message_size(MAX_SOCKET_FRAME_BYTES)
-                    .max_frame_size(MAX_SOCKET_FRAME_BYTES)
-                    .on_upgrade(move |socket| async move {
-                        let (mut out, mut input) = socket.split();
-                        let mut beat = tokio::time::interval(PING_EVERY);
-                        beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                        let mut heard = Instant::now();
-                        loop {
-                            tokio::select! {
-                                _ = stopped.changed() => break,
-                                _ = beat.tick() => {
-                                    if heard.elapsed() >= QUIET_AFTER
-                                        || out.send(Message::Ping(Vec::new().into())).await.is_err()
-                                    {
-                                        break;
-                                    }
-                                }
-                                item = outbound.next() => {
-                                    let Some(Ok(text)) = item else { break };
-                                    if out.send(Message::Text(text.into())).await.is_err() {
-                                        break;
-                                    }
-                                }
-                                incoming = input.next() => {
-                                    let Some(Ok(msg)) = incoming else { break };
-                                    heard = Instant::now();
-                                    if let Message::Text(text) = msg {
-                                        let _ = bus
-                                            .ws_gateway_inbound(conn_id.clone(), text.to_string())
-                                            .await;
-                                    } else if matches!(msg, Message::Close(_)) {
-                                        break;
-                                    }
-                                }
+        if let Err(err) = bus.ws_listener_open(conn).await {
+            return bus_error_to_response(&err);
+        }
+        return upgrade
+            .max_message_size(MAX_SOCKET_FRAME_BYTES)
+            .max_frame_size(MAX_SOCKET_FRAME_BYTES)
+            .on_upgrade(move |socket| async move {
+                let (mut out, mut input) = socket.split();
+                let mut beat = tokio::time::interval(PING_EVERY);
+                beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                let mut heard = Instant::now();
+                loop {
+                    tokio::select! {
+                        _ = stopped.changed() => break,
+                        _ = beat.tick() => {
+                            if heard.elapsed() >= QUIET_AFTER
+                                || out.send(Message::Ping(Vec::new().into())).await.is_err()
+                            {
+                                break;
                             }
                         }
-                        let _ = bus.ws_gateway_close(conn_id.clone()).await;
-                        let _ = out.close().await;
-                    });
-            }
-            Err(err) => return bus_error_to_response(&err),
-        }
-    }
-
-    if method == "POST"
-        && let Some(task_id) = path.strip_prefix("/api/exec/")
-    {
-        let task_id = task_id.to_string();
-        let mut bytes = body.into_data_stream();
-        let mut buffer = Vec::new();
-        while let Some(Ok(chunk)) = bytes.next().await {
-            buffer.extend_from_slice(&chunk);
-            while let Some(newline) = buffer.iter().position(|&b| b == b'\n') {
-                let line: Vec<u8> = buffer.drain(..=newline).collect();
-                match bus.http_exec_line(task_id.clone(), line).await {
-                    Ok(step) if step.done => {
-                        return exec_json_response(StatusCode::OK, &step.body);
+                        Some(text) = outbound.recv() => {
+                            if out.send(Message::Text(text.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                        incoming = input.next() => {
+                            let Some(Ok(msg)) = incoming else { break };
+                            heard = Instant::now();
+                            if let Message::Text(text) = msg {
+                                let _ = bus
+                                    .ws_listener_message(conn_id.clone(), text.to_string())
+                                    .await;
+                            } else if matches!(msg, Message::Close(_)) {
+                                break;
+                            }
+                        }
                     }
-                    Ok(_) => {}
-                    Err(err) => return bus_error_to_response(&err),
                 }
-            }
-        }
-        return match bus.http_exec_eof(task_id, buffer).await {
-            Ok(body) => exec_json_response(StatusCode::OK, &body),
-            Err(err) => bus_error_to_response(&err),
-        };
+                let _ = bus.ws_listener_close(conn_id.clone(), None).await;
+                let _ = out.close().await;
+            });
     }
 
-    let body_bytes = match axum::body::to_bytes(body, 600 * 1024 * 1024).await {
-        Ok(b) => b,
-        Err(err) => return (StatusCode::BAD_REQUEST, err.to_string()).into_response(),
-    };
-    let req = http_gateway::HttpRequest {
-        method,
-        path,
-        query,
-        headers,
-        body: body_bytes.to_vec(),
-    };
-    match bus.http_handle(req).await {
-        Ok(resp) => {
-            let status =
-                StatusCode::from_u16(resp.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-            let mut header_map = HeaderMap::new();
-            for (k, v) in resp.headers {
-                if let (Ok(name), Ok(val)) = (
-                    HeaderName::from_bytes(k.as_bytes()),
-                    HeaderValue::from_str(&v),
-                ) {
-                    header_map.insert(name, val);
-                }
-            }
-            (status, header_map, resp.body).into_response()
-        }
+    let req = Request::from_parts(parts, body);
+    match bus.handle_http(req).await {
+        Ok(resp) => resp.map(Body::new),
         Err(err) => bus_error_to_response(&err),
     }
-}
-
-fn exec_json_response(status: StatusCode, body: &[u8]) -> Response {
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        axum::http::header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json"),
-    );
-    (status, headers, body.to_vec()).into_response()
 }
 
 fn bus_error_to_response(err: &BusError) -> Response {

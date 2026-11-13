@@ -25,9 +25,12 @@ use axum::extract::State;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
-use ride_kernel::{AgentView, Daemon, DaemonClient, DaemonConfig, RidePaths};
+use ride_kernel::view::AgentView;
+use ride_kernel::{Daemon, DaemonClient, DaemonConfig, RidePaths};
 use serde_json::{Value, json};
 use tokio::sync::watch;
+
+mod common;
 
 /// How long each wait in the test may take before it is called stuck.
 const WAIT: Duration = Duration::from_secs(20);
@@ -94,7 +97,7 @@ fn user_words(records: &Value) -> Vec<String> {
         .filter_map(|record| {
             let prompt = &record["prompt"];
             (prompt["kind"] == json!("provider") && prompt["role"] == json!("user"))
-                .then(|| words(&prompt["content"]))
+                .then(|| words(&record["blocks"]))
         })
         .collect()
 }
@@ -107,25 +110,7 @@ async fn daemon_view(
     url: &str,
     agent_id: &str,
 ) -> (Vec<(String, bool)>, Vec<String>) {
-    use futures::StreamExt;
-    let reader = DaemonClient::with_files(RidePaths::new(home.to_path_buf()), url.to_string());
-    let mut opening = reader.prompts_stream(agent_id);
-    while let Some(Ok(frame)) = opening.next().await {
-        match frame["type"].as_str() {
-            Some("update") => {
-                reader
-                    .prompts_apply(agent_id, frame["update"].as_str().unwrap_or_default())
-                    .await
-                    .expect("the update applies");
-            }
-            Some("ready") => break,
-            _ => {}
-        }
-    }
-    let view = reader
-        .command_json(json!({ "type": "inspect_doc", "agent_id": agent_id }))
-        .await
-        .expect("the document opens");
+    let view = common::conversation_doc(home, url, agent_id).await;
     let inbox: Vec<(String, bool)> = view["inbox_entries"]
         .as_array()
         .into_iter()
@@ -142,11 +127,25 @@ async fn daemon_view(
 
 /// The user prompts the client's own copy of the document holds.
 async fn copy_words(client: &DaemonClient, agent_id: &str) -> Vec<String> {
-    let view = client
-        .command_json(json!({ "type": "inspect_doc", "agent_id": agent_id }))
-        .await
-        .expect("the document opens");
-    user_words(&view["entries"])
+    client.select(agent_id);
+    let held = client.history().borrow().clone();
+    let Some(replica) = held else {
+        return Vec::new();
+    };
+    (0..replica.row_len())
+        .filter_map(|index| replica.prompt_at(index))
+        .filter(|row| row.role == ride_kernel::view::PromptRole::User)
+        .map(|row| {
+            row.parts
+                .iter()
+                .filter_map(|part| match part {
+                    ride_kernel::view::ChatPart::Content(content) => Some(content.text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect()
 }
 
 async fn wait_for<F, Fut>(mut check: F, what: &str, within: Duration)
@@ -205,12 +204,10 @@ async fn a_restart_takes_what_a_stop_left_waiting() {
 
     // The user's agent, read into this client's own copy of the document,
     // and selected, so the stream a screen watches keeps that copy current.
-    let main = client
-        .command_json(json!({ "type": "create_agent", "name": "main" }))
+    let main: AgentView = client
+        .create_agent("main", None, None)
         .await
         .expect("the agent is created");
-    let main: AgentView =
-        serde_json::from_value(main["view"].clone()).expect("the agent view decodes");
     let main_id = main.id.clone();
     client.select(&main_id);
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -225,7 +222,7 @@ async fn a_restart_takes_what_a_stop_left_waiting() {
 
     // A run starts and settles on the held reply: busy until the test says.
     client
-        .command_json(json!({ "type": "chat", "agent_id": main_id, "text": "kick off" }))
+        .send_chat(&main_id, "kick off", &[])
         .await
         .expect("the message is appended");
     wait_for(
@@ -239,7 +236,7 @@ async fn a_restart_takes_what_a_stop_left_waiting() {
     // agent under its own id, its entry marked taken in the document — the
     // take-in waits behind the run in flight.
     client
-        .command_json(json!({ "type": "chat", "agent_id": main_id, "text": "first" }))
+        .send_chat(&main_id, "first", &[])
         .await
         .expect("the message is appended");
     // A message while the run is busy is taken in behind it: its entry is
@@ -279,7 +276,7 @@ async fn a_restart_takes_what_a_stop_left_waiting() {
     client.select(&main_id);
     tokio::time::sleep(Duration::from_millis(300)).await;
     client
-        .command_json(json!({ "type": "chat", "agent_id": main_id, "text": "second" }))
+        .send_chat(&main_id, "second", &[])
         .await
         .expect("the message is appended");
     let settled = tokio::time::timeout(WAIT, async {

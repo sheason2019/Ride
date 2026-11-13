@@ -6,7 +6,7 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use ride_kernel::InboxLine;
+use ride_kernel::view::MessageDraft;
 
 use crate::chat::user_prompt;
 use crate::text::{body_width, with_lead, wrapped};
@@ -17,18 +17,18 @@ const MAX_VISIBLE_ITEMS: usize = 3;
 /// Shown beside the newest, the one Up takes back.
 const HINT: &str = "  ↑ edit";
 
-pub fn height(items: &[InboxLine], width: usize) -> u16 {
+pub fn height(items: &[MessageDraft], width: usize) -> u16 {
     lines(items, width).len() as u16
 }
 
-pub fn render(items: &[InboxLine], frame: &mut Frame, area: Rect) {
+pub fn render(items: &[MessageDraft], frame: &mut Frame, area: Rect) {
     frame.render_widget(Paragraph::new(lines(items, area.width as usize)), area);
 }
 
 /// The message exactly as the chat draws it once taken in — the same wrap,
 /// the same mark — only dimmed while it waits, and the newest told it can be
 /// taken back.
-fn lines(items: &[InboxLine], width: usize) -> Vec<Line<'static>> {
+fn lines(items: &[MessageDraft], width: usize) -> Vec<Line<'static>> {
     if items.is_empty() {
         return Vec::new();
     }
@@ -52,11 +52,22 @@ fn lines(items: &[InboxLine], width: usize) -> Vec<Line<'static>> {
     out
 }
 
+/// The words a waiting draft reads as, each picture as `[image]`.
+fn draft_text(item: &MessageDraft) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    if !item.text.trim().is_empty() {
+        parts.push(&item.text);
+    }
+    parts.extend(std::iter::repeat_n("[image]", item.media.len()));
+    parts.join("\n")
+}
+
 /// One waiting item, in the chat's own shape. The take-back hint, when
 /// there is one, stands at the row's far right.
-fn one(item: &InboxLine, hint: &str, width: usize) -> Vec<Line<'static>> {
+fn one(item: &MessageDraft, hint: &str, width: usize) -> Vec<Line<'static>> {
     let waiting = Style::new().fg(THINKING_FG);
-    let mut drawn = user_prompt::styled(&item.text, None, waiting, width);
+    let text = draft_text(item);
+    let mut drawn = user_prompt::styled(&text, None, waiting, width);
     if !hint.is_empty() {
         if let Some(last) = drawn.last_mut() {
             let used: usize = last
@@ -77,14 +88,14 @@ fn one(item: &InboxLine, hint: &str, width: usize) -> Vec<Line<'static>> {
 mod tests {
     use super::*;
 
-    fn prompt(text: &str) -> InboxLine {
-        InboxLine {
-            kind: "prompt".into(),
+    fn prompt(text: &str) -> MessageDraft {
+        MessageDraft {
             text: text.to_string(),
+            media: Vec::new(),
         }
     }
 
-    fn rendered(items: &[InboxLine], width: usize) -> Vec<String> {
+    fn rendered(items: &[MessageDraft], width: usize) -> Vec<String> {
         lines(items, width)
             .iter()
             .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())

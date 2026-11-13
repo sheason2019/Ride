@@ -6,7 +6,8 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::Span;
 use ratatui::widgets::Paragraph;
-use ride_kernel::{DaemonClient, ModelView};
+use ride_kernel::DaemonClient;
+use ride_kernel::view::ModelView;
 
 use crate::focus::Outcome;
 use crate::framed_list::{FramedList, Item, Row};

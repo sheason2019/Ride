@@ -15,13 +15,11 @@ use crate::ai::ContentBlock;
 use crate::client::api_error::ApiError;
 use crate::client::cache::Cache;
 use crate::client::domains::Agents;
-use crate::client::domains::Health;
 use crate::client::domains::{Bundles, Media};
 use crate::client::http::{Session, SseStream};
 use crate::client::replica::{Part, Prompts, Replica};
 use crate::machine::dispatch::{DispatchStream, Message, serve};
-use crate::platform::paths::{DEFAULT_PORT, RidePaths, local_url};
-use crate::platform::rt::ResourceSnapshot;
+use crate::platform::paths::{DEFAULT_PORT, local_url};
 use crate::platform::rt::{AbortGuard, sleep, spawn, spawn_abortable};
 use crate::platform::wire::Failure;
 use crate::view::SyncFrame;
@@ -35,7 +33,6 @@ pub struct DaemonClient {
     pub bundles: Bundles,
     pub media: Media,
     pub prompts: Prompts,
-    pub health: Health,
     running: Arc<Running>,
 }
 
@@ -75,41 +72,23 @@ impl DaemonClient {
     }
 
     pub async fn connect(url: Option<String>) -> Self {
-        let paths = RidePaths::default();
-        let running = if url.is_none() {
-            crate::ride::kernel::daemon_ctl::running_url(Some(
-                paths.root().to_string_lossy().into_owned(),
-            ))
-            .await
-        } else {
-            None
-        };
-        let url = url.or(running).unwrap_or_else(|| local_url(DEFAULT_PORT));
-        Self::with_files(paths, url)
-    }
-
-    pub fn with_files(paths: RidePaths, base_url: impl Into<String>) -> Self {
-        Self::assemble(Some(paths), base_url)
+        let url = url.unwrap_or_else(|| local_url(DEFAULT_PORT));
+        Self::new(url)
     }
 
     pub fn with_token(base_url: impl Into<String>) -> Self {
-        Self::assemble(None, base_url)
+        Self::new(base_url)
     }
 
     pub fn new(base_url: impl Into<String>) -> Self {
-        Self::with_files(RidePaths::default(), base_url)
-    }
-
-    fn assemble(local: Option<RidePaths>, base_url: impl Into<String>) -> Self {
-        let session = Arc::new(Session::new(local, base_url));
+        let session = Arc::new(Session::new(base_url));
         let url = session.base_url().to_string();
         let cache = Cache::of(&url);
-        let (agents, bundles, media, prompts, health) = (
+        let (agents, bundles, media, prompts) = (
             Agents::new(session.clone()),
             Bundles::new(session.clone()),
             Media::new(session.clone(), cache.clone()),
             Prompts::new(session.clone(), cache.clone()),
-            Health::new(session.clone()),
         );
         let mut state = State::default();
         state.cache = Some(cache);
@@ -123,7 +102,6 @@ impl DaemonClient {
             Followed {
                 agents: agents.clone(),
                 prompts: prompts.clone(),
-                health: health.clone(),
             },
             selected,
         );
@@ -140,7 +118,6 @@ impl DaemonClient {
             bundles,
             media,
             prompts,
-            health,
             running: Arc::new(running),
         }
     }
@@ -155,10 +132,6 @@ impl DaemonClient {
 
     pub fn models(&self) -> watch::Receiver<Option<Vec<ModelEntry>>> {
         self.running.state.models.subscribe()
-    }
-
-    pub fn resources(&self) -> watch::Receiver<Option<ResourceSnapshot>> {
-        self.running.state.resources.subscribe()
     }
 
     pub fn history(&self) -> watch::Receiver<Option<Replica>> {
@@ -221,12 +194,11 @@ pub struct StreamErrors {
     pub agents: Option<Failure>,
     pub agent: Option<Failure>,
     pub models: Option<Failure>,
-    pub health: Option<Failure>,
 }
 
 impl StreamErrors {
     pub fn daemon(&self) -> Option<&Failure> {
-        [&self.agents, &self.models, &self.health]
+        [&self.agents, &self.models]
             .into_iter()
             .find_map(|error| error.as_ref())
     }
@@ -237,7 +209,6 @@ type Slot = fn(&mut StreamErrors) -> &mut Option<Failure>;
 struct State {
     agent_list: watch::Sender<Option<Vec<AgentInfo>>>,
     models: watch::Sender<Option<Vec<ModelEntry>>>,
-    resources: watch::Sender<Option<ResourceSnapshot>>,
     history: watch::Sender<Option<Replica>>,
     errors: watch::Sender<StreamErrors>,
     resync: watch::Sender<u64>,
@@ -259,7 +230,6 @@ impl Default for State {
         Self {
             agent_list: watch::channel(None).0,
             models: watch::channel(None).0,
-            resources: watch::channel(None).0,
             history: watch::channel(None).0,
             errors: watch::channel(StreamErrors::default()).0,
             resync: watch::channel(0).0,
@@ -291,9 +261,6 @@ impl State {
             let dir = cache.owner(&owner);
             if let Some(mut info) = read_row::<AgentInfo>(&dir.join("agent.json")) {
                 info.status = crate::workspace::engine::Status::Idle;
-                info.busy = false;
-                info.failed = None;
-                info.interrupted = false;
                 agents.push(info);
             }
         }
@@ -500,7 +467,6 @@ impl State {
             let had = errors.daemon().is_some();
             errors.agents = None;
             errors.models = None;
-            errors.health = None;
             had
         });
     }
@@ -574,7 +540,6 @@ fn ndjson_body(frames: DispatchStream) -> BoxStream<'static, Result<bytes::Bytes
 struct Followed {
     agents: Agents,
     prompts: Prompts,
-    health: Health,
 }
 
 async fn follow(
@@ -584,7 +549,6 @@ async fn follow(
 ) {
     let mut changes = domains.agents.changes();
     let mut model_lists = domains.agents.watch_models();
-    let mut snapshots = domains.health.events();
     let mut watched: Option<(String, SseStream<SyncFrame>)> = None;
     let mut resync = state.resync.subscribe();
     let prompts = domains.prompts.clone();
@@ -605,11 +569,6 @@ async fn follow(
             Some(models) = model_lists.next() => {
                 state.heard(|e| &mut e.models, models, |models| {
                     state.models.send_replace(Some(models));
-                });
-            }
-            Some(snapshot) = snapshots.next() => {
-                state.heard(|e| &mut e.health, snapshot, |snapshot| {
-                    state.resources.send_replace(Some(snapshot));
                 });
             }
             (agent_id, step) = next_step(&mut watched) => {

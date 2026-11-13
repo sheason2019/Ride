@@ -18,7 +18,6 @@ pub fn render(
     session: Option<&SessionInfo>,
     pending_model: Option<&str>,
     error: Option<&str>,
-    resources: &str,
 ) {
     let width = area.width.max(1) as usize;
     let muted = Style::new().fg(MUTED_FG).bg(BG);
@@ -46,7 +45,7 @@ pub fn render(
     };
     let lines = vec![
         row(&path, &agent_label, width, muted),
-        row_styles(&left, resources, width, left_style, muted),
+        row_styles(&left, "", width, left_style, muted),
     ];
     frame.render_widget(Paragraph::new(lines), area);
 }

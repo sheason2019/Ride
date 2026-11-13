@@ -1,0 +1,96 @@
+package ride:kernel@0.1.0;
+
+/// Core structured error returned across WIT interfaces and streams.
+interface types {
+    record bus-error {
+        code: string,
+        message: string,
+        status: option<u16>,
+        detail: option<string>,
+    }
+}
+
+/// Host identity and working environment (gated by `host_env`).
+interface sys {
+    record sys-env {
+        cwd: string,
+        os: string,
+        arch: string,
+        machine-code: string,
+    }
+
+    env: async func() -> sys-env;
+}
+
+/// Host child-process execution (`host_exec` permission required; WASI 0.3 has
+/// no process-spawning standard).
+interface process {
+    use types.{bus-error};
+
+    record bash-request {
+        command: string,
+        timeout-ms: u64,
+        cwd: option<string>,
+    }
+
+    variant bash-event {
+        stdout(string),
+        stderr(string),
+        exit(s32),
+        timed-out,
+    }
+
+    record stdio-request {
+        name: string,
+        command: string,
+        args: list<string>,
+        env: list<tuple<string, string>>,
+        cwd: string,
+    }
+
+    bash: async func(req: bash-request) -> result<stream<bash-event>, bus-error>;
+    stdio: async func(req: stdio-request) -> result<stream<result<string, bus-error>>, bus-error>;
+}
+
+/// Host-owned `<ride_home>/config.json` persistence (`remote_secret` stripped).
+interface config-store {
+    use types.{bus-error};
+
+    load: async func() -> result<string, bus-error>;
+    save: async func(config-json: string) -> result<_, bus-error>;
+}
+
+/// Kernel-managed WebSocket messaging and subscription registration.
+interface ws {
+    use types.{bus-error};
+
+    send: async func(conn-id: string, text: string) -> result<_, bus-error>;
+    watch: async func(conn-id: string, path: string, headers: list<tuple<string, string>>) -> result<_, bus-error>;
+    unwatch: async func(conn-id: string);
+}
+
+/// Inbound WebSocket lifecycle and message listener implemented by Wasm modules.
+interface ws-listener {
+    use types.{bus-error};
+
+    record ws-connection {
+        conn-id: string,
+        path: string,
+        query: string,
+        headers: list<tuple<string, string>>,
+    }
+
+    on-open: async func(conn: ws-connection) -> result<_, bus-error>;
+    on-message: async func(conn-id: string, text: string) -> result<_, bus-error>;
+    on-close: async func(conn-id: string, reason: option<string>);
+}
+
+world kernel-module {
+    import types;
+    import sys;
+    import process;
+    import config-store;
+    import ws;
+
+    export ws-listener;
+}

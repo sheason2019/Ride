@@ -16,7 +16,7 @@ use axum::Router;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
-use ride_kernel::{AgentView, Daemon, DaemonClient, DaemonConfig, RidePaths};
+use ride_kernel::{Daemon, DaemonClient, DaemonConfig, RidePaths};
 use serde_json::json;
 
 /// How long each wait in the test may take before it is called stuck.
@@ -84,16 +84,9 @@ async fn a_model_a_client_picks_becomes_the_row() {
     let client = DaemonClient::with_files(RidePaths::new(home.path()), url.clone());
 
     let agent = client
-        .command_json(json!({
-            "type": "create_agent",
-            "name": "main",
-            "model": "stub-model",
-            "effort": "high",
-        }))
+        .create_agent("main", Some("stub-model"), Some("high"))
         .await
         .expect("the agent is created");
-    let agent: AgentView =
-        serde_json::from_value(agent["view"].clone()).expect("the agent view decodes");
     let id = agent.id.clone();
     client.select(&id);
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -103,7 +96,7 @@ async fn a_model_a_client_picks_becomes_the_row() {
     // effort falls back to the new model's default so the model switch takes
     // effect.
     client
-        .command_json(json!({ "type": "set_model", "agent_id": id, "model": "other-model" }))
+        .set_model(&id, "other-model")
         .await
         .expect("the wish is written");
 
@@ -115,15 +108,10 @@ async fn a_model_a_client_picks_becomes_the_row() {
         let id = id.clone();
         async move {
             let reader = DaemonClient::with_files(RidePaths::new(home), url);
-            let Ok(found) = reader
-                .command_json(json!({ "type": "get_agent", "id": id }))
-                .await
-            else {
+            let Ok(found) = reader.get_agent(&id).await else {
                 return (None, None);
             };
-            serde_json::from_value::<AgentView>(found["view"].clone())
-                .map(|view| (view.model, view.effort))
-                .unwrap_or_default()
+            (found.model, found.effort)
         }
     };
     wait_for(
@@ -135,7 +123,7 @@ async fn a_model_a_client_picks_becomes_the_row() {
 
     // A default effort is cleared too when the client explicitly sets None.
     client
-        .command_json(json!({ "type": "set_model", "agent_id": id, "model": "stub-model" }))
+        .set_model(&id, "stub-model")
         .await
         .expect("switch back to stub-model");
     wait_for(
@@ -145,7 +133,7 @@ async fn a_model_a_client_picks_becomes_the_row() {
     )
     .await;
     client
-        .command_json(json!({ "type": "set_effort", "agent_id": id, "effort": "high" }))
+        .set_effort(&id, Some("high"))
         .await
         .expect("set effort to high");
     wait_for(
@@ -155,7 +143,7 @@ async fn a_model_a_client_picks_becomes_the_row() {
     )
     .await;
     client
-        .command_json(json!({ "type": "set_effort", "agent_id": id, "effort": null }))
+        .set_effort(&id, None)
         .await
         .expect("clear effort back to default");
     wait_for(

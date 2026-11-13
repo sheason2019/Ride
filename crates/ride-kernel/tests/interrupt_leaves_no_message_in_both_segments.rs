@@ -29,9 +29,12 @@ use axum::extract::State;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
-use ride_kernel::{AgentView, Daemon, DaemonClient, DaemonConfig, InboxLine, RidePaths};
+use ride_kernel::view::{AgentView, MessageDraft};
+use ride_kernel::{Daemon, DaemonClient, DaemonConfig, RidePaths};
 use serde_json::{Value, json};
 use tokio::sync::watch;
+
+mod common;
 
 /// How long each wait in the test may take before it is called stuck.
 const WAIT: Duration = Duration::from_secs(20);
@@ -102,7 +105,7 @@ fn user_words(records: &Value) -> Vec<String> {
         .filter_map(|record| {
             let prompt = &record["prompt"];
             (prompt["kind"] == json!("provider") && prompt["role"] == json!("user"))
-                .then(|| words(&prompt["content"]))
+                .then(|| words(&record["blocks"]))
         })
         .collect()
 }
@@ -115,32 +118,9 @@ fn has_interrupted(records: &Value) -> bool {
     })
 }
 
-/// Reads the whole conversation document of `agent_id` over its stream.
+/// Reads the whole conversation document of `agent_id` from its daemon.
 async fn read_doc(home: &Path, url: &str, agent_id: &str) -> Value {
-    use futures::StreamExt;
-    let reader = DaemonClient::with_files(RidePaths::new(home.to_path_buf()), url.to_string());
-    let mut opening = reader.prompts_stream(agent_id);
-    while let Some(Ok(frame)) = opening.next().await {
-        match frame["type"].as_str() {
-            Some("update") => {
-                reader
-                    .prompts_apply(agent_id, frame["update"].as_str().unwrap_or_default())
-                    .await
-                    .expect("the update applies");
-            }
-            Some("ready") => break,
-            _ => {}
-        }
-    }
-    reader
-        .command_json(json!({ "type": "inspect_doc", "agent_id": agent_id }))
-        .await
-        .expect("the document opens")
-}
-
-/// The prompt lines a document lists in its inbox, oldest first.
-fn waiting_lines(doc: &Value) -> Vec<InboxLine> {
-    serde_json::from_value(doc["inbox_lines"].clone()).unwrap_or_default()
+    common::conversation_doc(home, url, agent_id).await
 }
 
 /// The conversation the daemon holds right now, read whole by a pull a
@@ -163,12 +143,8 @@ async fn daemon_view(home: &Path, url: &str, agent_id: &str) -> (Vec<(String, bo
 }
 
 /// The prompt lines the client's copy of the inbox lists, oldest first.
-fn pending_words(lines: &[InboxLine]) -> Vec<String> {
-    lines
-        .iter()
-        .filter(|line| line.kind == "prompt")
-        .map(|line| line.text.clone())
-        .collect()
+fn pending_words(lines: &[MessageDraft]) -> Vec<String> {
+    lines.iter().map(|line| line.text.clone()).collect()
 }
 
 async fn wait_for<F, Fut>(mut check: F, what: &str, within: Duration)
@@ -224,14 +200,10 @@ async fn an_interrupt_leaves_no_consumed_message_in_both_segments() {
 
     // The user's agent, read into this client's own copy of the document,
     // and selected, so the stream a screen watches keeps that copy current.
-    let main: AgentView = serde_json::from_value(
-        client
-            .command_json(json!({ "type": "create_agent", "name": "main" }))
-            .await
-            .expect("the agent is created")["view"]
-            .clone(),
-    )
-    .expect("the agent view decodes");
+    let main: AgentView = client
+        .create_agent("main", None, None)
+        .await
+        .expect("the agent is created");
     let main_id = main.id.clone();
     client.select(&main_id);
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -242,11 +214,50 @@ async fn an_interrupt_leaves_no_consumed_message_in_both_segments() {
         let client = client.clone();
         let main = main.to_string();
         async move {
-            client
-                .command_json(json!({ "type": "inspect_doc", "agent_id": main }))
-                .await
-                .map(|doc| doc["entries"].clone())
-                .unwrap_or_else(|_| json!([]))
+            client.select(&main);
+            let held = client.history().borrow().clone();
+            let Some(replica) = held else {
+                return json!([]);
+            };
+            let entries: Vec<Value> = (0..replica.row_len())
+                .filter_map(|index| replica.prompt_at(index))
+                .map(|row| match row.role {
+                    ride_kernel::view::PromptRole::Notice
+                        if row.parts.iter().any(|part| {
+                            matches!(
+                                part,
+                                ride_kernel::view::ChatPart::Notice(
+                                    ride_kernel::view::NoticePart::Interrupted
+                                )
+                            )
+                        }) =>
+                    {
+                        json!({ "prompt": { "kind": "notice", "notice": "interrupted" } })
+                    }
+                    ride_kernel::view::PromptRole::User => {
+                        let text = row
+                            .parts
+                            .iter()
+                            .filter_map(|part| match part {
+                                ride_kernel::view::ChatPart::Content(content) => {
+                                    Some(content.text.as_str())
+                                }
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        json!({
+                            "prompt": {
+                                "kind": "provider",
+                                "role": "user",
+                                "content": [{ "type": "text", "text": text }],
+                            }
+                        })
+                    }
+                    _ => json!({}),
+                })
+                .collect();
+            Value::Array(entries)
         }
     };
     // The words the client's copy of the inbox lists.
@@ -254,11 +265,9 @@ async fn an_interrupt_leaves_no_consumed_message_in_both_segments() {
         let client = client.clone();
         let main = main.to_string();
         async move {
-            let doc = client
-                .command_json(json!({ "type": "inspect_doc", "agent_id": main }))
-                .await
-                .expect("the document opens");
-            pending_words(&waiting_lines(&doc))
+            client.select(&main);
+            let held = client.history().borrow().clone();
+            pending_words(held.as_ref().map(|replica| replica.inbox()).unwrap_or(&[]))
         }
     };
     // The document the daemon holds, read whole each time.
@@ -271,7 +280,7 @@ async fn an_interrupt_leaves_no_consumed_message_in_both_segments() {
 
     // A run starts and settles on the held reply: busy until the test says.
     client
-        .command_json(json!({ "type": "chat", "agent_id": main_id, "text": "kick off" }))
+        .send_chat(&main_id, "kick off", &[])
         .await
         .expect("the message is appended");
     wait_for(
@@ -288,7 +297,7 @@ async fn an_interrupt_leaves_no_consumed_message_in_both_segments() {
     // leaves: a client's copy converging on the same thing.
     for words in ["first", "second"] {
         client
-            .command_json(json!({ "type": "chat", "agent_id": main_id, "text": words }))
+            .send_chat(&main_id, words, &[])
             .await
             .expect("the message is appended");
     }
@@ -308,7 +317,7 @@ async fn an_interrupt_leaves_no_consumed_message_in_both_segments() {
     // The stop, the way a client sends it: an action in the document. That a
     // run was in flight is what the status says it settled from.
     client
-        .command_json(json!({ "type": "interrupt", "agent_id": main_id }))
+        .interrupt(&main_id)
         .await
         .expect("the interrupt is asked for");
     wait_for(
@@ -317,9 +326,9 @@ async fn an_interrupt_leaves_no_consumed_message_in_both_segments() {
             let main_id = main_id.clone();
             async move {
                 client
-                    .command_json(json!({ "type": "get_agent", "id": main_id }))
+                    .get_agent(&main_id)
                     .await
-                    .is_ok_and(|res| res["view"]["state_label"] == json!("interrupted"))
+                    .is_ok_and(|agent| agent.state_label() == "interrupted")
             }
         },
         "the stop settles",
@@ -342,7 +351,7 @@ async fn an_interrupt_leaves_no_consumed_message_in_both_segments() {
     // The message sent after the stop. Its send starts the run again, and
     // that run takes in what waited: "first" and "second" among it.
     client
-        .command_json(json!({ "type": "chat", "agent_id": main_id, "text": "third" }))
+        .send_chat(&main_id, "third", &[])
         .await
         .expect("the message is appended");
     wait_for(

@@ -6,6 +6,7 @@
 pub mod auth;
 pub mod client;
 pub mod host;
+pub mod std_bindings;
 pub mod wasm;
 
 pub use auth::{
@@ -14,19 +15,22 @@ pub use auth::{
 };
 
 pub use client::{
-    ClientMeta, DaemonClient, KernelClient, MAX_MEDIA_BYTES, ReplicaHandle, image_type,
-    resource_line,
+    ClientMeta, ConversationMove, DaemonClient, KernelClient, MAX_MEDIA_BYTES, ReplicaHandle,
+    SlashAnswer, image_type,
 };
 pub use host::{
     DEFAULT_PORT, Daemon, DaemonConfig, DaemonError, RidePaths, daemon_url, declare_machine,
     is_loopback, local_url,
 };
+pub use std_bindings::WorkspaceOpenContext;
+pub mod view {
+    pub use crate::std_bindings::ride::std::view::*;
+}
+
 pub use wasm::{
-    AgentView, AskAnswerView, AskOptionView, AskQuestionView, AttachmentInput, Bundle,
-    BundleContext, BundleManifest, BundlePermissions, Bus, BusError, BusModule, ChatImage,
-    ChatPart, ChatRow, ClientCall, ClientReply, DangerousPermission, EventFunction, EventInterface,
-    EventInvocation, EventSchema, EventShape, InboxLine, MenuAnswer, MenuItem, MenuKind, ModelView,
-    ModuleManifest, ModulePhase, ModuleTarget, Orchestrator, PROTOCOL_VERSION, ResourceSnapshot,
-    RowSlot, SenderView, Val, ViewSelector, WIT_DEFINITION, WasmModule, WasmRuntime, WithdrawnView,
-    bindings, http_gateway, task, wit_interface_matches, workspace, ws_gateway,
+    Bundle, BundleContext, BundleManifest, BundlePermissions, Bus, BusError, BusModule,
+    DangerousPermission, ModuleManifest, ModulePhase, ModuleTarget, OnionFunction, OnionInterface,
+    OnionInvocation, OnionSchema, Orchestrator, PROTOCOL_VERSION, Val, WIT_DEFINITION, WasmModule,
+    WasmRuntime, bindings, json_to_val, val_into_serde, val_to_json, wit_interface_matches,
+    ws_listener,
 };

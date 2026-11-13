@@ -1,25 +1,18 @@
+use ride_kernel::view::ToolStatus;
 use ride_ratatui::chat::tool_card::ToolView;
 
 fn probe<'a>() -> ToolView<'a> {
     ToolView {
         name: "bash",
-        category: None,
         verb: Some("run"),
-        tag: None,
-        target: Some("true"),
-        location: None,
-        detail: None,
+        summary: Some("true"),
         arguments: Some("true"),
         output: None,
         stderr: None,
-        reference_images: 0,
-        anchor: None,
-        budget_ms: None,
-        since: None,
+        media: 0,
+        started_at: None,
         elapsed_ms: None,
-        running: false,
-        unfinished: false,
-        failed: false,
+        status: ToolStatus::Succeeded,
     }
 }
 

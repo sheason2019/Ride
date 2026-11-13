@@ -31,11 +31,12 @@ use axum::extract::State;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
-use ride_kernel::{
-    AgentView, Daemon, DaemonClient, DaemonConfig, InboxLine, RidePaths, WithdrawnView,
-};
+use ride_kernel::view::{AgentView, MessageDraft};
+use ride_kernel::{Daemon, DaemonClient, DaemonConfig, RidePaths};
 use serde_json::{Value, json};
 use tokio::sync::watch;
+
+mod common;
 
 /// How long each wait in the test may take before it is called stuck.
 const WAIT: Duration = Duration::from_secs(20);
@@ -94,32 +95,9 @@ fn words(content: &Value) -> String {
         .join(" ")
 }
 
-/// Reads the whole conversation document of `agent_id` over its stream.
+/// Reads the whole conversation document of `agent_id` from its daemon.
 async fn read_doc(home: &Path, url: &str, agent_id: &str) -> Value {
-    use futures::StreamExt;
-    let reader = DaemonClient::with_files(RidePaths::new(home.to_path_buf()), url.to_string());
-    let mut opening = reader.prompts_stream(agent_id);
-    while let Some(Ok(frame)) = opening.next().await {
-        match frame["type"].as_str() {
-            Some("update") => {
-                reader
-                    .prompts_apply(agent_id, frame["update"].as_str().unwrap_or_default())
-                    .await
-                    .expect("the update applies");
-            }
-            Some("ready") => break,
-            _ => {}
-        }
-    }
-    reader
-        .command_json(json!({ "type": "inspect_doc", "agent_id": agent_id }))
-        .await
-        .expect("the document opens")
-}
-
-/// The prompt lines a document lists in its inbox, oldest first.
-fn waiting_lines(doc: &Value) -> Vec<InboxLine> {
-    serde_json::from_value(doc["inbox_lines"].clone()).unwrap_or_default()
+    common::conversation_doc(home, url, agent_id).await
 }
 
 /// The conversation the daemon holds right now, read whole by a pull a
@@ -148,17 +126,13 @@ async fn held_words(home: &Path, url: &str, agent_id: &str) -> Vec<String> {
         .into_iter()
         .flatten()
         .filter(|record| record["prompt"]["kind"] == json!("provider"))
-        .map(|record| words(&record["prompt"]["content"]))
+        .map(|record| words(&record["blocks"]))
         .collect()
 }
 
 /// The prompt lines the client's copy of the inbox lists, oldest first.
-fn pending_words(lines: &[InboxLine]) -> Vec<String> {
-    lines
-        .iter()
-        .filter(|line| line.kind == "prompt")
-        .map(|line| line.text.clone())
-        .collect()
+fn pending_words(lines: &[MessageDraft]) -> Vec<String> {
+    lines.iter().map(|line| line.text.clone()).collect()
 }
 
 async fn wait_for<F, Fut>(mut check: F, what: &str, within: Duration)
@@ -214,14 +188,10 @@ async fn a_take_back_leaves_no_consumed_message_waiting_in_both_segments() {
 
     // The user's agent, read into this client's own copy of the document,
     // and selected, so the stream a screen watches keeps that copy current.
-    let main: AgentView = serde_json::from_value(
-        client
-            .command_json(json!({ "type": "create_agent", "name": "main" }))
-            .await
-            .expect("the agent is created")["view"]
-            .clone(),
-    )
-    .expect("the agent view decodes");
+    let main: AgentView = client
+        .create_agent("main", None, None)
+        .await
+        .expect("the agent is created");
     let main_id = main.id.clone();
     client.select(&main_id);
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -231,11 +201,9 @@ async fn a_take_back_leaves_no_consumed_message_waiting_in_both_segments() {
         let client = client.clone();
         let main = main.to_string();
         async move {
-            let doc = client
-                .command_json(json!({ "type": "inspect_doc", "agent_id": main }))
-                .await
-                .expect("the document opens");
-            pending_words(&waiting_lines(&doc))
+            client.select(&main);
+            let held = client.history().borrow().clone();
+            pending_words(held.as_ref().map(|replica| replica.inbox()).unwrap_or(&[]))
         }
     };
     // The document the daemon holds, read whole each time.
@@ -248,7 +216,7 @@ async fn a_take_back_leaves_no_consumed_message_waiting_in_both_segments() {
 
     // A run starts and settles on the held reply: busy until the test says.
     client
-        .command_json(json!({ "type": "chat", "agent_id": main_id, "text": "kick off" }))
+        .send_chat(&main_id, "kick off", &[])
         .await
         .expect("the message is appended");
     wait_for(
@@ -263,7 +231,7 @@ async fn a_take_back_leaves_no_consumed_message_waiting_in_both_segments() {
     // entry still waits in the document — the mark only guards a second
     // take-in — and that is the window this test holds open.
     client
-        .command_json(json!({ "type": "chat", "agent_id": main_id, "text": "first" }))
+        .send_chat(&main_id, "first", &[])
         .await
         .expect("the message is appended");
     {
@@ -286,13 +254,10 @@ async fn a_take_back_leaves_no_consumed_message_waiting_in_both_segments() {
     // The take-back: the entry is the composer's again, marked or not, and
     // it leaves the inbox it was waiting in. The removal is this client's
     // own write, riding the stream a screen watches.
-    let taken_back: Option<WithdrawnView> = serde_json::from_value(
-        client
-            .command_json(json!({ "type": "withdraw_draft", "agent_id": main_id }))
-            .await
-            .expect("the take-back is served"),
-    )
-    .expect("the take-back is a view");
+    let taken_back: Option<MessageDraft> = client
+        .withdraw(&main_id)
+        .await
+        .expect("the take-back is served");
     let taken_back = taken_back.expect("a message still in the document is the composer's");
     assert_eq!(taken_back.text, "first", "the words come back to the draft");
 

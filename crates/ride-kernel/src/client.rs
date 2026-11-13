@@ -10,15 +10,21 @@ use crate::auth::{ClientCredential, SESSION_COOKIE, Stretch, TokenIssuer, proof}
 use crate::host::{
     DEFAULT_PORT, Daemon, RidePaths, boot_client_orchestrator, local_url, ride_std_wasm_bytes,
 };
-use crate::wasm::client::{ClientInit, WatchEvent};
-use crate::wasm::{ClientCall, ClientReply, wasm_executor};
-use crate::{
-    AgentView, Bus, BusError, InboxLine, MenuAnswer, MenuItem, ModelView, Orchestrator,
-    ResourceSnapshot, RowSlot,
+use crate::std_bindings::exports::ride::std::session_stream::WatchEvent;
+use crate::std_bindings::{
+    AgentsAction, AgentsContext, AgentsOutput, BundleExportRequest, ChatAction, ChatContext,
+    ChatOutput, ChatSend, ClientInit, CreateAgentRequest, EffortAssignment, InitMode, MediaRef,
+    MediaUpload, ModelAssignment, PromptQuery, SessionAction, SessionContext, SessionOutput,
+    SettingsAction, SettingsContext, SettingsOutput, SlashAction, SlashContext, SlashInvocation,
+    client_watch, client_watch_row,
 };
+use crate::view::{AgentState, AgentView, MessageDraft, ModelView, PromptView, SlashCommand};
+use crate::wasm::wasm_executor;
+use crate::{Bus, BusError, Orchestrator};
 use futures::stream::{BoxStream, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use tokio::sync::{mpsc, watch};
@@ -44,38 +50,19 @@ pub fn image_type(head: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// Formats a [`ResourceSnapshot`] pair into the TUI/GUI status bar summary.
-pub fn resource_line(
-    daemon: Option<&ResourceSnapshot>,
-    client: &ResourceSnapshot,
-    client_label: &str,
-) -> String {
-    let side = |label: &str, snap: &ResourceSnapshot| {
-        let mib = snap.process_mem_bytes / (1024 * 1024);
-        let cpu = snap.process_cpu_pct.max(0.0);
-        format!("{label} CPU {cpu:.0}% MEM {mib}M")
-    };
-    if daemon.is_some_and(|d| d.pid != 0 && d.pid == std::process::id()) {
-        return format!("PERFORMANCE USAGE - {}", side("DAEMON (embedded)", client));
-    }
-    let daemon = match daemon {
-        Some(d) => side("DAEMON", d),
-        None => "DAEMON CPU 0% MEM 0M".to_string(),
-    };
-    format!(
-        "PERFORMANCE USAGE - {daemon} | {}",
-        side(client_label, client)
-    )
-}
-
 /// Static capability metadata queried once from `ride_std.wasm`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct ClientMeta {
     pub efforts: Vec<String>,
     pub api_types: Vec<String>,
     pub default_api_type: String,
-    pub menu_items: Vec<MenuItem>,
-    pub slash_count: usize,
+    pub commands: Vec<SlashCommand>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReloadOutcome {
+    pub models: Vec<ModelView>,
+    pub summary: String,
 }
 
 fn utility_bus() -> &'static Bus {
@@ -83,71 +70,114 @@ fn utility_bus() -> &'static Bus {
         let bytes = ride_std_wasm_bytes(None).expect("ride_std.wasm must be present");
         let paths = RidePaths::default();
         let credential = ClientCredential::key(&paths).expect("this home's signing key opens");
-        boot_client_orchestrator(bytes, &paths, credential)
+        boot_client_orchestrator(bytes, &paths, credential, true)
             .expect("utility ride_std.wasm client boots")
     });
     static BUS: OnceLock<Bus> = OnceLock::new();
     BUS.get_or_init(|| UTILITY.bus())
 }
 
-fn block_client(bus: &Bus, call: ClientCall) -> Result<ClientReply, BusError> {
-    let bus = bus.clone();
-    futures::executor::block_on(async move { bus.client_call(call).await })
+fn block_slice<Ctx>(bus: &Bus, iface: &str, ctx: Ctx) -> Result<Ctx, BusError>
+where
+    Ctx: serde::Serialize + serde::de::DeserializeOwned,
+{
+    futures::executor::block_on(bus.call_slice(iface, &ctx))
+}
+
+/// The command a submitted line names, and which side answers it.
+#[derive(Debug, Clone)]
+pub struct SlashAnswer {
+    pub name: String,
+    pub args: String,
+    pub line: String,
+    pub scope: Option<crate::view::CommandScope>,
+}
+
+fn answer_json(answer: &SlashAnswer) -> Value {
+    let kind = match answer.name.as_str() {
+        "help" => Some("help"),
+        "reload" => Some("reload"),
+        "exit" => Some("exit"),
+        "new" => Some("new"),
+        "models" => Some("models"),
+        _ => answer.scope.map(|_| "daemon"),
+    };
+    json!({
+        "name": answer.name,
+        "args": answer.args,
+        "line": answer.line,
+        "kind": kind,
+    })
+}
+
+/// The command a line names, and its arguments; `None` when the line is a
+/// message.
+fn parse_slash(line: &str) -> Option<(String, &str)> {
+    let rest = line.trim_start().strip_prefix('/')?;
+    let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    (!name.is_empty()).then(|| (name.to_lowercase(), args.trim()))
+}
+
+fn line_of(name: &str, args: &str) -> String {
+    if args.is_empty() {
+        format!("/{name}")
+    } else {
+        format!("/{name} {args}")
+    }
 }
 
 #[derive(Clone)]
 enum ReplicaSource {
     Live { bus: Bus, agent_id: String },
-    Fixture { doc_id: u64 },
+    Fixture { rows: Vec<PromptView> },
+}
+
+/// A move in the conversation a screen draws: which rows moved, or the live
+/// state beside them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConversationMove {
+    Rows {
+        row_count: usize,
+        writing_id: Option<String>,
+    },
+    State,
 }
 
 /// Lightweight handle to a conversation's Loro CRDT `Replica` living inside
-/// `ride_std.wasm`, supporting $O(1)$ lazy viewport slot projection via
-/// [`ReplicaHandle::slot_at`].
+/// `ride_std.wasm`, supporting $O(1)$ lazy viewport projection via
+/// [`ReplicaHandle::prompt_at`].
 #[derive(Clone)]
 pub struct ReplicaHandle {
     source: ReplicaSource,
     doc_id: u64,
     row_count: usize,
-    state_label: Option<String>,
-    busy: bool,
-    inbox: Vec<InboxLine>,
-    live_json: String,
+    writing_id: Option<String>,
+    state: Option<AgentState>,
+    inbox: Vec<MessageDraft>,
 }
 
 impl ReplicaHandle {
-    /// Creates an in-memory Wasm Loro `Conversation` + `Replica` fixture inside
-    /// `ride_std.wasm` from JSON `{ records, state, inbox }`.
-    pub fn fixture(spec: Value) -> Self {
-        let reply = block_client(utility_bus(), ClientCall::FixtureCreate(spec.to_string()))
-            .expect("ride_std.wasm creates fixture replica");
-        let ClientReply::FixtureCreate(summary) = reply else {
-            panic!("ride_std.wasm returns a fixture summary");
-        };
+    /// A conversation held in memory, for screens and their tests: the rows
+    /// are already projected, so nothing has to be asked of the Wasm module.
+    pub fn fixture_of(
+        rows: Vec<PromptView>,
+        state: Option<AgentState>,
+        inbox: Vec<MessageDraft>,
+    ) -> Self {
         Self {
-            source: ReplicaSource::Fixture {
-                doc_id: summary.doc_id,
-            },
-            doc_id: summary.doc_id,
-            row_count: summary.row_count as usize,
-            state_label: summary.state_label,
-            busy: summary.busy,
-            inbox: summary.inbox,
-            live_json: summary.live_json,
+            doc_id: 0,
+            row_count: rows.len(),
+            writing_id: None,
+            state,
+            inbox,
+            source: ReplicaSource::Fixture { rows },
         }
     }
 
-    /// Updates the run status of a Wasm fixture replica.
-    pub fn set_fixture_state(&mut self, state: Value) {
-        let ReplicaSource::Fixture { doc_id } = self.source else {
-            return;
-        };
-        let state = serde_json::to_string(&state).expect("state JSON encodes");
-        if let Ok(ClientReply::FixtureSetState(next)) =
-            block_client(utility_bus(), ClientCall::FixtureSetState(doc_id, state))
-        {
-            self.state_label = next.state_label;
-            self.busy = next.busy;
+    /// Updates the run state of an in-memory fixture.
+    pub fn set_fixture_state(&mut self, state: Option<AgentState>) {
+        if matches!(self.source, ReplicaSource::Fixture { .. }) {
+            self.state = state;
         }
     }
 
@@ -159,44 +189,175 @@ impl ReplicaHandle {
         self.row_count
     }
 
-    pub fn state_label(&self) -> Option<&str> {
-        self.state_label.as_deref()
+    pub fn started(&self) -> bool {
+        self.row_count > 0
+    }
+
+    pub fn writing_id(&self) -> Option<&str> {
+        self.writing_id.as_deref()
+    }
+
+    pub fn state(&self) -> Option<&AgentState> {
+        self.state.as_ref()
+    }
+
+    pub fn state_label(&self) -> Option<&'static str> {
+        self.state.as_ref().map(state_label)
     }
 
     pub fn is_busy(&self) -> bool {
-        self.busy
+        self.state.as_ref().is_some_and(is_busy)
     }
 
-    pub fn inbox(&self) -> &[InboxLine] {
+    pub fn interrupted(&self) -> bool {
+        matches!(self.state, Some(AgentState::Interrupted))
+    }
+
+    pub fn failed(&self) -> Option<&str> {
+        match &self.state {
+            Some(AgentState::Failed(message)) => Some(message),
+            _ => None,
+        }
+    }
+
+    pub fn inbox(&self) -> &[MessageDraft] {
         &self.inbox
-    }
-
-    pub fn live_json(&self) -> &str {
-        &self.live_json
     }
 
     /// Lazily decodes and projects a single Loro prompt index inside
     /// `ride_std.wasm` ($O(1)$ per visible row).
-    pub fn slot_at(&self, index: usize) -> Option<RowSlot> {
+    pub fn prompt_at(&self, index: usize) -> Option<PromptView> {
         match &self.source {
             ReplicaSource::Live { bus, agent_id } => {
-                match block_client(bus, ClientCall::SlotAt(agent_id.clone(), index as u64)).ok()? {
-                    ClientReply::SlotAt(slot) => slot,
-                    _ => None,
-                }
-            }
-            ReplicaSource::Fixture { doc_id } => {
-                match block_client(
-                    utility_bus(),
-                    ClientCall::FixtureSlotAt(*doc_id, index as u64),
+                let context = block_slice(
+                    bus,
+                    "ride:std/chat@0.1.0",
+                    ChatContext {
+                        state: Vec::new(),
+                        action: ChatAction::PromptAt(PromptQuery {
+                            agent_id: agent_id.clone(),
+                            index: index as u64,
+                        }),
+                        output: None,
+                    },
                 )
-                .ok()?
-                {
-                    ClientReply::FixtureSlotAt(slot) => slot,
+                .ok()?;
+                match context.output {
+                    Some(ChatOutput::Prompt(prompt)) => prompt,
                     _ => None,
                 }
             }
+            ReplicaSource::Fixture { rows } => rows.get(index).cloned(),
         }
+    }
+}
+
+/// The label a state reads as.
+pub fn state_label(state: &AgentState) -> &'static str {
+    match state {
+        AgentState::Idle => "idle",
+        AgentState::Answering => "answering",
+        AgentState::Compacting => "compacting",
+        AgentState::Interrupted => "interrupted",
+        AgentState::Failed(_) => "failed",
+    }
+}
+
+/// Whether a state is a run in flight.
+pub fn is_busy(state: &AgentState) -> bool {
+    matches!(state, AgentState::Answering | AgentState::Compacting)
+}
+
+impl AgentView {
+    pub fn is_busy(&self) -> bool {
+        is_busy(&self.state)
+    }
+
+    pub fn state_label(&self) -> &'static str {
+        state_label(&self.state)
+    }
+
+    pub fn interrupted(&self) -> bool {
+        matches!(self.state, AgentState::Interrupted)
+    }
+
+    pub fn failed(&self) -> Option<&str> {
+        match &self.state {
+            AgentState::Failed(message) => Some(message),
+            _ => None,
+        }
+    }
+
+    pub fn time_label(&self) -> String {
+        time_label(&self.seen_at)
+    }
+
+    pub fn usage_parts(&self) -> Vec<String> {
+        usage_parts(&self.usage)
+    }
+
+    pub fn context_label(&self) -> Option<String> {
+        context_label(&self.usage)
+    }
+
+    pub fn status_label(&self) -> String {
+        status_label(&self.usage)
+    }
+}
+
+/// How a moment reads: the hour for today, the date and hour otherwise.
+pub fn time_label(at: &str) -> String {
+    let Ok(at) = chrono::DateTime::parse_from_rfc3339(at) else {
+        return String::new();
+    };
+    let at = at.with_timezone(&chrono::Utc);
+    if at.date_naive() == chrono::Utc::now().date_naive() {
+        at.format("%H:%M").to_string()
+    } else {
+        at.format("%m-%d %H:%M").to_string()
+    }
+}
+
+fn count(sign: &str, n: u64) -> Option<String> {
+    (n > 0).then(|| format!("{sign}{}", KernelClient::token_count(n)))
+}
+
+fn usage_parts(usage: &crate::view::TokenMeter) -> Vec<String> {
+    let mut parts: Vec<String> = [
+        count("↑", usage.input_tokens),
+        count("↓", usage.output_tokens),
+        count("R", usage.cache_read_tokens),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let prompt = usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens;
+    if usage.cache_read_tokens > 0 && prompt > 0 {
+        parts.push(format!(
+            "CH{:.1}%",
+            usage.cache_read_tokens as f64 * 100.0 / prompt as f64
+        ));
+    }
+    parts
+}
+
+fn context_label(usage: &crate::view::TokenMeter) -> Option<String> {
+    (usage.context_tokens > 0).then(|| match usage.context_window.filter(|&w| w > 0) {
+        Some(window) => format!(
+            "{}/{}",
+            KernelClient::token_count(usage.context_tokens),
+            KernelClient::token_count(window.into())
+        ),
+        None => KernelClient::token_count(usage.context_tokens),
+    })
+}
+
+fn status_label(usage: &crate::view::TokenMeter) -> String {
+    let spent = usage_parts(usage).join(" ");
+    match context_label(usage) {
+        Some(context) if spent.is_empty() => context,
+        Some(context) => format!("{spent} · {context}"),
+        None => spent,
     }
 }
 
@@ -206,13 +367,10 @@ struct ClientInner {
     bus: Bus,
     sandbox_dir: PathBuf,
     agents: watch::Receiver<Option<Vec<AgentView>>>,
-    agents_raw: watch::Receiver<Option<Value>>,
     models: watch::Receiver<Option<Vec<ModelView>>>,
-    models_raw: watch::Receiver<Option<Value>>,
-    resources: watch::Receiver<Option<ResourceSnapshot>>,
     errors: watch::Receiver<Option<BusError>>,
     history: watch::Receiver<Option<ReplicaHandle>>,
-    screens: Mutex<Option<mpsc::UnboundedReceiver<Value>>>,
+    moves: Mutex<Option<mpsc::UnboundedReceiver<ConversationMove>>>,
     _watch_abort: AbortGuard,
 }
 
@@ -279,38 +437,47 @@ impl KernelClient {
             }
             _ => ClientCredential::key(&paths).expect("this home's signing key opens"),
         };
-        let orchestrator = boot_client_orchestrator(wasm_bytes, &paths, credential)
-            .expect("ride_std.wasm client orchestrator boots");
+        let orchestrator =
+            boot_client_orchestrator(wasm_bytes, &paths, credential, init["mode"] != "token")
+                .expect("ride_std.wasm client orchestrator boots");
         let bus = orchestrator.bus();
 
-        let init_reply = block_client(
+        let mode = match init["mode"].as_str().unwrap_or_default() {
+            "connect" => InitMode::Connect,
+            "token" => InitMode::Token,
+            _ => InitMode::Files,
+        };
+        let session = block_slice(
             &bus,
-            ClientCall::Init(ClientInit {
-                mode: init["mode"].as_str().unwrap_or_default().to_string(),
-                url: init["url"].as_str().map(str::to_string),
-                home: init["home"].as_str().map(str::to_string),
-            }),
+            "ride:std/session@0.1.0",
+            SessionContext {
+                state: Vec::new(),
+                action: SessionAction::Init(ClientInit {
+                    mode,
+                    url: init["url"].as_str().map(str::to_string),
+                }),
+                output: None,
+            },
         )
         .expect("ride_std.wasm client.init succeeds");
-        let ClientReply::Init(url) = init_reply else {
-            panic!("ride_std.wasm client.init returns a url");
+        let url = match session.output {
+            Some(SessionOutput::Initialized(url)) => url,
+            _ => String::new(),
         };
 
         let (agents_tx, agents) = watch::channel(None);
-        let (agents_raw_tx, agents_raw) = watch::channel(None);
         let (models_tx, models) = watch::channel(None);
-        let (models_raw_tx, models_raw) = watch::channel(None);
-        let (resources_tx, resources) = watch::channel(None);
         let (errors_tx, errors) = watch::channel(None);
         let (history_tx, history) = watch::channel(None);
-        let (screens_tx, screens_rx) = mpsc::unbounded_channel();
+        let (moves_tx, moves_rx) = mpsc::unbounded_channel();
 
         let watch_bus = bus.clone();
         let abort = wasm_executor()
             .spawn(async move {
-                let Ok(mut stream) = watch_bus.client_watch().await else {
+                let Ok(mut stream) = client_watch(&watch_bus).await else {
                     return;
                 };
+                let mut previous: Option<(usize, Option<String>, Option<AgentState>)> = None;
                 while let Some(item) = stream.next().await {
                     let event = match item {
                         Ok(event) => event,
@@ -320,58 +487,52 @@ impl KernelClient {
                         }
                     };
                     match event {
-                        WatchEvent::Agents(snapshot) => {
-                            let _ = agents_tx.send(Some(snapshot.views));
-                            let raw =
-                                serde_json::from_str(&snapshot.raw_json).unwrap_or(Value::Null);
-                            let _ = agents_raw_tx.send(Some(raw));
+                        WatchEvent::Agents(list) => {
+                            let _ = agents_tx.send(Some(list));
                         }
-                        WatchEvent::Models(snapshot) => {
-                            let _ = models_tx.send(Some(snapshot.views));
-                            let raw =
-                                serde_json::from_str(&snapshot.raw_json).unwrap_or(Value::Null);
-                            let _ = models_raw_tx.send(Some(raw));
-                        }
-                        WatchEvent::Resources(snapshot) => {
-                            let _ = resources_tx.send(Some(snapshot));
+                        WatchEvent::Models(list) => {
+                            let _ = models_tx.send(Some(list));
                         }
                         WatchEvent::Errors(err) => {
                             let _ = errors_tx.send(err);
                         }
-                        WatchEvent::History(summary) => {
-                            let handle = summary.map(|s| ReplicaHandle {
+                        WatchEvent::Conversation(snapshot) => {
+                            let handle = snapshot.map(|s| ReplicaHandle {
                                 source: ReplicaSource::Live {
                                     bus: watch_bus.clone(),
                                     agent_id: s.agent_id,
                                 },
                                 doc_id: s.doc_id,
                                 row_count: s.row_count as usize,
-                                state_label: s.state_label,
-                                busy: s.busy,
+                                writing_id: s.writing_id,
+                                state: s.state,
                                 inbox: s.inbox,
-                                live_json: s.live_json,
                             });
-                            let _ = history_tx.send(handle);
-                        }
-                        WatchEvent::Screen(screen) => {
-                            if let Some(s) = screen.history {
-                                let handle = ReplicaHandle {
-                                    source: ReplicaSource::Live {
-                                        bus: watch_bus.clone(),
-                                        agent_id: s.agent_id,
-                                    },
-                                    doc_id: s.doc_id,
-                                    row_count: s.row_count as usize,
-                                    state_label: s.state_label,
-                                    busy: s.busy,
-                                    inbox: s.inbox,
-                                    live_json: s.live_json,
-                                };
-                                let _ = history_tx.send(Some(handle));
+                            if let Some(handle) = &handle {
+                                let current = (
+                                    handle.row_count,
+                                    handle.writing_id.clone(),
+                                    handle.state.clone(),
+                                );
+                                let rows_moved =
+                                    previous.as_ref().is_none_or(|(rows, writing, _)| {
+                                        *rows != current.0 || *writing != current.1
+                                    });
+                                let state_moved = previous
+                                    .as_ref()
+                                    .is_none_or(|(_, _, state)| *state != current.2);
+                                if rows_moved || current.1.is_some() {
+                                    let _ = moves_tx.send(ConversationMove::Rows {
+                                        row_count: current.0,
+                                        writing_id: current.1.clone(),
+                                    });
+                                }
+                                if state_moved || (!rows_moved && current.1.is_none()) {
+                                    let _ = moves_tx.send(ConversationMove::State);
+                                }
+                                previous = Some(current);
                             }
-                            let part =
-                                serde_json::from_str(&screen.part_json).unwrap_or(Value::Null);
-                            let _ = screens_tx.send(part);
+                            let _ = history_tx.send(handle);
                         }
                     }
                 }
@@ -385,13 +546,10 @@ impl KernelClient {
                 bus,
                 sandbox_dir: paths.bundle_sandbox("ride-std"),
                 agents,
-                agents_raw,
                 models,
-                models_raw,
-                resources,
                 errors,
                 history,
-                screens: Mutex::new(Some(screens_rx)),
+                moves: Mutex::new(Some(moves_rx)),
                 _watch_abort: AbortGuard(abort),
             }),
         }
@@ -402,48 +560,96 @@ impl KernelClient {
     pub fn meta() -> &'static ClientMeta {
         static META: OnceLock<ClientMeta> = OnceLock::new();
         META.get_or_init(|| {
-            let reply =
-                block_client(utility_bus(), ClientCall::Meta).expect("client.meta succeeds");
-            let ClientReply::Meta(meta) = reply else {
-                panic!("client.meta returns metadata");
-            };
-            ClientMeta {
-                efforts: meta.efforts,
-                api_types: meta.api_types,
-                default_api_type: meta.default_api_type,
-                menu_items: meta.menu_items,
-                slash_count: meta.slash_count as usize,
+            let context = block_slice(
+                utility_bus(),
+                "ride:std/settings@0.1.0",
+                SettingsContext {
+                    state: Vec::new(),
+                    action: SettingsAction::Meta,
+                    output: None,
+                },
+            )
+            .expect("client.meta succeeds");
+            match context.output {
+                Some(SettingsOutput::Meta(meta)) => ClientMeta {
+                    efforts: meta.efforts,
+                    api_types: meta.api_types,
+                    default_api_type: meta.default_api_type,
+                    commands: meta.commands,
+                },
+                _ => ClientMeta {
+                    efforts: Vec::new(),
+                    api_types: Vec::new(),
+                    default_api_type: String::new(),
+                    commands: Vec::new(),
+                },
             }
         })
     }
 
-    pub fn menu_matching(input: &str) -> (String, Vec<MenuItem>) {
-        let Ok(ClientReply::MenuMatching(matches)) =
-            block_client(utility_bus(), ClientCall::MenuMatching(input.to_string()))
-        else {
-            return ("[]".into(), Vec::new());
-        };
-        (matches.raw_json, matches.items)
+    /// The slash catalog, filtered by the name typed so far in `input`.
+    pub fn menu_matching(input: &str) -> (String, Vec<SlashCommand>) {
+        let prefix = input
+            .trim()
+            .trim_start_matches('/')
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_lowercase();
+        let items: Vec<SlashCommand> = Self::meta()
+            .commands
+            .iter()
+            .filter(|command| command.name.starts_with(&prefix))
+            .cloned()
+            .collect();
+        let raw = serde_json::to_string(&items).unwrap_or_else(|_| "[]".into());
+        (raw, items)
     }
 
-    pub fn resolve_slash(line: &str, selected: usize) -> Option<(String, MenuAnswer)> {
-        let reply = block_client(
-            utility_bus(),
-            ClientCall::ResolveSlash(line.to_string(), selected as u64),
-        )
-        .ok()?;
-        let ClientReply::ResolveSlash(resolution) = reply else {
-            return None;
+    /// The command a submitted line names, its arguments and which side
+    /// answers it. `None` when the line is not a command line.
+    pub fn resolve_slash(line: &str, selected: usize) -> Option<(String, SlashAnswer)> {
+        let (name, args) = parse_slash(line)?;
+        let commands = &Self::meta().commands;
+        let matched = commands
+            .iter()
+            .find(|command| command.name == name)
+            .or_else(|| {
+                commands
+                    .iter()
+                    .filter(|command| command.name.starts_with(&name))
+                    .nth(selected)
+            });
+        let (name, scope) = match matched {
+            Some(command) => (command.name.clone(), Some(command.scope)),
+            None => (name, None),
         };
-        resolution.map(|r| (r.raw_json, r.answer))
+        let answer = SlashAnswer {
+            line: line_of(&name, args),
+            name,
+            args: args.to_string(),
+            scope,
+        };
+        Some((
+            serde_json::to_string(&answer_json(&answer)).unwrap_or_default(),
+            answer,
+        ))
     }
 
     pub fn config_issues(raw_config: &str) -> Result<String, BusError> {
-        match block_client(
+        let context = block_slice(
             utility_bus(),
-            ClientCall::ConfigIssues(raw_config.to_string()),
-        )? {
-            ClientReply::ConfigIssues(issues) => Ok(issues),
+            "ride:std/settings@0.1.0",
+            SettingsContext {
+                state: Vec::new(),
+                action: SettingsAction::ConfigIssues(raw_config.to_string()),
+                output: None,
+            },
+        )?;
+        match context.output {
+            Some(SettingsOutput::Issues(issues)) => {
+                serde_json::to_string(&issues).map_err(|err| BusError::internal(err.to_string()))
+            }
             _ => Err(BusError::internal(
                 "client.config_issues returned no issues",
             )),
@@ -451,24 +657,38 @@ impl KernelClient {
     }
 
     pub fn is_safe_relative(path: &str) -> bool {
-        matches!(
-            block_client(utility_bus(), ClientCall::IsSafeRelative(path.to_string())),
-            Ok(ClientReply::IsSafeRelative(true))
-        )
+        let relative = path.trim().replace('\\', "/");
+        !relative.is_empty()
+            && !relative.starts_with('/')
+            && !relative.contains('\0')
+            && relative
+                .split('/')
+                .all(|part| !part.is_empty() && part != "." && part != ".." && !part.contains(':'))
     }
 
     pub fn token_count(n: u64) -> String {
-        match block_client(utility_bus(), ClientCall::TokenCount(n)) {
-            Ok(ClientReply::TokenCount(text)) => text,
-            _ => n.to_string(),
+        let (unit, suffix) = match n {
+            1_000_000.. => (1_000_000, "M"),
+            1000.. => (1000, "k"),
+            _ => return n.to_string(),
+        };
+        match (n % unit) / (unit / 10) {
+            0 => format!("{}{suffix}", n / unit),
+            frac => format!("{}.{frac}{suffix}", n / unit),
         }
     }
 
     pub fn content_path(bytes: &[u8]) -> String {
-        match block_client(utility_bus(), ClientCall::ContentPath(bytes.to_vec())) {
-            Ok(ClientReply::ContentPath(path)) => path,
-            _ => String::new(),
-        }
+        let hash = Sha256::digest(bytes);
+        let hex: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+        let extension = match image_type(bytes) {
+            Some("image/png") => "png",
+            Some("image/jpeg") => "jpg",
+            Some("image/webp") => "webp",
+            Some("image/gif") => "gif",
+            _ => "bin",
+        };
+        format!("images/{hex}.{extension}")
     }
 
     pub async fn probe(url: &str, token: Option<&str>) -> Result<(), BusError> {
@@ -585,20 +805,8 @@ impl KernelClient {
         self.inner.agents.clone()
     }
 
-    pub fn agent_list_raw(&self) -> watch::Receiver<Option<Value>> {
-        self.inner.agents_raw.clone()
-    }
-
     pub fn models(&self) -> watch::Receiver<Option<Vec<ModelView>>> {
         self.inner.models.clone()
-    }
-
-    pub fn models_raw(&self) -> watch::Receiver<Option<Value>> {
-        self.inner.models_raw.clone()
-    }
-
-    pub fn resources(&self) -> watch::Receiver<Option<ResourceSnapshot>> {
-        self.inner.resources.clone()
     }
 
     pub fn errors(&self) -> watch::Receiver<Option<BusError>> {
@@ -609,9 +817,12 @@ impl KernelClient {
         self.inner.history.clone()
     }
 
-    pub fn take_screens(&self) -> Option<mpsc::UnboundedReceiver<Value>> {
+    /// The conversation moves this client has not handed out yet: which rows
+    /// moved, or the live state beside them. The TUI takes it once; the GUI
+    /// reads it from its own event pump.
+    pub fn take_moves(&self) -> Option<mpsc::UnboundedReceiver<ConversationMove>> {
         self.inner
-            .screens
+            .moves
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take()
@@ -620,41 +831,67 @@ impl KernelClient {
     // ---- Selection & Synchronous Viewport Queries ----
 
     pub fn select(&self, id: &str) {
-        let _ = block_client(&self.inner.bus, ClientCall::Select(id.to_string()));
+        let _ = block_slice(
+            &self.inner.bus,
+            "ride:std/session@0.1.0",
+            SessionContext {
+                state: Vec::new(),
+                action: SessionAction::Select(id.to_string()),
+                output: None,
+            },
+        );
     }
 
     pub fn unselect(&self) {
-        let _ = block_client(&self.inner.bus, ClientCall::Unselect);
-    }
-
-    pub fn rescreen(&self, id: &str) {
-        let _ = block_client(&self.inner.bus, ClientCall::Rescreen(id.to_string()));
-    }
-
-    pub fn refresh_pending(&self, id: &str) {
-        let _ = block_client(&self.inner.bus, ClientCall::RefreshPending(id.to_string()));
-    }
-
-    pub fn slot_at(&self, agent_id: &str, index: usize) -> Option<RowSlot> {
-        match block_client(
+        let _ = block_slice(
             &self.inner.bus,
-            ClientCall::SlotAt(agent_id.to_string(), index as u64),
+            "ride:std/session@0.1.0",
+            SessionContext {
+                state: Vec::new(),
+                action: SessionAction::Unselect,
+                output: None,
+            },
+        );
+    }
+
+    pub fn prompt_at(&self, agent_id: &str, index: usize) -> Option<PromptView> {
+        match block_slice(
+            &self.inner.bus,
+            "ride:std/chat@0.1.0",
+            ChatContext {
+                state: Vec::new(),
+                action: ChatAction::PromptAt(PromptQuery {
+                    agent_id: agent_id.to_string(),
+                    index: index as u64,
+                }),
+                output: None,
+            },
         )
         .ok()?
+        .output
         {
-            ClientReply::SlotAt(slot) => slot,
+            Some(ChatOutput::Prompt(prompt)) => prompt,
             _ => None,
         }
     }
 
     pub fn media_size(&self, context: &str, path: &str) -> Option<(u32, u32)> {
-        match block_client(
+        match block_slice(
             &self.inner.bus,
-            ClientCall::MediaSize(context.to_string(), path.to_string()),
+            "ride:std/settings@0.1.0",
+            SettingsContext {
+                state: Vec::new(),
+                action: SettingsAction::MediaSize(MediaRef {
+                    scope: context.to_string(),
+                    path: path.to_string(),
+                }),
+                output: None,
+            },
         )
         .ok()?
+        .output
         {
-            ClientReply::MediaSize(size) => size,
+            Some(SettingsOutput::Size(size)) => size,
             _ => None,
         }
     }
@@ -663,7 +900,7 @@ impl KernelClient {
         let bus = self.inner.bus.clone();
         let agent_id = agent_id.to_string();
         Box::pin(async_stream::stream! {
-            let Ok(mut stream) = bus.client_watch_row(agent_id, index as u64).await else {
+            let Ok(mut stream) = client_watch_row(&bus, agent_id, index as u64).await else {
                 return;
             };
             while let Some(()) = stream.next().await {
@@ -672,76 +909,27 @@ impl KernelClient {
         })
     }
 
-    pub fn agents_stream(&self) -> BoxStream<'static, Result<Value, BusError>> {
-        let bus = self.inner.bus.clone();
-        Box::pin(async_stream::stream! {
-            let mut stream = match bus.client_agents().await {
-                Ok(s) => s,
-                Err(e) => {
-                    yield Err(e);
-                    return;
-                }
-            };
-            while let Some(item) = stream.next().await {
-                match item {
-                    Ok(text) => yield serde_json::from_str::<Value>(&text)
-                        .map_err(|e| BusError::invalid(e.to_string())),
-                    Err(e) => yield Err(e),
-                }
-            }
-        })
-    }
-
-    pub fn prompts_stream(&self, agent_id: &str) -> BoxStream<'static, Result<Value, BusError>> {
-        let bus = self.inner.bus.clone();
-        let agent_id = agent_id.to_string();
-        Box::pin(async_stream::stream! {
-            let mut stream = match bus.client_prompts(agent_id).await {
-                Ok(s) => s,
-                Err(e) => {
-                    yield Err(e);
-                    return;
-                }
-            };
-            while let Some(item) = stream.next().await {
-                match item {
-                    Ok(text) => yield serde_json::from_str::<Value>(&text)
-                        .map_err(|e| BusError::invalid(e.to_string())),
-                    Err(e) => yield Err(e),
-                }
-            }
-        })
-    }
-
-    // ---- Async Commands & Binary Transfers ----
-
-    pub async fn command(&self, cmd: Value) -> Result<String, BusError> {
-        match self
-            .inner
-            .bus
-            .client_call(ClientCall::Command(cmd.to_string()))
-            .await?
-        {
-            ClientReply::Command(text) => Ok(text),
-            _ => Err(BusError::internal("client.command returned no text")),
-        }
-    }
-
-    pub async fn command_json(&self, cmd: Value) -> Result<Value, BusError> {
-        let text = self.command(cmd).await?;
-        serde_json::from_str(&text).map_err(|e| BusError::invalid(e.to_string()))
-    }
-
     pub async fn media_path(&self, context: &str, path: &str) -> Result<PathBuf, BusError> {
-        let reply = self
+        let context = self
             .inner
             .bus
-            .client_call(ClientCall::MediaPath(context.to_string(), path.to_string()))
+            .call_slice(
+                "ride:std/settings@0.1.0",
+                &SettingsContext {
+                    state: Vec::new(),
+                    action: SettingsAction::MediaPath(MediaRef {
+                        scope: context.to_string(),
+                        path: path.to_string(),
+                    }),
+                    output: None,
+                },
+            )
             .await?;
-        let ClientReply::MediaPath(s) = reply else {
-            return Err(BusError::internal("client.media_path returned no path"));
+        let resolved = match context.output {
+            Some(SettingsOutput::ResolvedPath(path)) => path,
+            _ => String::new(),
         };
-        let path = PathBuf::from(s);
+        let path = PathBuf::from(resolved);
         Ok(match path.strip_prefix("/bundle") {
             Ok(relative) if relative.as_os_str().is_empty() => self.inner.sandbox_dir.clone(),
             Ok(relative) => self.inner.sandbox_dir.join(relative),
@@ -749,50 +937,349 @@ impl KernelClient {
         })
     }
 
-    pub async fn media_read(&self, context: &str, path: &str) -> Result<Vec<u8>, BusError> {
-        match self
+    /// Stages one host file into `agent_id`'s media directory and answers the
+    /// `asset:` URL the conversation names.
+    pub async fn upload_media(&self, agent_id: &str, file: &Path) -> Result<String, BusError> {
+        let context = self
             .inner
             .bus
-            .client_call(ClientCall::MediaRead(context.to_string(), path.to_string()))
-            .await?
-        {
-            ClientReply::MediaRead(bytes) => Ok(bytes),
-            _ => Err(BusError::internal("client.media_read returned no bytes")),
+            .call_slice(
+                "ride:std/settings@0.1.0",
+                &SettingsContext {
+                    state: Vec::new(),
+                    action: SettingsAction::UploadMedia(MediaUpload {
+                        scope: agent_id.to_string(),
+                        source_path: file.to_string_lossy().into_owned(),
+                    }),
+                    output: None,
+                },
+            )
+            .await?;
+        match context.output {
+            Some(SettingsOutput::UploadedUrl(url)) => Ok(url),
+            _ => Err(BusError::internal("client.upload_media returned no url")),
         }
     }
 
-    pub async fn export_agent(&self, id: &str) -> Result<Vec<u8>, BusError> {
-        match self
-            .inner
-            .bus
-            .client_call(ClientCall::ExportAgent(id.to_string()))
-            .await?
-        {
-            ClientReply::ExportAgent(bytes) => Ok(bytes),
-            _ => Err(BusError::internal("client.export_agent returned no bytes")),
+    /// Starts an agent and sends its first message: the agent exists before
+    /// its pictures are staged, so every media URL names a directory the
+    /// daemon already holds.
+    pub async fn start_agent(
+        &self,
+        name: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+        text: &str,
+        media: &[PathBuf],
+    ) -> Result<AgentView, BusError> {
+        let agent = self.create_agent(name, model, effort).await?;
+        let sent = self.send_chat(&agent.id, text, media).await;
+        match sent {
+            Ok(()) => Ok(agent),
+            Err(err) => {
+                let _ = self.delete_agent(&agent.id).await;
+                Err(err)
+            }
         }
     }
 
-    pub async fn import_bundle(&self, bytes: Vec<u8>) -> Result<String, BusError> {
+    pub async fn create_agent(
+        &self,
+        name: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<AgentView, BusError> {
         match self
-            .inner
-            .bus
-            .client_call(ClientCall::ImportBundle(bytes))
+            .agents(AgentsAction::Create(CreateAgentRequest {
+                name: name.to_string(),
+                model: model.map(str::to_string),
+                effort: effort.map(str::to_string),
+            }))
             .await?
+            .output
         {
-            ClientReply::ImportBundle(text) => Ok(text),
-            _ => Err(BusError::internal("client.import_bundle returned no text")),
+            Some(AgentsOutput::Agent(agent)) => Ok(agent),
+            _ => Err(BusError::internal("client.create_agent returned no agent")),
         }
     }
 
-    pub async fn prompts_apply(&self, agent_id: &str, update: &str) -> Result<(), BusError> {
+    async fn agents(&self, action: AgentsAction) -> Result<AgentsContext, BusError> {
         self.inner
             .bus
-            .client_call(ClientCall::PromptsApply(
-                agent_id.to_string(),
-                update.to_string(),
-            ))
+            .call_slice(
+                "ride:std/agents@0.1.0",
+                &AgentsContext {
+                    state: Vec::new(),
+                    action,
+                    output: None,
+                },
+            )
+            .await
+    }
+
+    pub async fn get_agent(&self, id: &str) -> Result<AgentView, BusError> {
+        match self.agents(AgentsAction::Get(id.to_string())).await?.output {
+            Some(AgentsOutput::Agent(agent)) => Ok(agent),
+            _ => Err(BusError::internal("client.get_agent returned no agent")),
+        }
+    }
+
+    pub async fn delete_agent(&self, id: &str) -> Result<Vec<String>, BusError> {
+        match self
+            .agents(AgentsAction::Delete(id.to_string()))
+            .await?
+            .output
+        {
+            Some(AgentsOutput::Deleted(ids)) => Ok(ids),
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    pub async fn agent_self(&self, id: &str) -> Result<String, BusError> {
+        match self
+            .agents(AgentsAction::SelfState(id.to_string()))
+            .await?
+            .output
+        {
+            Some(AgentsOutput::SelfState(state)) => self_state_json(&state),
+            _ => Err(BusError::internal("client.agent_self returned no state")),
+        }
+    }
+
+    async fn chat(&self, action: ChatAction) -> Result<ChatContext, BusError> {
+        self.inner
+            .bus
+            .call_slice(
+                "ride:std/chat@0.1.0",
+                &ChatContext {
+                    state: Vec::new(),
+                    action,
+                    output: None,
+                },
+            )
+            .await
+    }
+
+    pub async fn send_chat(
+        &self,
+        agent_id: &str,
+        text: &str,
+        media: &[PathBuf],
+    ) -> Result<(), BusError> {
+        let mut urls = Vec::with_capacity(media.len());
+        for file in media {
+            let named = file.to_string_lossy();
+            if named.starts_with("asset:")
+                || named.starts_with("http://")
+                || named.starts_with("https://")
+            {
+                urls.push(named.into_owned());
+            } else {
+                urls.push(self.upload_media(agent_id, file).await?);
+            }
+        }
+        self.chat(ChatAction::Send(ChatSend {
+            agent_id: agent_id.to_string(),
+            draft: MessageDraft {
+                text: text.to_string(),
+                media: urls,
+            },
+        }))
+        .await
+        .map(drop)
+    }
+
+    pub async fn run_slash(&self, agent_id: &str, line: &str) -> Result<(), BusError> {
+        self.slash(SlashAction::Run(SlashInvocation {
+            agent_id: agent_id.to_string(),
+            line: line.to_string(),
+        }))
+        .await
+        .map(drop)
+    }
+
+    async fn slash(&self, action: SlashAction) -> Result<SlashContext, BusError> {
+        self.inner
+            .bus
+            .call_slice(
+                "ride:std/slash@0.1.0",
+                &SlashContext {
+                    state: Vec::new(),
+                    action,
+                    output: None,
+                },
+            )
+            .await
+    }
+
+    pub async fn interrupt(&self, agent_id: &str) -> Result<(), BusError> {
+        self.chat(ChatAction::Interrupt(agent_id.to_string()))
             .await
             .map(drop)
     }
+
+    pub async fn compact(&self, agent_id: &str) -> Result<(), BusError> {
+        self.chat(ChatAction::Compact(agent_id.to_string()))
+            .await
+            .map(drop)
+    }
+
+    pub async fn withdraw(&self, agent_id: &str) -> Result<Option<MessageDraft>, BusError> {
+        match self
+            .chat(ChatAction::Withdraw(agent_id.to_string()))
+            .await?
+            .output
+        {
+            Some(ChatOutput::Withdrawn(draft)) => Ok(draft),
+            _ => Ok(None),
+        }
+    }
+
+    pub async fn set_model(&self, agent_id: &str, model: &str) -> Result<(), BusError> {
+        self.agents(AgentsAction::SetModel(ModelAssignment {
+            agent_id: agent_id.to_string(),
+            model: model.to_string(),
+        }))
+        .await
+        .map(drop)
+    }
+
+    pub async fn set_effort(&self, agent_id: &str, effort: Option<&str>) -> Result<(), BusError> {
+        self.agents(AgentsAction::SetEffort(EffortAssignment {
+            agent_id: agent_id.to_string(),
+            effort: effort.map(str::to_string),
+        }))
+        .await
+        .map(drop)
+    }
+
+    async fn settings(&self, action: SettingsAction) -> Result<SettingsContext, BusError> {
+        self.inner
+            .bus
+            .call_slice(
+                "ride:std/settings@0.1.0",
+                &SettingsContext {
+                    state: Vec::new(),
+                    action,
+                    output: None,
+                },
+            )
+            .await
+    }
+
+    pub async fn get_config(&self) -> Result<String, BusError> {
+        match self.settings(SettingsAction::GetConfig).await?.output {
+            Some(SettingsOutput::Text(text)) => Ok(text),
+            _ => Err(BusError::internal("client.get_config returned no config")),
+        }
+    }
+
+    pub async fn save_config(&self, patch_json: &str) -> Result<Vec<ModelView>, BusError> {
+        match self
+            .settings(SettingsAction::SaveConfig(patch_json.to_string()))
+            .await?
+            .output
+        {
+            Some(SettingsOutput::Models(models)) => Ok(models),
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    pub async fn export_settings(&self) -> Result<String, BusError> {
+        match self.settings(SettingsAction::ExportAll).await?.output {
+            Some(SettingsOutput::Text(text)) => Ok(text),
+            _ => Err(BusError::internal(
+                "client.export_settings returned no settings",
+            )),
+        }
+    }
+
+    pub async fn import_settings(&self, raw_json: &str) -> Result<Vec<ModelView>, BusError> {
+        match self
+            .settings(SettingsAction::ImportAll(raw_json.to_string()))
+            .await?
+            .output
+        {
+            Some(SettingsOutput::Models(models)) => Ok(models),
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    pub async fn reload_config(&self) -> Result<ReloadOutcome, BusError> {
+        match self.settings(SettingsAction::ReloadConfig).await?.output {
+            Some(SettingsOutput::Reloaded(outcome)) => Ok(ReloadOutcome {
+                models: outcome.models,
+                summary: outcome.summary,
+            }),
+            _ => Err(BusError::internal(
+                "client.reload_config returned no outcome",
+            )),
+        }
+    }
+
+    /// Exports agent `id`'s bundle: the slice writes it to a host path this
+    /// client chose, and the bytes are read back here after the slice returns.
+    pub async fn export_agent(&self, id: &str) -> Result<Vec<u8>, BusError> {
+        let path = temp_path("ride-agent", "zip");
+        let dest = path.to_string_lossy().into_owned();
+        let context = self
+            .agents(AgentsAction::ExportBundle(BundleExportRequest {
+                agent_id: id.to_string(),
+                dest_path: dest,
+            }))
+            .await?;
+        let bytes = std::fs::read(&path)
+            .map_err(|err| BusError::internal(format!("{}: {err}", path.display())));
+        let _ = std::fs::remove_file(&path);
+        match context.output {
+            Some(AgentsOutput::Exported(_)) => bytes,
+            _ => Err(BusError::internal("client.export_agent returned no bundle")),
+        }
+    }
+
+    /// Imports a bundle: the bytes go to a host path the slice reads, and the
+    /// typed summary comes back over the wire.
+    pub async fn import_bundle(&self, bytes: Vec<u8>) -> Result<String, BusError> {
+        let path = temp_path("ride-bundle", "zip");
+        std::fs::write(&path, &bytes)
+            .map_err(|err| BusError::internal(format!("{}: {err}", path.display())))?;
+        let context = self
+            .agents(AgentsAction::ImportBundle(
+                path.to_string_lossy().into_owned(),
+            ))
+            .await;
+        let _ = std::fs::remove_file(&path);
+        match context?.output {
+            Some(AgentsOutput::Imported(summary)) => {
+                serde_json::to_string(&summary).map_err(|err| BusError::internal(err.to_string()))
+            }
+            _ => Err(BusError::internal(
+                "client.import_bundle returned no summary",
+            )),
+        }
+    }
+}
+
+/// The self state as a screen reads it: the memory kinds in the lowercase
+/// words both shells test, whichever way the bindings name their variants.
+fn self_state_json(state: &crate::view::AgentSelf) -> Result<String, BusError> {
+    let mut value =
+        serde_json::to_value(state).map_err(|err| BusError::internal(err.to_string()))?;
+    if let Some(nodes) = value.get_mut("memory").and_then(Value::as_array_mut) {
+        for node in nodes {
+            if let Some(kind) = node.get("kind").and_then(Value::as_str) {
+                let kind = kind.to_ascii_lowercase();
+                node["kind"] = Value::String(kind);
+            }
+        }
+    }
+    serde_json::to_string(&value).map_err(|err| BusError::internal(err.to_string()))
+}
+
+fn temp_path(prefix: &str, extension: &str) -> PathBuf {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    std::env::temp_dir().join(format!("{prefix}-{stamp}.{extension}"))
 }

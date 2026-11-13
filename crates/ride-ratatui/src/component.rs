@@ -1,12 +1,9 @@
 //! Declarative TUI component primitives (`TuiNode`, `TuiInline`, `TuiTone`) and
-//! the `ride:ratatui@0.1.0` (WASIp3) module host (`RatatuiModule`,
-//! `RatatuiRegistry`, `RatatuiWasmRuntime`).
+//! the `ride:ratatui@0.1.0` KOA onion presenter.
 //!
-//! Modules in Ride are partitioned into three strictly isolated host subjects:
-//! `Kernel`, `Ratatui`, and `Flutter`. This module implements the `Ratatui`
-//! host subject: both built-in TUI views and external `.wasm` TUI components
-//! declare [`ViewSelector`]s and return declarative [`TuiNode`] trees without
-//! manual width arithmetic or string padding.
+//! Built-in TUI views are the `Core` of an [`Orchestrator`] onion; external
+//! `.wasm` TUI plugins may wrap `present-row` / `present-part` and decorate
+//! the returned declarative [`TuiNode`] trees without manual width arithmetic.
 
 use crate::markdown;
 use crate::text::{CONTENT_PAD, LEAD, blank_line, with_edge, wrapped};
@@ -16,24 +13,15 @@ use crate::theme::{
 };
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ride_kernel::{BundleManifest, ChatPart, ChatRow, PROTOCOL_VERSION, ViewSelector};
+use ride_kernel::view::{ChatPart, NoticePart, PromptRole, PromptStatus, PromptView, ToolStatus};
+use ride_kernel::{
+    Bus, BusModule, ModuleManifest, ModulePhase, ModuleTarget, OnionInvocation, OnionSchema,
+    Orchestrator, RidePaths, Val, val_into_serde, wit_interface_matches,
+};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use unicode_width::UnicodeWidthStr;
-use wasmtime::component::{Component, HasSelf, Linker};
-use wasmtime::{Config, Engine, Store};
-
-/// The raw WIT source defining `ride:ratatui@0.1.0` (WASIp3).
-pub const RATATUI_WIT_DEFINITION: &str = include_str!("../wit/ratatui.wit");
-
-pub mod bindings {
-    wasmtime::component::bindgen!({
-        path: "wit",
-        world: "ratatui-module",
-        exports: { default: async },
-    });
-}
 
 /// Semantic color tone mapped to the active terminal theme.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -617,221 +605,290 @@ fn compile_inlines(pad: usize, items: &[TuiInline], width: usize) -> Line<'stati
     Line::from(left_spans)
 }
 
-/// Pure declarative manifest of a [`RatatuiModule`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RatatuiManifest {
-    pub name: String,
-    pub version: String,
-    pub selectors: Vec<ViewSelector>,
+const RENDER_ROW: &str = "ride:ratatui/render-row@0.1.0";
+const RENDER_PART: &str = "ride:ratatui/render-part@0.1.0";
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct RenderRowContext {
+    state: Vec<(String, String)>,
+    row: PromptView,
+    node_json: Option<String>,
 }
 
-impl RatatuiManifest {
-    pub fn new(name: impl Into<String>) -> Self {
+#[derive(serde::Deserialize, serde::Serialize)]
+struct RenderPartContext {
+    state: Vec<(String, String)>,
+    index: u32,
+    part: ChatPart,
+    live: bool,
+    open: bool,
+    node_json: Option<String>,
+}
+
+/// The built-in terminal presenter: the `Core` of the Ratatui onion.
+struct DefaultRatatuiCore {
+    schema: OnionSchema,
+}
+
+impl DefaultRatatuiCore {
+    fn new() -> Self {
+        let function = || ride_kernel::OnionFunction {
+            name: "handle".into(),
+            params: Vec::new(),
+            results: Vec::new(),
+            is_async: true,
+            imports_same_iface: false,
+            export_index: None,
+        };
         Self {
-            name: name.into(),
-            version: PROTOCOL_VERSION.to_string(),
-            selectors: Vec::new(),
+            schema: OnionSchema {
+                exports: [RENDER_ROW, RENDER_PART]
+                    .into_iter()
+                    .map(|name| ride_kernel::OnionInterface {
+                        name: name.into(),
+                        functions: vec![function()],
+                    })
+                    .collect(),
+                ..OnionSchema::default()
+            },
         }
     }
-
-    pub fn with_selector(mut self, selector: ViewSelector) -> Self {
-        self.selectors.push(selector);
-        self
-    }
 }
 
-/// A TUI-targeted module (`ModuleTarget::Ratatui`) consumed exclusively by
-/// `ride-ratatui`.
-pub trait RatatuiModule: Send + Sync + 'static {
-    fn manifest(&self) -> RatatuiManifest;
-
-    fn view_row(&self, row: &ChatRow) -> Option<TuiNode> {
-        let _ = row;
-        None
-    }
-
-    fn view_part(&self, part: &ChatPart, live: bool, open: bool) -> Option<TuiNode> {
-        let _ = (part, live, open);
-        None
-    }
-}
-
-/// Registry of declarative [`RatatuiModule`]s mounted in the TUI client.
-#[derive(Clone, Default)]
-pub struct RatatuiRegistry {
-    modules: Vec<(RatatuiManifest, Arc<dyn RatatuiModule>)>,
-}
-
-impl RatatuiRegistry {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn with_module(mut self, module: impl RatatuiModule) -> Self {
-        self.register(module);
-        self
-    }
-
-    pub fn register(&mut self, module: impl RatatuiModule) -> &mut Self {
-        let manifest = module.manifest();
-        self.modules.push((manifest, Arc::new(module)));
-        self
-    }
-
-    pub fn render_row(&self, row: &ChatRow) -> Option<TuiNode> {
-        for (manifest, module) in self.modules.iter().rev() {
-            if manifest.selectors.iter().any(|s| s.matches_row(row))
-                && let Some(node) = module.view_row(row)
-            {
-                return Some(node);
-            }
+impl BusModule for DefaultRatatuiCore {
+    fn manifest(&self) -> ModuleManifest {
+        let mut manifest = ModuleManifest::new("builtin-ratatui-presenter")
+            .with_target(ModuleTarget::Ratatui)
+            .with_phase(ModulePhase::Core);
+        for interface in &self.schema.exports {
+            manifest = manifest.with_accept(&interface.name);
         }
-        None
+        manifest
     }
 
-    pub fn render_part(&self, part: &ChatPart, live: bool, open: bool) -> Option<TuiNode> {
-        for (manifest, module) in self.modules.iter().rev() {
-            if manifest.selectors.iter().any(|s| s.matches_part(part))
-                && let Some(node) = module.view_part(part, live, open)
-            {
-                return Some(node);
-            }
-        }
-        None
-    }
-}
-
-struct RatatuiHostState;
-
-impl bindings::ride::ratatui::types::Host for RatatuiHostState {}
-
-/// Wasmtime 50 WASIp3 runtime for `ride:ratatui@0.1.0` TUI modules.
-///
-/// Strictly loads only `targets.ratatui` modules from a bundle directory and
-/// never touches `kernel` or `flutter` modules.
-#[derive(Clone)]
-pub struct RatatuiWasmRuntime {
-    engine: Engine,
-}
-
-impl Default for RatatuiWasmRuntime {
-    fn default() -> Self {
-        Self::new().expect("default ratatui wasmtime engine builds")
-    }
-}
-
-impl RatatuiWasmRuntime {
-    pub fn new() -> Result<Self, String> {
-        let mut config = Config::new();
-        config.wasm_component_model(true);
-        config.wasm_component_model_async(true);
-        let engine = Engine::new(&config).map_err(|err| err.to_string())?;
-        Ok(Self { engine })
+    fn onion_schema(&self) -> OnionSchema {
+        self.schema.clone()
     }
 
-    pub fn load_module(
+    fn invoke_onion(
         &self,
-        manifest: RatatuiManifest,
-        bytes: impl AsRef<[u8]>,
-    ) -> Result<WasmRatatuiModule, String> {
-        let component = Component::new(&self.engine, bytes).map_err(|err| err.to_string())?;
-        Ok(WasmRatatuiModule {
-            engine: self.engine.clone(),
-            component,
-            manifest,
+        _bus: &Bus,
+        invocation: OnionInvocation,
+    ) -> futures::future::BoxFuture<'_, Result<Vec<Val>, ride_kernel::BusError>> {
+        Box::pin(async move {
+            let mut context = invocation.params[0].clone();
+            if wit_interface_matches(RENDER_ROW, &invocation.iface) {
+                let row: RenderRowContext = val_into_serde(context.clone())
+                    .map_err(|err| ride_kernel::BusError::internal(err.message))?;
+                let node_json = (row.row.role == PromptRole::Compaction).then(|| {
+                    let text = row
+                        .row
+                        .parts
+                        .iter()
+                        .find_map(|part| match part {
+                            ChatPart::Content(content) => Some(content.text.clone()),
+                            _ => None,
+                        })
+                        .unwrap_or_default();
+                    serde_json::to_string(&compaction_node(
+                        &text,
+                        row.row.status != PromptStatus::Streaming,
+                    ))
+                    .unwrap_or_default()
+                });
+                set_node_json(&mut context, node_json);
+            } else {
+                let part: RenderPartContext = val_into_serde(context.clone())
+                    .map_err(|err| ride_kernel::BusError::internal(err.message))?;
+                let node = part_node(&part.part, part.index, part.live, part.open);
+                set_node_json(&mut context, serde_json::to_string(&node).ok());
+            }
+            Ok(vec![Val::Result(Ok(Some(Box::new(context))))])
         })
     }
+}
 
-    /// Loads only the `ratatui`-targeted modules declared by `bundle.json`.
-    pub async fn load_bundle_dir(
-        &self,
-        dir: &Path,
-        registry: &mut RatatuiRegistry,
-    ) -> Result<(), String> {
-        let raw = tokio::fs::read_to_string(dir.join("bundle.json"))
-            .await
-            .map_err(|err| format!("{}: {err}", dir.join("bundle.json").display()))?;
-        let bundle = BundleManifest::parse(&raw)?;
-        for module in bundle
-            .modules
-            .into_iter()
-            .filter(|module| module.target == ride_kernel::ModuleTarget::Ratatui)
-        {
-            let Some(wasm) = module.wasm.as_deref() else {
-                continue;
-            };
-            let path = dir.join(wasm);
-            let bytes = tokio::fs::read(&path)
-                .await
-                .map_err(|err| format!("{}: {err}", path.display()))?;
-            let manifest = RatatuiManifest {
-                name: module.name,
-                version: module.version,
-                selectors: module.selectors,
-            };
-            registry.register(self.load_module(manifest, &bytes)?);
+fn set_node_json(context: &mut Val, node_json: Option<String>) {
+    let Val::Record(fields) = context else {
+        return;
+    };
+    if let Some((_, slot)) = fields.iter_mut().find(|(name, _)| name == "node-json") {
+        *slot = Val::Option(node_json.map(|json| Box::new(Val::String(json))));
+    }
+}
+
+fn presenter_interfaces(schema: &OnionSchema) -> Vec<ride_kernel::OnionInterface> {
+    schema
+        .exports
+        .iter()
+        .filter(|interface| {
+            wit_interface_matches(RENDER_ROW, &interface.name)
+                || wit_interface_matches(RENDER_PART, &interface.name)
+        })
+        .cloned()
+        .collect()
+}
+
+fn part_node(part: &ChatPart, index: u32, live: bool, open: bool) -> TuiNode {
+    match part {
+        ChatPart::Content(content) => {
+            TuiNode::markdown(content.text.clone(), TuiTone::Default, CONTENT_PAD)
         }
-        Ok(())
+        ChatPart::Thinking(thinking) => thinking_node(&thinking.text, None, index as usize, open),
+        ChatPart::Tool(tool) => {
+            let mut header = vec![TuiInline::bold(tool.name.clone(), TuiTone::Default)];
+            if let Some(target) = tool.summary.as_deref().or(tool.verb.as_deref()) {
+                header.push(TuiInline::span(format!(" {target}"), TuiTone::Muted));
+            }
+            if live || tool.status == ToolStatus::Running {
+                header.push(TuiInline::span(" running", TuiTone::Warning));
+            }
+            let mut children = vec![TuiNode::hstack(CONTENT_PAD, header)];
+            if open {
+                if let Some(output) = tool.output.as_deref().filter(|text| !text.is_empty()) {
+                    children.push(TuiNode::text(output, TuiTone::Muted));
+                }
+                if let Some(stderr) = tool.stderr.as_deref().filter(|text| !text.is_empty()) {
+                    children.push(TuiNode::text(stderr, TuiTone::Error));
+                }
+            }
+            TuiNode::vstack(0, children)
+        }
+        ChatPart::Video(video) => TuiNode::text(format!("[video] {}", video.alt), TuiTone::Muted),
+        ChatPart::File(file) => TuiNode::text(format!("[file] {}", file.name), TuiTone::Muted),
+        ChatPart::Notice(notice) => match notice {
+            NoticePart::Interrupted => TuiNode::text("interrupted", TuiTone::Error),
+            NoticePart::Failed(message) => TuiNode::text(message.clone(), TuiTone::Error),
+        },
     }
 }
 
-/// A compiled WASIp3 component implementing `ride:ratatui/ratatui-module@0.1.0`.
-#[derive(Clone)]
-pub struct WasmRatatuiModule {
-    engine: Engine,
-    component: Component,
-    manifest: RatatuiManifest,
+/// The TUI presenter onion: built-in terminal views at `Core`, external plugins
+/// around them.
+pub struct RatatuiOnion {
+    orchestrator: Orchestrator,
+    has_row_middlewares: AtomicBool,
+    has_part_middlewares: AtomicBool,
+    core_mounted: AtomicBool,
 }
 
-impl WasmRatatuiModule {
-    fn instantiate(&self) -> Result<(Store<RatatuiHostState>, bindings::RatatuiModule), String> {
-        let mut linker = Linker::new(&self.engine);
-        bindings::RatatuiModule::add_to_linker::<_, HasSelf<_>>(&mut linker, |s| s)
-            .map_err(|err| err.to_string())?;
-        let mut store = Store::new(&self.engine, RatatuiHostState);
-        let instance = futures::executor::block_on(bindings::RatatuiModule::instantiate_async(
-            &mut store,
-            &self.component,
-            &linker,
-        ))
-        .map_err(|err| err.to_string())?;
-        Ok((store, instance))
+impl Default for RatatuiOnion {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
-impl RatatuiModule for WasmRatatuiModule {
-    fn manifest(&self) -> RatatuiManifest {
-        self.manifest.clone()
+impl RatatuiOnion {
+    pub fn new() -> Self {
+        Self {
+            orchestrator: Orchestrator::for_target(ModuleTarget::Ratatui),
+            has_row_middlewares: AtomicBool::new(false),
+            has_part_middlewares: AtomicBool::new(false),
+            core_mounted: AtomicBool::new(false),
+        }
     }
 
-    fn view_row(&self, row: &ChatRow) -> Option<TuiNode> {
-        let row_json = serde_json::to_string(row).ok()?;
-        let (mut store, instance) = self.instantiate().ok()?;
-        let out_json = futures::executor::block_on(async {
-            store
-                .run_concurrent(async |accessor| instance.call_view_row(accessor, row_json).await)
-                .await
-                .ok()?
-                .ok()?
-                .ok()
-        })??;
-        serde_json::from_str(&out_json).ok()
+    /// Opens the home's `bundles/*` and mounts every `ratatui` plugin.
+    pub fn from_home(paths: &RidePaths) -> Self {
+        let orchestrator =
+            ride_kernel::host::boot_target_orchestrator(ModuleTarget::Ratatui, paths)
+                .unwrap_or_else(|_| Orchestrator::for_target(ModuleTarget::Ratatui));
+        let mut interfaces = Vec::new();
+        for schema in orchestrator.onion_schemas() {
+            for interface in presenter_interfaces(&schema) {
+                if !interfaces
+                    .iter()
+                    .any(|known: &ride_kernel::OnionInterface| known.name == interface.name)
+                {
+                    interfaces.push(interface);
+                }
+            }
+        }
+        let onion = Self {
+            orchestrator,
+            has_row_middlewares: AtomicBool::new(
+                interfaces
+                    .iter()
+                    .any(|interface| wit_interface_matches(RENDER_ROW, &interface.name)),
+            ),
+            has_part_middlewares: AtomicBool::new(
+                interfaces
+                    .iter()
+                    .any(|interface| wit_interface_matches(RENDER_PART, &interface.name)),
+            ),
+            core_mounted: AtomicBool::new(false),
+        };
+        if !interfaces.is_empty() {
+            onion.mount_core();
+        }
+        onion
     }
 
-    fn view_part(&self, part: &ChatPart, live: bool, _open: bool) -> Option<TuiNode> {
-        let part_json = serde_json::to_string(part).ok()?;
-        let (mut store, instance) = self.instantiate().ok()?;
-        let out_json = futures::executor::block_on(async {
-            store
-                .run_concurrent(async |accessor| {
-                    instance.call_view_part(accessor, part_json, live).await
-                })
-                .await
-                .ok()?
-                .ok()?
-                .ok()
-        })??;
-        serde_json::from_str(&out_json).ok()
+    pub fn mount_module(&self, module: Arc<dyn BusModule>) {
+        let interfaces = presenter_interfaces(&module.onion_schema());
+        self.orchestrator.mount_module(module);
+        if interfaces
+            .iter()
+            .any(|interface| wit_interface_matches(RENDER_ROW, &interface.name))
+        {
+            self.has_row_middlewares.store(true, Ordering::Relaxed);
+        }
+        if interfaces
+            .iter()
+            .any(|interface| wit_interface_matches(RENDER_PART, &interface.name))
+        {
+            self.has_part_middlewares.store(true, Ordering::Relaxed);
+        }
+        if !interfaces.is_empty() {
+            self.mount_core();
+        }
+    }
+
+    fn mount_core(&self) {
+        if !self.core_mounted.swap(true, Ordering::Relaxed) {
+            self.orchestrator
+                .mount_module(Arc::new(DefaultRatatuiCore::new()));
+        }
+    }
+
+    pub fn present_row(&self, row: &PromptView) -> Option<TuiNode> {
+        if !self.has_row_middlewares.load(Ordering::Relaxed) {
+            return None;
+        }
+        let ctx = RenderRowContext {
+            state: Vec::new(),
+            row: row.clone(),
+            node_json: None,
+        };
+        let out = futures::executor::block_on(self.orchestrator.bus().call_slice(RENDER_ROW, &ctx))
+            .ok()?;
+        let json = out.node_json?;
+        serde_json::from_str(&json).ok()
+    }
+
+    pub fn present_part(
+        &self,
+        part: &ChatPart,
+        index: u32,
+        live: bool,
+        open: bool,
+    ) -> Option<TuiNode> {
+        if !self.has_part_middlewares.load(Ordering::Relaxed) {
+            return None;
+        }
+        let ctx = RenderPartContext {
+            state: Vec::new(),
+            index,
+            part: part.clone(),
+            live,
+            open,
+            node_json: None,
+        };
+        let out =
+            futures::executor::block_on(self.orchestrator.bus().call_slice(RENDER_PART, &ctx))
+                .ok()?;
+        let json = out.node_json?;
+        serde_json::from_str(&json).ok()
     }
 }
 
@@ -919,41 +976,183 @@ mod tests {
         assert_eq!(line_text(&compiled.lines[3]).width(), 36);
     }
 
-    #[test]
-    fn custom_ratatui_module_intercepts_tool_part_declaratively() {
-        struct WeatherCardModule;
-
-        impl RatatuiModule for WeatherCardModule {
-            fn manifest(&self) -> RatatuiManifest {
-                RatatuiManifest::new("weather-tui").with_selector(ViewSelector::for_tool("weather"))
-            }
-
-            fn view_part(&self, part: &ChatPart, _live: bool, _open: bool) -> Option<TuiNode> {
-                let target = part.target.as_deref().unwrap_or("Unknown");
-                Some(TuiNode::box_frame(
-                    Some("Weather Card"),
-                    TuiTone::Accent,
-                    TuiNode::text(format!("Forecast for {target}"), TuiTone::Default),
-                ))
-            }
-        }
-
-        let registry = RatatuiRegistry::new().with_module(WeatherCardModule);
-        let part = ChatPart {
-            kind: "tool".into(),
-            name: Some("weather".into()),
-            target: Some("Tokyo".into()),
-            ..Default::default()
+    fn presenter_schema() -> ride_kernel::OnionSchema {
+        let function = ride_kernel::OnionFunction {
+            name: "handle".into(),
+            params: Vec::new(),
+            results: Vec::new(),
+            is_async: true,
+            imports_same_iface: true,
+            export_index: None,
         };
-        let node = registry.render_part(&part, false, false).expect("matched");
-        let compiled = compile(&node, 40);
-        let all = compiled
+        ride_kernel::OnionSchema {
+            imports: vec![ride_kernel::OnionInterface {
+                name: RENDER_PART.into(),
+                functions: vec![function.clone()],
+            }],
+            exports: vec![ride_kernel::OnionInterface {
+                name: RENDER_PART.into(),
+                functions: vec![function],
+            }],
+            ..ride_kernel::OnionSchema::default()
+        }
+    }
+
+    fn presenter_manifest(name: &str) -> ModuleManifest {
+        ModuleManifest::new(name)
+            .with_target(ModuleTarget::Ratatui)
+            .with_phase(ModulePhase::Intercept)
+            .with_emit(RENDER_PART)
+            .with_accept(RENDER_PART)
+    }
+
+    fn weather_part() -> ChatPart {
+        ChatPart::Tool(ride_kernel::view::ToolPart {
+            call_id: "c1".into(),
+            name: "weather".into(),
+            verb: None,
+            summary: Some("Tokyo".into()),
+            arguments: None,
+            media: Vec::new(),
+            output: None,
+            stderr: None,
+            exit_code: None,
+            status: ToolStatus::Succeeded,
+            started_at: None,
+            elapsed_ms: None,
+        })
+    }
+
+    fn compiled_text(node: &TuiNode) -> String {
+        compile(node, 44)
             .lines
             .iter()
             .map(line_text)
             .collect::<Vec<_>>()
-            .join("\n");
-        assert!(all.contains("Weather Card"));
-        assert!(all.contains("Forecast for Tokyo"));
+            .join("\n")
+    }
+
+    #[test]
+    fn a_presenter_middleware_can_answer_a_tool_part() {
+        struct WeatherCard;
+
+        impl BusModule for WeatherCard {
+            fn manifest(&self) -> ModuleManifest {
+                presenter_manifest("weather-tui")
+            }
+
+            fn onion_schema(&self) -> ride_kernel::OnionSchema {
+                presenter_schema()
+            }
+
+            fn invoke_onion(
+                &self,
+                bus: &ride_kernel::Bus,
+                invocation: OnionInvocation,
+            ) -> futures::future::BoxFuture<'_, Result<Vec<ride_kernel::Val>, ride_kernel::BusError>>
+            {
+                let bus = bus.clone();
+                Box::pin(async move {
+                    let mut context = invocation.params[0].clone();
+                    let ctx: RenderPartContext = ride_kernel::val_into_serde(context.clone())?;
+                    if invocation.iface == RENDER_PART
+                        && let ChatPart::Tool(tool) = &ctx.part
+                        && tool.name == "weather"
+                    {
+                        let target = tool.summary.as_deref().unwrap_or("Unknown");
+                        let node = TuiNode::box_frame(
+                            Some("Weather Card"),
+                            TuiTone::Accent,
+                            TuiNode::text(format!("Forecast for {target}"), TuiTone::Default),
+                        );
+                        set_node_json(&mut context, serde_json::to_string(&node).ok());
+                        return Ok(vec![Val::Result(Ok(Some(Box::new(context))))]);
+                    }
+                    bus.continue_onion(invocation.chain_id, invocation.next_step, invocation.params)
+                        .await
+                })
+            }
+        }
+
+        let onion = RatatuiOnion::new();
+        onion.mount_module(Arc::new(WeatherCard));
+        let node = onion
+            .present_part(&weather_part(), 0, false, false)
+            .expect("the middleware answers");
+        let text = compiled_text(&node);
+        assert!(text.contains("Weather Card"), "{text}");
+        assert!(text.contains("Forecast for Tokyo"), "{text}");
+    }
+
+    #[test]
+    fn a_presenter_middleware_can_wrap_the_core_node() {
+        struct Decorator;
+
+        impl BusModule for Decorator {
+            fn manifest(&self) -> ModuleManifest {
+                presenter_manifest("decorator-tui")
+            }
+
+            fn onion_schema(&self) -> ride_kernel::OnionSchema {
+                presenter_schema()
+            }
+
+            fn invoke_onion(
+                &self,
+                bus: &ride_kernel::Bus,
+                invocation: OnionInvocation,
+            ) -> futures::future::BoxFuture<'_, Result<Vec<ride_kernel::Val>, ride_kernel::BusError>>
+            {
+                let bus = bus.clone();
+                Box::pin(async move {
+                    let mut params = invocation.params;
+                    if let Some(ride_kernel::Val::Record(fields)) = params.first_mut()
+                        && let Some((_, ride_kernel::Val::List(state))) =
+                            fields.iter_mut().find(|(name, _)| name == "state")
+                    {
+                        state.push(ride_kernel::Val::Tuple(vec![
+                            ride_kernel::Val::String("outer".into()),
+                            ride_kernel::Val::String("trace".into()),
+                        ]));
+                    }
+                    let out = bus
+                        .continue_onion(invocation.chain_id, invocation.next_step, params)
+                        .await?;
+                    let Some(ride_kernel::Val::Result(Ok(Some(value)))) = out.first() else {
+                        return Ok(out);
+                    };
+                    let mut context = value.as_ref().clone();
+                    let ctx: RenderPartContext = ride_kernel::val_into_serde(context.clone())?;
+                    let Some(json) = ctx.node_json.as_deref() else {
+                        return Ok(out);
+                    };
+                    let inner: TuiNode = serde_json::from_str(json).unwrap_or_default();
+                    let traced = ctx
+                        .state
+                        .iter()
+                        .any(|(key, value)| key == "outer" && value == "trace");
+                    let title = if traced {
+                        "Wrapped by Onion · traced"
+                    } else {
+                        "Wrapped by Onion"
+                    };
+                    let wrapped = TuiNode::box_frame(Some(title), TuiTone::Accent, inner);
+                    set_node_json(&mut context, serde_json::to_string(&wrapped).ok());
+                    Ok(vec![ride_kernel::Val::Result(Ok(Some(Box::new(context))))])
+                })
+            }
+        }
+
+        let onion = RatatuiOnion::new();
+        onion.mount_module(Arc::new(Decorator));
+        let node = onion
+            .present_part(&weather_part(), 0, false, false)
+            .expect("the wrapped core answers");
+        let text = compiled_text(&node);
+        assert!(text.contains("Wrapped by Onion · traced"), "{text}");
+        assert!(
+            text.contains("weather"),
+            "the inner core node remains: {text}"
+        );
     }
 }

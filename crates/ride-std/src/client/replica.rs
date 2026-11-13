@@ -1,6 +1,7 @@
 //! Client-side conversation replica and sync logic.
 
-use crate::ai::{ContentBlock, ToolResult};
+use crate::MessageDraft;
+use crate::ai::{ContentBlock, Role};
 use crate::client::api_error::ApiError;
 use crate::client::cache::Cache;
 use crate::client::http::{Session, SseStream};
@@ -8,9 +9,9 @@ use crate::platform::wire::{
     decode_bytes as decode, decode_vv, encode_bytes as encode, encode_vv, media_route,
 };
 use crate::view::SyncFrame;
-use crate::view::row::{MediaStat as AssetStat, media_paths};
+use crate::view::row::{MediaStat as AssetStat, PromptView, media_paths};
 use crate::workspace::store::model::prompts;
-use crate::workspace::{Conversation, InboxItem, RideError};
+use crate::workspace::{Conversation, InboxItem, Prompt as WorkspacePrompt, RideError};
 use base64::Engine;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -64,7 +65,7 @@ impl Replica {
     }
 
     /// A cheap stamp of the state: everything that would make
-    /// [`Self::live_data`] differ, written small. Counting and joining what
+    /// the live state differ, written small. Counting and joining what
     /// it holds keeps a streamed token — which moves no part of it — from
     /// building the state whole on every event.
     pub fn live_stamp(&self) -> String {
@@ -80,23 +81,13 @@ impl Replica {
         stamp
     }
 
-    /// The live state a screen draws beside its rows, built once per frame.
-    pub fn live_data(&self) -> LiveData {
-        LiveData {
-            inbox: self.inbox(),
-            busy: self.status().is_busy(),
-            started: self.row_len() > 0,
-            menu: crate::view::slash::Menu::default(),
-        }
-    }
-
     /// The inbox as a screen lists it, oldest first: what no pass has taken
     /// in yet, read off the copy — nothing beside the document keeps them.
-    pub fn inbox(&self) -> Vec<crate::view::row::InboxLine> {
+    pub fn inbox(&self) -> Vec<MessageDraft> {
         self.view
             .inbox()
             .iter()
-            .map(crate::view::row::inbox_line)
+            .map(crate::view::row::inbox_draft)
             .collect()
     }
 
@@ -108,16 +99,6 @@ impl Replica {
     /// The record at place `at`, with how many places there are.
     pub fn row_at(&self, at: usize) -> Option<(prompts::Model, usize)> {
         Some((self.view.record_at(at)?, self.view.row_count()))
-    }
-
-    /// The results the calls of the row at `at` answered: a running call's
-    /// result is a record too, so what a screen draws is all here.
-    pub fn results_at(&self, at: usize) -> Vec<ToolResult> {
-        let records = self.view.results_of(at);
-        crate::view::row::record_results(&records)
-            .into_iter()
-            .cloned()
-            .collect()
     }
 }
 
@@ -316,21 +297,6 @@ pub enum Part {
     /// inbox, the questions and the running calls. What it comes to is read
     /// from the store that holds it, where the screen asks for it.
     Live,
-}
-
-/// The live half of a screen: what the agent is doing, as the ephemeral
-/// store has it.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
-pub struct LiveData {
-    /// The inbox as a screen lists it: without the prompts an idle agent is
-    /// already taking in.
-    pub inbox: Vec<crate::view::row::InboxLine>,
-    /// Whether a run is in flight.
-    pub busy: bool,
-    /// Whether the conversation has a row already.
-    pub started: bool,
-    /// The slash catalog a screen offers, as one menu.
-    pub menu: crate::view::slash::Menu,
 }
 
 /// The prompts of a daemon's agents. Built by the client and held as one of
@@ -611,15 +577,16 @@ impl Prompts {
     /// Addressed by the record, not its place: a row stays the row it is when
     /// the conversation grows above it, and a handle on it does not have to be
     /// handed back for the position to be worked out again.
-    pub fn row_view(
-        &self,
-        replica: &Replica,
-        agent: &str,
-        index: usize,
-    ) -> Option<crate::view::row::ChatRow> {
+    pub fn row_view(&self, replica: &Replica, agent: &str, index: usize) -> Option<PromptView> {
         // The row at the place the screen draws it at: one record read from
         // the document this copy holds, and the number of rows beside it.
         let (record, len) = replica.row_at(index)?;
+        // A standalone tool-result record is absorbed by the row above it:
+        // it has no row of its own to draw.
+        if matches!(&record.prompt, WorkspacePrompt::Provider(prompt) if prompt.role == Role::ToolResult)
+        {
+            return None;
+        }
         // The row and the results its calls answered, read by the places
         // those calls name: the place the screen asks for is the place the
         // record stands at, so nothing is looked up by id.
@@ -719,7 +686,7 @@ impl Prompts {
 
     /// The messages waiting in the conversation, as a screen lists them,
     /// oldest first: what no pass has taken in yet.
-    pub fn inbox_lines(&self, agent_id: &str) -> Vec<crate::view::row::InboxLine> {
+    pub fn inbox_lines(&self, agent_id: &str) -> Vec<MessageDraft> {
         let replicas = self.lock();
         let Some(replica) = replicas.get(agent_id) else {
             return Vec::new();
@@ -1013,7 +980,6 @@ mod tests {
         // The document is the inbox's single carrier: what a screen lists is
         // what the copy holds, and nothing beside it keeps a second list.
         assert!(history.inbox().is_empty());
-        assert_eq!(history.live_data().inbox, history.inbox());
     }
 
     #[test]

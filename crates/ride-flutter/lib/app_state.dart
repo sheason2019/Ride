@@ -424,17 +424,14 @@ class Ride extends ChangeNotifier {
     return gui.efforts();
   }
 
-  /// What the domain finds wrong with `config`, as JSON issues.
-  List<Map<String, dynamic>> configIssues(Map<String, dynamic> config) {
+  /// What the domain finds wrong with `config`, in its own words.
+  List<String> configIssues(Map<String, dynamic> config) {
     final gui = _gui;
     if (gui == null) return const [];
     final raw = gui.configIssues(config: jsonEncode(config));
     final list = jsonDecode(raw);
     if (list is! List) return const [];
-    return list
-        .whereType<Map>()
-        .map((issue) => issue.cast<String, dynamic>())
-        .toList();
+    return list.whereType<String>().toList();
   }
 
   /// Stops the selected agent's run, beside a question or a turn; answers

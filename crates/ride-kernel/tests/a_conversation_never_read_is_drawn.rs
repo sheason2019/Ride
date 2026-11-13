@@ -21,7 +21,7 @@ use axum::Router;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
-use ride_kernel::{Daemon, DaemonClient, DaemonConfig, ReplicaHandle, RidePaths};
+use ride_kernel::{ConversationMove, Daemon, DaemonClient, DaemonConfig, ReplicaHandle, RidePaths};
 use serde_json::{Value, json};
 
 /// How long a first opening may take. Fifteen seconds is the ceiling a reader
@@ -89,11 +89,8 @@ async fn start(home: &Path, config: Value) -> (SocketAddr, Daemon) {
 async fn a_conversation_of(home: &Path, config: Value, messages: usize) -> String {
     let (addr, _daemon) = start(home, config.clone()).await;
     let writer = DaemonClient::with_files(RidePaths::new(home), format!("http://{addr}"));
-    let created = writer
-        .command_json(json!({ "type": "create_agent", "name": "alice" }))
-        .await
-        .unwrap();
-    let id = created["raw"]["id"].as_str().unwrap().to_string();
+    let created = writer.create_agent("alice", None, None).await.unwrap();
+    let id = created.id;
     writer.select(&id);
 
     let mut history = writer.history();
@@ -114,11 +111,7 @@ async fn a_conversation_of(home: &Path, config: Value, messages: usize) -> Strin
 
     for at in 0..messages {
         writer
-            .command_json(json!({
-                "type": "chat",
-                "agent_id": id,
-                "text": format!("record {at}"),
-            }))
+            .send_chat(&id, &format!("record {at}"), &[])
             .await
             .expect("a sent message");
         // Each message becomes a record once the run takes it in; wait for
@@ -162,7 +155,7 @@ async fn a_conversation_never_read_is_drawn_on_the_first_opening() {
     let (addr, _daemon) = start(home.path(), config).await;
     let reader = DaemonClient::with_files(RidePaths::new(home.path()), format!("http://{addr}"));
     let history = reader.history();
-    let mut screens = reader.take_screens().expect("the screen's feed");
+    let mut screens = reader.take_moves().expect("the screen's feed");
 
     reader.select(&id);
     let rows = tokio::time::timeout(WITHIN, async {
@@ -173,7 +166,7 @@ async fn a_conversation_never_read_is_drawn_on_the_first_opening() {
             let drawn = {
                 let held = history.borrow();
                 held.as_ref().and_then(|replica| {
-                    let first = replica.slot_at(0)?;
+                    let first = replica.prompt_at(0)?;
                     Some((replica.row_len(), first.id))
                 })
             };
@@ -202,20 +195,18 @@ async fn the_first_opening_tells_the_screen_how_long_the_listing_is() {
 
     let (addr, _daemon) = start(home.path(), config).await;
     let reader = DaemonClient::with_files(RidePaths::new(home.path()), format!("http://{addr}"));
-    let mut screens = reader.take_screens().expect("the screen's feed");
+    let mut screens = reader.take_moves().expect("the screen's feed");
     reader.select(&id);
 
     let listed = tokio::time::timeout(WITHIN, async {
         loop {
             match screens.recv().await {
-                Some(part) => {
-                    if part["kind"] == json!("moved")
-                        && let Some(count) = part["data"]["listing"].as_u64()
-                        && count > 0
-                    {
-                        return count as usize;
+                Some(ConversationMove::Rows { row_count, .. }) => {
+                    if row_count > 0 {
+                        return row_count;
                     }
                 }
+                Some(ConversationMove::State) => {}
                 None => panic!("the feed closed before the listing was said"),
             }
         }
@@ -236,7 +227,7 @@ async fn a_copy_kept_is_read_without_the_stream() {
     // The first reader keeps a copy under this home and this port.
     let (addr, _daemon) = start(home.path(), config).await;
     let first = DaemonClient::with_files(RidePaths::new(home.path()), format!("http://{addr}"));
-    let mut screens = first.take_screens().expect("the screen's feed");
+    let mut screens = first.take_moves().expect("the screen's feed");
     first.select(&id);
     let _ = tokio::time::timeout(WITHIN, async {
         loop {
@@ -290,21 +281,19 @@ async fn the_listing_and_the_rows_a_screen_draws_agree() {
 
     let (addr, _daemon) = start(home.path(), config).await;
     let reader = DaemonClient::with_files(RidePaths::new(home.path()), format!("http://{addr}"));
-    let mut screens = reader.take_screens().expect("the screen's feed");
+    let mut screens = reader.take_moves().expect("the screen's feed");
     let history: tokio::sync::watch::Receiver<Option<ReplicaHandle>> = reader.history();
     reader.select(&id);
 
     let listed = tokio::time::timeout(WITHIN, async {
         loop {
             match screens.recv().await {
-                Some(part) => {
-                    if part["kind"] == json!("moved")
-                        && let Some(count) = part["data"]["listing"].as_u64()
-                        && count > 0
-                    {
-                        return count as usize;
+                Some(ConversationMove::Rows { row_count, .. }) => {
+                    if row_count > 0 {
+                        return row_count;
                     }
                 }
+                Some(ConversationMove::State) => {}
                 None => panic!("the feed closed"),
             }
         }

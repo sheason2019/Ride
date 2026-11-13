@@ -64,8 +64,8 @@ GptMarkdownStyleSheet _markdownStyle(FluentThemeData theme, Color accent) {
   final dark = theme.brightness == Brightness.dark;
   return GptMarkdownStyleSheet(
     blockSpacing: 12,
-    heading: HeadingStyle(
-      textStyle: const TextStyle(
+    heading: const HeadingStyle(
+      textStyle: TextStyle(
         fontSize: 20,
         fontWeight: FontWeight.w600,
         height: 1.3,

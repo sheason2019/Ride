@@ -115,7 +115,7 @@ fn answering() -> Arc<AgentConfig<()>> {
             effort: None,
         },
         system_prompt: None,
-        tools: vec![],
+        tool_specs: vec![],
         compaction: CompactionConfig {
             instructions: "shorten".into(),
             context_window: None,
@@ -447,7 +447,7 @@ async fn a_kernel_folds_history_across_passes_through_its_provider_module() {
             effort: None,
         },
         system_prompt: None,
-        tools: vec![],
+        tool_specs: vec![],
         compaction: CompactionConfig {
             instructions: "fold".into(),
             context_window: Some(2_000),

@@ -81,7 +81,6 @@ fn draw_chat(frame: &mut Frame, app: &App) {
         app.session.as_ref(),
         app.current_model().as_deref(),
         app.last_error.as_deref(),
-        &app.resources.line(),
     );
 
     if app.model_selector.is_open() {

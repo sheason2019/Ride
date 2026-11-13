@@ -9,8 +9,7 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
 
-use ride_kernel::{DaemonClient, ReplicaHandle, RidePaths};
-use serde_json::{Value, json};
+use ride_kernel::{ConversationMove, DaemonClient, ReplicaHandle, RidePaths};
 
 async fn start_daemon(home: &Path) -> (SocketAddr, ride_kernel::Daemon) {
     let daemon = ride_kernel::Daemon::new(ride_kernel::DaemonConfig {
@@ -23,7 +22,9 @@ async fn start_daemon(home: &Path) -> (SocketAddr, ride_kernel::Daemon) {
     (SocketAddr::from(([127, 0, 0, 1], daemon.port)), daemon)
 }
 
-async fn next_part(screens: &mut tokio::sync::mpsc::UnboundedReceiver<Value>) -> Value {
+async fn next_part(
+    screens: &mut tokio::sync::mpsc::UnboundedReceiver<ConversationMove>,
+) -> ConversationMove {
     tokio::time::timeout(Duration::from_secs(5), screens.recv())
         .await
         .expect("a part in time")
@@ -53,15 +54,12 @@ async fn the_selected_stream_reaches_the_screen_as_the_app_listens() {
     let (addr, _daemon) = start_daemon(home.path()).await;
     let client = DaemonClient::with_files(RidePaths::new(home.path()), format!("http://{addr}"));
 
-    let agent = client
-        .command_json(json!({ "type": "create_agent", "name": "alice" }))
-        .await
-        .unwrap();
-    let id = agent["raw"]["id"].as_str().unwrap().to_string();
+    let agent = client.create_agent("alice", None, None).await.unwrap();
+    let id = agent.id;
 
     // The app connects, and its events take the screen's feed before any
     // conversation is selected.
-    let mut screens = client.take_screens().expect("the screen's feed");
+    let mut screens = client.take_moves().expect("the screen's feed");
     client.select(&id);
 
     // The selection opens the stream: the snapshot's progress, then the
@@ -69,7 +67,7 @@ async fn the_selected_stream_reaches_the_screen_as_the_app_listens() {
     let mut saw_listing = false;
     for _ in 0..32 {
         let part = next_part(&mut screens).await;
-        if part["kind"] == json!("moved") && part["data"]["listing"].as_u64().is_some() {
+        if matches!(&part, ConversationMove::Rows { row_count, .. } if *row_count > 0) {
             saw_listing = true;
             break;
         }
@@ -80,11 +78,7 @@ async fn the_selected_stream_reaches_the_screen_as_the_app_listens() {
     // daemon hears of the write, and the stream says so. The screen draws
     // the inbox from the live part.
     client
-        .command_json(json!({
-            "type": "chat",
-            "agent_id": id,
-            "text": "where does the stream go",
-        }))
+        .send_chat(&id, "where does the stream go", &[])
         .await
         .expect("the send");
 
@@ -93,7 +87,7 @@ async fn the_selected_stream_reaches_the_screen_as_the_app_listens() {
     let mut saw_live = false;
     for _ in 0..32 {
         let part = next_part(&mut screens).await;
-        if part["kind"] == json!("live") {
+        if matches!(part, ConversationMove::State) {
             saw_live = true;
             break;
         }
@@ -113,11 +107,8 @@ async fn the_selected_stream_moves_the_history_a_reader_reads() {
     let (addr, _daemon) = start_daemon(home.path()).await;
     let client = DaemonClient::with_files(RidePaths::new(home.path()), format!("http://{addr}"));
 
-    let agent = client
-        .command_json(json!({ "type": "create_agent", "name": "alice" }))
-        .await
-        .unwrap();
-    let id = agent["raw"]["id"].as_str().unwrap().to_string();
+    let agent = client.create_agent("alice", None, None).await.unwrap();
+    let id = agent.id;
 
     let mut history = client.history();
     client.select(&id);
@@ -147,10 +138,7 @@ async fn the_selected_stream_moves_the_history_a_reader_reads() {
         .borrow()
         .as_ref()
         .map(|replica| replica.inbox().len());
-    client
-        .command_json(json!({ "type": "chat", "agent_id": id, "text": "hi" }))
-        .await
-        .expect("the send");
+    client.send_chat(&id, "hi", &[]).await.expect("the send");
 
     until_history_moves(&history).await;
     let after = client

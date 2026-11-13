@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use ratatui::text::Line;
-use ride_kernel::ChatPart;
+use ride_kernel::view::ThinkingPart;
 
 use crate::component::{compile, thinking_node};
 use crate::text::format_elapsed;
@@ -10,7 +10,7 @@ use crate::text::format_elapsed;
 /// moment it is drawn; once that record has ended without the thought's own
 /// ending kept — an interrupted run left it open — nothing, rather than a
 /// clock that goes on walking with no run behind it.
-fn elapsed_label(part: &ChatPart, writing: bool) -> Option<String> {
+fn elapsed_label(part: &ThinkingPart, writing: bool) -> Option<String> {
     let started = part
         .started_at
         .as_deref()
@@ -29,14 +29,15 @@ fn elapsed_label(part: &ChatPart, writing: bool) -> Option<String> {
     (ms > 0).then(|| format_elapsed(ms))
 }
 
-pub fn lines(part: &ChatPart, width: usize, open: bool, writing: bool) -> Vec<Line<'static>> {
+pub fn lines(
+    part: &ThinkingPart,
+    index: usize,
+    width: usize,
+    open: bool,
+    writing: bool,
+) -> Vec<Line<'static>> {
     let elapsed = elapsed_label(part, writing);
-    let node = thinking_node(
-        part.text.as_deref().unwrap_or_default(),
-        elapsed.as_deref(),
-        part.block.unwrap_or(0) as usize,
-        open,
-    );
+    let node = thinking_node(part.text.as_str(), elapsed.as_deref(), index, open);
     compile(&node, width).lines
 }
 
@@ -44,14 +45,12 @@ pub fn lines(part: &ChatPart, width: usize, open: bool, writing: bool) -> Vec<Li
 mod tests {
     use super::*;
 
-    fn part(started: Option<&str>, ended: Option<&str>, gave_way: bool) -> ChatPart {
-        ChatPart {
-            kind: "thinking".into(),
-            text: Some("a thought".into()),
+    fn part(started: Option<&str>, ended: Option<&str>, gave_way: bool) -> ThinkingPart {
+        ThinkingPart {
+            text: "a thought".into(),
             started_at: started.map(str::to_string),
             ended_at: ended.map(str::to_string),
             ended: gave_way,
-            ..Default::default()
         }
     }
 
@@ -75,14 +74,14 @@ mod tests {
             Some("2026-10-25T02:00:04.200Z"),
             true,
         );
-        let text = text_of(&lines(&part, 80, false, false));
+        let text = text_of(&lines(&part, 0, 80, false, false));
         assert!(text.contains("THINKING · 4.2s"), "{text}");
     }
 
     #[test]
     fn a_thought_of_a_written_record_reads_the_moment() {
         let part = part(Some("2026-10-25T02:00:00.000Z"), None, false);
-        let text = text_of(&lines(&part, 80, false, true));
+        let text = text_of(&lines(&part, 0, 80, false, true));
         assert!(text.contains("THINKING · "), "{text}");
     }
 
@@ -91,23 +90,23 @@ mod tests {
         // The record ended cut with no ending of the thought kept: the
         // header holds still, the same however many frames pass.
         let part = part(Some("2026-10-25T02:00:00.000Z"), None, false);
-        let first = text_of(&lines(&part, 80, false, false));
+        let first = text_of(&lines(&part, 0, 80, false, false));
         std::thread::sleep(std::time::Duration::from_millis(10));
-        let again = text_of(&lines(&part, 80, false, false));
+        let again = text_of(&lines(&part, 0, 80, false, false));
         assert_eq!(first, " ▸ THINKING", "{first}");
         assert_eq!(first, again);
     }
 
     #[test]
     fn a_thought_without_moments_stays_plain() {
-        let text = text_of(&lines(&part(None, None, false), 80, false, false));
+        let text = text_of(&lines(&part(None, None, false), 0, 80, false, false));
         assert_eq!(text, " ▸ THINKING");
     }
 
     #[test]
     fn an_open_thought_shows_its_body() {
         let part = part(None, None, false);
-        let text = text_of(&lines(&part, 80, true, false));
+        let text = text_of(&lines(&part, 0, 80, true, false));
         assert!(text.contains("a thought"), "{text}");
     }
 }

@@ -42,10 +42,26 @@ impl ProviderModule for AiProvider {
         prompts: Vec<Prompt>,
         tools: Vec<ToolSpec>,
     ) -> BoxStream<'static, Result<PromptDelta, Box<dyn Error + Send + Sync>>> {
-        let protocol = Protocol::new(&self.endpoint);
-        let (url, headers, body) = protocol.http_spec(model, session, &prompts, &tools);
-        let req = HttpSseRequest { url, headers, body };
+        let endpoint = self.endpoint.clone();
+        let model = model.clone();
+        let session = session.to_string();
         Box::pin(async_stream::try_stream! {
+            let protocol = Protocol::new(&endpoint);
+            let (url, headers, body) = protocol.http_spec(&model, &session, &prompts, &tools);
+            let patched = crate::onion::provider_request(
+                crate::ride::std::context::ProviderRequestContext {
+                    state: Vec::new(),
+                    session_id: session.clone(),
+                    url,
+                    headers,
+                    body_json: body.to_string(),
+                },
+            )
+            .await
+            .map_err(|err| -> Box<dyn Error + Send + Sync> { Box::new(ProviderError::Transport(err.message)) })?;
+            let body = serde_json::from_str(&patched.body_json)
+                .map_err(|err| -> Box<dyn Error + Send + Sync> { Box::new(ProviderError::Transport(err.to_string())) })?;
+            let req = HttpSseRequest { url: patched.url, headers: patched.headers, body };
             let mut sse = wasi_http::sse_stream(req);
             let mut calls = ToolCalls::default();
             while let Some(data) = sse.next().await {

@@ -2,28 +2,34 @@
 //! records, together with the host-side `bundle.json` model ([`BundleManifest`], [`ModuleManifest`],
 //! [`ModuleTarget`], [`ModulePhase`], [`DangerousPermission`]), [`Bus`],
 //! [`BusModule`], [`Bundle`], [`Orchestrator`], and the Wasmtime 50 Component
-//! Model runtime ([`WasmRuntime`]). UI view records live in `ui.wit` and are
-//! re-exported from [`ui_bindings`].
+//! Model runtime ([`WasmRuntime`]). Business UI/std contracts live in
+//! `crates/ride-std/wit` and are bound by [`crate::std_bindings`].
 
 use futures::future::BoxFuture;
-use futures::stream::{self, BoxStream, StreamExt};
+use futures::stream::{BoxStream, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, RwLock, Weak};
 use tokio::sync::mpsc::{self, UnboundedSender};
 pub use wasmtime::component::Val;
-use wasmtime::component::types::{ComponentFunc, ComponentInstance, ComponentItem};
+use wasmtime::component::types::{ComponentInstance, ComponentItem};
 use wasmtime::component::{Component, ComponentExportIndex, Type};
 
-pub use bindings::exports::ride::kernel::{client, http_gateway, task, workspace, ws_gateway};
-pub use bindings::ride::kernel::{process, ws};
+pub use bindings::exports::ride::kernel::ws_listener;
+pub use bindings::ride::kernel::{process, sys, ws};
+pub(crate) use host::ChannelConsumer;
+pub use host::HostState;
 pub use host::bindings::ride::kernel::types::BusError;
-pub use host::bindings::ride::kernel::ui::{
-    AgentView, AskAnswerView, AskOptionView, AskQuestionView, AttachmentInput, ChatImage, ChatPart,
-    ChatRow, InboxLine, MenuAnswer, MenuItem, MenuKind, ModelView, ResourceSnapshot, RowSlot,
-    SenderView, WithdrawnView,
-};
+
+/// One strongly-typed call executed inside a module's concurrent store.
+pub type InstanceTask = Box<
+    dyn for<'a> FnOnce(
+            &'a wasmtime::component::Accessor<HostState>,
+            &'a wasmtime::component::Instance,
+        ) -> BoxFuture<'a, Result<Box<dyn std::any::Any + Send>, BusError>>
+        + Send,
+>;
 pub(crate) use host::wasm_executor;
 pub use host::{WasmModule, WasmRuntime, bindings};
 
@@ -31,7 +37,7 @@ pub use host::{WasmModule, WasmRuntime, bindings};
 pub const PROTOCOL_VERSION: &str = "0.1.0";
 
 /// The raw WIT source defining `ride:kernel@0.1.0` (WASIp3).
-pub const WIT_DEFINITION: &str = include_str!("../wit/ride.wit");
+pub const WIT_DEFINITION: &str = include_str!("../wit/kernel.wit");
 
 fn default_protocol() -> String {
     PROTOCOL_VERSION.to_string()
@@ -84,66 +90,6 @@ impl BundlePermissions {
     }
 }
 
-/// A declarative selector matching chat rows or parts a UI module renders.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ViewSelector {
-    #[serde(default)]
-    pub role: Option<String>,
-    #[serde(default)]
-    pub part_kind: Option<String>,
-    #[serde(default)]
-    pub tool_name: Option<String>,
-}
-
-impl ViewSelector {
-    pub fn for_role(role: impl Into<String>) -> Self {
-        Self {
-            role: Some(role.into()),
-            part_kind: None,
-            tool_name: None,
-        }
-    }
-
-    pub fn for_part(kind: impl Into<String>) -> Self {
-        Self {
-            role: None,
-            part_kind: Some(kind.into()),
-            tool_name: None,
-        }
-    }
-
-    pub fn for_tool(name: impl Into<String>) -> Self {
-        Self {
-            role: None,
-            part_kind: Some("tool".into()),
-            tool_name: Some(name.into()),
-        }
-    }
-
-    pub fn matches_row(&self, row: &ChatRow) -> bool {
-        self.part_kind.is_none()
-            && self.tool_name.is_none()
-            && self.role.as_deref() == Some(row.role.as_str())
-    }
-
-    pub fn matches_part(&self, part: &ChatPart) -> bool {
-        if self.role.is_some() {
-            return false;
-        }
-        if let Some(kind) = &self.part_kind
-            && kind != &part.kind
-        {
-            return false;
-        }
-        if let Some(tool) = &self.tool_name
-            && part.name.as_deref() != Some(tool.as_str())
-        {
-            return false;
-        }
-        self.part_kind.is_some() || self.tool_name.is_some()
-    }
-}
-
 /// Declarative manifest of one module, loaded from `bundle.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModuleManifest {
@@ -165,9 +111,6 @@ pub struct ModuleManifest {
     /// interceptors) routed to this module.
     #[serde(default)]
     pub accepts: Vec<String>,
-    /// Matching rules for `ratatui` / `flutter` view modules.
-    #[serde(default)]
-    pub selectors: Vec<ViewSelector>,
 }
 
 impl ModuleManifest {
@@ -180,7 +123,6 @@ impl ModuleManifest {
             wasm: None,
             emits: Vec::new(),
             accepts: Vec::new(),
-            selectors: Vec::new(),
         }
     }
 
@@ -223,11 +165,6 @@ impl ModuleManifest {
         S: Into<String>,
     {
         self.accepts.extend(patterns.into_iter().map(Into::into));
-        self
-    }
-
-    pub fn with_selector(mut self, selector: ViewSelector) -> Self {
-        self.selectors.push(selector);
         self
     }
 }
@@ -373,47 +310,14 @@ fn contains_handle_type(ty: &Type) -> bool {
     }
 }
 
-fn classify_event_shape(func: &ComponentFunc) -> Result<EventShape, String> {
-    let params: Vec<Type> = func.params().map(|(_, ty)| ty).collect();
-    let results: Vec<Type> = func.results().collect();
-    if params.iter().any(contains_handle_type) || results.iter().any(contains_handle_type) {
-        return Err("event functions cannot pass resources, futures, or streams".into());
-    }
-    if results.is_empty() {
-        return Ok(EventShape::Unit);
-    }
-    if results.len() == 1 {
-        match &results[0] {
-            Type::Result(result) => {
-                return match result.ok() {
-                    Some(ok) if !params.is_empty() && ok == params[0] => {
-                        Ok(EventShape::PatchResult)
-                    }
-                    Some(_) => Err(
-                        "a result event must return `result<context, error>` with the first parameter as its ok type"
-                            .into(),
-                    ),
-                    None => Ok(EventShape::GateResult),
-                };
-            }
-            Type::Option(_) => return Ok(EventShape::ResolveOption),
-            result if !params.is_empty() && result == &params[0] => {
-                return Ok(EventShape::PatchInfallible);
-            }
-            _ => {}
-        }
-    }
-    Err("event functions must be unit, context-patch, result-patch, gate, or option-shaped".into())
-}
-
-fn event_interface(
+fn onion_interface(
     component: &Component,
     engine: &wasmtime::Engine,
     name: &str,
     instance: &ComponentInstance,
     imports_same_iface: bool,
     with_export_indices: bool,
-) -> Result<EventInterface, String> {
+) -> Result<OnionInterface, String> {
     let interface_index = if with_export_indices {
         component.get_export_index(None, name)
     } else {
@@ -424,19 +328,16 @@ fn event_interface(
         let ComponentItem::ComponentFunc(func) = export.ty else {
             continue;
         };
-        let shape = classify_event_shape(&func)
-            .map_err(|err| format!("event `{name}/{func_name}`: {err}"))?;
         let export_index = if with_export_indices {
             component
                 .get_export_index(interface_index.as_ref(), func_name)
-                .ok_or_else(|| format!("event `{name}/{func_name}` is not a component export"))?
+                .ok_or_else(|| format!("onion `{name}/{func_name}` is not a component export"))?
                 .into()
         } else {
             None
         };
-        functions.push(EventFunction {
+        functions.push(OnionFunction {
             name: func_name.to_string(),
-            shape,
             params: func.params().map(|(_, ty)| ty).collect(),
             results: func.results().collect(),
             is_async: func.async_(),
@@ -444,38 +345,57 @@ fn event_interface(
             export_index,
         });
     }
-    Ok(EventInterface {
+    Ok(OnionInterface {
         name: name.to_string(),
         functions,
     })
 }
 
-const HOST_EXPORTS: &[&str] = &[
-    "ride:kernel/task@0.1.0",
-    "ride:kernel/workspace@0.1.0",
-    "ride:kernel/http-gateway@0.1.0",
-    "ride:kernel/ws-gateway@0.1.0",
-    "ride:kernel/client@0.1.0",
-];
+const TRANSPORT_EXPORTS: &[&str] = &["wasi:http/handler@0.3.0", "ride:kernel/ws-listener@0.1.0"];
 
-fn host_export(iface: &str) -> bool {
-    HOST_EXPORTS
+fn transport_export(iface: &str) -> bool {
+    TRANSPORT_EXPORTS
         .iter()
         .any(|export| wit_interface_matches(export, iface))
 }
 
 fn host_import(iface: &str) -> bool {
-    iface.starts_with("ride:kernel/") && !host_export(iface)
+    iface.starts_with("ride:kernel/")
+        && !wit_interface_matches("ride:kernel/ws-listener@0.1.0", iface)
 }
 
-fn event_schema(
+fn interface_has_handle(engine: &wasmtime::Engine, instance: &ComponentInstance) -> bool {
+    instance.exports(engine).any(|(_, export)| {
+        let ComponentItem::ComponentFunc(func) = export.ty else {
+            return false;
+        };
+        func.params().any(|(_, ty)| contains_handle_type(&ty))
+            || func.results().any(|ty| contains_handle_type(&ty))
+    })
+}
+
+fn onion_schema(
     component: &Component,
     engine: &wasmtime::Engine,
     manifest: &ModuleManifest,
-) -> Result<EventSchema, String> {
+) -> Result<OnionSchema, String> {
     let comp_ty = component.component_type();
-    let mut schema = EventSchema::default();
+    let mut schema = OnionSchema::default();
     for (name, item) in comp_ty.imports(engine) {
+        if wit_interface_matches("wasi:http/handler@0.3.0", name) {
+            let declared = manifest
+                .emits
+                .iter()
+                .any(|emit| wit_interface_matches(emit, name));
+            if !declared {
+                return Err(format!(
+                    "module `{}` imports WIT interface `{name}` without declaring it in `emits`",
+                    manifest.name
+                ));
+            }
+            schema.imports_wasi_http_handler = true;
+            continue;
+        }
         if name.starts_with("wasi:") {
             continue;
         }
@@ -506,7 +426,7 @@ fn event_schema(
             wit_interface_matches(export_name, name)
                 && matches!(export.ty, ComponentItem::ComponentInstance(_))
         });
-        schema.imports.push(event_interface(
+        schema.imports.push(onion_interface(
             component,
             engine,
             name,
@@ -529,14 +449,27 @@ fn event_schema(
                 manifest.name
             ));
         };
-        if host_export(declared) {
+        if wit_interface_matches("wasi:http/handler@0.3.0", declared) {
+            let interface_index = component
+                .get_export_index(None, &export_name)
+                .ok_or_else(|| format!("`{export_name}` is not a component export"))?;
+            schema.http_index = component
+                .get_export_index(Some(&interface_index), "handle")
+                .map(Into::into);
+            continue;
+        }
+        if transport_export(declared) {
+            continue;
+        }
+        if interface_has_handle(engine, &instance) {
+            schema.stream_exports.push(export_name);
             continue;
         }
         let imports_same_iface = schema
             .imports
             .iter()
             .any(|import| wit_interface_matches(&import.name, &export_name));
-        schema.exports.push(event_interface(
+        schema.exports.push(onion_interface(
             component,
             engine,
             &export_name,
@@ -557,6 +490,7 @@ pub struct BundleContext {
     pub client_auth: Option<crate::auth::ClientCredential>,
     pub auth: Option<crate::auth::AuthGate>,
     pub paths: crate::host::RidePaths,
+    pub allow_embedded_takeover: bool,
 }
 
 impl BundleContext {
@@ -572,6 +506,7 @@ impl BundleContext {
             client_auth: None,
             auth: None,
             paths: crate::host::RidePaths::default(),
+            allow_embedded_takeover: false,
         }
     }
 
@@ -590,20 +525,13 @@ impl BundleContext {
         self
     }
 
+    pub fn with_embedded_takeover(mut self, allow: bool) -> Self {
+        self.allow_embedded_takeover = allow;
+        self
+    }
+
     pub fn allows(&self, permission: DangerousPermission) -> bool {
         self.permissions.allows(permission)
-    }
-}
-
-impl Default for ResourceSnapshot {
-    fn default() -> Self {
-        Self {
-            pid: 0,
-            process_cpu_pct: 0.0,
-            process_mem_bytes: 0,
-            host_cpu_pct: 0.0,
-            host_mem_used_bytes: 0,
-        }
     }
 }
 
@@ -678,112 +606,10 @@ impl From<&str> for BusError {
     }
 }
 
-impl Default for ChatImage {
-    fn default() -> Self {
-        Self {
-            url: String::new(),
-            width: None,
-            height: None,
-        }
-    }
-}
-
-impl Default for ChatPart {
-    fn default() -> Self {
-        Self {
-            kind: String::new(),
-            text: None,
-            name: None,
-            streaming: false,
-            block: None,
-            ended: false,
-            started_at: None,
-            ended_at: None,
-            call: None,
-            output: None,
-            stderr: None,
-            verb: None,
-            category: None,
-            target: None,
-            detail: None,
-            connection: None,
-            budget_ms: None,
-            location: None,
-            tag: None,
-            arguments: None,
-            sizes_json: None,
-            exit_code: None,
-            cut: false,
-            reference_images: 0,
-            elapsed_ms: None,
-            running: false,
-            unfinished: false,
-            since: None,
-            url: None,
-            alt: None,
-            width: None,
-            height: None,
-            size: None,
-            questions: None,
-            outcome: None,
-            answers: None,
-            notice: None,
-            failed: false,
-        }
-    }
-}
-
-impl Default for ChatRow {
-    fn default() -> Self {
-        Self {
-            id: String::new(),
-            role: String::new(),
-            sender: None,
-            live: false,
-            cut: false,
-            images: Vec::new(),
-            parts: Vec::new(),
-        }
-    }
-}
-
-/// The five supported strongly-typed WIT event function shapes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EventShape {
-    /// `(..) -> ()`
-    Unit,
-    /// `(ctx: T, ..) -> T`
-    PatchInfallible,
-    /// `(ctx: T, ..) -> result<T, E>`
-    PatchResult,
-    /// `(..) -> result<_, E>`
-    GateResult,
-    /// `(..) -> option<T>`
-    ResolveOption,
-}
-
-impl EventShape {
-    /// The value returned when no listener is mounted or the chain falls through.
-    pub fn default_output(&self, params: &[Val]) -> Vec<Val> {
-        match self {
-            Self::Unit => Vec::new(),
-            Self::PatchInfallible => params.first().cloned().into_iter().collect(),
-            Self::PatchResult => params
-                .first()
-                .cloned()
-                .map(|value| vec![Val::Result(Ok(Some(Box::new(value))))])
-                .unwrap_or_default(),
-            Self::GateResult => vec![Val::Result(Ok(None))],
-            Self::ResolveOption => vec![Val::Option(None)],
-        }
-    }
-}
-
 /// One function in a strongly-typed WIT event interface.
 #[derive(Debug, Clone)]
-pub struct EventFunction {
+pub struct OnionFunction {
     pub name: String,
-    pub shape: EventShape,
     pub params: Vec<Type>,
     pub results: Vec<Type>,
     pub is_async: bool,
@@ -793,22 +619,28 @@ pub struct EventFunction {
 
 /// One strongly-typed WIT event interface imported or exported by a module.
 #[derive(Debug, Clone)]
-pub struct EventInterface {
+pub struct OnionInterface {
     pub name: String,
-    pub functions: Vec<EventFunction>,
+    pub functions: Vec<OnionFunction>,
 }
 
 /// The strongly-typed event surface of one module.
 #[derive(Debug, Clone, Default)]
-pub struct EventSchema {
-    pub imports: Vec<EventInterface>,
-    pub exports: Vec<EventInterface>,
+pub struct OnionSchema {
+    pub imports: Vec<OnionInterface>,
+    pub exports: Vec<OnionInterface>,
     /// Pure type-definition WIT interfaces imported for nominal type sharing.
     pub type_imports: Vec<String>,
+    /// Interfaces exported with stream/future/resource handles.
+    pub stream_exports: Vec<String>,
+    /// Whether the component imports `wasi:http/handler@0.3.0`.
+    pub imports_wasi_http_handler: bool,
+    /// The component export index of `wasi:http/handler.handle`.
+    pub http_index: Option<ComponentExportIndex>,
 }
 
-impl EventSchema {
-    pub fn import(&self, iface: &str, func: &str) -> Option<&EventFunction> {
+impl OnionSchema {
+    pub fn import(&self, iface: &str, func: &str) -> Option<&OnionFunction> {
         self.imports
             .iter()
             .find(|entry| wit_interface_matches(&entry.name, iface))
@@ -820,7 +652,7 @@ impl EventSchema {
             })
     }
 
-    pub fn export(&self, iface: &str, func: &str) -> Option<&EventFunction> {
+    pub fn export(&self, iface: &str, func: &str) -> Option<&OnionFunction> {
         self.exports
             .iter()
             .find(|entry| wit_interface_matches(&entry.name, iface))
@@ -833,64 +665,11 @@ impl EventSchema {
     }
 }
 
-/// One strongly-typed client call routed to the `client` export.
-#[derive(Clone)]
-pub enum ClientCall {
-    Meta,
-    MenuMatching(String),
-    ResolveSlash(String, u64),
-    ConfigIssues(String),
-    IsSafeRelative(String),
-    TokenCount(u64),
-    ContentPath(Vec<u8>),
-    FixtureCreate(String),
-    FixtureSetState(u64, String),
-    FixtureSlotAt(u64, u64),
-    Init(bindings::exports::ride::kernel::client::ClientInit),
-    Select(String),
-    Unselect,
-    Rescreen(String),
-    RefreshPending(String),
-    SlotAt(String, u64),
-    MediaSize(String, String),
-    MediaPath(String, String),
-    MediaRead(String, String),
-    ExportAgent(String),
-    ImportBundle(Vec<u8>),
-    PromptsApply(String, String),
-    Command(String),
-}
-
-/// The typed result of a [`ClientCall`].
-#[derive(Clone)]
-pub enum ClientReply {
-    Meta(bindings::exports::ride::kernel::client::ClientMeta),
-    MenuMatching(bindings::exports::ride::kernel::client::MenuMatches),
-    ResolveSlash(Option<bindings::exports::ride::kernel::client::SlashResolution>),
-    ConfigIssues(String),
-    IsSafeRelative(bool),
-    TokenCount(String),
-    ContentPath(String),
-    FixtureCreate(bindings::exports::ride::kernel::client::HistorySummary),
-    FixtureSetState(bindings::exports::ride::kernel::client::FixtureState),
-    FixtureSlotAt(Option<bindings::ride::kernel::ui::RowSlot>),
-    Init(String),
-    Unit,
-    SlotAt(Option<bindings::ride::kernel::ui::RowSlot>),
-    MediaSize(Option<(u32, u32)>),
-    MediaPath(String),
-    MediaRead(Vec<u8>),
-    ExportAgent(Vec<u8>),
-    ImportBundle(String),
-    Command(String),
-}
-
 /// One dynamic event call handed to a listener module.
 #[derive(Clone)]
-pub struct EventInvocation {
+pub struct OnionInvocation {
     pub iface: String,
     pub func: String,
-    pub shape: EventShape,
     pub params: Vec<Val>,
     pub chain_id: u64,
     pub next_step: usize,
@@ -904,124 +683,76 @@ pub trait BusModule: Send + Sync + 'static {
         BundlePermissions::default()
     }
 
-    fn event_schema(&self) -> EventSchema {
-        EventSchema::default()
+    fn onion_schema(&self) -> OnionSchema {
+        OnionSchema::default()
     }
 
-    fn invoke_event(
+    fn invoke_onion(
         &self,
         bus: &Bus,
-        invocation: EventInvocation,
+        invocation: OnionInvocation,
     ) -> BoxFuture<'_, Result<Vec<Val>, BusError>> {
         let _ = (bus, invocation);
-        Box::pin(async { Err(BusError::internal("module does not export WIT events")) })
+        Box::pin(async { Err(BusError::internal("module does not export onion functions")) })
     }
 
-    fn client_call(
+    fn run_instance(
         &self,
         bus: &Bus,
-        call: ClientCall,
-    ) -> BoxFuture<'_, Result<ClientReply, BusError>> {
-        let _ = (bus, call);
-        Box::pin(async { Err(BusError::not_found("client")) })
+        task: InstanceTask,
+    ) -> BoxFuture<'_, Result<Box<dyn std::any::Any + Send>, BusError>> {
+        let _ = (bus, task);
+        Box::pin(async { Err(BusError::not_found("instance")) })
     }
 
-    fn client_watch(
+    fn handle_http(
         &self,
         bus: &Bus,
-    ) -> BoxFuture<'_, Result<BoxStream<'static, Result<client::WatchEvent, BusError>>, BusError>>
-    {
-        let _ = bus;
-        Box::pin(async { Err(BusError::not_found("client")) })
+        req: http::Request<axum::body::Body>,
+        chain_id: u64,
+        next_step: usize,
+    ) -> BoxFuture<'_, Result<http::Response<axum::body::Body>, BusError>> {
+        let _ = (bus, req, chain_id, next_step);
+        Box::pin(async { Err(BusError::not_found("wasi:http/handler")) })
     }
 
-    fn client_watch_row(
+    fn attach_ws(
         &self,
         bus: &Bus,
-        agent_id: String,
-        index: u64,
-    ) -> BoxFuture<'_, Result<BoxStream<'static, ()>, BusError>> {
-        let _ = (bus, agent_id, index);
-        Box::pin(async { Err(BusError::not_found("client")) })
-    }
-
-    fn client_agents(
-        &self,
-        bus: &Bus,
-    ) -> BoxFuture<'_, Result<BoxStream<'static, Result<String, BusError>>, BusError>> {
-        let _ = bus;
-        Box::pin(async { Err(BusError::not_found("client")) })
-    }
-
-    fn client_prompts(
-        &self,
-        bus: &Bus,
-        agent_id: String,
-    ) -> BoxFuture<'_, Result<BoxStream<'static, Result<String, BusError>>, BusError>> {
-        let _ = (bus, agent_id);
-        Box::pin(async { Err(BusError::not_found("client")) })
-    }
-
-    fn workspace_open(
-        &self,
-        bus: &Bus,
-        init: workspace::WorkspaceInit,
+        conn_id: String,
+        sender: mpsc::Sender<String>,
     ) -> BoxFuture<'_, Result<(), BusError>> {
-        let _ = (bus, init);
-        Box::pin(async { Err(BusError::not_found("workspace")) })
+        let _ = (bus, conn_id, sender);
+        Box::pin(async { Err(BusError::not_found("ws")) })
     }
 
-    fn http_handle(
+    fn ws_listener_open(
         &self,
         bus: &Bus,
-        req: http_gateway::HttpRequest,
-    ) -> BoxFuture<'_, Result<http_gateway::HttpResponse, BusError>> {
-        let _ = (bus, req);
-        Box::pin(async { Err(BusError::not_found("http-gateway")) })
+        conn: ws_listener::WsConnection,
+    ) -> BoxFuture<'_, Result<(), BusError>> {
+        let _ = (bus, conn);
+        Box::pin(async { Err(BusError::not_found("ws-listener")) })
     }
 
-    fn http_exec_line(
-        &self,
-        bus: &Bus,
-        task_id: String,
-        line: Vec<u8>,
-    ) -> BoxFuture<'_, Result<http_gateway::ExecStep, BusError>> {
-        let _ = (bus, task_id, line);
-        Box::pin(async { Err(BusError::not_found("http-gateway")) })
-    }
-
-    fn http_exec_eof(
-        &self,
-        bus: &Bus,
-        task_id: String,
-        rest: Vec<u8>,
-    ) -> BoxFuture<'_, Result<Vec<u8>, BusError>> {
-        let _ = (bus, task_id, rest);
-        Box::pin(async { Err(BusError::not_found("http-gateway")) })
-    }
-
-    fn ws_gateway_open(
-        &self,
-        bus: &Bus,
-        req: ws_gateway::WsOpen,
-    ) -> BoxFuture<'_, Result<BoxStream<'static, Result<String, BusError>>, BusError>> {
-        let _ = (bus, req);
-        Box::pin(async { Err(BusError::not_found("ws-gateway")) })
-    }
-
-    fn ws_gateway_inbound(
+    fn ws_listener_message(
         &self,
         bus: &Bus,
         conn_id: String,
         text: String,
     ) -> BoxFuture<'_, Result<(), BusError>> {
         let _ = (bus, conn_id, text);
-        Box::pin(async { Err(BusError::not_found("ws-gateway")) })
+        Box::pin(async { Err(BusError::not_found("ws-listener")) })
     }
 
-    fn ws_gateway_close(&self, bus: &Bus, conn_id: String) -> BoxFuture<'_, Result<(), BusError>> {
-        let _ = (bus, conn_id);
-        Box::pin(async { Err(BusError::not_found("ws-gateway")) })
+    fn ws_listener_close(
+        &self,
+        bus: &Bus,
+        conn_id: String,
+        reason: Option<String>,
+    ) -> BoxFuture<'_, Result<(), BusError>> {
+        let _ = (bus, conn_id, reason);
+        Box::pin(async { Err(BusError::not_found("ws-listener")) })
     }
 }
 
@@ -1110,34 +841,41 @@ struct ModuleEntry {
     manifest: ModuleManifest,
     permissions: BundlePermissions,
     order: usize,
-    events: EventSchema,
+    schema: OnionSchema,
 }
 
 #[derive(Clone)]
-struct EventStep {
+struct OnionStep {
     module: Arc<dyn BusModule>,
     iface: String,
     func: String,
-    shape: EventShape,
-    imports_same_iface: bool,
+    params: Vec<Type>,
+    results: Vec<Type>,
     phase: ModulePhase,
     order: usize,
 }
 
 #[derive(Clone)]
-struct ActiveEventChain {
+struct ActiveOnionChain {
     iface: String,
     func: String,
-    shape: EventShape,
-    steps: Arc<[EventStep]>,
+    results: Vec<Type>,
+    steps: Arc<[OnionStep]>,
+}
+
+#[derive(Clone)]
+struct ActiveHttpChain {
+    steps: Arc<[OnionStep]>,
 }
 
 #[derive(Default)]
 struct RoutingTable {
     target: ModuleTarget,
     modules: Vec<ModuleEntry>,
-    active_events: HashMap<u64, ActiveEventChain>,
-    next_event_id: u64,
+    active_onions: HashMap<u64, ActiveOnionChain>,
+    next_onion_id: u64,
+    active_http: HashMap<u64, ActiveHttpChain>,
+    next_http_id: u64,
 }
 
 /// The pure microkernel orchestrator.
@@ -1206,14 +944,14 @@ impl Orchestrator {
     pub fn try_mount_module(&self, module: Arc<dyn BusModule>) -> Result<(), String> {
         let manifest = module.manifest();
         validate_module_patterns(&manifest)?;
-        let schema = module.event_schema();
-        validate_event_declarations(&manifest, &schema)?;
+        let schema = module.onion_schema();
+        validate_onion_declarations(&manifest, &schema)?;
         let mut table = self.table.write().expect("orchestrator lock");
         if manifest.target != table.target {
             return Ok(());
         }
         for existing in &table.modules {
-            check_event_compatibility(&manifest.name, &schema, existing)?;
+            check_onion_compatibility(&manifest.name, &schema, existing)?;
         }
         let order = table.modules.len();
         let permissions = module.permissions();
@@ -1222,7 +960,7 @@ impl Orchestrator {
             manifest,
             permissions,
             order,
-            events: schema,
+            schema,
         });
         Ok(())
     }
@@ -1232,15 +970,35 @@ impl Orchestrator {
             table: Arc::downgrade(&self.table),
         }
     }
+
+    /// The onion surface of every mounted module, in mount order.
+    pub fn onion_schemas(&self) -> Vec<OnionSchema> {
+        self.table
+            .read()
+            .expect("orchestrator lock")
+            .modules
+            .iter()
+            .map(|entry| entry.schema.clone())
+            .collect()
+    }
 }
 
-fn validate_event_declarations(
+fn validate_onion_declarations(
     manifest: &ModuleManifest,
-    schema: &EventSchema,
+    schema: &OnionSchema,
 ) -> Result<(), String> {
     for declared in &manifest.emits {
         if host_import(declared) {
             continue;
+        }
+        if wit_interface_matches("wasi:http/handler@0.3.0", declared) {
+            if schema.imports_wasi_http_handler {
+                continue;
+            }
+            return Err(format!(
+                "module `{}` declares `{declared}` in `emits` but does not import it",
+                manifest.name
+            ));
         }
         if !schema
             .imports
@@ -1254,14 +1012,18 @@ fn validate_event_declarations(
         }
     }
     for declared in &manifest.accepts {
-        if host_export(declared) {
+        if transport_export(declared) {
             continue;
         }
-        if !schema
+        let exported = schema
             .exports
             .iter()
             .any(|interface| wit_interface_matches(declared, &interface.name))
-        {
+            || schema
+                .stream_exports
+                .iter()
+                .any(|interface| wit_interface_matches(declared, interface));
+        if !exported {
             return Err(format!(
                 "module `{}` declares `{declared}` in `accepts` but does not export it",
                 manifest.name
@@ -1271,17 +1033,17 @@ fn validate_event_declarations(
     Ok(())
 }
 
-fn check_event_compatibility(
+fn check_onion_compatibility(
     module_name: &str,
-    schema: &EventSchema,
+    schema: &OnionSchema,
     existing: &ModuleEntry,
 ) -> Result<(), String> {
     for left in schema.imports.iter().chain(&schema.exports) {
         for right in existing
-            .events
+            .schema
             .imports
             .iter()
-            .chain(&existing.events.exports)
+            .chain(&existing.schema.exports)
         {
             if !wit_interface_matches(&left.name, &right.name) {
                 continue;
@@ -1294,10 +1056,16 @@ fn check_event_compatibility(
                 else {
                     continue;
                 };
+                if left_func.params.is_empty() && left_func.results.is_empty() {
+                    continue;
+                }
+                if right_func.params.is_empty() && right_func.results.is_empty() {
+                    continue;
+                }
                 if left_func.params != right_func.params || left_func.results != right_func.results
                 {
                     return Err(format!(
-                        "module `{module_name}` event `{}`/`{}` does not match module `{}`",
+                        "module `{module_name}` onion `{}`/`{}` does not match module `{}`",
                         left.name, left_func.name, existing.manifest.name
                     ));
                 }
@@ -1313,6 +1081,278 @@ fn phase_rank(phase: ModulePhase) -> u8 {
         ModulePhase::Extension => 1,
         ModulePhase::Core => 2,
     }
+}
+
+/// Encode JSON without a WIT type, for a chain made only of native modules.
+fn plain_json_to_val(value: &serde_json::Value) -> Val {
+    match value {
+        serde_json::Value::Null => Val::Option(None),
+        serde_json::Value::Bool(value) => Val::Bool(*value),
+        serde_json::Value::Number(value) => value
+            .as_u64()
+            .map(Val::U64)
+            .or_else(|| value.as_i64().map(Val::S64))
+            .unwrap_or_else(|| Val::Float64(value.as_f64().unwrap_or_default())),
+        serde_json::Value::String(value) => Val::String(value.clone()),
+        serde_json::Value::Array(values) => {
+            Val::List(values.iter().map(plain_json_to_val).collect())
+        }
+        serde_json::Value::Object(fields) => Val::Record(
+            fields
+                .iter()
+                .map(|(name, value)| (name.replace('_', "-"), plain_json_to_val(value)))
+                .collect(),
+        ),
+    }
+}
+
+/// Encode one JSON value against the WIT type it stands for.
+pub fn json_to_val(ty: &Type, value: &serde_json::Value) -> Result<Val, BusError> {
+    Ok(match ty {
+        Type::Bool => Val::Bool(value.as_bool().unwrap_or(false)),
+        Type::S8 => Val::S8(value.as_i64().unwrap_or_default() as i8),
+        Type::U8 => Val::U8(value.as_u64().unwrap_or_default() as u8),
+        Type::S16 => Val::S16(value.as_i64().unwrap_or_default() as i16),
+        Type::U16 => Val::U16(value.as_u64().unwrap_or_default() as u16),
+        Type::S32 => Val::S32(value.as_i64().unwrap_or_default() as i32),
+        Type::U32 => Val::U32(value.as_u64().unwrap_or_default() as u32),
+        Type::S64 => Val::S64(value.as_i64().unwrap_or_default()),
+        Type::U64 => Val::U64(value.as_u64().unwrap_or_default()),
+        Type::Float32 => Val::Float32(value.as_f64().unwrap_or_default() as f32),
+        Type::Float64 => Val::Float64(value.as_f64().unwrap_or_default()),
+        Type::Char => Val::Char(
+            value
+                .as_str()
+                .and_then(|text| text.chars().next())
+                .unwrap_or('\0'),
+        ),
+        Type::String => Val::String(value.as_str().unwrap_or_default().into()),
+        Type::Option(option) => match value {
+            serde_json::Value::Null => Val::Option(None),
+            value => Val::Option(Some(Box::new(json_to_val(&option.ty(), value)?))),
+        },
+        Type::List(list) => Val::List(
+            value
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|item| json_to_val(&list.ty(), item))
+                .collect::<Result<_, _>>()?,
+        ),
+        Type::Tuple(tuple) => {
+            let values = value.as_array();
+            Val::Tuple(
+                tuple
+                    .types()
+                    .enumerate()
+                    .map(
+                        |(index, ty)| match values.and_then(|values| values.get(index)) {
+                            Some(value) => json_to_val(&ty, value),
+                            None => Ok(host::placeholder_val(&ty)),
+                        },
+                    )
+                    .collect::<Result<_, _>>()?,
+            )
+        }
+        Type::Record(record) => {
+            let object = value.as_object();
+            Val::Record(
+                record
+                    .fields()
+                    .map(|field| {
+                        let value = object.and_then(|object| {
+                            object
+                                .get(field.name)
+                                .or_else(|| object.get(&field.name.replace('-', "_")))
+                        });
+                        let value = match value {
+                            Some(value) => json_to_val(&field.ty, value)?,
+                            None => host::placeholder_val(&field.ty),
+                        };
+                        Ok((field.name.to_string(), value))
+                    })
+                    .collect::<Result<_, BusError>>()?,
+            )
+        }
+        Type::Enum(enumeration) => {
+            let text = value.as_str().unwrap_or_default();
+            let case = enumeration
+                .names()
+                .find(|name| *name == text || pascal(name) == text)
+                .unwrap_or_default();
+            Val::Enum(case.into())
+        }
+        Type::Variant(variant) => {
+            if let Some(text) = value.as_str() {
+                let case = variant
+                    .cases()
+                    .find(|case| case.name == text || pascal(case.name) == text)
+                    .ok_or_else(|| BusError::invalid(format!("unknown variant case `{text}`")))?;
+                Val::Variant(case.name.into(), None)
+            } else {
+                let (key, payload) = value
+                    .as_object()
+                    .and_then(|object| object.iter().next())
+                    .ok_or_else(|| BusError::invalid("a variant needs one case"))?;
+                let case = variant
+                    .cases()
+                    .find(|case| case.name == key || pascal(case.name) == *key)
+                    .ok_or_else(|| BusError::invalid(format!("unknown variant case `{key}`")))?;
+                let payload = match case.ty {
+                    Some(ty) => Some(Box::new(json_to_val(&ty, payload)?)),
+                    None => None,
+                };
+                Val::Variant(case.name.into(), payload)
+            }
+        }
+        Type::Flags(_) => Val::Flags(
+            value
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|flag| flag.as_str().map(str::to_string))
+                .collect(),
+        ),
+        Type::Map(map) => Val::Map(
+            value
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(key, value)| {
+                    Ok((
+                        json_to_val(&map.key(), &serde_json::Value::String(key.clone()))?,
+                        json_to_val(&map.value(), value)?,
+                    ))
+                })
+                .collect::<Result<_, BusError>>()?,
+        ),
+        _ => host::placeholder_val(ty),
+    })
+}
+
+/// Decode a WIT value into the Rust shape generated for the same contract.
+pub fn val_into_serde<T: serde::de::DeserializeOwned>(value: Val) -> Result<T, BusError> {
+    serde_json::from_value(val_to_json(value)).map_err(|err| BusError::internal(err.to_string()))
+}
+
+/// Decode a WIT value into JSON, the inverse of [`json_to_val`].
+pub fn val_to_json(value: Val) -> serde_json::Value {
+    match value {
+        Val::Bool(value) => serde_json::Value::Bool(value),
+        Val::S8(value) => value.into(),
+        Val::U8(value) => value.into(),
+        Val::S16(value) => value.into(),
+        Val::U16(value) => value.into(),
+        Val::S32(value) => value.into(),
+        Val::U32(value) => value.into(),
+        Val::S64(value) => value.into(),
+        Val::U64(value) => value.into(),
+        Val::Float32(value) => value.into(),
+        Val::Float64(value) => value.into(),
+        Val::Char(value) => serde_json::Value::String(value.to_string()),
+        Val::String(value) => serde_json::Value::String(value),
+        Val::List(values) | Val::Tuple(values) | Val::FixedLengthList(values) => {
+            serde_json::Value::Array(values.into_iter().map(val_to_json).collect())
+        }
+        Val::Map(entries) => serde_json::Value::Object(
+            entries
+                .into_iter()
+                .filter_map(|(key, value)| match key {
+                    Val::String(key) => Some((key, val_to_json(value))),
+                    _ => None,
+                })
+                .collect(),
+        ),
+        Val::Record(fields) => serde_json::Value::Object(
+            fields
+                .into_iter()
+                .map(|(name, value)| (name.replace('-', "_"), val_to_json(value)))
+                .collect(),
+        ),
+        Val::Variant(name, payload) => match payload {
+            Some(payload) => {
+                let mut object = serde_json::Map::new();
+                object.insert(pascal(&name), val_to_json(*payload));
+                serde_json::Value::Object(object)
+            }
+            None => serde_json::Value::String(pascal(&name)),
+        },
+        Val::Enum(name) => serde_json::Value::String(pascal(&name)),
+        Val::Option(value) => value.map_or(serde_json::Value::Null, |value| val_to_json(*value)),
+        Val::Result(Ok(value)) => {
+            value.map_or(serde_json::Value::Null, |value| val_to_json(*value))
+        }
+        Val::Result(Err(_)) => serde_json::Value::Null,
+        Val::Flags(names) => {
+            serde_json::Value::Array(names.into_iter().map(serde_json::Value::String).collect())
+        }
+        Val::Resource(_) | Val::Future(_) | Val::Stream(_) | Val::ErrorContext(_) => {
+            serde_json::Value::Null
+        }
+    }
+}
+
+fn pascal(name: &str) -> String {
+    name.split(['-', '_'])
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect()
+}
+
+fn bus_error_from_val(value: Val) -> BusError {
+    let Val::Record(fields) = value else {
+        return BusError::internal("the onion returned an invalid error");
+    };
+    let field = |name: &str| {
+        fields
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value)
+    };
+    let string = |name: &str| match field(name) {
+        Some(Val::String(text)) => text.clone(),
+        _ => String::new(),
+    };
+    let status = match field("status") {
+        Some(Val::Option(Some(value))) => match value.as_ref() {
+            Val::U16(status) => Some(*status),
+            _ => None,
+        },
+        _ => None,
+    };
+    let detail = match field("detail") {
+        Some(Val::Option(Some(value))) => match value.as_ref() {
+            Val::String(detail) => Some(detail.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    BusError {
+        code: string("code"),
+        message: string("message"),
+        status,
+        detail,
+    }
+}
+
+fn unhandled_onion(chain: &ActiveOnionChain) -> Result<Vec<Val>, BusError> {
+    if let [Type::Result(result)] = chain.results.as_slice()
+        && result.err().is_some_and(|err| matches!(err, Type::String))
+    {
+        return Ok(vec![Val::Result(Err(Some(Box::new(Val::String(
+            format!("no module handles `{}`/`{}`", chain.iface, chain.func),
+        )))))]);
+    }
+    Err(BusError::not_found(format!(
+        "{}/{}",
+        chain.iface, chain.func
+    )))
 }
 
 impl Bus {
@@ -1333,12 +1373,12 @@ impl Bus {
             .any(|entry| entry.manifest.name == caller && entry.permissions.allows(permission))
     }
 
-    fn event_steps(&self, iface: &str, func: &str) -> Result<Vec<EventStep>, BusError> {
+    fn onion_steps(&self, iface: &str, func: &str) -> Result<Vec<OnionStep>, BusError> {
         let table = self.upgrade()?;
         let table = table.read().expect("orchestrator lock");
         let mut steps = Vec::new();
         for entry in &table.modules {
-            for interface in &entry.events.exports {
+            for interface in &entry.schema.exports {
                 if !wit_interface_matches(&interface.name, iface) {
                     continue;
                 }
@@ -1349,12 +1389,12 @@ impl Bus {
                 else {
                     continue;
                 };
-                steps.push(EventStep {
+                steps.push(OnionStep {
                     module: entry.module.clone(),
                     iface: interface.name.clone(),
                     func: function.name.clone(),
-                    shape: function.shape,
-                    imports_same_iface: function.imports_same_iface,
+                    params: function.params.clone(),
+                    results: function.results.clone(),
                     phase: entry.manifest.phase,
                     order: entry.order,
                 });
@@ -1364,153 +1404,94 @@ impl Bus {
         Ok(steps)
     }
 
-    pub fn has_event_listeners(&self, iface: &str, func: &str) -> bool {
-        self.event_steps(iface, func)
-            .map(|steps| !steps.is_empty())
-            .unwrap_or(false)
-    }
-
-    pub async fn invoke_event(
+    pub async fn call_onion(
         &self,
         iface: &str,
         func: &str,
-        shape: EventShape,
         params: Vec<Val>,
     ) -> Result<Vec<Val>, BusError> {
-        let steps = self.event_steps(iface, func)?;
+        let steps = self.onion_steps(iface, func)?;
         if steps.is_empty() {
-            return Ok(shape.default_output(&params));
+            return Err(BusError::not_found(format!("{iface}/{func}")));
         }
+        let results = steps[0].results.clone();
         let chain_id = {
             let table = self.upgrade()?;
             let mut table = table.write().expect("orchestrator lock");
-            table.next_event_id += 1;
-            let chain_id = table.next_event_id;
-            table.active_events.insert(
+            table.next_onion_id += 1;
+            let chain_id = table.next_onion_id;
+            table.active_onions.insert(
                 chain_id,
-                ActiveEventChain {
+                ActiveOnionChain {
                     iface: iface.to_string(),
                     func: func.to_string(),
-                    shape,
+                    results,
                     steps: steps.into(),
                 },
             );
             chain_id
         };
-        let out = self.continue_event(chain_id, 0, params).await;
+        let out = self.continue_onion(chain_id, 0, params).await;
         if let Ok(table) = self.upgrade() {
             table
                 .write()
                 .expect("orchestrator lock")
-                .active_events
+                .active_onions
                 .remove(&chain_id);
         }
         out
     }
 
-    pub async fn continue_event(
+    pub async fn continue_onion(
         &self,
         chain_id: u64,
         start_step: usize,
-        mut params: Vec<Val>,
+        params: Vec<Val>,
     ) -> Result<Vec<Val>, BusError> {
         let chain = {
             let table = self.upgrade()?;
             let table = table.read().expect("orchestrator lock");
-            table.active_events.get(&chain_id).cloned()
+            table.active_onions.get(&chain_id).cloned()
         };
         let Some(chain) = chain else {
-            return Err(BusError::internal("no active event chain"));
+            return Err(BusError::internal("no active onion chain"));
         };
-        let mut index = start_step;
-        loop {
-            if index >= chain.steps.len() {
-                return Ok(chain.shape.default_output(&params));
-            }
-            let step = chain.steps[index].clone();
-            let out = step
-                .module
-                .invoke_event(
-                    self,
-                    EventInvocation {
-                        iface: step.iface.clone(),
-                        func: step.func.clone(),
-                        shape: step.shape,
-                        params: params.clone(),
-                        chain_id,
-                        next_step: index + 1,
-                    },
-                )
-                .await?;
-            if step.imports_same_iface {
-                return Ok(out);
-            }
-            match step.shape {
-                EventShape::Unit => {}
-                EventShape::PatchInfallible => {
-                    if let Some(value) = out.first().cloned() {
-                        if let Some(slot) = params.first_mut() {
-                            *slot = value;
-                        }
-                    }
-                }
-                EventShape::PatchResult => match out.first().cloned() {
-                    Some(Val::Result(Ok(Some(value)))) => {
-                        if let Some(slot) = params.first_mut() {
-                            *slot = *value;
-                        }
-                    }
-                    Some(Val::Result(Err(_))) => return Ok(out),
-                    _ => {
-                        return Err(BusError::internal(format!(
-                            "event `{}`/`{}` returned an invalid result",
-                            chain.iface, chain.func
-                        )));
-                    }
+        let Some(step) = chain.steps.get(start_step).cloned() else {
+            return unhandled_onion(&chain);
+        };
+        step.module
+            .invoke_onion(
+                self,
+                OnionInvocation {
+                    iface: step.iface,
+                    func: step.func,
+                    params,
+                    chain_id,
+                    next_step: start_step + 1,
                 },
-                EventShape::GateResult => match out.first() {
-                    Some(Val::Result(Ok(None))) => {}
-                    Some(Val::Result(Err(_))) => return Ok(out),
-                    _ => {
-                        return Err(BusError::internal(format!(
-                            "event `{}`/`{}` returned an invalid result",
-                            chain.iface, chain.func
-                        )));
-                    }
-                },
-                EventShape::ResolveOption => match out.first() {
-                    Some(Val::Option(Some(_))) => return Ok(out),
-                    Some(Val::Option(None)) => {}
-                    _ => {
-                        return Err(BusError::internal(format!(
-                            "event `{}`/`{}` returned an invalid result",
-                            chain.iface, chain.func
-                        )));
-                    }
-                },
-            }
-            index += 1;
-        }
+            )
+            .await
     }
 
-    pub async fn client_call(&self, call: ClientCall) -> Result<ClientReply, BusError> {
-        let modules: Vec<Arc<dyn BusModule>> = {
-            let table = self.upgrade()?;
-            let table = table.read().expect("orchestrator lock");
-            table
-                .modules
-                .iter()
-                .map(|entry| entry.module.clone())
-                .collect()
+    /// Call one `handle(ctx)` slice, encoding and decoding the whole context.
+    pub async fn call_slice<Ctx>(&self, iface: &str, ctx: &Ctx) -> Result<Ctx, BusError>
+    where
+        Ctx: serde::Serialize + serde::de::DeserializeOwned,
+    {
+        let steps = self.onion_steps(iface, "handle")?;
+        let json = serde_json::to_value(ctx).map_err(|err| BusError::internal(err.to_string()))?;
+        let value = match steps.iter().find_map(|step| step.params.first()) {
+            Some(ty) => json_to_val(ty, &json)?,
+            None => plain_json_to_val(&json),
         };
-        for module in modules {
-            match module.client_call(self, call.clone()).await {
-                Ok(reply) => return Ok(reply),
-                Err(err) if err.code == "not_found" => continue,
-                Err(err) => return Err(err),
-            }
+        let out = self.call_onion(iface, "handle", vec![value]).await?;
+        match out.into_iter().next() {
+            Some(Val::Result(Ok(Some(context)))) => serde_json::from_value(val_to_json(*context))
+                .map_err(|err| BusError::internal(err.to_string())),
+            Some(Val::Result(Err(Some(error)))) => Err(bus_error_from_val(*error)),
+            Some(Val::Result(Err(None))) => Err(BusError::internal("no error was named")),
+            _ => Err(BusError::internal("the onion returned no context")),
         }
-        Err(BusError::not_found("client"))
     }
 
     fn modules(&self) -> Result<Vec<Arc<dyn BusModule>>, BusError> {
@@ -1523,141 +1504,140 @@ impl Bus {
             .collect())
     }
 
-    pub async fn client_watch(
+    pub async fn run_instance<T: Send + 'static>(
         &self,
-    ) -> Result<BoxStream<'static, Result<client::WatchEvent, BusError>>, BusError> {
-        for module in self.modules()? {
-            match module.client_watch(self).await {
-                Ok(stream) => return Ok(stream),
-                Err(err) if err.code == "not_found" => continue,
-                Err(err) => return Err(err),
-            }
-        }
-        Err(BusError::not_found("client"))
+        iface: &str,
+        task: InstanceTask,
+    ) -> Result<T, BusError> {
+        let module = self.modules()?.into_iter().find(|module| {
+            module
+                .manifest()
+                .accepts
+                .iter()
+                .any(|accept| wit_interface_matches(accept, iface))
+        });
+        let Some(module) = module else {
+            return Err(BusError::not_found(iface));
+        };
+        let boxed = module.run_instance(self, task).await?;
+        boxed
+            .downcast::<T>()
+            .map(|value| *value)
+            .map_err(|_| BusError::internal("instance result type mismatch"))
     }
 
-    pub async fn client_watch_row(
-        &self,
-        agent_id: impl Into<String>,
-        index: u64,
-    ) -> Result<BoxStream<'static, ()>, BusError> {
-        let agent_id = agent_id.into();
-        for module in self.modules()? {
-            match module.client_watch_row(self, agent_id.clone(), index).await {
-                Ok(stream) => return Ok(stream),
-                Err(err) if err.code == "not_found" => continue,
-                Err(err) => return Err(err),
+    fn http_steps(&self) -> Result<Vec<OnionStep>, BusError> {
+        let table = self.upgrade()?;
+        let table = table.read().expect("orchestrator lock");
+        let mut steps = Vec::new();
+        for entry in &table.modules {
+            if !entry
+                .manifest
+                .accepts
+                .iter()
+                .any(|accept| wit_interface_matches("wasi:http/handler@0.3.0", accept))
+            {
+                continue;
             }
+            steps.push(OnionStep {
+                module: entry.module.clone(),
+                iface: "wasi:http/handler@0.3.0".to_string(),
+                func: "handle".to_string(),
+                params: Vec::new(),
+                results: Vec::new(),
+                phase: entry.manifest.phase,
+                order: entry.order,
+            });
         }
-        Err(BusError::not_found("client"))
+        steps.sort_by_key(|step| (phase_rank(step.phase), step.order));
+        Ok(steps)
     }
 
-    pub async fn client_agents(
+    pub async fn handle_http(
         &self,
-    ) -> Result<BoxStream<'static, Result<String, BusError>>, BusError> {
-        for module in self.modules()? {
-            match module.client_agents(self).await {
-                Ok(stream) => return Ok(stream),
-                Err(err) if err.code == "not_found" => continue,
-                Err(err) => return Err(err),
-            }
+        req: http::Request<axum::body::Body>,
+    ) -> Result<http::Response<axum::body::Body>, BusError> {
+        let steps = self.http_steps()?;
+        if steps.is_empty() {
+            return Err(BusError::not_found("wasi:http/handler"));
         }
-        Err(BusError::not_found("client"))
+        let chain_id = {
+            let table = self.upgrade()?;
+            let mut table = table.write().expect("orchestrator lock");
+            table.next_http_id += 1;
+            let chain_id = table.next_http_id;
+            table.active_http.insert(
+                chain_id,
+                ActiveHttpChain {
+                    steps: steps.into(),
+                },
+            );
+            chain_id
+        };
+        let out = self.continue_http(chain_id, 0, req).await;
+        if let Ok(table) = self.upgrade() {
+            table
+                .write()
+                .expect("orchestrator lock")
+                .active_http
+                .remove(&chain_id);
+        }
+        out
     }
 
-    pub async fn client_prompts(
+    pub async fn continue_http(
         &self,
-        agent_id: impl Into<String>,
-    ) -> Result<BoxStream<'static, Result<String, BusError>>, BusError> {
-        let agent_id = agent_id.into();
-        for module in self.modules()? {
-            match module.client_prompts(self, agent_id.clone()).await {
-                Ok(stream) => return Ok(stream),
-                Err(err) if err.code == "not_found" => continue,
-                Err(err) => return Err(err),
-            }
-        }
-        Err(BusError::not_found("client"))
+        chain_id: u64,
+        start_step: usize,
+        req: http::Request<axum::body::Body>,
+    ) -> Result<http::Response<axum::body::Body>, BusError> {
+        let chain = {
+            let table = self.upgrade()?;
+            let table = table.read().expect("orchestrator lock");
+            table.active_http.get(&chain_id).cloned()
+        };
+        let Some(chain) = chain else {
+            return Err(BusError::internal("no active http chain"));
+        };
+        let Some(step) = chain.steps.get(start_step).cloned() else {
+            return Err(BusError::not_found("wasi:http/handler"));
+        };
+        step.module
+            .handle_http(self, req, chain_id, start_step + 1)
+            .await
     }
 
-    pub async fn workspace_open(&self, init: workspace::WorkspaceInit) -> Result<(), BusError> {
+    pub async fn attach_ws(
+        &self,
+        conn_id: impl Into<String>,
+        sender: mpsc::Sender<String>,
+    ) -> Result<(), BusError> {
+        let conn_id = conn_id.into();
         for module in self.modules()? {
-            match module.workspace_open(self, init.clone()).await {
+            match module
+                .attach_ws(self, conn_id.clone(), sender.clone())
+                .await
+            {
                 Ok(()) => return Ok(()),
                 Err(err) if err.code == "not_found" => continue,
                 Err(err) => return Err(err),
             }
         }
-        Err(BusError::not_found("workspace"))
+        Err(BusError::not_found("ws"))
     }
 
-    pub async fn http_handle(
-        &self,
-        req: http_gateway::HttpRequest,
-    ) -> Result<http_gateway::HttpResponse, BusError> {
+    pub async fn ws_listener_open(&self, conn: ws_listener::WsConnection) -> Result<(), BusError> {
         for module in self.modules()? {
-            match module.http_handle(self, req.clone()).await {
-                Ok(resp) => return Ok(resp),
+            match module.ws_listener_open(self, conn.clone()).await {
+                Ok(()) => return Ok(()),
                 Err(err) if err.code == "not_found" => continue,
                 Err(err) => return Err(err),
             }
         }
-        Err(BusError::not_found("http-gateway"))
+        Err(BusError::not_found("ws-listener"))
     }
 
-    pub async fn http_exec_line(
-        &self,
-        task_id: impl Into<String>,
-        line: Vec<u8>,
-    ) -> Result<http_gateway::ExecStep, BusError> {
-        let task_id = task_id.into();
-        for module in self.modules()? {
-            match module
-                .http_exec_line(self, task_id.clone(), line.clone())
-                .await
-            {
-                Ok(step) => return Ok(step),
-                Err(err) if err.code == "not_found" => continue,
-                Err(err) => return Err(err),
-            }
-        }
-        Err(BusError::not_found("http-gateway"))
-    }
-
-    pub async fn http_exec_eof(
-        &self,
-        task_id: impl Into<String>,
-        rest: Vec<u8>,
-    ) -> Result<Vec<u8>, BusError> {
-        let task_id = task_id.into();
-        for module in self.modules()? {
-            match module
-                .http_exec_eof(self, task_id.clone(), rest.clone())
-                .await
-            {
-                Ok(body) => return Ok(body),
-                Err(err) if err.code == "not_found" => continue,
-                Err(err) => return Err(err),
-            }
-        }
-        Err(BusError::not_found("http-gateway"))
-    }
-
-    pub async fn ws_gateway_open(
-        &self,
-        req: ws_gateway::WsOpen,
-    ) -> Result<BoxStream<'static, Result<String, BusError>>, BusError> {
-        for module in self.modules()? {
-            match module.ws_gateway_open(self, req.clone()).await {
-                Ok(stream) => return Ok(stream),
-                Err(err) if err.code == "not_found" => continue,
-                Err(err) => return Err(err),
-            }
-        }
-        Err(BusError::not_found("ws-gateway"))
-    }
-
-    pub async fn ws_gateway_inbound(
+    pub async fn ws_listener_message(
         &self,
         conn_id: impl Into<String>,
         text: impl Into<String>,
@@ -1666,7 +1646,7 @@ impl Bus {
         let text = text.into();
         for module in self.modules()? {
             match module
-                .ws_gateway_inbound(self, conn_id.clone(), text.clone())
+                .ws_listener_message(self, conn_id.clone(), text.clone())
                 .await
             {
                 Ok(()) => return Ok(()),
@@ -1674,32 +1654,39 @@ impl Bus {
                 Err(err) => return Err(err),
             }
         }
-        Err(BusError::not_found("ws-gateway"))
+        Err(BusError::not_found("ws-listener"))
     }
 
-    pub async fn ws_gateway_close(&self, conn_id: impl Into<String>) -> Result<(), BusError> {
+    pub async fn ws_listener_close(
+        &self,
+        conn_id: impl Into<String>,
+        reason: Option<String>,
+    ) -> Result<(), BusError> {
         let conn_id = conn_id.into();
         for module in self.modules()? {
-            match module.ws_gateway_close(self, conn_id.clone()).await {
+            match module
+                .ws_listener_close(self, conn_id.clone(), reason.clone())
+                .await
+            {
                 Ok(()) => return Ok(()),
                 Err(err) if err.code == "not_found" => continue,
                 Err(err) => return Err(err),
             }
         }
-        Err(BusError::not_found("ws-gateway"))
+        Err(BusError::not_found("ws-listener"))
     }
 }
 
 mod host {
     use super::*;
     use bindings::ride::kernel::types::BusError as TypedBusError;
-    use bindings::ride::kernel::ui::ResourceSnapshot as TypedResourceSnapshot;
-    use bindings::ride::kernel::{process, sys, ws};
+    use bindings::ride::kernel::{process, sys};
     use std::pin::Pin;
     use std::task::{Context, Poll};
     use wasmtime::component::{
-        Accessor, Component, Destination, HasSelf, Instance, Linker, ResourceTable, Source,
-        StreamConsumer, StreamProducer, StreamReader, StreamResult, TaskGroupHook, TaskGroupId,
+        Accessor, Component, Destination, HasSelf, Instance, Linker, Resource, ResourceAny,
+        ResourceTable, Source, StreamConsumer, StreamProducer, StreamReader, StreamResult,
+        TaskGroupHook, TaskGroupId,
     };
     use wasmtime::{Config, Engine, Store, StoreContextMut};
     use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
@@ -1707,7 +1694,7 @@ mod host {
     pub mod bindings {
         wasmtime::component::bindgen!({
             path: "wit",
-            world: "kernel-host",
+            world: "kernel-module",
             exports: { default: async },
             additional_derives: [
                 PartialEq,
@@ -1723,15 +1710,16 @@ mod host {
         http_ctx: wasmtime_wasi_http::WasiHttpCtx,
         http_hooks: RideHttpHooks,
         group_tracker: Arc<std::sync::Mutex<Option<TaskGroupId>>>,
-        event_hops: Arc<std::sync::Mutex<HashMap<TaskGroupId, ActiveEventHop>>>,
+        onion_hops: Arc<std::sync::Mutex<HashMap<TaskGroupId, ActiveOnionHop>>>,
+        http_hops: Arc<std::sync::Mutex<HashMap<TaskGroupId, ActiveHttpHop>>>,
         bundle_ctx: BundleContext,
-        sampler: Arc<std::sync::Mutex<crate::host::ResourceSampler>>,
         ws: crate::host::WsHost,
+        ws_listener: Option<Arc<bindings::exports::ride::kernel::ws_listener::Guest>>,
         table: ResourceTable,
     }
 
     #[derive(Clone)]
-    struct ActiveEventHop {
+    struct ActiveOnionHop {
         chain_id: u64,
         next_step: usize,
         iface: String,
@@ -1739,9 +1727,17 @@ mod host {
         bus: Bus,
     }
 
+    #[derive(Clone)]
+    struct ActiveHttpHop {
+        chain_id: u64,
+        next_step: usize,
+        bus: Bus,
+    }
+
     struct TaskGroupTracker {
         current: Arc<std::sync::Mutex<Option<TaskGroupId>>>,
-        event_hops: Arc<std::sync::Mutex<HashMap<TaskGroupId, ActiveEventHop>>>,
+        onion_hops: Arc<std::sync::Mutex<HashMap<TaskGroupId, ActiveOnionHop>>>,
+        http_hops: Arc<std::sync::Mutex<HashMap<TaskGroupId, ActiveHttpHop>>>,
     }
 
     impl TaskGroupHook for TaskGroupTracker {
@@ -1764,7 +1760,11 @@ mod host {
         }
 
         fn handle_finish(&mut self, id: TaskGroupId) -> wasmtime::Result<()> {
-            self.event_hops
+            self.onion_hops
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
+            self.http_hops
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&id);
@@ -1772,9 +1772,9 @@ mod host {
         }
     }
 
-    fn write_event_results(slots: &mut [Val], values: Vec<Val>) -> wasmtime::Result<()> {
+    fn write_onion_results(slots: &mut [Val], values: Vec<Val>) -> wasmtime::Result<()> {
         if slots.len() != values.len() {
-            return Err(wasmtime::Error::msg("event result arity mismatch"));
+            return Err(wasmtime::Error::msg("onion result arity mismatch"));
         }
         for (slot, value) in slots.iter_mut().zip(values) {
             *slot = value;
@@ -1782,23 +1782,20 @@ mod host {
         Ok(())
     }
 
-    async fn dispatch_event(
+    async fn dispatch_onion(
         bus: Bus,
         iface: String,
         func: String,
-        shape: EventShape,
         params: Vec<Val>,
-        hop: Option<ActiveEventHop>,
+        hop: Option<ActiveOnionHop>,
     ) -> Result<Vec<Val>, BusError> {
         if let Some(hop) =
             hop.filter(|hop| wit_interface_matches(&hop.iface, &iface) && hop.func == func)
         {
-            bus.continue_event(hop.chain_id, hop.next_step, params)
+            bus.continue_onion(hop.chain_id, hop.next_step, params)
                 .await
-        } else if bus.has_event_listeners(&iface, &func) {
-            bus.invoke_event(&iface, &func, shape, params).await
         } else {
-            Ok(shape.default_output(&params))
+            bus.call_onion(&iface, &func, params).await
         }
     }
 
@@ -1902,14 +1899,17 @@ mod host {
             bus: Bus,
             bundle_ctx: BundleContext,
             group_tracker: Arc<std::sync::Mutex<Option<TaskGroupId>>>,
-            event_hops: Arc<std::sync::Mutex<HashMap<TaskGroupId, ActiveEventHop>>>,
+            onion_hops: Arc<std::sync::Mutex<HashMap<TaskGroupId, ActiveOnionHop>>>,
+            http_hops: Arc<std::sync::Mutex<HashMap<TaskGroupId, ActiveHttpHop>>>,
         ) -> Self {
             let http_hooks = RideHttpHooks {
                 allow_net: bundle_ctx.allows(DangerousPermission::HostNet),
                 client_auth: bundle_ctx.client_auth.clone(),
             };
-            let ws = crate::host::WsHost::new(bundle_ctx.client_auth.clone());
-            let sampler = Arc::new(std::sync::Mutex::new(crate::host::ResourceSampler::new()));
+            let takeover_paths = bundle_ctx
+                .allow_embedded_takeover
+                .then(|| bundle_ctx.paths.clone());
+            let ws = crate::host::WsHost::new(bundle_ctx.client_auth.clone(), takeover_paths);
             let mut builder = WasiCtxBuilder::new();
             builder
                 .allow_blocking_current_thread(true)
@@ -1955,69 +1955,23 @@ mod host {
                 http_ctx: wasmtime_wasi_http::WasiHttpCtx::new(),
                 http_hooks,
                 group_tracker,
-                event_hops,
+                onion_hops,
+                http_hops,
                 bundle_ctx,
-                sampler,
                 ws,
+                ws_listener: None,
                 table: ResourceTable::new(),
             }
         }
     }
 
     impl bindings::ride::kernel::types::Host for HostState {}
-    impl bindings::ride::kernel::ui::Host for HostState {}
     impl bindings::ride::kernel::sys::Host for HostState {}
     impl bindings::ride::kernel::process::Host for HostState {}
     impl bindings::ride::kernel::config_store::Host for HostState {}
-    impl bindings::ride::kernel::daemon_ctl::Host for HostState {}
     impl bindings::ride::kernel::ws::Host for HostState {}
 
-    fn typed_internal(message: impl Into<String>) -> TypedBusError {
-        TypedBusError {
-            code: "internal".into(),
-            message: message.into(),
-            status: None,
-            detail: None,
-        }
-    }
-
-    fn client_ok<T, R>(
-        result: wasmtime::Result<T>,
-        reply: fn(T) -> R,
-        module_name: &str,
-    ) -> Result<R, BusError> {
-        result
-            .map(reply)
-            .map_err(|err| BusError::trapped(module_name, err.to_string()))
-    }
-
-    fn client_inner<T, R>(
-        result: wasmtime::Result<Result<T, BusError>>,
-        reply: fn(T) -> R,
-        module_name: &str,
-    ) -> Result<R, BusError> {
-        match result {
-            Ok(Ok(value)) => Ok(reply(value)),
-            Ok(Err(err)) => Err(err),
-            Err(err) => Err(BusError::trapped(module_name, err.to_string())),
-        }
-    }
-
     impl<T: 'static> bindings::ride::kernel::sys::HostWithStore<T> for HasSelf<HostState> {
-        async fn sleep(_accessor: &Accessor<T, Self>, ms: u64) {
-            if ms > 0 {
-                tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
-            }
-        }
-
-        async fn info(accessor: &Accessor<T, Self>) -> TypedResourceSnapshot {
-            accessor.with(|mut access| access.get().sampler.lock().expect("sampler lock").refresh())
-        }
-
-        async fn machine_code(_accessor: &Accessor<T, Self>) -> String {
-            crate::host::host_machine_code()
-        }
-
         async fn env(accessor: &Accessor<T, Self>) -> sys::SysEnv {
             let host_env = accessor
                 .with(|mut access| access.get().bundle_ctx.allows(DangerousPermission::HostEnv));
@@ -2139,57 +2093,196 @@ mod host {
         }
     }
 
-    impl<T: 'static> bindings::ride::kernel::daemon_ctl::HostWithStore<T> for HasSelf<HostState> {
-        async fn embedded(
-            accessor: &Accessor<T, Self>,
-            home: Option<String>,
-        ) -> Result<String, TypedBusError> {
-            let default = accessor.with(|mut access| access.get().bundle_ctx.paths.clone());
-            let paths = home.map(crate::host::RidePaths::new).unwrap_or(default);
-            crate::host::Daemon::embedded_in(&paths)
-                .await
-                .map_err(Into::into)
-        }
-
-        async fn running_url(accessor: &Accessor<T, Self>, home: Option<String>) -> Option<String> {
-            let default = accessor.with(|mut access| access.get().bundle_ctx.paths.clone());
-            let paths = home.map(crate::host::RidePaths::new).unwrap_or(default);
-            crate::host::Daemon::running_url(&paths)
-        }
-    }
-
-    impl<T: 'static> bindings::ride::kernel::ws::HostWithStore<T> for HasSelf<HostState> {
-        async fn open(
-            accessor: &Accessor<T, Self>,
-            req: ws::WsConnect,
-        ) -> Result<StreamReader<ws::WsEvent>, TypedBusError> {
-            let ws = accessor.with(|mut access| access.get().ws.clone());
-            let stream = ws.open(req).await?;
-            accessor
-                .with(|mut access| {
-                    StreamReader::new(
-                        &mut access,
-                        TypedProducer {
-                            stream,
-                            on_error: Some(ws::WsEvent::Closed("socket closed".into())),
-                        },
-                    )
-                })
-                .map_err(|err| typed_internal(err.to_string()))
-        }
-
+    impl<T: 'static + Send> bindings::ride::kernel::ws::HostWithStore<T> for HasSelf<HostState> {
         async fn send(
             accessor: &Accessor<T, Self>,
-            ws_id: String,
+            conn_id: String,
             text: String,
         ) -> Result<(), TypedBusError> {
             let ws = accessor.with(|mut access| access.get().ws.clone());
-            ws.send(&ws_id, text)
+            ws.send(&conn_id, text).map_err(|err| typed_error(err))
         }
 
-        async fn close(accessor: &Accessor<T, Self>, ws_id: String) -> Result<(), TypedBusError> {
+        async fn watch(
+            accessor: &Accessor<T, Self>,
+            conn_id: String,
+            path: String,
+            headers: Vec<(String, String)>,
+        ) -> Result<(), TypedBusError> {
+            let (ws, listener) = accessor.with(|mut access| {
+                let state = access.get();
+                (state.ws.clone(), state.ws_listener.clone())
+            });
+            let Some(listener) = listener else {
+                return Err(typed_internal("module does not export ws-listener"));
+            };
+            let conn = ws_listener::WsConnection {
+                conn_id: conn_id.clone(),
+                path: path.clone(),
+                query: String::new(),
+                headers: headers.clone(),
+            };
+            let (mut inbound, _egress) = ws
+                .connect(&conn_id, &path, headers)
+                .await
+                .map_err(typed_error)?;
+            let id = conn_id.clone();
+            let _ = accessor.spawn(async move |acc| {
+                let _ = listener.call_on_open(acc, conn).await;
+                while let Some(item) = inbound.next().await {
+                    match item {
+                        Ok(text) => {
+                            let _ = listener.call_on_message(acc, id.clone(), text).await;
+                        }
+                        Err(err) => {
+                            let _ = listener.call_on_close(acc, id.clone(), Some(err)).await;
+                            ws.close(&id);
+                            return Ok(());
+                        }
+                    }
+                }
+                let _ = listener.call_on_close(acc, id.clone(), None).await;
+                ws.close(&id);
+                Ok(())
+            });
+            Ok(())
+        }
+
+        async fn unwatch(accessor: &Accessor<T, Self>, conn_id: String) {
             let ws = accessor.with(|mut access| access.get().ws.clone());
-            ws.close(&ws_id)
+            let _ = ws.close(&conn_id);
+        }
+    }
+
+    fn typed_error(err: BusError) -> TypedBusError {
+        TypedBusError {
+            code: err.code,
+            message: err.message,
+            status: err.status,
+            detail: err.detail,
+        }
+    }
+
+    fn typed_internal(message: impl Into<String>) -> TypedBusError {
+        TypedBusError {
+            code: "internal".into(),
+            message: message.into(),
+            status: None,
+            detail: None,
+        }
+    }
+
+    async fn call_http(
+        accessor: &Accessor<HostState>,
+        instance: &Instance,
+        schema: &OnionSchema,
+        module_name: &str,
+        bus: &Bus,
+        req: http::Request<axum::body::Body>,
+        chain_id: u64,
+        next_step: usize,
+    ) -> Result<http::Response<axum::body::Body>, BusError> {
+        use http_body_util::BodyExt as _;
+        let index = schema.http_index.ok_or_else(|| {
+            BusError::internal(format!(
+                "module `{module_name}` has no `wasi:http/handler.handle` export"
+            ))
+        })?;
+        let func = accessor
+            .with(|mut store| instance.get_func(&mut store, index))
+            .ok_or_else(|| {
+                BusError::internal(format!(
+                    "module `{module_name}` `wasi:http/handler.handle` is not callable"
+                ))
+            })?;
+        let (parts, body) = req.into_parts();
+        let body = body
+            .map_err(|err| {
+                wasmtime_wasi_http::Error::Connect(std::io::Error::other(err.to_string()))
+            })
+            .boxed_unsync();
+        let req = http::Request::from_parts(parts, body);
+        let (wasi_req, io) = accessor.with(|mut access| {
+            wasmtime_wasi_http::p3::Request::from_http(&mut access.get().http_hooks, req)
+        });
+        let _ = wasm_executor().spawn(io);
+        let request = accessor
+            .with(|mut access| {
+                let resource = access
+                    .get()
+                    .table
+                    .push(wasi_req)
+                    .map_err(|err| wasmtime::Error::msg(err.to_string()))?;
+                ResourceAny::try_from_resource(resource, &mut access)
+            })
+            .map_err(|err| BusError::trapped(module_name, err.to_string()))?;
+        let params = vec![Val::Resource(request)];
+        let mut results = vec![Val::Result(Ok(None))];
+        let call = accessor
+            .with(|mut store| func.start_call_concurrent(&mut store, &params, &mut results))
+            .map_err(|err| BusError::trapped(module_name, err.to_string()))?;
+        let group = call.group();
+        accessor.with(|mut access| {
+            access
+                .get()
+                .http_hops
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(
+                    group,
+                    ActiveHttpHop {
+                        chain_id,
+                        next_step,
+                        bus: bus.clone(),
+                    },
+                );
+        });
+        let finished = func.finish_call_concurrent(accessor, call).await;
+        accessor.with(|mut access| {
+            access
+                .get()
+                .http_hops
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&group);
+        });
+        finished.map_err(|err| BusError::trapped(module_name, err.to_string()))?;
+        let Some(Val::Result(Ok(Some(value)))) = results.into_iter().next() else {
+            return Err(BusError::new(
+                "http",
+                format!("module `{module_name}` `wasi:http/handler.handle` answered an error"),
+            ));
+        };
+        let Val::Resource(response) = *value else {
+            return Err(BusError::new(
+                "http",
+                format!("module `{module_name}` `wasi:http/handler.handle` returned no response"),
+            ));
+        };
+        accessor
+            .with(|mut access| {
+                let resource = Resource::<wasmtime_wasi_http::p3::Response>::try_from_resource_any(
+                    response,
+                    &mut access,
+                )?;
+                let wasi = access.get().table.delete(resource)?;
+                wasi.into_http(&mut access, async {
+                    Ok::<(), wasmtime_wasi_http::Error>(())
+                })
+            })
+            .map_err(|err| BusError::internal(err.to_string()))
+            .map(|resp| resp.map(axum::body::Body::new))
+    }
+
+    fn export_inner<T, R>(
+        result: wasmtime::Result<Result<T, BusError>>,
+        reply: fn(T) -> R,
+        module_name: &str,
+    ) -> Result<R, BusError> {
+        match result {
+            Ok(Ok(value)) => Ok(reply(value)),
+            Ok(Err(err)) => Err(err),
+            Err(err) => Err(BusError::trapped(module_name, err.to_string())),
         }
     }
 
@@ -2229,8 +2322,8 @@ mod host {
         }
     }
 
-    struct ChannelConsumer<T> {
-        tx: UnboundedSender<T>,
+    pub(crate) struct ChannelConsumer<T> {
+        pub(crate) tx: UnboundedSender<T>,
     }
 
     impl<T: wasmtime::component::Lift + Send + Sync + 'static> StreamConsumer<HostState>
@@ -2337,13 +2430,13 @@ mod host {
                     comp
                 }
             };
-            let schema = event_schema(&component, &self.engine, &manifest)?;
+            let schema = onion_schema(&component, &self.engine, &manifest)?;
             Ok(WasmModule {
                 runtime: self.clone(),
                 component,
                 manifest,
                 bundle_ctx,
-                event_schema: Arc::new(schema),
+                onion_schema: Arc::new(schema),
                 actor: std::sync::Mutex::new(None),
             })
         }
@@ -2432,14 +2525,109 @@ mod host {
             component: &Component,
             bus: Bus,
             bundle_ctx: &BundleContext,
-            schema: &EventSchema,
+            schema: &OnionSchema,
             accepts: &[String],
+            phase: ModulePhase,
         ) -> Result<(Store<HostState>, Instance, LoadedExports), String> {
-            let mut linker = Linker::new(&self.engine);
+            let mut linker = Linker::<HostState>::new(&self.engine);
             wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(|err| err.to_string())?;
             wasmtime_wasi::p3::add_to_linker(&mut linker).map_err(|err| err.to_string())?;
             wasmtime_wasi_http::p3::add_to_linker(&mut linker).map_err(|err| err.to_string())?;
-            bindings::KernelHost::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
+            if schema.imports_wasi_http_handler && phase != ModulePhase::Core {
+                let mut instance = linker
+                    .instance("wasi:http/handler@0.3.0")
+                    .map_err(|err| err.to_string())?;
+                instance
+                    .func_new_concurrent("handle", move |accessor, _func_ty, params, results| {
+                        let params = params.to_vec();
+                        Box::pin(async move {
+                            let hop = accessor.with(|mut access| {
+                                let current = *access
+                                    .get()
+                                    .group_tracker
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner());
+                                current.and_then(|group| {
+                                    access
+                                        .get()
+                                        .http_hops
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .get(&group)
+                                        .cloned()
+                                })
+                            });
+                            let Some(hop) = hop else {
+                                return Err(wasmtime::Error::msg(
+                                    "`wasi:http/handler.handle` called outside an onion hop",
+                                ));
+                            };
+                            let Some(Val::Resource(request)) = params.into_iter().next() else {
+                                return Err(wasmtime::Error::msg(
+                                    "`wasi:http/handler.handle` received no request",
+                                ));
+                            };
+                            let req = accessor
+                                .with(|mut access| {
+                                    let resource = Resource::<
+                                            wasmtime_wasi_http::p3::Request,
+                                        >::try_from_resource_any(
+                                            request, &mut access,
+                                        )?;
+                                    let wasi = access.get().table.delete(resource)?;
+                                    let (req, _options) = wasi.into_http(&mut access, async {
+                                        Ok::<(), wasmtime_wasi_http::Error>(())
+                                    })?;
+                                    Ok::<_, wasmtime::Error>(req.map(axum::body::Body::new))
+                                })
+                                .map_err(|err| {
+                                    wasmtime::Error::msg(format!(
+                                        "`wasi:http/handler.handle` request: {err}"
+                                    ))
+                                })?;
+                            let resp = hop
+                                .bus
+                                .continue_http(hop.chain_id, hop.next_step, req)
+                                .await
+                                .map_err(|err| wasmtime::Error::msg(err.message))?;
+                            use http_body_util::BodyExt as _;
+                            let (parts, body) = resp.into_parts();
+                            let body = body
+                                .map_err(|err| {
+                                    wasmtime_wasi_http::Error::Connect(std::io::Error::other(
+                                        err.to_string(),
+                                    ))
+                                })
+                                .boxed_unsync();
+                            let resp = http::Response::from_parts(parts, body);
+                            let (wasi, io) = accessor.with(|mut access| {
+                                wasmtime_wasi_http::p3::Response::from_http(
+                                    &mut access.get().http_hooks,
+                                    resp,
+                                )
+                            });
+                            let _ = wasm_executor().spawn(io);
+                            let response = accessor
+                                .with(|mut access| {
+                                    let resource = access
+                                        .get()
+                                        .table
+                                        .push(wasi)
+                                        .map_err(|err| wasmtime::Error::msg(err.to_string()))?;
+                                    ResourceAny::try_from_resource(resource, &mut access)
+                                })
+                                .map_err(|err| {
+                                    wasmtime::Error::msg(format!(
+                                        "`wasi:http/handler.handle` response: {err}"
+                                    ))
+                                })?;
+                            results[0] = Val::Result(Ok(Some(Box::new(Val::Resource(response)))));
+                            Ok(())
+                        })
+                    })
+                    .map_err(|err| err.to_string())?;
+            }
+            bindings::KernelModule::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
                 .map_err(|err| err.to_string())?;
             for type_iface in &schema.type_imports {
                 let _ = linker.instance(type_iface).map_err(|err| err.to_string())?;
@@ -2451,7 +2639,6 @@ mod host {
                 for function in &interface.functions {
                     let iface = interface.name.clone();
                     let func_name = function.name.clone();
-                    let shape = function.shape;
                     if function.is_async {
                         instance
                             .func_new_concurrent(
@@ -2472,7 +2659,7 @@ mod host {
                                         accessor.with(|mut access| {
                                             access
                                                 .get()
-                                                .event_hops
+                                                .onion_hops
                                                 .lock()
                                                 .unwrap_or_else(|e| e.into_inner())
                                                 .get(&group)
@@ -2484,12 +2671,11 @@ mod host {
                                             || accessor.with(|mut access| access.get().bus.clone()),
                                         );
                                     Box::pin(async move {
-                                        let out = dispatch_event(
-                                            bus, iface, func_name, shape, params, hop,
-                                        )
-                                        .await
-                                        .map_err(|err| wasmtime::Error::msg(err.message))?;
-                                        write_event_results(results, out)
+                                        let out =
+                                            dispatch_onion(bus, iface, func_name, params, hop)
+                                                .await
+                                                .map_err(|err| wasmtime::Error::msg(err.message))?;
+                                        write_onion_results(results, out)
                                     })
                                 },
                             )
@@ -2511,7 +2697,7 @@ mod host {
                                     let hop = current.and_then(|group| {
                                         store
                                             .data()
-                                            .event_hops
+                                            .onion_hops
                                             .lock()
                                             .unwrap_or_else(|e| e.into_inner())
                                             .get(&group)
@@ -2522,12 +2708,11 @@ mod host {
                                         .map(|hop| hop.bus.clone())
                                         .unwrap_or_else(|| store.data().bus.clone());
                                     Box::new(async move {
-                                        let out = dispatch_event(
-                                            bus, iface, func_name, shape, params, hop,
-                                        )
-                                        .await
-                                        .map_err(|err| wasmtime::Error::msg(err.message))?;
-                                        write_event_results(results, out)
+                                        let out =
+                                            dispatch_onion(bus, iface, func_name, params, hop)
+                                                .await
+                                                .map_err(|err| wasmtime::Error::msg(err.message))?;
+                                        write_onion_results(results, out)
                                     })
                                 },
                             )
@@ -2536,14 +2721,22 @@ mod host {
                 }
             }
             let tracker = Arc::new(std::sync::Mutex::new(None));
-            let event_hops = Arc::new(std::sync::Mutex::new(HashMap::new()));
+            let onion_hops = Arc::new(std::sync::Mutex::new(HashMap::new()));
+            let http_hops = Arc::new(std::sync::Mutex::new(HashMap::new()));
             let mut store = Store::new(
                 &self.engine,
-                HostState::new(bus, bundle_ctx.clone(), tracker.clone(), event_hops.clone()),
+                HostState::new(
+                    bus,
+                    bundle_ctx.clone(),
+                    tracker.clone(),
+                    onion_hops.clone(),
+                    http_hops.clone(),
+                ),
             );
             store.task_group_hook(TaskGroupTracker {
                 current: tracker,
-                event_hops,
+                onion_hops,
+                http_hops,
             });
             let instance = linker
                 .instantiate_async(&mut store, component)
@@ -2555,124 +2748,56 @@ mod host {
                     .iter()
                     .any(|accept| wit_interface_matches(accept, iface))
             };
-            let client = declared("ride:kernel/client@0.1.0")
+            let ws_listener = declared("ride:kernel/ws-listener@0.1.0")
                 .then(|| {
-                    bindings::exports::ride::kernel::client::GuestIndices::new(&pre)
+                    bindings::exports::ride::kernel::ws_listener::GuestIndices::new(&pre)
                         .ok()
                         .and_then(|indices| indices.load(&mut store, &instance).ok())
                 })
                 .flatten();
-            let workspace = declared("ride:kernel/workspace@0.1.0")
-                .then(|| {
-                    bindings::exports::ride::kernel::workspace::GuestIndices::new(&pre)
-                        .ok()
-                        .and_then(|indices| indices.load(&mut store, &instance).ok())
-                })
-                .flatten();
-            let http_gateway = declared("ride:kernel/http-gateway@0.1.0")
-                .then(|| {
-                    bindings::exports::ride::kernel::http_gateway::GuestIndices::new(&pre)
-                        .ok()
-                        .and_then(|indices| indices.load(&mut store, &instance).ok())
-                })
-                .flatten();
-            let ws_gateway = declared("ride:kernel/ws-gateway@0.1.0")
-                .then(|| {
-                    bindings::exports::ride::kernel::ws_gateway::GuestIndices::new(&pre)
-                        .ok()
-                        .and_then(|indices| indices.load(&mut store, &instance).ok())
-                })
-                .flatten();
-            let task = declared("ride:kernel/task@0.1.0")
-                .then(|| {
-                    bindings::exports::ride::kernel::task::GuestIndices::new(&pre)
-                        .ok()
-                        .and_then(|indices| indices.load(&mut store, &instance).ok())
-                })
-                .flatten();
-            Ok((
-                store,
-                instance,
-                LoadedExports {
-                    client,
-                    workspace,
-                    http_gateway,
-                    ws_gateway,
-                    task,
-                },
-            ))
+            let listener = ws_listener.clone().map(Arc::new);
+            store.data_mut().ws_listener = listener;
+            Ok((store, instance, LoadedExports { ws_listener }))
         }
     }
     struct LoadedExports {
-        client: Option<bindings::exports::ride::kernel::client::Guest>,
-        workspace: Option<bindings::exports::ride::kernel::workspace::Guest>,
-        http_gateway: Option<bindings::exports::ride::kernel::http_gateway::Guest>,
-        ws_gateway: Option<bindings::exports::ride::kernel::ws_gateway::Guest>,
-        task: Option<bindings::exports::ride::kernel::task::Guest>,
+        ws_listener: Option<bindings::exports::ride::kernel::ws_listener::Guest>,
     }
 
     enum WasmCommand {
         InvokeEvent {
             bus: Bus,
-            invocation: EventInvocation,
+            invocation: OnionInvocation,
             reply: tokio::sync::oneshot::Sender<Result<Vec<Val>, BusError>>,
         },
-        Client {
-            call: ClientCall,
-            reply: tokio::sync::oneshot::Sender<Result<ClientReply, BusError>>,
+        WithInstance {
+            task: InstanceTask,
+            reply: tokio::sync::oneshot::Sender<Result<Box<dyn std::any::Any + Send>, BusError>>,
         },
-        ClientWatch {
-            reply: tokio::sync::oneshot::Sender<
-                Result<BoxStream<'static, Result<client::WatchEvent, BusError>>, BusError>,
-            >,
+        Http {
+            bus: Bus,
+            req: http::Request<axum::body::Body>,
+            chain_id: u64,
+            next_step: usize,
+            reply: tokio::sync::oneshot::Sender<Result<http::Response<axum::body::Body>, BusError>>,
         },
-        ClientWatchRow {
-            agent_id: String,
-            index: u64,
-            reply: tokio::sync::oneshot::Sender<Result<BoxStream<'static, ()>, BusError>>,
-        },
-        ClientAgents {
-            reply: tokio::sync::oneshot::Sender<
-                Result<BoxStream<'static, Result<String, BusError>>, BusError>,
-            >,
-        },
-        ClientPrompts {
-            agent_id: String,
-            reply: tokio::sync::oneshot::Sender<
-                Result<BoxStream<'static, Result<String, BusError>>, BusError>,
-            >,
-        },
-        WorkspaceOpen {
-            init: workspace::WorkspaceInit,
+        AttachWs {
+            conn_id: String,
+            sender: mpsc::Sender<String>,
             reply: tokio::sync::oneshot::Sender<Result<(), BusError>>,
         },
-        HttpHandle {
-            req: http_gateway::HttpRequest,
-            reply: tokio::sync::oneshot::Sender<Result<http_gateway::HttpResponse, BusError>>,
+        WsOpen {
+            conn: ws_listener::WsConnection,
+            reply: tokio::sync::oneshot::Sender<Result<(), BusError>>,
         },
-        HttpExecLine {
-            task_id: String,
-            line: Vec<u8>,
-            reply: tokio::sync::oneshot::Sender<Result<http_gateway::ExecStep, BusError>>,
-        },
-        HttpExecEof {
-            task_id: String,
-            rest: Vec<u8>,
-            reply: tokio::sync::oneshot::Sender<Result<Vec<u8>, BusError>>,
-        },
-        WsGatewayOpen {
-            req: ws_gateway::WsOpen,
-            reply: tokio::sync::oneshot::Sender<
-                Result<BoxStream<'static, Result<String, BusError>>, BusError>,
-            >,
-        },
-        WsGatewayInbound {
+        WsMessage {
             conn_id: String,
             text: String,
             reply: tokio::sync::oneshot::Sender<Result<(), BusError>>,
         },
-        WsGatewayClose {
+        WsClose {
             conn_id: String,
+            reason: Option<String>,
             reply: tokio::sync::oneshot::Sender<Result<(), BusError>>,
         },
     }
@@ -2697,7 +2822,7 @@ mod host {
         component: Component,
         manifest: ModuleManifest,
         bundle_ctx: BundleContext,
-        event_schema: Arc<EventSchema>,
+        onion_schema: Arc<OnionSchema>,
         actor: std::sync::Mutex<Option<ActorHandle>>,
     }
 
@@ -2727,85 +2852,50 @@ mod host {
             let init_bus = bus.clone();
             let module_name = self.manifest.name.clone();
             let bundle_ctx = self.bundle_ctx.clone();
-            let schema = self.event_schema.clone();
+            let schema = self.onion_schema.clone();
             let accepts = self.manifest.accepts.clone();
+            let phase = self.manifest.phase;
             let abort = wasm_executor()
                 .spawn(async move {
                     let (mut store, instance, exports) = match runtime
-                        .instantiate(&component, init_bus, &bundle_ctx, &schema, &accepts)
+                        .instantiate(&component, init_bus, &bundle_ctx, &schema, &accepts, phase)
                         .await
                     {
                         Ok(value) => value,
                         Err(err) => {
                             while let Some(cmd) = rx.recv().await {
                                 match cmd {
-                                    WasmCommand::Client { reply, .. } => {
+                                    WasmCommand::WithInstance { reply, .. } => {
                                         let _ = reply.send(Err(BusError::trapped(
                                             &module_name,
                                             err.clone(),
                                         )));
                                     }
-                                    WasmCommand::ClientWatch { reply } => {
+                                    WasmCommand::Http { reply, .. } => {
                                         let _ = reply.send(Err(BusError::trapped(
                                             &module_name,
                                             err.clone(),
                                         )));
                                     }
-                                    WasmCommand::ClientWatchRow { reply, .. } => {
+                                    WasmCommand::AttachWs { reply, .. } => {
                                         let _ = reply.send(Err(BusError::trapped(
                                             &module_name,
                                             err.clone(),
                                         )));
                                     }
-                                    WasmCommand::ClientAgents { reply } => {
+                                    WasmCommand::WsOpen { reply, .. } => {
                                         let _ = reply.send(Err(BusError::trapped(
                                             &module_name,
                                             err.clone(),
                                         )));
                                     }
-                                    WasmCommand::ClientPrompts { reply, .. } => {
+                                    WasmCommand::WsMessage { reply, .. } => {
                                         let _ = reply.send(Err(BusError::trapped(
                                             &module_name,
                                             err.clone(),
                                         )));
                                     }
-                                    WasmCommand::WorkspaceOpen { reply, .. } => {
-                                        let _ = reply.send(Err(BusError::trapped(
-                                            &module_name,
-                                            err.clone(),
-                                        )));
-                                    }
-                                    WasmCommand::HttpHandle { reply, .. } => {
-                                        let _ = reply.send(Err(BusError::trapped(
-                                            &module_name,
-                                            err.clone(),
-                                        )));
-                                    }
-                                    WasmCommand::HttpExecLine { reply, .. } => {
-                                        let _ = reply.send(Err(BusError::trapped(
-                                            &module_name,
-                                            err.clone(),
-                                        )));
-                                    }
-                                    WasmCommand::HttpExecEof { reply, .. } => {
-                                        let _ = reply.send(Err(BusError::trapped(
-                                            &module_name,
-                                            err.clone(),
-                                        )));
-                                    }
-                                    WasmCommand::WsGatewayOpen { reply, .. } => {
-                                        let _ = reply.send(Err(BusError::trapped(
-                                            &module_name,
-                                            err.clone(),
-                                        )));
-                                    }
-                                    WasmCommand::WsGatewayInbound { reply, .. } => {
-                                        let _ = reply.send(Err(BusError::trapped(
-                                            &module_name,
-                                            err.clone(),
-                                        )));
-                                    }
-                                    WasmCommand::WsGatewayClose { reply, .. } => {
+                                    WasmCommand::WsClose { reply, .. } => {
                                         let _ = reply.send(Err(BusError::trapped(
                                             &module_name,
                                             err.clone(),
@@ -2823,360 +2913,66 @@ mod host {
                         }
                     };
                     let instance = Arc::new(instance);
-                    let client = exports.client.map(Arc::new);
-                    let workspace = exports.workspace.map(Arc::new);
-                    let http_gateway = exports.http_gateway.map(Arc::new);
-                    let ws_gateway = exports.ws_gateway.map(Arc::new);
-                    let task = exports.task.map(Arc::new);
+                    let listener = exports.ws_listener.map(Arc::new);
                     let _ = store
                         .run_concurrent(async move |accessor| {
-                            if let Some(task) = &task {
-                                let task = task.clone();
-                                let _ = accessor.spawn(async move |acc| {
-                                    let _ = task.call_pump(acc).await;
-                                    Ok(())
-                                });
-                            }
                             while let Some(cmd) = rx.recv().await {
                                 match cmd {
-                                    WasmCommand::Client { call, reply } => {
-                                        let Some(client) = client.clone() else {
-                                            let _ = reply.send(Err(BusError::not_found("client")));
-                                            continue;
-                                        };
-                                        let module_name = module_name.clone();
+                                    WasmCommand::WithInstance { task, reply } => {
+                                        let instance = instance.clone();
                                         let _ = accessor.spawn(async move |acc| {
-                                            let res = match call {
-                                                ClientCall::Meta => client_ok(
-                                                    client.call_meta(acc).await,
-                                                    ClientReply::Meta,
-                                                    &module_name,
-                                                ),
-                                                ClientCall::MenuMatching(input) => client_ok(
-                                                    client.call_menu_matching(acc, input).await,
-                                                    ClientReply::MenuMatching,
-                                                    &module_name,
-                                                ),
-                                                ClientCall::ResolveSlash(line, selected) => {
-                                                    client_ok(
-                                                        client
-                                                            .call_resolve_slash(acc, line, selected)
-                                                            .await,
-                                                        ClientReply::ResolveSlash,
-                                                        &module_name,
-                                                    )
-                                                }
-                                                ClientCall::ConfigIssues(raw) => client_inner(
-                                                    client.call_config_issues(acc, raw).await,
-                                                    ClientReply::ConfigIssues,
-                                                    &module_name,
-                                                ),
-                                                ClientCall::IsSafeRelative(path) => client_ok(
-                                                    client.call_is_safe_relative(acc, path).await,
-                                                    ClientReply::IsSafeRelative,
-                                                    &module_name,
-                                                ),
-                                                ClientCall::TokenCount(n) => client_ok(
-                                                    client.call_token_count(acc, n).await,
-                                                    ClientReply::TokenCount,
-                                                    &module_name,
-                                                ),
-                                                ClientCall::ContentPath(bytes) => client_ok(
-                                                    client.call_content_path(acc, bytes).await,
-                                                    ClientReply::ContentPath,
-                                                    &module_name,
-                                                ),
-                                                ClientCall::FixtureCreate(spec) => client_inner(
-                                                    client.call_fixture_create(acc, spec).await,
-                                                    ClientReply::FixtureCreate,
-                                                    &module_name,
-                                                ),
-                                                ClientCall::FixtureSetState(doc_id, state) => {
-                                                    client_inner(
-                                                        client
-                                                            .call_fixture_set_state(
-                                                                acc, doc_id, state,
-                                                            )
-                                                            .await,
-                                                        ClientReply::FixtureSetState,
-                                                        &module_name,
-                                                    )
-                                                }
-                                                ClientCall::FixtureSlotAt(doc_id, index) => {
-                                                    client_ok(
-                                                        client
-                                                            .call_fixture_slot_at(
-                                                                acc, doc_id, index,
-                                                            )
-                                                            .await,
-                                                        ClientReply::FixtureSlotAt,
-                                                        &module_name,
-                                                    )
-                                                }
-                                                ClientCall::Init(init) => client_inner(
-                                                    client.call_init(acc, init).await,
-                                                    ClientReply::Init,
-                                                    &module_name,
-                                                ),
-                                                ClientCall::Select(agent) => client_inner(
-                                                    client.call_select(acc, agent).await,
-                                                    |()| ClientReply::Unit,
-                                                    &module_name,
-                                                ),
-                                                ClientCall::Unselect => client_inner(
-                                                    client.call_unselect(acc).await,
-                                                    |()| ClientReply::Unit,
-                                                    &module_name,
-                                                ),
-                                                ClientCall::Rescreen(agent) => client_inner(
-                                                    client.call_rescreen(acc, agent).await,
-                                                    |()| ClientReply::Unit,
-                                                    &module_name,
-                                                ),
-                                                ClientCall::RefreshPending(agent) => client_inner(
-                                                    client.call_refresh_pending(acc, agent).await,
-                                                    |()| ClientReply::Unit,
-                                                    &module_name,
-                                                ),
-                                                ClientCall::SlotAt(agent, index) => client_inner(
-                                                    client.call_slot_at(acc, agent, index).await,
-                                                    ClientReply::SlotAt,
-                                                    &module_name,
-                                                ),
-                                                ClientCall::MediaSize(context, path) => {
-                                                    client_inner(
-                                                        client
-                                                            .call_media_size(acc, context, path)
-                                                            .await,
-                                                        ClientReply::MediaSize,
-                                                        &module_name,
-                                                    )
-                                                }
-                                                ClientCall::MediaPath(context, path) => {
-                                                    client_inner(
-                                                        client
-                                                            .call_media_path(acc, context, path)
-                                                            .await,
-                                                        ClientReply::MediaPath,
-                                                        &module_name,
-                                                    )
-                                                }
-                                                ClientCall::MediaRead(context, path) => {
-                                                    client_inner(
-                                                        client
-                                                            .call_media_read(acc, context, path)
-                                                            .await,
-                                                        ClientReply::MediaRead,
-                                                        &module_name,
-                                                    )
-                                                }
-                                                ClientCall::ExportAgent(agent) => client_inner(
-                                                    client.call_export_agent(acc, agent).await,
-                                                    ClientReply::ExportAgent,
-                                                    &module_name,
-                                                ),
-                                                ClientCall::ImportBundle(bytes) => client_inner(
-                                                    client.call_import_bundle(acc, bytes).await,
-                                                    ClientReply::ImportBundle,
-                                                    &module_name,
-                                                ),
-                                                ClientCall::PromptsApply(agent, update) => {
-                                                    client_inner(
-                                                        client
-                                                            .call_prompts_apply(acc, agent, update)
-                                                            .await,
-                                                        |()| ClientReply::Unit,
-                                                        &module_name,
-                                                    )
-                                                }
-                                                ClientCall::Command(command) => client_inner(
-                                                    client.call_command(acc, command).await,
-                                                    ClientReply::Command,
-                                                    &module_name,
-                                                ),
-                                            };
-                                            let _ = reply.send(res);
+                                            let out = task(acc, &instance).await;
+                                            let _ = reply.send(out);
                                             Ok(())
                                         });
                                     }
-                                    WasmCommand::ClientWatch { reply } => {
-                                        let Some(client) = client.clone() else {
-                                            let _ = reply.send(Err(BusError::not_found("client")));
-                                            continue;
-                                        };
-                                        let module_name = module_name.clone();
-                                        let _ = accessor.spawn(async move |acc| {
-                                            let res = match client.call_watch(acc).await {
-                                                Ok(Ok(reader)) => {
-                                                    let (tx, rx) = mpsc::unbounded_channel();
-                                                    match acc.with(|mut access| {
-                                                        reader.pipe(
-                                                            &mut access,
-                                                            ChannelConsumer { tx },
-                                                        )
-                                                    }) {
-                                                        Ok(()) => Ok(stream::unfold(
-                                                            rx,
-                                                            |mut rx| async move {
-                                                                rx.recv()
-                                                                    .await
-                                                                    .map(|item| (item, rx))
-                                                            },
-                                                        )
-                                                        .boxed()),
-                                                        Err(err) => {
-                                                            Err(BusError::internal(err.to_string()))
-                                                        }
-                                                    }
-                                                }
-                                                Ok(Err(err)) => Err(err),
-                                                Err(err) => Err(BusError::trapped(
-                                                    &module_name,
-                                                    err.to_string(),
-                                                )),
-                                            };
-                                            let _ = reply.send(res);
-                                            Ok(())
-                                        });
-                                    }
-                                    WasmCommand::ClientWatchRow {
-                                        agent_id,
-                                        index,
+                                    WasmCommand::Http {
+                                        bus,
+                                        req,
+                                        chain_id,
+                                        next_step,
                                         reply,
                                     } => {
-                                        let Some(client) = client.clone() else {
-                                            let _ = reply.send(Err(BusError::not_found("client")));
-                                            continue;
-                                        };
+                                        let instance = instance.clone();
                                         let module_name = module_name.clone();
+                                        let schema = schema.clone();
                                         let _ = accessor.spawn(async move |acc| {
-                                            let res = match client
-                                                .call_watch_row(acc, agent_id, index)
-                                                .await
-                                            {
-                                                Ok(Ok(reader)) => {
-                                                    let (tx, rx) = mpsc::unbounded_channel();
-                                                    match acc.with(|mut access| {
-                                                        reader.pipe(
-                                                            &mut access,
-                                                            ChannelConsumer { tx },
-                                                        )
-                                                    }) {
-                                                        Ok(()) => Ok(stream::unfold(
-                                                            rx,
-                                                            |mut rx| async move {
-                                                                rx.recv().await.map(|_| ((), rx))
-                                                            },
-                                                        )
-                                                        .boxed()),
-                                                        Err(err) => {
-                                                            Err(BusError::internal(err.to_string()))
-                                                        }
-                                                    }
-                                                }
-                                                Ok(Err(err)) => Err(err),
-                                                Err(err) => Err(BusError::trapped(
-                                                    &module_name,
-                                                    err.to_string(),
-                                                )),
-                                            };
+                                            let res = call_http(
+                                                acc,
+                                                &instance,
+                                                &schema,
+                                                &module_name,
+                                                &bus,
+                                                req,
+                                                chain_id,
+                                                next_step,
+                                            )
+                                            .await;
                                             let _ = reply.send(res);
                                             Ok(())
                                         });
                                     }
-                                    WasmCommand::ClientAgents { reply } => {
-                                        let Some(client) = client.clone() else {
-                                            let _ = reply.send(Err(BusError::not_found("client")));
-                                            continue;
-                                        };
-                                        let module_name = module_name.clone();
-                                        let _ = accessor.spawn(async move |acc| {
-                                            let res = match client.call_agents_stream(acc).await {
-                                                Ok(Ok(reader)) => {
-                                                    let (tx, rx) = mpsc::unbounded_channel();
-                                                    match acc.with(|mut access| {
-                                                        reader.pipe(
-                                                            &mut access,
-                                                            ChannelConsumer { tx },
-                                                        )
-                                                    }) {
-                                                        Ok(()) => Ok(stream::unfold(
-                                                            rx,
-                                                            |mut rx| async move {
-                                                                rx.recv()
-                                                                    .await
-                                                                    .map(|item| (item, rx))
-                                                            },
-                                                        )
-                                                        .boxed()),
-                                                        Err(err) => {
-                                                            Err(BusError::internal(err.to_string()))
-                                                        }
-                                                    }
-                                                }
-                                                Ok(Err(err)) => Err(err),
-                                                Err(err) => Err(BusError::trapped(
-                                                    &module_name,
-                                                    err.to_string(),
-                                                )),
-                                            };
-                                            let _ = reply.send(res);
+                                    WasmCommand::AttachWs {
+                                        conn_id,
+                                        sender,
+                                        reply,
+                                    } => {
+                                        let res = accessor.with(|mut access| {
+                                            access.get().ws.register(&conn_id, sender);
                                             Ok(())
                                         });
+                                        let _ = reply.send(res);
                                     }
-                                    WasmCommand::ClientPrompts { agent_id, reply } => {
-                                        let Some(client) = client.clone() else {
-                                            let _ = reply.send(Err(BusError::not_found("client")));
-                                            continue;
-                                        };
-                                        let module_name = module_name.clone();
-                                        let _ = accessor.spawn(async move |acc| {
-                                            let res = match client
-                                                .call_prompts_stream(acc, agent_id)
-                                                .await
-                                            {
-                                                Ok(Ok(reader)) => {
-                                                    let (tx, rx) = mpsc::unbounded_channel();
-                                                    match acc.with(|mut access| {
-                                                        reader.pipe(
-                                                            &mut access,
-                                                            ChannelConsumer { tx },
-                                                        )
-                                                    }) {
-                                                        Ok(()) => Ok(stream::unfold(
-                                                            rx,
-                                                            |mut rx| async move {
-                                                                rx.recv()
-                                                                    .await
-                                                                    .map(|item| (item, rx))
-                                                            },
-                                                        )
-                                                        .boxed()),
-                                                        Err(err) => {
-                                                            Err(BusError::internal(err.to_string()))
-                                                        }
-                                                    }
-                                                }
-                                                Ok(Err(err)) => Err(err),
-                                                Err(err) => Err(BusError::trapped(
-                                                    &module_name,
-                                                    err.to_string(),
-                                                )),
-                                            };
-                                            let _ = reply.send(res);
-                                            Ok(())
-                                        });
-                                    }
-                                    WasmCommand::WorkspaceOpen { init, reply } => {
-                                        let Some(workspace) = workspace.clone() else {
+                                    WasmCommand::WsOpen { conn, reply } => {
+                                        let Some(listener) = listener.clone() else {
                                             let _ =
-                                                reply.send(Err(BusError::not_found("workspace")));
+                                                reply.send(Err(BusError::not_found("ws-listener")));
                                             continue;
                                         };
                                         let module_name = module_name.clone();
                                         let _ = accessor.spawn(async move |acc| {
-                                            let res = client_inner(
-                                                workspace.call_open(acc, init).await,
+                                            let res = export_inner(
+                                                listener.call_on_open(acc, conn).await,
                                                 |()| (),
                                                 &module_name,
                                             );
@@ -3184,124 +2980,20 @@ mod host {
                                             Ok(())
                                         });
                                     }
-                                    WasmCommand::HttpHandle { req, reply } => {
-                                        let Some(http_gateway) = http_gateway.clone() else {
-                                            let _ = reply
-                                                .send(Err(BusError::not_found("http-gateway")));
-                                            continue;
-                                        };
-                                        let module_name = module_name.clone();
-                                        let _ = accessor.spawn(async move |acc| {
-                                            let res = client_inner(
-                                                http_gateway.call_handle(acc, req).await,
-                                                |resp| resp,
-                                                &module_name,
-                                            );
-                                            let _ = reply.send(res);
-                                            Ok(())
-                                        });
-                                    }
-                                    WasmCommand::HttpExecLine {
-                                        task_id,
-                                        line,
-                                        reply,
-                                    } => {
-                                        let Some(http_gateway) = http_gateway.clone() else {
-                                            let _ = reply
-                                                .send(Err(BusError::not_found("http-gateway")));
-                                            continue;
-                                        };
-                                        let module_name = module_name.clone();
-                                        let _ = accessor.spawn(async move |acc| {
-                                            let res = client_inner(
-                                                http_gateway
-                                                    .call_exec_line(acc, task_id, line)
-                                                    .await,
-                                                |step| step,
-                                                &module_name,
-                                            );
-                                            let _ = reply.send(res);
-                                            Ok(())
-                                        });
-                                    }
-                                    WasmCommand::HttpExecEof {
-                                        task_id,
-                                        rest,
-                                        reply,
-                                    } => {
-                                        let Some(http_gateway) = http_gateway.clone() else {
-                                            let _ = reply
-                                                .send(Err(BusError::not_found("http-gateway")));
-                                            continue;
-                                        };
-                                        let module_name = module_name.clone();
-                                        let _ = accessor.spawn(async move |acc| {
-                                            let res = client_inner(
-                                                http_gateway
-                                                    .call_exec_eof(acc, task_id, rest)
-                                                    .await,
-                                                |body| body,
-                                                &module_name,
-                                            );
-                                            let _ = reply.send(res);
-                                            Ok(())
-                                        });
-                                    }
-                                    WasmCommand::WsGatewayOpen { req, reply } => {
-                                        let Some(ws_gateway) = ws_gateway.clone() else {
-                                            let _ =
-                                                reply.send(Err(BusError::not_found("ws-gateway")));
-                                            continue;
-                                        };
-                                        let module_name = module_name.clone();
-                                        let _ = accessor.spawn(async move |acc| {
-                                            let res = match ws_gateway.call_open(acc, req).await {
-                                                Ok(Ok(reader)) => {
-                                                    let (tx, rx) = mpsc::unbounded_channel();
-                                                    match acc.with(|mut access| {
-                                                        reader.pipe(
-                                                            &mut access,
-                                                            ChannelConsumer { tx },
-                                                        )
-                                                    }) {
-                                                        Ok(()) => Ok(stream::unfold(
-                                                            rx,
-                                                            |mut rx| async move {
-                                                                rx.recv()
-                                                                    .await
-                                                                    .map(|item| (item, rx))
-                                                            },
-                                                        )
-                                                        .boxed()),
-                                                        Err(err) => {
-                                                            Err(BusError::internal(err.to_string()))
-                                                        }
-                                                    }
-                                                }
-                                                Ok(Err(err)) => Err(err),
-                                                Err(err) => Err(BusError::trapped(
-                                                    &module_name,
-                                                    err.to_string(),
-                                                )),
-                                            };
-                                            let _ = reply.send(res);
-                                            Ok(())
-                                        });
-                                    }
-                                    WasmCommand::WsGatewayInbound {
+                                    WasmCommand::WsMessage {
                                         conn_id,
                                         text,
                                         reply,
                                     } => {
-                                        let Some(ws_gateway) = ws_gateway.clone() else {
+                                        let Some(listener) = listener.clone() else {
                                             let _ =
-                                                reply.send(Err(BusError::not_found("ws-gateway")));
+                                                reply.send(Err(BusError::not_found("ws-listener")));
                                             continue;
                                         };
                                         let module_name = module_name.clone();
                                         let _ = accessor.spawn(async move |acc| {
-                                            let res = client_inner(
-                                                ws_gateway.call_inbound(acc, conn_id, text).await,
+                                            let res = export_inner(
+                                                listener.call_on_message(acc, conn_id, text).await,
                                                 |()| (),
                                                 &module_name,
                                             );
@@ -3309,19 +3001,24 @@ mod host {
                                             Ok(())
                                         });
                                     }
-                                    WasmCommand::WsGatewayClose { conn_id, reply } => {
-                                        let Some(ws_gateway) = ws_gateway.clone() else {
+                                    WasmCommand::WsClose {
+                                        conn_id,
+                                        reason,
+                                        reply,
+                                    } => {
+                                        let Some(listener) = listener.clone() else {
                                             let _ =
-                                                reply.send(Err(BusError::not_found("ws-gateway")));
+                                                reply.send(Err(BusError::not_found("ws-listener")));
                                             continue;
                                         };
                                         let module_name = module_name.clone();
                                         let _ = accessor.spawn(async move |acc| {
-                                            let res = client_inner(
-                                                ws_gateway.call_close(acc, conn_id).await,
-                                                |()| (),
-                                                &module_name,
-                                            );
+                                            let res = listener
+                                                .call_on_close(acc, conn_id, reason)
+                                                .await
+                                                .map_err(|err| {
+                                                    BusError::trapped(&module_name, err.to_string())
+                                                });
                                             let _ = reply.send(res);
                                             Ok(())
                                         });
@@ -3335,11 +3032,12 @@ mod host {
                                         let schema = schema.clone();
                                         let module_name = module_name.clone();
                                         let _ = accessor.spawn(async move |acc| {
-                                            let res = invoke_exported_event(
+                                            let res = invoke_exported_onion(
                                                 acc,
                                                 &instance,
                                                 &schema,
                                                 &module_name,
+                                                phase,
                                                 bus,
                                                 invocation,
                                             )
@@ -3362,25 +3060,79 @@ mod host {
         }
     }
 
-    async fn invoke_exported_event(
+    pub(super) fn placeholder_val(ty: &Type) -> Val {
+        match ty {
+            Type::Bool => Val::Bool(false),
+            Type::S8 => Val::S8(0),
+            Type::U8 => Val::U8(0),
+            Type::S16 => Val::S16(0),
+            Type::U16 => Val::U16(0),
+            Type::S32 => Val::S32(0),
+            Type::U32 => Val::U32(0),
+            Type::S64 => Val::S64(0),
+            Type::U64 => Val::U64(0),
+            Type::Float32 => Val::Float32(0.0),
+            Type::Float64 => Val::Float64(0.0),
+            Type::Char => Val::Char('\0'),
+            Type::String => Val::String(String::new()),
+            Type::List(_) => Val::List(Vec::new()),
+            Type::Map(_) => Val::Map(Vec::new()),
+            Type::Record(record) => Val::Record(
+                record
+                    .fields()
+                    .map(|field| (field.name.to_string(), placeholder_val(&field.ty)))
+                    .collect(),
+            ),
+            Type::Tuple(tuple) => {
+                Val::Tuple(tuple.types().map(|ty| placeholder_val(&ty)).collect())
+            }
+            Type::Variant(variant) => variant
+                .cases()
+                .next()
+                .map(|case| {
+                    Val::Variant(
+                        case.name.to_string(),
+                        case.ty.map(|ty| Box::new(placeholder_val(&ty))),
+                    )
+                })
+                .unwrap_or_else(|| Val::Variant(String::new(), None)),
+            Type::Enum(enumeration) => {
+                Val::Enum(enumeration.names().next().unwrap_or_default().to_string())
+            }
+            Type::Option(_) => Val::Option(None),
+            Type::Result(result) => {
+                Val::Result(Ok(result.ok().map(|ty| Box::new(placeholder_val(&ty)))))
+            }
+            Type::Flags(_) => Val::Flags(Vec::new()),
+            Type::FixedLengthList(list) => Val::FixedLengthList(
+                (0..list.len())
+                    .map(|_| placeholder_val(&list.ty()))
+                    .collect(),
+            ),
+            _ => Val::Bool(false),
+        }
+    }
+
+    async fn invoke_exported_onion(
         accessor: &Accessor<HostState>,
         instance: &Instance,
-        schema: &EventSchema,
+        schema: &OnionSchema,
         module_name: &str,
+        phase: ModulePhase,
         bus: Bus,
-        invocation: EventInvocation,
+        invocation: OnionInvocation,
     ) -> Result<Vec<Val>, BusError> {
         let function = schema
             .export(&invocation.iface, &invocation.func)
             .ok_or_else(|| {
                 BusError::internal(format!(
-                    "module `{module_name}` does not export event `{}`/`{}`",
+                    "module `{module_name}` does not export onion `{}`/`{}`",
                     invocation.iface, invocation.func
                 ))
             })?;
         let index = function.export_index.ok_or_else(|| {
             BusError::internal(format!(
-                "module `{module_name}` event `{}`/`{}` has no export index",
+                "module `{module_name}` onion `{}`/`{}` has no export index",
                 invocation.iface, invocation.func
             ))
         })?;
@@ -3388,27 +3140,28 @@ mod host {
             .with(|mut store| instance.get_func(&mut store, index))
             .ok_or_else(|| {
                 BusError::internal(format!(
-                    "module `{module_name}` event `{}`/`{}` is not callable",
+                    "module `{module_name}` onion `{}`/`{}` is not callable",
                     invocation.iface, invocation.func
                 ))
             })?;
-        let mut results = function.shape.default_output(&invocation.params);
+        let mut results: Vec<Val> = function.results.iter().map(placeholder_val).collect();
         let call = accessor
             .with(|mut store| {
                 func.start_call_concurrent(&mut store, &invocation.params, &mut results)
             })
             .map_err(|err| BusError::trapped(module_name, err.to_string()))?;
         let group = call.group();
-        if function.imports_same_iface {
+        let wraps_next = function.imports_same_iface && phase != ModulePhase::Core;
+        if wraps_next {
             accessor.with(|mut access| {
                 access
                     .get()
-                    .event_hops
+                    .onion_hops
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .insert(
                         group,
-                        ActiveEventHop {
+                        ActiveOnionHop {
                             chain_id: invocation.chain_id,
                             next_step: invocation.next_step,
                             iface: invocation.iface.clone(),
@@ -3419,11 +3172,11 @@ mod host {
             });
         }
         let finished = func.finish_call_concurrent(accessor, call).await;
-        if function.imports_same_iface {
+        if wraps_next {
             accessor.with(|mut access| {
                 access
                     .get()
-                    .event_hops
+                    .onion_hops
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .remove(&group);
@@ -3442,14 +3195,14 @@ mod host {
             self.bundle_ctx.permissions.clone()
         }
 
-        fn event_schema(&self) -> EventSchema {
-            (*self.event_schema).clone()
+        fn onion_schema(&self) -> OnionSchema {
+            (*self.onion_schema).clone()
         }
 
-        fn invoke_event(
+        fn invoke_onion(
             &self,
             bus: &Bus,
-            invocation: EventInvocation,
+            invocation: OnionInvocation,
         ) -> BoxFuture<'_, Result<Vec<Val>, BusError>> {
             let sender = self.sender(bus);
             let bus = bus.clone();
@@ -3462,127 +3215,48 @@ mod host {
                         reply,
                     })
                     .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
-                rx.await
-                    .map_err(|_| BusError::new("module_cancelled", "wasm module event cancelled"))?
-            })
-        }
-
-        fn client_call(
-            &self,
-            bus: &Bus,
-            call: ClientCall,
-        ) -> BoxFuture<'_, Result<ClientReply, BusError>> {
-            let sender = self.sender(bus);
-            Box::pin(async move {
-                let (reply, rx) = tokio::sync::oneshot::channel();
-                sender
-                    .send(WasmCommand::Client { call, reply })
-                    .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
                 rx.await.map_err(|_| {
-                    BusError::new("module_cancelled", "wasm module client call cancelled")
+                    BusError::new("module_cancelled", "wasm module onion call cancelled")
                 })?
             })
         }
 
-        fn client_watch(
+        fn run_instance(
             &self,
             bus: &Bus,
-        ) -> BoxFuture<'_, Result<BoxStream<'static, Result<client::WatchEvent, BusError>>, BusError>>
-        {
+            task: InstanceTask,
+        ) -> BoxFuture<'_, Result<Box<dyn std::any::Any + Send>, BusError>> {
             let sender = self.sender(bus);
             Box::pin(async move {
                 let (reply, rx) = tokio::sync::oneshot::channel();
                 sender
-                    .send(WasmCommand::ClientWatch { reply })
+                    .send(WasmCommand::WithInstance { task, reply })
                     .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
                 rx.await.map_err(|_| {
-                    BusError::new("module_cancelled", "wasm module client watch cancelled")
+                    BusError::new("module_cancelled", "wasm module instance call cancelled")
                 })?
             })
         }
 
-        fn client_watch_row(
+        fn handle_http(
             &self,
             bus: &Bus,
-            agent_id: String,
-            index: u64,
-        ) -> BoxFuture<'_, Result<BoxStream<'static, ()>, BusError>> {
+            req: http::Request<axum::body::Body>,
+            chain_id: u64,
+            next_step: usize,
+        ) -> BoxFuture<'_, Result<http::Response<axum::body::Body>, BusError>> {
             let sender = self.sender(bus);
+            let bus = bus.clone();
             Box::pin(async move {
                 let (reply, rx) = tokio::sync::oneshot::channel();
                 sender
-                    .send(WasmCommand::ClientWatchRow {
-                        agent_id,
-                        index,
+                    .send(WasmCommand::Http {
+                        bus,
+                        req,
+                        chain_id,
+                        next_step,
                         reply,
                     })
-                    .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
-                rx.await.map_err(|_| {
-                    BusError::new("module_cancelled", "wasm module client watch-row cancelled")
-                })?
-            })
-        }
-
-        fn client_agents(
-            &self,
-            bus: &Bus,
-        ) -> BoxFuture<'_, Result<BoxStream<'static, Result<String, BusError>>, BusError>> {
-            let sender = self.sender(bus);
-            Box::pin(async move {
-                let (reply, rx) = tokio::sync::oneshot::channel();
-                sender
-                    .send(WasmCommand::ClientAgents { reply })
-                    .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
-                rx.await.map_err(|_| {
-                    BusError::new("module_cancelled", "wasm module client agents cancelled")
-                })?
-            })
-        }
-
-        fn client_prompts(
-            &self,
-            bus: &Bus,
-            agent_id: String,
-        ) -> BoxFuture<'_, Result<BoxStream<'static, Result<String, BusError>>, BusError>> {
-            let sender = self.sender(bus);
-            Box::pin(async move {
-                let (reply, rx) = tokio::sync::oneshot::channel();
-                sender
-                    .send(WasmCommand::ClientPrompts { agent_id, reply })
-                    .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
-                rx.await.map_err(|_| {
-                    BusError::new("module_cancelled", "wasm module client prompts cancelled")
-                })?
-            })
-        }
-
-        fn workspace_open(
-            &self,
-            bus: &Bus,
-            init: workspace::WorkspaceInit,
-        ) -> BoxFuture<'_, Result<(), BusError>> {
-            let sender = self.sender(bus);
-            Box::pin(async move {
-                let (reply, rx) = tokio::sync::oneshot::channel();
-                sender
-                    .send(WasmCommand::WorkspaceOpen { init, reply })
-                    .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
-                rx.await.map_err(|_| {
-                    BusError::new("module_cancelled", "wasm module workspace open cancelled")
-                })?
-            })
-        }
-
-        fn http_handle(
-            &self,
-            bus: &Bus,
-            req: http_gateway::HttpRequest,
-        ) -> BoxFuture<'_, Result<http_gateway::HttpResponse, BusError>> {
-            let sender = self.sender(bus);
-            Box::pin(async move {
-                let (reply, rx) = tokio::sync::oneshot::channel();
-                sender
-                    .send(WasmCommand::HttpHandle { req, reply })
                     .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
                 rx.await.map_err(|_| {
                     BusError::new("module_cancelled", "wasm module http handle cancelled")
@@ -3590,68 +3264,46 @@ mod host {
             })
         }
 
-        fn http_exec_line(
+        fn attach_ws(
             &self,
             bus: &Bus,
-            task_id: String,
-            line: Vec<u8>,
-        ) -> BoxFuture<'_, Result<http_gateway::ExecStep, BusError>> {
-            let sender = self.sender(bus);
+            conn_id: String,
+            sender: mpsc::Sender<String>,
+        ) -> BoxFuture<'_, Result<(), BusError>> {
+            let command = self.sender(bus);
             Box::pin(async move {
                 let (reply, rx) = tokio::sync::oneshot::channel();
-                sender
-                    .send(WasmCommand::HttpExecLine {
-                        task_id,
-                        line,
+                command
+                    .send(WasmCommand::AttachWs {
+                        conn_id,
+                        sender,
                         reply,
                     })
                     .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
                 rx.await.map_err(|_| {
-                    BusError::new("module_cancelled", "wasm module http exec-line cancelled")
+                    BusError::new("module_cancelled", "wasm module ws attach cancelled")
                 })?
             })
         }
 
-        fn http_exec_eof(
+        fn ws_listener_open(
             &self,
             bus: &Bus,
-            task_id: String,
-            rest: Vec<u8>,
-        ) -> BoxFuture<'_, Result<Vec<u8>, BusError>> {
+            conn: ws_listener::WsConnection,
+        ) -> BoxFuture<'_, Result<(), BusError>> {
             let sender = self.sender(bus);
             Box::pin(async move {
                 let (reply, rx) = tokio::sync::oneshot::channel();
                 sender
-                    .send(WasmCommand::HttpExecEof {
-                        task_id,
-                        rest,
-                        reply,
-                    })
+                    .send(WasmCommand::WsOpen { conn, reply })
                     .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
                 rx.await.map_err(|_| {
-                    BusError::new("module_cancelled", "wasm module http exec-eof cancelled")
+                    BusError::new("module_cancelled", "wasm module ws open cancelled")
                 })?
             })
         }
 
-        fn ws_gateway_open(
-            &self,
-            bus: &Bus,
-            req: ws_gateway::WsOpen,
-        ) -> BoxFuture<'_, Result<BoxStream<'static, Result<String, BusError>>, BusError>> {
-            let sender = self.sender(bus);
-            Box::pin(async move {
-                let (reply, rx) = tokio::sync::oneshot::channel();
-                sender
-                    .send(WasmCommand::WsGatewayOpen { req, reply })
-                    .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
-                rx.await.map_err(|_| {
-                    BusError::new("module_cancelled", "wasm module ws-gateway open cancelled")
-                })?
-            })
-        }
-
-        fn ws_gateway_inbound(
+        fn ws_listener_message(
             &self,
             bus: &Bus,
             conn_id: String,
@@ -3661,34 +3313,36 @@ mod host {
             Box::pin(async move {
                 let (reply, rx) = tokio::sync::oneshot::channel();
                 sender
-                    .send(WasmCommand::WsGatewayInbound {
+                    .send(WasmCommand::WsMessage {
                         conn_id,
                         text,
                         reply,
                     })
                     .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
                 rx.await.map_err(|_| {
-                    BusError::new(
-                        "module_cancelled",
-                        "wasm module ws-gateway inbound cancelled",
-                    )
+                    BusError::new("module_cancelled", "wasm module ws message cancelled")
                 })?
             })
         }
 
-        fn ws_gateway_close(
+        fn ws_listener_close(
             &self,
             bus: &Bus,
             conn_id: String,
+            reason: Option<String>,
         ) -> BoxFuture<'_, Result<(), BusError>> {
             let sender = self.sender(bus);
             Box::pin(async move {
                 let (reply, rx) = tokio::sync::oneshot::channel();
                 sender
-                    .send(WasmCommand::WsGatewayClose { conn_id, reply })
+                    .send(WasmCommand::WsClose {
+                        conn_id,
+                        reason,
+                        reply,
+                    })
                     .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
                 rx.await.map_err(|_| {
-                    BusError::new("module_cancelled", "wasm module ws-gateway close cancelled")
+                    BusError::new("module_cancelled", "wasm module ws close cancelled")
                 })?
             })
         }
@@ -3698,6 +3352,7 @@ mod host {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::std_bindings::ride::std::view::{CommandScope, SlashCommand};
     use std::sync::Mutex;
 
     #[test]
@@ -3713,126 +3368,116 @@ mod tests {
         assert!(!WIT_DEFINITION.contains("register-provider"));
         assert!(!WIT_DEFINITION.contains("register-tool"));
         assert!(!WIT_DEFINITION.contains("chat-row"));
-        let ui = include_str!("../wit/ui.wit");
-        assert!(ui.contains("world ui-contract"));
-        assert!(ui.contains("record chat-row"));
+        assert!(!WIT_DEFINITION.contains("interface ui"));
+        assert!(!WIT_DEFINITION.contains("interface client"));
+        assert!(!WIT_DEFINITION.contains("interface workspace"));
+        assert_eq!(
+            WIT_DEFINITION,
+            include_str!("../../ride-std/wit/deps/kernel.wit")
+        );
+        let ui = include_str!("../../ride-std/wit/view.wit");
+        assert!(ui.contains("record prompt-view"));
         assert!(!ui.contains("package ride:kernel"));
     }
 
-    #[derive(Clone, Copy)]
+    const TEST_IFACE: &str = "test:onion/calc@0.1.0";
+
+    #[derive(Clone)]
     enum TestBehavior {
-        PatchResult(&'static str),
-        PatchInfallible(&'static str),
-        Gate(&'static str),
-        GatePass,
-        OptionSome(&'static str),
-        OptionNone,
-        Unit,
-        Intercept(&'static str),
+        Echo,
+        AddThenNext(u64, u64),
+        ShortCircuit(Val),
+        Reenter,
+        Rpc,
     }
 
-    struct TestEventModule {
+    struct TestOnionModule {
         name: &'static str,
         phase: ModulePhase,
-        shape: EventShape,
         imports_same_iface: bool,
         behavior: TestBehavior,
         calls: Arc<Mutex<Vec<String>>>,
-        schema_override: Option<EventSchema>,
+        schema_override: Option<OnionSchema>,
     }
 
-    fn test_event_schema(
-        shape: EventShape,
+    fn test_onion_schema(
         imports_same_iface: bool,
         params: Vec<Type>,
         results: Vec<Type>,
-    ) -> EventSchema {
-        let function = EventFunction {
-            name: "on-event".into(),
-            shape,
+    ) -> OnionSchema {
+        let function = OnionFunction {
+            name: "compute".into(),
             params,
             results,
             is_async: false,
             imports_same_iface,
             export_index: None,
         };
-        let interface = EventInterface {
-            name: "test:events/patch@0.1.0".into(),
-            functions: vec![function.clone()],
+        let interface = OnionInterface {
+            name: TEST_IFACE.into(),
+            functions: vec![function],
         };
-        EventSchema {
+        OnionSchema {
             imports: imports_same_iface
                 .then(|| interface.clone())
                 .into_iter()
                 .collect(),
             exports: vec![interface],
-            type_imports: Vec::new(),
+            ..OnionSchema::default()
         }
     }
 
-    impl BusModule for TestEventModule {
+    impl BusModule for TestOnionModule {
         fn manifest(&self) -> ModuleManifest {
             let mut manifest = ModuleManifest::new(self.name)
                 .with_phase(self.phase)
-                .with_accept("test:events/patch@0.1.0");
+                .with_accept(TEST_IFACE);
             if self.imports_same_iface {
-                manifest = manifest.with_emit("test:events/patch@0.1.0");
+                manifest = manifest.with_emit(TEST_IFACE);
             }
             manifest
         }
 
-        fn event_schema(&self) -> EventSchema {
+        fn onion_schema(&self) -> OnionSchema {
             self.schema_override.clone().unwrap_or_else(|| {
-                test_event_schema(
-                    self.shape,
-                    self.imports_same_iface,
-                    vec![Type::String],
-                    vec![Type::String],
-                )
+                test_onion_schema(self.imports_same_iface, vec![Type::String], vec![Type::U64])
             })
         }
 
-        fn invoke_event(
+        fn invoke_onion(
             &self,
             bus: &Bus,
-            invocation: EventInvocation,
+            invocation: OnionInvocation,
         ) -> BoxFuture<'_, Result<Vec<Val>, BusError>> {
             self.calls.lock().unwrap().push(self.name.to_string());
-            let behavior = self.behavior;
+            let behavior = self.behavior.clone();
             let bus = bus.clone();
             Box::pin(async move {
                 match behavior {
-                    TestBehavior::PatchResult(value) => Ok(vec![Val::Result(Ok(Some(Box::new(
-                        Val::String(value.into()),
-                    ))))]),
-                    TestBehavior::PatchInfallible(value) => Ok(vec![Val::String(value.into())]),
-                    TestBehavior::Gate(reason) => Ok(vec![Val::Result(Err(Some(Box::new(
-                        Val::String(reason.into()),
-                    ))))]),
-                    TestBehavior::GatePass => Ok(vec![Val::Result(Ok(None))]),
-                    TestBehavior::OptionSome(value) => {
-                        Ok(vec![Val::Option(Some(Box::new(Val::String(value.into()))))])
-                    }
-                    TestBehavior::OptionNone => Ok(vec![Val::Option(None)]),
-                    TestBehavior::Unit => Ok(Vec::new()),
-                    TestBehavior::Intercept(suffix) => {
-                        let out = bus
-                            .continue_event(
-                                invocation.chain_id,
-                                invocation.next_step,
-                                invocation.params,
-                            )
+                    TestBehavior::Echo => Ok(invocation.params),
+                    TestBehavior::AddThenNext(add, mul) => {
+                        let mut params = invocation.params;
+                        if let Some(Val::U64(n)) = params.first_mut() {
+                            *n += add;
+                        }
+                        let mut out = bus
+                            .continue_onion(invocation.chain_id, invocation.next_step, params)
                             .await?;
-                        let Some(Val::Result(Ok(Some(value)))) = out.first() else {
-                            return Ok(out);
-                        };
-                        let Val::String(text) = value.as_ref() else {
-                            return Ok(out);
-                        };
-                        let mut text = text.clone();
-                        text.push_str(suffix);
-                        Ok(vec![Val::Result(Ok(Some(Box::new(Val::String(text)))))])
+                        if let Some(Val::U64(n)) = out.first_mut() {
+                            *n *= mul;
+                        }
+                        Ok(out)
                     }
+                    TestBehavior::ShortCircuit(value) => Ok(vec![value]),
+                    TestBehavior::Reenter => {
+                        if matches!(invocation.params.first(), Some(Val::U64(0))) {
+                            return bus
+                                .call_onion(&invocation.iface, &invocation.func, vec![Val::U64(1)])
+                                .await;
+                        }
+                        Ok(invocation.params)
+                    }
+                    TestBehavior::Rpc => Ok(vec![Val::Bool(true)]),
                 }
             })
         }
@@ -3841,15 +3486,13 @@ mod tests {
     fn test_module(
         name: &'static str,
         phase: ModulePhase,
-        shape: EventShape,
         imports_same_iface: bool,
         behavior: TestBehavior,
         calls: Arc<Mutex<Vec<String>>>,
-    ) -> TestEventModule {
-        TestEventModule {
+    ) -> TestOnionModule {
+        TestOnionModule {
             name,
             phase,
-            shape,
             imports_same_iface,
             behavior,
             calls,
@@ -3858,335 +3501,302 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unobserved_event_shapes_return_their_identity_values() {
-        let bus = Orchestrator::new().bus();
-        let patch = bus
-            .invoke_event(
-                "test:events/patch@0.1.0",
-                "on-event",
-                EventShape::PatchResult,
-                vec![Val::String("ctx".into())],
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            patch,
-            vec![Val::Result(Ok(Some(Box::new(Val::String("ctx".into())))))]
-        );
-        let unit = bus
-            .invoke_event(
-                "test:events/patch@0.1.0",
-                "on-event",
-                EventShape::Unit,
-                vec![],
-            )
-            .await
-            .unwrap();
-        assert!(unit.is_empty());
-        let gate = bus
-            .invoke_event(
-                "test:events/patch@0.1.0",
-                "on-event",
-                EventShape::GateResult,
-                vec![],
-            )
-            .await
-            .unwrap();
-        assert_eq!(gate, vec![Val::Result(Ok(None))]);
-        let option = bus
-            .invoke_event(
-                "test:events/patch@0.1.0",
-                "on-event",
-                EventShape::ResolveOption,
-                vec![],
-            )
-            .await
-            .unwrap();
-        assert_eq!(option, vec![Val::Option(None)]);
-    }
-
-    #[tokio::test]
-    async fn event_pipeline_patches_and_short_circuits() {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let bus = Orchestrator::new()
-            .with_module(test_module(
-                "first",
-                ModulePhase::Extension,
-                EventShape::PatchResult,
-                false,
-                TestBehavior::PatchResult("first"),
-                calls.clone(),
-            ))
-            .with_module(test_module(
-                "second",
-                ModulePhase::Core,
-                EventShape::PatchResult,
-                false,
-                TestBehavior::PatchResult("second"),
-                calls.clone(),
-            ))
-            .bus();
-        let out = bus
-            .invoke_event(
-                "test:events/patch@0.1.0",
-                "on-event",
-                EventShape::PatchResult,
-                vec![Val::String("ctx".into())],
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            out,
-            vec![Val::Result(Ok(Some(Box::new(Val::String(
-                "second".into()
-            )))))]
-        );
-        assert_eq!(
-            calls.lock().unwrap().as_slice(),
-            &["first".to_string(), "second".to_string()]
-        );
-
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let bus = Orchestrator::new()
-            .with_module(test_module(
-                "first",
-                ModulePhase::Extension,
-                EventShape::PatchResult,
-                false,
-                TestBehavior::Gate("blocked"),
-                calls.clone(),
-            ))
-            .with_module(test_module(
-                "second",
-                ModulePhase::Core,
-                EventShape::PatchResult,
-                false,
-                TestBehavior::PatchResult("second"),
-                calls.clone(),
-            ))
-            .bus();
-        let out = bus
-            .invoke_event(
-                "test:events/patch@0.1.0",
-                "on-event",
-                EventShape::PatchResult,
-                vec![Val::String("ctx".into())],
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            out,
-            vec![Val::Result(Err(Some(Box::new(Val::String(
-                "blocked".into()
-            )))))]
-        );
-        assert_eq!(calls.lock().unwrap().as_slice(), &["first".to_string()]);
-    }
-
-    #[tokio::test]
-    async fn event_interceptor_can_wrap_downstream() {
+    async fn koa_around_orders_intercept_extension_core() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let bus = Orchestrator::new()
             .with_module(test_module(
                 "intercept",
                 ModulePhase::Intercept,
-                EventShape::PatchResult,
                 true,
-                TestBehavior::Intercept("-wrapped"),
+                TestBehavior::AddThenNext(10, 2),
                 calls.clone(),
             ))
             .with_module(test_module(
                 "extension",
                 ModulePhase::Extension,
-                EventShape::PatchResult,
+                true,
+                TestBehavior::AddThenNext(5, 1),
+                calls.clone(),
+            ))
+            .with_module(test_module(
+                "core",
+                ModulePhase::Core,
                 false,
-                TestBehavior::PatchResult("downstream"),
+                TestBehavior::Echo,
                 calls.clone(),
             ))
             .bus();
         let out = bus
-            .invoke_event(
-                "test:events/patch@0.1.0",
-                "on-event",
-                EventShape::PatchResult,
-                vec![Val::String("ctx".into())],
-            )
+            .call_onion(TEST_IFACE, "compute", vec![Val::U64(0)])
             .await
             .unwrap();
-        assert_eq!(
-            out,
-            vec![Val::Result(Ok(Some(Box::new(Val::String(
-                "downstream-wrapped".into()
-            )))))]
-        );
+        assert_eq!(out, vec![Val::U64(30)]);
         assert_eq!(
             calls.lock().unwrap().as_slice(),
-            &["intercept".to_string(), "extension".to_string()]
+            &[
+                "intercept".to_string(),
+                "extension".to_string(),
+                "core".to_string()
+            ]
         );
     }
 
     #[tokio::test]
-    async fn event_gate_option_unit_and_infallible_shapes() {
+    async fn a_core_module_reenters_the_whole_onion() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let bus = Orchestrator::new()
             .with_module(test_module(
-                "patch",
+                "intercept",
+                ModulePhase::Intercept,
+                true,
+                TestBehavior::AddThenNext(0, 1),
+                calls.clone(),
+            ))
+            .with_module(test_module(
+                "core",
                 ModulePhase::Core,
-                EventShape::PatchInfallible,
-                false,
-                TestBehavior::PatchInfallible("patched"),
+                true,
+                TestBehavior::Reenter,
                 calls.clone(),
             ))
             .bus();
         let out = bus
-            .invoke_event(
-                "test:events/patch@0.1.0",
-                "on-event",
-                EventShape::PatchInfallible,
-                vec![Val::String("ctx".into())],
-            )
+            .call_onion(TEST_IFACE, "compute", vec![Val::U64(0)])
             .await
             .unwrap();
-        assert_eq!(out, vec![Val::String("patched".into())]);
-
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let bus = Orchestrator::new()
-            .with_module(test_module(
-                "gate",
-                ModulePhase::Core,
-                EventShape::GateResult,
-                false,
-                TestBehavior::GatePass,
-                calls.clone(),
-            ))
-            .bus();
-        let out = bus
-            .invoke_event(
-                "test:events/patch@0.1.0",
-                "on-event",
-                EventShape::GateResult,
-                vec![],
-            )
-            .await
-            .unwrap();
-        assert_eq!(out, vec![Val::Result(Ok(None))]);
-
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let bus = Orchestrator::new()
-            .with_module(test_module(
-                "none",
-                ModulePhase::Extension,
-                EventShape::ResolveOption,
-                false,
-                TestBehavior::OptionNone,
-                calls.clone(),
-            ))
-            .with_module(test_module(
-                "some",
-                ModulePhase::Core,
-                EventShape::ResolveOption,
-                false,
-                TestBehavior::OptionSome("winner"),
-                calls.clone(),
-            ))
-            .bus();
-        let out = bus
-            .invoke_event(
-                "test:events/patch@0.1.0",
-                "on-event",
-                EventShape::ResolveOption,
-                vec![],
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            out,
-            vec![Val::Option(Some(Box::new(Val::String("winner".into()))))]
-        );
-
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let bus = Orchestrator::new()
-            .with_module(test_module(
-                "unit-a",
-                ModulePhase::Extension,
-                EventShape::Unit,
-                false,
-                TestBehavior::Unit,
-                calls.clone(),
-            ))
-            .with_module(test_module(
-                "unit-b",
-                ModulePhase::Core,
-                EventShape::Unit,
-                false,
-                TestBehavior::Unit,
-                calls.clone(),
-            ))
-            .bus();
-        let out = bus
-            .invoke_event(
-                "test:events/patch@0.1.0",
-                "on-event",
-                EventShape::Unit,
-                vec![],
-            )
-            .await
-            .unwrap();
-        assert!(out.is_empty());
+        assert_eq!(out, vec![Val::U64(1)]);
         assert_eq!(
             calls.lock().unwrap().as_slice(),
-            &["unit-a".to_string(), "unit-b".to_string()]
+            &[
+                "intercept".to_string(),
+                "core".to_string(),
+                "intercept".to_string(),
+                "core".to_string()
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_short_circuit_never_reaches_the_core() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let bus = Orchestrator::new()
+            .with_module(test_module(
+                "intercept",
+                ModulePhase::Intercept,
+                true,
+                TestBehavior::ShortCircuit(Val::U64(7)),
+                calls.clone(),
+            ))
+            .with_module(test_module(
+                "core",
+                ModulePhase::Core,
+                false,
+                TestBehavior::Echo,
+                calls.clone(),
+            ))
+            .bus();
+        let out = bus
+            .call_onion(TEST_IFACE, "compute", vec![Val::U64(0)])
+            .await
+            .unwrap();
+        assert_eq!(out, vec![Val::U64(7)]);
+        assert_eq!(calls.lock().unwrap().as_slice(), &["intercept".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn arbitrary_function_results_cross_the_onion() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let bus = Orchestrator::new()
+            .with_module(test_module(
+                "core",
+                ModulePhase::Core,
+                false,
+                TestBehavior::Rpc,
+                calls,
+            ))
+            .bus();
+        let out = bus
+            .call_onion(TEST_IFACE, "compute", vec![Val::String("request".into())])
+            .await
+            .unwrap();
+        assert_eq!(out, vec![Val::Bool(true)]);
+    }
+
+    #[tokio::test]
+    async fn an_unhandled_onion_function_is_not_found() {
+        let err = Orchestrator::new()
+            .bus()
+            .call_onion(TEST_IFACE, "compute", vec![Val::U64(0)])
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "not_found");
+    }
+
+    #[derive(Clone, Copy)]
+    enum TestHttpBehavior {
+        Wrap,
+        Block,
+        Core,
+    }
+
+    struct TestHttpModule {
+        name: &'static str,
+        phase: ModulePhase,
+        behavior: TestHttpBehavior,
+        calls: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl BusModule for TestHttpModule {
+        fn manifest(&self) -> ModuleManifest {
+            ModuleManifest::new(self.name)
+                .with_phase(self.phase)
+                .with_accept("wasi:http/handler@0.3.0")
+        }
+
+        fn handle_http(
+            &self,
+            bus: &Bus,
+            req: http::Request<axum::body::Body>,
+            chain_id: u64,
+            next_step: usize,
+        ) -> BoxFuture<'_, Result<http::Response<axum::body::Body>, BusError>> {
+            self.calls.lock().unwrap().push(self.name.to_string());
+            let behavior = self.behavior;
+            let bus = bus.clone();
+            Box::pin(async move {
+                match behavior {
+                    TestHttpBehavior::Wrap => {
+                        let mut resp = bus.continue_http(chain_id, next_step, req).await?;
+                        resp.headers_mut()
+                            .insert("x-onion", http::HeaderValue::from_static("wrapped"));
+                        Ok(resp)
+                    }
+                    TestHttpBehavior::Block => Ok(http::Response::builder()
+                        .status(403)
+                        .body(axum::body::Body::empty())
+                        .unwrap()),
+                    TestHttpBehavior::Core => Ok(http::Response::builder()
+                        .status(200)
+                        .body(axum::body::Body::from("core"))
+                        .unwrap()),
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn an_http_onion_wraps_the_core_handler() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let bus = Orchestrator::new()
+            .with_module(TestHttpModule {
+                name: "http-intercept",
+                phase: ModulePhase::Intercept,
+                behavior: TestHttpBehavior::Wrap,
+                calls: calls.clone(),
+            })
+            .with_module(TestHttpModule {
+                name: "http-core",
+                phase: ModulePhase::Core,
+                behavior: TestHttpBehavior::Core,
+                calls: calls.clone(),
+            })
+            .bus();
+        let resp = bus
+            .handle_http(
+                http::Request::builder()
+                    .uri("/")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.headers()["x-onion"], "wrapped");
+        assert_eq!(
+            calls.lock().unwrap().as_slice(),
+            &["http-intercept".to_string(), "http-core".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_http_interceptor_can_short_circuit() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let bus = Orchestrator::new()
+            .with_module(TestHttpModule {
+                name: "http-intercept",
+                phase: ModulePhase::Intercept,
+                behavior: TestHttpBehavior::Block,
+                calls: calls.clone(),
+            })
+            .with_module(TestHttpModule {
+                name: "http-core",
+                phase: ModulePhase::Core,
+                behavior: TestHttpBehavior::Core,
+                calls: calls.clone(),
+            })
+            .bus();
+        let resp = bus
+            .handle_http(
+                http::Request::builder()
+                    .uri("/blocked")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 403);
+        assert_eq!(
+            calls.lock().unwrap().as_slice(),
+            &["http-intercept".to_string()]
         );
     }
 
     #[test]
     fn wit_interface_names_match_with_semver_rules() {
         assert!(wit_interface_matches(
-            "ride:std/before-turn@0.1.0",
-            "ride:std/before-turn@0.1.9"
+            "test:onion/limit@0.1.0",
+            "test:onion/limit@0.1.9"
         ));
         assert!(wit_interface_matches(
-            "ride:std/before-turn@1.0.0",
-            "ride:std/before-turn@1.4.2"
+            "test:onion/limit@1.0.0",
+            "test:onion/limit@1.4.2"
         ));
         assert!(!wit_interface_matches(
-            "ride:std/before-turn@0.1.0",
-            "ride:std/before-turn@0.2.0"
+            "test:onion/limit@0.1.0",
+            "test:onion/limit@0.2.0"
         ));
         assert!(!wit_interface_matches(
-            "ride:std/before-turn@1.0.0",
-            "ride:std/before-turn@2.0.0"
+            "test:onion/limit@1.0.0",
+            "test:onion/limit@2.0.0"
         ));
         assert!(!wit_interface_matches(
-            "ride:std/before-turn",
-            "ride:std/before-turn@0.1.0"
+            "test:onion/limit",
+            "test:onion/limit@0.1.0"
         ));
     }
 
     #[test]
-    fn mounting_rejects_event_contract_mismatches() {
+    fn mounting_rejects_onion_contract_mismatches() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let first = test_module(
             "first",
             ModulePhase::Extension,
-            EventShape::PatchResult,
             false,
-            TestBehavior::PatchResult("first"),
+            TestBehavior::Echo,
             calls.clone(),
         );
         let orchestrator = Orchestrator::new().with_module(first);
-        let mismatch = TestEventModule {
+        let mismatch = TestOnionModule {
             name: "mismatch",
             phase: ModulePhase::Core,
-            shape: EventShape::PatchResult,
             imports_same_iface: false,
-            behavior: TestBehavior::PatchResult("mismatch"),
+            behavior: TestBehavior::Echo,
             calls,
             schema_override: None,
         };
-        let mut schema = mismatch.event_schema();
+        let mut schema = mismatch.onion_schema();
         schema.exports[0].functions[0].params = vec![Type::Bool];
-        let mismatch = TestEventModule {
+        let mismatch = TestOnionModule {
             schema_override: Some(schema),
             ..mismatch
         };
@@ -4194,54 +3804,15 @@ mod tests {
     }
 
     #[test]
-    fn ride_std_wasm_declares_before_turn_and_before_tool_events() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let bundle_path = root.join("ride-std/bundle.json");
-        let manifest = BundleManifest::parse(
-            &std::fs::read_to_string(&bundle_path).expect("ride-std/bundle.json"),
-        )
-        .expect("ride-std bundle parses");
-        let module = manifest
-            .modules
-            .iter()
-            .find(|module| module.target == ModuleTarget::Kernel && module.name == "ride-std")
-            .expect("kernel ride-std module")
-            .clone();
-        let bytes = crate::host::ride_std_wasm_bytes(None).expect("ride_std.wasm");
-        let context = BundleContext::new(
-            manifest.name.clone(),
-            root.join("ride-std"),
-            manifest.permissions.clone(),
-        );
-        let runtime = WasmRuntime::new().expect("wasmtime 50 runtime initializes");
-        let prepared = runtime
-            .prepare_module(module, context, bytes)
-            .expect("ride-std prepares");
-        let schema = prepared.event_schema();
-        assert!(schema.imports.iter().any(|interface| {
-            interface.name == "ride:std/before-turn@0.1.0"
-                && interface.functions.iter().any(|function| {
-                    function.name == "on-event" && function.shape == EventShape::PatchResult
-                })
-        }));
-        assert!(schema.imports.iter().any(|interface| {
-            interface.name == "ride:std/before-tool@0.1.0"
-                && interface.functions.iter().any(|function| {
-                    function.name == "on-event" && function.shape == EventShape::PatchResult
-                })
-        }));
-    }
-
-    #[test]
-    fn json_menu_kind_round_trips() {
-        let item = MenuItem {
+    fn json_slash_command_round_trips() {
+        let command = SlashCommand {
             name: "help".into(),
             usage: "/help".into(),
             description: "Help".into(),
-            kind: MenuKind::Help,
+            scope: CommandScope::Local,
         };
-        let value = serde_json::to_value(&item).unwrap();
-        let decoded: MenuItem = serde_json::from_value(value).unwrap();
-        assert_eq!(decoded.kind, MenuKind::Help);
+        let value = serde_json::to_value(&command).unwrap();
+        let decoded: SlashCommand = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded.scope, CommandScope::Local);
     }
 }

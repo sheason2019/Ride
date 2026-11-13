@@ -39,7 +39,7 @@ A new Flutter FFI plugin project.
     'DEFINES_MODULE' => 'YES',
     # Flutter.framework does not contain a i386 slice.
     'EXCLUDED_ARCHS[sdk=iphonesimulator*]' => 'i386',
-    # sysinfo resolves users through OpenDirectory on macOS; a staticlib does
+    # the sampler resolves users through OpenDirectory on macOS; a staticlib does
     # not carry the framework link, so the final link must add it.
     'OTHER_LDFLAGS' => '-force_load ${BUILT_PRODUCTS_DIR}/libride_flutter.a -framework OpenDirectory',
   }

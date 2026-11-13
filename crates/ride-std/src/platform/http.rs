@@ -10,14 +10,8 @@ use futures::stream::BoxStream;
 use serde_json::Value;
 use wit_bindgen::rt::async_support::{FutureReader, FutureWriter, StreamResult};
 
-wit_bindgen::generate!({
-    path: "wit",
-    world: "http-client",
-    generate_all,
-});
-
-use self::wasi::http::client;
-use self::wasi::http::types::{ErrorCode, Fields, Method, Request, Response, Scheme};
+use crate::wasi::http::client;
+use crate::wasi::http::types::{ErrorCode, Fields, Method, Request, Response, Scheme};
 
 /// Payload sent to the native HTTP client for one SSE request.
 #[derive(Debug, Clone)]
@@ -127,7 +121,7 @@ fn trailers() -> (
     FutureWriter<Result<Option<Fields>, ErrorCode>>,
     FutureReader<Result<Option<Fields>, ErrorCode>>,
 ) {
-    wit_future::new::<Result<Option<Fields>, ErrorCode>>(|| Ok(None))
+    crate::wit_future::new::<Result<Option<Fields>, ErrorCode>>(|| Ok(None))
 }
 
 fn error(code: ErrorCode) -> String {
@@ -159,7 +153,7 @@ pub async fn request(
     let fields = fields(&headers)?;
     let (body_rx, trailers_rx) = match body {
         Some(body) => {
-            let (mut body_tx, body_rx) = wit_stream::new::<u8>();
+            let (mut body_tx, body_rx) = crate::wit_stream::new::<u8>();
             let (trailers_tx, trailers_rx) = trailers();
             crate::platform::rt::spawn(async move {
                 let _ = body_tx.write_all(body).await;
@@ -184,7 +178,7 @@ pub async fn request(
         .into_iter()
         .map(|(name, value)| (name, String::from_utf8_lossy(&value).into_owned()))
         .collect();
-    let (res_tx, res_rx) = wit_future::new::<Result<(), ErrorCode>>(|| Ok(()));
+    let (res_tx, res_rx) = crate::wit_future::new::<Result<(), ErrorCode>>(|| Ok(()));
     let (mut body_rx, resp_trailers_rx) = Response::consume_body(response, res_rx);
     let mut body = Vec::new();
     loop {
@@ -210,7 +204,7 @@ pub async fn post_stream(
     let mut headers = headers.to_vec();
     set_content_length(&mut headers, None);
     let fields = fields(&headers)?;
-    let (mut body_tx, body_rx) = wit_stream::new::<u8>();
+    let (mut body_tx, body_rx) = crate::wit_stream::new::<u8>();
     let (trailers_tx, trailers_rx) = trailers();
     let (mut request, transmitted) = Request::new(fields, Some(body_rx), trailers_rx, None);
     configure(&mut request, &url, "POST")?;
@@ -228,7 +222,7 @@ pub async fn post_stream(
     });
     let response = client::send(request).await.map_err(error)?;
     let status = response.get_status_code();
-    let (res_tx, res_rx) = wit_future::new::<Result<(), ErrorCode>>(|| Ok(()));
+    let (res_tx, res_rx) = crate::wit_future::new::<Result<(), ErrorCode>>(|| Ok(()));
     let (mut body_rx, resp_trailers_rx) = Response::consume_body(response, res_rx);
     let mut body = Vec::new();
     loop {
@@ -258,7 +252,7 @@ pub fn sse_stream(req: HttpSseRequest) -> BoxStream<'static, Result<String, Stri
         let body = serde_json::to_vec(&req.body).map_err(|err| err.to_string())?;
         set_content_length(&mut headers, Some(body.len()));
         let fields = fields(&headers)?;
-        let (mut body_tx, body_rx) = wit_stream::new::<u8>();
+        let (mut body_tx, body_rx) = crate::wit_stream::new::<u8>();
         let (trailers_tx, trailers_rx) = trailers();
         let (mut request, transmitted) = Request::new(fields, Some(body_rx), trailers_rx, None);
         configure(&mut request, &url, "POST")?;
@@ -269,7 +263,7 @@ pub fn sse_stream(req: HttpSseRequest) -> BoxStream<'static, Result<String, Stri
         });
         let response = client::send(request).await.map_err(error)?;
         let status = response.get_status_code();
-        let (res_tx, res_rx) = wit_future::new::<Result<(), ErrorCode>>(|| Ok(()));
+        let (res_tx, res_rx) = crate::wit_future::new::<Result<(), ErrorCode>>(|| Ok(()));
         let (mut body_rx, resp_trailers_rx) = Response::consume_body(response, res_rx);
         if !(200..300).contains(&status) {
             let mut text = Vec::new();

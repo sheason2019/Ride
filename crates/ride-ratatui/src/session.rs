@@ -1,4 +1,4 @@
-use ride_kernel::AgentView;
+use ride_kernel::view::AgentView;
 
 /// The current conversation, with its listing metadata kept in its own type.
 #[derive(Debug, Clone, PartialEq)]
@@ -19,16 +19,16 @@ impl SessionInfo {
 
     /// Whether its run is in flight, as the listing says.
     pub fn busy(&self) -> bool {
-        self.0.busy
+        self.0.is_busy()
     }
 
     /// What the composer's badge says it is doing.
     pub fn state_label(&self) -> &str {
-        &self.0.state_label
+        self.0.state_label()
     }
 
     pub fn status_label(&self) -> String {
-        self.0.status_label.clone()
+        self.0.status_label()
     }
 }
 

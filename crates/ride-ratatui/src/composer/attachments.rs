@@ -24,9 +24,6 @@ pub enum AttachmentError {
     #[error("file is not an image or a video")]
     UnsupportedImage,
 
-    #[error("decode image: {0}")]
-    Decode(#[from] base64::DecodeError),
-
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
@@ -175,29 +172,12 @@ pub fn stage_clipboard(attachments: &mut EditorAttachments) -> Result<usize, Att
     Ok(attachments.stage(path, media_type, temp))
 }
 
-/// Stages an image sent as base64, written to a temp file of ours.
-pub fn stage_base64(
-    attachments: &mut EditorAttachments,
-    media_type: &str,
-    data: &str,
-) -> Result<usize, AttachmentError> {
-    use base64::Engine;
-    let bytes = base64::engine::general_purpose::STANDARD.decode(data)?;
-    let path = write_temp(&bytes, media_type)?;
-    Ok(attachments.stage(path, media_type.to_string(), true))
-}
-
-pub fn payloads(items: &[StagedAttachment]) -> Result<Vec<(String, String)>, AttachmentError> {
-    use base64::Engine;
-    let mut out = Vec::with_capacity(items.len());
-    for it in items {
-        let bytes = std::fs::read(&it.path)?;
-        out.push((
-            it.media_type.clone(),
-            base64::engine::general_purpose::STANDARD.encode(&bytes),
-        ));
-    }
-    Ok(out)
+/// Stages media the conversation already holds by its `asset:` URL: a
+/// take-back puts the same reference back in the composer, not a copy.
+pub fn stage_url(attachments: &mut EditorAttachments, url: &str) -> usize {
+    let media_type =
+        media_type_for(Path::new(url)).unwrap_or_else(|_| "application/octet-stream".to_string());
+    attachments.stage(PathBuf::from(url), media_type, false)
 }
 
 pub fn cleanup_temps(items: &[StagedAttachment]) {
@@ -288,22 +268,5 @@ mod tests {
         assert_eq!(detect_image_path(txt.to_str().unwrap()), None);
         let _ = std::fs::remove_file(&png);
         let _ = std::fs::remove_file(&txt);
-    }
-
-    #[test]
-    fn payloads_reads_and_base64s() {
-        let mut att = EditorAttachments::default();
-        let p = std::env::temp_dir().join(format!("ride-test-p-{}.png", uuid::Uuid::new_v4()));
-        std::fs::write(&p, b"hello-image").unwrap();
-        att.stage(p.clone(), "image/png".into(), false);
-        let out = payloads(&att.take()).unwrap();
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0].0, "image/png");
-        use base64::Engine;
-        assert_eq!(
-            out[0].1,
-            base64::engine::general_purpose::STANDARD.encode(b"hello-image")
-        );
-        let _ = std::fs::remove_file(&p);
     }
 }

@@ -320,7 +320,7 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
         match made {
             Made::Configured(config) => {
                 let run = self.run();
-                run.specs = config.tools.iter().map(|tool| tool.spec()).collect();
+                run.specs = config.tool_specs.clone().into();
                 run.config = Some(config);
             }
             Made::Delta(delta) => return self.delta(delta).await,
@@ -475,7 +475,7 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
                 }
                 let config = self.config();
                 let run = self.run();
-                run.step = step::tools(config, run.specs.clone(), calls);
+                run.step = step::tools(config, calls);
                 run.kind = Kind::Tools;
                 Ok(())
             }

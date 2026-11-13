@@ -1,4 +1,4 @@
-use ride_kernel::AgentView;
+use ride_kernel::view::AgentView;
 
 use ratatui::style::Style;
 use ratatui::text::Span;
@@ -30,7 +30,7 @@ impl AgentRow {
         let text = Style::new().fg(TEXT_FG).bg(BG);
         let muted = Style::new().fg(MUTED_FG).bg(BG);
         let name = vec![Span::styled(self.agent.name.clone(), text)];
-        let note = format!("{} · {}", self.agent.state_label, self.agent.time_label);
+        let note = format!("{} · {}", self.agent.state_label(), self.agent.time_label());
         let mut rows = vec![Row::new(name).right(vec![Span::styled(note, muted)])];
 
         let Some(description) = self
@@ -49,22 +49,34 @@ impl AgentRow {
 #[cfg(test)]
 pub(crate) mod fixtures {
     use super::*;
+    use ride_kernel::view::AgentState;
 
     pub fn agent(id: &str, state_label: &str) -> AgentView {
-        let busy = matches!(state_label, "answering" | "compacting");
+        let state = match state_label {
+            "answering" => AgentState::Answering,
+            "compacting" => AgentState::Compacting,
+            "interrupted" => AgentState::Interrupted,
+            "failed" => AgentState::Failed("down".into()),
+            _ => AgentState::Idle,
+        };
         AgentView {
             id: id.into(),
             name: id.into(),
             model: Some("test-model".into()),
             effort: None,
             description: None,
+            avatar: None,
             parent_id: None,
-            state_label: state_label.into(),
-            time_label: "just now".into(),
-            status_label: String::new(),
-            busy,
-            interrupted: state_label == "interrupted",
-            failed: (state_label == "failed").then(|| "down".into()),
+            state,
+            seen_at: chrono::Utc::now().to_rfc3339(),
+            usage: ride_kernel::view::TokenMeter {
+                input_tokens: 0,
+                output_tokens: 0,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                context_tokens: 0,
+                context_window: None,
+            },
         }
     }
 }

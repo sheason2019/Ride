@@ -286,7 +286,7 @@ pub struct AgentConfig<M> {
     pub model: ModelConfig,
     pub session: String,
     pub system_prompt: Option<String>,
-    pub tools: Vec<Box<dyn Tool>>,
+    pub tool_specs: Vec<ToolSpec>,
     pub compaction: CompactionConfig,
     pub render: fn(&Entry<M>) -> Option<Prompt>,
     pub resolve_image: Option<ResolveImage>,

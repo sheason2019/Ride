@@ -13,7 +13,6 @@ mod settings;
 pub use conversation::{Conversation, InboxEntry};
 pub use history::{History, Spent};
 pub use memory::MemoryRead;
-pub use prompt::prompt_blocks;
 pub use prompt::{Compaction, Notice, Prompt, Sender, SenderInfo, State};
 pub use settings::Settings;
 
@@ -405,15 +404,16 @@ impl Configure {
         let model_name = row.model.clone().ok_or_else(|| RideError::NoModel {
             id: self.id.clone(),
         })?;
-        let patched = crate::events::before_turn(crate::events::TurnContext {
+        let patched = crate::onion::turn_prepare(crate::ride::std::context::TurnPrepareContext {
+            state: Vec::new(),
             agent_id: self.id.clone(),
             subagent,
             model: model_name,
             effort: row.effort,
-            system_prompt: system_prompt.clone(),
+            system_prompt,
         })
         .await
-        .map_err(crate::workspace::engine::AgentError::Unconfigured)?;
+        .map_err(|err| crate::workspace::engine::AgentError::Unconfigured(err.message))?;
         self.build_config(
             patched.model,
             patched.effort,
@@ -444,7 +444,31 @@ impl Configure {
         };
         let provider: Arc<dyn ProviderModule> =
             Arc::new(AiProvider::new(provider_cfg.endpoint.clone()));
-        let tools = (self.tools)(caller, self.history.clone());
+        let tools = (self.tools)(caller.clone(), self.history.clone());
+        crate::onion::register_agent_tools(&self.id, tools);
+        let catalog = crate::onion::tool_catalog(crate::ride::std::context::ToolCatalogContext {
+            state: Vec::new(),
+            agent_id: caller.agent_id.clone(),
+            vision: caller.vision,
+            subagent: caller.subagent,
+            cwd: caller
+                .cwd
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned()),
+            specs: Vec::new(),
+        })
+        .await
+        .map_err(|err| crate::workspace::engine::AgentError::Unconfigured(err.message))?;
+        let tool_specs = catalog
+            .specs
+            .into_iter()
+            .map(|spec| crate::ai::ToolSpec {
+                name: spec.name.into(),
+                description: spec.description.into(),
+                input_schema: serde_json::from_str(&spec.input_schema_json)
+                    .unwrap_or(schemars::schema::Schema::Bool(true)),
+            })
+            .collect();
         Ok(Arc::new(AgentConfig {
             provider,
             session: self.id.clone(),
@@ -456,7 +480,7 @@ impl Configure {
                 ..model.config(&model_name)
             },
             system_prompt: Some(system_prompt),
-            tools,
+            tool_specs,
             compaction: CompactionConfig {
                 instructions: prompts::COMPACTION.to_string(),
                 context_window: model.context_length,

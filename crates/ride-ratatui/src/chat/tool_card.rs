@@ -1,6 +1,6 @@
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ride_kernel::ChatPart;
+use ride_kernel::view::{ToolPart, ToolStatus};
 
 use unicode_width::UnicodeWidthStr;
 
@@ -20,6 +20,8 @@ pub enum ToolBlockState {
     Running,
     Ok,
     Err,
+    /// The call was cut at its budget.
+    TimedOut,
     /// The turn ended without an answer.
     Unfinished,
 }
@@ -29,67 +31,49 @@ pub enum ToolBlockState {
 /// guess at it.
 pub struct ToolView<'a> {
     pub name: &'a str,
-    pub category: Option<&'a str>,
     pub verb: Option<&'a str>,
-    pub tag: Option<&'a str>,
-    pub target: Option<&'a str>,
-    pub location: Option<&'a str>,
-    pub detail: Option<&'a str>,
+    pub summary: Option<&'a str>,
     pub arguments: Option<&'a str>,
     pub output: Option<&'a str>,
     pub stderr: Option<&'a str>,
-    pub reference_images: u32,
-    /// The anchor the call ran on, when it named one.
-    pub anchor: Option<&'a str>,
-    pub budget_ms: Option<u64>,
+    /// How many media files the call referenced.
+    pub media: usize,
     /// When the running call began, as the view said: what a live count of
     /// its time is counted from, so the number walks while the call does.
-    pub since: Option<chrono::DateTime<chrono::Utc>>,
+    pub started_at: Option<chrono::DateTime<chrono::Utc>>,
     pub elapsed_ms: Option<i64>,
-    pub running: bool,
-    pub unfinished: bool,
-    pub failed: bool,
+    pub status: ToolStatus,
 }
 
-impl<'a> From<&'a ChatPart> for ToolView<'a> {
-    fn from(part: &'a ChatPart) -> Self {
+impl<'a> From<&'a ToolPart> for ToolView<'a> {
+    fn from(part: &'a ToolPart) -> Self {
         Self {
-            name: part.name.as_deref().unwrap_or_default(),
-            category: part.category.as_deref(),
+            name: part.name.as_str(),
             verb: part.verb.as_deref(),
-            tag: part.tag.as_deref(),
-            target: part.target.as_deref(),
-            location: part.location.as_deref(),
-            detail: part.detail.as_deref(),
+            summary: part.summary.as_deref(),
             arguments: part.arguments.as_deref(),
             output: part.output.as_deref(),
             stderr: part.stderr.as_deref(),
-            reference_images: part.reference_images,
-            anchor: part.connection.as_deref(),
-            budget_ms: part.budget_ms,
-            since: part
-                .since
+            media: part.media.len(),
+            started_at: part
+                .started_at
                 .as_deref()
                 .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
                 .map(|at| at.with_timezone(&chrono::Utc)),
-            elapsed_ms: part.elapsed_ms,
-            running: part.running,
-            unfinished: part.unfinished,
-            failed: part.failed,
+            elapsed_ms: part.elapsed_ms.map(|ms| ms as i64),
+            status: part.status,
         }
     }
 }
 
 impl ToolView<'_> {
     pub fn state(&self) -> ToolBlockState {
-        if self.failed {
-            ToolBlockState::Err
-        } else if self.unfinished {
-            ToolBlockState::Unfinished
-        } else if self.running {
-            ToolBlockState::Running
-        } else {
-            ToolBlockState::Ok
+        match self.status {
+            ToolStatus::Failed => ToolBlockState::Err,
+            ToolStatus::TimedOut => ToolBlockState::TimedOut,
+            ToolStatus::Unfinished => ToolBlockState::Unfinished,
+            ToolStatus::Running => ToolBlockState::Running,
+            ToolStatus::Succeeded => ToolBlockState::Ok,
         }
     }
 
@@ -109,7 +93,7 @@ impl ToolView<'_> {
     /// answer.
     fn header_line(&self, width: usize, open: bool) -> Line<'static> {
         let state = self.state();
-        let lead = if self.running {
+        let lead = if self.status == ToolStatus::Running {
             crate::loader::frame_now().to_string()
         } else if open {
             "▾".to_string()
@@ -131,31 +115,32 @@ impl ToolView<'_> {
         let mut tail = String::new();
         // A running call's clock is the screen's, not a snapshot the daemon
         // sent once: the count walks with every redraw.
-        let live = self
-            .running
-            .then(|| {
-                self.since.map(|since| {
-                    chrono::Utc::now()
-                        .signed_duration_since(since)
-                        .num_milliseconds()
-                })
+        let live = if self.status == ToolStatus::Running {
+            self.started_at.map(|since| {
+                chrono::Utc::now()
+                    .signed_duration_since(since)
+                    .num_milliseconds()
             })
-            .flatten();
+        } else {
+            None
+        };
         let settled = self.elapsed_ms.filter(|ms| *ms > 0);
         if let Some(ms) = live.or(settled).filter(|ms| *ms > 0) {
             tail.push_str(&format_elapsed(ms));
         }
-        if self.failed {
+        if self.status == ToolStatus::Failed {
             tail.push_str(" ✗");
-        } else if self.unfinished {
+        } else if self.status == ToolStatus::TimedOut {
+            tail.push_str(" · timed out");
+        } else if self.status == ToolStatus::Unfinished {
             tail.push_str(" · unfinished");
-        } else if !self.running {
+        } else if self.status != ToolStatus::Running {
             // A settled call says how it went either way: a failure names
             // its exit, a success shows its check.
             tail.push_str(" ✓");
         }
-        if self.reference_images > 0 {
-            tail.push_str(&format!(" · {} images", self.reference_images));
+        if self.media > 0 {
+            tail.push_str(&format!(" · {} images", self.media));
         }
         let tail = if tail.is_empty() {
             String::new()
@@ -180,7 +165,7 @@ impl ToolView<'_> {
             Span::styled(" ", body),
             Span::styled(headline, head),
         ];
-        if let Some(target) = self.target.filter(|text| !text.is_empty()) {
+        if let Some(target) = self.summary.filter(|text| !text.is_empty()) {
             let shown = if self.verb == Some("run") {
                 target.to_string()
             } else if matches!(self.verb, Some("read") | Some("write") | Some("edit")) {
@@ -196,7 +181,11 @@ impl ToolView<'_> {
             ));
         }
         if !tail.is_empty() {
-            let style = if self.failed { warn } else { body };
+            let style = if self.status == ToolStatus::Failed {
+                warn
+            } else {
+                body
+            };
             spans.push(Span::styled(tail, style));
         }
         Line::from(spans)
@@ -209,7 +198,7 @@ impl ToolView<'_> {
         // way it always did — collapsed or not, the reader watches it work.
         // Opened, the same lines are the whole answer's head, so only a
         // collapsed running call trails them.
-        if !open && self.running {
+        if !open && (self.status == ToolStatus::Running) {
             let stdout = self.output.unwrap_or_default().trim_end();
             let stderr = self.stderr.unwrap_or_default().trim_end();
             for text in [stdout, stderr] {
@@ -263,15 +252,12 @@ fn title_lines(call: &ToolView, width: usize) -> Vec<Line<'static>> {
             BG,
         )
     };
-    let target = call.target.unwrap_or_default();
+    let target = call.summary.unwrap_or_default();
     let title = match call.verb.unwrap_or_default() {
         "run" => target.to_string(),
         "delegate" => format!("Sub-agent: {target}"),
         "read" | "write" | "edit" => tildify(target),
-        "search" => match call.location {
-            Some(path) => format!("{target}  in {}", tildify(path)),
-            None => target.to_string(),
-        },
+        "search" => target.to_string(),
         _ if !target.is_empty() => target.to_string(),
         _ => call
             .arguments
@@ -283,16 +269,8 @@ fn title_lines(call: &ToolView, width: usize) -> Vec<Line<'static>> {
     if !title.is_empty() {
         out.extend(padded(title));
     }
-    if call.verb == Some("delegate") {
-        if let Some(detail) = call.detail.filter(|text| !text.is_empty()) {
-            out.extend(padded(detail.to_string()));
-        }
-    }
-    if call.reference_images > 0 {
-        out.extend(padded(format!(
-            "[{} reference images]",
-            call.reference_images
-        )));
+    if call.media > 0 {
+        out.extend(padded(format!("[{} reference images]", call.media)));
     }
     out
 }
@@ -310,7 +288,11 @@ fn answer_lines(call: &ToolView, width: usize) -> Vec<Line<'static>> {
     if !stdout.is_empty() {
         out.extend(preview_lines(
             stdout,
-            if call.failed { warn } else { body },
+            if call.status == ToolStatus::Failed {
+                warn
+            } else {
+                body
+            },
             newest,
             width,
         ));
@@ -318,7 +300,7 @@ fn answer_lines(call: &ToolView, width: usize) -> Vec<Line<'static>> {
     if !stderr.is_empty() {
         out.extend(preview_lines(stderr, err_body, newest, width));
     }
-    if call.unfinished {
+    if call.status == ToolStatus::Unfinished {
         out.push(line_of("unfinished".to_string(), warn));
     }
     out
@@ -397,23 +379,15 @@ mod tests {
     fn view<'a>(name: &'a str, verb: &'a str) -> ToolView<'a> {
         ToolView {
             name,
-            category: None,
             verb: Some(verb),
-            tag: None,
-            target: None,
-            location: None,
-            detail: None,
+            summary: None,
             arguments: None,
             output: None,
             stderr: None,
-            reference_images: 0,
-            anchor: None,
-            budget_ms: None,
-            since: None,
+            media: 0,
+            started_at: None,
             elapsed_ms: None,
-            running: false,
-            unfinished: false,
-            failed: false,
+            status: ToolStatus::Succeeded,
         }
     }
 
@@ -422,7 +396,7 @@ mod tests {
     #[test]
     fn a_long_target_gives_way_to_the_verdict() {
         let mut tool = view("read", "read");
-        tool.target = Some("/a/very/long/path/that/keeps/going/and/going/for/a/while/notes.md");
+        tool.summary = Some("/a/very/long/path/that/keeps/going/and/going/for/a/while/notes.md");
         tool.elapsed_ms = Some(17);
         let width = 40;
         let lines = tool.lines(width, false);
@@ -444,7 +418,7 @@ mod tests {
     #[test]
     fn the_verdict_keeps_a_space_behind_its_dot() {
         let mut tool = view("bash", "run");
-        tool.target = Some("make");
+        tool.summary = Some("make");
         tool.elapsed_ms = Some(8_400);
         let text = text_of(&tool.lines(80, false));
         assert!(text.contains(" · 8.4s"), "a space behind the dot: {text:?}");
@@ -457,9 +431,9 @@ mod tests {
     #[test]
     fn a_collapsed_call_keeps_one_line_with_its_verdict() {
         let mut tool = view("bash", "run");
-        tool.target = Some("make");
+        tool.summary = Some("make");
         tool.elapsed_ms = Some(8_400);
-        tool.failed = true;
+        tool.status = ToolStatus::Failed;
         tool.stderr = Some("boom");
         let lines = tool.lines(80, false);
         assert_eq!(lines.len(), 1, "collapsed is the header alone");
@@ -480,9 +454,9 @@ mod tests {
     #[test]
     fn a_running_calls_clock_walks_with_the_screen() {
         let mut tool = view("bash", "run");
-        tool.target = Some("make");
-        tool.running = true;
-        tool.since = Some(chrono::Utc::now() - chrono::Duration::seconds(9));
+        tool.summary = Some("make");
+        tool.status = ToolStatus::Running;
+        tool.started_at = Some(chrono::Utc::now() - chrono::Duration::seconds(9));
         let text = text_of(&tool.lines(80, false));
         assert!(text.contains("9.0s"), "the live count is drawn: {text}");
     }
@@ -492,7 +466,7 @@ mod tests {
     #[test]
     fn a_settled_call_shows_its_verdict_either_way() {
         let mut ok = view("bash", "run");
-        ok.target = Some("date");
+        ok.summary = Some("date");
         ok.elapsed_ms = Some(1_700);
         let ok_text = text_of(&ok.lines(80, false));
         assert!(
@@ -501,8 +475,8 @@ mod tests {
         );
 
         let mut failed = view("bash", "run");
-        failed.target = Some("date");
-        failed.failed = true;
+        failed.summary = Some("date");
+        failed.status = ToolStatus::Failed;
         let failed_text = text_of(&failed.lines(80, false));
         assert!(
             failed_text.contains("\u{2717}"),
@@ -517,7 +491,7 @@ mod tests {
     #[test]
     fn an_opened_call_shows_its_answer() {
         let mut tool = view("bash", "run");
-        tool.target = Some("make");
+        tool.summary = Some("make");
         tool.output = Some("done\n");
         let text = text_of(&tool.lines(80, true));
         assert!(text.contains("done"), "{text}");
@@ -526,9 +500,9 @@ mod tests {
     #[test]
     fn a_running_command_trails_what_it_printed() {
         let mut tool = view("bash", "run");
-        tool.target = Some("make");
+        tool.summary = Some("make");
         tool.output = Some("compiling a\ncompiling b\ncompiling c\ncompiling d\n");
-        tool.running = true;
+        tool.status = ToolStatus::Running;
         let lines = tool.lines(80, false);
         let text = text_of(&lines);
         assert!(text.contains("compiling d"), "{text}");
@@ -543,9 +517,9 @@ mod tests {
     #[test]
     fn a_failed_command_shows_its_mark_not_its_code() {
         let mut tool = view("bash", "run");
-        tool.target = Some("false");
+        tool.summary = Some("false");
         tool.stderr = Some("boom");
-        tool.failed = true;
+        tool.status = ToolStatus::Failed;
         let text = text_of(&tool.lines(80, true));
         assert!(text.contains("boom") && text.contains("✗"), "{text}");
         assert!(!text.contains("exit"), "no code is the reader's: {text}");
@@ -554,7 +528,7 @@ mod tests {
     #[test]
     fn bash_preview_keeps_the_newest_lines() {
         let mut tool = view("bash", "run");
-        tool.target = Some("seq");
+        tool.summary = Some("seq");
         let output: String = (1..=40).map(|i| format!("line {i}\n")).collect();
         tool.output = Some(&output);
         let text = text_of(&tool.lines(100, true));
@@ -570,28 +544,26 @@ mod tests {
     #[test]
     fn an_answer_that_is_not_json_shows_as_text() {
         let mut tool = view("read", "read");
-        tool.target = Some("/tmp/x");
+        tool.summary = Some("/tmp/x");
         tool.output = Some("no such file: /tmp/x");
-        tool.failed = true;
+        tool.status = ToolStatus::Failed;
         let text = text_of(&tool.lines(80, true));
         assert!(text.contains("no such file"), "{text}");
     }
 
     #[test]
-    fn sub_agent_title_shows_the_agent_then_the_prompt() {
+    fn sub_agent_title_shows_the_agent_it_delegated_to() {
         let mut tool = view("sub_agent", "delegate");
-        tool.target = Some("researcher");
-        tool.detail = Some("Read the docs.");
+        tool.summary = Some("researcher");
         let text = text_of(&tool.lines(60, true));
         assert!(text.contains("Sub-agent: researcher"), "{text}");
-        assert!(text.contains("Read the docs."), "{text}");
     }
 
     #[test]
     fn an_unfinished_call_says_so() {
         let mut tool = view("read", "read");
-        tool.target = Some("/tmp/x");
-        tool.unfinished = true;
+        tool.summary = Some("/tmp/x");
+        tool.status = ToolStatus::Unfinished;
         let collapsed = text_of(&tool.lines(80, false));
         assert!(collapsed.contains("unfinished"), "{collapsed}");
         assert_eq!(tool.state(), ToolBlockState::Unfinished);
@@ -600,12 +572,12 @@ mod tests {
     #[test]
     fn every_shape_renders_rows() {
         let mut ok = view("bash", "run");
-        ok.target = Some("date");
+        ok.summary = Some("date");
         ok.output = Some("ok\nsecond\n");
         let mut failed = view("bash", "run");
-        failed.target = Some("date");
+        failed.summary = Some("date");
         failed.output = Some("transport: connection refused");
-        failed.failed = true;
+        failed.status = ToolStatus::Failed;
         let cards = [
             view("bash", "run"),
             ok,

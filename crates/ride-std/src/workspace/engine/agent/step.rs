@@ -441,12 +441,11 @@ async fn resolve_source(resolve: &ResolveImage, source: &mut ImageSource) {
 /// `calls`, one after another, as each returns.
 pub(super) fn tools<M: Send + Sync + 'static>(
     config: Arc<AgentConfig<M>>,
-    specs: Arc<[ToolSpec]>,
     calls: Vec<ToolCall>,
 ) -> Step<M> {
     stream::iter(calls)
         .flat_map(move |call| {
-            let (config, specs) = (config.clone(), specs.clone());
+            let config = config.clone();
             let at = Utc::now();
             let started_call = call.clone();
             let started = stream::once(async move {
@@ -455,9 +454,8 @@ pub(super) fn tools<M: Send + Sync + 'static>(
                     call: started_call,
                 })
             });
-            let done = stream::once(async move {
-                Ok(Made::ToolDone(call_tool(&config, &specs, call, at).await))
-            });
+            let done =
+                stream::once(async move { Ok(Made::ToolDone(call_tool(&config, call, at).await)) });
             started.chain(done)
         })
         .boxed()
@@ -465,57 +463,36 @@ pub(super) fn tools<M: Send + Sync + 'static>(
 
 async fn call_tool<M>(
     config: &AgentConfig<M>,
-    specs: &[ToolSpec],
     ToolCall { id, name, input }: ToolCall,
     started_at: DateTime<Utc>,
 ) -> ToolResult {
-    let patched = match crate::events::before_tool(crate::events::ToolCallContext {
+    let outcome = crate::onion::tool_execute_slice(crate::ride::std::context::ToolExecuteContext {
+        state: Vec::new(),
         agent_id: config.session.clone(),
         call_id: id.clone(),
         tool_name: name.clone(),
         arguments_json: input.to_string(),
+        content_json: String::new(),
+        is_error: false,
     })
     .await
-    {
-        Ok(patched) => patched,
-        Err(reason) => {
-            return ToolResult {
-                tool_use_id: id,
-                name,
-                content: vec![ContentBlock::Text { text: reason }],
-                is_error: true,
-                started_at: Some(started_at),
-                ended_at: Some(Utc::now()),
-            };
-        }
-    };
-    let name = patched.tool_name;
-    let input = match serde_json::from_str::<serde_json::Value>(&patched.arguments_json) {
-        Ok(input) => input,
-        Err(err) => {
-            return ToolResult {
-                tool_use_id: id,
-                name,
-                content: vec![ContentBlock::Text {
-                    text: format!("invalid tool arguments: {err}"),
-                }],
-                is_error: true,
-                started_at: Some(started_at),
-                ended_at: Some(Utc::now()),
-            };
-        }
-    };
-    let tool = (config.tools.iter().zip(specs)).find(|(_, spec)| spec.name.as_ref() == name);
-    let answer = match tool {
-        Some((tool, _)) => tool.call(&id, input).await,
-        None => Err(format!("unknown tool: {name}").into()),
-    };
-    let is_error = answer.is_err();
-    let content = answer.unwrap_or_else(|err| {
-        vec![ContentBlock::Text {
-            text: err.to_string(),
-        }]
+    .unwrap_or_else(|err| crate::ride::std::context::ToolExecuteContext {
+        state: Vec::new(),
+        agent_id: config.session.clone(),
+        call_id: id.clone(),
+        tool_name: name.clone(),
+        arguments_json: input.to_string(),
+        content_json: serde_json::to_string(&vec![ContentBlock::Text { text: err.message }])
+            .unwrap_or_else(|_| "[]".into()),
+        is_error: true,
     });
+    let is_error = outcome.is_error;
+    let content =
+        serde_json::from_str::<Vec<ContentBlock>>(&outcome.content_json).unwrap_or_else(|_| {
+            vec![ContentBlock::Text {
+                text: outcome.content_json,
+            }]
+        });
     ToolResult {
         tool_use_id: id,
         name,
@@ -605,7 +582,7 @@ mod compaction_tests {
                 effort: None,
             },
             system_prompt: None,
-            tools: vec![],
+            tool_specs: vec![],
             compaction: CompactionConfig {
                 instructions: "fold it".into(),
                 context_window,

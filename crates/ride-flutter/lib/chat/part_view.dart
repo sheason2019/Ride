@@ -6,7 +6,6 @@ import '../app_state.dart';
 import '../l10n/l10n.dart';
 import '../src/rust/api.dart' as rust;
 import '../ui/disclosure.dart';
-import 'chat_image.dart';
 import 'chat_video.dart';
 import 'elapsed.dart';
 import 'file_card.dart';
@@ -49,21 +48,6 @@ class RowPart extends StatelessWidget {
           styleSheet: markdownStyle(context),
           ride: ride,
           sizes: (part.sizes() as Map?)?.cast<String, dynamic>(),
-        );
-      case 'image':
-        final url = part.url() ?? '';
-        if (assetPath(url) case final asset? when !isMediaPath(ride, asset)) {
-          return const SizedBox.shrink();
-        }
-        return Padding(
-          padding: const EdgeInsets.symmetric(vertical: 4),
-          child: ChatImage(
-            ride: ride,
-            url: url,
-            alt: part.alt() ?? '',
-            width: part.width(),
-            height: part.height(),
-          ),
         );
       case 'video':
         final url = part.url() ?? '';
@@ -129,32 +113,6 @@ class RowPart extends StatelessWidget {
           body: markdownBody(
             context: context,
             text: part.text() ?? '',
-            styleSheet: thinkingStyle(context),
-            ride: ride,
-          ),
-        );
-      case 'ask':
-        // A question the model once asked, and the answer it got: the asking
-        // is gone, the record keeps its words.
-        final lines = <String>[];
-        for (final question
-            in ((part.questions() as List?) ?? const []).whereType<Map>()) {
-          lines.add('**${question['question']}**');
-        }
-        final rows = ((part.answers() as List?) ?? const []).whereType<Map>();
-        for (final row in rows) {
-          final given = ((row['answers'] as List?) ?? const []).join('、');
-          if (given.isNotEmpty) lines.add('✓ $given');
-        }
-        if (rows.isEmpty && part.outcome() != null) {
-          lines.add('— ${part.outcome()}');
-        }
-        if (lines.isEmpty) return const SizedBox.shrink();
-        return Padding(
-          padding: const EdgeInsets.only(top: 8, bottom: 16),
-          child: markdownBody(
-            context: context,
-            text: lines.join('\n\n'),
             styleSheet: thinkingStyle(context),
             ride: ride,
           ),

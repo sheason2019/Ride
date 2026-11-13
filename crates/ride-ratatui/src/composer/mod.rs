@@ -11,7 +11,9 @@ use crate::paste_burst::CharDecision;
 use crate::theme::*;
 use crate::ui;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ride_kernel::{DaemonClient, MenuAnswer, MenuItem, WithdrawnView};
+use ride_kernel::DaemonClient;
+use ride_kernel::client::SlashAnswer;
+use ride_kernel::view::{MessageDraft, SlashCommand};
 use std::time::Instant;
 use unicode_width::UnicodeWidthStr;
 
@@ -33,19 +35,19 @@ const SLASH_NAME_WIDTH: usize = 32;
 /// Local slash completion state populated from `ride_std.wasm`'s `ClientMeta`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Menu {
-    pub items: Vec<MenuItem>,
+    pub items: Vec<SlashCommand>,
 }
 
 impl Default for Menu {
     fn default() -> Self {
         Self {
-            items: DaemonClient::meta().menu_items.clone(),
+            items: DaemonClient::meta().commands.clone(),
         }
     }
 }
 
 impl Menu {
-    fn filter(&self, prefix: &str) -> Vec<&MenuItem> {
+    fn filter(&self, prefix: &str) -> Vec<&SlashCommand> {
         let prefix = prefix.trim().trim_start_matches('/').to_lowercase();
         self.items
             .iter()
@@ -53,7 +55,7 @@ impl Menu {
             .collect()
     }
 
-    pub fn matching(&self, input: &str) -> Vec<&MenuItem> {
+    pub fn matching(&self, input: &str) -> Vec<&SlashCommand> {
         if !naming_command(input) {
             return Vec::new();
         }
@@ -62,7 +64,7 @@ impl Menu {
         self.filter(typed)
     }
 
-    pub fn answer(&self, line: &str, selected: usize) -> Option<MenuAnswer> {
+    pub fn answer(&self, line: &str, selected: usize) -> Option<SlashAnswer> {
         let (name, args) = parse_slash(line)?;
         let item = self
             .items
@@ -70,17 +72,17 @@ impl Menu {
             .find(|item| item.name == name)
             .or_else(|| self.filter(&name).get(selected).copied());
         Some(match item {
-            Some(item) => MenuAnswer {
+            Some(item) => SlashAnswer {
                 name: item.name.clone(),
                 args: args.to_string(),
                 line: line_of(&item.name, args),
-                kind: Some(item.kind),
+                scope: Some(item.scope),
             },
-            None => MenuAnswer {
+            None => SlashAnswer {
                 line: line_of(&name, args),
                 name,
                 args: args.to_string(),
-                kind: None,
+                scope: None,
             },
         })
     }
@@ -570,12 +572,12 @@ impl Composer {
     /// Puts what was taken back from the inbox where the cursor is: a
     /// prompt's text, its images staged again; a compaction as the command
     /// that asks for one.
-    pub fn take_back(&mut self, item: WithdrawnView) -> Result<(), attachments::AttachmentError> {
+    pub fn take_back(&mut self, item: MessageDraft) -> Result<(), attachments::AttachmentError> {
         if !item.text.is_empty() {
             self.insert(&item.text);
         }
-        for img in &item.images {
-            attachments::stage_base64(&mut self.attachments, &img.media_type, &img.data)?;
+        for url in &item.media {
+            attachments::stage_url(&mut self.attachments, url);
         }
         Ok(())
     }
@@ -842,7 +844,7 @@ fn slash_lines(composer: &Composer, width: usize) -> Vec<Line<'static>> {
 #[cfg(test)]
 mod regression_tests {
     use super::*;
-    use ride_kernel::{AttachmentInput, MenuKind};
+    use ride_kernel::view::{CommandScope, SlashCommand};
 
     #[test]
     fn insert_keeps_slash_menu_dismissed() {
@@ -874,11 +876,11 @@ mod regression_tests {
     fn the_slash_menu_scrolls_to_keep_the_selected_command_in_view() {
         let mut e = Composer::default();
         e.menu.items = (0..8)
-            .map(|i| MenuItem {
+            .map(|i| SlashCommand {
                 name: format!("cmd{i}"),
                 usage: format!("/cmd{i}"),
                 description: String::new(),
-                kind: MenuKind::Daemon,
+                scope: CommandScope::Agent,
             })
             .collect();
         e.insert("/cmd");
@@ -912,13 +914,9 @@ mod regression_tests {
     #[test]
     fn what_is_taken_back_returns_as_text_and_staged_images() {
         let mut e = Composer::default();
-        let prompt = WithdrawnView {
+        let prompt = MessageDraft {
             text: "[image #1] look".into(),
-            images: vec![AttachmentInput {
-                media_type: "image/png".into(),
-                data: "aGk=".into(),
-            }],
-            inbox_json: "null".into(),
+            media: vec!["asset:images/a.png".into()],
         };
         e.take_back(prompt).unwrap();
         assert_eq!(e.core.input, "[image #1] look");
@@ -974,8 +972,7 @@ mod key_tests {
 
     fn mark_busy(app: &mut crate::app::App) {
         if let Some(session) = app.session.as_mut() {
-            session.0.state_label = "answering".into();
-            session.0.busy = true;
+            session.0.state = ride_kernel::view::AgentState::Answering;
         }
     }
 

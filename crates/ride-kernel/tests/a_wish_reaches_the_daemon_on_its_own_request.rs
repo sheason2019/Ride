@@ -20,7 +20,7 @@ use axum::extract::State;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
-use ride_kernel::{AgentView, Daemon, DaemonClient, DaemonConfig, RidePaths};
+use ride_kernel::{Daemon, DaemonClient, DaemonConfig, RidePaths};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
@@ -132,11 +132,10 @@ async fn a_wish_a_client_writes_stops_the_run() {
     let client = DaemonClient::with_files(RidePaths::new(home.path()), url.clone());
 
     let main = client
-        .command_json(json!({ "type": "create_agent", "name": "main" }))
+        .create_agent("main", None, None)
         .await
         .expect("the agent is created");
-    let main: AgentView =
-        serde_json::from_value(main["view"].clone()).expect("the agent view decodes");
+
     let main_id = main.id.clone();
     client.select(&main_id);
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -144,7 +143,7 @@ async fn a_wish_a_client_writes_stops_the_run() {
     // A message the agent answers, and a reply the provider holds open: from
     // here a run is in flight and only a stop ends it.
     client
-        .command_json(json!({ "type": "chat", "agent_id": main_id, "text": "start" }))
+        .send_chat(&main_id, "start", &[])
         .await
         .expect("the message is sent");
     wait_for(
@@ -157,20 +156,14 @@ async fn a_wish_a_client_writes_stops_the_run() {
     // The wish, and nothing else: no document write, no message, no request
     // of any other kind.
     client
-        .command_json(json!({ "type": "interrupt", "agent_id": main_id }))
+        .interrupt(&main_id)
         .await
         .expect("the wish is written");
 
     let records = || {
         let client = client.clone();
         let main_id = main_id.clone();
-        async move {
-            client
-                .command_json(json!({ "type": "inspect_doc", "agent_id": main_id }))
-                .await
-                .map(|doc| doc["entries"].clone())
-                .unwrap_or_default()
-        }
+        async move { client_records(&client, &main_id) }
     };
     wait_for(
         || async { has_interrupted(&records().await) },
@@ -182,6 +175,34 @@ async fn a_wish_a_client_writes_stops_the_run() {
         !*stub.released.borrow(),
         "the reply was never released: only the wish ended the run"
     );
+}
+
+fn client_records(client: &DaemonClient, agent_id: &str) -> Value {
+    client.select(agent_id);
+    let held = client.history().borrow().clone();
+    let Some(replica) = held else {
+        return json!([]);
+    };
+    Value::Array(
+        (0..replica.row_len())
+            .filter_map(|index| replica.prompt_at(index))
+            .map(|row| match row.role {
+                ride_kernel::view::PromptRole::Notice
+                    if row.parts.iter().any(|part| {
+                        matches!(
+                            part,
+                            ride_kernel::view::ChatPart::Notice(
+                                ride_kernel::view::NoticePart::Interrupted
+                            )
+                        )
+                    }) =>
+                {
+                    json!({ "prompt": { "kind": "notice", "notice": "interrupted" } })
+                }
+                _ => json!({}),
+            })
+            .collect(),
+    )
 }
 
 /// The wish a stop wrote must not outlive the message that comes after it:
@@ -231,18 +252,17 @@ async fn the_message_after_a_stopped_run_is_answered_by_one_run_of_its_own() {
     let client = DaemonClient::with_files(RidePaths::new(home.path()), url.clone());
 
     let main = client
-        .command_json(json!({ "type": "create_agent", "name": "main" }))
+        .create_agent("main", None, None)
         .await
         .expect("the agent is created");
-    let main: AgentView =
-        serde_json::from_value(main["view"].clone()).expect("the agent view decodes");
+
     let main_id = main.id.clone();
     client.select(&main_id);
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     // A held run, stopped by a wish, settles as interrupted.
     client
-        .command_json(json!({ "type": "chat", "agent_id": main_id, "text": "start" }))
+        .send_chat(&main_id, "start", &[])
         .await
         .expect("the message is sent");
     wait_for(
@@ -252,19 +272,13 @@ async fn the_message_after_a_stopped_run_is_answered_by_one_run_of_its_own() {
     )
     .await;
     client
-        .command_json(json!({ "type": "interrupt", "agent_id": main_id }))
+        .interrupt(&main_id)
         .await
         .expect("the wish is written");
     let records = || {
         let client = client.clone();
         let main_id = main_id.clone();
-        async move {
-            client
-                .command_json(json!({ "type": "inspect_doc", "agent_id": main_id }))
-                .await
-                .map(|doc| doc["entries"].clone())
-                .unwrap_or_default()
-        }
+        async move { client_records(&client, &main_id) }
     };
     wait_for(
         || async { has_interrupted(&records().await) },
@@ -276,7 +290,7 @@ async fn the_message_after_a_stopped_run_is_answered_by_one_run_of_its_own() {
     // The next message: answered by its own run, with no second message to
     // clear the way.
     client
-        .command_json(json!({ "type": "chat", "agent_id": main_id, "text": "after the stop" }))
+        .send_chat(&main_id, "after the stop", &[])
         .await
         .expect("the message is sent");
     wait_for(

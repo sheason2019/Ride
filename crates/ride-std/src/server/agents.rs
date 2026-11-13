@@ -2,9 +2,7 @@
 
 use crate::platform::wire::{heard, json_stream};
 use crate::server::response::{ServeError, ServerResponse};
-use crate::view::status::{
-    AgentChange, AgentInfo, ContextUsage, CreateAgent, ModelEntry, run_state,
-};
+use crate::view::status::{AgentChange, AgentInfo, CreateAgent, ModelEntry};
 use crate::workspace::store::model::agents;
 use crate::workspace::{Ride, RideConfig, RideConfigPatch, RideError};
 use futures::StreamExt;
@@ -21,19 +19,18 @@ pub(crate) async fn read_agent_info(
     let model = record.model.as_deref().and_then(|name| config.model(name));
     let window = model.and_then(|(_, model)| model.context_length);
     let status = agent.status();
-    let context = agent.context().map(|usage| ContextUsage { usage, window });
+    let context = agent.context();
     let spent = agent.spent().await?;
-    let last_active = agent.last_active().await?;
-    let run = run_state(status, &spent, context, last_active, record.created_at);
+    let seen_at = agent
+        .last_active()
+        .await?
+        .unwrap_or_else(|| record.created_at.with_timezone(&chrono::Utc));
     Ok(AgentInfo {
-        busy: run.busy,
-        failed: run.failed,
-        interrupted: run.interrupted,
-        usage_parts: run.usage_parts,
-        context_label: run.context_label,
-        status_label: run.status_label,
-        status: run.status,
-        seen_at: run.seen_at,
+        status,
+        seen_at,
+        spent,
+        context,
+        window,
         record,
     })
 }

@@ -1,0 +1,153 @@
+package ride:std@0.1.0;
+
+interface workspace-open {
+    use ride:kernel/types@0.1.0.{bus-error};
+    use context.{workspace-open-context};
+
+    handle: async func(ctx: workspace-open-context) -> result<workspace-open-context, bus-error>;
+}
+
+interface prompt-ingest {
+    use ride:kernel/types@0.1.0.{bus-error};
+    use context.{prompt-ingest-context};
+
+    handle: async func(ctx: prompt-ingest-context) -> result<prompt-ingest-context, bus-error>;
+}
+
+interface turn-prepare {
+    use ride:kernel/types@0.1.0.{bus-error};
+    use context.{turn-prepare-context};
+
+    handle: async func(ctx: turn-prepare-context) -> result<turn-prepare-context, bus-error>;
+}
+
+interface provider-request {
+    use ride:kernel/types@0.1.0.{bus-error};
+    use context.{provider-request-context};
+
+    handle: async func(ctx: provider-request-context) -> result<provider-request-context, bus-error>;
+}
+
+interface tool-catalog {
+    use ride:kernel/types@0.1.0.{bus-error};
+    use context.{tool-catalog-context};
+
+    handle: async func(ctx: tool-catalog-context) -> result<tool-catalog-context, bus-error>;
+}
+
+interface tool-execute {
+    use ride:kernel/types@0.1.0.{bus-error};
+    use context.{tool-execute-context};
+
+    handle: async func(ctx: tool-execute-context) -> result<tool-execute-context, bus-error>;
+}
+
+interface session {
+    use ride:kernel/types@0.1.0.{bus-error};
+    use context.{session-context};
+
+    handle: async func(ctx: session-context) -> result<session-context, bus-error>;
+}
+
+interface slash {
+    use ride:kernel/types@0.1.0.{bus-error};
+    use context.{slash-context};
+
+    handle: async func(ctx: slash-context) -> result<slash-context, bus-error>;
+}
+
+interface chat {
+    use ride:kernel/types@0.1.0.{bus-error};
+    use context.{chat-context};
+
+    handle: async func(ctx: chat-context) -> result<chat-context, bus-error>;
+}
+
+interface agents {
+    use ride:kernel/types@0.1.0.{bus-error};
+    use context.{agents-context};
+
+    handle: async func(ctx: agents-context) -> result<agents-context, bus-error>;
+}
+
+interface settings {
+    use ride:kernel/types@0.1.0.{bus-error};
+    use context.{settings-context};
+
+    handle: async func(ctx: settings-context) -> result<settings-context, bus-error>;
+}
+
+/// The only move-only realtime subscription interface.
+interface session-stream {
+    use ride:kernel/types@0.1.0.{bus-error};
+    use view.{agent-state, agent-view, message-draft, model-view};
+
+    record conversation-snapshot {
+        agent-id: string,
+        doc-id: u64,
+        row-count: u64,
+        writing-id: option<string>,
+        state: option<agent-state>,
+        inbox: list<message-draft>,
+    }
+
+    variant watch-event {
+        agents(list<agent-view>),
+        models(list<model-view>),
+        errors(option<bus-error>),
+        conversation(option<conversation-snapshot>),
+    }
+
+    watch: async func() -> result<stream<result<watch-event, bus-error>>, bus-error>;
+    watch-row: async func(agent-id: string, index: u64) -> result<stream<bool>, bus-error>;
+}
+
+
+world std-guest {
+    import ride:kernel/types@0.1.0;
+    import ride:kernel/sys@0.1.0;
+    import ride:kernel/process@0.1.0;
+    import ride:kernel/config-store@0.1.0;
+    import ride:kernel/ws@0.1.0;
+    import wasi:clocks/monotonic-clock@0.3.0;
+    import wasi:http/types@0.3.0;
+    import wasi:http/client@0.3.0;
+    import view;
+    import context;
+    import prompt-ingest;
+    import turn-prepare;
+    import provider-request;
+    import tool-catalog;
+    import tool-execute;
+    import slash;
+    import chat;
+    import agents;
+
+    export wasi:http/handler@0.3.0;
+    export ride:kernel/ws-listener@0.1.0;
+    export workspace-open;
+    export prompt-ingest;
+    export turn-prepare;
+    export provider-request;
+    export tool-catalog;
+    export tool-execute;
+    export session;
+    export slash;
+    export chat;
+    export agents;
+    export settings;
+    export session-stream;
+}
+
+world std-host {
+    import ride:kernel/types@0.1.0;
+    import ride:kernel/sys@0.1.0;
+    import view;
+    import context;
+    export session;
+    export slash;
+    export chat;
+    export agents;
+    export settings;
+    export session-stream;
+}

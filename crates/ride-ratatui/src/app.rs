@@ -12,18 +12,14 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Alignment, Constraint};
 use ratatui::widgets::Paragraph;
-use ride_kernel::{
-    AgentView, AttachmentInput, BusError, Daemon, DaemonClient, MenuKind, ModelView, WithdrawnView,
-    is_loopback,
-};
-use serde_json::json;
+use ride_kernel::view::{AgentView, ModelView};
+use ride_kernel::{BusError, Daemon, DaemonClient, RidePaths, is_loopback};
 use std::io::stdout;
 use std::time::Duration;
 
 use super::bus::{ActionResult, BusHandle, ClientBus, ClientEvent, InputEvent, ReconnectOutcome};
 use super::focus::{self, AppMode};
 use super::model_selector::ModelSelector;
-use super::resource_monitor::ResourceMonitor;
 use super::ui;
 use crate::agent_picker::AgentPicker;
 use crate::channel_writer::ChannelWriter;
@@ -80,8 +76,6 @@ pub struct App {
 
     pub composer: Composer,
 
-    pub resources: ResourceMonitor,
-
     pub mode: AppMode,
 
     pub picker: AgentPicker,
@@ -98,9 +92,24 @@ pub struct App {
 impl App {
     fn new(client: DaemonClient, agent: Option<AgentView>) -> Self {
         let local = is_loopback(client.url());
+        let onion = if local {
+            crate::component::RatatuiOnion::from_home(&RidePaths::default())
+        } else {
+            crate::component::RatatuiOnion::new()
+        };
+        Self::with_onion(client, agent, onion)
+    }
+
+    fn with_onion(
+        client: DaemonClient,
+        agent: Option<AgentView>,
+        onion: crate::component::RatatuiOnion,
+    ) -> Self {
+        let local = is_loopback(client.url());
         let pending_model = agent.as_ref().and_then(|a| a.model.clone());
+        let chat = Chat::with_onion(client.history(), onion);
         let mut app = Self {
-            chat: Chat::new(client.history()),
+            chat,
             client,
             session: agent.map(SessionInfo),
             pending_model,
@@ -114,7 +123,6 @@ impl App {
             git_branch: if local { git_branch() } else { None },
             layout: Layout::default(),
             composer: Composer::default(),
-            resources: ResourceMonitor::new(),
             mode: AppMode::Chat,
             picker: AgentPicker::default(),
             model_selector: ModelSelector::default(),
@@ -288,19 +296,22 @@ impl App {
     }
 
     pub fn next_animation_at(&self) -> Option<std::time::Instant> {
-        let mut at = self.resources.next_refresh_at();
+        let mut at: Option<std::time::Instant> = None;
+        let mut sooner = |t: std::time::Instant| {
+            at = Some(at.map_or(t, |a| a.min(t)));
+        };
         if let Some(t) = self.composer.paste_burst.next_flush_at() {
-            at = at.min(t);
+            sooner(t);
         }
         if let Some((_, until)) = self.held_editor {
             // The beat's end must wake the loop, or nothing lets the
             // held height go.
-            at = at.min(until);
+            sooner(until);
         }
         if self.is_agent_busy() || self.disconnected.is_connecting() {
-            at = at.min(std::time::Instant::now() + crate::loader::SPINNER_INTERVAL);
+            sooner(std::time::Instant::now() + crate::loader::SPINNER_INTERVAL);
         }
-        Some(at)
+        at
     }
 }
 
@@ -527,7 +538,7 @@ async fn run_terminal(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut bus = ClientBus::new();
     let bus_handle = bus.handle();
-    let mut screens = app.client.take_screens();
+    let mut screens = app.client.take_moves();
 
     if let Some(session) = &app.session {
         app.client.select(session.id());
@@ -536,12 +547,10 @@ async fn run_terminal(
     }
     let mut agent_list = app.client.agent_list();
     let mut models = app.client.models();
-    let mut resources = app.client.resources();
     let mut history = app.client.history();
     let mut errors = app.client.errors();
     agent_list.mark_changed();
     models.mark_changed();
-    resources.mark_changed();
     history.mark_changed();
     errors.mark_changed();
 
@@ -553,7 +562,6 @@ async fn run_terminal(
         Event(Option<ClientEvent>),
         Agents,
         Models,
-        Resources,
         History,
         Screen,
         Errors,
@@ -567,15 +575,13 @@ async fn run_terminal(
     while !should_quit {
         if app.rebind_streams {
             app.rebind_streams = false;
-            screens = app.client.take_screens();
+            screens = app.client.take_moves();
             agent_list = app.client.agent_list();
             models = app.client.models();
-            resources = app.client.resources();
             history = app.client.history();
             errors = app.client.errors();
             agent_list.mark_changed();
             models.mark_changed();
-            resources.mark_changed();
             history.mark_changed();
             errors.mark_changed();
             dirty = true;
@@ -609,7 +615,6 @@ async fn run_terminal(
             ev = bus.next() => Wake::Event(ev),
             Ok(()) = agent_list.changed() => Wake::Agents,
             Ok(()) = models.changed() => Wake::Models,
-            Ok(()) = resources.changed() => Wake::Resources,
             Ok(()) = history.changed() => Wake::History,
             Some(_) = async {
                 match &mut screens {
@@ -643,7 +648,6 @@ async fn run_terminal(
                     }
                     crate::paste_burst::FlushResult::None => {}
                 }
-                app.resources.maybe_refresh_local();
                 // A busy agent carries clocks that read the moment — a
                 // thought not yet given way, a call not yet answered — so
                 // its list is laid out again on the spinner's frame.
@@ -666,12 +670,6 @@ async fn run_terminal(
                 models.borrow_and_update();
                 if app.session.is_none() && app.chat.row_len() == 0 {
                     show_help_card(app);
-                }
-                dirty = true;
-            }
-            Wake::Resources => {
-                if let Some(snapshot) = *resources.borrow_and_update() {
-                    app.resources.apply_server(snapshot);
                 }
                 dirty = true;
             }
@@ -1082,26 +1080,10 @@ fn submit_chat(app: &mut App, bus: &BusHandle) {
                 };
                 // One move: the domain names an agent that names none, and
                 // takes it back if the first message cannot be sent.
-                let res = match client
-                    .command_json(json!({
-                        "type": "start_agent",
-                        "name": "",
-                        "model": model,
-                        "text": submitted,
-                        "attachments": attachments,
-                    }))
+                let created = match client
+                    .start_agent("", model.as_deref(), None, &submitted, &attachments)
                     .await
                 {
-                    Ok(res) => res,
-                    Err(err) => {
-                        return ActionResult::Chat {
-                            agent_id: String::new(),
-                            created: None,
-                            result: Err(err.to_string()),
-                        };
-                    }
-                };
-                let created: AgentView = match serde_json::from_value(res["view"].clone()) {
                     Ok(created) => created,
                     Err(err) => {
                         return ActionResult::Chat {
@@ -1133,18 +1115,9 @@ async fn post_chat(
 ) -> Result<(), String> {
     let attachments = attachments_of(staged)?;
     client
-        .command_json(json!({
-            "type": "chat",
-            "agent_id": agent_id,
-            "text": submitted,
-            "attachments": attachments,
-        }))
+        .send_chat(agent_id, &submitted, &attachments)
         .await
         .map_err(|e| e.to_string())?;
-    // The append the send made stands in this client's copy of the
-    // conversation: the inbox shows it now, not when the daemon first
-    // speaks of it.
-    client.refresh_pending(agent_id);
     crate::composer::attachments::cleanup_temps(staged);
     Ok(())
 }
@@ -1152,11 +1125,10 @@ async fn post_chat(
 /// The user's message's staged images, as the daemon reads them.
 fn attachments_of(
     staged: &[crate::composer::attachments::StagedAttachment],
-) -> Result<Vec<AttachmentInput>, String> {
-    Ok(crate::composer::attachments::payloads(staged)
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .map(|(media_type, data)| AttachmentInput { media_type, data })
+) -> Result<Vec<std::path::PathBuf>, String> {
+    Ok(staged
+        .iter()
+        .map(|attachment| attachment.path.clone())
         .collect())
 }
 
@@ -1168,12 +1140,7 @@ fn request_interrupt(app: &App, bus: &BusHandle) {
     let agent_id = session.id().to_string();
     let result_for = agent_id.clone();
     bus.push_call(
-        async move {
-            client
-                .command_json(json!({ "type": "interrupt", "agent_id": agent_id }))
-                .await
-                .map(|_| ())
-        },
+        async move { client.interrupt(&agent_id).await },
         move |result| ActionResult::Interrupt {
             session_id: result_for,
             result,
@@ -1190,19 +1157,7 @@ fn request_take_back(app: &App, bus: &BusHandle) {
     let agent_id = session.id().to_string();
     let result_for = agent_id.clone();
     bus.push_call(
-        async move {
-            let result = client
-                .command_json(json!({ "type": "withdraw_draft", "agent_id": &agent_id }))
-                .await
-                .and_then(|value| {
-                    serde_json::from_value::<Option<WithdrawnView>>(value)
-                        .map_err(|err| BusError::invalid(err.to_string()))
-                });
-            // The removal the withdraw made stands in this client's copy of
-            // the conversation: the inbox loses the line now.
-            client.refresh_pending(&agent_id);
-            result
-        },
+        async move { client.withdraw(&agent_id).await },
         move |result| ActionResult::Withdrew {
             session_id: result_for,
             result,
@@ -1229,19 +1184,9 @@ fn send_slash(app: &App, line: String, bus: &BusHandle) {
         let result = match name.as_str() {
             // A summary is a turn the agent takes in, so it waits in the
             // inbox the way a message does.
-            "compact" => client
-                .command_json(json!({ "type": "compact", "agent_id": &agent_id }))
-                .await
-                .map(|_| ()),
+            "compact" => client.compact(&agent_id).await,
             "models" => match first_slash_arg(&args) {
-                Some(model) => client
-                    .command_json(json!({
-                        "type": "set_model",
-                        "agent_id": &agent_id,
-                        "model": model,
-                    }))
-                    .await
-                    .map(|_| ()),
+                Some(model) => client.set_model(&agent_id, model).await,
                 None => Ok(()),
             },
             "effort" => {
@@ -1250,25 +1195,14 @@ fn send_slash(app: &App, line: String, bus: &BusHandle) {
                     Some("default") | None => None,
                     other => other,
                 };
-                client
-                    .command_json(json!({
-                        "type": "set_effort",
-                        "agent_id": &agent_id,
-                        "effort": effort,
-                    }))
-                    .await
-                    .map(|_| ())
+                client.set_effort(&agent_id, effort).await
             }
             // A new agent is a request of its own, and the listing changes
             // as the daemon writes it down.
             "new" => {
                 let name = first_slash_arg(&args);
                 client
-                    .command_json(json!({
-                        "type": "create_agent",
-                        "name": name.unwrap_or("agent"),
-                        "model": model.as_deref(),
-                    }))
+                    .create_agent(name.unwrap_or("agent"), model.as_deref(), None)
                     .await
                     .map(|_| ())
             }
@@ -1293,14 +1227,7 @@ fn handle_model_select(app: &mut App, bus: &BusHandle) {
                 let client = app.client.clone();
                 let agent_id = session.id().to_string();
                 bus.push_action(async move {
-                    let result = client
-                        .command_json(json!({
-                            "type": "set_model",
-                            "agent_id": &agent_id,
-                            "model": model,
-                        }))
-                        .await
-                        .map(|_| ());
+                    let result = client.set_model(&agent_id, &model).await;
                     ActionResult::ModelSet {
                         session_id: agent_id,
                         result,
@@ -1348,11 +1275,11 @@ fn dispatch_slash(app: &mut App, bus: &BusHandle) -> bool {
         app.composer.clear();
         return false;
     };
-    let Some(kind) = answer.kind else {
+    if answer.scope.is_none() {
         app.set_client_error("Unknown command. Type /help for the list.");
         app.composer.clear();
         return false;
-    };
+    }
     let line = answer.line.clone();
     app.composer.push_history(&line);
     app.composer.clear();
@@ -1360,23 +1287,18 @@ fn dispatch_slash(app: &mut App, bus: &BusHandle) -> bool {
     // does; its height holds the same beat.
     app.hold_editor_height(std::time::Instant::now());
 
-    match kind {
-        MenuKind::Exit => return true,
-        MenuKind::Help => show_help_card(app),
-        MenuKind::Reload => {
+    match answer.name.as_str() {
+        "exit" => return true,
+        "help" => show_help_card(app),
+        "reload" => {
             let client = app.client.clone();
             bus.push_call(
-                async move {
-                    client
-                        .command_json(json!({ "type": "reload" }))
-                        .await
-                        .map(|value| value["summary"].as_str().unwrap_or_default().to_string())
-                },
+                async move { client.reload_config().await.map(|outcome| outcome.summary) },
                 ActionResult::Reloaded,
             );
         }
-        MenuKind::New if answer.args.is_empty() => enter_new_agent(app),
-        MenuKind::Models if answer.args.is_empty() => match app.client.models().borrow().clone() {
+        "new" if answer.args.is_empty() => enter_new_agent(app),
+        "models" if answer.args.is_empty() => match app.client.models().borrow().clone() {
             Some(models) => {
                 app.last_error = None;
                 let current = app.current_model();
@@ -1384,7 +1306,7 @@ fn dispatch_slash(app: &mut App, bus: &BusHandle) -> bool {
             }
             None => app.set_client_error("The models are not read yet."),
         },
-        MenuKind::Models if app.session.is_none() => {
+        "models" if app.session.is_none() => {
             if let Some(model) = first_slash_arg(&answer.args) {
                 app.pending_model = Some(model.to_string());
                 if app.chat.row_len() == 0 {
@@ -1409,15 +1331,7 @@ fn handle_picker_delete(app: &mut App, bus: &BusHandle) {
     };
     let client = app.client.clone();
     bus.push_call(
-        async move {
-            client
-                .command_json(json!({ "type": "delete_agent", "id": &agent_id }))
-                .await
-                .and_then(|value| {
-                    serde_json::from_value::<Vec<String>>(value)
-                        .map_err(|err| BusError::invalid(err.to_string()))
-                })
-        },
+        async move { client.delete_agent(&agent_id).await },
         ActionResult::DeleteAgent,
     );
 }
@@ -1433,17 +1347,7 @@ fn request_create_agent(app: &mut App, bus: &BusHandle) {
     let model = app.pending_model.clone();
     let client = app.client.clone();
     bus.push_action(async move {
-        let result = client
-            .command_json(json!({
-                "type": "create_agent",
-                "name": name,
-                "model": model,
-            }))
-            .await
-            .and_then(|value| {
-                serde_json::from_value::<AgentView>(value["view"].clone())
-                    .map_err(|err| BusError::invalid(err.to_string()))
-            });
+        let result = client.create_agent(&name, model.as_deref(), None).await;
         ActionResult::AgentCreated(result)
     });
 }
@@ -1486,7 +1390,11 @@ fn switch_to_session(app: &mut App, session: SessionInfo) {
 pub(crate) fn test_app() -> App {
     let mut agent = crate::agent_picker::agent_row::fixtures::agent("a1", "idle");
     agent.name = "alice".into();
-    let mut app = App::new(DaemonClient::new("http://127.0.0.1:9"), Some(agent));
+    let mut app = App::with_onion(
+        DaemonClient::new("http://127.0.0.1:9"),
+        Some(agent),
+        crate::component::RatatuiOnion::new(),
+    );
     app.cwd_display = String::new();
     app.git_branch = None;
     app
@@ -1544,10 +1452,7 @@ mod tests {
         let Some(SessionInfo(agent)) = app.session.as_mut() else {
             panic!("expected agent")
         };
-        agent.state_label = "answering".into();
-        // A listing's `busy` is its status' shape as one flag, as the daemon
-        // sends it.
-        agent.busy = true;
+        agent.state = ride_kernel::view::AgentState::Answering;
         assert!(app.is_agent_busy());
 
         app.composer.core.input = "follow-up while working".into();
@@ -1588,7 +1493,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_first_send_from_scratch_spins_before_the_agent_exists() {
-        let mut app = App::new(DaemonClient::new("http://127.0.0.1:9"), None);
+        let mut app = App::with_onion(
+            DaemonClient::new("http://127.0.0.1:9"),
+            None,
+            crate::component::RatatuiOnion::new(),
+        );
         app.composer.core.input = "first".into();
         submit_chat(&mut app, &BusHandle::for_test());
         assert!(app.is_agent_busy());
@@ -1781,7 +1690,11 @@ mod tests {
 
     #[tokio::test]
     async fn new_session_stays_unattached_until_prompt_or_pick() {
-        let mut app = App::new(DaemonClient::new("http://127.0.0.1:9"), None);
+        let mut app = App::with_onion(
+            DaemonClient::new("http://127.0.0.1:9"),
+            None,
+            crate::component::RatatuiOnion::new(),
+        );
         assert!(app.session.is_none());
 
         let others = vec![agent("b1", "idle")];
@@ -1799,7 +1712,7 @@ mod tests {
         // The listing row still says idle; the document says a run is on.
         let mut app = test_app();
         let mut replica = fixtures::history_of(&[fixtures::user(1, "one")]);
-        replica.set_fixture_state(serde_json::json!("answering"));
+        replica.set_fixture_state(Some(ride_kernel::view::AgentState::Answering));
         let (tx, rx) = tokio::sync::watch::channel(Some(replica));
         app.chat = crate::chat::Chat::new(rx);
         assert!(app.is_agent_busy());
@@ -1807,7 +1720,7 @@ mod tests {
 
         // The run ends in the document, and the badge follows it there.
         let mut replica = app.chat.replica().clone().expect("a copy");
-        replica.set_fixture_state(serde_json::json!("idle"));
+        replica.set_fixture_state(Some(ride_kernel::view::AgentState::Idle));
         tx.send_replace(Some(replica));
         assert!(!app.is_agent_busy());
         assert_eq!(app.busy_label(), None);

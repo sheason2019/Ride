@@ -7,7 +7,12 @@ use std::sync::{Arc, Mutex};
 use crate::frb_generated::StreamSink;
 use flutter_rust_bridge::frb;
 use futures::StreamExt;
-use ride_kernel::{BusError, ChatImage, ChatPart, ChatRow, DaemonClient, SenderView};
+use ride_kernel::client::ConversationMove;
+use ride_kernel::view::{
+    ChatPart, ImageAttachment, ModelView, NoticePart, PromptRole, PromptView, SenderView,
+    ThinkingPart, ToolPart, ToolStatus, VideoPart,
+};
+use ride_kernel::{BusError, DaemonClient};
 use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
@@ -264,13 +269,8 @@ impl Gui {
     /// is not in the top-level listing, so the selection carries it, and
     /// answers its listing row for the screen's header.
     pub async fn open_sub_agent(&self, id: String) -> Result<String, Failure> {
-        let res = self
-            .inner
-            .client
-            .command_json(json!({ "type": "get_agent", "id": id }))
-            .await?;
-        let raw = &res["raw"];
-        if raw["parent_id"].is_null() {
+        let agent = self.inner.client.get_agent(&id).await?;
+        if agent.parent_id.is_none() {
             return Err(Failure::invalid("this agent is not a sub-agent"));
         }
         if let Ok(mut selected) = self.inner.selected.lock() {
@@ -280,7 +280,7 @@ impl Gui {
             *sub = Some(id.clone());
         }
         self.inner.client.select(&id);
-        Ok(serde_json::to_string(raw).expect("an agent is JSON"))
+        Ok(serde_json::to_string(&agent).expect("an agent is JSON"))
     }
 
     /// Leaves the open conversation.
@@ -356,8 +356,8 @@ impl Gui {
     #[frb(sync)]
     pub fn row(&self, index: u32) -> Option<RowView> {
         let agent = self.inner.selected.lock().ok()?.clone()?;
-        let slot = self.inner.client.slot_at(&agent, index as usize)?;
-        let id = Uuid::parse_str(&slot.id).ok()?;
+        let row = self.inner.client.prompt_at(&agent, index as usize)?;
+        let id = Uuid::parse_str(&row.id).ok()?;
         Some(RowView {
             client: self.inner.client.clone(),
             agent,
@@ -373,13 +373,20 @@ impl Gui {
     pub fn live_state(&self) -> String {
         let history = self.inner.client.history();
         let held = history.borrow();
+        let menu = json!({ "items": DaemonClient::meta().commands });
         match held.as_ref() {
-            Some(replica) if !replica.live_json().is_empty() => replica.live_json().to_string(),
-            _ => json!({
+            Some(replica) => json!({
+                "inbox": inbox_json(replica.inbox()),
+                "busy": replica.is_busy(),
+                "started": replica.started(),
+                "menu": menu,
+            })
+            .to_string(),
+            None => json!({
                 "inbox": [],
                 "busy": false,
                 "started": false,
-                "menu": { "items": DaemonClient::meta().menu_items },
+                "menu": menu,
             })
             .to_string(),
         }
@@ -410,38 +417,37 @@ impl Gui {
         let inner = self.inner.clone();
 
         let handle = inner.handle.clone();
-        if let Some(mut screens) = inner.client.take_screens() {
+        if let Some(mut moves) = inner.client.take_moves() {
             let task = inner.clone();
             let mut stopped = inner.stopped.subscribe();
             handle.spawn(async move {
                 loop {
                     tokio::select! {
                         _ = stopped.changed() => break,
-                        part = screens.recv() => {
-                            let Some(step) = part else { break };
-                            emit(&task, json!({"type": "step", "step": step}));
+                        moved = moves.recv() => {
+                            let Some(moved) = moved else { break };
+                            emit(&task, json!({"type": "step", "step": move_json(moved)}));
                         }
                     }
                 }
             });
         }
-        if let Some(id) = inner.selected.lock().unwrap().clone() {
-            inner.client.rescreen(&id);
-        }
         forward(
             &handle,
             &inner,
-            inner.client.agent_list_raw(),
+            inner.client.agent_list(),
             "agents",
-            |list| list.clone().unwrap_or(Value::Null),
+            |list| {
+                list.as_ref()
+                    .map(|agents| Value::Array(agents.iter().map(agent_json).collect()))
+                    .unwrap_or(Value::Null)
+            },
         );
-        forward(
-            &handle,
-            &inner,
-            inner.client.models_raw(),
-            "models",
-            |list| list.clone().unwrap_or(Value::Null),
-        );
+        forward(&handle, &inner, inner.client.models(), "models", |list| {
+            list.as_ref()
+                .map(|models| Value::Array(models.iter().map(model_json).collect()))
+                .unwrap_or(Value::Null)
+        });
     }
 
     /// The screen is done with this client: wake its tasks and shut the stream.
@@ -453,31 +459,119 @@ impl Gui {
     /// One command from a screen, as JSON. Returns what the command has to
     /// say back, as JSON.
     pub async fn send(&self, command: String) -> Result<String, Failure> {
-        let mut cmd: Value = serde_json::from_str(&command)?;
+        let cmd: Value = serde_json::from_str(&command)?;
         let kind = cmd["type"].as_str().unwrap_or_default().to_string();
         if kind == "close" {
             self.stop();
             return Ok("{}".into());
         }
-        if matches!(
-            kind.as_str(),
-            "chat" | "slash" | "interrupt" | "withdraw" | "set_model" | "set_effort"
-        ) {
-            let id = self.agent()?;
-            cmd["agent_id"] = Value::String(id);
-        }
-        let raw = self.inner.client.command(cmd).await?;
+        let client = &self.inner.client;
         match kind.as_str() {
-            "delete_agent" => Ok("{}".into()),
+            "chat" => {
+                let id = self.agent()?;
+                let text = cmd["text"].as_str().unwrap_or_default();
+                let attachments = attachments(&cmd);
+                let sent = client.send_chat(&id, text, &attachments).await;
+                cleanup(&attachments);
+                sent?;
+                Ok("{}".into())
+            }
+            "slash" => {
+                let id = self.agent()?;
+                let line = cmd["line"].as_str().unwrap_or_default();
+                client.run_slash(&id, line).await?;
+                Ok("{}".into())
+            }
+            "interrupt" => {
+                let id = self.agent()?;
+                client.interrupt(&id).await?;
+                Ok("{}".into())
+            }
+            "compact" => {
+                let id = self.agent()?;
+                client.compact(&id).await?;
+                Ok("{}".into())
+            }
+            "withdraw" | "withdraw_draft" => {
+                let id = self.agent()?;
+                let view = client.withdraw(&id).await?;
+                Ok(json!({ "withdrawn": view }).to_string())
+            }
+            "set_model" => {
+                let id = self.agent()?;
+                let model = cmd["model"].as_str().unwrap_or_default();
+                client.set_model(&id, model).await?;
+                Ok("{}".into())
+            }
+            "set_effort" => {
+                let id = self.agent()?;
+                let effort = cmd["effort"].as_str();
+                client.set_effort(&id, effort).await?;
+                Ok("{}".into())
+            }
             "start_agent" => {
-                let parsed: Value = serde_json::from_str(&raw)?;
-                Ok(json!({ "id": parsed["id"] }).to_string())
+                let name = cmd["name"].as_str().unwrap_or_default();
+                let model = cmd["model"].as_str();
+                let effort = cmd["effort"].as_str();
+                let text = cmd["text"].as_str().unwrap_or_default();
+                let attachments = attachments(&cmd);
+                let agent = client
+                    .start_agent(name, model, effort, text, &attachments)
+                    .await;
+                cleanup(&attachments);
+                let agent = agent?;
+                Ok(json!({ "id": agent.id }).to_string())
             }
-            "import_settings" | "save_config" | "reload" => {
-                let parsed: Value = serde_json::from_str(&raw)?;
-                Ok(json!({ "models": parsed["models"] }).to_string())
+            "create_agent" => {
+                let name = cmd["name"].as_str().unwrap_or_default();
+                let model = cmd["model"].as_str();
+                let effort = cmd["effort"].as_str();
+                let agent = client.create_agent(name, model, effort).await?;
+                let view = agent_json(&agent);
+                Ok(json!({ "view": view, "raw": view }).to_string())
             }
-            _ => Ok(raw),
+            "get_agent" => {
+                let id = cmd["id"].as_str().unwrap_or_default();
+                let agent = client.get_agent(id).await?;
+                let view = agent_json(&agent);
+                Ok(json!({ "view": view, "raw": view }).to_string())
+            }
+            "delete_agent" => {
+                let id = cmd["id"].as_str().unwrap_or_default();
+                client.delete_agent(id).await?;
+                Ok("{}".into())
+            }
+            "self" => {
+                let id = cmd["id"].as_str().unwrap_or_default();
+                let state: Value = serde_json::from_str(&client.agent_self(id).await?)?;
+                Ok(json!({ "self": state }).to_string())
+            }
+            "config" => {
+                let config: Value = serde_json::from_str(&client.get_config().await?)?;
+                Ok(json!({ "config": config }).to_string())
+            }
+            "save_config" => {
+                let patch = cmd.get("config").cloned().unwrap_or(Value::Null);
+                let models = client.save_config(&patch.to_string()).await?;
+                let models: Vec<Value> = models.iter().map(model_json).collect();
+                Ok(json!({ "models": models }).to_string())
+            }
+            "reload" => {
+                let outcome = client.reload_config().await?;
+                let models: Vec<Value> = outcome.models.iter().map(model_json).collect();
+                Ok(json!({ "models": models, "summary": outcome.summary }).to_string())
+            }
+            "export_settings" => {
+                let text = client.export_settings().await?;
+                Ok(json!({ "settings": text }).to_string())
+            }
+            "import_settings" => {
+                let raw = cmd["text"].as_str().unwrap_or_default();
+                let models = client.import_settings(raw).await?;
+                let models: Vec<Value> = models.iter().map(model_json).collect();
+                Ok(json!({ "models": models }).to_string())
+            }
+            other => Err(Failure::invalid(format!("unknown command {other}"))),
         }
     }
 
@@ -538,6 +632,110 @@ fn emit_text(inner: &Inner, line: String) {
     }
 }
 
+/// The inbox as a screen reads it: each picture stands as `[image]`, so a
+/// draft of pictures alone is not a blank row.
+fn inbox_json(inbox: &[ride_kernel::view::MessageDraft]) -> Value {
+    Value::Array(
+        inbox
+            .iter()
+            .map(|draft| {
+                let mut parts: Vec<String> = Vec::new();
+                if !draft.text.trim().is_empty() {
+                    parts.push(draft.text.clone());
+                }
+                parts.extend(std::iter::repeat_n(
+                    "[image]".to_string(),
+                    draft.media.len(),
+                ));
+                json!({ "text": parts.join("\n"), "media": draft.media.clone() })
+            })
+            .collect(),
+    )
+}
+
+/// The composer's pictures, written to files this client stages and then
+/// deletes: the WIT boundary carries URLs, never bytes.
+fn attachments(command: &Value) -> Vec<std::path::PathBuf> {
+    use base64::Engine;
+    command["attachments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|attachment| {
+            let media_type = attachment["media_type"].as_str()?;
+            let data = attachment["data"].as_str()?;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .ok()?;
+            let extension = media_type.rsplit('/').next().unwrap_or("bin");
+            let path =
+                std::env::temp_dir().join(format!("ride-flutter-{}.{extension}", Uuid::new_v4()));
+            std::fs::write(&path, bytes).ok()?;
+            Some(path)
+        })
+        .collect()
+}
+
+fn cleanup(paths: &[std::path::PathBuf]) {
+    for path in paths {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn model_json(model: &ModelView) -> Value {
+    json!({
+        "name": model.name,
+        "provider": model.provider,
+        "id": model.id,
+        "default": model.default_model,
+        "context_length": model.context_length,
+        "max_output_tokens": model.max_output_tokens,
+        "input": model.input_modalities,
+        "effort": model.efforts,
+    })
+}
+
+fn move_json(moved: ConversationMove) -> Value {
+    match moved {
+        ConversationMove::State => json!({ "kind": "live" }),
+        ConversationMove::Rows {
+            row_count,
+            writing_id,
+        } => json!({
+            "kind": "moved",
+            "data": {
+                "listing": row_count,
+                "writing": writing_id,
+            },
+        }),
+    }
+}
+
+/// An agent listing row as a screen reads it: the raw state and meter, and
+/// the labels the screen shows beside them.
+fn agent_json(agent: &ride_kernel::view::AgentView) -> Value {
+    json!({
+        "id": agent.id,
+        "name": agent.name,
+        "model": agent.model,
+        "effort": agent.effort,
+        "description": agent.description,
+        "avatar": agent.avatar,
+        "parent_id": agent.parent_id,
+        "state": agent.state,
+        "seen_at": agent.seen_at,
+        "usage": agent.usage,
+        "busy": agent.is_busy(),
+        "interrupted": agent.interrupted(),
+        "failed": agent.failed(),
+        "state_label": agent.state_label(),
+        "time_label": agent.time_label(),
+        "status_label": agent.status_label(),
+        "usage_parts": agent.usage_parts(),
+        "context_label": agent.context_label(),
+    })
+}
+
 // ---- the chat as a screen reads it ----
 
 pub struct RowView {
@@ -548,18 +746,46 @@ pub struct RowView {
     handle: Handle,
 }
 
+fn role_name(role: PromptRole) -> String {
+    match role {
+        PromptRole::User => "user",
+        PromptRole::Assistant => "assistant",
+        PromptRole::Report => "report",
+        PromptRole::Compaction => "compaction",
+        PromptRole::Notice => "notice",
+        PromptRole::Other => "other",
+    }
+    .to_string()
+}
+
+fn parts_of(parts: Vec<ChatPart>, markdown: bool) -> Vec<PartView> {
+    parts
+        .into_iter()
+        .enumerate()
+        .map(|(index, part)| PartView {
+            part,
+            index: index as u32,
+            markdown,
+        })
+        .collect()
+}
+
 impl RowView {
     #[frb(ignore)]
-    fn shaped(&self) -> Option<ChatRow> {
-        self.client.slot_at(&self.agent, self.index)?.row
+    fn shaped(&self) -> Option<PromptView> {
+        self.client.prompt_at(&self.agent, self.index)
     }
 }
 
-pub struct PartView(ChatPart);
+pub struct PartView {
+    part: ChatPart,
+    index: u32,
+    markdown: bool,
+}
 
 pub struct SenderRef(SenderView);
 
-pub struct ImageRef(ChatImage);
+pub struct ImageRef(ImageAttachment);
 
 pub struct RowShape {
     pub id: String,
@@ -573,12 +799,13 @@ impl RowView {
     #[frb(sync)]
     pub fn shape(&self) -> Option<RowShape> {
         let row = self.shaped()?;
+        let markdown = matches!(row.role, PromptRole::Assistant | PromptRole::Compaction);
         Some(RowShape {
             id: row.id,
-            role: row.role,
+            role: role_name(row.role),
             sender: row.sender.map(SenderRef),
             images: row.images.into_iter().map(ImageRef).collect(),
-            parts: row.parts.into_iter().map(PartView).collect(),
+            parts: parts_of(row.parts, markdown),
         })
     }
 
@@ -589,7 +816,9 @@ impl RowView {
 
     #[frb(sync)]
     pub fn role(&self) -> String {
-        self.shaped().map(|row| row.role).unwrap_or_default()
+        self.shaped()
+            .map(|row| role_name(row.role))
+            .unwrap_or_default()
     }
 
     #[frb(sync)]
@@ -607,7 +836,10 @@ impl RowView {
     #[frb(sync)]
     pub fn parts(&self) -> Vec<PartView> {
         self.shaped()
-            .map(|row| row.parts.into_iter().map(PartView).collect())
+            .map(|row| {
+                let markdown = matches!(row.role, PromptRole::Assistant | PromptRole::Compaction);
+                parts_of(row.parts, markdown)
+            })
             .unwrap_or_default()
     }
 
@@ -655,180 +887,215 @@ impl SenderRef {
 impl PartView {
     #[frb(sync)]
     pub fn kind(&self) -> String {
-        self.0.kind.clone()
+        match &self.part {
+            ChatPart::Content(_) if self.markdown => "markdown",
+            ChatPart::Content(_) => "text",
+            ChatPart::Thinking(_) => "thinking",
+            ChatPart::Tool(_) => "tool",
+            ChatPart::Video(_) => "video",
+            ChatPart::File(_) => "file",
+            ChatPart::Notice(_) => "notice",
+        }
+        .to_string()
     }
 
     #[frb(sync)]
     pub fn text(&self) -> Option<String> {
-        self.0.text.clone()
+        match &self.part {
+            ChatPart::Content(content) => Some(content.text.clone()),
+            ChatPart::Thinking(ThinkingPart { text, .. }) => Some(text.clone()),
+            ChatPart::Notice(NoticePart::Failed(text)) => Some(text.clone()),
+            _ => None,
+        }
     }
 
     #[frb(sync)]
     pub fn name(&self) -> Option<String> {
-        self.0.name.clone()
+        match &self.part {
+            ChatPart::Tool(tool) => Some(tool.name.clone()),
+            ChatPart::File(file) => Some(file.name.clone()),
+            _ => None,
+        }
     }
 
     #[frb(sync)]
     pub fn block(&self) -> Option<u32> {
-        self.0.block
+        matches!(&self.part, ChatPart::Thinking(_) | ChatPart::Tool(_)).then_some(self.index)
     }
 
     #[frb(sync)]
     pub fn ended(&self) -> bool {
-        self.0.ended
+        matches!(&self.part, ChatPart::Thinking(thinking) if thinking.ended)
     }
 
     #[frb(sync)]
     pub fn started_at(&self) -> Option<String> {
-        self.0.started_at.clone()
+        match &self.part {
+            ChatPart::Thinking(thinking) => thinking.started_at.clone(),
+            _ => None,
+        }
     }
 
     #[frb(sync)]
     pub fn ended_at(&self) -> Option<String> {
-        self.0.ended_at.clone()
+        match &self.part {
+            ChatPart::Thinking(thinking) => thinking.ended_at.clone(),
+            _ => None,
+        }
     }
 
     #[frb(sync)]
     pub fn call(&self) -> Option<String> {
-        self.0.call.clone()
+        self.tool().map(|tool| tool.call_id.clone())
     }
 
     #[frb(sync)]
     pub fn output(&self) -> Option<String> {
-        self.0.output.clone()
+        self.tool().and_then(|tool| tool.output.clone())
     }
 
     #[frb(sync)]
     pub fn stderr(&self) -> Option<String> {
-        self.0.stderr.clone()
+        self.tool().and_then(|tool| tool.stderr.clone())
     }
 
     #[frb(sync)]
     pub fn verb(&self) -> Option<String> {
-        self.0.verb.clone()
+        self.tool().and_then(|tool| tool.verb.clone())
     }
 
     #[frb(sync)]
     pub fn category(&self) -> Option<String> {
-        self.0.category.clone()
+        self.tool()
+            .map(|tool| match tool.name.as_str() {
+                "persona" | "memory" => "prose",
+                _ => "plain",
+            })
+            .map(str::to_string)
     }
 
     #[frb(sync)]
     pub fn target(&self) -> Option<String> {
-        self.0.target.clone()
+        self.tool().and_then(|tool| tool.summary.clone())
     }
 
     #[frb(sync)]
     pub fn location(&self) -> Option<String> {
-        self.0.location.clone()
-    }
-
-    #[frb(sync)]
-    pub fn tag(&self) -> Option<String> {
-        self.0.tag.clone()
+        None
     }
 
     #[frb(sync)]
     pub fn arguments(&self) -> Option<String> {
-        self.0.arguments.clone()
+        self.tool().and_then(|tool| tool.arguments.clone())
     }
 
     #[frb(sync)]
     pub fn exit_code(&self) -> Option<i32> {
-        self.0.exit_code
+        self.tool().and_then(|tool| tool.exit_code)
     }
 
     #[frb(sync)]
     pub fn cut(&self) -> bool {
-        self.0.cut
+        matches!(self.tool(), Some(tool) if tool.status == ToolStatus::TimedOut)
     }
 
     #[frb(sync)]
     pub fn reference_images(&self) -> u32 {
-        self.0.reference_images
+        self.tool()
+            .map(|tool| u32::try_from(tool.media.len()).unwrap_or(u32::MAX))
+            .unwrap_or(0)
     }
 
     #[frb(sync)]
     pub fn unfinished(&self) -> bool {
-        self.0.unfinished
+        matches!(self.tool(), Some(tool) if tool.status == ToolStatus::Unfinished)
     }
 
     #[frb(sync)]
     pub fn elapsed_ms(&self) -> Option<i64> {
-        self.0.elapsed_ms
+        self.tool()
+            .and_then(|tool| tool.elapsed_ms)
+            .map(|ms| ms as i64)
     }
 
     #[frb(sync)]
     pub fn running(&self) -> bool {
-        self.0.running
+        matches!(self.tool(), Some(tool) if tool.status == ToolStatus::Running)
     }
 
     #[frb(sync)]
     pub fn since(&self) -> Option<String> {
-        self.0.since.clone()
+        self.tool().and_then(|tool| tool.started_at.clone())
     }
 
     #[frb(sync)]
     pub fn url(&self) -> Option<String> {
-        self.0.url.clone()
-    }
-
-    #[frb(sync)]
-    pub fn alt(&self) -> Option<String> {
-        self.0.alt.clone()
+        match &self.part {
+            ChatPart::Video(VideoPart { url, .. }) => Some(url.clone()),
+            ChatPart::File(file) => Some(file.url.clone()),
+            _ => None,
+        }
     }
 
     #[frb(sync)]
     pub fn width(&self) -> Option<u32> {
-        self.0.width
+        match &self.part {
+            ChatPart::Video(video) => video.width,
+            _ => None,
+        }
     }
 
     #[frb(sync)]
     pub fn height(&self) -> Option<u32> {
-        self.0.height
+        match &self.part {
+            ChatPart::Video(video) => video.height,
+            _ => None,
+        }
     }
 
     #[frb(sync)]
     pub fn size(&self) -> Option<u64> {
-        self.0.size
-    }
-
-    #[frb(sync)]
-    pub fn questions(&self) -> Option<serde_json::Value> {
-        self.0
-            .questions
-            .as_ref()
-            .and_then(|questions| serde_json::to_value(questions).ok())
-    }
-
-    #[frb(sync)]
-    pub fn outcome(&self) -> Option<String> {
-        self.0.outcome.clone()
-    }
-
-    #[frb(sync)]
-    pub fn answers(&self) -> Option<serde_json::Value> {
-        self.0
-            .answers
-            .as_ref()
-            .and_then(|answers| serde_json::to_value(answers).ok())
+        match &self.part {
+            ChatPart::Video(video) => video.size,
+            ChatPart::File(file) => file.size,
+            _ => None,
+        }
     }
 
     #[frb(sync)]
     pub fn sizes(&self) -> Option<serde_json::Value> {
-        self.0
-            .sizes_json
-            .as_deref()
-            .and_then(|raw| serde_json::from_str(raw).ok())
+        let ChatPart::Content(content) = &self.part else {
+            return None;
+        };
+        if content.image_sizes.is_empty() {
+            return None;
+        }
+        let sizes: serde_json::Map<String, Value> = content
+            .image_sizes
+            .iter()
+            .map(|size| (size.path.clone(), json!([size.width, size.height])))
+            .collect();
+        Some(Value::Object(sizes))
     }
 
     #[frb(sync)]
     pub fn notice(&self) -> Option<String> {
-        self.0.notice.clone()
+        match &self.part {
+            ChatPart::Notice(NoticePart::Interrupted) => Some("interrupted".to_string()),
+            _ => None,
+        }
     }
 
     #[frb(sync)]
     pub fn failed(&self) -> bool {
-        self.0.failed
+        matches!(self.tool(), Some(tool) if tool.status == ToolStatus::Failed)
+            || matches!(&self.part, ChatPart::Notice(NoticePart::Failed(_)))
+    }
+
+    fn tool(&self) -> Option<&ToolPart> {
+        match &self.part {
+            ChatPart::Tool(tool) => Some(tool),
+            _ => None,
+        }
     }
 }

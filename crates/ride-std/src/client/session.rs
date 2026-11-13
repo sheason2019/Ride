@@ -17,8 +17,10 @@ use super::sse::SseStream;
 use super::{ApiError, Failure};
 use crate::machine::dispatch::{CONNECT_ID_HEADER, connect_id};
 use crate::platform::http as wasi_http;
-use crate::platform::paths::RidePaths;
-use crate::ride::kernel::{daemon_ctl, ws};
+use crate::ride::kernel::ws;
+use std::collections::HashMap;
+use std::sync::LazyLock;
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 fn typed_error(err: crate::ride::kernel::types::BusError) -> crate::BusError {
     crate::BusError {
@@ -32,34 +34,72 @@ fn typed_error(err: crate::ride::kernel::types::BusError) -> crate::BusError {
 pub use crate::platform::wire::MAX_SOCKET_FRAME_BYTES;
 const ZIP: &str = "application/zip";
 const STEADY: Duration = Duration::from_secs(10);
-const TAKEOVER_EVERY: u32 = 8;
 
 #[derive(Debug, Clone)]
 pub struct WsEgress {
-    ws_id: String,
+    conn_id: String,
 }
 
 impl WsEgress {
     pub async fn send(&self, text: String) -> Result<(), crate::BusError> {
-        ws::send(self.ws_id.clone(), text)
+        ws::send(self.conn_id.clone(), text)
             .await
             .map_err(typed_error)
+    }
+}
+
+pub(crate) enum WsInbound {
+    Text(String),
+    Closed(Option<String>),
+}
+
+static WS_CHANNELS: LazyLock<Mutex<HashMap<String, UnboundedSender<WsInbound>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub(crate) fn deliver_ws(conn_id: &str, text: String) -> bool {
+    let sender = WS_CHANNELS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(conn_id)
+        .cloned();
+    sender.is_some_and(|tx| tx.send(WsInbound::Text(text)).is_ok())
+}
+
+pub(crate) fn close_ws(conn_id: &str, reason: Option<String>) -> bool {
+    let sender = WS_CHANNELS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(conn_id);
+    sender.is_some_and(|tx| tx.send(WsInbound::Closed(reason)).is_ok())
+}
+
+struct WsWatchGuard {
+    conn_id: String,
+}
+
+impl Drop for WsWatchGuard {
+    fn drop(&mut self) {
+        let conn_id = self.conn_id.clone();
+        WS_CHANNELS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&conn_id);
+        crate::platform::rt::spawn(async move {
+            ws::unwatch(conn_id).await;
+        });
     }
 }
 
 #[derive(Debug)]
 pub struct Session {
     base_url: String,
-    /// Where the embedded daemon lives, for a client that keeps this home.
-    local: Option<RidePaths>,
     egress: Mutex<Option<WsEgress>>,
 }
 
 impl Session {
-    pub(crate) fn new(local: Option<RidePaths>, base_url: impl Into<String>) -> Self {
+    pub(crate) fn new(base_url: impl Into<String>) -> Self {
         Self {
             base_url: base_url.into().trim_end_matches('/').to_string(),
-            local,
             egress: Mutex::new(None),
         }
     }
@@ -222,37 +262,47 @@ impl Session {
     ) -> Result<(SseStream<T>, WsEgress), ApiError> {
         let url = self.socket_url(path);
         let headers = Self::request_headers();
-        let mut reader = ws::open(ws::WsConnect { url, headers })
-            .await
-            .map_err(|err| ApiError::from(typed_error(err)))?;
-        let first = reader
-            .next()
-            .await
-            .ok_or_else(|| ApiError::Other("socket closed before open".into()))?;
-        let ws_id = match first {
-            ws::WsEvent::Opened(ws_id) => ws_id,
-            ws::WsEvent::Closed(err) => return Err(ApiError::Other(err)),
-            ws::WsEvent::Text(_) => {
-                return Err(ApiError::Other("socket sent text before open".into()));
-            }
+        let conn_id = Uuid::new_v4().to_string();
+        let (tx, mut rx) = unbounded_channel();
+        WS_CHANNELS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(conn_id.clone(), tx);
+        if let Err(err) = ws::watch(conn_id.clone(), url, headers).await {
+            WS_CHANNELS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&conn_id);
+            return Err(ApiError::from(typed_error(err)));
+        }
+        let egress = WsEgress {
+            conn_id: conn_id.clone(),
         };
-        let egress = WsEgress { ws_id };
+        let guard = WsWatchGuard {
+            conn_id: conn_id.clone(),
+        };
         let stream = async_stream::stream! {
-            while let Some(event) = reader.next().await {
-                match event {
-                    ws::WsEvent::Text(text) => match serde_json::from_str::<T>(&text) {
+            let _guard = guard;
+            while let Some(item) = rx.recv().await {
+                match item {
+                    WsInbound::Text(text) => match serde_json::from_str::<T>(&text) {
                         Ok(val) => yield Ok(val),
                         Err(err) => {
                             eprintln!("warning: a socket frame did not read: {err}");
                         }
                     },
-                    ws::WsEvent::Closed(err) => {
-                        yield Err(ApiError::Other(err));
+                    WsInbound::Closed(reason) => {
+                        if let Some(reason) = reason {
+                            yield Err(ApiError::Other(reason));
+                        }
                         break;
                     }
-                    ws::WsEvent::Opened(_) => {}
                 }
             }
+            WS_CHANNELS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&conn_id);
         }
         .boxed();
         Ok((stream, egress))
@@ -262,7 +312,6 @@ impl Session {
         self: &Arc<Self>,
         open: impl Fn() -> BoxFuture<'static, Result<SseStream<T>, ApiError>> + Send + Sync + 'static,
     ) -> SseStream<T> {
-        let session = self.clone();
         async_stream::stream! {
             let mut attempt = 0u32;
             loop {
@@ -297,17 +346,8 @@ impl Session {
                         }
                     }
                 }
-                let fresh = attempt == 0;
                 attempt = attempt.saturating_add(1);
                 crate::platform::rt::sleep(backoff(attempt)).await;
-                if let Some(paths) = &session.local
-                    && (fresh || attempt % TAKEOVER_EVERY == 0)
-                {
-                    let _ = daemon_ctl::embedded(Some(
-                        paths.root().to_string_lossy().into_owned(),
-                    ))
-                    .await;
-                }
             }
         }
         .boxed()
@@ -382,7 +422,7 @@ mod tests {
 
     #[test]
     fn a_path_lands_on_the_base_without_a_second_slash() {
-        let session = |base: &str| Session::new(None, base);
+        let session = |base: &str| Session::new(base);
         assert_eq!(
             session("http://127.0.0.1:17433").socket_url("/api/agents/a1/socket"),
             "ws://127.0.0.1:17433/api/agents/a1/socket"

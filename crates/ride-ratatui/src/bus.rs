@@ -1,5 +1,6 @@
 use crate::session::SessionInfo;
-use ride_kernel::{AgentView, BusError, DaemonClient, WithdrawnView};
+use ride_kernel::view::{AgentView, MessageDraft};
+use ride_kernel::{BusError, DaemonClient};
 
 use crossterm::event::{Event, EventStream, KeyEvent, KeyEventKind, MouseEvent, MouseEventKind};
 use futures::future::{self, BoxFuture, FutureExt};
@@ -44,7 +45,7 @@ pub enum ActionResult {
     /// What was taken back from the inbox: none once it was all taken in.
     Withdrew {
         session_id: String,
-        result: Result<Option<WithdrawnView>, BusError>,
+        result: Result<Option<MessageDraft>, BusError>,
     },
 
     /// A slash command on an existing session; ignored after switching away.

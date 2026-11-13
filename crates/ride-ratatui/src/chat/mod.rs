@@ -9,7 +9,8 @@ pub mod user_prompt;
 use crate::chat::help_card::HelpCard;
 use crate::chat::history_list::Rows;
 use crate::chat::{chat_scroll::ChatScroll, history_list::HistoryList};
-use ride_kernel::{InboxLine, ReplicaHandle};
+use ride_kernel::ReplicaHandle;
+use ride_kernel::view::MessageDraft;
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -21,8 +22,8 @@ fn last_row_id(replica: &Option<ReplicaHandle>) -> Option<Uuid> {
     let replica = replica.as_ref()?;
     let at = replica.row_len().checked_sub(1)?;
     replica
-        .slot_at(at)
-        .and_then(|slot| Uuid::parse_str(&slot.id).ok())
+        .prompt_at(at)
+        .and_then(|row| Uuid::parse_str(&row.id).ok())
 }
 
 pub struct Chat {
@@ -38,14 +39,25 @@ pub struct Chat {
 
 impl Chat {
     pub fn new(history: watch::Receiver<Option<ReplicaHandle>>) -> Self {
+        Self::with_onion(history, crate::component::RatatuiOnion::new())
+    }
+
+    pub fn with_onion(
+        history: watch::Receiver<Option<ReplicaHandle>>,
+        onion: crate::component::RatatuiOnion,
+    ) -> Self {
         Self {
             history,
             help: None,
-            history_list: HistoryList::default(),
+            history_list: HistoryList::with_onion(onion),
             chat_scroll: ChatScroll::default(),
             viewport_height: 0,
             viewport_width: 0,
         }
+    }
+
+    pub fn mount_module(&mut self, module: std::sync::Arc<dyn ride_kernel::BusModule>) {
+        self.history_list.mount_module(module);
     }
 
     pub fn reset(&mut self) {
@@ -68,7 +80,7 @@ impl Chat {
     }
 
     /// The inbox as a screen lists it, empty when nothing is held.
-    pub fn inbox(&self) -> Vec<InboxLine> {
+    pub fn inbox(&self) -> Vec<MessageDraft> {
         self.history
             .borrow()
             .as_ref()

@@ -1,7 +1,6 @@
 //! Pure WIT-backed async runtime, timers, wire envelopes, and host capability
 //! calls inside `ride_std.wasm` (zero native-mode compatibility shims).
 
-pub use crate::ResourceSnapshot;
 pub use crate::platform::config::{load_config, save_config};
 use crate::ride::kernel::{process, sys};
 use futures::FutureExt;
@@ -9,6 +8,7 @@ use futures::future::{AbortHandle, Abortable, BoxFuture, Either};
 use futures::stream::{BoxStream, FuturesUnordered, StreamExt};
 use std::future::Future;
 use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -31,8 +31,15 @@ static TASK_QUEUE: LazyLock<(
     (tx, std::sync::Mutex::new(Some(rx)))
 });
 
-/// Drains background tasks spawned via [`spawn`] inside the Wasm component's
-/// persistent concurrent store (`"__ride_pump"`).
+/// Starts the guest-local pump once, on the first async export that needs it.
+pub fn ensure_pump_started() {
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    if !STARTED.swap(true, Ordering::SeqCst) {
+        let _ = wit_bindgen::rt::async_support::spawn_local(pump_forever());
+    }
+}
+
+/// Drains background tasks spawned via [`spawn`] inside the guest's task set.
 pub async fn pump_forever() {
     let rx = TASK_QUEUE
         .1
@@ -83,10 +90,11 @@ where
 }
 
 pub async fn sleep(dur: Duration) {
-    if dur.is_zero() {
+    let nanos = u64::try_from(dur.as_nanos()).unwrap_or(u64::MAX);
+    if nanos == 0 {
         return;
     }
-    sys::sleep(dur.as_millis() as u64).await;
+    crate::wasi::clocks::monotonic_clock::wait_for(nanos).await;
 }
 
 pub async fn timeout<F, T>(dur: Duration, fut: F) -> Result<T, ()>
@@ -125,17 +133,6 @@ pub async fn stdio_stream(
         }
     };
     Ok(Box::pin(stream))
-}
-
-pub async fn sys_info() -> ResourceSnapshot {
-    let snapshot = sys::info().await;
-    ResourceSnapshot {
-        pid: snapshot.pid,
-        process_cpu_pct: snapshot.process_cpu_pct,
-        process_mem_bytes: snapshot.process_mem_bytes,
-        host_cpu_pct: snapshot.host_cpu_pct,
-        host_mem_used_bytes: snapshot.host_mem_used_bytes,
-    }
 }
 
 pub async fn refresh_host_env() {

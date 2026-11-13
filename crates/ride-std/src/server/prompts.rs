@@ -154,7 +154,40 @@ async fn take_in(
             workspace.externalize_images(agent_id, content).await,
         ),
     };
-    match agent.send_as(content, entry.sender.clone(), entry.id).await {
+    let crate::workspace::InboxItem::Prompt(content) = content;
+    let ingest = match crate::onion::prompt_ingest(crate::ride::std::context::PromptIngestContext {
+        state: Vec::new(),
+        agent_id: agent_id.to_string(),
+        entry_id: id.clone(),
+        content_json: serde_json::to_string(&content).unwrap_or_else(|_| "[]".into()),
+        sender_json: entry
+            .sender
+            .as_ref()
+            .and_then(|sender| serde_json::to_string(sender).ok()),
+        accepted: true,
+    })
+    .await
+    {
+        Ok(ingest) => ingest,
+        Err(err) => {
+            eprintln!("warning: inbox entry {id} was refused by an onion policy: {err:?}");
+            return false;
+        }
+    };
+    if !ingest.accepted {
+        let _ = agent.history().inbox_remove(&id).await;
+        return true;
+    }
+    let content: Vec<crate::ai::ContentBlock> =
+        serde_json::from_str(&ingest.content_json).unwrap_or(content);
+    match agent
+        .send_as(
+            crate::workspace::InboxItem::Prompt(content),
+            entry.sender.clone(),
+            entry.id,
+        )
+        .await
+    {
         // Taken in: the entry waits for the `TookIn` its send brings, and
         // that event is the write that takes it out — once the turn is a
         // record, which is what the mark on the entry is for. Removing it

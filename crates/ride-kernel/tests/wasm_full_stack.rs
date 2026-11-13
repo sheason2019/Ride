@@ -18,6 +18,8 @@ use futures::Stream;
 use ride_kernel::{Daemon, DaemonClient, DaemonConfig};
 use serde_json::{Value, json};
 
+mod common;
+
 #[derive(Clone)]
 struct ScriptedProvider {
     turns: Arc<AtomicUsize>,
@@ -130,6 +132,10 @@ fn words(content: &Value) -> String {
         .join(" ")
 }
 
+async fn snapshot(home: &std::path::Path, url: &str, agent_id: &str) -> Value {
+    common::conversation_doc(home, url, agent_id).await
+}
+
 #[tokio::test]
 async fn ride_std_wasm_runs_full_workspace_ai_agent_and_tools_on_ride_kernel() {
     let home = tempfile::tempdir().unwrap();
@@ -179,34 +185,23 @@ async fn ride_std_wasm_runs_full_workspace_ai_agent_and_tools_on_ride_kernel() {
     let client = DaemonClient::with_token(url.clone(), token);
 
     let created = client
-        .command_json(json!({
-            "type": "create_agent",
-            "name": "wasm-worker",
-            "model": "wasm-model",
-        }))
+        .create_agent("wasm-worker", Some("wasm-model"), None)
         .await
         .expect("create agent inside Wasm");
-    let agent_id = created["raw"]["id"].as_str().expect("an id").to_string();
+    let agent_id = created.id;
 
     client.select(&agent_id);
     tokio::time::sleep(Duration::from_millis(200)).await;
 
     client
-        .command_json(json!({
-            "type": "chat",
-            "agent_id": agent_id,
-            "text": "run tools via wasm",
-        }))
+        .send_chat(&agent_id, "run tools via wasm", &[])
         .await
         .expect("append prompt to Loro inbox");
 
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        let doc = client
-            .command_json(json!({ "type": "inspect_doc", "agent_id": agent_id }))
-            .await
-            .expect("the document opens");
-        let completed = doc["state_label"] == json!("idle")
+        let doc = snapshot(home.path(), &url, &agent_id).await;
+        let completed = doc["state"] == json!("idle")
             && doc["entries"]
                 .as_array()
                 .into_iter()
@@ -215,7 +210,7 @@ async fn ride_std_wasm_runs_full_workspace_ai_agent_and_tools_on_ride_kernel() {
                     let prompt = &record["prompt"];
                     prompt["kind"] == json!("provider")
                         && prompt["role"] == json!("assistant")
-                        && words(&prompt["content"]).contains("wasm end-to-end complete")
+                        && words(&record["blocks"]).contains("wasm end-to-end complete")
                 });
         if completed {
             break;

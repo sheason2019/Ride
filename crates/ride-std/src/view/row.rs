@@ -24,128 +24,44 @@ pub struct MediaStat {
     pub bytes: Option<u64>,
 }
 pub use crate::{
-    AskAnswerView, AskOptionView, AskQuestionView, ChatImage, ChatPart, ChatRow, InboxLine,
-    SenderView,
+    ChatPart, ContentPart, FilePart, ImageAttachment, ImageDimension, MessageDraft, NoticePart,
+    PromptRole, PromptStatus, PromptView, SenderView, ThinkingPart, ToolPart, ToolStatus,
+    VideoPart,
 };
 
-/// What content reads as on one line: its text, each image as `[image]`.
-fn blocks_text(blocks: &[ContentBlock]) -> String {
-    blocks
-        .iter()
-        .filter_map(|block| match block {
-            ContentBlock::Text { text } => Some(text.as_str()),
-            ContentBlock::Image { .. } => Some("[image]"),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join(
-            "
-",
-        )
-}
-
-/// The line a take-back puts back, from what the agent gave back: a prompt's
-/// words, a compaction as the command that asks for one. The inbox a screen
-/// lists is the document's alone — this is only where a taken-back message
-/// returns to the composer from.
-///
-/// A prompt's images are not in its words: they come back as attachments,
-/// which is where the composer stages a picture. Writing a `[image]` here as
-/// well would put a second one in the draft, one the sender never wrote and
-/// the stage would not take out.
-/// The line a message waiting in the document's inbox reads as: its words,
-/// its images as `[image]`.
-pub fn inbox_line(entry: &crate::workspace::InboxEntry) -> InboxLine {
-    InboxLine {
-        kind: "prompt".into(),
-        text: blocks_text(&entry.content),
-    }
-}
-
-pub fn take_back_line(item: &crate::workspace::InboxItem) -> InboxLine {
-    match item {
-        crate::workspace::InboxItem::Prompt(content) => InboxLine {
-            kind: "prompt".into(),
-            text: blocks_text(
-                &content
-                    .iter()
-                    .filter(|block| matches!(block, ContentBlock::Text { .. }))
-                    .cloned()
-                    .collect::<Vec<_>>(),
-            ),
-        },
-    }
-}
-
-impl ChatPart {
-    fn of(kind: &str) -> Self {
-        Self {
-            kind: kind.to_string(),
-            ..Self::default()
-        }
-    }
-}
-
-/// The questions a call asked, as a screen shows them.
-fn ask_questions(input: &Value) -> Vec<AskQuestionView> {
-    input["questions"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|question| AskQuestionView {
-            header: question["header"].as_str().unwrap_or_default().to_string(),
-            question: question["question"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string(),
-            multi_select: question["multi_select"] == true,
-            free_text: question["disable_custom_input"] != true,
-            options: question["options"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|option| AskOptionView {
-                    label: option["label"].as_str().unwrap_or_default().to_string(),
-                    description: option["description"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_string(),
-                })
-                .filter(|option| !option.label.is_empty())
-                .collect(),
-        })
-        .filter(|question| !question.question.is_empty())
-        .collect()
-}
-
-/// The answers an ask answered with, as the human gave them.
-fn ask_answers(answer: &Value) -> Vec<AskAnswerView> {
-    answer["answers"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .enumerate()
-        .filter_map(|(at, row)| {
-            Some(AskAnswerView {
-                // A row names the question it answers by its place in the
-                // questions; an answer that came without one stands where
-                // it was written.
-                index: row["index"]
-                    .as_u64()
-                    .and_then(|value| u32::try_from(value).ok())
-                    .unwrap_or(at as u32),
-                answers: row["answers"]
-                    .as_array()
-                    .map(|list| {
-                        list.iter()
-                            .filter_map(|answer| answer.as_str().map(str::to_string))
-                            .collect()
-                    })
-                    .unwrap_or_default(),
+/// A message draft: its words, and the media it carries as URLs. A picture
+/// is staged and uploaded before it comes here, so what travels is the URL
+/// the conversation holds, never the bytes.
+pub fn draft_of(content: &[ContentBlock]) -> MessageDraft {
+    MessageDraft {
+        text: content
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Text { text } => Some(text.as_str()),
+                _ => None,
             })
-        })
-        .filter(|answer| !answer.answers.is_empty())
-        .collect()
+            .collect::<Vec<_>>()
+            .join("\n"),
+        media: content
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Image { source } => image_source_url(source),
+                _ => None,
+            })
+            .collect(),
+    }
+}
+
+/// A message waiting in the document's inbox, as the draft a screen lists.
+pub fn inbox_draft(entry: &crate::workspace::InboxEntry) -> MessageDraft {
+    draft_of(&entry.content)
+}
+
+/// The draft a take-back puts back in the composer.
+pub fn take_back_draft(item: &crate::workspace::InboxItem) -> MessageDraft {
+    match item {
+        crate::workspace::InboxItem::Prompt(content) => draft_of(content),
+    }
 }
 
 /// Shapes one row: `record` and the results its calls returned, as the
@@ -157,7 +73,7 @@ pub fn row(
     len: usize,
     sizes: &std::collections::HashMap<String, MediaStat>,
     kinds: &HashMap<String, &'static str>,
-) -> ChatRow {
+) -> PromptView {
     let last = index + 1 == len;
     let value = serde_json::to_value(&record.prompt).unwrap_or(Value::Null);
     let kind = value["kind"].as_str().unwrap_or_default();
@@ -166,15 +82,15 @@ pub fn row(
         None => (None, false),
     };
     let role = match kind {
-        "notice" => "notice",
-        "compaction" => "compaction",
+        "notice" => PromptRole::Notice,
+        "compaction" => PromptRole::Compaction,
         _ => match value["role"].as_str().unwrap_or_default() {
             // A sub-agent's report is a message the task sent, not a person:
             // it reads as a report on the task, not as a turn of the chat.
-            "user" if reported => "report",
-            "user" => "user",
-            "assistant" => "assistant",
-            _ => "other",
+            "user" if reported => PromptRole::Report,
+            "user" => PromptRole::User,
+            "assistant" => PromptRole::Assistant,
+            _ => PromptRole::Other,
         },
     };
     let content = value["content"].as_array().cloned().unwrap_or_default();
@@ -182,23 +98,24 @@ pub fn row(
     // it: a screen formats them, so they leave as the moments they name.
     let thinking_started = record.thinking_started_at.map(|at| at.to_rfc3339());
     let thinking_ended = record.thinking_ended_at.map(|at| at.to_rfc3339());
-    let mut parts: Vec<ChatPart> = Vec::new();
-    match kind {
+    let parts = match kind {
         "notice" => {
-            let mut part = ChatPart::of("notice");
-            if value["notice"].as_str() == Some("interrupted") {
-                part.notice = Some("interrupted".into());
+            let notice = if value["notice"].as_str() == Some("interrupted") {
+                NoticePart::Interrupted
             } else {
-                part.text = Some(value["message"].as_str().unwrap_or_default().into());
-                part.failed = true;
-            }
-            parts.push(part);
+                NoticePart::Failed(value["message"].as_str().unwrap_or_default().into())
+            };
+            vec![ChatPart::Notice(notice)]
         }
-        "provider" if role == "user" || role == "report" => {
-            let mut part = ChatPart::of("text");
-            part.text = Some(text_of(&content));
-            if !part.text.as_deref().unwrap_or_default().is_empty() {
-                parts.push(part);
+        "provider" if matches!(role, PromptRole::User | PromptRole::Report) => {
+            let text = text_of(&content);
+            if text.is_empty() {
+                Vec::new()
+            } else {
+                vec![ChatPart::Content(ContentPart {
+                    text,
+                    image_sizes: Vec::new(),
+                })]
             }
         }
         "compaction" => answer_parts(
@@ -207,28 +124,26 @@ pub fn row(
             last,
             sizes,
             kinds,
-            &mut parts,
             thinking_started.as_deref(),
             thinking_ended.as_deref(),
         ),
-        _ if role == "assistant" => answer_parts(
+        _ if role == PromptRole::Assistant => answer_parts(
             &content,
             answers,
             last,
             sizes,
             kinds,
-            &mut parts,
             thinking_started.as_deref(),
             thinking_ended.as_deref(),
         ),
-        _ => {}
-    }
-    let images = if role == "user" {
+        _ => Vec::new(),
+    };
+    let images = if role == PromptRole::User {
         content
             .iter()
             .filter(|block| block["type"] == "image")
             .filter_map(|block| image_url(&block["source"]))
-            .map(|url| ChatImage {
+            .map(|url| ImageAttachment {
                 width: sizes.get(media_path(&url)).and_then(|size| size.width),
                 height: sizes.get(media_path(&url)).and_then(|size| size.height),
                 url,
@@ -237,39 +152,36 @@ pub fn row(
     } else {
         Vec::new()
     };
-    ChatRow {
+    PromptView {
         id: record.id.to_string(),
-        role: role.to_string(),
+        role,
+        status: match record.state {
+            crate::workspace::State::Writing => PromptStatus::Streaming,
+            crate::workspace::State::Cut => PromptStatus::Interrupted,
+            _ => PromptStatus::Complete,
+        },
         sender,
-        live: matches!(record.state, crate::workspace::State::Writing),
-        cut: matches!(record.state, crate::workspace::State::Cut),
         images,
         parts,
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn answer_parts(
     content: &[Value],
     answers: &HashMap<String, Value>,
     last: bool,
     sizes: &HashMap<String, MediaStat>,
     kinds: &HashMap<String, &'static str>,
-    parts: &mut Vec<ChatPart>,
     thinking_started: Option<&str>,
     thinking_ended: Option<&str>,
-) {
-    let last_call = content
-        .iter()
-        .filter(|block| block["type"] == "tool_call")
-        .filter_map(|block| block["id"].as_str())
-        .last();
+) -> Vec<ChatPart> {
+    let mut parts = Vec::new();
     let mut thinking_shown = false;
     for (at, block) in content.iter().enumerate() {
         match block["type"].as_str().unwrap_or_default() {
             "text" => {
                 let text = block["text"].as_str().unwrap_or_default();
-                place_markdown(parts, text, kinds, sizes);
+                place_markdown(&mut parts, text, kinds, sizes);
             }
             "thinking" => {
                 let text = block["text"].as_str().unwrap_or_default();
@@ -280,15 +192,18 @@ fn answer_parts(
                 // has unfolded is the screen's own business: asking the row to
                 // be shaped again for it would make a fold a crossing into the
                 // document, and the fold is not in the document.
-                let mut part = ChatPart::of("thinking");
-                part.block = Some(at as u32);
-                part.ended = at + 1 < content.len() || thinking_ended.is_some();
-                if !thinking_shown {
-                    part.started_at = thinking_started.map(str::to_string);
-                    part.ended_at = thinking_ended.map(str::to_string);
-                }
-                part.text = Some(text.to_string());
-                parts.push(part);
+                let ended = at + 1 < content.len() || thinking_ended.is_some();
+                let part = ThinkingPart {
+                    text: text.to_string(),
+                    started_at: (!thinking_shown)
+                        .then(|| thinking_started.map(str::to_string))
+                        .flatten(),
+                    ended_at: (!thinking_shown)
+                        .then(|| thinking_ended.map(str::to_string))
+                        .flatten(),
+                    ended,
+                };
+                parts.push(ChatPart::Thinking(part));
                 thinking_shown = true;
             }
             "tool_call" => {
@@ -296,44 +211,25 @@ fn answer_parts(
                 let name = block["name"].as_str().unwrap_or_default();
                 let input = &block["input"];
                 let result = answers.get(call);
-                let questions = ask_questions(input);
-                let asking = name == "ask_user"
-                    && (result.is_some() || last_call == Some(call))
-                    && !questions.is_empty();
-                if asking {
-                    let mut part = ChatPart::of("ask");
-                    part.call = Some(call.to_string());
-                    part.questions = Some(questions);
-                    if let Some(result) = result {
-                        let answer = match tool_json(result) {
-                            Value::Null if result["is_error"] == true => {
-                                serde_json::json!({"cancelled": true})
-                            }
-                            value => value,
-                        };
-                        part.outcome = Some(
-                            if answer["cancelled"] == true {
-                                "cancelled"
-                            } else if answer["skipped"] == true {
-                                "skipped"
-                            } else {
-                                "answered"
-                            }
-                            .into(),
-                        );
-                        part.answers = Some(ask_answers(&answer));
-                    }
-                    parts.push(part);
-                    continue;
-                }
-                let mut part = ChatPart::of("tool");
-                part.name = Some(name.to_string());
-                part.call = Some(call.to_string());
-                // A call folds like a thought, by the same block: the place
-                // is named here and the fold is the screen's.
-                part.block = Some(at as u32);
-                part.failed = result.is_some_and(|result| result["is_error"] == true);
-                part.unfinished = result.is_none() && !last;
+                let mut part = ToolPart {
+                    call_id: call.to_string(),
+                    name: name.to_string(),
+                    verb: None,
+                    summary: None,
+                    arguments: None,
+                    media: Vec::new(),
+                    output: None,
+                    stderr: None,
+                    exit_code: None,
+                    status: match result {
+                        Some(result) if result["is_error"] == true => ToolStatus::Failed,
+                        Some(_) => ToolStatus::Succeeded,
+                        None if last => ToolStatus::Running,
+                        None => ToolStatus::Unfinished,
+                    },
+                    started_at: None,
+                    elapsed_ms: None,
+                };
                 tool_semantics(name, input, result, &mut part);
                 if let Some(result) = result {
                     // A finished call's account is its answer: what it printed
@@ -349,7 +245,7 @@ fn answer_parts(
                     }
                 }
                 timed(&mut part, result);
-                parts.push(part);
+                parts.push(ChatPart::Tool(part));
                 if name != "sub_agent" {
                     parts.extend(result_media(result, sizes, kinds));
                 }
@@ -357,6 +253,7 @@ fn answer_parts(
             _ => {}
         }
     }
+    parts
 }
 
 /// Media a viewing tool returned: the videos join the row — an image does
@@ -378,18 +275,25 @@ fn result_media(
         let Some(url) = image_url(&block["source"]) else {
             continue;
         };
+        let size = sizes.get(media_path(&url));
         let kind = media_kind(&url, kinds);
         if kind == "image" {
             continue;
         }
-        {
-            let mut part = ChatPart::of(kind);
-            let size = sizes.get(media_path(&url));
-            part.width = size.and_then(|size| size.width);
-            part.height = size.and_then(|size| size.height);
-            part.size = size.and_then(|size| size.bytes);
-            part.url = Some(url);
-            parts.push(part);
+        if kind == "video" {
+            parts.push(ChatPart::Video(VideoPart {
+                url,
+                alt: String::new(),
+                width: size.and_then(|size| size.width),
+                height: size.and_then(|size| size.height),
+                size: size.and_then(|size| size.bytes),
+            }));
+        } else {
+            parts.push(ChatPart::File(FilePart {
+                name: file_name("", &url),
+                url,
+                size: size.and_then(|size| size.bytes),
+            }));
         }
     }
     parts
@@ -398,7 +302,7 @@ fn result_media(
 /// Adds to `part` how long its call took. The moments are the call's result
 /// record's, whether it answered or is still being written: a call with no
 /// record yet has nothing to count from.
-fn timed(part: &mut ChatPart, result: Option<&Value>) {
+fn timed(part: &mut ToolPart, result: Option<&Value>) {
     let started = result
         .and_then(|result| result["started_at"].as_str())
         .and_then(|value| DateTime::parse_from_rfc3339(value).ok());
@@ -411,46 +315,33 @@ fn timed(part: &mut ChatPart, result: Option<&Value>) {
     if let Some(ended) = ended {
         let ms = ended.signed_duration_since(started).num_milliseconds();
         if ms >= 0 {
-            part.elapsed_ms = Some(ms);
+            part.elapsed_ms = Some(ms as u64);
         }
         return;
     }
     // No end yet: the call is still running, wherever its row sits — the
     // record it answers is being written, and its clock is the screen's.
-    part.running = true;
-    part.since = Some(started.to_rfc3339());
+    part.status = ToolStatus::Running;
+    part.started_at = Some(started.to_rfc3339());
     let ms = Utc::now().signed_duration_since(started).num_milliseconds();
     if ms > 0 {
-        part.elapsed_ms = Some(ms);
+        part.elapsed_ms = Some(ms as u64);
     }
 }
 
-/// What a call is, as a screen names it: how the row reads, the verb it
-/// labels, the line that says what it concerned, and the arguments it opens
-/// to. Every client reads this one answer.
-fn tool_semantics(name: &str, input: &Value, result: Option<&Value>, part: &mut ChatPart) {
-    part.category = Some(
-        match name {
-            "persona" | "memory" => "prose",
-            _ => "plain",
-        }
-        .into(),
-    );
+/// What a call is, as a screen names it: the verb it labels, the line that
+/// says what it concerned, the arguments it opens to, and the media it
+/// referenced. Every client reads this one answer.
+fn tool_semantics(name: &str, input: &Value, result: Option<&Value>, part: &mut ToolPart) {
     part.verb = tool_verb(name, input).map(str::to_string);
-    let (target, location, tag) = tool_target(name, input, result);
-    part.target = target;
-    part.location = location;
-    part.tag = tag;
+    part.summary = tool_target(name, input, result).0;
     part.arguments = tool_arguments(name, input);
-    part.reference_images = input["attachments"]
+    part.media = input["attachments"]
         .as_array()
-        .map_or(0, |list| list.len() as u32);
-    part.budget_ms = input["timeout_ms"].as_u64();
-    part.connection = field(input, "machine");
-    part.detail = match name {
-        "sub_agent" | "agent" => field(input, "prompt"),
-        _ => None,
-    };
+        .into_iter()
+        .flatten()
+        .filter_map(|attachment| attachment["url"].as_str().map(str::to_string))
+        .collect();
 }
 
 /// A trimmed string field of a call's input.
@@ -514,23 +405,22 @@ fn persona_changing(input: &Value) -> bool {
         .any(|key| input.get(*key).is_some())
 }
 
-/// The one line a call reads as, what it says beside the line, and the name
-/// of the kind of thing it touched.
+/// The one line a call reads as and what it says beside the line.
 fn tool_target(
     name: &str,
     input: &Value,
     result: Option<&Value>,
-) -> (Option<String>, Option<String>, Option<String>) {
+) -> (Option<String>, Option<String>) {
     let answer = result.map(tool_json);
     let answered = answer.as_ref();
     match name {
-        "bash" => (field(input, "command"), None, None),
-        "read" | "write" | "edit" => (field(input, "path"), None, None),
-        "grep" | "glob" => (field(input, "pattern"), field(input, "path"), None),
-        "sub_agent" | "agent" => (field(input, "name"), None, None),
+        "bash" => (field(input, "command"), None),
+        "read" | "write" | "edit" => (field(input, "path"), None),
+        "grep" | "glob" => (field(input, "pattern"), field(input, "path")),
+        "sub_agent" | "agent" => (field(input, "name"), None),
         "persona" => {
             if let Some(text) = field(input, "text") {
-                return (Some(text), None, None);
+                return (Some(text), None);
             }
             let profile = [field(input, "name"), field(input, "description")]
                 .into_iter()
@@ -538,28 +428,27 @@ fn tool_target(
                 .collect::<Vec<_>>()
                 .join(" · ");
             if !profile.is_empty() {
-                return (Some(profile), None, None);
+                return (Some(profile), None);
             }
             if input.get("avatar").is_some() || field(input, "avatar_asset").is_some() {
-                return (answered.and_then(|held| field(held, "avatar")), None, None);
+                return (answered.and_then(|held| field(held, "avatar")), None);
             }
-            (None, None, None)
+            (None, None)
         }
         "memory" => {
             if input["action"].as_str() == Some("record") {
-                return (field(input, "record"), None, None);
+                return (field(input, "record"), None);
             }
             if let Some(query) = field(input, "query") {
-                return (Some(query), None, None);
+                return (Some(query), None);
             }
             if let Some(node) = field(input, "name") {
-                return (Some(node), None, None);
+                return (Some(node), None);
             }
             (
                 answered
                     .and_then(|held| held.get("node"))
                     .and_then(|node| field(node, "name")),
-                None,
                 None,
             )
         }
@@ -573,11 +462,11 @@ fn tool_target(
                         .join(" · ")
                 })
                 .filter(|joined| !joined.is_empty());
-            (urls, None, None)
+            (urls, None)
         }
         "sources" => {
             if matches!(input["action"].as_str(), Some("set" | "remove")) {
-                return (field(input, "name"), None, None);
+                return (field(input, "name"), None);
             }
             let names = answered
                 .and_then(|held| held["sources"].as_array())
@@ -588,9 +477,9 @@ fn tool_target(
                         .join(" · ")
                 })
                 .filter(|joined| !joined.is_empty());
-            (names, None, None)
+            (names, None)
         }
-        _ => (None, None, None),
+        _ => (None, None),
     }
 }
 
@@ -606,9 +495,7 @@ fn tool_arguments(name: &str, input: &Value) -> Option<String> {
     serde_json::to_string_pretty(input).ok()
 }
 
-/// A shell's outcome, read from its answer envelope: its two streams, its
-/// exit code, and whether it was cut short. Anything else is the text it is.
-fn bash_answer(answer: &str, part: &mut ChatPart) {
+fn bash_answer(answer: &str, part: &mut ToolPart) {
     let text = answer.trim_end();
     if let Ok(outcome) = serde_json::from_str::<crate::machine::tools::BashOutcome>(text) {
         let stdout = outcome.stdout.trim_end();
@@ -620,7 +507,9 @@ fn bash_answer(answer: &str, part: &mut ChatPart) {
             part.stderr = Some(stderr.to_string());
         }
         part.exit_code = Some(outcome.exit_code);
-        part.cut = outcome.cut;
+        if outcome.cut {
+            part.status = ToolStatus::TimedOut;
+        }
         return;
     }
     if !text.is_empty() {
@@ -643,25 +532,21 @@ fn tool_json(result: &Value) -> Value {
     Value::Null
 }
 
-/// The media sizes a markdown part places, as the map a screen looks a
-/// reference up in. Only an image's pixels reserve a box; a plain file's
-/// bytes stay with the file part that carries them.
-fn sizes_of(sizes: &HashMap<String, MediaStat>) -> Option<String> {
-    if sizes.is_empty() {
-        return None;
-    }
-    let map: serde_json::Map<String, Value> = sizes
+/// The known pixel dimensions of the `asset:` images a row places, for the
+/// box a screen reserves before the picture is fetched.
+fn image_dimensions(sizes: &HashMap<String, MediaStat>) -> Vec<ImageDimension> {
+    let mut dimensions: Vec<ImageDimension> = sizes
         .iter()
         .filter_map(|(path, size)| {
-            let (width, height) = (size.width?, size.height?);
-            Some((path.clone(), serde_json::json!([width, height])))
+            Some(ImageDimension {
+                path: path.clone(),
+                width: size.width?,
+                height: size.height?,
+            })
         })
         .collect();
-    if map.is_empty() {
-        None
-    } else {
-        serde_json::to_string(&Value::Object(map)).ok()
-    }
+    dimensions.sort_by(|left, right| left.path.cmp(&right.path));
+    dimensions
 }
 
 fn text_of(content: &[Value]) -> String {
@@ -725,26 +610,24 @@ fn place_markdown(
                 if text.is_empty() {
                     continue;
                 }
-                let mut part = ChatPart::of("markdown");
-                part.text = Some(text.to_string());
-                part.sizes_json = sizes_of(sizes);
-                parts.push(part);
+                parts.push(ChatPart::Content(ContentPart {
+                    text: text.to_string(),
+                    image_sizes: image_dimensions(sizes),
+                }));
             }
             MediaSegment::Video { url, alt } => {
-                let mut part = ChatPart::of("video");
                 let size = sizes.get(media_path(&url));
-                part.width = size.and_then(|size| size.width);
-                part.height = size.and_then(|size| size.height);
-                part.url = Some(url);
-                part.alt = Some(alt);
-                parts.push(part);
+                parts.push(ChatPart::Video(VideoPart {
+                    url,
+                    alt,
+                    width: size.and_then(|size| size.width),
+                    height: size.and_then(|size| size.height),
+                    size: size.and_then(|size| size.bytes),
+                }));
             }
             MediaSegment::File { url, name } => {
-                let mut part = ChatPart::of("file");
-                part.name = Some(name);
-                part.size = sizes.get(media_path(&url)).and_then(|size| size.bytes);
-                part.url = Some(url);
-                parts.push(part);
+                let size = sizes.get(media_path(&url)).and_then(|size| size.bytes);
+                parts.push(ChatPart::File(FilePart { name, url, size }));
             }
         }
     }
@@ -871,13 +754,15 @@ fn file_name(label: &str, url: &str) -> String {
 
 fn image_url(source: &Value) -> Option<String> {
     match source["type"].as_str()? {
-        "base64" => Some(format!(
-            "data:{};base64,{}",
-            source["media_type"].as_str().unwrap_or_default(),
-            source["data"].as_str().unwrap_or_default()
-        )),
         "url" => source["url"].as_str().map(str::to_string),
         _ => None,
+    }
+}
+
+fn image_source_url(source: &ImageSource) -> Option<String> {
+    match source {
+        ImageSource::Url { url } => Some(url.clone()),
+        ImageSource::Base64 { .. } => None,
     }
 }
 
@@ -891,19 +776,6 @@ pub fn answers<'a>(recorded: impl IntoIterator<Item = &'a ToolResult>) -> HashMa
         }
     }
     map
-}
-
-/// The calls a record makes, in order.
-pub fn record_calls(record: &prompts::Model) -> Vec<&str> {
-    let mut calls = Vec::new();
-    if let crate::workspace::Prompt::Provider(prompt) = &record.prompt {
-        for block in &prompt.content {
-            if let ContentBlock::ToolCall(call) = block {
-                calls.push(call.id.as_str());
-            }
-        }
-    }
-    calls
 }
 
 /// Every tool result a record's content carries.
@@ -1011,7 +883,7 @@ mod tests {
 
     type Answers = HashMap<String, Value>;
 
-    fn shape(record: &prompts::Model, results: &[ToolResult], last: bool) -> ChatRow {
+    fn shape(record: &prompts::Model, results: &[ToolResult], last: bool) -> PromptView {
         let answers: Answers = answers(results.iter());
         row(
             record,
@@ -1023,10 +895,74 @@ mod tests {
         )
     }
 
-    fn find_part<'a>(row: &'a ChatRow, kind: &str) -> &'a ChatPart {
+    fn part_kind(part: &ChatPart) -> &'static str {
+        match part {
+            ChatPart::Content(_) => "content",
+            ChatPart::Thinking(_) => "thinking",
+            ChatPart::Tool(_) => "tool",
+            ChatPart::Video(_) => "video",
+            ChatPart::File(_) => "file",
+            ChatPart::Notice(_) => "notice",
+        }
+    }
+
+    fn tool_of(part: &ChatPart) -> &ToolPart {
+        match part {
+            ChatPart::Tool(tool) => tool,
+            other => panic!("not a tool part: {}", part_kind(other)),
+        }
+    }
+
+    fn thinking_of(part: &ChatPart) -> &ThinkingPart {
+        match part {
+            ChatPart::Thinking(thinking) => thinking,
+            other => panic!("not a thinking part: {}", part_kind(other)),
+        }
+    }
+
+    fn video_of(part: &ChatPart) -> &VideoPart {
+        match part {
+            ChatPart::Video(video) => video,
+            other => panic!("not a video part: {}", part_kind(other)),
+        }
+    }
+
+    fn file_of(part: &ChatPart) -> &FilePart {
+        match part {
+            ChatPart::File(file) => file,
+            other => panic!("not a file part: {}", part_kind(other)),
+        }
+    }
+
+    fn text_of_part(part: &ChatPart) -> &str {
+        match part {
+            ChatPart::Content(content) => &content.text,
+            ChatPart::Thinking(thinking) => &thinking.text,
+            other => panic!("not a text part: {}", part_kind(other)),
+        }
+    }
+
+    fn tool_part() -> ToolPart {
+        ToolPart {
+            call_id: String::new(),
+            name: String::new(),
+            verb: None,
+            summary: None,
+            arguments: None,
+            media: Vec::new(),
+            output: None,
+            stderr: None,
+            exit_code: None,
+            status: ToolStatus::Succeeded,
+            started_at: None,
+            elapsed_ms: None,
+        }
+    }
+
+    fn find_part<'a>(row: &'a PromptView, kind: &str) -> &'a ChatPart {
         row.parts
             .iter()
-            .find(|part| part.kind == kind)
+            .find(|part| part_kind(part) == kind)
             .unwrap_or_else(|| panic!("no {kind} part"))
     }
 
@@ -1038,9 +974,8 @@ mod tests {
             vec![
                 text("Look at this"),
                 ContentBlock::Image {
-                    source: ImageSource::Base64 {
-                        media_type: "image/png".into(),
-                        data: "abc".into(),
+                    source: ImageSource::Url {
+                        url: "asset:images/a.png".into(),
                     },
                 },
             ],
@@ -1053,15 +988,15 @@ mod tests {
             sent_at: "2026-10-20T08:00:00Z".parse().unwrap(),
         });
         let shaped = shape(&record, &[], true);
-        assert_eq!(shaped.role, "user");
+        assert_eq!(shaped.role, PromptRole::User);
         assert_eq!(shaped.images.len(), 1);
-        assert_eq!(shaped.images[0].url, "data:image/png;base64,abc");
+        assert_eq!(shaped.images[0].url, "asset:images/a.png");
         // A user's message names no sender on a screen: the #[info] line the
         // agent reads is where the machine it came from is said.
         assert!(shaped.sender.is_none());
         assert_eq!(shaped.parts.len(), 1);
-        assert_eq!(shaped.parts[0].kind, "text");
-        assert_eq!(shaped.parts[0].text.as_deref(), Some("Look at this"));
+        assert_eq!(part_kind(&shaped.parts[0]), "content");
+        assert_eq!(Some(text_of_part(&shaped.parts[0])), Some("Look at this"));
     }
 
     #[test]
@@ -1070,9 +1005,8 @@ mod tests {
             1,
             Role::User,
             vec![ContentBlock::Image {
-                source: ImageSource::Base64 {
-                    media_type: "image/png".into(),
-                    data: "abc".into(),
+                source: ImageSource::Url {
+                    url: "asset:images/a.png".into(),
                 },
             }],
         );
@@ -1085,14 +1019,14 @@ mod tests {
     fn a_call_runs_only_in_the_last_row_and_finishes_on_its_answer() {
         let record = model(1, Role::Assistant, vec![call("c1", "bash", json!({}))]);
         let live = shape(&record, &[], true);
-        let running = find_part(&live, "tool");
-        assert!(!running.unfinished && !running.failed);
+        let running = tool_of(find_part(&live, "tool"));
+        assert_eq!(running.status, ToolStatus::Running);
         let stale = shape(&record, &[], false);
-        assert!(find_part(&stale, "tool").unfinished);
+        assert!(tool_of(find_part(&stale, "tool")).status == ToolStatus::Unfinished);
         let results = [answered("c1", vec![text("{\"ok\":true}")])];
         let done = shape(&record, &results, true);
-        let finished = find_part(&done, "tool");
-        assert!(!finished.unfinished && !finished.failed);
+        let finished = tool_of(find_part(&done, "tool"));
+        assert_eq!(finished.status, ToolStatus::Succeeded);
     }
 
     #[test]
@@ -1112,18 +1046,21 @@ mod tests {
             &HashMap::new(),
             &HashMap::new(),
         );
-        let part = find_part(&live, "tool");
-        assert!(part.running);
-        assert_eq!(part.since.as_deref(), Some(since.to_rfc3339().as_str()));
+        let part = tool_of(find_part(&live, "tool"));
+        assert!(part.status == ToolStatus::Running);
+        assert_eq!(
+            part.started_at.as_deref(),
+            Some(since.to_rfc3339().as_str())
+        );
         assert!(part.elapsed_ms.is_some_and(|ms| ms > 0));
 
         // A result that carries no moments ends the ticker and reports none.
         let results = [answered("c1", vec![])];
         let settled: Answers = answers(results.iter());
         let done = row(&record, &settled, 0, 1, &HashMap::new(), &HashMap::new());
-        let part = find_part(&done, "tool");
-        assert!(!part.running);
-        assert!(part.since.is_none());
+        let part = tool_of(find_part(&done, "tool"));
+        assert_ne!(part.status, ToolStatus::Running);
+        assert!(part.started_at.is_none());
         assert!(part.elapsed_ms.is_none());
     }
 
@@ -1132,9 +1069,9 @@ mod tests {
         let record = model(1, Role::Assistant, vec![call("c1", "bash", json!({}))]);
         let none = HashMap::new();
         let old = row(&record, &none, 0, 2, &HashMap::new(), &HashMap::new());
-        let part = find_part(&old, "tool");
-        assert!(!part.running);
-        assert!(part.since.is_none());
+        let part = tool_of(find_part(&old, "tool"));
+        assert_ne!(part.status, ToolStatus::Running);
+        assert!(part.started_at.is_none());
     }
 
     /// A call whose result is still being written is running, wherever its
@@ -1148,12 +1085,15 @@ mod tests {
         let mut running = answered("c1", vec![text("still going")]);
         running.started_at = Some(started);
         let shaped = shape(&record, &[running], false);
-        let part = find_part(&shaped, "tool");
-        assert!(part.running, "a call being written is running");
+        let part = tool_of(find_part(&shaped, "tool"));
         assert!(
-            part.since.is_some(),
+            part.status == ToolStatus::Running,
+            "a call being written is running"
+        );
+        assert!(
+            part.started_at.is_some(),
             "its clock is the screen's: {:?}",
-            part.since
+            part.started_at
         );
     }
 
@@ -1169,9 +1109,9 @@ mod tests {
             ended_at: Some("2026-10-25T02:00:02.623Z".parse().unwrap()),
         }];
         let shaped = shape(&record, &results, true);
-        let part = find_part(&shaped, "tool");
+        let part = tool_of(find_part(&shaped, "tool"));
         assert_eq!(part.elapsed_ms, Some(2500));
-        assert!(!part.running);
+        assert_ne!(part.status, ToolStatus::Running);
     }
 
     #[test]
@@ -1189,11 +1129,7 @@ mod tests {
         let placed = shaped
             .parts
             .iter()
-            .filter(|part| {
-                part.text
-                    .as_deref()
-                    .is_some_and(|text| text.contains("asset:p1"))
-            })
+            .filter(|part| text_of_part(part).contains("asset:p1"))
             .count();
         assert_eq!(placed, 1);
     }
@@ -1228,7 +1164,7 @@ mod tests {
         let shaped = row(&record, &answered_map, 0, 1, &sizes, &HashMap::new());
         // The picture went to the model's input; the chat shows none of it,
         // only what the tool's own answer says about it.
-        assert!(shaped.parts.iter().all(|part| part.kind != "image"));
+        assert!(shaped.parts.iter().all(|part| part_kind(part) != "image"));
     }
 
     #[test]
@@ -1248,10 +1184,10 @@ mod tests {
         )];
         let shaped = shape(&record, &results, true);
         assert_eq!(
-            find_part(&shaped, "video").url.as_deref(),
-            Some("asset:clips/clip.mp4")
+            video_of(find_part(&shaped, "video")).url.as_str(),
+            "asset:clips/clip.mp4"
         );
-        assert!(shaped.parts.iter().all(|part| part.kind != "image"));
+        assert!(shaped.parts.iter().all(|part| part_kind(part) != "image"));
     }
 
     #[test]
@@ -1266,56 +1202,12 @@ mod tests {
             vec![text("{\"exit_code\":0,\"cut\":false,\"stdout\":\"a\\n\"}")],
         )];
         let shaped = shape(&record, &results, true);
-        let part = find_part(&shaped, "tool");
-        assert!(!part.failed);
+        let part = tool_of(find_part(&shaped, "tool"));
+        assert_ne!(part.status, ToolStatus::Failed);
         assert_eq!(
             part.output.as_deref(),
             Some("{\"exit_code\":0,\"cut\":false,\"stdout\":\"a\\n\"}")
         );
-    }
-
-    #[test]
-    fn a_waiting_question_becomes_an_ask_part_and_settles_with_answers() {
-        let questions = json!([{
-            "question": "Where?",
-            "header": "Road",
-            "options": [{"label": "North", "description": "Cold"}],
-        }]);
-        let record = model(
-            1,
-            Role::Assistant,
-            vec![call("c1", "ask_user", json!({"questions": questions}))],
-        );
-        let waiting = shape(&record, &[], true);
-        let part = find_part(&waiting, "ask");
-        assert!(part.questions.is_some());
-
-        let results = [answered(
-            "c1",
-            vec![text(
-                "{\"answers\":[{\"header\":\"Road\",\"question\":\"Where?\",\"answers\":[\"North\"]}]}",
-            )],
-        )];
-        let settled = shape(&record, &results, true);
-        let part = find_part(&settled, "ask");
-        assert_eq!(part.outcome.as_deref(), Some("answered"));
-        assert_eq!(part.answers.as_ref().unwrap().len(), 1);
-    }
-
-    #[test]
-    fn a_cancelled_question_keeps_the_question_it_asked() {
-        let questions = json!([{"question": "Where?", "options": []}]);
-        let record = model(
-            1,
-            Role::Assistant,
-            vec![call("c1", "ask_user", json!({"questions": questions}))],
-        );
-        let mut result = answered("c1", vec![text("tool call did not return")]);
-        result.is_error = true;
-        let shaped = shape(&record, &[result], true);
-        let part = find_part(&shaped, "ask");
-        assert_eq!(part.outcome.as_deref(), Some("cancelled"));
-        assert_eq!(part.questions.as_ref().unwrap().len(), 1);
     }
 
     #[test]
@@ -1338,10 +1230,13 @@ mod tests {
         record.thinking_started_at = Some("2026-10-25T02:00:00Z".parse().unwrap());
         record.thinking_ended_at = Some("2026-10-25T02:00:04.200Z".parse().unwrap());
         let shaped = shape(&record, &[], true);
-        let thinking: Vec<&ChatPart> = shaped
+        let thinking: Vec<&ThinkingPart> = shaped
             .parts
             .iter()
-            .filter(|part| part.kind == "thinking")
+            .filter_map(|part| match part {
+                ChatPart::Thinking(thinking) => Some(thinking),
+                _ => None,
+            })
             .collect();
         assert_eq!(thinking.len(), 2);
         let started = thinking[0]
@@ -1372,13 +1267,9 @@ mod tests {
             })],
         );
         let shaped = shape(&record, &[], true);
-        let part = find_part(&shaped, "thinking");
-        assert_eq!(part.text.as_deref(), Some("weigh it"));
-        assert_eq!(
-            part.block,
-            Some(0),
-            "the part names its place, which is what a fold is keyed on"
-        );
+        let part = thinking_of(find_part(&shaped, "thinking"));
+        assert_eq!(part.text.as_str(), "weigh it");
+        assert_eq!(part.text.as_str(), "weigh it");
     }
 
     #[test]
@@ -1400,12 +1291,8 @@ mod tests {
         );
         let none: Answers = HashMap::new();
         let shaped = row(&record, &none, 0, 1, &HashMap::new(), &HashMap::new());
-        let part = find_part(&shaped, "tool");
-        assert_eq!(
-            part.block,
-            Some(1),
-            "the part names its place in the content, which a fold is keyed on"
-        );
+        let part = tool_of(find_part(&shaped, "tool"));
+        assert_eq!(part.call_id.as_str(), "c1");
     }
 
     #[test]
@@ -1416,24 +1303,15 @@ mod tests {
             vec![text("The shot:\n\n![clip](asset:clips/clip.mp4)\n\nDone.")],
         );
         let shaped = shape(&record, &[], true);
-        let kinds: Vec<&str> = shaped.parts.iter().map(|part| part.kind.as_str()).collect();
-        assert_eq!(kinds, ["markdown", "video", "markdown"]);
-        assert_eq!(shaped.parts[1].url.as_deref(), Some("asset:clips/clip.mp4"));
-        assert_eq!(shaped.parts[1].alt.as_deref(), Some("clip"));
-        assert!(
-            shaped.parts[0]
-                .text
-                .as_deref()
-                .unwrap_or_default()
-                .contains("The shot:")
+        let kinds: Vec<&str> = shaped.parts.iter().map(|part| part_kind(part)).collect();
+        assert_eq!(kinds, ["content", "video", "content"]);
+        assert_eq!(
+            video_of(&shaped.parts[1]).url.as_str(),
+            "asset:clips/clip.mp4"
         );
-        assert!(
-            shaped.parts[2]
-                .text
-                .as_deref()
-                .unwrap_or_default()
-                .contains("Done.")
-        );
+        assert_eq!(video_of(&shaped.parts[1]).alt.as_str(), "clip");
+        assert!(text_of_part(&shaped.parts[0]).contains("The shot:"));
+        assert!(text_of_part(&shaped.parts[2]).contains("Done."));
     }
 
     #[test]
@@ -1445,14 +1323,8 @@ mod tests {
         );
         let shaped = shape(&record, &[], true);
         assert_eq!(shaped.parts.len(), 1);
-        assert_eq!(shaped.parts[0].kind, "markdown");
-        assert!(
-            shaped.parts[0]
-                .text
-                .as_deref()
-                .unwrap_or_default()
-                .contains("clip.mp4")
-        );
+        assert_eq!(part_kind(&shaped.parts[0]), "content");
+        assert!(text_of_part(&shaped.parts[0]).contains("clip.mp4"));
     }
 
     #[test]
@@ -1460,7 +1332,7 @@ mod tests {
         let record = model(1, Role::Assistant, vec![text("![a](asset:images/a.png)")]);
         let shaped = shape(&record, &[], true);
         assert_eq!(shaped.parts.len(), 1);
-        assert_eq!(shaped.parts[0].kind, "markdown");
+        assert_eq!(part_kind(&shaped.parts[0]), "content");
     }
 
     #[test]
@@ -1481,11 +1353,11 @@ mod tests {
             },
         )]);
         let shaped = row(&record, &HashMap::new(), 0, 1, &sizes, &HashMap::new());
-        let kinds: Vec<&str> = shaped.parts.iter().map(|part| part.kind.as_str()).collect();
-        assert_eq!(kinds, ["markdown", "file", "markdown"]);
-        let file = find_part(&shaped, "file");
-        assert_eq!(file.name.as_deref(), Some("季度报告"));
-        assert_eq!(file.url.as_deref(), Some("asset:files/report.zip"));
+        let kinds: Vec<&str> = shaped.parts.iter().map(|part| part_kind(part)).collect();
+        assert_eq!(kinds, ["content", "file", "content"]);
+        let file = file_of(find_part(&shaped, "file"));
+        assert_eq!(file.name.as_str(), "季度报告");
+        assert_eq!(file.url.as_str(), "asset:files/report.zip");
         assert_eq!(file.size, Some(1200));
     }
 
@@ -1493,16 +1365,16 @@ mod tests {
     fn a_file_without_a_label_is_called_by_its_name() {
         let record = model(1, Role::Assistant, vec![text("[](asset:files/report.zip)")]);
         let shaped = shape(&record, &[], true);
-        let file = find_part(&shaped, "file");
-        assert_eq!(file.name.as_deref(), Some("report.zip"));
+        let file = file_of(find_part(&shaped, "file"));
+        assert_eq!(file.name.as_str(), "report.zip");
     }
 
     #[test]
     fn an_image_link_to_an_asset_is_a_file_part_too() {
         let record = model(1, Role::Assistant, vec![text("[图](asset:images/a.png)")]);
         let shaped = shape(&record, &[], true);
-        let file = find_part(&shaped, "file");
-        assert_eq!(file.url.as_deref(), Some("asset:images/a.png"));
+        let file = file_of(find_part(&shaped, "file"));
+        assert_eq!(file.url.as_str(), "asset:images/a.png");
     }
 
     #[test]
@@ -1513,8 +1385,8 @@ mod tests {
             vec![text("![打包](asset:files/report.zip)")],
         );
         let shaped = shape(&record, &[], true);
-        let file = find_part(&shaped, "file");
-        assert_eq!(file.name.as_deref(), Some("打包"));
+        let file = file_of(find_part(&shaped, "file"));
+        assert_eq!(file.name.as_str(), "打包");
     }
 
     #[test]
@@ -1528,7 +1400,7 @@ mod tests {
         );
         let shaped = shape(&record, &[], true);
         assert_eq!(shaped.parts.len(), 1);
-        assert_eq!(shaped.parts[0].kind, "markdown");
+        assert_eq!(part_kind(&shaped.parts[0]), "content");
     }
 
     #[test]
@@ -1537,8 +1409,8 @@ mod tests {
         let kinds = HashMap::from([("clips/a.bin".to_string(), "video/mp4")]);
         let shaped = row(&record, &HashMap::new(), 0, 1, &HashMap::new(), &kinds);
         assert_eq!(
-            find_part(&shaped, "video").url.as_deref(),
-            Some("asset:clips/a.bin")
+            video_of(find_part(&shaped, "video")).url.as_str(),
+            "asset:clips/a.bin"
         );
     }
 
@@ -1547,8 +1419,11 @@ mod tests {
         let mut notice = model(2, Role::User, vec![]);
         notice.prompt = Prompt::Notice(Notice::Interrupted);
         let shaped = shape(&notice, &[], true);
-        assert_eq!(shaped.role, "notice");
-        assert_eq!(shaped.parts[0].notice.as_deref(), Some("interrupted"));
+        assert_eq!(shaped.role, PromptRole::Notice);
+        assert!(matches!(
+            shaped.parts[0],
+            ChatPart::Notice(NoticePart::Interrupted)
+        ));
     }
     #[test]
     fn a_result_without_moments_never_leaves_a_ticker_behind() {
@@ -1556,23 +1431,22 @@ mod tests {
         let results = [answered("c1", vec![])];
         let settled: Answers = answers(results.iter());
         let done = row(&record, &settled, 0, 1, &HashMap::new(), &HashMap::new());
-        let part = find_part(&done, "tool");
-        assert!(!part.running);
+        let part = tool_of(find_part(&done, "tool"));
+        assert_ne!(part.status, ToolStatus::Running);
         assert!(part.elapsed_ms.is_none());
     }
 
     #[test]
     fn a_tool_call_reads_as_its_verb_and_line() {
         let input = serde_json::json!({"pattern": "scroll", "path": "lib/chat"});
-        let mut part = ChatPart::of("tool");
+        let mut part = tool_part();
         tool_semantics("grep", &input, None, &mut part);
         assert_eq!(part.verb.as_deref(), Some("search"));
-        assert_eq!(part.target.as_deref(), Some("scroll"));
-        assert_eq!(part.location.as_deref(), Some("lib/chat"));
+        assert_eq!(part.summary.as_deref(), Some("scroll"));
     }
     #[test]
     fn a_shells_answer_is_read_as_its_streams() {
-        let mut part = ChatPart::of("tool");
+        let mut part = tool_part();
         bash_answer(
             r#"{"exit_code":3,"cut":true,"stdout":"out\n","stderr":"err\n"}"#,
             &mut part,
@@ -1580,16 +1454,16 @@ mod tests {
         assert_eq!(part.output.as_deref(), Some("out"));
         assert_eq!(part.stderr.as_deref(), Some("err"));
         assert_eq!(part.exit_code, Some(3));
-        assert!(part.cut);
+        assert!(part.status == ToolStatus::TimedOut);
     }
 
     #[test]
     fn an_answer_that_is_not_an_envelope_is_the_text_it_is() {
-        let mut part = ChatPart::of("tool");
+        let mut part = tool_part();
         bash_answer("plain output\n", &mut part);
         assert_eq!(part.output.as_deref(), Some("plain output"));
         assert_eq!(part.exit_code, None);
-        assert!(!part.cut);
+        assert_ne!(part.status, ToolStatus::TimedOut);
     }
 }
 

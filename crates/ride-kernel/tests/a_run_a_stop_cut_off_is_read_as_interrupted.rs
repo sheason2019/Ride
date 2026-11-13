@@ -20,8 +20,11 @@ use axum::extract::State;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
-use ride_kernel::{AgentView, Daemon, DaemonClient, DaemonConfig, RidePaths};
+use ride_kernel::view::AgentView;
+use ride_kernel::{Daemon, DaemonClient, DaemonConfig, RidePaths};
 use serde_json::json;
+
+mod common;
 
 /// How long each wait in the test may take before it is called stuck.
 const WAIT: Duration = Duration::from_secs(20);
@@ -83,26 +86,8 @@ where
 
 /// What the document a daemon serves says the agent is doing.
 async fn state_of(home: &std::path::Path, url: &str, agent_id: &str) -> Option<String> {
-    use futures::StreamExt;
-    let reader = DaemonClient::with_files(RidePaths::new(home.to_path_buf()), url.to_string());
-    let mut opening = reader.prompts_stream(agent_id);
-    while let Some(Ok(frame)) = opening.next().await {
-        match frame["type"].as_str() {
-            Some("update") => {
-                reader
-                    .prompts_apply(agent_id, frame["update"].as_str().unwrap_or_default())
-                    .await
-                    .expect("the update applies");
-            }
-            Some("ready") => break,
-            _ => {}
-        }
-    }
-    let doc = reader
-        .command_json(json!({ "type": "inspect_doc", "agent_id": agent_id }))
-        .await
-        .expect("the document opens");
-    doc["state_label"].as_str().map(str::to_string)
+    let doc = common::conversation_doc(home, url, agent_id).await;
+    doc["state"].as_str().map(str::to_string)
 }
 
 #[tokio::test]
@@ -126,17 +111,15 @@ async fn a_run_a_stop_cut_off_is_read_as_interrupted() {
     let url = format!("http://127.0.0.1:{}", daemon.port);
     let client = DaemonClient::with_files(RidePaths::new(home.path()), url.clone());
 
-    let agent = client
-        .command_json(json!({ "type": "create_agent", "name": "main" }))
+    let agent: AgentView = client
+        .create_agent("main", None, None)
         .await
         .expect("the agent is created");
-    let agent: AgentView =
-        serde_json::from_value(agent["view"].clone()).expect("the agent view decodes");
     let id = agent.id.clone();
     client.select(&id);
     tokio::time::sleep(Duration::from_millis(300)).await;
     client
-        .command_json(json!({ "type": "chat", "agent_id": id, "text": "work" }))
+        .send_chat(&id, "work", &[])
         .await
         .expect("the message is sent");
 

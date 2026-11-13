@@ -60,6 +60,12 @@ pub enum ServeError {
     Domain(#[from] RideError),
 }
 
+impl From<crate::BusError> for ServeError {
+    fn from(err: crate::BusError) -> Self {
+        Self::InvalidRequest(err.message)
+    }
+}
+
 impl ServeError {
     pub fn parse_json<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Self> {
         serde_json::from_slice(body).map_err(|e| Self::Body(e.to_string()))
@@ -99,11 +105,9 @@ impl ServeError {
         ServerResponse::json(status, &serde_json::json!({ "error": failure }))
     }
 
-    pub(crate) fn into_ws_error(self) -> String {
+    pub(crate) fn into_ws_error(self) -> crate::BusError {
         let status = self.status_code();
-        let body = serde_json::to_string(&serde_json::json!({ "error": self.failure() }))
-            .unwrap_or_default();
-        format!("{status}:{body}")
+        crate::BusError::new("ws", self.to_string()).with_status(status)
     }
 }
 
@@ -121,7 +125,6 @@ impl From<&RideError> for Failure {
             RideError::UnknownModel { .. } => "unknown_model",
             RideError::NoModel { .. } => "no_model",
             RideError::UnknownRecord { .. } => "unknown_record",
-            RideError::UnknownQuestion { .. } => "unknown_question",
             RideError::UnknownCommand { .. } => "unknown_command",
             RideError::Usage { .. } => "usage",
         };

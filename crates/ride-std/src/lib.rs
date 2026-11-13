@@ -2,8 +2,8 @@
 
 pub mod ai;
 pub mod client;
-pub mod events;
 pub mod machine;
+pub mod onion;
 pub mod platform;
 pub mod server;
 pub mod sources;
@@ -11,7 +11,7 @@ pub mod view;
 pub mod workspace;
 
 wit_bindgen::generate!({
-    path: "../ride-kernel/wit",
+    path: "wit",
     world: "std-guest",
     generate_all,
     generate_unused_types: true,
@@ -24,11 +24,11 @@ wit_bindgen::generate!({
 
 pub use ride::kernel::types::BusError;
 
-use crate::exports::ride::kernel::task::Guest as TaskGuest;
-pub use ride::kernel::ui::{
-    AgentView, AskAnswerView, AskOptionView, AskQuestionView, AttachmentInput, ChatImage, ChatPart,
-    ChatRow, InboxLine, MenuAnswer, MenuItem, MenuKind, ModelView, ResourceSnapshot, RowSlot,
-    SenderView, WithdrawnView,
+pub use ride::std::view::{
+    AgentSelf, AgentState, AgentView, ChatPart, CommandScope, ContentPart, FilePart,
+    ImageAttachment, ImageDimension, ImportSummary, ImportedAgent, MemoryKind, MemoryNode,
+    MessageDraft, ModelView, NoticePart, PersonaView, PromptRole, PromptStatus, PromptView,
+    SenderView, SlashCommand, ThinkingPart, TokenMeter, ToolPart, ToolStatus, VideoPart,
 };
 
 impl BusError {
@@ -99,93 +99,6 @@ impl From<String> for BusError {
 impl From<&str> for BusError {
     fn from(message: &str) -> Self {
         Self::internal(message)
-    }
-}
-
-impl Default for ResourceSnapshot {
-    fn default() -> Self {
-        Self {
-            pid: 0,
-            process_cpu_pct: 0.0,
-            process_mem_bytes: 0,
-            host_cpu_pct: 0.0,
-            host_mem_used_bytes: 0,
-        }
-    }
-}
-
-impl Default for ChatImage {
-    fn default() -> Self {
-        Self {
-            url: String::new(),
-            width: None,
-            height: None,
-        }
-    }
-}
-
-impl Default for ChatPart {
-    fn default() -> Self {
-        Self {
-            kind: String::new(),
-            text: None,
-            name: None,
-            streaming: false,
-            block: None,
-            ended: false,
-            started_at: None,
-            ended_at: None,
-            call: None,
-            output: None,
-            stderr: None,
-            verb: None,
-            category: None,
-            target: None,
-            detail: None,
-            connection: None,
-            budget_ms: None,
-            location: None,
-            tag: None,
-            arguments: None,
-            sizes_json: None,
-            exit_code: None,
-            cut: false,
-            reference_images: 0,
-            elapsed_ms: None,
-            running: false,
-            unfinished: false,
-            since: None,
-            url: None,
-            alt: None,
-            width: None,
-            height: None,
-            size: None,
-            questions: None,
-            outcome: None,
-            answers: None,
-            notice: None,
-            failed: false,
-        }
-    }
-}
-
-impl Default for ChatRow {
-    fn default() -> Self {
-        Self {
-            id: String::new(),
-            role: String::new(),
-            sender: None,
-            live: false,
-            cut: false,
-            images: Vec::new(),
-            parts: Vec::new(),
-        }
-    }
-}
-
-impl TaskGuest for StdComponent {
-    async fn pump() {
-        crate::platform::rt::pump_forever().await;
     }
 }
 

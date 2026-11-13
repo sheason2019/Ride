@@ -1,5 +1,4 @@
 use clap::{Args, Parser, Subcommand};
-use serde_json::json;
 use std::net::IpAddr;
 use std::path::PathBuf;
 
@@ -98,11 +97,10 @@ impl Cli {
     }
 
     async fn reload() -> Result<(), Box<dyn std::error::Error>> {
-        let res = ride_kernel::DaemonClient::connect(None)
-            .command_json(json!({ "type": "reload" }))
+        let outcome = ride_kernel::DaemonClient::connect(None)
+            .reload_config()
             .await?;
-        let summary = res["summary"].as_str().unwrap_or_default();
-        println!("reloaded config.json: {summary}");
+        println!("reloaded config.json: {}", outcome.summary);
         Ok(())
     }
 
