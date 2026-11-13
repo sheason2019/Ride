@@ -19,15 +19,14 @@ use crate::exports::ride::kernel::ws_listener;
 use crate::exports::ride::std::workspace_open::{self, WorkspaceOpenContext};
 use crate::exports::wasi::http::handler;
 use crate::machine::dispatch::{self, Attachment, Machines, serve_own_client};
-use crate::ride::kernel::ws;
 use crate::server::response::{ServeError, ServerResponse};
 use crate::wasi::http::types::{ErrorCode, Fields, Method, Request, Response};
 use crate::workspace::Ride;
 use crate::{BusError, StdComponent};
 use futures::StreamExt;
-use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex, RwLock};
-use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use futures::stream::BoxStream;
+use std::sync::{Arc, LazyLock, RwLock};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 struct HostedDaemonState {
     workspace: Arc<Ride>,
@@ -43,9 +42,6 @@ impl Drop for HostedDaemonState {
 
 static STATE: LazyLock<RwLock<Option<Arc<HostedDaemonState>>>> =
     LazyLock::new(|| RwLock::new(None));
-
-static WS_INBOUND: LazyLock<Mutex<HashMap<String, UnboundedSender<String>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn daemon_state() -> Result<Arc<HostedDaemonState>, BusError> {
     STATE
@@ -142,13 +138,13 @@ fn exec_error(err: String) -> Result<HttpResponse, BusError> {
     Ok(status)
 }
 
-pub async fn serve_ws(conn: ws_listener::WsConnection) -> Result<(), BusError> {
+pub async fn serve_ws(
+    conn: ws_listener::WsConnection,
+    in_rx: UnboundedReceiver<String>,
+) -> Result<BoxStream<'static, String>, BusError> {
     let state = daemon_state()?;
 
-    let (in_tx, in_rx) = unbounded_channel::<String>();
-    let conn_id = conn.conn_id.clone();
-
-    let mut text_stream = match conn.path.as_str() {
+    let text_stream = match conn.path.as_str() {
         "/api/models/events" => agents::ws_models(state.workspace.clone()),
         "/api/agents/events" => agents::ws_changes(state.workspace.clone())
             .await
@@ -174,51 +170,7 @@ pub async fn serve_ws(conn: ws_listener::WsConnection) -> Result<(), BusError> {
             }
         }
     };
-
-    WS_INBOUND
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(conn_id.clone(), in_tx);
-
-    crate::platform::rt::spawn(async move {
-        while let Some(text) = text_stream.next().await {
-            if ws::send(conn_id.clone(), text).await.is_err() {
-                break;
-            }
-            if !WS_INBOUND
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .contains_key(&conn_id)
-            {
-                break;
-            }
-        }
-        WS_INBOUND
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&conn_id);
-    });
-    Ok(())
-}
-
-pub fn ws_inbound(conn_id: String, text: String) -> Result<(), BusError> {
-    if let Some(tx) = WS_INBOUND
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&conn_id)
-        .cloned()
-    {
-        let _ = tx.send(text);
-    }
-    Ok(())
-}
-
-pub fn ws_close(conn_id: String) -> Result<(), BusError> {
-    WS_INBOUND
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(&conn_id);
-    Ok(())
+    Ok(text_stream)
 }
 
 fn method_name(method: Method) -> String {
@@ -535,24 +487,32 @@ impl handler::Guest for StdComponent {
 }
 
 impl ws_listener::Guest for StdComponent {
-    async fn on_open(conn: ws_listener::WsConnection) -> Result<(), BusError> {
+    async fn accept(
+        conn: ws_listener::WsConnection,
+        mut incoming: wit_bindgen::StreamReader<String>,
+    ) -> Result<wit_bindgen::StreamReader<String>, BusError> {
         crate::platform::rt::ensure_pump_started();
-        match serve_ws(conn).await {
-            Ok(()) => Ok(()),
-            Err(err) if err.code == "unavailable" => Ok(()),
-            Err(err) => Err(err),
-        }
-    }
-
-    async fn on_message(conn_id: String, text: String) -> Result<(), BusError> {
-        if crate::client::session::deliver_ws(&conn_id, text.clone()) {
-            return Ok(());
-        }
-        ws_inbound(conn_id, text)
-    }
-
-    async fn on_close(conn_id: String, reason: Option<String>) {
-        crate::client::session::close_ws(&conn_id, reason);
-        let _ = ws_close(conn_id);
+        let (in_tx, in_rx) = unbounded_channel::<String>();
+        crate::platform::rt::spawn(async move {
+            while let Some(text) = incoming.next().await {
+                if in_tx.send(text).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut text_stream = match serve_ws(conn, in_rx).await {
+            Ok(stream) => stream,
+            Err(err) if err.code == "unavailable" => futures::stream::empty().boxed(),
+            Err(err) => return Err(err),
+        };
+        let (mut writer, reader) = crate::wit_stream::new::<String>();
+        crate::platform::rt::spawn(async move {
+            while let Some(text) = text_stream.next().await {
+                if writer.write_one(text).await.is_some() {
+                    break;
+                }
+            }
+        });
+        Ok(reader)
     }
 }

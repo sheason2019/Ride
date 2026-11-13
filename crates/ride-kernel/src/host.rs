@@ -28,11 +28,9 @@ use std::io::ErrorKind;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
-use uuid::Uuid;
 
 /// Maximum WebSocket frame/message size (1 GiB).
 pub const MAX_SOCKET_FRAME_BYTES: usize = 1024 * 1024 * 1024;
@@ -41,12 +39,9 @@ pub const QUIET_AFTER: Duration = Duration::from_secs(30);
 
 // ---- Kernel-managed WebSocket connections ----
 
-type WsOutbounds = Arc<Mutex<std::collections::HashMap<String, mpsc::Sender<String>>>>;
-
 #[derive(Clone)]
 pub struct WsHost {
     socket: ClientSocket,
-    ws_outbounds: WsOutbounds,
     auth: Option<ClientCredential>,
     paths: Option<RidePaths>,
 }
@@ -61,7 +56,6 @@ impl WsHost {
     pub fn new(auth: Option<ClientCredential>, paths: Option<RidePaths>) -> Self {
         Self {
             socket: ClientSocket::new(),
-            ws_outbounds: Arc::default(),
             auth,
             paths,
         }
@@ -92,7 +86,6 @@ impl WsHost {
 
     pub async fn connect(
         &self,
-        conn_id: &str,
         url: &str,
         mut headers: Vec<(String, String)>,
     ) -> Result<
@@ -122,36 +115,7 @@ impl WsHost {
             Some(code) => BusError::new("http", msg).with_status(code),
             None => BusError::internal(msg),
         })?;
-        self.register(conn_id, egress.clone());
         Ok((inbound, egress))
-    }
-
-    pub fn register(&self, conn_id: &str, sender: mpsc::Sender<String>) {
-        self.ws_outbounds
-            .lock()
-            .expect("ws_outbounds lock")
-            .insert(conn_id.to_string(), sender);
-    }
-
-    pub fn send(&self, conn_id: &str, text: String) -> Result<(), BusError> {
-        let tx = self
-            .ws_outbounds
-            .lock()
-            .expect("ws_outbounds lock")
-            .get(conn_id)
-            .cloned();
-        let Some(tx) = tx else {
-            return Err("socket closed".into());
-        };
-        tx.try_send(text)
-            .map_err(|_| BusError::internal("socket send buffer full or closed"))
-    }
-
-    pub fn close(&self, conn_id: &str) {
-        self.ws_outbounds
-            .lock()
-            .expect("ws_outbounds lock")
-            .remove(conn_id);
     }
 }
 
@@ -1192,18 +1156,14 @@ async fn handle_bus_request(State(state): State<ServerState>, req: Request<Body>
     let bus = orchestrator.bus();
 
     if let Ok(upgrade) = WebSocketUpgrade::from_request_parts(&mut parts, &orchestrator).await {
-        let conn_id = Uuid::new_v4().to_string();
-        let (egress, mut outbound) = mpsc::channel::<String>(256);
-        if let Err(err) = bus.attach_ws(conn_id.clone(), egress).await {
-            return bus_error_to_response(&err);
-        }
+        let (to_guest_tx, to_guest_rx) = mpsc::channel::<String>(256);
+        let (from_guest_tx, mut from_guest_rx) = mpsc::unbounded_channel::<String>();
         let conn = ws_listener::WsConnection {
-            conn_id: conn_id.clone(),
             path,
             query,
             headers,
         };
-        if let Err(err) = bus.ws_listener_open(conn).await {
+        if let Err(err) = bus.ws_accept(conn, to_guest_rx, from_guest_tx).await {
             return bus_error_to_response(&err);
         }
         return upgrade
@@ -1224,7 +1184,7 @@ async fn handle_bus_request(State(state): State<ServerState>, req: Request<Body>
                                 break;
                             }
                         }
-                        Some(text) = outbound.recv() => {
+                        Some(text) = from_guest_rx.recv() => {
                             if out.send(Message::Text(text.into())).await.is_err() {
                                 break;
                             }
@@ -1233,16 +1193,15 @@ async fn handle_bus_request(State(state): State<ServerState>, req: Request<Body>
                             let Some(Ok(msg)) = incoming else { break };
                             heard = Instant::now();
                             if let Message::Text(text) = msg {
-                                let _ = bus
-                                    .ws_listener_message(conn_id.clone(), text.to_string())
-                                    .await;
+                                if to_guest_tx.send(text.to_string()).await.is_err() {
+                                    break;
+                                }
                             } else if matches!(msg, Message::Close(_)) {
                                 break;
                             }
                         }
                     }
                 }
-                let _ = bus.ws_listener_close(conn_id.clone(), None).await;
                 let _ = out.close().await;
             });
     }

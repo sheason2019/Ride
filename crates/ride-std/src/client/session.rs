@@ -18,9 +18,6 @@ use super::{ApiError, Failure};
 use crate::machine::dispatch::{CONNECT_ID_HEADER, connect_id};
 use crate::platform::http as wasi_http;
 use crate::ride::kernel::ws;
-use std::collections::HashMap;
-use std::sync::LazyLock;
-use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 fn typed_error(err: crate::ride::kernel::types::BusError) -> crate::BusError {
     crate::BusError {
@@ -35,65 +32,32 @@ pub use crate::platform::wire::MAX_SOCKET_FRAME_BYTES;
 const ZIP: &str = "application/zip";
 const STEADY: Duration = Duration::from_secs(10);
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct WsEgress {
-    conn_id: String,
+    writer: std::sync::Arc<tokio::sync::Mutex<wit_bindgen::StreamWriter<String>>>,
 }
 
 impl WsEgress {
     pub async fn send(&self, text: String) -> Result<(), crate::BusError> {
-        ws::send(self.conn_id.clone(), text)
-            .await
-            .map_err(typed_error)
+        let mut writer = self.writer.lock().await;
+        match writer.write_one(text).await {
+            None => Ok(()),
+            Some(_) => Err(crate::BusError::internal("socket closed")),
+        }
     }
 }
 
-pub(crate) enum WsInbound {
-    Text(String),
-    Closed(Option<String>),
-}
-
-static WS_CHANNELS: LazyLock<Mutex<HashMap<String, UnboundedSender<WsInbound>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-pub(crate) fn deliver_ws(conn_id: &str, text: String) -> bool {
-    let sender = WS_CHANNELS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(conn_id)
-        .cloned();
-    sender.is_some_and(|tx| tx.send(WsInbound::Text(text)).is_ok())
-}
-
-pub(crate) fn close_ws(conn_id: &str, reason: Option<String>) -> bool {
-    let sender = WS_CHANNELS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(conn_id);
-    sender.is_some_and(|tx| tx.send(WsInbound::Closed(reason)).is_ok())
-}
-
-struct WsWatchGuard {
-    conn_id: String,
-}
-
-impl Drop for WsWatchGuard {
-    fn drop(&mut self) {
-        let conn_id = self.conn_id.clone();
-        WS_CHANNELS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&conn_id);
-        crate::platform::rt::spawn(async move {
-            ws::unwatch(conn_id).await;
-        });
-    }
-}
-
-#[derive(Debug)]
 pub struct Session {
     base_url: String,
     egress: Mutex<Option<WsEgress>>,
+}
+
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session")
+            .field("base_url", &self.base_url)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Session {
@@ -262,36 +226,23 @@ impl Session {
     ) -> Result<(SseStream<T>, WsEgress), ApiError> {
         let url = self.socket_url(path);
         let headers = Self::request_headers();
-        let conn_id = Uuid::new_v4().to_string();
-        let (tx, mut rx) = unbounded_channel();
-        WS_CHANNELS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(conn_id.clone(), tx);
-        if let Err(err) = ws::watch(conn_id.clone(), url, headers).await {
-            WS_CHANNELS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&conn_id);
-            return Err(ApiError::from(typed_error(err)));
-        }
+        let (writer, reader) = crate::wit_stream::new::<String>();
+        let mut inbound = ws::connect(url, headers, reader)
+            .await
+            .map_err(|err| ApiError::from(typed_error(err)))?;
         let egress = WsEgress {
-            conn_id: conn_id.clone(),
-        };
-        let guard = WsWatchGuard {
-            conn_id: conn_id.clone(),
+            writer: std::sync::Arc::new(tokio::sync::Mutex::new(writer)),
         };
         let stream = async_stream::stream! {
-            let _guard = guard;
-            while let Some(item) = rx.recv().await {
-                match item {
-                    WsInbound::Text(text) => match serde_json::from_str::<T>(&text) {
+            while let Some(event) = inbound.next().await {
+                match event {
+                    ws::WsEvent::Message(text) => match serde_json::from_str::<T>(&text) {
                         Ok(val) => yield Ok(val),
                         Err(err) => {
                             eprintln!("warning: a socket frame did not read: {err}");
                         }
                     },
-                    WsInbound::Closed(reason) => {
+                    ws::WsEvent::Closed(reason) => {
                         if let Some(reason) = reason {
                             yield Err(ApiError::Other(reason));
                         }
@@ -299,10 +250,6 @@ impl Session {
                     }
                 }
             }
-            WS_CHANNELS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&conn_id);
         }
         .boxed();
         Ok((stream, egress))

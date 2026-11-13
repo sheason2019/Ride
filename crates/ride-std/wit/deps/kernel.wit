@@ -51,29 +51,33 @@ interface process {
     spawn: async func(req: spawn-request, stdin: option<stream<string>>) -> result<stream<process-event>, bus-error>;
 }
 
-/// Kernel-managed WebSocket messaging and subscription registration.
+/// Kernel-managed WebSocket connections. A connection is a pair of streams:
+/// the caller writes outbound text and reads inbound events; dropping the
+/// streams closes the connection. No connection registry.
 interface ws {
     use types.{bus-error};
 
-    send: async func(conn-id: string, text: string) -> result<_, bus-error>;
-    watch: async func(conn-id: string, path: string, headers: list<tuple<string, string>>) -> result<_, bus-error>;
-    unwatch: async func(conn-id: string);
+    variant ws-event {
+        message(string),
+        closed(option<string>),
+    }
+
+    connect: async func(url: string, headers: list<tuple<string, string>>, outgoing: stream<string>) -> result<stream<ws-event>, bus-error>;
 }
 
-/// Inbound WebSocket lifecycle and message listener implemented by Wasm modules.
+/// Inbound WebSocket connections handed to a Wasm module by the host: the
+/// module reads the incoming text stream and returns the outgoing one. A
+/// direct host call, not an onion slice.
 interface ws-listener {
     use types.{bus-error};
 
     record ws-connection {
-        conn-id: string,
         path: string,
         query: string,
         headers: list<tuple<string, string>>,
     }
 
-    on-open: async func(conn: ws-connection) -> result<_, bus-error>;
-    on-message: async func(conn-id: string, text: string) -> result<_, bus-error>;
-    on-close: async func(conn-id: string, reason: option<string>);
+    accept: async func(conn: ws-connection, incoming: stream<string>) -> result<stream<string>, bus-error>;
 }
 
 world kernel-module {

@@ -715,42 +715,14 @@ pub trait BusModule: Send + Sync + 'static {
         Box::pin(async { Err(BusError::not_found("wasi:http/handler")) })
     }
 
-    fn attach_ws(
-        &self,
-        bus: &Bus,
-        conn_id: String,
-        sender: mpsc::Sender<String>,
-    ) -> BoxFuture<'_, Result<(), BusError>> {
-        let _ = (bus, conn_id, sender);
-        Box::pin(async { Err(BusError::not_found("ws")) })
-    }
-
-    fn ws_listener_open(
+    fn ws_accept(
         &self,
         bus: &Bus,
         conn: ws_listener::WsConnection,
+        to_guest: mpsc::Receiver<String>,
+        from_guest: mpsc::UnboundedSender<String>,
     ) -> BoxFuture<'_, Result<(), BusError>> {
-        let _ = (bus, conn);
-        Box::pin(async { Err(BusError::not_found("ws-listener")) })
-    }
-
-    fn ws_listener_message(
-        &self,
-        bus: &Bus,
-        conn_id: String,
-        text: String,
-    ) -> BoxFuture<'_, Result<(), BusError>> {
-        let _ = (bus, conn_id, text);
-        Box::pin(async { Err(BusError::not_found("ws-listener")) })
-    }
-
-    fn ws_listener_close(
-        &self,
-        bus: &Bus,
-        conn_id: String,
-        reason: Option<String>,
-    ) -> BoxFuture<'_, Result<(), BusError>> {
-        let _ = (bus, conn_id, reason);
+        let _ = (bus, conn, to_guest, from_guest);
         Box::pin(async { Err(BusError::not_found("ws-listener")) })
     }
 }
@@ -1616,71 +1588,14 @@ impl Bus {
             .await
     }
 
-    pub async fn attach_ws(
+    pub async fn ws_accept(
         &self,
-        conn_id: impl Into<String>,
-        sender: mpsc::Sender<String>,
+        conn: ws_listener::WsConnection,
+        to_guest: mpsc::Receiver<String>,
+        from_guest: mpsc::UnboundedSender<String>,
     ) -> Result<(), BusError> {
-        let conn_id = conn_id.into();
         for module in self.modules()? {
-            match module
-                .attach_ws(self, conn_id.clone(), sender.clone())
-                .await
-            {
-                Ok(()) => return Ok(()),
-                Err(err) if err.code == "not_found" => continue,
-                Err(err) => return Err(err),
-            }
-        }
-        Err(BusError::not_found("ws"))
-    }
-
-    pub async fn ws_listener_open(&self, conn: ws_listener::WsConnection) -> Result<(), BusError> {
-        for module in self.modules()? {
-            match module.ws_listener_open(self, conn.clone()).await {
-                Ok(()) => return Ok(()),
-                Err(err) if err.code == "not_found" => continue,
-                Err(err) => return Err(err),
-            }
-        }
-        Err(BusError::not_found("ws-listener"))
-    }
-
-    pub async fn ws_listener_message(
-        &self,
-        conn_id: impl Into<String>,
-        text: impl Into<String>,
-    ) -> Result<(), BusError> {
-        let conn_id = conn_id.into();
-        let text = text.into();
-        for module in self.modules()? {
-            match module
-                .ws_listener_message(self, conn_id.clone(), text.clone())
-                .await
-            {
-                Ok(()) => return Ok(()),
-                Err(err) if err.code == "not_found" => continue,
-                Err(err) => return Err(err),
-            }
-        }
-        Err(BusError::not_found("ws-listener"))
-    }
-
-    pub async fn ws_listener_close(
-        &self,
-        conn_id: impl Into<String>,
-        reason: Option<String>,
-    ) -> Result<(), BusError> {
-        let conn_id = conn_id.into();
-        for module in self.modules()? {
-            match module
-                .ws_listener_close(self, conn_id.clone(), reason.clone())
-                .await
-            {
-                Ok(()) => return Ok(()),
-                Err(err) if err.code == "not_found" => continue,
-                Err(err) => return Err(err),
-            }
+            return module.ws_accept(self, conn, to_guest, from_guest).await;
         }
         Err(BusError::not_found("ws-listener"))
     }
@@ -1689,7 +1604,7 @@ impl Bus {
 mod host {
     use super::*;
     use bindings::ride::kernel::types::BusError as TypedBusError;
-    use bindings::ride::kernel::{process, sys};
+    use bindings::ride::kernel::{process, sys, ws};
     use std::pin::Pin;
     use std::task::{Context, Poll};
     use wasmtime::component::{
@@ -2047,63 +1962,49 @@ mod host {
     }
 
     impl<T: 'static + Send> bindings::ride::kernel::ws::HostWithStore<T> for HasSelf<HostState> {
-        async fn send(
+        async fn connect(
             accessor: &Accessor<T, Self>,
-            conn_id: String,
-            text: String,
-        ) -> Result<(), TypedBusError> {
-            let ws = accessor.with(|mut access| access.get().ws.clone());
-            ws.send(&conn_id, text).map_err(|err| typed_error(err))
-        }
-
-        async fn watch(
-            accessor: &Accessor<T, Self>,
-            conn_id: String,
-            path: String,
+            url: String,
             headers: Vec<(String, String)>,
-        ) -> Result<(), TypedBusError> {
-            let (ws, listener) = accessor.with(|mut access| {
-                let state = access.get();
-                (state.ws.clone(), state.ws_listener.clone())
+            outgoing: StreamReader<String>,
+        ) -> Result<StreamReader<ws::WsEvent>, TypedBusError> {
+            let outgoing = crate::std_bindings::pipe_stream(accessor, outgoing)
+                .map_err(|err| typed_internal(err.to_string()))?;
+            let ws = accessor.with(|mut access| access.get().ws.clone());
+            let (inbound, egress) = ws.connect(&url, headers).await.map_err(typed_error)?;
+            let _ = accessor.spawn(async move |_acc| {
+                tokio::pin!(outgoing);
+                while let Some(text) = outgoing.next().await {
+                    if egress.send(text).await.is_err() {
+                        break;
+                    }
+                }
+                Ok(())
             });
-            let Some(listener) = listener else {
-                return Err(typed_internal("module does not export ws-listener"));
-            };
-            let conn = ws_listener::WsConnection {
-                conn_id: conn_id.clone(),
-                path: path.clone(),
-                query: String::new(),
-                headers: headers.clone(),
-            };
-            let (mut inbound, _egress) = ws
-                .connect(&conn_id, &path, headers)
-                .await
-                .map_err(typed_error)?;
-            let id = conn_id.clone();
-            let _ = accessor.spawn(async move |acc| {
-                let _ = listener.call_on_open(acc, conn).await;
+            let events = async_stream::stream! {
+                tokio::pin!(inbound);
                 while let Some(item) = inbound.next().await {
                     match item {
-                        Ok(text) => {
-                            let _ = listener.call_on_message(acc, id.clone(), text).await;
-                        }
+                        Ok(text) => yield Ok(ws::WsEvent::Message(text)),
                         Err(err) => {
-                            let _ = listener.call_on_close(acc, id.clone(), Some(err)).await;
-                            ws.close(&id);
-                            return Ok(());
+                            yield Ok(ws::WsEvent::Closed(Some(err)));
+                            return;
                         }
                     }
                 }
-                let _ = listener.call_on_close(acc, id.clone(), None).await;
-                ws.close(&id);
-                Ok(())
-            });
-            Ok(())
-        }
-
-        async fn unwatch(accessor: &Accessor<T, Self>, conn_id: String) {
-            let ws = accessor.with(|mut access| access.get().ws.clone());
-            let _ = ws.close(&conn_id);
+                yield Ok(ws::WsEvent::Closed(None));
+            };
+            accessor
+                .with(|mut access| {
+                    StreamReader::new(
+                        &mut access,
+                        TypedProducer {
+                            stream: events.boxed(),
+                            on_error: None,
+                        },
+                    )
+                })
+                .map_err(|err| typed_internal(err.to_string()))
         }
     }
 
@@ -2225,18 +2126,6 @@ mod host {
             })
             .map_err(|err| BusError::internal(err.to_string()))
             .map(|resp| resp.map(axum::body::Body::new))
-    }
-
-    fn export_inner<T, R>(
-        result: wasmtime::Result<Result<T, BusError>>,
-        reply: fn(T) -> R,
-        module_name: &str,
-    ) -> Result<R, BusError> {
-        match result {
-            Ok(Ok(value)) => Ok(reply(value)),
-            Ok(Err(err)) => Err(err),
-            Err(err) => Err(BusError::trapped(module_name, err.to_string())),
-        }
     }
 
     struct TypedProducer<T> {
@@ -2734,23 +2623,10 @@ mod host {
             next_step: usize,
             reply: tokio::sync::oneshot::Sender<Result<http::Response<axum::body::Body>, BusError>>,
         },
-        AttachWs {
-            conn_id: String,
-            sender: mpsc::Sender<String>,
-            reply: tokio::sync::oneshot::Sender<Result<(), BusError>>,
-        },
-        WsOpen {
+        WsAccept {
             conn: ws_listener::WsConnection,
-            reply: tokio::sync::oneshot::Sender<Result<(), BusError>>,
-        },
-        WsMessage {
-            conn_id: String,
-            text: String,
-            reply: tokio::sync::oneshot::Sender<Result<(), BusError>>,
-        },
-        WsClose {
-            conn_id: String,
-            reason: Option<String>,
+            to_guest: mpsc::Receiver<String>,
+            from_guest: mpsc::UnboundedSender<String>,
             reply: tokio::sync::oneshot::Sender<Result<(), BusError>>,
         },
     }
@@ -2830,25 +2706,7 @@ mod host {
                                             err.clone(),
                                         )));
                                     }
-                                    WasmCommand::AttachWs { reply, .. } => {
-                                        let _ = reply.send(Err(BusError::trapped(
-                                            &module_name,
-                                            err.clone(),
-                                        )));
-                                    }
-                                    WasmCommand::WsOpen { reply, .. } => {
-                                        let _ = reply.send(Err(BusError::trapped(
-                                            &module_name,
-                                            err.clone(),
-                                        )));
-                                    }
-                                    WasmCommand::WsMessage { reply, .. } => {
-                                        let _ = reply.send(Err(BusError::trapped(
-                                            &module_name,
-                                            err.clone(),
-                                        )));
-                                    }
-                                    WasmCommand::WsClose { reply, .. } => {
+                                    WasmCommand::WsAccept { reply, .. } => {
                                         let _ = reply.send(Err(BusError::trapped(
                                             &module_name,
                                             err.clone(),
@@ -2905,37 +2763,10 @@ mod host {
                                             Ok(())
                                         });
                                     }
-                                    WasmCommand::AttachWs {
-                                        conn_id,
-                                        sender,
-                                        reply,
-                                    } => {
-                                        let res = accessor.with(|mut access| {
-                                            access.get().ws.register(&conn_id, sender);
-                                            Ok(())
-                                        });
-                                        let _ = reply.send(res);
-                                    }
-                                    WasmCommand::WsOpen { conn, reply } => {
-                                        let Some(listener) = listener.clone() else {
-                                            let _ =
-                                                reply.send(Err(BusError::not_found("ws-listener")));
-                                            continue;
-                                        };
-                                        let module_name = module_name.clone();
-                                        let _ = accessor.spawn(async move |acc| {
-                                            let res = export_inner(
-                                                listener.call_on_open(acc, conn).await,
-                                                |()| (),
-                                                &module_name,
-                                            );
-                                            let _ = reply.send(res);
-                                            Ok(())
-                                        });
-                                    }
-                                    WasmCommand::WsMessage {
-                                        conn_id,
-                                        text,
+                                    WasmCommand::WsAccept {
+                                        conn,
+                                        to_guest,
+                                        from_guest,
                                         reply,
                                     } => {
                                         let Some(listener) = listener.clone() else {
@@ -2945,33 +2776,53 @@ mod host {
                                         };
                                         let module_name = module_name.clone();
                                         let _ = accessor.spawn(async move |acc| {
-                                            let res = export_inner(
-                                                listener.call_on_message(acc, conn_id, text).await,
-                                                |()| (),
-                                                &module_name,
-                                            );
-                                            let _ = reply.send(res);
-                                            Ok(())
-                                        });
-                                    }
-                                    WasmCommand::WsClose {
-                                        conn_id,
-                                        reason,
-                                        reply,
-                                    } => {
-                                        let Some(listener) = listener.clone() else {
-                                            let _ =
-                                                reply.send(Err(BusError::not_found("ws-listener")));
-                                            continue;
-                                        };
-                                        let module_name = module_name.clone();
-                                        let _ = accessor.spawn(async move |acc| {
-                                            let res = listener
-                                                .call_on_close(acc, conn_id, reason)
+                                            let incoming = async_stream::stream! {
+                                                let mut to_guest = to_guest;
+                                                while let Some(text) = to_guest.recv().await {
+                                                    yield Ok::<_, BusError>(text);
+                                                }
+                                            };
+                                            let incoming_reader = match acc.with(|mut access| {
+                                                StreamReader::new(
+                                                    &mut access,
+                                                    TypedProducer {
+                                                        stream: incoming.boxed(),
+                                                        on_error: None,
+                                                    },
+                                                )
+                                            }) {
+                                                Ok(reader) => reader,
+                                                Err(err) => {
+                                                    let _ = reply.send(Err(BusError::trapped(
+                                                        &module_name,
+                                                        err.to_string(),
+                                                    )));
+                                                    return Ok(());
+                                                }
+                                            };
+                                            let res = match listener
+                                                .call_accept(acc, conn, incoming_reader)
                                                 .await
-                                                .map_err(|err| {
-                                                    BusError::trapped(&module_name, err.to_string())
-                                                });
+                                            {
+                                                Ok(Ok(outgoing)) => acc
+                                                    .with(|mut access| {
+                                                        outgoing.pipe(
+                                                            &mut access,
+                                                            ChannelConsumer { tx: from_guest },
+                                                        )
+                                                    })
+                                                    .map_err(|err| {
+                                                        BusError::trapped(
+                                                            &module_name,
+                                                            err.to_string(),
+                                                        )
+                                                    }),
+                                                Ok(Err(err)) => Err(err),
+                                                Err(err) => Err(BusError::trapped(
+                                                    &module_name,
+                                                    err.to_string(),
+                                                )),
+                                            };
                                             let _ = reply.send(res);
                                             Ok(())
                                         });
@@ -3217,85 +3068,26 @@ mod host {
             })
         }
 
-        fn attach_ws(
+        fn ws_accept(
             &self,
             bus: &Bus,
-            conn_id: String,
-            sender: mpsc::Sender<String>,
+            conn: ws_listener::WsConnection,
+            to_guest: mpsc::Receiver<String>,
+            from_guest: mpsc::UnboundedSender<String>,
         ) -> BoxFuture<'_, Result<(), BusError>> {
             let command = self.sender(bus);
             Box::pin(async move {
                 let (reply, rx) = tokio::sync::oneshot::channel();
                 command
-                    .send(WasmCommand::AttachWs {
-                        conn_id,
-                        sender,
+                    .send(WasmCommand::WsAccept {
+                        conn,
+                        to_guest,
+                        from_guest,
                         reply,
                     })
                     .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
                 rx.await.map_err(|_| {
-                    BusError::new("module_cancelled", "wasm module ws attach cancelled")
-                })?
-            })
-        }
-
-        fn ws_listener_open(
-            &self,
-            bus: &Bus,
-            conn: ws_listener::WsConnection,
-        ) -> BoxFuture<'_, Result<(), BusError>> {
-            let sender = self.sender(bus);
-            Box::pin(async move {
-                let (reply, rx) = tokio::sync::oneshot::channel();
-                sender
-                    .send(WasmCommand::WsOpen { conn, reply })
-                    .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
-                rx.await.map_err(|_| {
-                    BusError::new("module_cancelled", "wasm module ws open cancelled")
-                })?
-            })
-        }
-
-        fn ws_listener_message(
-            &self,
-            bus: &Bus,
-            conn_id: String,
-            text: String,
-        ) -> BoxFuture<'_, Result<(), BusError>> {
-            let sender = self.sender(bus);
-            Box::pin(async move {
-                let (reply, rx) = tokio::sync::oneshot::channel();
-                sender
-                    .send(WasmCommand::WsMessage {
-                        conn_id,
-                        text,
-                        reply,
-                    })
-                    .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
-                rx.await.map_err(|_| {
-                    BusError::new("module_cancelled", "wasm module ws message cancelled")
-                })?
-            })
-        }
-
-        fn ws_listener_close(
-            &self,
-            bus: &Bus,
-            conn_id: String,
-            reason: Option<String>,
-        ) -> BoxFuture<'_, Result<(), BusError>> {
-            let sender = self.sender(bus);
-            Box::pin(async move {
-                let (reply, rx) = tokio::sync::oneshot::channel();
-                sender
-                    .send(WasmCommand::WsClose {
-                        conn_id,
-                        reason,
-                        reply,
-                    })
-                    .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
-                rx.await.map_err(|_| {
-                    BusError::new("module_cancelled", "wasm module ws close cancelled")
+                    BusError::new("module_cancelled", "wasm module ws accept cancelled")
                 })?
             })
         }
