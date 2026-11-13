@@ -23,33 +23,32 @@ interface sys {
 }
 
 /// Host child-process execution (`host_exec` permission required; WASI 0.3 has
-/// no process-spawning standard).
+/// no process-spawning standard). One-shot commands and long-lived companions
+/// share `spawn`.
+///
+/// `stdin` carries complete lines without trailing newlines; the host appends
+/// `\n` and closes the pipe when the stream ends. The command is run directly
+/// as argv — a caller that wants a shell invokes one explicitly. Output arrives
+/// as UTF-8 text chunks — framing them into lines and bounding the volume are
+/// the caller's policy. The caller owns the process's lifetime: dropping the
+/// event stream kills the process group.
 interface process {
     use types.{bus-error};
 
-    record bash-request {
-        command: string,
-        timeout-ms: u64,
-        cwd: option<string>,
-    }
-
-    variant bash-event {
-        stdout(string),
-        stderr(string),
-        exit(s32),
-        timed-out,
-    }
-
-    record stdio-request {
-        name: string,
+    record spawn-request {
         command: string,
         args: list<string>,
         env: list<tuple<string, string>>,
-        cwd: string,
+        cwd: option<string>,
     }
 
-    bash: async func(req: bash-request) -> result<stream<bash-event>, bus-error>;
-    stdio: async func(req: stdio-request) -> result<stream<result<string, bus-error>>, bus-error>;
+    variant process-event {
+        stdout(string),
+        stderr(string),
+        exit(s32),
+    }
+
+    spawn: async func(req: spawn-request, stdin: option<stream<string>>) -> result<stream<process-event>, bus-error>;
 }
 
 /// Host-owned `<ride_home>/config.json` persistence (`remote_secret` stripped).

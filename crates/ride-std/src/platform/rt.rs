@@ -109,27 +109,16 @@ where
     }
 }
 
-pub fn bash_stream(
-    req: process::BashRequest,
-) -> BoxStream<'static, Result<process::BashEvent, String>> {
-    Box::pin(async_stream::try_stream! {
-        let mut reader = process::bash(req).await.map_err(|err| err.message)?;
+pub async fn spawn_process(
+    req: process::SpawnRequest,
+    stdin: Option<wit_bindgen::rt::async_support::StreamReader<String>>,
+) -> Result<BoxStream<'static, process::ProcessEvent>, String> {
+    let mut reader = process::spawn(req, stdin)
+        .await
+        .map_err(|err| err.message)?;
+    let stream = async_stream::stream! {
         while let Some(event) = reader.next().await {
             yield event;
-        }
-    })
-}
-
-pub async fn stdio_stream(
-    req: process::StdioRequest,
-) -> Result<BoxStream<'static, Result<String, String>>, String> {
-    let mut reader = process::stdio(req).await.map_err(|err| err.message)?;
-    let stream = async_stream::stream! {
-        while let Some(item) = reader.next().await {
-            match item {
-                Ok(line) => yield Ok(line),
-                Err(err) => yield Err(err.message),
-            }
         }
     };
     Ok(Box::pin(stream))

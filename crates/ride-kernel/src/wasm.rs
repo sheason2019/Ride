@@ -2005,10 +2005,11 @@ mod host {
     }
 
     impl<T: 'static> bindings::ride::kernel::process::HostWithStore<T> for HasSelf<HostState> {
-        async fn bash(
+        async fn spawn(
             accessor: &Accessor<T, Self>,
-            req: process::BashRequest,
-        ) -> Result<StreamReader<process::BashEvent>, TypedBusError> {
+            req: process::SpawnRequest,
+            stdin: Option<StreamReader<String>>,
+        ) -> Result<StreamReader<process::ProcessEvent>, TypedBusError> {
             let allowed = accessor.with(|mut access| {
                 access
                     .get()
@@ -2023,46 +2024,22 @@ mod host {
                     detail: None,
                 });
             }
-            let stream = crate::host::run_bash_stream(req);
+            let stdin = match stdin {
+                None => None,
+                Some(reader) => Some(
+                    crate::std_bindings::pipe_stream(accessor, reader)
+                        .map_err(|err| typed_internal(err.to_string()))?,
+                ),
+            };
+            let stream = crate::host::spawn_process(req, stdin)
+                .map_err(|err| typed_internal(err.to_string()))?;
             accessor
                 .with(|mut access| {
                     StreamReader::new(
                         &mut access,
                         TypedProducer {
                             stream,
-                            on_error: Some(process::BashEvent::Exit(-1)),
-                        },
-                    )
-                })
-                .map_err(|err| typed_internal(err.to_string()))
-        }
-
-        async fn stdio(
-            accessor: &Accessor<T, Self>,
-            req: process::StdioRequest,
-        ) -> Result<StreamReader<Result<String, TypedBusError>>, TypedBusError> {
-            let allowed = accessor.with(|mut access| {
-                access
-                    .get()
-                    .bundle_ctx
-                    .allows(DangerousPermission::HostExec)
-            });
-            if !allowed {
-                return Err(TypedBusError {
-                    code: "forbidden".into(),
-                    message: "bundle lacks dangerous permission `host_exec`".into(),
-                    status: Some(403),
-                    detail: None,
-                });
-            }
-            let stream = crate::host::run_stdio_stream(req).await?;
-            accessor
-                .with(|mut access| {
-                    StreamReader::new(
-                        &mut access,
-                        TypedProducer {
-                            stream,
-                            on_error: None,
+                            on_error: Some(process::ProcessEvent::Exit(-1)),
                         },
                     )
                 })
@@ -2335,7 +2312,7 @@ mod host {
         pub(crate) tx: UnboundedSender<T>,
     }
 
-    impl<T: wasmtime::component::Lift + Send + Sync + 'static> StreamConsumer<HostState>
+    impl<T: wasmtime::component::Lift + Send + Sync + 'static, S> StreamConsumer<S>
         for ChannelConsumer<T>
     {
         type Item = T;
@@ -2343,7 +2320,7 @@ mod host {
         fn poll_consume(
             self: Pin<&mut Self>,
             _cx: &mut Context<'_>,
-            mut store: StoreContextMut<HostState>,
+            mut store: StoreContextMut<S>,
             mut source: Source<'_, Self::Item>,
             _finish: bool,
         ) -> Poll<wasmtime::Result<StreamResult>> {

@@ -4,16 +4,13 @@
 //! takes the task behind the one it is doing.
 
 use crate::ai::ContentBlock;
-use crate::workspace::conversation::{
-    AgentRuntime, AgentRuntimeEvent, InboxItem, Sender, SenderInfo,
-};
-use crate::workspace::engine::{Answer, Status};
+use crate::workspace::conversation::{InboxItem, Sender, SenderInfo};
+use crate::workspace::engine::Answer;
 use crate::workspace::tools::{Context, ToolEvent, TypedTool, json, once};
 use futures::stream::BoxStream;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use tokio::sync::broadcast::{self, error::RecvError};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -104,7 +101,10 @@ async fn run_sub_agent(context: Arc<Context>, input: SubAgentInput) -> Answer {
     let task_id = Uuid::new_v4().to_string();
     let task = task_id.clone();
     crate::platform::rt::spawn(async move {
-        if let Err(error) = wait_for_sub_agent(subagent, updates, item).await {
+        // The handle keeps the sub-agent open for the wait.
+        let waited = crate::workspace::conversation::wait_for_item(updates, &item).await;
+        drop(subagent);
+        if let Err(error) = waited {
             eprintln!("warning: sub-agent task `{task}` ended: {error}");
         }
     });
@@ -114,110 +114,4 @@ async fn run_sub_agent(context: Arc<Context>, input: SubAgentInput) -> Answer {
         "sub_agent": requested,
         "status": "started"
     }))
-}
-
-/// Waits for the sub-agent to take this task in and settle. Reports are its
-/// own way of saying what happened; here only the end of the run is read.
-async fn wait_for_sub_agent(
-    subagent: Arc<AgentRuntime>,
-    updates: broadcast::Receiver<AgentRuntimeEvent>,
-    item: String,
-) -> Result<(), String> {
-    // The handle keeps the sub-agent open for the wait; the updates are what
-    // the wait reads.
-    let _ = &subagent;
-    wait_for_item(updates, &item).await
-}
-
-/// Waits for the take-in of `item` and the run that answers it. Two tasks
-/// queued before one run takes them in tell their TookIns apart by the ids
-/// their sends gave them: the watcher holds out for its own, so a run that
-/// ends before its task is taken in does not close it a run early.
-async fn wait_for_item(
-    mut updates: broadcast::Receiver<AgentRuntimeEvent>,
-    item: &str,
-) -> Result<(), String> {
-    let mut took_in = false;
-    loop {
-        match updates.recv().await {
-            Ok(AgentRuntimeEvent::TookIn(id)) if id == item => took_in = true,
-            Ok(AgentRuntimeEvent::Status(status)) if took_in => match status {
-                Status::Idle => return Ok(()),
-                Status::Interrupted => return Err("sub-agent was interrupted".into()),
-                Status::Failed(message) => return Err(format!("sub-agent failed: {message}")),
-                Status::Answering | Status::Compacting => {}
-            },
-            Ok(_) => {}
-            Err(RecvError::Lagged(_)) => {
-                return Err("sub-agent events were missed".into());
-            }
-            Err(RecvError::Closed) => {
-                return Err("sub-agent closed before finishing".into());
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::Duration;
-
-    /// A task queued behind one a run takes in with it: its watcher holds
-    /// out for its own take-in, so the other's take-in, and the idle that
-    /// other run ends in, does not close it before its task is even taken
-    /// in.
-    #[tokio::test]
-    async fn a_watcher_pairs_by_the_id_its_task_was_sent_under() {
-        let (events, updates) = broadcast::channel(16);
-        let wait = tokio::spawn(wait_for_item(updates, "task-b"));
-
-        events
-            .send(AgentRuntimeEvent::TookIn("task-a".into()))
-            .expect("the other take-in goes out");
-        events
-            .send(AgentRuntimeEvent::Status(Status::Idle))
-            .expect("the other run's idle goes out");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert!(
-            !wait.is_finished(),
-            "another task's take-in does not end the wait"
-        );
-
-        events
-            .send(AgentRuntimeEvent::TookIn("task-b".into()))
-            .expect("this take-in goes out");
-        events
-            .send(AgentRuntimeEvent::Status(Status::Answering))
-            .expect("this run's busy goes out");
-        events
-            .send(AgentRuntimeEvent::Status(Status::Idle))
-            .expect("this run's idle goes out");
-        tokio::time::timeout(Duration::from_secs(5), wait)
-            .await
-            .expect("the wait ends")
-            .expect("the task runs")
-            .expect("the task settles idle");
-    }
-
-    /// Once its own take-in is heard, what the run stopped with is what the
-    /// watcher reports.
-    #[tokio::test]
-    async fn a_watcher_reports_what_its_own_run_stopped_with() {
-        let (events, updates) = broadcast::channel(16);
-        let wait = tokio::spawn(wait_for_item(updates, "task-b"));
-
-        events
-            .send(AgentRuntimeEvent::TookIn("task-b".into()))
-            .expect("this take-in goes out");
-        events
-            .send(AgentRuntimeEvent::Status(Status::Interrupted))
-            .expect("the stop goes out");
-        let stopped = tokio::time::timeout(Duration::from_secs(5), wait)
-            .await
-            .expect("the wait ends")
-            .expect("the task runs")
-            .expect_err("an interrupted run ends the wait in an error");
-        assert_eq!(stopped, "sub-agent was interrupted");
-    }
 }

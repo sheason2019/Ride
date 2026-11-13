@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -235,112 +235,125 @@ impl Drop for ProcessGroup {
     }
 }
 
+/// Streams the pipe as UTF-8 text chunks, carrying a split multi-byte char
+/// over to the next read. Framing into lines and bounding the volume are the
+/// caller's policy, not the host's.
 fn pump_pipe(
     pipe: Option<impl AsyncRead + Unpin + Send + 'static>,
     stderr: bool,
-    tx: mpsc::UnboundedSender<crate::wasm::process::BashEvent>,
+    tx: mpsc::UnboundedSender<crate::wasm::process::ProcessEvent>,
 ) -> tokio::task::JoinHandle<()> {
-    use crate::wasm::process::BashEvent;
+    use crate::wasm::process::ProcessEvent;
     tokio::spawn(async move {
         let Some(mut pipe) = pipe else { return };
+        let emit = |bytes: &[u8]| {
+            let text = String::from_utf8_lossy(bytes).into_owned();
+            if !text.is_empty() {
+                let _ = tx.send(if stderr {
+                    ProcessEvent::Stderr(text)
+                } else {
+                    ProcessEvent::Stdout(text)
+                });
+            }
+        };
         let mut buf = [0u8; 4096];
-        let mut kept = 0usize;
         let mut pending = Vec::new();
         loop {
             match pipe.read(&mut buf).await {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    if kept < 64 * 1024 {
-                        let take = n.min(64 * 1024 - kept);
-                        kept += take;
-                        pending.extend_from_slice(&buf[..take]);
-                        let end = match std::str::from_utf8(&pending) {
-                            Err(e) if e.error_len().is_none() => e.valid_up_to(),
-                            _ => pending.len(),
-                        };
-                        let rest = pending.split_off(end);
-                        let text = String::from_utf8_lossy(&pending).into_owned();
-                        pending = rest;
-                        if !text.is_empty() {
-                            let _ = tx.send(if stderr {
-                                BashEvent::Stderr(text)
-                            } else {
-                                BashEvent::Stdout(text)
-                            });
-                        }
-                    }
+                    pending.extend_from_slice(&buf[..n]);
+                    let end = match std::str::from_utf8(&pending) {
+                        Err(e) if e.error_len().is_none() => e.valid_up_to(),
+                        _ => pending.len(),
+                    };
+                    emit(&pending[..end]);
+                    pending.drain(..end);
                 }
             }
         }
         if !pending.is_empty() {
-            let text = String::from_utf8_lossy(&pending).into_owned();
-            let _ = tx.send(if stderr {
-                BashEvent::Stderr(text)
-            } else {
-                BashEvent::Stdout(text)
-            });
+            emit(&pending);
         }
     })
 }
 
-pub fn run_bash_stream(
-    req: crate::wasm::process::BashRequest,
-) -> BoxStream<'static, Result<crate::wasm::process::BashEvent, BusError>> {
-    use crate::wasm::process::BashEvent;
-    let (tx, mut rx) = mpsc::unbounded_channel::<BashEvent>();
-    let abort = tokio::spawn(async move {
-        let mut shell = if cfg!(windows) {
-            let mut cmd = tokio::process::Command::new("powershell");
-            cmd.args(["-NoProfile", "-NoLogo", "-Command", &req.command]);
-            cmd
-        } else {
-            let mut cmd = tokio::process::Command::new("sh");
-            cmd.args(["-c", &req.command]);
-            #[cfg(unix)]
-            cmd.process_group(0);
-            cmd
-        };
-        if let Some(cwd) = req.cwd {
-            shell.current_dir(cwd);
+fn pump_stdin<S>(mut stdin: tokio::process::ChildStdin, mut lines: S) -> tokio::task::JoinHandle<()>
+where
+    S: futures::Stream<Item = String> + Unpin + Send + 'static,
+{
+    tokio::spawn(async move {
+        while let Some(line) = lines.next().await {
+            if stdin.write_all(line.as_bytes()).await.is_err() {
+                break;
+            }
+            if stdin.write_all(b"\n").await.is_err() {
+                break;
+            }
+            if stdin.flush().await.is_err() {
+                break;
+            }
         }
-        shell
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        let mut child = match shell.spawn() {
-            Ok(c) => c,
-            Err(err) => {
-                let _ = tx.send(BashEvent::Stderr(format!("spawn failed: {err}")));
-                let _ = tx.send(BashEvent::Exit(-1));
-                return;
-            }
-        };
+    })
+}
+
+pub fn spawn_process<S>(
+    req: crate::wasm::process::SpawnRequest,
+    stdin: Option<S>,
+) -> Result<BoxStream<'static, Result<crate::wasm::process::ProcessEvent, BusError>>, BusError>
+where
+    S: futures::Stream<Item = String> + Unpin + Send + 'static,
+{
+    use crate::wasm::process::ProcessEvent;
+    let mut cmd = tokio::process::Command::new(&req.command);
+    cmd.args(&req.args);
+    // The process leads its own group, so a kill reaches the grandchildren a
+    // wrapper (npx, uvx, a script) spawned, not just the direct child.
+    #[cfg(unix)]
+    cmd.process_group(0);
+    cmd.envs(req.env);
+    if let Some(cwd) = &req.cwd {
+        cmd.current_dir(cwd);
+    }
+    if stdin.is_some() {
+        cmd.stdin(Stdio::piped());
+    } else {
+        cmd.stdin(Stdio::null());
+    }
+    cmd.stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = cmd
+        .spawn()
+        .map_err(|err| BusError::internal(format!("spawn `{}`: {err}", req.command)))?;
+    let stdin_task = match stdin {
+        Some(stream) => {
+            let stdin = child.stdin.take().ok_or_else(|| {
+                BusError::internal(format!("process `{}` has no stdin", req.command))
+            })?;
+            Some(pump_stdin(stdin, stream))
+        }
+        None => None,
+    };
+    let stdin_abort = stdin_task.map(|task| task.abort_handle());
+
+    let (tx, mut rx) = mpsc::unbounded_channel::<ProcessEvent>();
+    let mut out_task = pump_pipe(child.stdout.take(), false, tx.clone());
+    let mut err_task = pump_pipe(child.stderr.take(), true, tx.clone());
+    let out_abort = out_task.abort_handle();
+    let err_abort = err_task.abort_handle();
+    let abort = tokio::spawn(async move {
         let mut group = ProcessGroup(child.id());
-        let mut out_task = pump_pipe(child.stdout.take(), false, tx.clone());
-        let mut err_task = pump_pipe(child.stderr.take(), true, tx.clone());
-        let budget = Duration::from_millis(req.timeout_ms.max(1));
-        let (code, mut cut) = tokio::select! {
-            _ = tx.closed() => {
-                group.kill();
-                let _ = child.kill().await;
-                out_task.abort();
-                err_task.abort();
-                return;
+        let code = match child.wait().await {
+            Ok(status) => status.code().unwrap_or(-1),
+            Err(err) => {
+                let _ = tx.send(ProcessEvent::Stderr(format!("wait failed: {err}")));
+                -1
             }
-            outcome = tokio::time::timeout(budget, child.wait()) => match outcome {
-                Ok(Ok(status)) => (status.code().unwrap_or(-1), false),
-                Ok(Err(err)) => {
-                    let _ = tx.send(BashEvent::Stderr(format!("wait failed: {err}")));
-                    (-1, false)
-                }
-                Err(_) => {
-                    group.kill();
-                    let _ = child.kill().await;
-                    (-1, true)
-                }
-            },
         };
         group.0 = None;
+        // Bound the post-exit drain: a child still holding the pipe must not
+        // stall the exit we already know.
         if tokio::time::timeout(Duration::from_millis(500), async {
             let _ = tokio::join!(&mut out_task, &mut err_task);
         })
@@ -349,95 +362,43 @@ pub fn run_bash_stream(
         {
             out_task.abort();
             err_task.abort();
-            cut = true;
         }
-        if cut {
-            let _ = tx.send(BashEvent::TimedOut);
-        } else {
-            let _ = tx.send(BashEvent::Exit(code));
-        }
+        let _ = tx.send(ProcessEvent::Exit(code));
     })
     .abort_handle();
 
-    struct AbortBash(tokio::task::AbortHandle);
-    impl Drop for AbortBash {
+    struct ProcessGuard {
+        abort: tokio::task::AbortHandle,
+        out: tokio::task::AbortHandle,
+        err: tokio::task::AbortHandle,
+        stdin: Option<tokio::task::AbortHandle>,
+    }
+    impl Drop for ProcessGuard {
         fn drop(&mut self) {
-            self.0.abort();
+            // A dropped JoinHandle does not cancel its task: the pumps are
+            // aborted here too, or a grandchild holding the pipe would keep
+            // them reading long after the stream is gone.
+            self.abort.abort();
+            self.out.abort();
+            self.err.abort();
+            if let Some(stdin) = &self.stdin {
+                stdin.abort();
+            }
         }
     }
-    let guard = AbortBash(abort);
-    async_stream::stream! {
+    let guard = ProcessGuard {
+        abort,
+        out: out_abort,
+        err: err_abort,
+        stdin: stdin_abort,
+    };
+    let stream = async_stream::stream! {
         let _guard = guard;
         while let Some(event) = rx.recv().await {
             yield Ok(event);
         }
-    }
-    .boxed()
-}
-
-pub(crate) async fn run_stdio_stream(
-    req: crate::wasm::process::StdioRequest,
-) -> Result<BoxStream<'static, Result<Result<String, BusError>, BusError>>, BusError> {
-    let mut child = tokio::process::Command::new(&req.command)
-        .args(&req.args)
-        .envs(req.env)
-        .current_dir(&req.cwd)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| format!("spawn `{}`: {e}", req.command))?;
-    let mut stdin = child.stdin.take().ok_or("source has no stdin")?;
-    let stdout = child.stdout.take().ok_or("source has no stdout")?;
-    let stderr = child.stderr.take().ok_or("source has no stderr")?;
-    let name = req.name.clone();
-    tokio::spawn(async move {
-        let mut lines = BufReader::new(stderr).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            eprintln!("source `{name}`: {line}");
-        }
-    });
-    let mut lines = BufReader::new(stdout).lines();
-    let init = serde_json::json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "initialize",
-        "params": { "protocol": 1, "name": req.name }
-    });
-    let line = format!("{init}\n");
-    stdin
-        .write_all(line.as_bytes())
-        .await
-        .map_err(|e| e.to_string())?;
-    stdin.flush().await.map_err(|e| e.to_string())?;
-    let first = tokio::time::timeout(Duration::from_secs(10), lines.next_line())
-        .await
-        .map_err(|_| format!("source `{}` did not answer initialize", req.name))?
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("source `{}` closed during initialize", req.name))?;
-    let reply: Value = serde_json::from_str(&first).map_err(|e| e.to_string())?;
-    if reply.get("error").is_some() || reply.get("result").is_none() {
-        return Err(BusError::internal(format!(
-            "source `{}` refused initialize",
-            req.name
-        )));
-    }
-    let stream = async_stream::stream! {
-        let _child = child;
-        let _stdin = stdin;
-        loop {
-            match lines.next_line().await {
-                Ok(Some(line)) => yield Ok(Ok(line)),
-                Ok(None) => break,
-                Err(err) => {
-                    yield Ok(Err(BusError::internal(err.to_string())));
-                    break;
-                }
-            }
-        }
     };
-    Ok(Box::pin(stream))
+    Ok(stream.boxed())
 }
 
 // ---- Daemon file lock & HTTP/WebSocket Server Host ----
@@ -1486,5 +1447,72 @@ impl ClientSocket {
         };
 
         Ok((Box::pin(stream.map_err(|e: String| e)), egress))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wasm::process::{ProcessEvent, SpawnRequest};
+
+    fn request(command: &str, args: &[&str]) -> SpawnRequest {
+        SpawnRequest {
+            command: command.into(),
+            args: args.iter().map(|arg| arg.to_string()).collect(),
+            env: Vec::new(),
+            cwd: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_spawned_process_answers_on_its_stdin() {
+        let mut stream = spawn_process(
+            request("cat", &[]),
+            Some(futures::stream::iter(vec!["ping".to_string()])),
+        )
+        .expect("cat spawns");
+        let mut echoed = String::new();
+        let mut exit = None;
+        while let Some(event) = stream.next().await {
+            match event.expect("no error") {
+                ProcessEvent::Stdout(text) => echoed.push_str(&text),
+                ProcessEvent::Exit(code) => exit = Some(code),
+                _ => {}
+            }
+        }
+        assert!(echoed.contains("ping"));
+        assert_eq!(exit, Some(0));
+    }
+
+    #[tokio::test]
+    async fn streams_output_raw_without_framing() {
+        let mut stream = spawn_process(
+            request("sh", &["-c", "printf 'a\\r\\n\\r\\nb\\n'"]),
+            None::<futures::stream::Empty<String>>,
+        )
+        .expect("sh spawns");
+        let mut output = String::new();
+        while let Some(event) = stream.next().await {
+            if let Ok(ProcessEvent::Stdout(text)) = event {
+                output.push_str(&text);
+            }
+        }
+        assert_eq!(output, "a\r\n\r\nb\n");
+    }
+
+    #[tokio::test]
+    async fn a_finished_process_ends_its_stream() {
+        let mut stream = spawn_process(
+            request("printf", &["ok"]),
+            None::<futures::stream::Empty<String>>,
+        )
+        .expect("shell spawns");
+        let mut exit = None;
+        while let Some(event) = stream.next().await {
+            if let Ok(ProcessEvent::Exit(code)) = event {
+                exit = Some(code);
+            }
+        }
+        assert_eq!(exit, Some(0));
     }
 }

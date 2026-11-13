@@ -147,8 +147,12 @@ fn call_typed<T>(result: wasmtime::Result<Result<T, BusError>>) -> Result<T, Bus
     }
 }
 
-fn pipe_stream<T: wasmtime::component::Lift + Send + Sync + 'static>(
-    acc: &Accessor<HostState>,
+pub(crate) fn pipe_stream<
+    T: wasmtime::component::Lift + Send + Sync + 'static,
+    S: 'static,
+    D: wasmtime::component::HasData + ?Sized,
+>(
+    acc: &Accessor<S, D>,
     reader: wasmtime::component::StreamReader<T>,
 ) -> Result<BoxStream<'static, T>, BusError> {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();

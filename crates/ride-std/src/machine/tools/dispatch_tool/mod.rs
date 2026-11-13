@@ -105,8 +105,7 @@ pub struct BashOutcome {
     pub exit_code: i32,
     pub stdout: String,
     pub stderr: String,
-    /// Cut at its budget, or exited while something it started held its
-    /// output open.
+    /// Cut at its budget.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cut: bool,
 }

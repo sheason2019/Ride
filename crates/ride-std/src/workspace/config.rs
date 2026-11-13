@@ -138,7 +138,8 @@ impl RideConfig {
 
 /// An external source the workspace runs: a process fed by some input (an IM
 /// bot, a feed) that speaks the inbox JSON-RPC over its stdio. It pushes
-/// messages into its subscribers' inboxes and sends their replies back out.
+/// messages into its subscribers' inboxes; when a subscriber finishes the
+/// turn that took a message in, its answer is written back as `inbox/reply`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SourceConfig {
     /// Whether the workspace runs this source. Off keeps the entry idle.
