@@ -19,6 +19,9 @@ pub struct DaemonConfig {
     pub bind: std::net::IpAddr,
     /// The port to listen on; 0 asks the OS for one.
     pub port: u16,
+    /// The daemon's home, where `config.json` lives. Carried, not re-derived.
+    #[serde(default)]
+    pub home: std::path::PathBuf,
 }
 
 impl Default for DaemonConfig {
@@ -27,25 +30,69 @@ impl Default for DaemonConfig {
             config: crate::workspace::RideConfig::default(),
             bind: std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
             port: crate::platform::paths::DEFAULT_PORT,
+            home: std::path::PathBuf::new(),
         }
     }
 }
 
-/// Reads the workspace's config from the host's `<ride_home>/config.json`.
-/// The host owns the file, its `remote_secret`, and every key.
-pub async fn load_config() -> Result<crate::workspace::RideConfig, String> {
-    let raw = crate::ride::kernel::config_store::load()
-        .await
-        .map_err(|err| err.message)?;
-    serde_json::from_str(&raw).map_err(|err| err.to_string())
+/// The daemon home whose `config.json` this workspace reads and writes, as
+/// the host carried it at `workspace.open`.
+static CONFIG_HOME: std::sync::RwLock<Option<std::path::PathBuf>> = std::sync::RwLock::new(None);
+
+pub(crate) fn set_config_home(home: std::path::PathBuf) {
+    *CONFIG_HOME.write().unwrap_or_else(|e| e.into_inner()) = Some(home);
 }
 
-/// Writes `config` back to the host's `config.json`, keeping its secret.
+/// `<home>/config.json` as the guest sees it, under the `host_fs` mount.
+fn config_file() -> Result<std::path::PathBuf, String> {
+    let home = CONFIG_HOME
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .ok_or("the workspace config home is not set")?;
+    Ok(crate::platform::fs::host_fs_path(&home.join("config.json")))
+}
+
+/// Reads the workspace's config from `<ride_home>/config.json` over `host_fs`.
+/// The file is the config itself plus the daemon's `remote_secret`; the secret
+/// is the kernel's to admit at startup and is left out of what the workspace reads.
+pub async fn load_config() -> Result<crate::workspace::RideConfig, String> {
+    let raw = std::fs::read_to_string(config_file()?).map_err(|err| err.to_string())?;
+    let stripped = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    let mut value: serde_json::Value =
+        serde_json::from_str(stripped).map_err(|err| err.to_string())?;
+    if let Some(object) = value.as_object_mut() {
+        object.remove("remote_secret");
+    }
+    serde_json::from_value(value).map_err(|err| err.to_string())
+}
+
+/// Writes `config` back to `config.json`, keeping the daemon's `remote_secret`.
 pub async fn save_config(config: &crate::workspace::RideConfig) -> Result<(), String> {
-    let raw = serde_json::to_string(config).map_err(|err| err.to_string())?;
-    crate::ride::kernel::config_store::save(raw)
-        .await
-        .map_err(|err| err.message)
+    let path = config_file()?;
+    let remote_secret = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| {
+            let stripped = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+            serde_json::from_str::<serde_json::Value>(stripped).ok()
+        })
+        .and_then(|mut value| {
+            value
+                .as_object_mut()
+                .and_then(|object| object.remove("remote_secret"))
+        })
+        .and_then(|secret| secret.as_str().map(str::to_string))
+        .filter(|secret| !secret.is_empty());
+    let mut value = serde_json::to_value(config).map_err(|err| err.to_string())?;
+    if let (Some(object), Some(secret)) = (value.as_object_mut(), remote_secret) {
+        object.insert("remote_secret".into(), serde_json::Value::String(secret));
+    }
+    let mut body = serde_json::to_string_pretty(&value).map_err(|err| err.to_string())?;
+    body.push('\n');
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    }
+    std::fs::write(&path, body).map_err(|err| err.to_string())
 }
 
 /// The file a client exports its settings as: the workspace's config inside

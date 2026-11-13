@@ -19,7 +19,6 @@
       "emits": [
         "ride:kernel/sys@0.1.0",
         "ride:kernel/process@0.1.0",
-        "ride:kernel/config-store@0.1.0",
         "ride:kernel/ws@0.1.0",
         "ride:std/prompt-ingest@0.1.0",
         "ride:std/turn-prepare@0.1.0",
@@ -49,7 +48,6 @@
       "emits": [
         "ride:kernel/sys@0.1.0",
         "ride:kernel/process@0.1.0",
-        "ride:kernel/config-store@0.1.0",
         "ride:kernel/ws@0.1.0",
         "ride:std/prompt-ingest@0.1.0",
         "ride:std/turn-prepare@0.1.0",

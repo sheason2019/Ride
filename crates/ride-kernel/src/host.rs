@@ -841,35 +841,6 @@ impl DaemonConfig {
             ..Self::default()
         })
     }
-
-    /// Writes `config` to `home`'s `config.json`, keeping the daemon's own
-    /// `remote_secret` beside it.
-    pub fn save_config(home: &Path, config: &Value) -> Result<(), DaemonError> {
-        let path = RidePaths::new(home).config();
-        let remote_secret = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|raw| {
-                let stripped = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
-                serde_json::from_str::<Value>(stripped).ok()
-            })
-            .and_then(|mut value| {
-                value
-                    .as_object_mut()
-                    .and_then(|obj| obj.remove("remote_secret"))
-            })
-            .and_then(|secret| secret.as_str().map(str::to_string))
-            .filter(|secret| !secret.is_empty());
-        let mut value = config.clone();
-        if let (Some(obj), Some(secret)) = (value.as_object_mut(), remote_secret) {
-            obj.insert("remote_secret".into(), Value::String(secret));
-        }
-        let mut body = serde_json::to_string_pretty(&value)
-            .map_err(|err| DaemonError::Wasm(err.to_string()))?;
-        body.push('\n');
-        std::fs::create_dir_all(home)?;
-        std::fs::write(&path, body)?;
-        Ok(())
-    }
 }
 
 #[derive(Debug, thiserror::Error)]

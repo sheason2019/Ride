@@ -1977,7 +1977,6 @@ mod host {
     impl bindings::ride::kernel::types::Host for HostState {}
     impl bindings::ride::kernel::sys::Host for HostState {}
     impl bindings::ride::kernel::process::Host for HostState {}
-    impl bindings::ride::kernel::config_store::Host for HostState {}
     impl bindings::ride::kernel::ws::Host for HostState {}
 
     impl<T: 'static> bindings::ride::kernel::sys::HostWithStore<T> for HasSelf<HostState> {
@@ -2044,38 +2043,6 @@ mod host {
                     )
                 })
                 .map_err(|err| typed_internal(err.to_string()))
-        }
-    }
-
-    impl<T: 'static> bindings::ride::kernel::config_store::HostWithStore<T> for HasSelf<HostState> {
-        async fn load(accessor: &Accessor<T, Self>) -> Result<String, TypedBusError> {
-            let (auth, paths) = accessor.with(|mut access| {
-                let ctx = &access.get().bundle_ctx;
-                (ctx.auth.clone(), ctx.paths.clone())
-            });
-            let Some(auth) = auth else {
-                return Err(TypedBusError {
-                    code: "unavailable".into(),
-                    message: "config is served by the kernel host".into(),
-                    status: None,
-                    detail: None,
-                });
-            };
-            let loaded = crate::host::DaemonConfig::load(paths.root().to_path_buf())
-                .map_err(BusError::from)?;
-            auth.admit(loaded.remote_secret.clone())
-                .map_err(|err| typed_internal(err.to_string()))?;
-            serde_json::to_string(&loaded.config).map_err(|err| typed_internal(err.to_string()))
-        }
-
-        async fn save(
-            accessor: &Accessor<T, Self>,
-            config_json: String,
-        ) -> Result<(), TypedBusError> {
-            let paths = accessor.with(|mut access| access.get().bundle_ctx.paths.clone());
-            let config: serde_json::Value = serde_json::from_str(&config_json)
-                .map_err(|err| typed_internal(err.to_string()))?;
-            crate::host::DaemonConfig::save_config(paths.root(), &config).map_err(Into::into)
         }
     }
 

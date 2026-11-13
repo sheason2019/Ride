@@ -326,6 +326,7 @@ async fn respond(resp: HttpResponse) -> Result<Response, ErrorCode> {
 async fn open_workspace_inner(init: WorkspaceOpenInit) -> Result<(), BusError> {
     dispatch::set_host_identity(init.machine_code.clone(), init.host_os, init.host_arch);
     crate::platform::fs::set_bundle_host_dir(init.bundle_host_dir.clone());
+    crate::platform::config::set_config_home(init.config.home.clone());
     let root = std::path::PathBuf::from(crate::platform::fs::BUNDLE_ROOT);
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
 

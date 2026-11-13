@@ -51,14 +51,6 @@ interface process {
     spawn: async func(req: spawn-request, stdin: option<stream<string>>) -> result<stream<process-event>, bus-error>;
 }
 
-/// Host-owned `<ride_home>/config.json` persistence (`remote_secret` stripped).
-interface config-store {
-    use types.{bus-error};
-
-    load: async func() -> result<string, bus-error>;
-    save: async func(config-json: string) -> result<_, bus-error>;
-}
-
 /// Kernel-managed WebSocket messaging and subscription registration.
 interface ws {
     use types.{bus-error};
@@ -88,7 +80,6 @@ world kernel-module {
     import types;
     import sys;
     import process;
-    import config-store;
     import ws;
 
     export ws-listener;
