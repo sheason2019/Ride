@@ -10,6 +10,7 @@ use futures::stream::{BoxStream, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock, Weak};
 use tokio::sync::mpsc::{self, UnboundedSender};
 pub use wasmtime::component::Val;
@@ -43,15 +44,13 @@ fn default_protocol() -> String {
     PROTOCOL_VERSION.to_string()
 }
 
-/// The four strictly isolated host subjects that load and consume modules.
+/// The two strictly isolated host subjects that load and consume modules.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModuleTarget {
     #[default]
     Kernel,
     Client,
-    Ratatui,
-    Flutter,
 }
 
 /// Deterministic onion execution phase: `intercept` -> `extension` -> `core`.
@@ -882,12 +881,14 @@ struct RoutingTable {
 #[derive(Clone, Default)]
 pub struct Orchestrator {
     table: Arc<RwLock<RoutingTable>>,
+    middlewares: Arc<AtomicBool>,
 }
 
 /// Handle to the [`Orchestrator`]'s message and stream bus.
 #[derive(Clone)]
 pub struct Bus {
     table: Weak<RwLock<RoutingTable>>,
+    middlewares: Arc<AtomicBool>,
 }
 
 impl Orchestrator {
@@ -905,6 +906,7 @@ impl Orchestrator {
                 target,
                 ..RoutingTable::default()
             })),
+            middlewares: Arc::default(),
         }
     }
 
@@ -954,6 +956,7 @@ impl Orchestrator {
             check_onion_compatibility(&manifest.name, &schema, existing)?;
         }
         let order = table.modules.len();
+        let middleware = manifest.phase != ModulePhase::Core;
         let permissions = module.permissions();
         table.modules.push(ModuleEntry {
             module,
@@ -962,24 +965,24 @@ impl Orchestrator {
             order,
             schema,
         });
+        if middleware {
+            self.middlewares.store(true, Ordering::Release);
+        }
         Ok(())
     }
 
     pub fn bus(&self) -> Bus {
         Bus {
             table: Arc::downgrade(&self.table),
+            middlewares: Arc::clone(&self.middlewares),
         }
     }
 
-    /// The onion surface of every mounted module, in mount order.
-    pub fn onion_schemas(&self) -> Vec<OnionSchema> {
-        self.table
-            .read()
-            .expect("orchestrator lock")
-            .modules
-            .iter()
-            .map(|entry| entry.schema.clone())
-            .collect()
+    /// Whether a middleware is mounted around the core modules: a client
+    /// with one takes the dynamic onion, and one without a typed fast path.
+    /// A module mounted after boot flips this at once.
+    pub fn has_middlewares(&self) -> bool {
+        self.middlewares.load(Ordering::Acquire)
     }
 }
 
@@ -1356,6 +1359,12 @@ fn unhandled_onion(chain: &ActiveOnionChain) -> Result<Vec<Val>, BusError> {
 }
 
 impl Bus {
+    /// Whether a middleware is mounted: the typed fast path is only safe
+    /// while none is, and a module mounted later flips this at once.
+    pub fn has_middlewares(&self) -> bool {
+        self.middlewares.load(Ordering::Acquire)
+    }
+
     fn upgrade(&self) -> Result<Arc<RwLock<RoutingTable>>, BusError> {
         self.table
             .upgrade()

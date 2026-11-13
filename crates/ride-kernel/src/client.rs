@@ -18,15 +18,19 @@ use crate::std_bindings::{
     SettingsAction, SettingsContext, SettingsOutput, SlashAction, SlashContext, SlashInvocation,
     client_watch, client_watch_row,
 };
-use crate::view::{AgentState, AgentView, MessageDraft, ModelView, PromptView, SlashCommand};
+use crate::view::{
+    AgentState, AgentView, ChatPart, MessageDraft, ModelView, PromptStatus, PromptView,
+    SlashCommand, ToolStatus,
+};
 use crate::wasm::wasm_executor;
 use crate::{Bus, BusError, Orchestrator};
 use futures::stream::{BoxStream, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 use tokio::sync::{mpsc, watch};
 
 /// Alias matching the client surface used across CLI, TUI, GUI, and tests.
@@ -77,11 +81,39 @@ fn utility_bus() -> &'static Bus {
     BUS.get_or_init(|| UTILITY.bus())
 }
 
+/// The most recently booted client, so static metadata reuses its instance
+/// instead of compiling a third copy of the same Wasm module.
+static ACTIVE_CLIENT: LazyLock<Mutex<Option<Weak<ClientInner>>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+fn active_client() -> Option<KernelClient> {
+    ACTIVE_CLIENT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(Weak::upgrade)
+        .map(|inner| KernelClient { inner })
+}
+
 fn block_slice<Ctx>(bus: &Bus, iface: &str, ctx: Ctx) -> Result<Ctx, BusError>
 where
     Ctx: serde::Serialize + serde::de::DeserializeOwned,
 {
     futures::executor::block_on(bus.call_slice(iface, &ctx))
+}
+
+/// One slice, through the typed export when no middleware is mounted and the
+/// dynamic onion when one is. The fast path never builds JSON or a `Val` tree.
+macro_rules! client_slice {
+    ($client:expr, $iface:literal, $direct:path, $ctx:expr) => {{
+        let client = $client;
+        let ctx = $ctx;
+        if client.inner.bus.has_middlewares() {
+            client.inner.bus.call_slice($iface, &ctx).await
+        } else {
+            $direct(&client.inner.bus, ctx).await
+        }
+    }};
 }
 
 /// The command a submitted line names, and which side answers it.
@@ -126,6 +158,91 @@ fn line_of(name: &str, args: &str) -> String {
     }
 }
 
+/// Rows this client already projected, by their document index: a scroll or
+/// a frame reads them from memory, and the stream invalidates only what moved.
+#[derive(Default)]
+struct PromptCache {
+    doc_id: Option<u64>,
+    /// Outer: cached or not. Inner: the row, or an absorbed tool result.
+    slots: Vec<Option<Option<PromptView>>>,
+    /// Rows this cache holds that a running turn can still move.
+    live: BTreeSet<usize>,
+}
+
+impl PromptCache {
+    fn get(&self, doc_id: u64, index: usize) -> Option<Option<PromptView>> {
+        if self.doc_id != Some(doc_id) {
+            return None;
+        }
+        self.slots.get(index).cloned().flatten()
+    }
+
+    /// Forgets one row: a row watch said its body moved before the stream
+    /// carried the new snapshot.
+    fn evict(&mut self, index: usize) {
+        if let Some(slot) = self.slots.get_mut(index) {
+            *slot = None;
+        }
+        self.live.remove(&index);
+    }
+
+    fn put(&mut self, doc_id: u64, index: usize, view: Option<PromptView>) {
+        if self.doc_id != Some(doc_id) {
+            self.doc_id = Some(doc_id);
+            self.slots.clear();
+            self.live.clear();
+        }
+        if self.slots.len() <= index {
+            self.slots.resize(index + 1, None);
+        }
+        match &view {
+            Some(view) if !settled(view) => {
+                self.live.insert(index);
+            }
+            _ => {
+                self.live.remove(&index);
+            }
+        }
+        self.slots[index] = Some(view);
+    }
+
+    /// Keeps settled history and forgets the rows a stream can still move:
+    /// the tail, and any row still writing or with a call running.
+    fn invalidate(&mut self, doc_id: u64, row_count: usize) {
+        if self.doc_id != Some(doc_id) || self.slots.len() > row_count {
+            self.doc_id = Some(doc_id);
+            self.slots = vec![None; row_count];
+            self.live.clear();
+            return;
+        }
+        // A growing conversation appends at the tail: the old last row may
+        // have just absorbed a tool result, and every row after it is new.
+        let previous = self.slots.len();
+        self.slots.resize(row_count, None);
+        let from = if row_count > previous {
+            previous.saturating_sub(1)
+        } else {
+            row_count.saturating_sub(1)
+        };
+        for slot in &mut self.slots[from.min(row_count)..] {
+            *slot = None;
+        }
+        for index in std::mem::take(&mut self.live) {
+            if index < row_count {
+                self.slots[index] = None;
+            }
+        }
+    }
+}
+
+fn settled(view: &PromptView) -> bool {
+    view.status != PromptStatus::Streaming
+        && view
+            .parts
+            .iter()
+            .all(|part| !matches!(part, ChatPart::Tool(tool) if tool.status == ToolStatus::Running))
+}
+
 #[derive(Clone)]
 enum ReplicaSource {
     Live { bus: Bus, agent_id: String },
@@ -150,6 +267,7 @@ pub enum ConversationMove {
 pub struct ReplicaHandle {
     source: ReplicaSource,
     doc_id: u64,
+    cache: Arc<Mutex<PromptCache>>,
     row_count: usize,
     writing_id: Option<String>,
     state: Option<AgentState>,
@@ -166,6 +284,7 @@ impl ReplicaHandle {
     ) -> Self {
         Self {
             doc_id: 0,
+            cache: Arc::default(),
             row_count: rows.len(),
             writing_id: None,
             state,
@@ -224,31 +343,58 @@ impl ReplicaHandle {
         &self.inbox
     }
 
-    /// Lazily decodes and projects a single Loro prompt index inside
-    /// `ride_std.wasm` ($O(1)$ per visible row).
+    /// The agent this handle speaks for, when it is a live conversation.
+    pub fn agent_id(&self) -> Option<&str> {
+        match &self.source {
+            ReplicaSource::Live { agent_id, .. } => Some(agent_id),
+            ReplicaSource::Fixture { .. } => None,
+        }
+    }
+
+    /// The projected row at `index`: from this client's cache when it holds
+    /// the document, and from `ride_std.wasm` once otherwise.
     pub fn prompt_at(&self, index: usize) -> Option<PromptView> {
         match &self.source {
-            ReplicaSource::Live { bus, agent_id } => {
-                let context = block_slice(
-                    bus,
-                    "ride:std/chat@0.1.0",
-                    ChatContext {
-                        state: Vec::new(),
-                        action: ChatAction::PromptAt(PromptQuery {
-                            agent_id: agent_id.clone(),
-                            index: index as u64,
-                        }),
-                        output: None,
-                    },
-                )
-                .ok()?;
-                match context.output {
-                    Some(ChatOutput::Prompt(prompt)) => prompt,
-                    _ => None,
-                }
-            }
             ReplicaSource::Fixture { rows } => rows.get(index).cloned(),
+            ReplicaSource::Live { bus, agent_id } => {
+                if let Some(cached) = self
+                    .cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(self.doc_id, index)
+                {
+                    return cached;
+                }
+                let view = fetch_prompt(bus, agent_id, index);
+                self.cache.lock().unwrap_or_else(|e| e.into_inner()).put(
+                    self.doc_id,
+                    index,
+                    view.clone(),
+                );
+                view
+            }
         }
+    }
+}
+
+fn fetch_prompt(bus: &Bus, agent_id: &str, index: usize) -> Option<PromptView> {
+    let ctx = ChatContext {
+        state: Vec::new(),
+        action: ChatAction::PromptAt(PromptQuery {
+            agent_id: agent_id.to_string(),
+            index: index as u64,
+        }),
+        output: None,
+    };
+    let context = if bus.has_middlewares() {
+        block_slice(bus, "ride:std/chat@0.1.0", ctx)
+    } else {
+        futures::executor::block_on(crate::std_bindings::call_chat(bus, ctx))
+    }
+    .ok()?;
+    match context.output {
+        Some(ChatOutput::Prompt(prompt)) => prompt,
+        _ => None,
     }
 }
 
@@ -370,6 +516,8 @@ struct ClientInner {
     models: watch::Receiver<Option<Vec<ModelView>>>,
     errors: watch::Receiver<Option<BusError>>,
     history: watch::Receiver<Option<ReplicaHandle>>,
+    /// One row cache per agent, shared by every handle of its conversation.
+    prompt_caches: Arc<Mutex<HashMap<String, Arc<Mutex<PromptCache>>>>>,
     moves: Mutex<Option<mpsc::UnboundedReceiver<ConversationMove>>>,
     _watch_abort: AbortGuard,
 }
@@ -447,18 +595,19 @@ impl KernelClient {
             "token" => InitMode::Token,
             _ => InitMode::Files,
         };
-        let session = block_slice(
-            &bus,
-            "ride:std/session@0.1.0",
-            SessionContext {
-                state: Vec::new(),
-                action: SessionAction::Init(ClientInit {
-                    mode,
-                    url: init["url"].as_str().map(str::to_string),
-                }),
-                output: None,
-            },
-        )
+        let session_ctx = SessionContext {
+            state: Vec::new(),
+            action: SessionAction::Init(ClientInit {
+                mode,
+                url: init["url"].as_str().map(str::to_string),
+            }),
+            output: None,
+        };
+        let session = if bus.has_middlewares() {
+            block_slice(&bus, "ride:std/session@0.1.0", session_ctx)
+        } else {
+            futures::executor::block_on(crate::std_bindings::call_session(&bus, session_ctx))
+        }
         .expect("ride_std.wasm client.init succeeds");
         let url = match session.output {
             Some(SessionOutput::Initialized(url)) => url,
@@ -470,6 +619,8 @@ impl KernelClient {
         let (errors_tx, errors) = watch::channel(None);
         let (history_tx, history) = watch::channel(None);
         let (moves_tx, moves_rx) = mpsc::unbounded_channel();
+        let prompt_caches: Arc<Mutex<HashMap<String, Arc<Mutex<PromptCache>>>>> = Arc::default();
+        let watch_caches = Arc::clone(&prompt_caches);
 
         let watch_bus = bus.clone();
         let abort = wasm_executor()
@@ -497,16 +648,29 @@ impl KernelClient {
                             let _ = errors_tx.send(err);
                         }
                         WatchEvent::Conversation(snapshot) => {
-                            let handle = snapshot.map(|s| ReplicaHandle {
-                                source: ReplicaSource::Live {
-                                    bus: watch_bus.clone(),
-                                    agent_id: s.agent_id,
-                                },
-                                doc_id: s.doc_id,
-                                row_count: s.row_count as usize,
-                                writing_id: s.writing_id,
-                                state: s.state,
-                                inbox: s.inbox,
+                            let handle = snapshot.map(|s| {
+                                let cache = watch_caches
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .entry(s.agent_id.clone())
+                                    .or_default()
+                                    .clone();
+                                cache
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .invalidate(s.doc_id, s.row_count as usize);
+                                ReplicaHandle {
+                                    source: ReplicaSource::Live {
+                                        bus: watch_bus.clone(),
+                                        agent_id: s.agent_id,
+                                    },
+                                    doc_id: s.doc_id,
+                                    cache,
+                                    row_count: s.row_count as usize,
+                                    writing_id: s.writing_id,
+                                    state: s.state,
+                                    inbox: s.inbox,
+                                }
                             });
                             if let Some(handle) = &handle {
                                 let current = (
@@ -539,20 +703,21 @@ impl KernelClient {
             })
             .abort_handle();
 
-        Self {
-            inner: Arc::new(ClientInner {
-                url,
-                orchestrator,
-                bus,
-                sandbox_dir: paths.bundle_sandbox("ride-std"),
-                agents,
-                models,
-                errors,
-                history,
-                moves: Mutex::new(Some(moves_rx)),
-                _watch_abort: AbortGuard(abort),
-            }),
-        }
+        let inner = Arc::new(ClientInner {
+            url,
+            orchestrator,
+            bus,
+            sandbox_dir: paths.bundle_sandbox("ride-std"),
+            agents,
+            models,
+            errors,
+            history,
+            prompt_caches,
+            moves: Mutex::new(Some(moves_rx)),
+            _watch_abort: AbortGuard(abort),
+        });
+        *ACTIVE_CLIENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(&inner));
+        Self { inner }
     }
 
     // ---- Static metadata & Auth Helpers (Executed inside ride_std.wasm) ----
@@ -560,15 +725,18 @@ impl KernelClient {
     pub fn meta() -> &'static ClientMeta {
         static META: OnceLock<ClientMeta> = OnceLock::new();
         META.get_or_init(|| {
-            let context = block_slice(
-                utility_bus(),
-                "ride:std/settings@0.1.0",
-                SettingsContext {
-                    state: Vec::new(),
-                    action: SettingsAction::Meta,
-                    output: None,
-                },
-            )
+            let context = match Self::active() {
+                Some(client) => futures::executor::block_on(client.settings(SettingsAction::Meta)),
+                None => block_slice(
+                    utility_bus(),
+                    "ride:std/settings@0.1.0",
+                    SettingsContext {
+                        state: Vec::new(),
+                        action: SettingsAction::Meta,
+                        output: None,
+                    },
+                ),
+            }
             .expect("client.meta succeeds");
             match context.output {
                 Some(SettingsOutput::Meta(meta)) => ClientMeta {
@@ -637,15 +805,19 @@ impl KernelClient {
     }
 
     pub fn config_issues(raw_config: &str) -> Result<String, BusError> {
-        let context = block_slice(
-            utility_bus(),
-            "ride:std/settings@0.1.0",
-            SettingsContext {
-                state: Vec::new(),
-                action: SettingsAction::ConfigIssues(raw_config.to_string()),
-                output: None,
-            },
-        )?;
+        let action = SettingsAction::ConfigIssues(raw_config.to_string());
+        let context = match Self::active() {
+            Some(client) => futures::executor::block_on(client.settings(action))?,
+            None => block_slice(
+                utility_bus(),
+                "ride:std/settings@0.1.0",
+                SettingsContext {
+                    state: Vec::new(),
+                    action,
+                    output: None,
+                },
+            )?,
+        };
         match context.output {
             Some(SettingsOutput::Issues(issues)) => {
                 serde_json::to_string(&issues).map_err(|err| BusError::internal(err.to_string()))
@@ -801,6 +973,23 @@ impl KernelClient {
         &self.inner.orchestrator
     }
 
+    fn active() -> Option<Self> {
+        active_client()
+    }
+
+    async fn session(&self, action: SessionAction) -> Result<SessionContext, BusError> {
+        client_slice!(
+            self,
+            "ride:std/session@0.1.0",
+            crate::std_bindings::call_session,
+            SessionContext {
+                state: Vec::new(),
+                action,
+                output: None,
+            }
+        )
+    }
+
     pub fn agent_list(&self) -> watch::Receiver<Option<Vec<AgentView>>> {
         self.inner.agents.clone()
     }
@@ -831,66 +1020,64 @@ impl KernelClient {
     // ---- Selection & Synchronous Viewport Queries ----
 
     pub fn select(&self, id: &str) {
-        let _ = block_slice(
-            &self.inner.bus,
-            "ride:std/session@0.1.0",
-            SessionContext {
-                state: Vec::new(),
-                action: SessionAction::Select(id.to_string()),
-                output: None,
-            },
-        );
+        let _ = futures::executor::block_on(self.session(SessionAction::Select(id.to_string())));
     }
 
     pub fn unselect(&self) {
-        let _ = block_slice(
-            &self.inner.bus,
-            "ride:std/session@0.1.0",
-            SessionContext {
-                state: Vec::new(),
-                action: SessionAction::Unselect,
-                output: None,
-            },
-        );
+        let _ = futures::executor::block_on(self.session(SessionAction::Unselect));
     }
 
     pub fn prompt_at(&self, agent_id: &str, index: usize) -> Option<PromptView> {
-        match block_slice(
-            &self.inner.bus,
-            "ride:std/chat@0.1.0",
-            ChatContext {
-                state: Vec::new(),
-                action: ChatAction::PromptAt(PromptQuery {
-                    agent_id: agent_id.to_string(),
-                    index: index as u64,
-                }),
-                output: None,
-            },
-        )
-        .ok()?
-        .output
-        {
+        let cache = self
+            .inner
+            .prompt_caches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(agent_id)
+            .cloned();
+        let Some(cache) = cache else {
+            return self.fetch_prompt_at(agent_id, index);
+        };
+        let cached = {
+            let cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+            cache
+                .doc_id
+                .and_then(|doc_id| cache.get(doc_id, index).map(|view| (doc_id, view)))
+        };
+        if let Some((_, view)) = cached {
+            return view;
+        }
+        let view = self.fetch_prompt_at(agent_id, index);
+        let doc_id = cache.lock().unwrap_or_else(|e| e.into_inner()).doc_id;
+        if let Some(doc_id) = doc_id {
+            cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .put(doc_id, index, view.clone());
+        }
+        view
+    }
+
+    fn fetch_prompt_at(&self, agent_id: &str, index: usize) -> Option<PromptView> {
+        futures::executor::block_on(self.chat(ChatAction::PromptAt(PromptQuery {
+            agent_id: agent_id.to_string(),
+            index: index as u64,
+        })))
+        .ok()
+        .and_then(|context| match context.output {
             Some(ChatOutput::Prompt(prompt)) => prompt,
             _ => None,
-        }
+        })
     }
 
     pub fn media_size(&self, context: &str, path: &str) -> Option<(u32, u32)> {
-        match block_slice(
-            &self.inner.bus,
-            "ride:std/settings@0.1.0",
-            SettingsContext {
-                state: Vec::new(),
-                action: SettingsAction::MediaSize(MediaRef {
-                    scope: context.to_string(),
-                    path: path.to_string(),
-                }),
-                output: None,
-            },
-        )
-        .ok()?
-        .output
-        {
+        let context =
+            futures::executor::block_on(self.settings(SettingsAction::MediaSize(MediaRef {
+                scope: context.to_string(),
+                path: path.to_string(),
+            })))
+            .ok()?;
+        match context.output {
             Some(SettingsOutput::Size(size)) => size,
             _ => None,
         }
@@ -898,12 +1085,30 @@ impl KernelClient {
 
     pub fn watch_row(&self, agent_id: &str, index: usize) -> BoxStream<'static, ()> {
         let bus = self.inner.bus.clone();
+        let caches = Arc::clone(&self.inner.prompt_caches);
         let agent_id = agent_id.to_string();
+        let watched = agent_id.clone();
         Box::pin(async_stream::stream! {
             let Ok(mut stream) = client_watch_row(&bus, agent_id, index as u64).await else {
                 return;
             };
+            // The first tick only says the feed is open: the row was just
+            // read when the handle was made, so it is not stale yet.
+            let mut started = false;
             while let Some(()) = stream.next().await {
+                if started
+                    && let Some(cache) = caches
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&watched)
+                    .cloned()
+                {
+                    cache
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .evict(index);
+                }
+                started = true;
                 yield ();
             }
         })
@@ -911,19 +1116,10 @@ impl KernelClient {
 
     pub async fn media_path(&self, context: &str, path: &str) -> Result<PathBuf, BusError> {
         let context = self
-            .inner
-            .bus
-            .call_slice(
-                "ride:std/settings@0.1.0",
-                &SettingsContext {
-                    state: Vec::new(),
-                    action: SettingsAction::MediaPath(MediaRef {
-                        scope: context.to_string(),
-                        path: path.to_string(),
-                    }),
-                    output: None,
-                },
-            )
+            .settings(SettingsAction::MediaPath(MediaRef {
+                scope: context.to_string(),
+                path: path.to_string(),
+            }))
             .await?;
         let resolved = match context.output {
             Some(SettingsOutput::ResolvedPath(path)) => path,
@@ -941,19 +1137,10 @@ impl KernelClient {
     /// `asset:` URL the conversation names.
     pub async fn upload_media(&self, agent_id: &str, file: &Path) -> Result<String, BusError> {
         let context = self
-            .inner
-            .bus
-            .call_slice(
-                "ride:std/settings@0.1.0",
-                &SettingsContext {
-                    state: Vec::new(),
-                    action: SettingsAction::UploadMedia(MediaUpload {
-                        scope: agent_id.to_string(),
-                        source_path: file.to_string_lossy().into_owned(),
-                    }),
-                    output: None,
-                },
-            )
+            .settings(SettingsAction::UploadMedia(MediaUpload {
+                scope: agent_id.to_string(),
+                source_path: file.to_string_lossy().into_owned(),
+            }))
             .await?;
         match context.output {
             Some(SettingsOutput::UploadedUrl(url)) => Ok(url),
@@ -1004,17 +1191,16 @@ impl KernelClient {
     }
 
     async fn agents(&self, action: AgentsAction) -> Result<AgentsContext, BusError> {
-        self.inner
-            .bus
-            .call_slice(
-                "ride:std/agents@0.1.0",
-                &AgentsContext {
-                    state: Vec::new(),
-                    action,
-                    output: None,
-                },
-            )
-            .await
+        client_slice!(
+            self,
+            "ride:std/agents@0.1.0",
+            crate::std_bindings::call_agents,
+            AgentsContext {
+                state: Vec::new(),
+                action,
+                output: None,
+            }
+        )
     }
 
     pub async fn get_agent(&self, id: &str) -> Result<AgentView, BusError> {
@@ -1047,17 +1233,16 @@ impl KernelClient {
     }
 
     async fn chat(&self, action: ChatAction) -> Result<ChatContext, BusError> {
-        self.inner
-            .bus
-            .call_slice(
-                "ride:std/chat@0.1.0",
-                &ChatContext {
-                    state: Vec::new(),
-                    action,
-                    output: None,
-                },
-            )
-            .await
+        client_slice!(
+            self,
+            "ride:std/chat@0.1.0",
+            crate::std_bindings::call_chat,
+            ChatContext {
+                state: Vec::new(),
+                action,
+                output: None,
+            }
+        )
     }
 
     pub async fn send_chat(
@@ -1099,17 +1284,16 @@ impl KernelClient {
     }
 
     async fn slash(&self, action: SlashAction) -> Result<SlashContext, BusError> {
-        self.inner
-            .bus
-            .call_slice(
-                "ride:std/slash@0.1.0",
-                &SlashContext {
-                    state: Vec::new(),
-                    action,
-                    output: None,
-                },
-            )
-            .await
+        client_slice!(
+            self,
+            "ride:std/slash@0.1.0",
+            crate::std_bindings::call_slash,
+            SlashContext {
+                state: Vec::new(),
+                action,
+                output: None,
+            }
+        )
     }
 
     pub async fn interrupt(&self, agent_id: &str) -> Result<(), BusError> {
@@ -1154,17 +1338,16 @@ impl KernelClient {
     }
 
     async fn settings(&self, action: SettingsAction) -> Result<SettingsContext, BusError> {
-        self.inner
-            .bus
-            .call_slice(
-                "ride:std/settings@0.1.0",
-                &SettingsContext {
-                    state: Vec::new(),
-                    action,
-                    output: None,
-                },
-            )
-            .await
+        client_slice!(
+            self,
+            "ride:std/settings@0.1.0",
+            crate::std_bindings::call_settings,
+            SettingsContext {
+                state: Vec::new(),
+                action,
+                output: None,
+            }
+        )
     }
 
     pub async fn get_config(&self) -> Result<String, BusError> {

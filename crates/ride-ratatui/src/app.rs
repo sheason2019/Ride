@@ -13,7 +13,7 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Alignment, Constraint};
 use ratatui::widgets::Paragraph;
 use ride_kernel::view::{AgentView, ModelView};
-use ride_kernel::{BusError, Daemon, DaemonClient, RidePaths, is_loopback};
+use ride_kernel::{BusError, Daemon, DaemonClient, is_loopback};
 use std::io::stdout;
 use std::time::Duration;
 
@@ -92,22 +92,8 @@ pub struct App {
 impl App {
     fn new(client: DaemonClient, agent: Option<AgentView>) -> Self {
         let local = is_loopback(client.url());
-        let onion = if local {
-            crate::component::RatatuiOnion::from_home(&RidePaths::default())
-        } else {
-            crate::component::RatatuiOnion::new()
-        };
-        Self::with_onion(client, agent, onion)
-    }
-
-    fn with_onion(
-        client: DaemonClient,
-        agent: Option<AgentView>,
-        onion: crate::component::RatatuiOnion,
-    ) -> Self {
-        let local = is_loopback(client.url());
         let pending_model = agent.as_ref().and_then(|a| a.model.clone());
-        let chat = Chat::with_onion(client.history(), onion);
+        let chat = Chat::new(client.history());
         let mut app = Self {
             chat,
             client,
@@ -652,7 +638,7 @@ async fn run_terminal(
                 // thought not yet given way, a call not yet answered — so
                 // its list is laid out again on the spinner's frame.
                 if app.is_agent_busy() {
-                    app.chat.mark_dirty();
+                    app.chat.tick_clocks();
                 }
                 dirty = true;
             }
@@ -1390,11 +1376,7 @@ fn switch_to_session(app: &mut App, session: SessionInfo) {
 pub(crate) fn test_app() -> App {
     let mut agent = crate::agent_picker::agent_row::fixtures::agent("a1", "idle");
     agent.name = "alice".into();
-    let mut app = App::with_onion(
-        DaemonClient::new("http://127.0.0.1:9"),
-        Some(agent),
-        crate::component::RatatuiOnion::new(),
-    );
+    let mut app = App::new(DaemonClient::new("http://127.0.0.1:9"), Some(agent));
     app.cwd_display = String::new();
     app.git_branch = None;
     app
@@ -1493,11 +1475,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_first_send_from_scratch_spins_before_the_agent_exists() {
-        let mut app = App::with_onion(
-            DaemonClient::new("http://127.0.0.1:9"),
-            None,
-            crate::component::RatatuiOnion::new(),
-        );
+        let mut app = App::new(DaemonClient::new("http://127.0.0.1:9"), None);
         app.composer.core.input = "first".into();
         submit_chat(&mut app, &BusHandle::for_test());
         assert!(app.is_agent_busy());
@@ -1690,11 +1668,7 @@ mod tests {
 
     #[tokio::test]
     async fn new_session_stays_unattached_until_prompt_or_pick() {
-        let mut app = App::with_onion(
-            DaemonClient::new("http://127.0.0.1:9"),
-            None,
-            crate::component::RatatuiOnion::new(),
-        );
+        let mut app = App::new(DaemonClient::new("http://127.0.0.1:9"), None);
         assert!(app.session.is_none());
 
         let others = vec![agent("b1", "idle")];

@@ -596,20 +596,6 @@ fn mount_external_bundles(
     Ok(())
 }
 
-/// Boots an [`Orchestrator`] for `target` with every external bundle mounted.
-///
-/// The runtime is the same persisted Wasmtime engine the daemon uses, so a
-/// target's modules keep one actor and one compiled component per bundle.
-pub fn boot_target_orchestrator(
-    target: ModuleTarget,
-    paths: &RidePaths,
-) -> Result<Orchestrator, String> {
-    let wasm = global_wasm_runtime()?;
-    let orchestrator = Orchestrator::for_target(target);
-    mount_external_bundles(wasm, paths, target, None, &orchestrator)?;
-    Ok(orchestrator)
-}
-
 /// Boots an [`Orchestrator`] hosting `wasm_bytes` with typed host capabilities.
 pub fn boot_wasm_orchestrator(
     wasm_bytes: &[u8],

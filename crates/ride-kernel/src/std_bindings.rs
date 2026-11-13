@@ -25,6 +25,51 @@ wasmtime::component::bindgen!({
 pub use self::exports::ride::std::session_stream::WatchEvent;
 pub use self::ride::std::context::*;
 
+/// A typed call into the client's exported slice: no JSON, no `Val` tree.
+///
+/// This is the path a client with no middleware takes. One with a mounted
+/// onion still goes through the dynamic slice so the middleware sees it.
+macro_rules! direct_slice {
+    ($name:ident, $module:ident, $ctx:ty, $iface:literal) => {
+        pub(crate) async fn $name(bus: &Bus, ctx: $ctx) -> Result<$ctx, BusError> {
+            bus.run_instance(
+                $iface,
+                Box::new(move |acc, instance| {
+                    Box::pin(async move {
+                        let guest = acc
+                            .with(|mut access| {
+                                let pre = instance.instance_pre(&access);
+                                exports::ride::std::$module::GuestIndices::new(&pre)
+                                    .ok()
+                                    .and_then(|indices| indices.load(&mut access, instance).ok())
+                            })
+                            .ok_or_else(|| BusError::not_found($iface))?;
+                        let ctx = call_typed(guest.call_handle(acc, ctx).await)?;
+                        Ok(Box::new(ctx) as Box<dyn Any + Send>)
+                    })
+                }),
+            )
+            .await
+        }
+    };
+}
+
+direct_slice!(
+    call_session,
+    session,
+    SessionContext,
+    "ride:std/session@0.1.0"
+);
+direct_slice!(call_slash, slash, SlashContext, "ride:std/slash@0.1.0");
+direct_slice!(call_chat, chat, ChatContext, "ride:std/chat@0.1.0");
+direct_slice!(call_agents, agents, AgentsContext, "ride:std/agents@0.1.0");
+direct_slice!(
+    call_settings,
+    settings,
+    SettingsContext,
+    "ride:std/settings@0.1.0"
+);
+
 pub(crate) fn workspace_open(
     bus: &Bus,
     ctx: WorkspaceOpenContext,

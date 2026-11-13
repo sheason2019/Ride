@@ -7,10 +7,10 @@ use crate::chat::tool_card::ToolView;
 use crate::chat::user_prompt;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
+use ride_kernel::ReplicaHandle;
 use ride_kernel::view::{
     ChatPart, ContentPart, NoticePart, PromptRole, PromptStatus, PromptView, ToolStatus,
 };
-use ride_kernel::{BusModule, ReplicaHandle};
 
 use crate::text::{CONTENT_PAD, LEAD, blank_line, body_width, lead_span, with_lead, wrapped};
 use crate::theme::{BG, ERROR_FG};
@@ -43,16 +43,6 @@ impl From<Vec<Line<'static>>> for RenderedRow {
             lines: lines.into(),
             thinking_headers: Arc::default(),
             tool_headers: Arc::default(),
-        }
-    }
-}
-
-impl From<crate::component::CompiledTui> for RenderedRow {
-    fn from(compiled: crate::component::CompiledTui) -> Self {
-        Self {
-            lines: compiled.lines.into(),
-            thinking_headers: compiled.thinking_headers.into(),
-            tool_headers: compiled.tool_headers.into(),
         }
     }
 }
@@ -115,8 +105,9 @@ pub struct HistoryList {
     /// The same for the cards of tool calls.
     tool_overrides: HashMap<(usize, usize), bool>,
     tool_headers: Vec<(usize, usize, usize)>,
-    /// The TUI presenter onion around the built-in renderer.
-    onion: crate::component::RatatuiOnion,
+    /// Set by an animation tick: re-render the unsettled rows from the view
+    /// they already hold, without asking the client for it again.
+    clocks_only: bool,
 }
 
 impl Default for HistoryList {
@@ -136,25 +127,36 @@ impl Default for HistoryList {
             thinking_headers: Vec::new(),
             tool_overrides: HashMap::new(),
             tool_headers: Vec::new(),
-            onion: crate::component::RatatuiOnion::new(),
+            clocks_only: false,
         }
     }
 }
 
 impl HistoryList {
-    pub(crate) fn with_onion(onion: crate::component::RatatuiOnion) -> Self {
-        Self {
-            onion,
-            ..Self::default()
+    /// Re-renders only the clocks of the unsettled rows: the data they hold
+    /// is unchanged, so nothing crosses into the client.
+    pub fn tick_clocks(&mut self) {
+        // Only the rows on screen carry a clock, and `ordered` is exactly
+        // those: the walk never touches the unloaded history.
+        let rows: Vec<usize> = self.ordered.iter().map(|(row, _, _)| *row).collect();
+        let mut moved = false;
+        for row in rows {
+            if let Some(Some(slot)) = self.slots.get_mut(row)
+                && !slot.is_settled()
+            {
+                slot.rendered = None;
+                moved = true;
+            }
+        }
+        if moved {
+            self.clocks_only = true;
+            self.dirty = true;
         }
     }
 
-    /// Mounts an external presenter plugin around the built-in renderer.
-    pub fn mount_module(&mut self, module: Arc<dyn BusModule>) {
-        self.onion.mount_module(module);
-        for slot in self.slots.iter_mut().flatten() {
-            slot.rendered = None;
-        }
+    /// A data or interaction change: the next rebuild reads what moved.
+    pub fn mark_dirty(&mut self) {
+        self.clocks_only = false;
         self.dirty = true;
     }
 
@@ -165,7 +167,7 @@ impl HistoryList {
             return false;
         }
         self.extra_above = self.extra_above.max(lines);
-        self.dirty = true;
+        self.mark_dirty();
         true
     }
 
@@ -206,7 +208,7 @@ impl HistoryList {
         let open = self.tool_overrides.entry((row, block)).or_insert(false);
         *open = !*open;
         self.invalidate_row(row);
-        self.dirty = true;
+        self.mark_dirty();
         true
     }
 
@@ -224,7 +226,7 @@ impl HistoryList {
         let open = self.thinking_overrides.entry((row, block)).or_insert(false);
         *open = !*open;
         self.invalidate_row(row);
-        self.dirty = true;
+        self.mark_dirty();
         true
     }
 
@@ -279,13 +281,14 @@ impl HistoryList {
             }
         }
 
+        let clocks_only = std::mem::take(&mut self.clocks_only);
+
         if let Some(replica) = replica
             && total > 0
         {
             let folds = Folds {
                 thinking: &self.thinking_overrides,
                 tool: &self.tool_overrides,
-                onion: &self.onion,
             };
             let gap = self.gap;
 
@@ -302,8 +305,15 @@ impl HistoryList {
                 let mut idx = total;
                 while idx > 0 && gathered < target_tail_lines {
                     idx -= 1;
-                    let lines =
-                        ensure_slot_rendered(&mut self.slots, replica, idx, total, width, &folds);
+                    let lines = ensure_slot_rendered(
+                        &mut self.slots,
+                        replica,
+                        idx,
+                        total,
+                        width,
+                        &folds,
+                        clocks_only,
+                    );
                     if lines > 0 {
                         gathered += lines + gap;
                     }
@@ -314,7 +324,15 @@ impl HistoryList {
                 // and re-render any slot in `first_loaded..total` whose `rendered` was
                 // cleared (e.g. by resize or fold toggle).
                 for idx in self.first_loaded..total {
-                    ensure_slot_rendered(&mut self.slots, replica, idx, total, width, &folds);
+                    ensure_slot_rendered(
+                        &mut self.slots,
+                        replica,
+                        idx,
+                        total,
+                        width,
+                        &folds,
+                        clocks_only,
+                    );
                 }
             }
 
@@ -347,8 +365,15 @@ impl HistoryList {
             while self.first_loaded > 0 && (need_anchor || extra > 0) {
                 self.first_loaded -= 1;
                 let idx = self.first_loaded;
-                let lines =
-                    ensure_slot_rendered(&mut self.slots, replica, idx, total, width, &folds);
+                let lines = ensure_slot_rendered(
+                    &mut self.slots,
+                    replica,
+                    idx,
+                    total,
+                    width,
+                    &folds,
+                    clocks_only,
+                );
                 if let Some(Some(slot)) = self.slots.get(idx)
                     && slot.is_row()
                 {
@@ -503,6 +528,7 @@ fn ensure_slot_rendered(
     total: usize,
     width: usize,
     folds: &Folds<'_>,
+    clocks_only: bool,
 ) -> usize {
     let last = index + 1 == total;
     let next_unsettled = index + 1 < total
@@ -512,6 +538,7 @@ fn ensure_slot_rendered(
             .is_none_or(|s| !s.is_settled());
     let need_decode = match &slots[index] {
         None => true,
+        Some(_) if clocks_only => false,
         Some(slot) => !slot.is_settled() || last || next_unsettled,
     };
     if need_decode {
@@ -587,7 +614,6 @@ fn push_rendered(
 struct Folds<'a> {
     thinking: &'a HashMap<(usize, usize), bool>,
     tool: &'a HashMap<(usize, usize), bool>,
-    onion: &'a crate::component::RatatuiOnion,
 }
 
 impl Folds<'_> {
@@ -608,9 +634,6 @@ fn row_lines(
     user_text: Option<&str>,
     folds: &Folds<'_>,
 ) -> RenderedRow {
-    if let Some(node) = folds.onion.present_row(row) {
-        return crate::component::compile(&node, width).into();
-    }
     match row.role {
         PromptRole::Compaction => {
             let text = row
@@ -674,36 +697,6 @@ fn answer_lines(row: &PromptView, key: usize, width: usize, folds: &Folds<'_>) -
     for (part_index, part) in row.parts.iter().enumerate() {
         let is_thinking = matches!(part, ChatPart::Thinking(_));
         let opened = folds.is_open(key, part_index, is_thinking);
-        if let Some(node) = folds.onion.present_part(
-            part,
-            part_index as u32,
-            row.status == PromptStatus::Streaming,
-            opened,
-        ) {
-            let compiled = crate::component::compile(&node, width);
-            if compiled.lines.is_empty() {
-                continue;
-            }
-            if !first {
-                out_lines.push(blank_line(width));
-            }
-            first = false;
-            let base = out_lines.len();
-            thinking_headers.extend(
-                compiled
-                    .thinking_headers
-                    .iter()
-                    .map(|&(line, block)| (base + line, block)),
-            );
-            tool_headers.extend(
-                compiled
-                    .tool_headers
-                    .iter()
-                    .map(|&(line, block)| (base + line, block)),
-            );
-            out_lines.extend(compiled.lines);
-            continue;
-        }
         let lines: Vec<Line<'static>> = match part {
             ChatPart::Content(content) => {
                 let has_text = !content.text.trim().is_empty();

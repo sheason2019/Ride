@@ -12,25 +12,14 @@ use crate::chat::{chat_scroll::ChatScroll, history_list::HistoryList};
 use ride_kernel::ReplicaHandle;
 use ride_kernel::view::MessageDraft;
 use tokio::sync::watch;
-use uuid::Uuid;
 
 /// One agent's chat, drawn from its history as the client holds it: the
 /// help card, and how far back it is scrolled.
-/// The id of the row at the end of the conversation: what a screen names as
-/// the row it is watching grow.
-fn last_row_id(replica: &Option<ReplicaHandle>) -> Option<Uuid> {
-    let replica = replica.as_ref()?;
-    let at = replica.row_len().checked_sub(1)?;
-    replica
-        .prompt_at(at)
-        .and_then(|row| Uuid::parse_str(&row.id).ok())
-}
-
 pub struct Chat {
     history: watch::Receiver<Option<ReplicaHandle>>,
-    /// The help card, and the last record when it was shown: the next
-    /// record hides it.
-    help: Option<(HelpCard, Option<Uuid>)>,
+    /// The help card, and how many rows the conversation held when it was
+    /// shown: the next row hides it.
+    help: Option<(HelpCard, usize)>,
     history_list: HistoryList,
     chat_scroll: ChatScroll,
     viewport_height: usize,
@@ -39,25 +28,14 @@ pub struct Chat {
 
 impl Chat {
     pub fn new(history: watch::Receiver<Option<ReplicaHandle>>) -> Self {
-        Self::with_onion(history, crate::component::RatatuiOnion::new())
-    }
-
-    pub fn with_onion(
-        history: watch::Receiver<Option<ReplicaHandle>>,
-        onion: crate::component::RatatuiOnion,
-    ) -> Self {
         Self {
             history,
             help: None,
-            history_list: HistoryList::with_onion(onion),
+            history_list: HistoryList::default(),
             chat_scroll: ChatScroll::default(),
             viewport_height: 0,
             viewport_width: 0,
         }
-    }
-
-    pub fn mount_module(&mut self, module: std::sync::Arc<dyn ride_kernel::BusModule>) {
-        self.history_list.mount_module(module);
     }
 
     pub fn reset(&mut self) {
@@ -102,7 +80,12 @@ impl Chat {
     }
 
     pub fn mark_dirty(&mut self) {
-        self.history_list.dirty = true;
+        self.history_list.mark_dirty();
+    }
+
+    /// The spinner's beat: only the unsettled rows' clocks are drawn again.
+    pub fn tick_clocks(&mut self) {
+        self.history_list.tick_clocks();
     }
 
     pub fn chat_scroll(&self) -> &ChatScroll {
@@ -192,9 +175,11 @@ impl Chat {
             )
         {
             let history = self.history.borrow_and_update();
-            let last = last_row_id(&history);
-            if self.help.as_ref().is_some_and(|(_, after)| *after != last) {
-                self.help = None;
+            if self.help.is_some() {
+                let rows = history.as_ref().map(ReplicaHandle::row_len).unwrap_or(0);
+                if self.help.as_ref().is_some_and(|(_, after)| *after != rows) {
+                    self.help = None;
+                }
             }
             let rows = Rows {
                 replica: history.as_ref(),
@@ -221,7 +206,12 @@ impl Chat {
 
     /// The help card, at the end of the chat until the next record comes.
     pub fn show_help(&mut self, help: HelpCard) {
-        let after = last_row_id(&self.history.borrow());
+        let after = self
+            .history
+            .borrow()
+            .as_ref()
+            .map(ReplicaHandle::row_len)
+            .unwrap_or(0);
         self.help = Some((help, after));
         self.stick_to_bottom();
         self.mark_dirty();
