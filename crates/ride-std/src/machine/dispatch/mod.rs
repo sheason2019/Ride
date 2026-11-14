@@ -22,17 +22,27 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::{LazyLock, OnceLock, RwLock};
+use std::sync::{OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 pub(crate) const CONNECT_ID_HEADER: &str = "x-ride-connect-id";
 const CONNECT_ID_CHARS: usize = 8;
 const MACHINE_CODE_CHARS: usize = 6;
 
-static CONNECT_ID: LazyLock<String> = LazyLock::new(draw_connect_id);
+static CONNECT_ID: RwLock<Option<String>> = RwLock::new(None);
 
-pub(crate) fn connect_id() -> &'static str {
-    &CONNECT_ID
+pub(crate) fn set_connect_id(id: String) {
+    if !id.is_empty() {
+        *CONNECT_ID.write().unwrap_or_else(|e| e.into_inner()) = Some(id);
+    }
+}
+
+pub(crate) fn connect_id() -> String {
+    CONNECT_ID
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_else(draw_connect_id)
 }
 
 pub(crate) fn draw_connect_id() -> String {
@@ -56,8 +66,9 @@ pub(crate) fn set_host_identity(code: String, os: String, arch: String) {
     *HOST_PLATFORM.write().unwrap_or_else(|e| e.into_inner()) = Some((os, arch));
 }
 
-pub(crate) fn set_host_env(code: String, cwd: String, os: String, arch: String) {
+pub(crate) fn set_host_env(code: String, cwd: String, os: String, arch: String, connect: String) {
     set_host_identity(code, os, arch);
+    set_connect_id(connect);
     if !cwd.is_empty() {
         *HOST_CWD.write().unwrap_or_else(|e| e.into_inner()) = Some(cwd);
     }

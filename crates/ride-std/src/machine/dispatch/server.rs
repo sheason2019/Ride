@@ -9,8 +9,7 @@ use serde_json::json;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use uuid::Uuid;
 
-use super::{CONNECT_ID_HEADER, Call, DispatchFrame, DispatchStream, Message, Request};
-use crate::platform::wire::header_value;
+use super::{Call, DispatchFrame, DispatchStream, Message, Request};
 use crate::platform::wire::json_stream;
 
 #[derive(Debug, thiserror::Error)]
@@ -230,12 +229,9 @@ fn relay(
 
 pub(crate) fn ws_dispatch(
     machines: &Machines,
-    headers: &[(String, String)],
+    connect_id: &str,
     query: &str,
 ) -> Result<BoxStream<'static, String>, String> {
-    let connect_id = header_value(headers, CONNECT_ID_HEADER)
-        .filter(|id| !id.is_empty())
-        .ok_or_else(|| "400:a feed declares its connect id".to_string())?;
     let mut machine = String::new();
     let mut cwd = String::new();
     let mut os = String::new();

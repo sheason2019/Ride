@@ -16,8 +16,6 @@ use uuid::Uuid;
 use super::sse::SseStream;
 use super::{ApiError, Failure};
 use crate::machine::dispatch::{CONNECT_ID_HEADER, connect_id};
-use crate::platform::http as wasi_http;
-use crate::ride::kernel::ws;
 
 fn typed_error(err: crate::ride::kernel::types::BusError) -> crate::BusError {
     crate::BusError {
@@ -34,22 +32,31 @@ const STEADY: Duration = Duration::from_secs(10);
 
 #[derive(Clone)]
 pub struct WsEgress {
-    writer: std::sync::Arc<tokio::sync::Mutex<wit_bindgen::StreamWriter<String>>>,
+    channel: String,
 }
 
 impl WsEgress {
     pub async fn send(&self, text: String) -> Result<(), crate::BusError> {
-        let mut writer = self.writer.lock().await;
-        match writer.write_one(text).await {
-            None => Ok(()),
-            Some(_) => Err(crate::BusError::internal("socket closed")),
-        }
+        crate::ride::kernel::ride_connections::emit(self.channel.clone(), None, text)
+            .await
+            .map_err(typed_error)
     }
 }
 
 pub struct Session {
     base_url: String,
     egress: Mutex<Option<WsEgress>>,
+    rpc: Arc<RpcPending>,
+}
+
+#[derive(Default)]
+struct RpcPending {
+    waiters: Mutex<
+        std::collections::HashMap<
+            String,
+            tokio::sync::oneshot::Sender<crate::platform::wire::RpcResponse>,
+        >,
+    >,
 }
 
 impl std::fmt::Debug for Session {
@@ -62,9 +69,31 @@ impl std::fmt::Debug for Session {
 
 impl Session {
     pub(crate) fn new(base_url: impl Into<String>) -> Self {
+        let rpc = Arc::new(RpcPending::default());
+        let pending = rpc.clone();
+        crate::platform::rt::spawn(async move {
+            use crate::platform::wire::{RPC_CHANNEL, RpcResponse};
+            let Ok(mut incoming) =
+                crate::ride::kernel::ride_connections::listen(RPC_CHANNEL.to_string()).await
+            else {
+                return;
+            };
+            while let Some(msg) = incoming.next().await {
+                if let Ok(resp) = serde_json::from_str::<RpcResponse>(&msg.value)
+                    && let Some(tx) = pending
+                        .waiters
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&resp.id)
+                {
+                    let _ = tx.send(resp);
+                }
+            }
+        });
         Self {
             base_url: base_url.into().trim_end_matches('/').to_string(),
             egress: Mutex::new(None),
+            rpc,
         }
     }
 
@@ -72,35 +101,62 @@ impl Session {
         &self.base_url
     }
 
-    fn url(&self, path: &str) -> String {
-        format!("{}{}", self.base_url, path)
-    }
-
-    fn socket_url(&self, path: &str) -> String {
-        let url = self.url(path);
-        if let Some(rest) = url.strip_prefix("https://") {
-            format!("wss://{rest}")
-        } else if let Some(rest) = url.strip_prefix("http://") {
-            format!("ws://{rest}")
-        } else {
-            url
-        }
-    }
-
     fn request_headers() -> Vec<(String, String)> {
         vec![(CONNECT_ID_HEADER.into(), connect_id().to_string())]
     }
 
     async fn raw_request(
+        &self,
         method: &str,
-        url: &str,
+        path: &str,
         headers: &[(String, String)],
         body: Option<Vec<u8>>,
     ) -> Result<(u16, Vec<u8>), ApiError> {
-        let (status, _headers, bytes) = wasi_http::request(method, url, headers, body)
+        use crate::platform::wire::{RPC_CHANNEL, RpcRequest, decode_bytes, encode_bytes};
+        let id = Uuid::new_v4().to_string();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.rpc
+            .waiters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.clone(), tx);
+        let request = RpcRequest {
+            id,
+            method: method.to_string(),
+            path: path.to_string(),
+            headers: headers.to_vec(),
+            body: body.map(|bytes| encode_bytes(&bytes)).unwrap_or_default(),
+        };
+        let frame = serde_json::to_string(&request)?;
+        let mut attempt = 0u32;
+        loop {
+            match crate::ride::kernel::ride_connections::emit(
+                RPC_CHANNEL.to_string(),
+                None,
+                frame.clone(),
+            )
             .await
-            .map_err(ApiError::Transport)?;
-        Ok((status, bytes))
+            {
+                Ok(()) => break,
+                Err(err) => {
+                    attempt += 1;
+                    if attempt >= 100 {
+                        self.rpc
+                            .waiters
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&request.id);
+                        return Err(ApiError::from(typed_error(err)));
+                    }
+                    crate::platform::rt::sleep(Duration::from_millis(50)).await;
+                }
+            }
+        }
+        let resp = rx
+            .await
+            .map_err(|_| ApiError::Other("rpc response cancelled".into()))?;
+        let bytes = decode_bytes(&resp.body).map_err(|err| ApiError::Other(err.to_string()))?;
+        Ok((resp.status, bytes))
     }
 
     async fn send_authorized(
@@ -126,7 +182,7 @@ impl Session {
             }
             None => None,
         };
-        Self::raw_request(method, &self.url(path), &headers, payload).await
+        self.raw_request(method, path, &headers, payload).await
     }
 
     pub(crate) async fn post_bytes<T: DeserializeOwned>(
@@ -136,8 +192,7 @@ impl Session {
     ) -> Result<T, ApiError> {
         let mut headers = Self::request_headers();
         headers.push(("content-type".into(), ZIP.into()));
-        let (status, bytes) =
-            Self::raw_request("POST", &self.url(path), &headers, Some(body)).await?;
+        let (status, bytes) = self.raw_request("POST", path, &headers, Some(body)).await?;
         Ok(serde_json::from_value(Self::json_of(status, bytes)?)?)
     }
 
@@ -177,33 +232,36 @@ impl Session {
 
     pub(crate) async fn sse<T: DeserializeOwned + Send + 'static>(
         &self,
-        path: &str,
+        channel: &str,
+        subscribe: String,
     ) -> Result<SseStream<T>, ApiError> {
-        Ok(self.socket::<T>(path).await?.0)
+        Ok(self.socket::<T>(channel, subscribe).await?.0)
     }
 
     pub(crate) fn live<T: DeserializeOwned + Send + 'static>(
         self: &Arc<Self>,
-        path: impl Fn() -> String + Send + Sync + 'static,
+        channel: &'static str,
+        subscribe: impl Fn() -> String + Send + Sync + 'static,
     ) -> SseStream<T> {
         let opening = self.clone();
         self.retrying(move || {
             let opening = opening.clone();
-            let path = path();
-            Box::pin(async move { opening.sse::<T>(&path).await })
+            let subscribe = subscribe();
+            Box::pin(async move { opening.sse::<T>(channel, subscribe).await })
         })
     }
 
     pub(crate) fn live_duplex<T: DeserializeOwned + Send + 'static>(
         self: &Arc<Self>,
-        path: impl Fn() -> String + Send + Sync + 'static,
+        channel: &'static str,
+        subscribe: impl Fn() -> String + Send + Sync + 'static,
     ) -> SseStream<T> {
         let opening = self.clone();
         self.retrying(move || {
             let opening = opening.clone();
-            let path = path();
+            let subscribe = subscribe();
             Box::pin(async move {
-                let (events, egress) = opening.socket::<T>(&path).await?;
+                let (events, egress) = opening.socket::<T>(channel, subscribe).await?;
                 if let Ok(mut held) = opening.egress.lock() {
                     *held = Some(egress);
                 }
@@ -222,31 +280,24 @@ impl Session {
 
     pub(crate) async fn socket<T: DeserializeOwned + Send + 'static>(
         &self,
-        path: &str,
+        channel: &str,
+        subscribe: String,
     ) -> Result<(SseStream<T>, WsEgress), ApiError> {
-        let url = self.socket_url(path);
-        let headers = Self::request_headers();
-        let (writer, reader) = crate::wit_stream::new::<String>();
-        let mut inbound = ws::connect(url, headers, reader)
+        let mut inbound = crate::ride::kernel::ride_connections::listen(channel.to_string())
+            .await
+            .map_err(|err| ApiError::from(typed_error(err)))?;
+        crate::ride::kernel::ride_connections::emit(channel.to_string(), None, subscribe)
             .await
             .map_err(|err| ApiError::from(typed_error(err)))?;
         let egress = WsEgress {
-            writer: std::sync::Arc::new(tokio::sync::Mutex::new(writer)),
+            channel: channel.to_string(),
         };
         let stream = async_stream::stream! {
-            while let Some(event) = inbound.next().await {
-                match event {
-                    ws::WsEvent::Message(text) => match serde_json::from_str::<T>(&text) {
-                        Ok(val) => yield Ok(val),
-                        Err(err) => {
-                            eprintln!("warning: a socket frame did not read: {err}");
-                        }
-                    },
-                    ws::WsEvent::Closed(reason) => {
-                        if let Some(reason) = reason {
-                            yield Err(ApiError::Other(reason));
-                        }
-                        break;
+            while let Some(msg) = inbound.next().await {
+                match serde_json::from_str::<T>(&msg.value) {
+                    Ok(val) => yield Ok(val),
+                    Err(err) => {
+                        eprintln!("warning: a socket frame did not read: {err}");
                     }
                 }
             }
@@ -306,10 +357,13 @@ impl Session {
         chunks: BoxStream<'static, Result<bytes::Bytes, std::io::Error>>,
     ) -> Result<(u16, Vec<u8>), ApiError> {
         let headers = Self::request_headers();
-        let (status, bytes) = wasi_http::post_stream(&self.url(path), &headers, chunks)
-            .await
-            .map_err(ApiError::Transport)?;
-        Ok((status, bytes))
+        let mut body = Vec::new();
+        let mut chunks = std::pin::pin!(chunks);
+        while let Some(chunk) = chunks.next().await {
+            let chunk = chunk.map_err(|err| ApiError::Other(err.to_string()))?;
+            body.extend_from_slice(&chunk);
+        }
+        self.raw_request("POST", path, &headers, Some(body)).await
     }
 
     fn json_of(status: u16, bytes: Vec<u8>) -> Result<Value, ApiError> {
@@ -365,18 +419,5 @@ mod tests {
         assert_eq!(ms(4), 1000);
         assert_eq!(ms(5), 2000);
         assert_eq!(ms(20), 2000);
-    }
-
-    #[test]
-    fn a_path_lands_on_the_base_without_a_second_slash() {
-        let session = |base: &str| Session::new(base);
-        assert_eq!(
-            session("http://127.0.0.1:17433").socket_url("/api/agents/a1/socket"),
-            "ws://127.0.0.1:17433/api/agents/a1/socket"
-        );
-        assert_eq!(
-            session("https://sheason.site:30005/").socket_url("/api/agents/a1/socket"),
-            "wss://sheason.site:30005/api/agents/a1/socket"
-        );
     }
 }

@@ -496,9 +496,9 @@ fn listing_len(state: &State) -> usize {
 }
 
 async fn serve_dispatch(session: Arc<Session>) {
-    let path = feed_path();
+    let query = feed_query();
     loop {
-        if let Ok(feed) = session.sse::<Message>(&path).await {
+        if let Ok(feed) = session.sse::<Message>("dispatch", query.clone()).await {
             let messages = feed
                 .take_while(|message| ready(message.is_ok()))
                 .filter_map(|message| ready(message.ok()));
@@ -515,7 +515,7 @@ async fn serve_dispatch(session: Arc<Session>) {
     }
 }
 
-fn feed_path() -> String {
+fn feed_query() -> String {
     let cwd = crate::machine::dispatch::host_cwd();
     let machine = crate::machine::dispatch::machine_code();
     let (os, arch) = crate::machine::dispatch::host_os_arch();
@@ -525,7 +525,7 @@ fn feed_path() -> String {
         .append_pair("arch", &arch)
         .append_pair("machine", &machine)
         .finish();
-    format!("/api/dispatch?{query}")
+    query
 }
 
 fn ndjson_body(frames: DispatchStream) -> BoxStream<'static, Result<bytes::Bytes, std::io::Error>> {

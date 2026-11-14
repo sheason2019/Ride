@@ -126,5 +126,11 @@ pub async fn spawn_process(
 
 pub async fn refresh_host_env() {
     let env = sys::env().await;
-    crate::machine::dispatch::set_host_env(env.machine_code, env.cwd, env.os, env.arch);
+    crate::machine::dispatch::set_host_env(
+        env.machine_code,
+        env.cwd,
+        env.os,
+        env.arch,
+        env.connect_id,
+    );
 }

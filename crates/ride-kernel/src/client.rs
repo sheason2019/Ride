@@ -74,7 +74,7 @@ fn utility_bus() -> &'static Bus {
         let bytes = ride_std_wasm_bytes(None).expect("ride_std.wasm must be present");
         let paths = RidePaths::default();
         let credential = ClientCredential::key(&paths).expect("this home's signing key opens");
-        boot_client_orchestrator(bytes, &paths, credential, true)
+        boot_client_orchestrator(bytes, &paths, credential, true, None)
             .expect("utility ride_std.wasm client boots")
     });
     static BUS: OnceLock<Bus> = OnceLock::new();
@@ -585,9 +585,14 @@ impl KernelClient {
             }
             _ => ClientCredential::key(&paths).expect("this home's signing key opens"),
         };
-        let orchestrator =
-            boot_client_orchestrator(wasm_bytes, &paths, credential, init["mode"] != "token")
-                .expect("ride_std.wasm client orchestrator boots");
+        let orchestrator = boot_client_orchestrator(
+            wasm_bytes,
+            &paths,
+            credential,
+            init["mode"] != "token",
+            init["url"].as_str().map(str::to_string),
+        )
+        .expect("ride_std.wasm client orchestrator boots");
         let bus = orchestrator.bus();
 
         let mode = match init["mode"].as_str().unwrap_or_default() {

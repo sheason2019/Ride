@@ -17,8 +17,7 @@ pub use wasmtime::component::Val;
 use wasmtime::component::types::{ComponentInstance, ComponentItem};
 use wasmtime::component::{Component, ComponentExportIndex, Type};
 
-pub use bindings::exports::ride::kernel::ws_listener;
-pub use bindings::ride::kernel::{process, sys, ws};
+pub use bindings::ride::kernel::{process, ride_connections, sys};
 pub(crate) use host::ChannelConsumer;
 pub use host::HostState;
 pub use host::bindings::ride::kernel::types::BusError;
@@ -110,6 +109,9 @@ pub struct ModuleManifest {
     /// interceptors) routed to this module.
     #[serde(default)]
     pub accepts: Vec<String>,
+    /// Connection channels this module may `listen` on.
+    #[serde(default)]
+    pub listens: Vec<String>,
 }
 
 impl ModuleManifest {
@@ -122,6 +124,7 @@ impl ModuleManifest {
             wasm: None,
             emits: Vec::new(),
             accepts: Vec::new(),
+            listens: Vec::new(),
         }
     }
 
@@ -350,17 +353,8 @@ fn onion_interface(
     })
 }
 
-const TRANSPORT_EXPORTS: &[&str] = &["wasi:http/handler@0.3.0", "ride:kernel/ws-listener@0.1.0"];
-
-fn transport_export(iface: &str) -> bool {
-    TRANSPORT_EXPORTS
-        .iter()
-        .any(|export| wit_interface_matches(export, iface))
-}
-
 fn host_import(iface: &str) -> bool {
     iface.starts_with("ride:kernel/")
-        && !wit_interface_matches("ride:kernel/ws-listener@0.1.0", iface)
 }
 
 fn interface_has_handle(engine: &wasmtime::Engine, instance: &ComponentInstance) -> bool {
@@ -381,20 +375,6 @@ fn onion_schema(
     let comp_ty = component.component_type();
     let mut schema = OnionSchema::default();
     for (name, item) in comp_ty.imports(engine) {
-        if wit_interface_matches("wasi:http/handler@0.3.0", name) {
-            let declared = manifest
-                .emits
-                .iter()
-                .any(|emit| wit_interface_matches(emit, name));
-            if !declared {
-                return Err(format!(
-                    "module `{}` imports WIT interface `{name}` without declaring it in `emits`",
-                    manifest.name
-                ));
-            }
-            schema.imports_wasi_http_handler = true;
-            continue;
-        }
         if name.starts_with("wasi:") {
             continue;
         }
@@ -448,18 +428,6 @@ fn onion_schema(
                 manifest.name
             ));
         };
-        if wit_interface_matches("wasi:http/handler@0.3.0", declared) {
-            let interface_index = component
-                .get_export_index(None, &export_name)
-                .ok_or_else(|| format!("`{export_name}` is not a component export"))?;
-            schema.http_index = component
-                .get_export_index(Some(&interface_index), "handle")
-                .map(Into::into);
-            continue;
-        }
-        if transport_export(declared) {
-            continue;
-        }
         if interface_has_handle(engine, &instance) {
             schema.stream_exports.push(export_name);
             continue;
@@ -490,6 +458,7 @@ pub struct BundleContext {
     pub auth: Option<crate::auth::AuthGate>,
     pub paths: crate::host::RidePaths,
     pub allow_embedded_takeover: bool,
+    pub remote_url: Option<String>,
 }
 
 impl BundleContext {
@@ -506,6 +475,7 @@ impl BundleContext {
             auth: None,
             paths: crate::host::RidePaths::default(),
             allow_embedded_takeover: false,
+            remote_url: None,
         }
     }
 
@@ -526,6 +496,11 @@ impl BundleContext {
 
     pub fn with_embedded_takeover(mut self, allow: bool) -> Self {
         self.allow_embedded_takeover = allow;
+        self
+    }
+
+    pub fn with_remote_url(mut self, url: impl Into<String>) -> Self {
+        self.remote_url = Some(url.into());
         self
     }
 
@@ -632,10 +607,6 @@ pub struct OnionSchema {
     pub type_imports: Vec<String>,
     /// Interfaces exported with stream/future/resource handles.
     pub stream_exports: Vec<String>,
-    /// Whether the component imports `wasi:http/handler@0.3.0`.
-    pub imports_wasi_http_handler: bool,
-    /// The component export index of `wasi:http/handler.handle`.
-    pub http_index: Option<ComponentExportIndex>,
 }
 
 impl OnionSchema {
@@ -702,28 +673,6 @@ pub trait BusModule: Send + Sync + 'static {
     ) -> BoxFuture<'_, Result<Box<dyn std::any::Any + Send>, BusError>> {
         let _ = (bus, task);
         Box::pin(async { Err(BusError::not_found("instance")) })
-    }
-
-    fn handle_http(
-        &self,
-        bus: &Bus,
-        req: http::Request<axum::body::Body>,
-        chain_id: u64,
-        next_step: usize,
-    ) -> BoxFuture<'_, Result<http::Response<axum::body::Body>, BusError>> {
-        let _ = (bus, req, chain_id, next_step);
-        Box::pin(async { Err(BusError::not_found("wasi:http/handler")) })
-    }
-
-    fn ws_accept(
-        &self,
-        bus: &Bus,
-        conn: ws_listener::WsConnection,
-        to_guest: mpsc::Receiver<String>,
-        from_guest: mpsc::UnboundedSender<String>,
-    ) -> BoxFuture<'_, Result<(), BusError>> {
-        let _ = (bus, conn, to_guest, from_guest);
-        Box::pin(async { Err(BusError::not_found("ws-listener")) })
     }
 }
 
@@ -834,19 +783,12 @@ struct ActiveOnionChain {
     steps: Arc<[OnionStep]>,
 }
 
-#[derive(Clone)]
-struct ActiveHttpChain {
-    steps: Arc<[OnionStep]>,
-}
-
 #[derive(Default)]
 struct RoutingTable {
     target: ModuleTarget,
     modules: Vec<ModuleEntry>,
     active_onions: HashMap<u64, ActiveOnionChain>,
     next_onion_id: u64,
-    active_http: HashMap<u64, ActiveHttpChain>,
-    next_http_id: u64,
 }
 
 /// The pure microkernel orchestrator.
@@ -854,6 +796,7 @@ struct RoutingTable {
 pub struct Orchestrator {
     table: Arc<RwLock<RoutingTable>>,
     middlewares: Arc<AtomicBool>,
+    connections: Arc<std::sync::Mutex<Option<crate::host::ConnectionHub>>>,
 }
 
 /// Handle to the [`Orchestrator`]'s message and stream bus.
@@ -861,6 +804,7 @@ pub struct Orchestrator {
 pub struct Bus {
     table: Weak<RwLock<RoutingTable>>,
     middlewares: Arc<AtomicBool>,
+    connections: Arc<std::sync::Mutex<Option<crate::host::ConnectionHub>>>,
 }
 
 impl Orchestrator {
@@ -879,6 +823,7 @@ impl Orchestrator {
                 ..RoutingTable::default()
             })),
             middlewares: Arc::default(),
+            connections: Arc::default(),
         }
     }
 
@@ -947,7 +892,16 @@ impl Orchestrator {
         Bus {
             table: Arc::downgrade(&self.table),
             middlewares: Arc::clone(&self.middlewares),
+            connections: Arc::clone(&self.connections),
         }
+    }
+
+    /// The shared connection hub once the core module has instantiated.
+    pub fn connections(&self) -> Option<crate::host::ConnectionHub> {
+        self.connections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Whether a middleware is mounted around the core modules: a client
@@ -966,15 +920,6 @@ fn validate_onion_declarations(
         if host_import(declared) {
             continue;
         }
-        if wit_interface_matches("wasi:http/handler@0.3.0", declared) {
-            if schema.imports_wasi_http_handler {
-                continue;
-            }
-            return Err(format!(
-                "module `{}` declares `{declared}` in `emits` but does not import it",
-                manifest.name
-            ));
-        }
         if !schema
             .imports
             .iter()
@@ -987,9 +932,6 @@ fn validate_onion_declarations(
         }
     }
     for declared in &manifest.accepts {
-        if transport_export(declared) {
-            continue;
-        }
         let exported = schema
             .exports
             .iter()
@@ -1506,111 +1448,17 @@ impl Bus {
             .map(|value| *value)
             .map_err(|_| BusError::internal("instance result type mismatch"))
     }
-
-    fn http_steps(&self) -> Result<Vec<OnionStep>, BusError> {
-        let table = self.upgrade()?;
-        let table = table.read().expect("orchestrator lock");
-        let mut steps = Vec::new();
-        for entry in &table.modules {
-            if !entry
-                .manifest
-                .accepts
-                .iter()
-                .any(|accept| wit_interface_matches("wasi:http/handler@0.3.0", accept))
-            {
-                continue;
-            }
-            steps.push(OnionStep {
-                module: entry.module.clone(),
-                iface: "wasi:http/handler@0.3.0".to_string(),
-                func: "handle".to_string(),
-                params: Vec::new(),
-                results: Vec::new(),
-                phase: entry.manifest.phase,
-                order: entry.order,
-            });
-        }
-        steps.sort_by_key(|step| (phase_rank(step.phase), step.order));
-        Ok(steps)
-    }
-
-    pub async fn handle_http(
-        &self,
-        req: http::Request<axum::body::Body>,
-    ) -> Result<http::Response<axum::body::Body>, BusError> {
-        let steps = self.http_steps()?;
-        if steps.is_empty() {
-            return Err(BusError::not_found("wasi:http/handler"));
-        }
-        let chain_id = {
-            let table = self.upgrade()?;
-            let mut table = table.write().expect("orchestrator lock");
-            table.next_http_id += 1;
-            let chain_id = table.next_http_id;
-            table.active_http.insert(
-                chain_id,
-                ActiveHttpChain {
-                    steps: steps.into(),
-                },
-            );
-            chain_id
-        };
-        let out = self.continue_http(chain_id, 0, req).await;
-        if let Ok(table) = self.upgrade() {
-            table
-                .write()
-                .expect("orchestrator lock")
-                .active_http
-                .remove(&chain_id);
-        }
-        out
-    }
-
-    pub async fn continue_http(
-        &self,
-        chain_id: u64,
-        start_step: usize,
-        req: http::Request<axum::body::Body>,
-    ) -> Result<http::Response<axum::body::Body>, BusError> {
-        let chain = {
-            let table = self.upgrade()?;
-            let table = table.read().expect("orchestrator lock");
-            table.active_http.get(&chain_id).cloned()
-        };
-        let Some(chain) = chain else {
-            return Err(BusError::internal("no active http chain"));
-        };
-        let Some(step) = chain.steps.get(start_step).cloned() else {
-            return Err(BusError::not_found("wasi:http/handler"));
-        };
-        step.module
-            .handle_http(self, req, chain_id, start_step + 1)
-            .await
-    }
-
-    pub async fn ws_accept(
-        &self,
-        conn: ws_listener::WsConnection,
-        to_guest: mpsc::Receiver<String>,
-        from_guest: mpsc::UnboundedSender<String>,
-    ) -> Result<(), BusError> {
-        for module in self.modules()? {
-            return module.ws_accept(self, conn, to_guest, from_guest).await;
-        }
-        Err(BusError::not_found("ws-listener"))
-    }
 }
 
 mod host {
     use super::*;
     use bindings::ride::kernel::types::BusError as TypedBusError;
-    use bindings::ride::kernel::{process, sys, ws};
+    use bindings::ride::kernel::{process, ride_connections, sys};
     use std::pin::Pin;
     use std::task::{Context, Poll};
     use wasmtime::component::{
-        Accessor, Component, Destination, HasSelf, Instance, Linker, Resource, ResourceAny,
-        ResourceTable, Source, StreamConsumer, StreamProducer, StreamReader, StreamResult,
-        TaskGroupHook, TaskGroupId,
+        Accessor, Component, Destination, HasSelf, Instance, Linker, ResourceTable, Source,
+        StreamConsumer, StreamProducer, StreamReader, StreamResult, TaskGroupHook, TaskGroupId,
     };
     use wasmtime::{Config, Engine, Store, StoreContextMut};
     use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
@@ -1635,10 +1483,9 @@ mod host {
         http_hooks: RideHttpHooks,
         group_tracker: Arc<std::sync::Mutex<Option<TaskGroupId>>>,
         onion_hops: Arc<std::sync::Mutex<HashMap<TaskGroupId, ActiveOnionHop>>>,
-        http_hops: Arc<std::sync::Mutex<HashMap<TaskGroupId, ActiveHttpHop>>>,
         bundle_ctx: BundleContext,
-        ws: crate::host::WsHost,
-        ws_listener: Option<Arc<bindings::exports::ride::kernel::ws_listener::Guest>>,
+        connections: crate::host::ConnectionHub,
+        listens: Vec<String>,
         table: ResourceTable,
     }
 
@@ -1651,17 +1498,9 @@ mod host {
         bus: Bus,
     }
 
-    #[derive(Clone)]
-    struct ActiveHttpHop {
-        chain_id: u64,
-        next_step: usize,
-        bus: Bus,
-    }
-
     struct TaskGroupTracker {
         current: Arc<std::sync::Mutex<Option<TaskGroupId>>>,
         onion_hops: Arc<std::sync::Mutex<HashMap<TaskGroupId, ActiveOnionHop>>>,
-        http_hops: Arc<std::sync::Mutex<HashMap<TaskGroupId, ActiveHttpHop>>>,
     }
 
     impl TaskGroupHook for TaskGroupTracker {
@@ -1685,10 +1524,6 @@ mod host {
 
         fn handle_finish(&mut self, id: TaskGroupId) -> wasmtime::Result<()> {
             self.onion_hops
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&id);
-            self.http_hops
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&id);
@@ -1822,9 +1657,9 @@ mod host {
         fn new(
             bus: Bus,
             bundle_ctx: BundleContext,
+            listens: Vec<String>,
             group_tracker: Arc<std::sync::Mutex<Option<TaskGroupId>>>,
             onion_hops: Arc<std::sync::Mutex<HashMap<TaskGroupId, ActiveOnionHop>>>,
-            http_hops: Arc<std::sync::Mutex<HashMap<TaskGroupId, ActiveHttpHop>>>,
         ) -> Self {
             let http_hooks = RideHttpHooks {
                 allow_net: bundle_ctx.allows(DangerousPermission::HostNet),
@@ -1833,7 +1668,9 @@ mod host {
             let takeover_paths = bundle_ctx
                 .allow_embedded_takeover
                 .then(|| bundle_ctx.paths.clone());
-            let ws = crate::host::WsHost::new(bundle_ctx.client_auth.clone(), takeover_paths);
+            let connections =
+                crate::host::ConnectionHub::new(bundle_ctx.client_auth.clone(), takeover_paths);
+            *bus.connections.lock().unwrap_or_else(|e| e.into_inner()) = Some(connections.clone());
             let mut builder = WasiCtxBuilder::new();
             builder
                 .allow_blocking_current_thread(true)
@@ -1880,10 +1717,9 @@ mod host {
                 http_hooks,
                 group_tracker,
                 onion_hops,
-                http_hops,
                 bundle_ctx,
-                ws,
-                ws_listener: None,
+                connections,
+                listens,
                 table: ResourceTable::new(),
             }
         }
@@ -1892,12 +1728,17 @@ mod host {
     impl bindings::ride::kernel::types::Host for HostState {}
     impl bindings::ride::kernel::sys::Host for HostState {}
     impl bindings::ride::kernel::process::Host for HostState {}
-    impl bindings::ride::kernel::ws::Host for HostState {}
+    impl bindings::ride::kernel::ride_connections::Host for HostState {}
 
     impl<T: 'static> bindings::ride::kernel::sys::HostWithStore<T> for HasSelf<HostState> {
         async fn env(accessor: &Accessor<T, Self>) -> sys::SysEnv {
-            let host_env = accessor
-                .with(|mut access| access.get().bundle_ctx.allows(DangerousPermission::HostEnv));
+            let (host_env, connect_id) = accessor.with(|mut access| {
+                let state = access.get();
+                (
+                    state.bundle_ctx.allows(DangerousPermission::HostEnv),
+                    state.connections.connect_id().to_string(),
+                )
+            });
             let cwd = if host_env {
                 std::env::current_dir()
                     .map(|dir| dir.display().to_string())
@@ -1914,6 +1755,7 @@ mod host {
                 } else {
                     String::new()
                 },
+                connect_id,
             }
         }
     }
@@ -1961,45 +1803,51 @@ mod host {
         }
     }
 
-    impl<T: 'static + Send> bindings::ride::kernel::ws::HostWithStore<T> for HasSelf<HostState> {
-        async fn connect(
+    impl<T: 'static + Send> bindings::ride::kernel::ride_connections::HostWithStore<T>
+        for HasSelf<HostState>
+    {
+        async fn emit(
             accessor: &Accessor<T, Self>,
-            url: String,
-            headers: Vec<(String, String)>,
-            outgoing: StreamReader<String>,
-        ) -> Result<StreamReader<ws::WsEvent>, TypedBusError> {
-            let outgoing = crate::std_bindings::pipe_stream(accessor, outgoing)
-                .map_err(|err| typed_internal(err.to_string()))?;
-            let ws = accessor.with(|mut access| access.get().ws.clone());
-            let (inbound, egress) = ws.connect(&url, headers).await.map_err(typed_error)?;
-            let _ = accessor.spawn(async move |_acc| {
-                tokio::pin!(outgoing);
-                while let Some(text) = outgoing.next().await {
-                    if egress.send(text).await.is_err() {
-                        break;
-                    }
-                }
-                Ok(())
+            channel: String,
+            target: Option<String>,
+            value: String,
+        ) -> Result<(), TypedBusError> {
+            let hub = accessor.with(|mut access| access.get().connections.clone());
+            hub.emit(&channel, target.as_deref(), value)
+                .map_err(typed_error)
+        }
+
+        async fn listen(
+            accessor: &Accessor<T, Self>,
+            channel: String,
+        ) -> Result<StreamReader<ride_connections::ConnectionMessage>, TypedBusError> {
+            let (hub, allowed) = accessor.with(|mut access| {
+                let state = access.get();
+                (
+                    state.connections.clone(),
+                    state.listens.iter().any(|c| c == &channel),
+                )
             });
-            let events = async_stream::stream! {
-                tokio::pin!(inbound);
-                while let Some(item) = inbound.next().await {
-                    match item {
-                        Ok(text) => yield Ok(ws::WsEvent::Message(text)),
-                        Err(err) => {
-                            yield Ok(ws::WsEvent::Closed(Some(err)));
-                            return;
-                        }
-                    }
+            if !allowed {
+                return Err(typed_error(BusError::not_found(format!(
+                    "channel {channel}"
+                ))));
+            }
+            let mut rx = hub.listen(&channel);
+            let messages = async_stream::stream! {
+                while let Some(msg) = rx.recv().await {
+                    yield Ok(ride_connections::ConnectionMessage {
+                        source: msg.source,
+                        value: msg.value,
+                    });
                 }
-                yield Ok(ws::WsEvent::Closed(None));
             };
             accessor
                 .with(|mut access| {
                     StreamReader::new(
                         &mut access,
                         TypedProducer {
-                            stream: events.boxed(),
+                            stream: messages.boxed(),
                             on_error: None,
                         },
                     )
@@ -2007,7 +1855,6 @@ mod host {
                 .map_err(|err| typed_internal(err.to_string()))
         }
     }
-
     fn typed_error(err: BusError) -> TypedBusError {
         TypedBusError {
             code: err.code,
@@ -2024,108 +1871,6 @@ mod host {
             status: None,
             detail: None,
         }
-    }
-
-    async fn call_http(
-        accessor: &Accessor<HostState>,
-        instance: &Instance,
-        schema: &OnionSchema,
-        module_name: &str,
-        bus: &Bus,
-        req: http::Request<axum::body::Body>,
-        chain_id: u64,
-        next_step: usize,
-    ) -> Result<http::Response<axum::body::Body>, BusError> {
-        use http_body_util::BodyExt as _;
-        let index = schema.http_index.ok_or_else(|| {
-            BusError::internal(format!(
-                "module `{module_name}` has no `wasi:http/handler.handle` export"
-            ))
-        })?;
-        let func = accessor
-            .with(|mut store| instance.get_func(&mut store, index))
-            .ok_or_else(|| {
-                BusError::internal(format!(
-                    "module `{module_name}` `wasi:http/handler.handle` is not callable"
-                ))
-            })?;
-        let (parts, body) = req.into_parts();
-        let body = body
-            .map_err(|err| {
-                wasmtime_wasi_http::Error::Connect(std::io::Error::other(err.to_string()))
-            })
-            .boxed_unsync();
-        let req = http::Request::from_parts(parts, body);
-        let (wasi_req, io) = accessor.with(|mut access| {
-            wasmtime_wasi_http::p3::Request::from_http(&mut access.get().http_hooks, req)
-        });
-        let _ = wasm_executor().spawn(io);
-        let request = accessor
-            .with(|mut access| {
-                let resource = access
-                    .get()
-                    .table
-                    .push(wasi_req)
-                    .map_err(|err| wasmtime::Error::msg(err.to_string()))?;
-                ResourceAny::try_from_resource(resource, &mut access)
-            })
-            .map_err(|err| BusError::trapped(module_name, err.to_string()))?;
-        let params = vec![Val::Resource(request)];
-        let mut results = vec![Val::Result(Ok(None))];
-        let call = accessor
-            .with(|mut store| func.start_call_concurrent(&mut store, &params, &mut results))
-            .map_err(|err| BusError::trapped(module_name, err.to_string()))?;
-        let group = call.group();
-        accessor.with(|mut access| {
-            access
-                .get()
-                .http_hops
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(
-                    group,
-                    ActiveHttpHop {
-                        chain_id,
-                        next_step,
-                        bus: bus.clone(),
-                    },
-                );
-        });
-        let finished = func.finish_call_concurrent(accessor, call).await;
-        accessor.with(|mut access| {
-            access
-                .get()
-                .http_hops
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&group);
-        });
-        finished.map_err(|err| BusError::trapped(module_name, err.to_string()))?;
-        let Some(Val::Result(Ok(Some(value)))) = results.into_iter().next() else {
-            return Err(BusError::new(
-                "http",
-                format!("module `{module_name}` `wasi:http/handler.handle` answered an error"),
-            ));
-        };
-        let Val::Resource(response) = *value else {
-            return Err(BusError::new(
-                "http",
-                format!("module `{module_name}` `wasi:http/handler.handle` returned no response"),
-            ));
-        };
-        accessor
-            .with(|mut access| {
-                let resource = Resource::<wasmtime_wasi_http::p3::Response>::try_from_resource_any(
-                    response,
-                    &mut access,
-                )?;
-                let wasi = access.get().table.delete(resource)?;
-                wasi.into_http(&mut access, async {
-                    Ok::<(), wasmtime_wasi_http::Error>(())
-                })
-            })
-            .map_err(|err| BusError::internal(err.to_string()))
-            .map(|resp| resp.map(axum::body::Body::new))
     }
 
     struct TypedProducer<T> {
@@ -2368,107 +2113,12 @@ mod host {
             bus: Bus,
             bundle_ctx: &BundleContext,
             schema: &OnionSchema,
-            accepts: &[String],
-            phase: ModulePhase,
-        ) -> Result<(Store<HostState>, Instance, LoadedExports), String> {
+            listens: Vec<String>,
+        ) -> Result<(Store<HostState>, Instance), String> {
             let mut linker = Linker::<HostState>::new(&self.engine);
             wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(|err| err.to_string())?;
             wasmtime_wasi::p3::add_to_linker(&mut linker).map_err(|err| err.to_string())?;
             wasmtime_wasi_http::p3::add_to_linker(&mut linker).map_err(|err| err.to_string())?;
-            if schema.imports_wasi_http_handler && phase != ModulePhase::Core {
-                let mut instance = linker
-                    .instance("wasi:http/handler@0.3.0")
-                    .map_err(|err| err.to_string())?;
-                instance
-                    .func_new_concurrent("handle", move |accessor, _func_ty, params, results| {
-                        let params = params.to_vec();
-                        Box::pin(async move {
-                            let hop = accessor.with(|mut access| {
-                                let current = *access
-                                    .get()
-                                    .group_tracker
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner());
-                                current.and_then(|group| {
-                                    access
-                                        .get()
-                                        .http_hops
-                                        .lock()
-                                        .unwrap_or_else(|e| e.into_inner())
-                                        .get(&group)
-                                        .cloned()
-                                })
-                            });
-                            let Some(hop) = hop else {
-                                return Err(wasmtime::Error::msg(
-                                    "`wasi:http/handler.handle` called outside an onion hop",
-                                ));
-                            };
-                            let Some(Val::Resource(request)) = params.into_iter().next() else {
-                                return Err(wasmtime::Error::msg(
-                                    "`wasi:http/handler.handle` received no request",
-                                ));
-                            };
-                            let req = accessor
-                                .with(|mut access| {
-                                    let resource = Resource::<
-                                            wasmtime_wasi_http::p3::Request,
-                                        >::try_from_resource_any(
-                                            request, &mut access,
-                                        )?;
-                                    let wasi = access.get().table.delete(resource)?;
-                                    let (req, _options) = wasi.into_http(&mut access, async {
-                                        Ok::<(), wasmtime_wasi_http::Error>(())
-                                    })?;
-                                    Ok::<_, wasmtime::Error>(req.map(axum::body::Body::new))
-                                })
-                                .map_err(|err| {
-                                    wasmtime::Error::msg(format!(
-                                        "`wasi:http/handler.handle` request: {err}"
-                                    ))
-                                })?;
-                            let resp = hop
-                                .bus
-                                .continue_http(hop.chain_id, hop.next_step, req)
-                                .await
-                                .map_err(|err| wasmtime::Error::msg(err.message))?;
-                            use http_body_util::BodyExt as _;
-                            let (parts, body) = resp.into_parts();
-                            let body = body
-                                .map_err(|err| {
-                                    wasmtime_wasi_http::Error::Connect(std::io::Error::other(
-                                        err.to_string(),
-                                    ))
-                                })
-                                .boxed_unsync();
-                            let resp = http::Response::from_parts(parts, body);
-                            let (wasi, io) = accessor.with(|mut access| {
-                                wasmtime_wasi_http::p3::Response::from_http(
-                                    &mut access.get().http_hooks,
-                                    resp,
-                                )
-                            });
-                            let _ = wasm_executor().spawn(io);
-                            let response = accessor
-                                .with(|mut access| {
-                                    let resource = access
-                                        .get()
-                                        .table
-                                        .push(wasi)
-                                        .map_err(|err| wasmtime::Error::msg(err.to_string()))?;
-                                    ResourceAny::try_from_resource(resource, &mut access)
-                                })
-                                .map_err(|err| {
-                                    wasmtime::Error::msg(format!(
-                                        "`wasi:http/handler.handle` response: {err}"
-                                    ))
-                                })?;
-                            results[0] = Val::Result(Ok(Some(Box::new(Val::Resource(response)))));
-                            Ok(())
-                        })
-                    })
-                    .map_err(|err| err.to_string())?;
-            }
             bindings::KernelModule::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
                 .map_err(|err| err.to_string())?;
             for type_iface in &schema.type_imports {
@@ -2564,46 +2214,26 @@ mod host {
             }
             let tracker = Arc::new(std::sync::Mutex::new(None));
             let onion_hops = Arc::new(std::sync::Mutex::new(HashMap::new()));
-            let http_hops = Arc::new(std::sync::Mutex::new(HashMap::new()));
             let mut store = Store::new(
                 &self.engine,
                 HostState::new(
                     bus,
                     bundle_ctx.clone(),
+                    listens,
                     tracker.clone(),
                     onion_hops.clone(),
-                    http_hops.clone(),
                 ),
             );
             store.task_group_hook(TaskGroupTracker {
                 current: tracker,
                 onion_hops,
-                http_hops,
             });
             let instance = linker
                 .instantiate_async(&mut store, component)
                 .await
                 .map_err(|err| err.to_string())?;
-            let pre = instance.instance_pre(&store);
-            let declared = |iface: &str| {
-                accepts
-                    .iter()
-                    .any(|accept| wit_interface_matches(accept, iface))
-            };
-            let ws_listener = declared("ride:kernel/ws-listener@0.1.0")
-                .then(|| {
-                    bindings::exports::ride::kernel::ws_listener::GuestIndices::new(&pre)
-                        .ok()
-                        .and_then(|indices| indices.load(&mut store, &instance).ok())
-                })
-                .flatten();
-            let listener = ws_listener.clone().map(Arc::new);
-            store.data_mut().ws_listener = listener;
-            Ok((store, instance, LoadedExports { ws_listener }))
+            Ok((store, instance))
         }
-    }
-    struct LoadedExports {
-        ws_listener: Option<bindings::exports::ride::kernel::ws_listener::Guest>,
     }
 
     enum WasmCommand {
@@ -2615,19 +2245,6 @@ mod host {
         WithInstance {
             task: InstanceTask,
             reply: tokio::sync::oneshot::Sender<Result<Box<dyn std::any::Any + Send>, BusError>>,
-        },
-        Http {
-            bus: Bus,
-            req: http::Request<axum::body::Body>,
-            chain_id: u64,
-            next_step: usize,
-            reply: tokio::sync::oneshot::Sender<Result<http::Response<axum::body::Body>, BusError>>,
-        },
-        WsAccept {
-            conn: ws_listener::WsConnection,
-            to_guest: mpsc::Receiver<String>,
-            from_guest: mpsc::UnboundedSender<String>,
-            reply: tokio::sync::oneshot::Sender<Result<(), BusError>>,
         },
     }
 
@@ -2682,12 +2299,12 @@ mod host {
             let module_name = self.manifest.name.clone();
             let bundle_ctx = self.bundle_ctx.clone();
             let schema = self.onion_schema.clone();
-            let accepts = self.manifest.accepts.clone();
+            let listens = self.manifest.listens.clone();
             let phase = self.manifest.phase;
             let abort = wasm_executor()
                 .spawn(async move {
-                    let (mut store, instance, exports) = match runtime
-                        .instantiate(&component, init_bus, &bundle_ctx, &schema, &accepts, phase)
+                    let (mut store, instance) = match runtime
+                        .instantiate(&component, init_bus, &bundle_ctx, &schema, listens)
                         .await
                     {
                         Ok(value) => value,
@@ -2695,18 +2312,6 @@ mod host {
                             while let Some(cmd) = rx.recv().await {
                                 match cmd {
                                     WasmCommand::WithInstance { reply, .. } => {
-                                        let _ = reply.send(Err(BusError::trapped(
-                                            &module_name,
-                                            err.clone(),
-                                        )));
-                                    }
-                                    WasmCommand::Http { reply, .. } => {
-                                        let _ = reply.send(Err(BusError::trapped(
-                                            &module_name,
-                                            err.clone(),
-                                        )));
-                                    }
-                                    WasmCommand::WsAccept { reply, .. } => {
                                         let _ = reply.send(Err(BusError::trapped(
                                             &module_name,
                                             err.clone(),
@@ -2723,8 +2328,10 @@ mod host {
                             return;
                         }
                     };
+                    if let Some(url) = bundle_ctx.remote_url.clone() {
+                        store.data().connections.spawn_remote(url);
+                    }
                     let instance = Arc::new(instance);
-                    let listener = exports.ws_listener.map(Arc::new);
                     let _ = store
                         .run_concurrent(async move |accessor| {
                             while let Some(cmd) = rx.recv().await {
@@ -2734,96 +2341,6 @@ mod host {
                                         let _ = accessor.spawn(async move |acc| {
                                             let out = task(acc, &instance).await;
                                             let _ = reply.send(out);
-                                            Ok(())
-                                        });
-                                    }
-                                    WasmCommand::Http {
-                                        bus,
-                                        req,
-                                        chain_id,
-                                        next_step,
-                                        reply,
-                                    } => {
-                                        let instance = instance.clone();
-                                        let module_name = module_name.clone();
-                                        let schema = schema.clone();
-                                        let _ = accessor.spawn(async move |acc| {
-                                            let res = call_http(
-                                                acc,
-                                                &instance,
-                                                &schema,
-                                                &module_name,
-                                                &bus,
-                                                req,
-                                                chain_id,
-                                                next_step,
-                                            )
-                                            .await;
-                                            let _ = reply.send(res);
-                                            Ok(())
-                                        });
-                                    }
-                                    WasmCommand::WsAccept {
-                                        conn,
-                                        to_guest,
-                                        from_guest,
-                                        reply,
-                                    } => {
-                                        let Some(listener) = listener.clone() else {
-                                            let _ =
-                                                reply.send(Err(BusError::not_found("ws-listener")));
-                                            continue;
-                                        };
-                                        let module_name = module_name.clone();
-                                        let _ = accessor.spawn(async move |acc| {
-                                            let incoming = async_stream::stream! {
-                                                let mut to_guest = to_guest;
-                                                while let Some(text) = to_guest.recv().await {
-                                                    yield Ok::<_, BusError>(text);
-                                                }
-                                            };
-                                            let incoming_reader = match acc.with(|mut access| {
-                                                StreamReader::new(
-                                                    &mut access,
-                                                    TypedProducer {
-                                                        stream: incoming.boxed(),
-                                                        on_error: None,
-                                                    },
-                                                )
-                                            }) {
-                                                Ok(reader) => reader,
-                                                Err(err) => {
-                                                    let _ = reply.send(Err(BusError::trapped(
-                                                        &module_name,
-                                                        err.to_string(),
-                                                    )));
-                                                    return Ok(());
-                                                }
-                                            };
-                                            let res = match listener
-                                                .call_accept(acc, conn, incoming_reader)
-                                                .await
-                                            {
-                                                Ok(Ok(outgoing)) => acc
-                                                    .with(|mut access| {
-                                                        outgoing.pipe(
-                                                            &mut access,
-                                                            ChannelConsumer { tx: from_guest },
-                                                        )
-                                                    })
-                                                    .map_err(|err| {
-                                                        BusError::trapped(
-                                                            &module_name,
-                                                            err.to_string(),
-                                                        )
-                                                    }),
-                                                Ok(Err(err)) => Err(err),
-                                                Err(err) => Err(BusError::trapped(
-                                                    &module_name,
-                                                    err.to_string(),
-                                                )),
-                                            };
-                                            let _ = reply.send(res);
                                             Ok(())
                                         });
                                     }
@@ -3038,56 +2555,6 @@ mod host {
                     .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
                 rx.await.map_err(|_| {
                     BusError::new("module_cancelled", "wasm module instance call cancelled")
-                })?
-            })
-        }
-
-        fn handle_http(
-            &self,
-            bus: &Bus,
-            req: http::Request<axum::body::Body>,
-            chain_id: u64,
-            next_step: usize,
-        ) -> BoxFuture<'_, Result<http::Response<axum::body::Body>, BusError>> {
-            let sender = self.sender(bus);
-            let bus = bus.clone();
-            Box::pin(async move {
-                let (reply, rx) = tokio::sync::oneshot::channel();
-                sender
-                    .send(WasmCommand::Http {
-                        bus,
-                        req,
-                        chain_id,
-                        next_step,
-                        reply,
-                    })
-                    .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
-                rx.await.map_err(|_| {
-                    BusError::new("module_cancelled", "wasm module http handle cancelled")
-                })?
-            })
-        }
-
-        fn ws_accept(
-            &self,
-            bus: &Bus,
-            conn: ws_listener::WsConnection,
-            to_guest: mpsc::Receiver<String>,
-            from_guest: mpsc::UnboundedSender<String>,
-        ) -> BoxFuture<'_, Result<(), BusError>> {
-            let command = self.sender(bus);
-            Box::pin(async move {
-                let (reply, rx) = tokio::sync::oneshot::channel();
-                command
-                    .send(WasmCommand::WsAccept {
-                        conn,
-                        to_guest,
-                        from_guest,
-                        reply,
-                    })
-                    .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
-                rx.await.map_err(|_| {
-                    BusError::new("module_cancelled", "wasm module ws accept cancelled")
                 })?
             })
         }
@@ -3375,125 +2842,6 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.code, "not_found");
-    }
-
-    #[derive(Clone, Copy)]
-    enum TestHttpBehavior {
-        Wrap,
-        Block,
-        Core,
-    }
-
-    struct TestHttpModule {
-        name: &'static str,
-        phase: ModulePhase,
-        behavior: TestHttpBehavior,
-        calls: Arc<Mutex<Vec<String>>>,
-    }
-
-    impl BusModule for TestHttpModule {
-        fn manifest(&self) -> ModuleManifest {
-            ModuleManifest::new(self.name)
-                .with_phase(self.phase)
-                .with_accept("wasi:http/handler@0.3.0")
-        }
-
-        fn handle_http(
-            &self,
-            bus: &Bus,
-            req: http::Request<axum::body::Body>,
-            chain_id: u64,
-            next_step: usize,
-        ) -> BoxFuture<'_, Result<http::Response<axum::body::Body>, BusError>> {
-            self.calls.lock().unwrap().push(self.name.to_string());
-            let behavior = self.behavior;
-            let bus = bus.clone();
-            Box::pin(async move {
-                match behavior {
-                    TestHttpBehavior::Wrap => {
-                        let mut resp = bus.continue_http(chain_id, next_step, req).await?;
-                        resp.headers_mut()
-                            .insert("x-onion", http::HeaderValue::from_static("wrapped"));
-                        Ok(resp)
-                    }
-                    TestHttpBehavior::Block => Ok(http::Response::builder()
-                        .status(403)
-                        .body(axum::body::Body::empty())
-                        .unwrap()),
-                    TestHttpBehavior::Core => Ok(http::Response::builder()
-                        .status(200)
-                        .body(axum::body::Body::from("core"))
-                        .unwrap()),
-                }
-            })
-        }
-    }
-
-    #[tokio::test]
-    async fn an_http_onion_wraps_the_core_handler() {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let bus = Orchestrator::new()
-            .with_module(TestHttpModule {
-                name: "http-intercept",
-                phase: ModulePhase::Intercept,
-                behavior: TestHttpBehavior::Wrap,
-                calls: calls.clone(),
-            })
-            .with_module(TestHttpModule {
-                name: "http-core",
-                phase: ModulePhase::Core,
-                behavior: TestHttpBehavior::Core,
-                calls: calls.clone(),
-            })
-            .bus();
-        let resp = bus
-            .handle_http(
-                http::Request::builder()
-                    .uri("/")
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), 200);
-        assert_eq!(resp.headers()["x-onion"], "wrapped");
-        assert_eq!(
-            calls.lock().unwrap().as_slice(),
-            &["http-intercept".to_string(), "http-core".to_string()]
-        );
-    }
-
-    #[tokio::test]
-    async fn an_http_interceptor_can_short_circuit() {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let bus = Orchestrator::new()
-            .with_module(TestHttpModule {
-                name: "http-intercept",
-                phase: ModulePhase::Intercept,
-                behavior: TestHttpBehavior::Block,
-                calls: calls.clone(),
-            })
-            .with_module(TestHttpModule {
-                name: "http-core",
-                phase: ModulePhase::Core,
-                behavior: TestHttpBehavior::Core,
-                calls: calls.clone(),
-            })
-            .bus();
-        let resp = bus
-            .handle_http(
-                http::Request::builder()
-                    .uri("/blocked")
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), 403);
-        assert_eq!(
-            calls.lock().unwrap().as_slice(),
-            &["http-intercept".to_string()]
-        );
     }
 
     #[test]

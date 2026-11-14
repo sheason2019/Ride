@@ -107,7 +107,7 @@ world std-guest {
     import ride:kernel/types@0.1.0;
     import ride:kernel/sys@0.1.0;
     import ride:kernel/process@0.1.0;
-    import ride:kernel/ws@0.1.0;
+    import ride:kernel/ride-connections@0.1.0;
     import wasi:clocks/monotonic-clock@0.3.0;
     import wasi:http/types@0.3.0;
     import wasi:http/client@0.3.0;
@@ -122,8 +122,6 @@ world std-guest {
     import chat;
     import agents;
 
-    export wasi:http/handler@0.3.0;
-    export ride:kernel/ws-listener@0.1.0;
     export workspace-open;
     export prompt-ingest;
     export turn-prepare;

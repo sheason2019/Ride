@@ -17,6 +17,7 @@ interface sys {
         os: string,
         arch: string,
         machine-code: string,
+        connect-id: string,
     }
 
     env: async func() -> sys-env;
@@ -51,40 +52,25 @@ interface process {
     spawn: async func(req: spawn-request, stdin: option<stream<string>>) -> result<stream<process-event>, bus-error>;
 }
 
-/// Kernel-managed WebSocket connections. A connection is a pair of streams:
-/// the caller writes outbound text and reads inbound events; dropping the
-/// streams closes the connection. No connection registry.
-interface ws {
+/// Kernel-maintained client↔daemon links. The host owns every connection;
+/// the guest only emits and listens on a channel. `target` names a receiver
+/// as `<machine-code>@<connect-id>`; none broadcasts. `source` on an incoming
+/// message is the sender's `<machine-code>@<connect-id>`.
+interface ride-connections {
     use types.{bus-error};
 
-    variant ws-event {
-        message(string),
-        closed(option<string>),
+    record connection-message {
+        source: string,
+        value: string,
     }
 
-    connect: async func(url: string, headers: list<tuple<string, string>>, outgoing: stream<string>) -> result<stream<ws-event>, bus-error>;
-}
-
-/// Inbound WebSocket connections handed to a Wasm module by the host: the
-/// module reads the incoming text stream and returns the outgoing one. A
-/// direct host call, not an onion slice.
-interface ws-listener {
-    use types.{bus-error};
-
-    record ws-connection {
-        path: string,
-        query: string,
-        headers: list<tuple<string, string>>,
-    }
-
-    accept: async func(conn: ws-connection, incoming: stream<string>) -> result<stream<string>, bus-error>;
+    emit: async func(channel: string, target: option<string>, value: string) -> result<_, bus-error>;
+    listen: async func(channel: string) -> result<stream<connection-message>, bus-error>;
 }
 
 world kernel-module {
     import types;
     import sys;
     import process;
-    import ws;
-
-    export ws-listener;
+    import ride-connections;
 }

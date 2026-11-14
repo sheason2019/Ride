@@ -32,5 +32,4 @@ pub use wasm::{
     DangerousPermission, ModuleManifest, ModulePhase, ModuleTarget, OnionFunction, OnionInterface,
     OnionInvocation, OnionSchema, Orchestrator, PROTOCOL_VERSION, Val, WIT_DEFINITION, WasmModule,
     WasmRuntime, bindings, json_to_val, val_into_serde, val_to_json, wit_interface_matches,
-    ws_listener,
 };

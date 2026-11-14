@@ -14,6 +14,28 @@ pub struct Kept {
 
 pub const MAX_SOCKET_FRAME_BYTES: usize = 1024 * 1024 * 1024;
 
+/// A request/response frame carried over the `rpc` connection channel. The
+/// body is base64 so binary payloads (media, exports, exec) ride the same link
+/// as JSON. `id` correlates a response with its request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RpcRequest {
+    pub id: String,
+    pub method: String,
+    pub path: String,
+    pub headers: Vec<(String, String)>,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RpcResponse {
+    pub id: String,
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: String,
+}
+
+pub const RPC_CHANNEL: &str = "rpc";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Error)]
 #[error("{message}")]
 pub struct Failure {

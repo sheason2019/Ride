@@ -860,12 +860,12 @@ impl Prompts {
     pub fn events(&self, agent_id: &str) -> SseStream<SyncFrame> {
         let prompts = self.clone();
         let agent_id = agent_id.to_string();
-        self.session.live_duplex(move || {
-            let path = format!("/api/agents/{agent_id}/events");
-            match prompts.version_of(&agent_id) {
-                Some(vv) => format!("{path}?vv={vv}"),
-                None => path,
-            }
+        self.session.live_duplex("agent-events", move || {
+            let query = match prompts.version_of(&agent_id) {
+                Some(vv) => format!("vv={vv}"),
+                None => String::new(),
+            };
+            serde_json::json!({ "id": agent_id, "query": query }).to_string()
         })
     }
 
