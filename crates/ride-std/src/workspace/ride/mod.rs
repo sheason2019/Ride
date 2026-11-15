@@ -79,22 +79,3 @@ impl Ride {
         let _ = self.reloads.send(());
     }
 }
-
-#[cfg(test)]
-impl Ride {
-    pub(crate) async fn bare() -> Arc<Self> {
-        fn none(
-            _: crate::workspace::tools::Caller,
-            _: crate::workspace::conversation::History,
-        ) -> Vec<Box<dyn crate::workspace::engine::Tool>> {
-            Vec::new()
-        }
-        Self::open_at(
-            std::env::temp_dir().join(format!("ride-bare-{}", uuid::Uuid::new_v4())),
-            Default::default(),
-            |_| Arc::new(none),
-        )
-        .await
-        .unwrap()
-    }
-}

@@ -16,7 +16,7 @@ schemars = "0.8"
 jsonschema = { version = "0.28", default-features = false }
 async-stream = "0.3"
 futures = "0.3"
-tokio = { version = "1", default-features = false, features = ["sync", "macros", "time"] }
+tokio = { version = "1", default-features = false, features = ["sync", "macros"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
@@ -33,13 +33,3 @@ glob = "0.3"
 bytes = "1"
 form_urlencoded = "1"
 url = "2"
-
-# The lib tests run the engine natively (no wasm host): the runtime's timers
-# and process spawn need tokio's native reactor there, not the WIT clock.
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-tokio = { version = "1", features = ["process", "io-util", "rt"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
-
-[dev-dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
-tempfile = "3"

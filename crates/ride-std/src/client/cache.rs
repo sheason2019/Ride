@@ -134,29 +134,3 @@ fn host_dir(host: &str) -> String {
         name
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_url_names_its_directory() {
-        assert_eq!(host_dir("https://sheason.site:30005"), "sheason.site_30005");
-        assert_eq!(host_dir("http://127.0.0.1:17433/"), "127.0.0.1_17433");
-        assert_eq!(host_dir(""), "daemon");
-    }
-
-    #[test]
-    fn an_owner_is_laid_out_as_the_daemon_lays_it_out() {
-        let cache = Cache::of("https://host:1234");
-        let owner = "5a2b";
-        assert_eq!(
-            cache.row(owner, "agent.json"),
-            Path::new("/bundle/cache/host_1234/5a2b/agent.json")
-        );
-        assert_eq!(
-            cache.conversation(owner),
-            Path::new("/bundle/cache/host_1234/5a2b/conversation")
-        );
-    }
-}

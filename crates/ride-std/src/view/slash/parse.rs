@@ -81,28 +81,3 @@ pub fn parse(line: &str) -> Option<(String, &str)> {
 pub fn first_arg(args: &str) -> Option<&str> {
     args.split_whitespace().next()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_line_names_a_command_and_its_arguments() {
-        assert_eq!(parse("/New alice"), Some(("new".into(), "alice")));
-        assert_eq!(parse("  /compact"), Some(("compact".into(), "")));
-        assert_eq!(
-            parse("/review the diff\nplease"),
-            Some(("review".into(), "the diff\nplease"))
-        );
-        assert_eq!(parse("/"), None);
-        assert_eq!(parse("hello /new"), None);
-    }
-
-    #[test]
-    fn only_the_builtins_are_offered() {
-        let listed = commands();
-        let names: Vec<_> = listed.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(names, ["new", "compact", "models", "effort"]);
-        assert!(listed.iter().all(|c| c.usage.starts_with('/')));
-    }
-}

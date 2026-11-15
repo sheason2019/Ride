@@ -7,6 +7,14 @@ members = [
     "crates/ride-flutter/rust",
 ]
 resolver = "2"
+# ride-std is a wasm-only component: it is built for wasm32-wasip2 and exercised
+# through ride-kernel integration tests, never compiled natively.
+default-members = [
+    "crates/ride-kernel",
+    "crates/ride-ratatui",
+    "crates/ride-cli",
+    "crates/ride-flutter/rust",
+]
 
 [workspace.package]
 version = "0.1.0"

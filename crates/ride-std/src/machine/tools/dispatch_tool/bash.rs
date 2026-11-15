@@ -86,7 +86,11 @@ pub async fn run(
             command: shell.to_string(),
             args,
             env: Vec::new(),
-            cwd: cwd.map(|cwd| cwd.display().to_string()),
+            cwd: cwd.map(|cwd| {
+                crate::platform::fs::unmap_host_path(&cwd)
+                    .display()
+                    .to_string()
+            }),
         },
         None,
     )

@@ -402,24 +402,3 @@ pub(crate) async fn media_owner(store: &Store, id: &str) -> Result<String, RideE
     }
     Ok(owner)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_media_path_stays_under_its_owner() {
-        assert!(safe_relative("scenes/a.png").is_ok());
-        for path in ["", "/a.png", "../a.png", "scenes/../../a.png", "C:/a.png"] {
-            assert!(safe_relative(path).is_err(), "{path}");
-        }
-    }
-
-    #[test]
-    fn an_owner_is_one_plain_segment() {
-        assert!(safe_owner("01a17184-79ae-73a2-9783-91730984cdc5").is_ok());
-        for owner in ["", ".", "../a", "a/b", r"a\b", "a:b"] {
-            assert!(safe_owner(owner).is_err(), "{owner}");
-        }
-    }
-}

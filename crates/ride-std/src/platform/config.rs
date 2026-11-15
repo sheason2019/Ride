@@ -130,20 +130,3 @@ impl SettingsFile {
         Ok(file.config)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_settings_file_round_trips_and_refuses_a_foreign_file() {
-        let mut config = crate::workspace::RideConfig::default();
-        config.media.enabled = true;
-        let text = SettingsFile::of(config.clone()).to_json().unwrap();
-        assert_eq!(SettingsFile::parse(&text).unwrap(), config);
-        assert!(
-            SettingsFile::parse(r#"{"schema":1,"kind":"other","exported_at":"x","config":{}}"#)
-                .is_err()
-        );
-    }
-}

@@ -137,27 +137,3 @@ impl RidePaths {
         &self.root
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_an_http_url_with_a_host_reaches_a_daemon() {
-        assert_eq!(
-            daemon_url(" http://10.0.0.2:7878/ ").as_deref(),
-            Ok("http://10.0.0.2:7878")
-        );
-        assert!(daemon_url("https://ride.example").is_ok());
-        assert_eq!(
-            daemon_url("10.0.0.2:7878").as_deref(),
-            Ok("http://10.0.0.2:7878")
-        );
-        assert_eq!(
-            daemon_url("ride.example:443").as_deref(),
-            Ok("https://ride.example:443")
-        );
-        assert!(daemon_url("ftp://host").is_err());
-        assert!(daemon_url("").is_err());
-    }
-}

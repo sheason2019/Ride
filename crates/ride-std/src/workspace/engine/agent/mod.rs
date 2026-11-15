@@ -5,9 +5,6 @@
 
 mod step;
 mod task;
-#[cfg(test)]
-mod tests;
-
 use crate::ai::{ToolResult, Usage};
 use crate::workspace::engine::{
     AgentError, Ask, ConfigModule, EngineModule, Entry, Module, Status, View,

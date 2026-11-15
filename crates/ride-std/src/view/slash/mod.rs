@@ -39,36 +39,3 @@ pub fn catalog() -> Vec<SlashCommand> {
         ])
         .collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_daemon_commands_sit_between_help_and_reload() {
-        let names: Vec<String> = catalog().into_iter().map(|c| c.name).collect();
-        assert_eq!(
-            names,
-            [
-                "help", "new", "compact", "models", "effort", "reload", "exit"
-            ]
-        );
-    }
-
-    #[test]
-    fn the_catalog_says_which_side_answers_each_command() {
-        let scopes: Vec<CommandScope> = catalog().into_iter().map(|c| c.scope).collect();
-        assert_eq!(
-            scopes,
-            [
-                CommandScope::Local,
-                CommandScope::Agent,
-                CommandScope::Agent,
-                CommandScope::Agent,
-                CommandScope::Agent,
-                CommandScope::Local,
-                CommandScope::Local,
-            ]
-        );
-    }
-}

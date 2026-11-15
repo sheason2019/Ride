@@ -6,18 +6,12 @@
 
 use serde_json::Value;
 
-#[cfg(target_arch = "wasm32")]
 use bytes::Bytes;
-#[cfg(target_arch = "wasm32")]
 use futures::StreamExt;
-#[cfg(target_arch = "wasm32")]
 use futures::stream::BoxStream;
-#[cfg(target_arch = "wasm32")]
 use wit_bindgen::rt::async_support::{FutureReader, FutureWriter, StreamResult};
 
-#[cfg(target_arch = "wasm32")]
 use crate::wasi::http::client;
-#[cfg(target_arch = "wasm32")]
 use crate::wasi::http::types::{ErrorCode, Fields, Method, Request, Response, Scheme};
 
 /// Payload sent to the native HTTP client for one SSE request.
@@ -28,7 +22,6 @@ pub struct HttpSseRequest {
     pub body: Value,
 }
 
-#[cfg(target_arch = "wasm32")]
 const FORBIDDEN_HEADERS: &[&str] = &[
     "connection",
     "host",
@@ -41,7 +34,6 @@ const FORBIDDEN_HEADERS: &[&str] = &[
     "upgrade",
 ];
 
-#[cfg(target_arch = "wasm32")]
 fn fields(headers: &[(String, String)]) -> Result<Fields, String> {
     let fields = Fields::new();
     for (name, value) in headers {
@@ -58,7 +50,6 @@ fn fields(headers: &[(String, String)]) -> Result<Fields, String> {
     Ok(fields)
 }
 
-#[cfg(target_arch = "wasm32")]
 fn set_content_length(headers: &mut Vec<(String, String)>, length: Option<usize>) {
     headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-length"));
     if let Some(length) = length {
@@ -66,7 +57,6 @@ fn set_content_length(headers: &mut Vec<(String, String)>, length: Option<usize>
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 fn method(name: &str) -> Method {
     match name.to_ascii_lowercase().as_str() {
         "get" => Method::Get,
@@ -82,7 +72,6 @@ fn method(name: &str) -> Method {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 fn authority(url: &url::Url) -> Result<String, String> {
     let host = url.host_str().ok_or("url has no host")?;
     let host = if host.contains(':') {
@@ -96,7 +85,6 @@ fn authority(url: &url::Url) -> Result<String, String> {
     })
 }
 
-#[cfg(target_arch = "wasm32")]
 fn path_with_query(url: &url::Url) -> String {
     let path = if url.path().is_empty() {
         "/"
@@ -109,7 +97,6 @@ fn path_with_query(url: &url::Url) -> String {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 fn configure(request: &mut Request, url: &url::Url, name: &str) -> Result<(), String> {
     let scheme = match url.scheme() {
         "http" => Scheme::Http,
@@ -131,7 +118,6 @@ fn configure(request: &mut Request, url: &url::Url, name: &str) -> Result<(), St
     Ok(())
 }
 
-#[cfg(target_arch = "wasm32")]
 fn trailers() -> (
     FutureWriter<Result<Option<Fields>, ErrorCode>>,
     FutureReader<Result<Option<Fields>, ErrorCode>>,
@@ -139,13 +125,11 @@ fn trailers() -> (
     crate::wit_future::new::<Result<Option<Fields>, ErrorCode>>(|| Ok(None))
 }
 
-#[cfg(target_arch = "wasm32")]
 fn error(code: ErrorCode) -> String {
     format!("{code:?}")
 }
 
 /// Performs one request and returns its status, headers, and complete body.
-#[cfg(target_arch = "wasm32")]
 pub async fn request(
     name: &str,
     url: &str,
@@ -212,7 +196,6 @@ pub async fn request(
 }
 
 /// Streams `chunks` as a request body and returns the response status and body.
-#[cfg(target_arch = "wasm32")]
 pub async fn post_stream(
     url: &str,
     headers: &[(String, String)],
@@ -257,7 +240,6 @@ pub async fn post_stream(
 }
 
 /// Streams SSE `data:` payloads from one provider request.
-#[cfg(target_arch = "wasm32")]
 pub fn sse_stream(req: HttpSseRequest) -> BoxStream<'static, Result<String, String>> {
     Box::pin(async_stream::try_stream! {
         let url = url::Url::parse(&req.url).map_err(|err| format!("invalid url: {err}"))?;
@@ -354,121 +336,3 @@ fn sse_data(event: &[u8]) -> Option<String> {
         Some(data.join("\n"))
     }
 }
-
-/// The native test runtime speaks HTTP through reqwest, not the WIT host.
-#[cfg(not(target_arch = "wasm32"))]
-mod native {
-    use super::{HttpSseRequest, sse_boundary, sse_data};
-    use bytes::Bytes;
-    use futures::stream::BoxStream;
-    use futures::{StreamExt, TryStreamExt};
-
-    fn client() -> reqwest::Client {
-        reqwest::Client::new()
-    }
-
-    fn apply_headers(
-        mut builder: reqwest::RequestBuilder,
-        headers: &[(String, String)],
-    ) -> reqwest::RequestBuilder {
-        for (name, value) in headers {
-            builder = builder.header(name, value);
-        }
-        builder
-    }
-
-    pub async fn request(
-        name: &str,
-        url: &str,
-        headers: &[(String, String)],
-        body: Option<Vec<u8>>,
-    ) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
-        let method = reqwest::Method::from_bytes(name.as_bytes())
-            .map_err(|err| format!("invalid method: {err}"))?;
-        let mut builder = client().request(method, url);
-        builder = apply_headers(builder, headers);
-        if let Some(body) = body.filter(|body| !body.is_empty()) {
-            builder = builder.body(body);
-        }
-        let response = builder.send().await.map_err(|err| err.to_string())?;
-        let status = response.status().as_u16();
-        let out_headers = response
-            .headers()
-            .iter()
-            .map(|(name, value)| {
-                (
-                    name.as_str().to_string(),
-                    value.to_str().unwrap_or("").to_string(),
-                )
-            })
-            .collect();
-        let body = response.bytes().await.map_err(|err| err.to_string())?;
-        Ok((status, out_headers, body.to_vec()))
-    }
-
-    pub async fn post_stream(
-        url: &str,
-        headers: &[(String, String)],
-        chunks: BoxStream<'static, Result<Bytes, std::io::Error>>,
-    ) -> Result<(u16, Vec<u8>), String> {
-        let body = chunks
-            .map_ok(|chunk| chunk.to_vec())
-            .try_concat()
-            .await
-            .map_err(|err| err.to_string())?;
-        let mut builder = client().post(url);
-        builder = apply_headers(builder, headers);
-        let response = builder
-            .body(body)
-            .send()
-            .await
-            .map_err(|err| err.to_string())?;
-        let status = response.status().as_u16();
-        let body = response.bytes().await.map_err(|err| err.to_string())?;
-        Ok((status, body.to_vec()))
-    }
-
-    pub fn sse_stream(req: HttpSseRequest) -> BoxStream<'static, Result<String, String>> {
-        Box::pin(async_stream::try_stream! {
-            let mut builder = client().post(&req.url);
-            builder = apply_headers(builder, &req.headers);
-            if !req
-                .headers
-                .iter()
-                .any(|(name, _)| name.eq_ignore_ascii_case("content-type"))
-            {
-                builder = builder.header("content-type", "application/json");
-            }
-            let body = serde_json::to_vec(&req.body).map_err(|err| err.to_string())?;
-            let response = builder.body(body).send().await.map_err(|err| err.to_string())?;
-            let status = response.status().as_u16();
-            let mut stream = response.bytes_stream();
-            if !(200..300).contains(&status) {
-                let mut text = Vec::new();
-                while let Some(chunk) = stream.next().await {
-                    let chunk = chunk.map_err(|err| err.to_string())?;
-                    text.extend_from_slice(&chunk);
-                }
-                Err(format!("HTTP {status}: {}", String::from_utf8_lossy(&text)))?;
-            }
-            let mut pending = Vec::new();
-            while let Some(chunk) = stream.next().await {
-                let chunk = chunk.map_err(|err| err.to_string())?;
-                pending.extend_from_slice(&chunk);
-                while let Some((end, delimiter)) = sse_boundary(&pending) {
-                    let event = pending[..end].to_vec();
-                    pending.drain(..end + delimiter);
-                    if let Some(data) = sse_data(&event) {
-                        yield data;
-                    }
-                }
-            }
-            if let Some(data) = sse_data(&pending) {
-                yield data;
-            }
-        })
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub use native::{post_stream, request, sse_stream};

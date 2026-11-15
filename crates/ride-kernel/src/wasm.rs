@@ -30,6 +30,7 @@ pub type InstanceTask = Box<
         ) -> BoxFuture<'a, Result<Box<dyn std::any::Any + Send>, BusError>>
         + Send,
 >;
+pub use host::run_command_component;
 pub(crate) use host::wasm_executor;
 pub use host::{WasmModule, WasmRuntime, bindings};
 
@@ -1688,6 +1689,19 @@ mod host {
             let _ = std::fs::create_dir_all(&bundle_ctx.sandbox_dir);
             let _ = builder.preopened_dir(&bundle_ctx.sandbox_dir, "/bundle", FsPerms::ReadWrite);
             builder.env("RIDE_BUNDLE_DIR", "/bundle");
+            // Temp files must land under /host: the dispatch file tools read
+            // host paths, so a guest-local /tmp would be invisible to them.
+            // Point TMPDIR at the host's own temp dir through the /host mount.
+            let host_tmp = std::env::temp_dir();
+            #[cfg(windows)]
+            let guest_tmp = {
+                let raw = host_tmp.to_string_lossy().replace('\\', "/");
+                let drive = raw.chars().next().unwrap_or('C');
+                format!("/host/{}{}", drive, &raw[2..])
+            };
+            #[cfg(unix)]
+            let guest_tmp = format!("/host{}", host_tmp.display());
+            builder.env("TMPDIR", &guest_tmp);
             if bundle_ctx.allows(DangerousPermission::HostFs) {
                 #[cfg(unix)]
                 {
@@ -2232,6 +2246,191 @@ mod host {
                 .map_err(|err| err.to_string())?;
             Ok((store, instance))
         }
+    }
+
+    /// Instantiate a fresh instance and call one test-probe export. A fresh
+    /// instance per test is what isolates failures: the guest is panic=abort,
+    /// so a failing assertion kills only its own instance, not the suite.
+    async fn invoke_test_export(
+        runtime: &WasmRuntime,
+        component: &Component,
+        bundle_ctx: &BundleContext,
+        onion_schema: &OnionSchema,
+        listens: &[String],
+        bus: &Bus,
+        iface: &ComponentExportIndex,
+        export: &str,
+        params: Vec<Val>,
+    ) -> Result<Vec<Val>, String> {
+        let func_idx = component
+            .get_export_index(Some(iface), export)
+            .ok_or_else(|| format!("test-probe exports no {export}"))?;
+        let (mut store, instance) = runtime
+            .instantiate(
+                component,
+                bus.clone(),
+                bundle_ctx,
+                onion_schema,
+                listens.to_vec(),
+            )
+            .await?;
+        let instance = Arc::new(instance);
+        let outcome = store
+            .run_concurrent(async move |accessor| {
+                let func = accessor
+                    .with(|mut store| instance.get_func(&mut store, func_idx))
+                    .ok_or_else(|| wasmtime::Error::msg("export is not callable"))?;
+                let mut results: Vec<Val> = accessor.with(|store| {
+                    func.ty(store)
+                        .results()
+                        .map(|ty| placeholder_val(&ty))
+                        .collect()
+                });
+                let call = accessor.with(|mut store| {
+                    func.start_call_concurrent(&mut store, &params, &mut results)
+                })?;
+                func.finish_call_concurrent(&accessor, call).await?;
+                Ok::<_, wasmtime::Error>(results)
+            })
+            .await;
+        match outcome {
+            Ok(Ok(results)) => Ok(results),
+            Ok(Err(err)) => Err(err.to_string()),
+            Err(err) => Err(err.to_string()),
+        }
+    }
+
+    /// Host the ride-std test harness on the production wasmtime host and run
+    /// every registered test, each in its own instance. Returns the number of
+    /// failures (0 = all passed). Test-only path.
+    pub async fn run_command_component(
+        wasm_bytes: &[u8],
+        sandbox_dir: &Path,
+    ) -> Result<i32, String> {
+        let runtime = WasmRuntime::new()?;
+        let mut manifest = ModuleManifest::new("ride-std-tests");
+        manifest.emits = vec![
+            "ride:kernel/sys@0.1.0".into(),
+            "ride:kernel/process@0.1.0".into(),
+            "ride:kernel/ride-connections@0.1.0".into(),
+            "ride:std/prompt-ingest@0.1.0".into(),
+            "ride:std/turn-prepare@0.1.0".into(),
+            "ride:std/provider-request@0.1.0".into(),
+            "ride:std/tool-catalog@0.1.0".into(),
+            "ride:std/tool-execute@0.1.0".into(),
+            "ride:std/slash@0.1.0".into(),
+            "ride:std/chat@0.1.0".into(),
+            "ride:std/agents@0.1.0".into(),
+        ];
+        manifest.accepts = vec![
+            "ride:std/workspace-open@0.1.0".into(),
+            "ride:std/prompt-ingest@0.1.0".into(),
+            "ride:std/turn-prepare@0.1.0".into(),
+            "ride:std/provider-request@0.1.0".into(),
+            "ride:std/tool-catalog@0.1.0".into(),
+            "ride:std/tool-execute@0.1.0".into(),
+        ];
+        manifest.listens = vec![
+            "models".into(),
+            "agents".into(),
+            "dispatch".into(),
+            "agent-events".into(),
+            "rpc".into(),
+        ];
+        let permissions = BundlePermissions {
+            dangerous: vec![
+                DangerousPermission::HostFs,
+                DangerousPermission::HostExec,
+                DangerousPermission::HostEnv,
+                DangerousPermission::HostNet,
+            ],
+        };
+        let ctx = BundleContext::new("ride-std-tests", sandbox_dir.to_path_buf(), permissions);
+        let module = runtime.prepare_module(manifest, ctx, wasm_bytes)?;
+        let iface_name = module
+            .component
+            .component_type()
+            .exports(&runtime.engine)
+            .map(|(name, _)| name.to_string())
+            .find(|name| name.starts_with("ride:std/test-probe"))
+            .ok_or_else(|| "harness exports no test-probe".to_string())?;
+        let iface = module
+            .component
+            .get_export_index(None, &iface_name)
+            .ok_or_else(|| "harness exports no test-probe".to_string())?;
+
+        let component = module.component.clone();
+        let bundle_ctx = module.bundle_ctx.clone();
+        let onion_schema = module.onion_schema.clone();
+        let listens = module.manifest.listens.clone();
+        // Register the harness module so its onion imports (tool-catalog, ...)
+        // route back to its own exports, exactly as the production host does.
+        let bus = Orchestrator::new().with_module(module).bus();
+        let counted = invoke_test_export(
+            &runtime,
+            &component,
+            &bundle_ctx,
+            &onion_schema,
+            &listens,
+            &bus,
+            &iface,
+            "count",
+            vec![],
+        )
+        .await?;
+        let count = match counted.first() {
+            Some(Val::U32(n)) => *n,
+            _ => return Err("test-probe count did not answer".into()),
+        };
+
+        let mut failures = 0i32;
+        for i in 0..count {
+            let outcome = invoke_test_export(
+                &runtime,
+                &component,
+                &bundle_ctx,
+                &onion_schema,
+                &listens,
+                &bus,
+                &iface,
+                "run-one",
+                vec![Val::U32(i)],
+            )
+            .await;
+            let passed = matches!(
+                outcome.as_deref().map(|r| r.first()),
+                Ok(Some(Val::Result(Ok(_))))
+            );
+            if passed {
+                if let Ok(results) = &outcome {
+                    if let Some(Val::Result(Ok(name))) = results.first() {
+                        println!("ok   {name:?}");
+                    }
+                }
+            } else {
+                failures += 1;
+                let name = invoke_test_export(
+                    &runtime,
+                    &component,
+                    &bundle_ctx,
+                    &onion_schema,
+                    &listens,
+                    &bus,
+                    &iface,
+                    "name",
+                    vec![Val::U32(i)],
+                )
+                .await
+                .ok()
+                .and_then(|r| r.first().cloned())
+                .map(|v| format!("{v:?}"))
+                .unwrap_or_else(|| format!("test #{i}"));
+                let why = outcome.err().unwrap_or_else(|| "assertion failed".into());
+                println!("FAIL {name}: {why}");
+            }
+        }
+        println!("{} passed, {failures} failed", count as i32 - failures);
+        Ok(failures)
     }
 
     enum WasmCommand {

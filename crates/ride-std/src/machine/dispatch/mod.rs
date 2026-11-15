@@ -3,12 +3,7 @@
 mod dispatched;
 pub(crate) mod server;
 
-#[cfg(test)]
-mod tests;
-
 pub(crate) use dispatched::Dispatched;
-#[cfg(test)]
-pub(crate) use dispatched::parse_machine_url;
 pub(crate) use server::Attachment;
 pub use server::{Machine, Machines};
 
@@ -259,32 +254,6 @@ pub(crate) fn run(call: Call, budget: Duration) -> DispatchStream {
         }
     }
     .boxed()
-}
-
-#[cfg(test)]
-pub(crate) fn serve_feed(
-    machines: &Machines,
-    connect_id: &str,
-    machine: Option<&str>,
-    cwd: &str,
-) -> Attachment {
-    let (os, arch) = host_os_arch();
-    let (attachment, inbox) = machines.attach(connect_id, machine, cwd, &os, &arch);
-    let messages = futures::stream::unfold(inbox, |mut inbox| async move {
-        inbox.recv().await.map(|message| (message, inbox))
-    });
-    let machines = machines.clone();
-    spawn(serve(Box::pin(messages), move |task_id, mut frames| {
-        let machines = machines.clone();
-        async move {
-            while let Some(frame) = frames.next().await {
-                if machines.deliver(&task_id, frame).is_err() {
-                    break;
-                }
-            }
-        }
-    }));
-    attachment
 }
 
 pub(crate) fn serve_own_client(

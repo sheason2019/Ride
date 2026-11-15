@@ -409,19 +409,3 @@ fn retryable(err: &ApiError) -> bool {
         ApiError::Json(_) | ApiError::Io(_) => false,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_backoff_grows_then_caps() {
-        let ms = |attempt| backoff(attempt).as_millis();
-        assert_eq!(ms(1), 0);
-        assert_eq!(ms(2), 250);
-        assert_eq!(ms(3), 500);
-        assert_eq!(ms(4), 1000);
-        assert_eq!(ms(5), 2000);
-        assert_eq!(ms(20), 2000);
-    }
-}

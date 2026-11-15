@@ -36,12 +36,6 @@ pub(crate) fn bundle_host_path(path: &Path) -> PathBuf {
 /// `path` as the guest sees it: host absolute paths under `/host`, paths
 /// already inside `/host` or `/bundle` unchanged, relative paths unchanged.
 pub fn host_fs_path(path: &Path) -> PathBuf {
-    // Natively there is no guest mount: the path is already the host's own.
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        return path.to_path_buf();
-    }
-    #[cfg(target_arch = "wasm32")]
     {
         if path.starts_with(BUNDLE_ROOT) || path.starts_with(HOST_ROOT) {
             return path.to_path_buf();
@@ -103,52 +97,5 @@ pub fn unmap_host_path(path: &Path) -> PathBuf {
         PathBuf::from("/")
     } else {
         Path::new("/").join(relative)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[cfg(unix)]
-    #[test]
-    fn a_host_path_gains_the_host_mount() {
-        assert_eq!(host_fs_path(Path::new("/a/b")), Path::new("/host/a/b"));
-        assert_eq!(host_fs_path(Path::new("/")), Path::new("/host"));
-        assert_eq!(host_fs_path(Path::new("/host/a")), Path::new("/host/a"));
-        assert_eq!(host_fs_path(Path::new("/bundle/a")), Path::new("/bundle/a"));
-        assert_eq!(
-            host_fs_path(Path::new("relative/a")),
-            Path::new("relative/a")
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_guest_host_path_loses_the_virtual_prefix() {
-        assert_eq!(unmap_host_path(Path::new("/host/a/b")), Path::new("/a/b"));
-        assert_eq!(unmap_host_path(Path::new("/host")), Path::new("/"));
-        assert_eq!(
-            unmap_host_path(Path::new("/bundle/a")),
-            Path::new("/bundle/a")
-        );
-        assert_eq!(
-            unmap_host_path(Path::new("relative/a")),
-            Path::new("relative/a")
-        );
-    }
-
-    #[test]
-    fn a_bundle_path_maps_back_to_its_sandbox() {
-        let sandbox = Path::new("/home/me/.ride/bundles/ride-std/data");
-        assert_eq!(
-            map_bundle_path(Path::new("/bundle/agents/a/media"), sandbox),
-            sandbox.join("agents/a/media")
-        );
-        assert_eq!(map_bundle_path(Path::new("/bundle"), sandbox), sandbox);
-        assert_eq!(
-            map_bundle_path(Path::new("/elsewhere"), sandbox),
-            Path::new("/elsewhere")
-        );
     }
 }

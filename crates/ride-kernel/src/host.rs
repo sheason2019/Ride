@@ -1057,6 +1057,68 @@ pub fn find_ride_std_wasm(home: Option<&Path>) -> Result<Vec<u8>, String> {
     ))
 }
 
+/// Locate the ride-std lib-test harness (a wasm command component) produced by
+/// `cargo test -p ride-std --lib --target wasm32-wasip2 --no-run`, so a native
+/// runner can host it and execute the suite inside wasmtime.
+pub fn find_ride_std_test_harness() -> Result<Vec<u8>, String> {
+    if let Some(explicit) = std::env::var_os("RIDE_STD_TEST_WASM") {
+        return std::fs::read(explicit).map_err(|e| format!("RIDE_STD_TEST_WASM: {e}"));
+    }
+    let mut roots = Vec::new();
+    if let Some(dir) = std::env::var_os("CARGO_TARGET_DIR") {
+        roots.push(PathBuf::from(dir));
+    }
+    if let Some(workspace_root) = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+    {
+        roots.push(workspace_root.join("target"));
+        // In a worktree the shared target lives in the main checkout, two
+        // levels up (.worktrees/<task> -> repo root).
+        if let Some(main_root) = workspace_root.parent().and_then(Path::parent) {
+            roots.push(main_root.join("target"));
+        }
+    }
+    let mut candidates = Vec::new();
+    for root in &roots {
+        for profile in ["debug", "release"] {
+            let build_dir = root.join("wasm32-wasip2").join(profile).join("build");
+            let Ok(entries) = std::fs::read_dir(&build_dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                if !entry.file_name().to_string_lossy().starts_with("ride-std") {
+                    continue;
+                }
+                // build/ride-std/<hash>/out/ride_std-<hash>.wasm
+                let Ok(hashes) = std::fs::read_dir(entry.path()) else {
+                    continue;
+                };
+                for hash_dir in hashes.flatten() {
+                    let Ok(files) = std::fs::read_dir(hash_dir.path().join("out")) else {
+                        continue;
+                    };
+                    for file in files.flatten() {
+                        let name = file.file_name().to_string_lossy().to_string();
+                        if name.starts_with("ride_std-") && name.ends_with(".wasm") {
+                            candidates.push(file.path());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    candidates.sort_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
+    if let Some(path) = candidates.last()
+        && let Ok(bytes) = std::fs::read(path)
+    {
+        return Ok(bytes);
+    }
+    Err(format!(
+        "ride-std test harness not found (candidates: {candidates:?}); run `cargo test -p ride-std --lib --target wasm32-wasip2 --no-run` first"
+    ))
+}
+
 /// Cached process-wide bytes of `ride_std.wasm` so multiple `Daemon` and
 /// `KernelClient` Wasm instances never re-read 12 MiB from disk.
 pub fn ride_std_wasm_bytes(home: Option<&Path>) -> Result<&'static [u8], String> {
