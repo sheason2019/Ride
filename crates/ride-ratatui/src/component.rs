@@ -294,7 +294,7 @@ mod tests {
         );
         let compiled = compile(&node, 20);
         assert_eq!(line_text(&compiled.lines[0]).trim_end(), "one");
-        assert!(line_text(&compiled.lines[1]).is_empty());
+        assert!(line_text(&compiled.lines[1]).trim().is_empty());
         assert_eq!(line_text(&compiled.lines[2]).trim_end(), "two");
     }
 

@@ -1268,15 +1268,32 @@ impl KernelClient {
                 urls.push(self.upload_media(agent_id, file).await?);
             }
         }
+        let draft = MessageDraft {
+            text: text.to_string(),
+            media: urls,
+        };
         self.chat(ChatAction::Send(ChatSend {
             agent_id: agent_id.to_string(),
-            draft: MessageDraft {
-                text: text.to_string(),
-                media: urls,
-            },
+            draft: draft.clone(),
         }))
-        .await
-        .map(drop)
+        .await?;
+        // The send returns once the write rests in this client's copy: the
+        // optimistic entry rides the stream back, so wait for it to reach the
+        // replica a screen reads rather than returning before it lands.
+        let mut history = self.history();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let landed = history.borrow().as_ref().is_some_and(|replica| {
+                replica.agent_id() == Some(agent_id)
+                    && replica.inbox().iter().any(|entry| entry.text == draft.text)
+            });
+            if landed || tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            let _ =
+                tokio::time::timeout(std::time::Duration::from_millis(50), history.changed()).await;
+        }
+        Ok(())
     }
 
     pub async fn run_slash(&self, agent_id: &str, line: &str) -> Result<(), BusError> {

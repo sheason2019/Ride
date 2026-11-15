@@ -33,6 +33,10 @@ async fn socket_auth_rejects_unauthenticated_upgrades_at_host_gateway() {
         "cookie",
         HeaderValue::from_str(&format!("ride_session={token}")).expect("a header value"),
     );
+    request.headers_mut().insert(
+        "x-ride-connect-uid",
+        HeaderValue::from_static("test-machine@testconn"),
+    );
     let (socket, _) = tokio_tungstenite::connect_async(request)
         .await
         .expect("a signed-in upgrade opens");

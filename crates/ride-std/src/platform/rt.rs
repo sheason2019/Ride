@@ -74,7 +74,14 @@ pub fn spawn<F>(fut: F)
 where
     F: Future<Output = ()> + Send + 'static,
 {
-    let _ = TASK_QUEUE.0.send(Box::pin(fut));
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = TASK_QUEUE.0.send(Box::pin(fut));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        tokio::spawn(fut);
+    }
 }
 
 pub fn spawn_abortable<F>(fut: F) -> AbortGuard
@@ -90,11 +97,18 @@ where
 }
 
 pub async fn sleep(dur: Duration) {
-    let nanos = u64::try_from(dur.as_nanos()).unwrap_or(u64::MAX);
-    if nanos == 0 {
-        return;
+    #[cfg(target_arch = "wasm32")]
+    {
+        let nanos = u64::try_from(dur.as_nanos()).unwrap_or(u64::MAX);
+        if nanos == 0 {
+            return;
+        }
+        crate::wasi::clocks::monotonic_clock::wait_for(nanos).await;
     }
-    crate::wasi::clocks::monotonic_clock::wait_for(nanos).await;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        tokio::time::sleep(dur).await;
+    }
 }
 
 pub async fn timeout<F, T>(dur: Duration, fut: F) -> Result<T, ()>
@@ -113,15 +127,71 @@ pub async fn spawn_process(
     req: process::SpawnRequest,
     stdin: Option<wit_bindgen::rt::async_support::StreamReader<String>>,
 ) -> Result<BoxStream<'static, process::ProcessEvent>, String> {
-    let mut reader = process::spawn(req, stdin)
-        .await
-        .map_err(|err| err.message)?;
-    let stream = async_stream::stream! {
-        while let Some(event) = reader.next().await {
-            yield event;
+    #[cfg(target_arch = "wasm32")]
+    {
+        let mut reader = process::spawn(req, stdin)
+            .await
+            .map_err(|err| err.message)?;
+        let stream = async_stream::stream! {
+            while let Some(event) = reader.next().await {
+                yield event;
+            }
+        };
+        Ok(Box::pin(stream))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = stdin;
+        let mut cmd = tokio::process::Command::new(&req.command);
+        cmd.args(&req.args)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        for (key, value) in &req.env {
+            cmd.env(key, value);
         }
-    };
-    Ok(Box::pin(stream))
+        if let Some(cwd) = &req.cwd {
+            cmd.current_dir(cwd);
+        }
+        let mut child = cmd.spawn().map_err(|err| err.to_string())?;
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<process::ProcessEvent>();
+        if let Some(stdout) = stdout {
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                use tokio::io::{AsyncBufReadExt, BufReader};
+                let mut lines = BufReader::new(stdout).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if tx.send(process::ProcessEvent::Stdout(line)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        if let Some(stderr) = stderr {
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                use tokio::io::{AsyncBufReadExt, BufReader};
+                let mut lines = BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if tx.send(process::ProcessEvent::Stderr(line)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(tx);
+        let stream = async_stream::stream! {
+            while let Some(event) = rx.recv().await {
+                yield event;
+            }
+            let status = child.wait().await;
+            let code = status.ok().and_then(|s| s.code()).unwrap_or(-1);
+            yield process::ProcessEvent::Exit(code);
+        };
+        Ok(Box::pin(stream))
+    }
 }
 
 pub async fn refresh_host_env() {

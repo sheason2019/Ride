@@ -36,29 +36,38 @@ pub(crate) fn bundle_host_path(path: &Path) -> PathBuf {
 /// `path` as the guest sees it: host absolute paths under `/host`, paths
 /// already inside `/host` or `/bundle` unchanged, relative paths unchanged.
 pub fn host_fs_path(path: &Path) -> PathBuf {
-    if path.starts_with(BUNDLE_ROOT) || path.starts_with(HOST_ROOT) {
+    // Natively there is no guest mount: the path is already the host's own.
+    #[cfg(not(target_arch = "wasm32"))]
+    {
         return path.to_path_buf();
     }
-    if path.is_absolute() {
-        #[cfg(not(windows))]
+    #[cfg(target_arch = "wasm32")]
+    {
+        if path.starts_with(BUNDLE_ROOT) || path.starts_with(HOST_ROOT) {
+            return path.to_path_buf();
+        }
+        let raw = path.to_string_lossy();
+        let b = raw.as_bytes();
+        // A Windows drive path (`C:\…` / `C:/…`) is absolute on the host even when
+        // this guest targets wasm, where `Path` does not recognize the drive
+        // prefix. Detect it by shape, not by `cfg!(windows)`.
+        if b.len() >= 3
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && (b[2] == b'\\' || b[2] == b'/')
         {
+            let drive = char::from(b[0]).to_string();
+            let rest = raw[2..].replace('\\', "/");
+            return Path::new(HOST_ROOT)
+                .join(drive)
+                .join(rest.trim_start_matches('/'));
+        }
+        if path.is_absolute() {
             let relative = path.strip_prefix("/").unwrap_or(path);
             return Path::new(HOST_ROOT).join(relative);
         }
-        #[cfg(windows)]
-        {
-            let mut parts = path.components();
-            if let Some(std::path::Component::Prefix(prefix)) = parts.next() {
-                let drive = prefix.as_os_str().to_string_lossy();
-                let drive = drive.trim_end_matches(['\\', '/', ':']);
-                let rest: PathBuf = parts
-                    .filter(|part| !matches!(part, std::path::Component::RootDir))
-                    .collect();
-                return Path::new(HOST_ROOT).join(drive).join(rest);
-            }
-        }
+        path.to_path_buf()
     }
-    path.to_path_buf()
 }
 
 /// `path` under `/bundle` as the host really holds it: the bundle sandbox
@@ -77,16 +86,9 @@ pub fn unmap_host_path(path: &Path) -> PathBuf {
     let Ok(relative) = path.strip_prefix(HOST_ROOT) else {
         return path.to_path_buf();
     };
-    #[cfg(not(windows))]
-    {
-        return if relative.as_os_str().is_empty() {
-            PathBuf::from("/")
-        } else {
-            Path::new("/").join(relative)
-        };
-    }
-    #[cfg(windows)]
-    {
+    // The host's OS decides whether `/host/C/…` is a drive or a directory; the
+    // guest's own target (wasm) says nothing about it.
+    if crate::machine::dispatch::host_os_arch().0 == "windows" {
         let mut parts = relative.components();
         let Some(std::path::Component::Normal(drive)) = parts.next() else {
             return PathBuf::from("\\");
@@ -96,6 +98,11 @@ pub fn unmap_host_path(path: &Path) -> PathBuf {
             host.push(part);
         }
         return host;
+    }
+    if relative.as_os_str().is_empty() {
+        PathBuf::from("/")
+    } else {
+        Path::new("/").join(relative)
     }
 }
 

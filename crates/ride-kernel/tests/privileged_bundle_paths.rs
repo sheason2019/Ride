@@ -208,9 +208,26 @@ async fn privileged_bundle_reads_host_cwd_even_when_pwd_matches() {
         seen.iter().any(|text| text.contains("[package]")),
         "read returned the client's Cargo.toml: {seen:?}"
     );
+    // The shell may name the place in its own syntax (a POSIX sh under Windows
+    // reports /… for the same directory), so the directory's own name is what
+    // must match.
+    let cwd_name = cwd
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ran_in_cwd = |text: &str| {
+        let stdout = match serde_json::from_str::<Value>(text) {
+            Ok(value) => value["stdout"].as_str().unwrap_or("").to_string(),
+            Err(_) => text.to_string(),
+        };
+        stdout.contains(&cwd.display().to_string())
+            || stdout
+                .trim()
+                .trim_end_matches(['/', '\\'])
+                .ends_with(&cwd_name)
+    };
     assert!(
-        seen.iter()
-            .any(|text| text.contains(&cwd.display().to_string())),
+        seen.iter().any(|text| ran_in_cwd(text)),
         "bash ran in the client's working directory: {seen:?}"
     );
     assert!(

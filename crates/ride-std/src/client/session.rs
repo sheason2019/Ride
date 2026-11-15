@@ -73,20 +73,24 @@ impl Session {
         let pending = rpc.clone();
         crate::platform::rt::spawn(async move {
             use crate::platform::wire::{RPC_CHANNEL, RpcResponse};
-            let Ok(mut incoming) =
-                crate::ride::kernel::ride_connections::listen(RPC_CHANNEL.to_string()).await
-            else {
-                return;
-            };
-            while let Some(msg) = incoming.next().await {
-                if let Ok(resp) = serde_json::from_str::<RpcResponse>(&msg.value)
-                    && let Some(tx) = pending
-                        .waiters
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .remove(&resp.id)
-                {
-                    let _ = tx.send(resp);
+            // The link may drop and redial (a daemon takeover); keep relistening
+            // so responses keep finding their waiters on the new connection.
+            loop {
+                let Ok(mut incoming) =
+                    crate::ride::kernel::ride_connections::listen(RPC_CHANNEL.to_string()).await
+                else {
+                    return;
+                };
+                while let Some(msg) = incoming.next().await {
+                    if let Ok(resp) = serde_json::from_str::<RpcResponse>(&msg.value)
+                        && let Some(tx) = pending
+                            .waiters
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&resp.id)
+                    {
+                        let _ = tx.send(resp);
+                    }
                 }
             }
         });

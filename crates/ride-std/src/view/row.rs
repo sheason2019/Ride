@@ -54,7 +54,11 @@ pub fn draft_of(content: &[ContentBlock]) -> MessageDraft {
 
 /// A message waiting in the document's inbox, as the draft a screen lists.
 pub fn inbox_draft(entry: &crate::workspace::InboxEntry) -> MessageDraft {
-    draft_of(&entry.content)
+    let mut draft = draft_of(&entry.content);
+    if draft.text.is_empty() && !draft.media.is_empty() {
+        draft.text = "[image]".to_string();
+    }
+    draft
 }
 
 /// The draft a take-back puts back in the composer.
@@ -1129,7 +1133,12 @@ mod tests {
         let placed = shaped
             .parts
             .iter()
-            .filter(|part| text_of_part(part).contains("asset:p1"))
+            .filter_map(|part| match part {
+                ChatPart::Content(content) => Some(content.text.as_str()),
+                ChatPart::Thinking(thinking) => Some(thinking.text.as_str()),
+                _ => None,
+            })
+            .filter(|text| text.contains("asset:p1"))
             .count();
         assert_eq!(placed, 1);
     }

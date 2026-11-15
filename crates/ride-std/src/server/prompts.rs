@@ -315,6 +315,7 @@ pub(crate) async fn ws_stream(
         }
         loop {
             tokio::select! {
+                biased;
                 incoming = inbound.recv() => {
                     let Some(text) = incoming else { break };
                     let Ok(SyncFrame::Update { update }) = serde_json::from_str(&text) else {
@@ -333,6 +334,13 @@ pub(crate) async fn ws_stream(
                 }
                 Some(()) = writes.recv() => {
                     crate::platform::rt::sleep(PUSH_WINDOW).await;
+                    // The peer may have re-subscribed to another agent while
+                    // this batch was gathering; its link (and our inbound) is
+                    // then gone. Stop instead of leaking a frame the client
+                    // would misapply to the agent it watches now.
+                    if inbound.is_closed() {
+                        break;
+                    }
                     while writes.try_recv().is_ok() {}
                     let now = document.oplog_vv();
                     let Ok(bytes) = document.export(loro::ExportMode::updates(&since)) else {

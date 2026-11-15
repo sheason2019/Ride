@@ -199,6 +199,19 @@ fn client_records(client: &DaemonClient, agent_id: &str) -> Value {
                 {
                     json!({ "prompt": { "kind": "notice", "notice": "interrupted" } })
                 }
+                ride_kernel::view::PromptRole::Assistant => {
+                    let content: Vec<Value> = row
+                        .parts
+                        .iter()
+                        .filter_map(|part| match part {
+                            ride_kernel::view::ChatPart::Content(c) => {
+                                Some(json!({ "type": "text", "text": c.text }))
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    json!({ "prompt": { "kind": "provider", "role": "assistant", "content": content } })
+                }
                 _ => json!({}),
             })
             .collect(),

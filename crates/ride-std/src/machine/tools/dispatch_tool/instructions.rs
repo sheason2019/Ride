@@ -37,8 +37,7 @@ impl TypedTool for Instructions {
     fn execute(&self, _: InstructionsInput) -> BoxStream<'_, ToolEvent> {
         let cwd = self.cwd.clone();
         super::once(async move {
-            let cwd = cwd
-                .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+            let cwd = cwd.unwrap_or_else(|| PathBuf::from(crate::machine::dispatch::host_cwd()));
             let fs_cwd = crate::platform::fs::host_fs_path(&cwd);
             if !std::fs::metadata(&fs_cwd).is_ok_and(|meta| meta.is_dir()) {
                 let shown = crate::platform::fs::unmap_host_path(&fs_cwd);
@@ -166,13 +165,15 @@ mod tests {
     async fn instructions_carry_the_rules_above_and_the_skill_index() {
         let temp = tempfile::tempdir().unwrap();
         let repo = temp.path().join("repo");
-        let crate_dir = repo.join("crates/one");
+        let crate_dir = repo.join("crates").join("one");
         write(&repo.join("AGENTS.md"), "Commit as you fix.\n");
         write(&crate_dir.join("AGENTS.md"), "This crate only.\n");
-        write(
-            &crate_dir.join(".agents/skills/test/SKILL.md"),
-            "---\ndescription: A test skill\n---\n# Body\n",
-        );
+        let skill_file = crate_dir
+            .join(".agents")
+            .join("skills")
+            .join("test")
+            .join("SKILL.md");
+        write(&skill_file, "---\ndescription: A test skill\n---\n# Body\n");
         let text = answer(&Instructions {
             cwd: Some(crate_dir.clone()),
         })
@@ -191,10 +192,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains(&format!(
-                "<location>{}</location>",
-                crate_dir.join(".agents/skills/test/SKILL.md").display()
-            )),
+            text.contains(&format!("<location>{}</location>", skill_file.display())),
             "{text}"
         );
     }

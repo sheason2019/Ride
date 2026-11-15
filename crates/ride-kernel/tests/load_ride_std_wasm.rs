@@ -358,9 +358,9 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     );
     assert!(
         manifest
-            .accepts
+            .emits
             .iter()
-            .any(|route| route == "wasi:http/handler@0.3.0")
+            .any(|route| route == "ride:kernel/ride-connections@0.1.0")
     );
 
     let base_events = module.onion_schema();

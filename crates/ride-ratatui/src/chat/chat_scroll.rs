@@ -185,7 +185,7 @@ mod tests {
 
     #[test]
     fn stick_to_bottom_resets() {
-        let buf = build(&[msg(1, "a")]);
+        let buf = build(&[msg(1, "a"), msg(2, "b"), msg(3, "c")]);
         let mut s = ChatScroll::default();
         s.scroll(1, buf.total_lines(), 2, &buf, true);
         assert!(!s.is_following());

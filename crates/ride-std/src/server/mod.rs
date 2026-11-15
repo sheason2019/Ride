@@ -400,23 +400,65 @@ async fn pump_channel(channel: &'static str) {
     else {
         return;
     };
-    let mut links: std::collections::HashMap<String, tokio::sync::mpsc::UnboundedSender<String>> =
-        std::collections::HashMap::new();
+    let mut links: std::collections::HashMap<
+        String,
+        (tokio::sync::mpsc::UnboundedSender<String>, Option<String>),
+    > = std::collections::HashMap::new();
     while let Some(msg) = incoming.next().await {
         let source = msg.source.clone();
-        if let Some(tx) = links.get(&source) {
+        let parsed = serde_json::from_str::<serde_json::Value>(&msg.value).ok();
+        // A frame with a `type` is a write for the stream already serving this
+        // peer; it never opens a stream of its own.
+        let is_write = parsed
+            .as_ref()
+            .is_some_and(|value| value.get("type").is_some());
+        if is_write {
+            if let Some((tx, _)) = links.get(&source) {
+                let _ = tx.send(msg.value);
+            }
+            continue;
+        }
+        let agent_id = parsed
+            .as_ref()
+            .and_then(|value| value.get("id"))
+            .and_then(|value| value.as_str())
+            .map(str::to_string);
+        // The same peer re-subscribing to the same agent keeps the stream it
+        // already holds; only a different agent opens a new one (a client
+        // moving between agents reuses its connection uid).
+        if let Some((tx, held)) = links.get(&source)
+            && *held == agent_id
+        {
             let _ = tx.send(msg.value);
             continue;
         }
         let (in_tx, in_rx) = unbounded_channel();
-        links.insert(source.clone(), in_tx);
+        links.insert(source.clone(), (in_tx, agent_id));
         let peer = source.clone();
         let subscribe = msg.value;
         crate::platform::rt::spawn(async move {
             let mut text_stream = match serve_ws(channel, &peer, &subscribe, in_rx).await {
                 Ok(stream) => stream,
                 Err(err) if err.code == "unavailable" => futures::stream::empty().boxed(),
-                Err(_) => return,
+                Err(err) => {
+                    let failure = crate::platform::wire::Failure {
+                        code: err.code,
+                        message: err.message,
+                        status: err.status,
+                        detail: err.detail,
+                    };
+                    if let Ok(text) =
+                        serde_json::to_string(&crate::view::SyncFrame::Error { failure })
+                    {
+                        let _ = crate::ride::kernel::ride_connections::emit(
+                            channel.to_string(),
+                            Some(peer),
+                            text,
+                        )
+                        .await;
+                    }
+                    return;
+                }
             };
             while let Some(text) = text_stream.next().await {
                 if crate::ride::kernel::ride_connections::emit(

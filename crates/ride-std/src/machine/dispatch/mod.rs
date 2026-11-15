@@ -75,16 +75,20 @@ pub(crate) fn set_host_env(code: String, cwd: String, os: String, arch: String, 
 }
 
 pub(crate) fn host_cwd() -> String {
-    HOST_CWD
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
-        .or_else(|| {
-            std::env::current_dir()
-                .ok()
-                .map(|d| d.display().to_string())
-        })
-        .unwrap_or_default()
+    if let Some(cwd) = HOST_CWD.read().unwrap_or_else(|e| e.into_inner()).clone() {
+        return cwd;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::env::current_dir()
+            .ok()
+            .map(|d| d.display().to_string())
+            .unwrap_or_default()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        String::new()
+    }
 }
 
 pub(crate) fn host_os_arch() -> (String, String) {

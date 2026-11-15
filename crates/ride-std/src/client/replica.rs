@@ -857,24 +857,24 @@ impl Prompts {
 
     /// The agent's stream: the live state, the ops this copy lacks, `ready`,
     /// and a frame for every change after.
-    pub fn events(&self, agent_id: &str) -> SseStream<SyncFrame> {
-        let prompts = self.clone();
+    pub fn events(
+        &self,
+        agent_id: &str,
+        server_vv: std::sync::Arc<std::sync::Mutex<Option<loro::VersionVector>>>,
+    ) -> SseStream<SyncFrame> {
         let agent_id = agent_id.to_string();
         self.session.live_duplex("agent-events", move || {
-            let query = match prompts.version_of(&agent_id) {
+            let query = match server_vv
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .and_then(encode_vv)
+            {
                 Some(vv) => format!("vv={vv}"),
                 None => String::new(),
             };
             serde_json::json!({ "id": agent_id, "query": query }).to_string()
         })
-    }
-
-    /// The version `agent_id`'s copy stands at, as the stream names it: the
-    /// document's own, base64, or none when this client holds no copy.
-    fn version_of(&self, agent_id: &str) -> Option<String> {
-        let replicas = self.lock();
-        let replica = replicas.get(agent_id)?;
-        encode_vv(&replica.view.version_now())
     }
 
     /// Works from the copy this client holds, opening what it kept on disk

@@ -210,7 +210,7 @@ async fn a_call_that_is_still_running_prints_into_the_document() {
     let home = tempfile::tempdir().unwrap();
     let stub = Stub {
         replies: Arc::new(AtomicUsize::new(0)),
-        home: home.path().to_path_buf(),
+        home: ride_kernel::RidePaths::new(home.path()).bundle_sandbox("ride-std"),
     };
     let app = Router::new()
         .route("/chat/completions", post(completions))

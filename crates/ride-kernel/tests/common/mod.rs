@@ -50,19 +50,35 @@ async fn live_doc(home: &Path, url: &str, agent_id: &str) -> Option<loro::LoroDo
     let token = ClientCredential::key(&paths).ok()?.token().ok()?;
     let ws = url.replacen("http", "ws", 1);
     let ws_url = format!("{ws}/api/agents/{agent_id}/events");
-    let headers = [(
-        "Cookie".to_string(),
-        format!("{}={token}", ride_kernel::SESSION_COOKIE),
-    )];
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let uid = format!(
+        "live-test@{agent_id}-{}",
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    );
+    let headers = [
+        (
+            "Cookie".to_string(),
+            format!("{}={token}", ride_kernel::SESSION_COOKIE),
+        ),
+        ("x-ride-connect-uid".to_string(), uid.clone()),
+    ];
     let doc = loro::LoroDoc::new();
     tokio::time::timeout(Duration::from_secs(5), async {
-        let (mut frames, _outbound) = ClientSocket::new()
+        let (mut frames, outbound) = ClientSocket::new()
             .connect_ws(&ws_url, &headers)
             .await
             .ok()?;
+        let subscribe = serde_json::json!({ "id": agent_id, "query": "" }).to_string();
+        let frame = serde_json::json!({
+            "channel": "agent-events",
+            "source": uid,
+            "value": subscribe,
+        });
+        let _ = outbound.send(frame.to_string()).await;
         loop {
             let text = frames.next().await?.ok()?;
-            let frame: Value = serde_json::from_str(&text).ok()?;
+            let outer: Value = serde_json::from_str(&text).ok()?;
+            let frame: Value = serde_json::from_str(outer["value"].as_str()?).ok()?;
             match frame["type"].as_str() {
                 Some("update") => {
                     let bytes = base64::engine::general_purpose::STANDARD

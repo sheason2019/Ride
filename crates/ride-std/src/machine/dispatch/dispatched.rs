@@ -292,8 +292,20 @@ mod tests {
         .unwrap();
         let text = serde_json::to_string(&answer).unwrap();
         // The tool runs on the test host's own shell at the URL's directory:
-        // the connection serves the call here.
-        assert!(text.contains(&work.display().to_string()), "{text}");
+        // the connection serves the call here. The shell may name the place
+        // in its own syntax (a POSIX sh under Windows reports /tmp/… for the
+        // same directory), so the directory's own name is what must match.
+        let outcome: serde_json::Value = serde_json::from_str(
+            &serde_json::from_str::<serde_json::Value>(&text).unwrap()[0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        let stdout = outcome["stdout"].as_str().unwrap_or("");
+        assert!(
+            stdout.trim_end_matches(['/', '\\']).ends_with("work"),
+            "{text}"
+        );
     }
 
     /// A URL with no path runs where that connection already works, which is

@@ -119,48 +119,29 @@ fn commands(dir: &Path) -> (Marks, String, String, String) {
     };
     let writes = |pid: &Path, marker: &Path, text: &str| {
         let (pid, marker) = (pid.display(), marker.display());
-        if cfg!(windows) {
-            format!(
-                "[IO.File]::WriteAllText('{pid}', \"$PID\"); \
-                 [IO.File]::WriteAllText('{marker}', '{text}')"
-            )
+        // The dispatched shell is sh on every platform. On Windows it is
+        // git-bash, whose `$$` is an MSYS2 pid the platform's process listing
+        // cannot see; read the Windows pid the shell itself holds instead.
+        let pid_write = if cfg!(windows) {
+            format!("read wp < /proc/self/winpid; echo $wp > '{pid}'")
         } else {
-            format!("echo $$ > '{pid}'; echo {text} > '{marker}'")
-        }
+            format!("echo $$ > '{pid}'")
+        };
+        format!("{pid_write}; echo {text} > '{marker}'")
     };
     let long = format!(
         "{}; {}; {}",
         writes(&marks.worker_pid, &marks.worker_started, "started"),
-        if cfg!(windows) {
-            "Write-Output 'started'"
-        } else {
-            "echo started"
-        },
-        if cfg!(windows) {
-            format!("Start-Sleep -Seconds {LONG_SLEEP}")
-        } else {
-            format!("sleep {LONG_SLEEP}")
-        },
+        "echo started",
+        format!("sleep {LONG_SLEEP}"),
     );
     let noise_before = format!(
         "{}; {}; {}",
         writes(&marks.noise_pid, &marks.noise_started, "before"),
-        if cfg!(windows) {
-            "Write-Output 'before ok'"
-        } else {
-            "echo before ok"
-        },
-        if cfg!(windows) {
-            format!("Start-Sleep -Seconds {NOISE_SLEEP}")
-        } else {
-            format!("sleep {NOISE_SLEEP}")
-        },
+        "echo before ok",
+        format!("sleep {NOISE_SLEEP}"),
     );
-    let noise_after = if cfg!(windows) {
-        "Write-Output 'after ok'".to_string()
-    } else {
-        "echo after ok".to_string()
-    };
+    let noise_after = "echo after ok".to_string();
     (marks, long, noise_before, noise_after)
 }
 
@@ -217,7 +198,14 @@ fn route(stub: &Stub, seen: &mut Seen, mark: &str, tools: Vec<String>) -> Reply 
                 .into_iter()
                 .flatten()
                 .filter_map(|machine| machine["machine"].as_str())
-                .find(|url| url.ends_with(&format!(":{}", stub.home.display())))
+                .find(|url| {
+                    url.ends_with(&format!(
+                        ":{}",
+                        RidePaths::new(stub.home.as_path())
+                            .bundle_sandbox("ride-std")
+                            .display()
+                    ))
+                })
         {
             seen.server = Some(url.to_string());
         }
@@ -412,7 +400,11 @@ fn pid_at(path: &Path) -> Option<u32> {
 /// The id of agent `name` among `parent`'s sub-agents, from the workspace on
 /// disk.
 fn sub_agent_id(home: &Path, parent: &str, name: &str) -> Option<String> {
-    let sub_agents = home.join("agents").join(parent).join("sub-agent");
+    let sub_agents = RidePaths::new(home)
+        .bundle_sandbox("ride-std")
+        .join("agents")
+        .join(parent)
+        .join("sub-agent");
     let rows = std::fs::read_dir(sub_agents).ok()?;
     rows.flatten()
         .map(|row| row.path().join("agent.json"))

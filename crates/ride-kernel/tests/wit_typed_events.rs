@@ -187,16 +187,22 @@ async fn undeclared_event_imports_and_missing_exports_are_rejected() {
 async fn boot_scans_and_mounts_external_wat_bundles() {
     let home = tempfile::tempdir().unwrap();
     let paths = RidePaths::new(home.path());
-    for (dir, name, phase, wat) in [
-        ("01-intercept", "intercept", "intercept", TYPES_WAT),
-        ("02-core", "core", "core", EXTENSION_WAT),
+    for (dir, name, phase, wat, emits) in [
+        (
+            "01-intercept",
+            "intercept",
+            "intercept",
+            TYPES_WAT,
+            "\"emits\":[\"test:events/counter@0.1.0\"],",
+        ),
+        ("02-core", "core", "core", EXTENSION_WAT, ""),
     ] {
         let bundle = paths.root().join("bundles").join(dir);
         std::fs::create_dir_all(&bundle).unwrap();
         std::fs::write(
             bundle.join("bundle.json"),
             format!(
-                r#"{{"name":"{name}","version":"0.1.0","protocol":"0.1.0","modules":[{{"name":"{name}","target":"kernel","wasm":"module.wat","phase":"{phase}","accepts":["test:events/counter@0.1.0"]}}]}}"#
+                r#"{{"name":"{name}","version":"0.1.0","protocol":"0.1.0","modules":[{{"name":"{name}","target":"kernel","wasm":"module.wat","phase":"{phase}",{emits}"accepts":["test:events/counter@0.1.0"]}}]}}"#
             ),
         )
         .unwrap();

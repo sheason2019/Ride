@@ -13,7 +13,7 @@ fn write_bundle(dir: &Path, name: &str, permissions: &str, modules: &[(&str, &st
         .iter()
         .map(|(module, accepts)| {
             format!(
-                r#"{{"name":"{module}","target":"kernel","wasm":"ride_std.wasm","phase":"core","emits":["ride:kernel/sys@0.1.0","ride:kernel/process@0.1.0","ride:kernel/config-store@0.1.0","ride:kernel/ws@0.1.0","ride:std/turn-prepare@0.1.0","ride:std/provider-request@0.1.0","ride:std/tool-catalog@0.1.0","ride:std/tool-execute@0.1.0","ride:std/prompt-ingest@0.1.0","ride:std/slash@0.1.0","ride:std/chat@0.1.0","ride:std/agents@0.1.0"],"accepts":{accepts}}}"#
+                r#"{{"name":"{module}","target":"kernel","wasm":"ride_std.wasm","phase":"core","emits":["ride:kernel/sys@0.1.0","ride:kernel/process@0.1.0","ride:kernel/ride-connections@0.1.0","ride:std/turn-prepare@0.1.0","ride:std/provider-request@0.1.0","ride:std/tool-catalog@0.1.0","ride:std/tool-execute@0.1.0","ride:std/prompt-ingest@0.1.0","ride:std/slash@0.1.0","ride:std/chat@0.1.0","ride:std/agents@0.1.0"],"accepts":{accepts}}}"#
             )
         })
         .collect();

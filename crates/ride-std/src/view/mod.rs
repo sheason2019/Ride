@@ -17,4 +17,10 @@ pub enum SyncFrame {
     /// version the sender's document stands at, so the other end can send
     /// back what this one lacks.
     Ready { vv: String },
+    /// The stream could not be served: the refusal the opening would have
+    /// answered with, carried as a frame so the reader hears it instead of
+    /// watching the stream go quiet.
+    Error {
+        failure: crate::platform::wire::Failure,
+    },
 }

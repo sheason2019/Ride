@@ -219,7 +219,7 @@ impl TypedTool for Read {
     type Input = ReadInput;
 
     fn execute(&self, input: ReadInput) -> BoxStream<'_, ToolEvent> {
-        let cwd = self.cwd.clone();
+        let cwd = self.cwd.as_deref().map(host_fs_path);
         once(async move {
             let mut input = input;
             let resolved = files::resolve(cwd.as_deref(), &input.path)?;
@@ -260,7 +260,7 @@ impl TypedTool for Write {
     type Input = WriteInput;
 
     fn execute(&self, input: WriteInput) -> BoxStream<'_, ToolEvent> {
-        let cwd = self.cwd.clone();
+        let cwd = self.cwd.as_deref().map(host_fs_path);
         once(async move {
             let mut input = input;
             input.path = host_fs_path(&files::resolve(cwd.as_deref(), &input.path)?)
@@ -281,7 +281,7 @@ impl TypedTool for Edit {
     type Input = EditInput;
 
     fn execute(&self, input: EditInput) -> BoxStream<'_, ToolEvent> {
-        let cwd = self.cwd.clone();
+        let cwd = self.cwd.as_deref().map(host_fs_path);
         once(async move {
             let mut input = input;
             input.path = host_fs_path(&files::resolve(cwd.as_deref(), &input.path)?)
@@ -302,7 +302,7 @@ impl TypedTool for Grep {
     type Input = GrepInput;
 
     fn execute(&self, input: GrepInput) -> BoxStream<'_, ToolEvent> {
-        let cwd = self.cwd.clone();
+        let cwd = self.cwd.as_deref().map(host_fs_path);
         once(async move {
             let mut input = input;
             let root = input.path.as_deref().unwrap_or(".");
@@ -327,7 +327,7 @@ impl TypedTool for Glob {
     type Input = GlobInput;
 
     fn execute(&self, input: GlobInput) -> BoxStream<'_, ToolEvent> {
-        let cwd = self.cwd.clone();
+        let cwd = self.cwd.as_deref().map(host_fs_path);
         once(async move {
             let mut input = input;
             let root = input.path.as_deref().unwrap_or(".");

@@ -852,7 +852,7 @@ fn handle_action(app: &mut App, act: ActionResult) {
             if app.session.as_ref().map(SessionInfo::id) == Some(session_id.as_str())
                 && let Err(err) = result
             {
-                app.set_client_error(format!("interrupt failed: {err}"));
+                app.set_client_error(format!("interrupt failed: {}", err.message));
             }
         }
         ActionResult::Withdrew { session_id, result } => {
@@ -1007,7 +1007,7 @@ async fn resolve_session(
 fn handle_slashed(app: &mut App, result: Result<(), BusError>) {
     match result {
         Ok(()) => app.last_error = None,
-        Err(err) => app.set_client_error(err),
+        Err(err) => app.set_client_error(&err.message),
     }
 }
 

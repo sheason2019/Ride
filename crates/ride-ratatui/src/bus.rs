@@ -259,7 +259,7 @@ mod tests {
         {
             ClientEvent::Action(ActionResult::Interrupt {
                 result: Err(err), ..
-            }) => assert_eq!(err.to_string(), "boom"),
+            }) => assert_eq!(err.message, "boom"),
             _ => panic!("unexpected event"),
         }
     }

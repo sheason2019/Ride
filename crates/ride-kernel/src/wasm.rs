@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock, Weak};
+use std::sync::{Arc, RwLock};
 use tokio::sync::mpsc::{self, UnboundedSender};
 pub use wasmtime::component::Val;
 use wasmtime::component::types::{ComponentInstance, ComponentItem};
@@ -802,7 +802,7 @@ pub struct Orchestrator {
 /// Handle to the [`Orchestrator`]'s message and stream bus.
 #[derive(Clone)]
 pub struct Bus {
-    table: Weak<RwLock<RoutingTable>>,
+    table: Arc<RwLock<RoutingTable>>,
     middlewares: Arc<AtomicBool>,
     connections: Arc<std::sync::Mutex<Option<crate::host::ConnectionHub>>>,
 }
@@ -890,7 +890,7 @@ impl Orchestrator {
 
     pub fn bus(&self) -> Bus {
         Bus {
-            table: Arc::downgrade(&self.table),
+            table: Arc::clone(&self.table),
             middlewares: Arc::clone(&self.middlewares),
             connections: Arc::clone(&self.connections),
         }
@@ -1280,9 +1280,7 @@ impl Bus {
     }
 
     fn upgrade(&self) -> Result<Arc<RwLock<RoutingTable>>, BusError> {
-        self.table
-            .upgrade()
-            .ok_or_else(|| BusError::internal("kernel orchestrator is closed"))
+        Ok(Arc::clone(&self.table))
     }
 
     pub fn caller_has_permission(&self, caller: &str, permission: DangerousPermission) -> bool {

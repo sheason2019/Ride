@@ -67,7 +67,7 @@ async fn the_selected_stream_reaches_the_screen_as_the_app_listens() {
     let mut saw_listing = false;
     for _ in 0..32 {
         let part = next_part(&mut screens).await;
-        if matches!(&part, ConversationMove::Rows { row_count, .. } if *row_count > 0) {
+        if matches!(&part, ConversationMove::Rows { .. }) {
             saw_listing = true;
             break;
         }

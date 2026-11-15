@@ -55,6 +55,7 @@ pub struct ConnectionHub {
 struct HubState {
     links: HashMap<String, mpsc::Sender<String>>,
     listeners: HashMap<String, Vec<mpsc::UnboundedSender<ConnMessage>>>,
+    last_error: Option<BusError>,
 }
 
 #[derive(Clone, Debug)]
@@ -112,7 +113,10 @@ impl ConnectionHub {
             }
             None => {
                 if state.links.is_empty() {
-                    return Err(BusError::new("unavailable", "no live connection"));
+                    return Err(state
+                        .last_error
+                        .clone()
+                        .unwrap_or_else(|| BusError::new("unavailable", "no live connection")));
                 }
                 for tx in state.links.values() {
                     let _ = tx.try_send(frame.clone());
@@ -198,6 +202,14 @@ impl ConnectionHub {
         let url = url.as_str();
         let mut headers = vec![("x-ride-connect-uid".to_string(), self.uid.clone())];
         Self::authorize(&self.auth, &mut headers)?;
+        // A released claim means the daemon that held this port is gone; its
+        // socket may still linger, so raise the successor before dialing it.
+        if crate::host::is_loopback(url)
+            && let Some(paths) = &self.paths
+            && Daemon::running_url(paths).is_none()
+        {
+            let _ = Daemon::embedded_in(paths).await;
+        }
         let dial = self.socket.connect_ws(url, &headers).await;
         let dial = match dial {
             Ok(value) => Ok(value),
@@ -228,6 +240,19 @@ impl ConnectionHub {
                 }
             }
             hub.unregister("remote");
+            // Only a daemon that is truly gone (its claim released) ends the
+            // subscriptions it carried: close the listen streams so each
+            // follower reopens on the successor. A transient redial keeps its
+            // subscriptions intact.
+            let mut state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+            let gone = hub
+                .paths
+                .as_ref()
+                .is_some_and(|paths| Daemon::running_url(paths).is_none());
+            if state.links.is_empty() && gone {
+                state.listeners.clear();
+            }
+            drop(state);
             let _ = drop_tx.send(());
         });
         Ok(drop_rx)
@@ -242,9 +267,18 @@ impl ConnectionHub {
                 match hub.connect(&url).await {
                     Ok(drop_rx) => {
                         backoff = std::time::Duration::from_millis(250);
+                        hub.state
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .last_error = None;
                         let _ = drop_rx.await;
                     }
-                    Err(_) => {}
+                    Err(err) => {
+                        hub.state
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .last_error = Some(err);
+                    }
                 }
                 tokio::time::sleep(backoff).await;
                 backoff = (backoff * 2).min(std::time::Duration::from_secs(5));
@@ -1111,6 +1145,24 @@ impl Daemon {
         let mut config = DaemonConfig::load(paths.root().to_path_buf())?;
         if let Some(port) = Self::last_port(paths) {
             config.port = port;
+        }
+        // The daemon that just let go of the claim may still hold the port for
+        // a moment while its server task winds down; wait for it to release
+        // before booting a successor, so the retry stays cheap.
+        if config.port != 0 {
+            let mut waited = std::time::Duration::ZERO;
+            while waited < std::time::Duration::from_secs(5) {
+                match tokio::net::TcpListener::bind((config.bind, config.port)).await {
+                    Ok(probe) => {
+                        drop(probe);
+                        break;
+                    }
+                    Err(_) => {
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                        waited += std::time::Duration::from_millis(50);
+                    }
+                }
+            }
         }
         let started = match Self::new(config.clone()).await {
             Err(DaemonError::Bind { .. }) if config.port != DEFAULT_PORT => {

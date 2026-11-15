@@ -13,3 +13,4 @@ graphify-out/
 
 # Android build output: the APK is delivered, not committed.
 crates/ride-flutter/android/build/
+*.log

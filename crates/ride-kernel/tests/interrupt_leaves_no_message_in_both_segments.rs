@@ -105,7 +105,7 @@ fn user_words(records: &Value) -> Vec<String> {
         .filter_map(|record| {
             let prompt = &record["prompt"];
             (prompt["kind"] == json!("provider") && prompt["role"] == json!("user"))
-                .then(|| words(&record["blocks"]))
+                .then(|| words(&prompt["content"]))
         })
         .collect()
 }

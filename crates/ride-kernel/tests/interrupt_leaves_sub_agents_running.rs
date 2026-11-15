@@ -105,7 +105,11 @@ fn sub_agent_call() -> String {
 /// its row names it and the id is all this is for: what the test asserts about
 /// the sub-agent it then asks the daemon itself.
 fn sub_agent_id(home: &Path, parent: &str, name: &str) -> Option<String> {
-    let sub_agents = home.join("agents").join(parent).join("sub-agent");
+    let sub_agents = RidePaths::new(home)
+        .bundle_sandbox("ride-std")
+        .join("agents")
+        .join(parent)
+        .join("sub-agent");
     let rows = std::fs::read_dir(sub_agents).ok()?;
     rows.flatten()
         .map(|row| row.path().join("agent.json"))

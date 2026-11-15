@@ -147,6 +147,9 @@ impl DaemonClient {
     }
 
     pub fn select(&self, agent_id: &str) {
+        if lock(&self.running.state.selected).as_deref() == Some(agent_id) {
+            return;
+        }
         self.running.state.select(Some(agent_id));
         let state = self.running.state.clone();
         let prompts = self.prompts.clone();
@@ -215,7 +218,7 @@ struct State {
     selected: Mutex<Option<String>>,
     screens: Mutex<Option<mpsc::UnboundedSender<Part>>>,
     sent: Mutex<Sent>,
-    server_vv: Mutex<Option<loro::VersionVector>>,
+    server_vv: std::sync::Arc<Mutex<Option<loro::VersionVector>>>,
     cache: Option<Cache>,
 }
 
@@ -236,7 +239,7 @@ impl Default for State {
             selected: Mutex::new(None),
             screens: Mutex::new(None),
             sent: Mutex::new(Sent::default()),
-            server_vv: Mutex::new(None),
+            server_vv: std::sync::Arc::new(Mutex::new(None)),
             cache: None,
         }
     }
@@ -248,7 +251,7 @@ impl State {
         *selected = agent_id.map(str::to_string);
         self.history.send_replace(None);
         *lock(&self.sent) = Sent::default();
-        *lock(&self.server_vv) = None;
+        *self.server_vv.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.set_error(|e| &mut e.agent, None);
     }
 
@@ -325,7 +328,12 @@ impl State {
         if lock(&self.selected).as_deref() != Some(agent_id) {
             return;
         }
-        let from = lock(&self.server_vv).clone().unwrap_or_default();
+        let from = self
+            .server_vv
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or_default();
         let Some(bytes) = prompts.delta_since(agent_id, &from).await else {
             return;
         };
@@ -335,7 +343,7 @@ impl State {
         if prompts.write_update(&bytes).await
             && let Some(view) = prompts.view_of(agent_id)
         {
-            *lock(&self.server_vv) = Some(view.version_now());
+            *self.server_vv.lock().unwrap_or_else(|e| e.into_inner()) = Some(view.version_now());
         }
     }
 
@@ -364,7 +372,10 @@ impl State {
         match frame {
             SyncFrame::Update { update } => {
                 match prompts.apply_update(agent_id, &update).await {
-                    Ok(landed) => lock(&state.server_vv)
+                    Ok(landed) => state
+                        .server_vv
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
                         .get_or_insert_with(loro::VersionVector::new)
                         .merge(&landed),
                     Err(err) => {
@@ -384,12 +395,15 @@ impl State {
                     let _ = prompts.attach(agent_id, &empty).await;
                 }
                 if let Some(decoded) = Prompts::decode_vv(&vv) {
-                    *lock(&state.server_vv) = Some(decoded);
+                    *state.server_vv.lock().unwrap_or_else(|e| e.into_inner()) = Some(decoded);
                 }
                 state.set_error(|e| &mut e.agent, None);
                 state.land(agent_id, prompts);
                 state.publish_moved(agent_id, Some(listing_len(&state)), None);
                 state.push(agent_id, prompts).await;
+            }
+            SyncFrame::Error { failure } => {
+                state.agent_stream_broke(agent_id, ApiError::from(failure));
             }
         }
     }
@@ -557,10 +571,17 @@ async fn follow(
     loop {
         tokio::select! {
             Some(agent_id) = selected.recv() => {
-                watched = agent_id.map(|id| {
-                    let steps = domains.prompts.events(&id);
-                    (id, steps)
-                });
+                let unchanged = match (&watched, &agent_id) {
+                    (Some((id, _)), Some(new)) => id == new,
+                    (None, None) => true,
+                    _ => false,
+                };
+                if !unchanged {
+                    watched = agent_id.map(|id| {
+                        let steps = domains.prompts.events(&id, state.server_vv.clone());
+                        (id, steps)
+                    });
+                }
             }
             Some(change) = changes.next() => match change {
                 Ok(change) => state.apply_change(&change),
@@ -582,7 +603,7 @@ async fn follow(
                         sleep(REOPEN).await;
                         if lock(&state.selected).as_deref() == Some(agent_id.as_str()) {
                             watched =
-                                Some((agent_id.clone(), domains.prompts.events(&agent_id)));
+                                Some((agent_id.clone(), domains.prompts.events(&agent_id, state.server_vv.clone())));
                         }
                     }
                 }
@@ -593,7 +614,7 @@ async fn follow(
             _ = resync.changed() => {
                 if let Some((agent_id, _)) = watched.take() {
                     if lock(&state.selected).as_deref() == Some(agent_id.as_str()) {
-                        watched = Some((agent_id.clone(), domains.prompts.events(&agent_id)));
+                        watched = Some((agent_id.clone(), domains.prompts.events(&agent_id, state.server_vv.clone())));
                     }
                 }
             },

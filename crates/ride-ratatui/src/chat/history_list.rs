@@ -879,11 +879,18 @@ pub(crate) mod fixtures {
                 },
             )]
         } else if role == ride_kernel::view::PromptRole::Assistant {
+            let call_ids: Vec<&str> = prompt["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|block| block["type"].as_str() == Some("tool_call"))
+                .filter_map(|block| block["id"].as_str())
+                .collect();
             let answer = records.iter().find(|other| {
                 other["prompt"]["role"] == "tool_result"
-                    && other["id"]
+                    && other["prompt"]["tool_use_id"]
                         .as_str()
-                        .is_some_and(|_| other["prompt"]["content"] == prompt["content"])
+                        .is_some_and(|id| call_ids.contains(&id))
             });
             content_parts(prompt, answer)
         } else {
@@ -1089,6 +1096,7 @@ mod tests {
             "cut": false,
         });
         let mut result = record(2, provider("tool_result", text(&outcome.to_string())));
+        result["prompt"]["tool_use_id"] = json!("toolu_1");
         result["state"] = json!(state);
         result
     }
