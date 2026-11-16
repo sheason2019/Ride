@@ -4062,6 +4062,19 @@ mod tests {
         WASM.get_or_init(build_listener_wasm).as_deref()
     }
 
+    /// Say why the two cross-store tests will not run. This writes to the real
+    /// stderr rather than `eprintln!`: libtest captures the print macros, which
+    /// would leave a skipped test looking like an ordinary pass. A skip here
+    /// means the borrow path went unexercised, and that must be visible.
+    fn announce_skip(reason: String) {
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stderr(),
+            "\nSKIPPED a_real_component_listener_*: {reason}\n\
+             the cross-store borrow<context> path was NOT exercised by this run\n"
+        );
+    }
+
     fn fixture_dir() -> std::path::PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/network-listener")
     }
@@ -4096,18 +4109,15 @@ mod tests {
             match output {
                 Ok(output) if output.status.success() => {}
                 Ok(output) => {
-                    println!(
-                        "skipping the network listener tests: building {} failed\n{}",
+                    announce_skip(format!(
+                        "building {} failed\n{}",
                         dir.display(),
                         String::from_utf8_lossy(&output.stderr)
-                    );
+                    ));
                     return None;
                 }
                 Err(err) => {
-                    println!(
-                        "skipping the network listener tests: could not run cargo for {}: {err}",
-                        dir.display()
-                    );
+                    announce_skip(format!("could not run cargo for {}: {err}", dir.display()));
                     return None;
                 }
             }
@@ -4115,10 +4125,7 @@ mod tests {
         match std::fs::read(&artifact) {
             Ok(bytes) => Some(bytes),
             Err(err) => {
-                println!(
-                    "skipping the network listener tests: {} is unreadable: {err}",
-                    artifact.display()
-                );
+                announce_skip(format!("{} is unreadable: {err}", artifact.display()));
                 None
             }
         }
