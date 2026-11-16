@@ -25,10 +25,10 @@ fn main() {
         return;
     };
     println!("cargo:rerun-if-changed={}", component.display());
-    println!(
-        "cargo:warning=embedding {} into the binary",
-        component.display()
-    );
+    // A note, not a warning: embedding is what should happen. The warning is
+    // kept for the build that has no component, where the binary really does
+    // need one beside it at runtime.
+    println!("embedding {} into the binary", component.display());
 
     let wasm = std::fs::read(&component).expect("the component reads");
     let gzipped = gzip(&wasm);
