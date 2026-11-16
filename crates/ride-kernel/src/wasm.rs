@@ -15,7 +15,7 @@ use std::sync::{Arc, RwLock};
 use tokio::sync::mpsc::{self, UnboundedSender};
 pub use wasmtime::component::Val;
 use wasmtime::component::types::{ComponentInstance, ComponentItem};
-use wasmtime::component::{Component, ComponentExportIndex, Type};
+use wasmtime::component::{Component, ComponentExportIndex, Resource, ResourceAny, Type};
 
 pub use bindings::ride::kernel::{process, ride_connections, sys};
 pub(crate) use host::ChannelConsumer;
@@ -168,6 +168,12 @@ impl ModuleManifest {
         S: Into<String>,
     {
         self.accepts.extend(patterns.into_iter().map(Into::into));
+        self
+    }
+
+    /// Declare one network channel this module listens on.
+    pub fn with_listen(mut self, channel: impl Into<String>) -> Self {
+        self.listens.push(channel.into());
         self
     }
 }
@@ -667,6 +673,21 @@ pub trait BusModule: Send + Sync + 'static {
         Box::pin(async { Err(BusError::internal("module does not export onion functions")) })
     }
 
+    /// Call this module's `handle(channel, ctx)` listener entry point.
+    fn invoke_listener(
+        &self,
+        bus: &Bus,
+        invocation: ListenerInvocation,
+    ) -> BoxFuture<'_, Result<(), String>> {
+        let _ = (bus, invocation);
+        Box::pin(async {
+            Err(format!(
+                "module `{}` does not export a network listener",
+                self.manifest().name
+            ))
+        })
+    }
+
     fn run_instance(
         &self,
         bus: &Bus,
@@ -792,12 +813,171 @@ struct RoutingTable {
     next_onion_id: u64,
 }
 
+/// The WIT interface a module implements to hear a channel.
+pub const NETWORK_LISTENER_IFACE: &str = "ride:kernel/ride-network-guest@0.1.0";
+
+/// The host-side meaning of a `context` handle: one chain's keyed bytes.
+///
+/// The bytes live in [`NetworkHub`], not in a store's `ResourceTable`, because
+/// every listener sits in its own store. A `borrow` carries only the handle's
+/// representation, so this type is a marker whose `rep` is the chain id.
+pub struct NetworkContext;
+
+/// The answer a listener gets when it calls `next` after its chain returned.
+const CHAIN_FINISHED: &str = "the chain this context belongs to has already finished";
+
+struct NetworkChain {
+    channel: String,
+    kv: HashMap<String, Vec<u8>>,
+    /// The listeners this chain visits, in visit order.
+    steps: Vec<Arc<dyn BusModule>>,
+    /// How far down `steps` the chain has already travelled.
+    cursor: usize,
+    /// Set once `emit` returns: the chain is over, so a listener still holding
+    /// a borrow of it must be told so rather than silently walk nothing.
+    retired: bool,
+}
+
+/// Every live chain, keyed by the representation carried in its `context`
+/// handle. Chains are per-emit: two concurrent chains share nothing.
+#[derive(Default)]
+struct NetworkHub {
+    chains: std::sync::Mutex<HashMap<u64, NetworkChain>>,
+    next_id: std::sync::atomic::AtomicU64,
+}
+
+impl NetworkHub {
+    fn open(&self) -> u64 {
+        let id = self
+            .next_id
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+            + 1;
+        self.chains
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                id,
+                NetworkChain {
+                    channel: String::new(),
+                    kv: HashMap::new(),
+                    steps: Vec::new(),
+                    cursor: 0,
+                    retired: false,
+                },
+            );
+        id
+    }
+
+    fn close(&self, chain: u64) {
+        self.chains
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&chain);
+    }
+
+    fn get(&self, chain: u64, key: &str) -> Option<Vec<u8>> {
+        self.chains
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&chain)
+            .and_then(|chain| chain.kv.get(key).cloned())
+    }
+
+    fn set(&self, chain: u64, key: String, value: Vec<u8>) {
+        if let Some(chain) = self
+            .chains
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(&chain)
+        {
+            chain.kv.insert(key, value);
+        }
+    }
+
+    /// Arm `chain` for one pass over `steps`.
+    fn begin(
+        &self,
+        chain: u64,
+        channel: &str,
+        steps: Vec<Arc<dyn BusModule>>,
+    ) -> Result<(), BusError> {
+        let mut chains = self.chains.lock().unwrap_or_else(|e| e.into_inner());
+        let live = chains
+            .get_mut(&chain)
+            .ok_or_else(|| BusError::new("gone", "network context is no longer live"))?;
+        live.channel = channel.to_string();
+        live.steps = steps;
+        live.cursor = 0;
+        live.retired = false;
+        Ok(())
+    }
+
+    /// The module at `index`, or `None` when the chain has run out of them.
+    /// The cursor moves past `index` first, so a `next` made from inside that
+    /// listener resumes where this one left off.
+    fn step(
+        &self,
+        chain: u64,
+        index: usize,
+    ) -> Result<Option<(Arc<dyn BusModule>, String)>, BusError> {
+        let mut chains = self.chains.lock().unwrap_or_else(|e| e.into_inner());
+        let live = chains
+            .get_mut(&chain)
+            .ok_or_else(|| BusError::new("gone", "network context is no longer live"))?;
+        if live.retired {
+            return Err(BusError::new("gone", CHAIN_FINISHED));
+        }
+        let Some(module) = live.steps.get(index).cloned() else {
+            return Ok(None);
+        };
+        live.cursor = index + 1;
+        Ok(Some((module, live.channel.clone())))
+    }
+
+    /// End the chain but keep its bytes: the guest that emitted still owns the
+    /// handle and reads the result out of it afterwards.
+    fn retire(&self, chain: u64) {
+        if let Some(live) = self
+            .chains
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(&chain)
+        {
+            live.steps.clear();
+            live.cursor = 0;
+            live.retired = true;
+        }
+    }
+
+    /// Where the chain stands now: what a `next` from a listener resumes at.
+    fn cursor(&self, chain: u64) -> Result<usize, BusError> {
+        let chains = self.chains.lock().unwrap_or_else(|e| e.into_inner());
+        let live = chains
+            .get(&chain)
+            .ok_or_else(|| BusError::new("gone", "network context is no longer live"))?;
+        if live.retired {
+            return Err(BusError::new("gone", CHAIN_FINISHED));
+        }
+        Ok(live.cursor)
+    }
+}
+
+/// One `handle(channel, ctx)` call handed to a listener module. The module
+/// borrows the chain's `context` out of its own store, so this carries the
+/// chain id rather than a handle.
+#[derive(Clone)]
+pub struct ListenerInvocation {
+    pub channel: String,
+    pub chain_id: u64,
+}
+
 /// The pure microkernel orchestrator.
 #[derive(Clone, Default)]
 pub struct Orchestrator {
     table: Arc<RwLock<RoutingTable>>,
     middlewares: Arc<AtomicBool>,
     connections: Arc<std::sync::Mutex<Option<crate::host::ConnectionHub>>>,
+    network: Arc<NetworkHub>,
 }
 
 /// Handle to the [`Orchestrator`]'s message and stream bus.
@@ -806,6 +986,7 @@ pub struct Bus {
     table: Arc<RwLock<RoutingTable>>,
     middlewares: Arc<AtomicBool>,
     connections: Arc<std::sync::Mutex<Option<crate::host::ConnectionHub>>>,
+    network: Arc<NetworkHub>,
 }
 
 impl Orchestrator {
@@ -825,6 +1006,7 @@ impl Orchestrator {
             })),
             middlewares: Arc::default(),
             connections: Arc::default(),
+            network: Arc::default(),
         }
     }
 
@@ -894,6 +1076,7 @@ impl Orchestrator {
             table: Arc::clone(&self.table),
             middlewares: Arc::clone(&self.middlewares),
             connections: Arc::clone(&self.connections),
+            network: Arc::clone(&self.network),
         }
     }
 
@@ -1326,6 +1509,54 @@ impl Bus {
         Ok(steps)
     }
 
+    /// The modules that declared `channel` in `listens`, in the onion's own
+    /// phase-then-mount order.
+    fn network_steps(&self, channel: &str) -> Result<Vec<Arc<dyn BusModule>>, BusError> {
+        let table = self.upgrade()?;
+        let table = table.read().expect("orchestrator lock");
+        let mut steps: Vec<(u8, usize, Arc<dyn BusModule>)> = table
+            .modules
+            .iter()
+            .filter(|entry| entry.manifest.listens.iter().any(|name| name == channel))
+            .map(|entry| {
+                (
+                    phase_rank(entry.manifest.phase),
+                    entry.order,
+                    entry.module.clone(),
+                )
+            })
+            .collect();
+        steps.sort_by_key(|(rank, order, _)| (*rank, *order));
+        Ok(steps.into_iter().map(|(_, _, module)| module).collect())
+    }
+
+    /// Run one chain from `step`: the listener there runs to completion, and if
+    /// it calls `ctx.next()` this recurses into the following one before that
+    /// `next` returns, which is what gives each listener its post phase.
+    pub async fn run_network(&self, chain_id: u64, step: usize) -> Result<(), String> {
+        let Some((module, channel)) = self
+            .network
+            .step(chain_id, step)
+            .map_err(|err| err.message)?
+        else {
+            return Ok(());
+        };
+        let invocation = ListenerInvocation { channel, chain_id };
+        let bus = self.clone();
+        module.invoke_listener(&bus, invocation).await
+    }
+
+    /// Arm `chain_id` to walk `channel`'s listeners from the start.
+    pub fn open_network(&self, chain_id: u64, channel: &str) -> Result<(), String> {
+        let steps = self.network_steps(channel).map_err(|err| err.message)?;
+        if steps.is_empty() {
+            return Err(format!("no listener declares channel `{channel}`"));
+        }
+        self.network
+            .begin(chain_id, channel, steps)
+            .map_err(|err| err.message)
+    }
+
     pub async fn call_onion(
         &self,
         iface: &str,
@@ -1472,6 +1703,9 @@ mod host {
                 serde::Serialize,
                 serde::Deserialize,
             ],
+            with: {
+                "ride:kernel/ride-network-host.context": crate::wasm::NetworkContext,
+            },
         });
     }
 
@@ -1485,6 +1719,7 @@ mod host {
         bundle_ctx: BundleContext,
         connections: crate::host::ConnectionHub,
         listens: Vec<String>,
+        listener_index: Arc<std::sync::Mutex<Option<ComponentExportIndex>>>,
         table: ResourceTable,
     }
 
@@ -1657,6 +1892,7 @@ mod host {
             bus: Bus,
             bundle_ctx: BundleContext,
             listens: Vec<String>,
+            listener_index: Option<ComponentExportIndex>,
             group_tracker: Arc<std::sync::Mutex<Option<TaskGroupId>>>,
             onion_hops: Arc<std::sync::Mutex<HashMap<TaskGroupId, ActiveOnionHop>>>,
         ) -> Self {
@@ -1732,6 +1968,7 @@ mod host {
                 bundle_ctx,
                 connections,
                 listens,
+                listener_index: Arc::new(std::sync::Mutex::new(listener_index)),
                 table: ResourceTable::new(),
             }
         }
@@ -1741,6 +1978,63 @@ mod host {
     impl bindings::ride::kernel::sys::Host for HostState {}
     impl bindings::ride::kernel::process::Host for HostState {}
     impl bindings::ride::kernel::ride_connections::Host for HostState {}
+    impl bindings::ride::kernel::ride_network_host::Host for HostState {}
+
+    impl bindings::ride::kernel::ride_network_host::HostContext for HostState {
+        fn new(&mut self) -> Resource<NetworkContext> {
+            Resource::new_own(self.bus.network.open() as u32)
+        }
+
+        fn get_value(&mut self, self_: Resource<NetworkContext>, key: String) -> Option<Vec<u8>> {
+            self.bus.network.get(u64::from(self_.rep()), &key)
+        }
+
+        fn set_value(&mut self, self_: Resource<NetworkContext>, key: String, value: Vec<u8>) {
+            self.bus.network.set(u64::from(self_.rep()), key, value);
+        }
+
+        fn drop(&mut self, rep: Resource<NetworkContext>) -> wasmtime::Result<()> {
+            self.bus.network.close(u64::from(rep.rep()));
+            Ok(())
+        }
+    }
+
+    /// `next` resumes the chain where the listener running under this task
+    /// group left it. Called outside a listening chain there is no hop and no
+    /// channel, which is the guest's mistake, so it answers with an error.
+    impl<T: 'static> bindings::ride::kernel::ride_network_host::HostContextWithStore<T>
+        for HasSelf<HostState>
+    {
+        async fn next(
+            accessor: &Accessor<T, Self>,
+            self_: Resource<NetworkContext>,
+        ) -> Result<(), String> {
+            let (hop, bus) = accessor.with(|mut access| {
+                let state = access.get();
+                let hop = state
+                    .group_tracker
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .and_then(|group| {
+                        state
+                            .onion_hops
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .get(&group)
+                            .cloned()
+                    });
+                (hop, state.bus.clone())
+            });
+            let hop =
+                hop.ok_or_else(|| "`next` was called outside a listening chain".to_string())?;
+            let _ = self_;
+            let step = bus
+                .network
+                .cursor(hop.chain_id)
+                .map_err(|err| err.message)?;
+            bus.run_network(hop.chain_id, step).await
+        }
+    }
 
     impl<T: 'static> bindings::ride::kernel::sys::HostWithStore<T> for HasSelf<HostState> {
         async fn env(accessor: &Accessor<T, Self>) -> sys::SysEnv {
@@ -1812,6 +2106,23 @@ mod host {
                     )
                 })
                 .map_err(|err| typed_internal(err.to_string()))
+        }
+    }
+
+    impl<T: 'static + Send> bindings::ride::kernel::ride_network_host::HostWithStore<T>
+        for HasSelf<HostState>
+    {
+        async fn emit(
+            accessor: &Accessor<T, Self>,
+            channel: String,
+            ctx: Resource<NetworkContext>,
+        ) -> Result<(), String> {
+            let bus = accessor.with(|mut access| access.get().bus.clone());
+            let chain_id = u64::from(ctx.rep());
+            bus.open_network(chain_id, &channel)?;
+            let out = bus.run_network(chain_id, 0).await;
+            bus.network.retire(chain_id);
+            out
         }
     }
 
@@ -2030,12 +2341,17 @@ mod host {
                 }
             };
             let schema = onion_schema(&component, &self.engine, &manifest)?;
+            let listener_index = component
+                .get_export_index(None, NETWORK_LISTENER_IFACE)
+                .and_then(|iface| component.get_export_index(Some(&iface), "handle"))
+                .map(Into::into);
             Ok(WasmModule {
                 runtime: self.clone(),
                 component,
                 manifest,
                 bundle_ctx,
                 onion_schema: Arc::new(schema),
+                listener_index,
                 actor: std::sync::Mutex::new(None),
             })
         }
@@ -2126,6 +2442,7 @@ mod host {
             bundle_ctx: &BundleContext,
             schema: &OnionSchema,
             listens: Vec<String>,
+            listener_index: Option<ComponentExportIndex>,
         ) -> Result<(Store<HostState>, Instance), String> {
             let mut linker = Linker::<HostState>::new(&self.engine);
             wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(|err| err.to_string())?;
@@ -2232,6 +2549,7 @@ mod host {
                     bus,
                     bundle_ctx.clone(),
                     listens,
+                    listener_index,
                     tracker.clone(),
                     onion_hops.clone(),
                 ),
@@ -2272,6 +2590,7 @@ mod host {
                 bundle_ctx,
                 onion_schema,
                 listens.to_vec(),
+                None,
             )
             .await?;
         let instance = Arc::new(instance);
@@ -2439,6 +2758,10 @@ mod host {
             invocation: OnionInvocation,
             reply: tokio::sync::oneshot::Sender<Result<Vec<Val>, BusError>>,
         },
+        InvokeListener {
+            invocation: ListenerInvocation,
+            reply: tokio::sync::oneshot::Sender<Result<(), String>>,
+        },
         WithInstance {
             task: InstanceTask,
             reply: tokio::sync::oneshot::Sender<Result<Box<dyn std::any::Any + Send>, BusError>>,
@@ -2466,6 +2789,7 @@ mod host {
         manifest: ModuleManifest,
         bundle_ctx: BundleContext,
         onion_schema: Arc<OnionSchema>,
+        listener_index: Option<ComponentExportIndex>,
         actor: std::sync::Mutex<Option<ActorHandle>>,
     }
 
@@ -2496,12 +2820,20 @@ mod host {
             let module_name = self.manifest.name.clone();
             let bundle_ctx = self.bundle_ctx.clone();
             let schema = self.onion_schema.clone();
+            let listener_index = self.listener_index.clone();
             let listens = self.manifest.listens.clone();
             let phase = self.manifest.phase;
             let abort = wasm_executor()
                 .spawn(async move {
                     let (mut store, instance) = match runtime
-                        .instantiate(&component, init_bus, &bundle_ctx, &schema, listens)
+                        .instantiate(
+                            &component,
+                            init_bus,
+                            &bundle_ctx,
+                            &schema,
+                            listens,
+                            listener_index,
+                        )
                         .await
                     {
                         Ok(value) => value,
@@ -2520,6 +2852,9 @@ mod host {
                                             err.clone(),
                                         )));
                                     }
+                                    WasmCommand::InvokeListener { reply, .. } => {
+                                        let _ = reply.send(Err(err.clone()));
+                                    }
                                 }
                             }
                             return;
@@ -2537,6 +2872,21 @@ mod host {
                                         let instance = instance.clone();
                                         let _ = accessor.spawn(async move |acc| {
                                             let out = task(acc, &instance).await;
+                                            let _ = reply.send(out);
+                                            Ok(())
+                                        });
+                                    }
+                                    WasmCommand::InvokeListener { invocation, reply } => {
+                                        let instance = instance.clone();
+                                        let module_name = module_name.clone();
+                                        let _ = accessor.spawn(async move |acc| {
+                                            let out = invoke_exported_listener(
+                                                acc,
+                                                &instance,
+                                                &module_name,
+                                                invocation,
+                                            )
+                                            .await;
                                             let _ = reply.send(out);
                                             Ok(())
                                         });
@@ -2628,6 +2978,74 @@ mod host {
                     .collect(),
             ),
             _ => Val::Bool(false),
+        }
+    }
+
+    /// Call one module's `handle(channel, ctx)`. The `ctx` borrow is rebuilt
+    /// inside this store from the chain id, so the same chain's bytes are seen
+    /// by every listener regardless of which store they run in.
+    async fn invoke_exported_listener(
+        accessor: &Accessor<HostState>,
+        instance: &Instance,
+        module_name: &str,
+        invocation: ListenerInvocation,
+    ) -> Result<(), String> {
+        let index = accessor.with(|mut store| {
+            store
+                .get()
+                .listener_index
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        });
+        let index = index.ok_or_else(|| {
+            format!("module `{module_name}` does not export `{NETWORK_LISTENER_IFACE}`")
+        })?;
+        let func = accessor
+            .with(|mut store| instance.get_func(&mut store, index))
+            .ok_or_else(|| format!("module `{module_name}` listener is not callable"))?;
+        // A synthetic borrow carries its chain id as the representation and
+        // needs no table entry, which is what lets the same chain be borrowed
+        // by a listener living in a different store.
+        let ctx: Resource<NetworkContext> = Resource::new_borrow(invocation.chain_id as u32);
+        let ctx = accessor
+            .with(|mut store| ResourceAny::try_from_resource(ctx, &mut store))
+            .map_err(|err| err.to_string())?;
+        let params = vec![Val::String(invocation.channel), Val::Resource(ctx)];
+        let mut results = vec![Val::Result(Ok(None))];
+        let call = accessor
+            .with(|mut store| func.start_call_concurrent(&mut store, &params, &mut results))
+            .map_err(|err| BusError::trapped(module_name, err.to_string()).message)?;
+        let group = call.group();
+        let (hops, bus) = accessor.with(|mut access| {
+            let state = access.get();
+            (state.onion_hops.clone(), state.bus.clone())
+        });
+        hops.lock().unwrap_or_else(|e| e.into_inner()).insert(
+            group,
+            ActiveOnionHop {
+                chain_id: invocation.chain_id,
+                next_step: 0,
+                iface: NETWORK_LISTENER_IFACE.to_string(),
+                func: "handle".to_string(),
+                bus,
+            },
+        );
+        let finished = func.finish_call_concurrent(accessor, call).await;
+        hops.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&group);
+        finished.map_err(|err| BusError::trapped(module_name, err.to_string()).message)?;
+        match results.into_iter().next() {
+            Some(Val::Result(Ok(_))) => Ok(()),
+            Some(Val::Result(Err(Some(err)))) => match *err {
+                Val::String(message) => Err(message),
+                other => Err(format!("listener returned a non-string error: {other:?}")),
+            },
+            Some(Val::Result(Err(None))) => Err("listener failed without a message".into()),
+            _ => Err(format!(
+                "module `{module_name}` listener returned no result"
+            )),
         }
     }
 
@@ -2736,6 +3154,22 @@ mod host {
                 rx.await.map_err(|_| {
                     BusError::new("module_cancelled", "wasm module onion call cancelled")
                 })?
+            })
+        }
+
+        fn invoke_listener(
+            &self,
+            bus: &Bus,
+            invocation: ListenerInvocation,
+        ) -> BoxFuture<'_, Result<(), String>> {
+            let sender = self.sender(bus);
+            Box::pin(async move {
+                let (reply, rx) = tokio::sync::oneshot::channel();
+                sender
+                    .send(WasmCommand::InvokeListener { invocation, reply })
+                    .map_err(|_| "wasm module actor stopped".to_string())?;
+                rx.await
+                    .map_err(|_| "wasm module listener call cancelled".to_string())?
             })
         }
 
@@ -3091,6 +3525,691 @@ mod tests {
             ..mismatch
         };
         assert!(orchestrator.try_mount_module(Arc::new(mismatch)).is_err());
+    }
+
+    /// A listener stand-in that records its visits and can call `next`, short
+    /// circuit, fail, or emit a chain of its own.
+    #[derive(Clone)]
+    enum NetworkBehavior {
+        WriteThenNext(&'static str, &'static str),
+        WriteOnly(&'static str, &'static str),
+        Fail(&'static str),
+        CatchThenNext(&'static str),
+        EmitThenNext(&'static str),
+        /// Write before `next`, write again after it returns: the post phase.
+        WrapWrite(&'static str, &'static str, &'static str),
+        /// Write this chain's own id, so concurrent chains stay distinguishable.
+        WriteChainId(&'static str),
+        /// Emit an inner chain, finish it, then continue the outer one.
+        NestedThenContinue,
+    }
+
+    struct TestListenerModule {
+        name: &'static str,
+        phase: ModulePhase,
+        listens: Vec<String>,
+        behavior: NetworkBehavior,
+        visits: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl BusModule for TestListenerModule {
+        fn manifest(&self) -> ModuleManifest {
+            let mut manifest = ModuleManifest::new(self.name).with_phase(self.phase);
+            for channel in &self.listens {
+                manifest = manifest.with_listen(channel);
+            }
+            manifest
+        }
+
+        fn invoke_listener(
+            &self,
+            bus: &Bus,
+            invocation: ListenerInvocation,
+        ) -> BoxFuture<'_, Result<(), String>> {
+            self.visits
+                .lock()
+                .unwrap()
+                .push(format!("{}:{}", self.name, invocation.channel));
+            let behavior = self.behavior.clone();
+            let bus = bus.clone();
+            Box::pin(async move {
+                let chain = invocation.chain_id;
+                match behavior {
+                    NetworkBehavior::WriteThenNext(key, value) => {
+                        bus.network
+                            .set(chain, key.to_string(), value.as_bytes().to_vec());
+                        let step = bus.network.cursor(chain).map_err(|err| err.message)?;
+                        bus.run_network(chain, step).await?;
+                        Ok(())
+                    }
+                    NetworkBehavior::WriteOnly(key, value) => {
+                        bus.network
+                            .set(chain, key.to_string(), value.as_bytes().to_vec());
+                        Ok(())
+                    }
+                    NetworkBehavior::Fail(message) => Err(message.to_string()),
+                    NetworkBehavior::CatchThenNext(key) => {
+                        let step = bus.network.cursor(chain).map_err(|err| err.message)?;
+                        let caught = bus.run_network(chain, step).await.err();
+                        bus.network.set(
+                            chain,
+                            key.to_string(),
+                            caught.unwrap_or_default().into_bytes(),
+                        );
+                        Ok(())
+                    }
+                    NetworkBehavior::WrapWrite(key, before, after) => {
+                        bus.network
+                            .set(chain, key.to_string(), before.as_bytes().to_vec());
+                        let step = bus.network.cursor(chain).map_err(|err| err.message)?;
+                        bus.run_network(chain, step).await?;
+                        bus.network
+                            .set(chain, key.to_string(), after.as_bytes().to_vec());
+                        Ok(())
+                    }
+                    NetworkBehavior::WriteChainId(key) => {
+                        bus.network
+                            .set(chain, key.to_string(), chain.to_le_bytes().to_vec());
+                        Ok(())
+                    }
+                    NetworkBehavior::EmitThenNext(key) => {
+                        let inner = bus.network.open();
+                        bus.open_network(inner, "inner")?;
+                        let wrote = bus.run_network(inner, 0).await;
+                        bus.network.retire(inner);
+                        bus.network.close(inner);
+                        bus.network
+                            .set(chain, key.to_string(), format!("{wrote:?}").into_bytes());
+                        let step = bus.network.cursor(chain).map_err(|err| err.message)?;
+                        bus.run_network(chain, step).await
+                    }
+                    NetworkBehavior::NestedThenContinue => {
+                        let inner = bus.network.open();
+                        bus.open_network(inner, "inner")?;
+                        bus.run_network(inner, 0).await?;
+                        bus.network.retire(inner);
+                        bus.network.close(inner);
+                        // Back on the outer chain: this must still advance the
+                        // outer cursor, not whatever the inner chain left behind.
+                        let step = bus.network.cursor(chain).map_err(|err| err.message)?;
+                        bus.run_network(chain, step).await
+                    }
+                }
+            })
+        }
+    }
+
+    fn listener(
+        name: &'static str,
+        phase: ModulePhase,
+        listens: &[&str],
+        behavior: NetworkBehavior,
+        visits: Arc<Mutex<Vec<String>>>,
+    ) -> TestListenerModule {
+        TestListenerModule {
+            name,
+            phase,
+            listens: listens.iter().map(|name| name.to_string()).collect(),
+            behavior,
+            visits,
+        }
+    }
+
+    fn network_bus(modules: Vec<TestListenerModule>) -> (Bus, Arc<NetworkHub>) {
+        let mut orchestrator = Orchestrator::new();
+        for module in modules {
+            orchestrator = orchestrator.with_module(module);
+        }
+        let bus = orchestrator.bus();
+        let network = Arc::clone(&bus.network);
+        (bus, network)
+    }
+
+    #[tokio::test]
+    async fn a_listener_chain_runs_in_phase_then_mount_order() {
+        let visits = Arc::new(Mutex::new(Vec::new()));
+        let (bus, network) = network_bus(vec![
+            listener(
+                "core",
+                ModulePhase::Core,
+                &["dispatch"],
+                NetworkBehavior::WriteOnly("core", "1"),
+                visits.clone(),
+            ),
+            listener(
+                "intercept",
+                ModulePhase::Intercept,
+                &["dispatch"],
+                NetworkBehavior::WriteThenNext("intercept", "1"),
+                visits.clone(),
+            ),
+        ]);
+        let chain = network.open();
+        bus.open_network(chain, "dispatch").unwrap();
+        bus.run_network(chain, 0).await.unwrap();
+        assert_eq!(
+            visits.lock().unwrap().as_slice(),
+            &[
+                "intercept:dispatch".to_string(),
+                "core:dispatch".to_string()
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_listener_keeps_working_after_next_returns() {
+        let visits = Arc::new(Mutex::new(Vec::new()));
+        let (bus, network) = network_bus(vec![
+            listener(
+                "outer",
+                ModulePhase::Intercept,
+                &["rpc"],
+                NetworkBehavior::CatchThenNext("after"),
+                visits,
+            ),
+            listener(
+                "inner",
+                ModulePhase::Core,
+                &["rpc"],
+                NetworkBehavior::WriteOnly("inner", "seen"),
+                Arc::new(Mutex::new(Vec::new())),
+            ),
+        ]);
+        let chain = network.open();
+        bus.open_network(chain, "rpc").unwrap();
+        bus.run_network(chain, 0).await.unwrap();
+        assert_eq!(network.get(chain, "inner").as_deref(), Some(&b"seen"[..]));
+        assert_eq!(network.get(chain, "after").as_deref(), Some(&b""[..]));
+    }
+
+    #[tokio::test]
+    async fn a_listener_that_does_not_call_next_ends_the_chain() {
+        let visits = Arc::new(Mutex::new(Vec::new()));
+        let (bus, network) = network_bus(vec![
+            listener(
+                "first",
+                ModulePhase::Intercept,
+                &["agents"],
+                NetworkBehavior::WriteOnly("stop", "here"),
+                visits.clone(),
+            ),
+            listener(
+                "second",
+                ModulePhase::Core,
+                &["agents"],
+                NetworkBehavior::WriteOnly("unreachable", "no"),
+                visits.clone(),
+            ),
+        ]);
+        let chain = network.open();
+        bus.open_network(chain, "agents").unwrap();
+        bus.run_network(chain, 0).await.unwrap();
+        assert_eq!(visits.lock().unwrap().len(), 1);
+        assert!(network.get(chain, "unreachable").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_failing_listener_fails_the_chain_and_an_outer_one_can_catch_it() {
+        let visits = Arc::new(Mutex::new(Vec::new()));
+        let (bus, network) = network_bus(vec![
+            listener(
+                "outer",
+                ModulePhase::Intercept,
+                &["models"],
+                NetworkBehavior::CatchThenNext("caught"),
+                visits,
+            ),
+            listener(
+                "broken",
+                ModulePhase::Core,
+                &["models"],
+                NetworkBehavior::Fail("nope"),
+                Arc::new(Mutex::new(Vec::new())),
+            ),
+        ]);
+        let chain = network.open();
+        bus.open_network(chain, "models").unwrap();
+        bus.run_network(chain, 0).await.unwrap();
+        assert_eq!(network.get(chain, "caught").as_deref(), Some(&b"nope"[..]));
+    }
+
+    #[tokio::test]
+    async fn an_uncaught_failure_reaches_the_emitter() {
+        let (bus, network) = network_bus(vec![listener(
+            "broken",
+            ModulePhase::Core,
+            &["models"],
+            NetworkBehavior::Fail("kaboom"),
+            Arc::new(Mutex::new(Vec::new())),
+        )]);
+        let chain = network.open();
+        bus.open_network(chain, "models").unwrap();
+        assert_eq!(
+            bus.run_network(chain, 0).await.unwrap_err(),
+            "kaboom".to_string()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_listener_can_emit_a_chain_of_its_own() {
+        let (bus, network) = network_bus(vec![
+            listener(
+                "outer",
+                ModulePhase::Core,
+                &["agent-events"],
+                NetworkBehavior::EmitThenNext("inner-outcome"),
+                Arc::new(Mutex::new(Vec::new())),
+            ),
+            listener(
+                "inner",
+                ModulePhase::Core,
+                &["inner"],
+                NetworkBehavior::WriteOnly("inner-wrote", "yes"),
+                Arc::new(Mutex::new(Vec::new())),
+            ),
+        ]);
+        let chain = network.open();
+        bus.open_network(chain, "agent-events").unwrap();
+        bus.run_network(chain, 0).await.unwrap();
+        assert_eq!(
+            network.get(chain, "inner-outcome").as_deref(),
+            Some(&b"Ok(())"[..])
+        );
+    }
+
+    #[tokio::test]
+    async fn two_chains_never_share_bytes() {
+        let visits = Arc::new(Mutex::new(Vec::new()));
+        let (bus, network) = network_bus(vec![listener(
+            "writer",
+            ModulePhase::Core,
+            &["rpc"],
+            NetworkBehavior::WriteOnly("k", "v"),
+            visits,
+        )]);
+        let first = network.open();
+        let second = network.open();
+        bus.open_network(first, "rpc").unwrap();
+        bus.open_network(second, "rpc").unwrap();
+        let (left, right) =
+            futures::future::join(bus.run_network(first, 0), bus.run_network(second, 0)).await;
+        left.unwrap();
+        right.unwrap();
+        assert_eq!(network.get(first, "k").as_deref(), Some(&b"v"[..]));
+        assert_eq!(network.get(second, "k").as_deref(), Some(&b"v"[..]));
+        assert_ne!(first, second);
+        network.close(first);
+        assert!(network.get(first, "k").is_none());
+        assert!(network.get(second, "k").is_some());
+    }
+
+    #[tokio::test]
+    async fn a_channel_nobody_declares_is_refused() {
+        let (bus, network) = network_bus(vec![listener(
+            "only",
+            ModulePhase::Core,
+            &["models"],
+            NetworkBehavior::WriteOnly("k", "v"),
+            Arc::new(Mutex::new(Vec::new())),
+        )]);
+        let chain = network.open();
+        assert_eq!(
+            bus.open_network(chain, "nobody").unwrap_err(),
+            "no listener declares channel `nobody`".to_string()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_retired_chain_keeps_its_bytes_for_the_emitter() {
+        let (bus, network) = network_bus(vec![listener(
+            "writer",
+            ModulePhase::Core,
+            &["models"],
+            NetworkBehavior::WriteOnly("kept", "value"),
+            Arc::new(Mutex::new(Vec::new())),
+        )]);
+        let chain = network.open();
+        bus.open_network(chain, "models").unwrap();
+        bus.run_network(chain, 0).await.unwrap();
+        network.retire(chain);
+        assert_eq!(network.get(chain, "kept").as_deref(), Some(&b"value"[..]));
+    }
+
+    #[tokio::test]
+    async fn a_borrow_outliving_its_chain_is_told_so() {
+        let (bus, network) = network_bus(vec![listener(
+            "writer",
+            ModulePhase::Core,
+            &["models"],
+            NetworkBehavior::WriteOnly("k", "v"),
+            Arc::new(Mutex::new(Vec::new())),
+        )]);
+        let chain = network.open();
+        bus.open_network(chain, "models").unwrap();
+        bus.run_network(chain, 0).await.unwrap();
+        network.retire(chain);
+        // The emitter still owns the handle and reads its bytes.
+        assert_eq!(network.get(chain, "k").as_deref(), Some(&b"v"[..]));
+        // A listener's borrow is gone with the chain, and says so.
+        assert_eq!(bus.run_network(chain, 0).await.unwrap_err(), CHAIN_FINISHED);
+        assert_eq!(
+            network.cursor(chain).unwrap_err().message,
+            CHAIN_FINISHED.to_string()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_nested_emit_walks_its_own_chain_and_returns_to_the_outer_one() {
+        // `outer` emits a chain of its own mid-flight, then keeps going: the
+        // inner chain's next must move the inner cursor, never the outer one.
+        let (bus, network) = network_bus(vec![
+            listener(
+                "outer",
+                ModulePhase::Intercept,
+                &["rpc"],
+                NetworkBehavior::NestedThenContinue,
+                Arc::new(Mutex::new(Vec::new())),
+            ),
+            listener(
+                "tail",
+                ModulePhase::Core,
+                &["rpc"],
+                NetworkBehavior::WriteOnly("outer-tail", "ran"),
+                Arc::new(Mutex::new(Vec::new())),
+            ),
+            listener(
+                "inner-hop",
+                ModulePhase::Intercept,
+                &["inner"],
+                NetworkBehavior::WrapWrite("inner-key", "inner-before", "inner-after"),
+                Arc::new(Mutex::new(Vec::new())),
+            ),
+            listener(
+                "inner-tail",
+                ModulePhase::Core,
+                &["inner"],
+                NetworkBehavior::WriteOnly("inner-tail", "ran"),
+                Arc::new(Mutex::new(Vec::new())),
+            ),
+        ]);
+        let chain = network.open();
+        bus.open_network(chain, "rpc").unwrap();
+        bus.run_network(chain, 0).await.unwrap();
+        assert_eq!(
+            network.get(chain, "outer-tail").as_deref(),
+            Some(&b"ran"[..])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_wrapped_listener_writes_before_and_after_next() {
+        let (bus, network) = network_bus(vec![
+            listener(
+                "wrapper",
+                ModulePhase::Intercept,
+                &["agent-events"],
+                NetworkBehavior::WrapWrite("key", "before", "after"),
+                Arc::new(Mutex::new(Vec::new())),
+            ),
+            listener(
+                "middle",
+                ModulePhase::Core,
+                &["agent-events"],
+                // Sees the pre value, and does not call next.
+                NetworkBehavior::WriteOnly("middle-saw", "ran"),
+                Arc::new(Mutex::new(Vec::new())),
+            ),
+        ]);
+        let chain = network.open();
+        bus.open_network(chain, "agent-events").unwrap();
+        bus.run_network(chain, 0).await.unwrap();
+        assert_eq!(network.get(chain, "key").as_deref(), Some(&b"after"[..]));
+        assert_eq!(
+            network.get(chain, "middle-saw").as_deref(),
+            Some(&b"ran"[..])
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_chains_on_one_channel_keep_their_own_bytes() {
+        let (bus, network) = network_bus(vec![listener(
+            "writer",
+            ModulePhase::Core,
+            &["dispatch"],
+            NetworkBehavior::WriteChainId("who"),
+            Arc::new(Mutex::new(Vec::new())),
+        )]);
+        let first = network.open();
+        let second = network.open();
+        bus.open_network(first, "dispatch").unwrap();
+        bus.open_network(second, "dispatch").unwrap();
+        let (left, right) =
+            futures::future::join(bus.run_network(first, 0), bus.run_network(second, 0)).await;
+        left.unwrap();
+        right.unwrap();
+        assert_eq!(
+            network.get(first, "who"),
+            Some(first.to_le_bytes().to_vec())
+        );
+        assert_eq!(
+            network.get(second, "who"),
+            Some(second.to_le_bytes().to_vec())
+        );
+    }
+
+    #[tokio::test]
+    async fn dropping_a_context_closes_its_chain() {
+        let (bus, network) = network_bus(vec![listener(
+            "writer",
+            ModulePhase::Core,
+            &["models"],
+            NetworkBehavior::WriteOnly("k", "v"),
+            Arc::new(Mutex::new(Vec::new())),
+        )]);
+        let chain = network.open();
+        bus.open_network(chain, "models").unwrap();
+        bus.run_network(chain, 0).await.unwrap();
+        assert!(network.get(chain, "k").is_some());
+        network.close(chain);
+        assert!(network.get(chain, "k").is_none());
+        assert_eq!(
+            network.cursor(chain).unwrap_err().message,
+            "network context is no longer live".to_string()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_closed_chain_reports_rather_than_panics() {
+        let (bus, network) = network_bus(vec![listener(
+            "writer",
+            ModulePhase::Core,
+            &["models"],
+            NetworkBehavior::WriteOnly("k", "v"),
+            Arc::new(Mutex::new(Vec::new())),
+        )]);
+        let chain = network.open();
+        bus.open_network(chain, "models").unwrap();
+        network.close(chain);
+        assert_eq!(
+            bus.run_network(chain, 0).await.unwrap_err(),
+            "network context is no longer live".to_string()
+        );
+    }
+
+    #[tokio::test]
+    async fn bytes_survive_a_round_trip_that_is_not_utf8() {
+        let (_, network) = network_bus(vec![]);
+        let chain = network.open();
+        let payload = vec![0xff, 0x00, 0xfe, 0x80];
+        network.set(chain, "blob".into(), payload.clone());
+        assert_eq!(network.get(chain, "blob"), Some(payload));
+    }
+
+    /// The real WASIp3 listener this suite drives lives in
+    /// `crates/ride-kernel/tests/fixtures/network-listener`. It reads the
+    /// chain's `seed` through the borrowed `context`, writes it back, and (on
+    /// the `onion` channel) continues the chain with `next` before writing a
+    /// post-phase key.
+    ///
+    /// It is built here rather than committed: a `.wasm` in the tree would be
+    /// an artifact nobody can review, and the source beside it says the same
+    /// thing in a form a reader can check. The build happens at most once per
+    /// test process, is skipped when the artifact is already newer than its
+    /// sources, and answers `None` — with the reason printed — when the wasm
+    /// toolchain is absent, so a checkout without it still passes.
+    fn listener_wasm() -> Option<&'static [u8]> {
+        static WASM: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
+        WASM.get_or_init(build_listener_wasm).as_deref()
+    }
+
+    fn fixture_dir() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/network-listener")
+    }
+
+    /// Build the fixture when its output is missing or older than any source
+    /// it is built from. A failure is reported once, by reason, and the tests
+    /// that need it skip.
+    fn build_listener_wasm() -> Option<Vec<u8>> {
+        let dir = fixture_dir();
+        let artifact = dir.join("target/wasm32-wasip2/release/network_listener.wasm");
+        let sources = [
+            dir.join("src/lib.rs"),
+            dir.join("wit/kernel.wit"),
+            dir.join("Cargo.toml"),
+        ];
+        let stale = match std::fs::metadata(&artifact) {
+            Ok(meta) => {
+                let built = meta.modified().ok()?;
+                sources.iter().any(|source| {
+                    std::fs::metadata(source)
+                        .and_then(|meta| meta.modified())
+                        .is_ok_and(|edited| edited > built)
+                })
+            }
+            Err(_) => true,
+        };
+        if stale {
+            let output = std::process::Command::new(env!("CARGO"))
+                .current_dir(&dir)
+                .args(["build", "--release", "--target", "wasm32-wasip2"])
+                .output();
+            match output {
+                Ok(output) if output.status.success() => {}
+                Ok(output) => {
+                    println!(
+                        "skipping the network listener tests: building {} failed\n{}",
+                        dir.display(),
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                    return None;
+                }
+                Err(err) => {
+                    println!(
+                        "skipping the network listener tests: could not run cargo for {}: {err}",
+                        dir.display()
+                    );
+                    return None;
+                }
+            }
+        }
+        match std::fs::read(&artifact) {
+            Ok(bytes) => Some(bytes),
+            Err(err) => {
+                println!(
+                    "skipping the network listener tests: {} is unreadable: {err}",
+                    artifact.display()
+                );
+                None
+            }
+        }
+    }
+
+    fn listener_module(
+        runtime: &WasmRuntime,
+        name: &str,
+        phase: ModulePhase,
+        channel: &str,
+    ) -> WasmModule {
+        runtime
+            .prepare_module(
+                ModuleManifest::new(name)
+                    .with_phase(phase)
+                    .with_emit("ride:kernel/ride-network-host@0.1.0")
+                    .with_listen(channel),
+                crate::wasm::BundleContext::new(
+                    "network-listener",
+                    std::env::temp_dir(),
+                    BundlePermissions::default(),
+                ),
+                listener_wasm().expect("the listener fixture built"),
+            )
+            .expect("the listener component prepares")
+    }
+
+    #[tokio::test]
+    async fn a_real_component_listener_reads_and_writes_the_chain() {
+        let Some(_) = listener_wasm() else { return };
+        let runtime = WasmRuntime::new().unwrap();
+        let bus = Orchestrator::new()
+            .with_module(listener_module(
+                &runtime,
+                "listener",
+                ModulePhase::Core,
+                "probe",
+            ))
+            .bus();
+        let chain = bus.network.open();
+        bus.network.set(chain, "seed".into(), b"from-host".to_vec());
+        bus.open_network(chain, "probe").unwrap();
+        bus.run_network(chain, 0)
+            .await
+            .expect("the real guest listener ran");
+        assert_eq!(
+            bus.network.get(chain, "seen").as_deref(),
+            Some(&b"from-host"[..])
+        );
+        assert_eq!(
+            bus.network.get(chain, "raw").as_deref(),
+            Some(&[0xff, 0x00, 0x80][..])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_real_component_listener_continues_the_chain_and_writes_after_next() {
+        let Some(_) = listener_wasm() else { return };
+        let runtime = WasmRuntime::new().unwrap();
+        // Two instances on one channel: the first calls `next`, which must
+        // reach the second, and then writes its post phase.
+        let bus = Orchestrator::new()
+            .with_module(listener_module(
+                &runtime,
+                "outer",
+                ModulePhase::Intercept,
+                "onion",
+            ))
+            .with_module(listener_module(
+                &runtime,
+                "inner",
+                ModulePhase::Core,
+                "onion",
+            ))
+            .bus();
+        let chain = bus.network.open();
+        bus.network.set(chain, "seed".into(), b"from-host".to_vec());
+        bus.open_network(chain, "onion").unwrap();
+        bus.run_network(chain, 0)
+            .await
+            .expect("both real guest listeners ran");
+        // Both instances read the same chain bytes across their own stores.
+        assert_eq!(
+            bus.network.get(chain, "seen").as_deref(),
+            Some(&b"from-host"[..])
+        );
+        // The outer one kept going after its `next` returned.
+        assert_eq!(
+            bus.network.get(chain, "post").as_deref(),
+            Some(&b"after-next"[..])
+        );
     }
 
     #[test]

@@ -1,0 +1,41 @@
+//! A real listener for the kernel's `ride-network-guest` interface.
+//!
+//! It exercises both halves of the contract from the guest side: reading and
+//! writing the chain's bytes through the borrowed `context`, and continuing the
+//! chain with `next` before writing a post-phase key. Anything it can do here,
+//! ride-std can do.
+
+#[allow(warnings, clippy::all)]
+mod bindings {
+    wit_bindgen::generate!({
+        path: "wit",
+        world: "kernel-module",
+        generate_all,
+    });
+}
+
+use bindings::exports::ride::kernel::ride_network_guest::Guest;
+use bindings::ride::kernel::ride_network_host::Context;
+
+struct Listener;
+
+impl Guest for Listener {
+    async fn handle(channel: String, ctx: &Context) -> Result<(), String> {
+        if channel == "refuse" {
+            return Err("refused by guest".into());
+        }
+        // Proof the guest sees what the emitter wrote before the chain began.
+        let seed = ctx.get_value("seed").unwrap_or_default();
+        ctx.set_value("seen", &seed);
+        // Bytes that are not UTF-8 survive the boundary untouched.
+        ctx.set_value("raw", &[0xff, 0x00, 0x80]);
+        if channel == "onion" {
+            // Enter the next listener, then write again: the post phase.
+            ctx.next().await?;
+            ctx.set_value("post", b"after-next");
+        }
+        Ok(())
+    }
+}
+
+bindings::export!(Listener with_types_in bindings);

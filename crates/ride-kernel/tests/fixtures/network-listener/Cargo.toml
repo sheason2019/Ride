@@ -1,0 +1,16 @@
+# A real WASIp3 listener used by ride-kernel's network tests. It is a separate
+# package so the workspace does not build it: it only exists to be compiled for
+# wasm32-wasip2 and committed as `network_listener.wasm` beside this file.
+[package]
+name = "network-listener"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.63", features = ["async-spawn", "futures-stream", "inter-task-wakeup"] }
+
+[workspace]

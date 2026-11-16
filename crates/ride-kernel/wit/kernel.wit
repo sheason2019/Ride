@@ -68,9 +68,34 @@ interface ride-connections {
     listen: async func(channel: string) -> result<stream<connection-message>, bus-error>;
 }
 
+/// Host-implemented onion over a named channel. `emit` starts a chain; every
+/// listener registered for the channel sees the same `context`, so values one
+/// listener writes are readable by the ones after it and by the emitter after
+/// the chain returns. Listeners are declared in `bundle.json`, never at runtime.
+interface ride-network-host {
+    resource context {
+        constructor();
+        next: async func() -> result<_, string>;
+        get-value: func(key: string) -> option<list<u8>>;
+        set-value: func(key: string, value: list<u8>);
+    }
+
+    emit: async func(channel: string, ctx: borrow<context>) -> result<_, string>;
+}
+
+/// Guest-implemented listener. A module declares the channels it serves in
+/// `bundle.json` `listens`; one exported `handle` serves all of them.
+interface ride-network-guest {
+    use ride-network-host.{context};
+
+    handle: async func(channel: string, ctx: borrow<context>) -> result<_, string>;
+}
+
 world kernel-module {
     import types;
     import sys;
     import process;
     import ride-connections;
+    import ride-network-host;
+    export ride-network-guest;
 }
