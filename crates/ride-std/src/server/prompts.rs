@@ -180,14 +180,23 @@ async fn take_in(
     }
     let content: Vec<crate::ai::ContentBlock> =
         serde_json::from_str(&ingest.content_json).unwrap_or(content);
-    match agent
-        .send_as(
-            crate::workspace::InboxItem::Prompt(content),
-            entry.sender.clone(),
-            entry.id,
-        )
-        .await
-    {
+    let taken = if entry.notification {
+        agent
+            .notify(
+                crate::workspace::InboxItem::Prompt(content),
+                entry.sender.clone(),
+            )
+            .await
+    } else {
+        agent
+            .send_as(
+                crate::workspace::InboxItem::Prompt(content),
+                entry.sender.clone(),
+                entry.id,
+            )
+            .await
+    };
+    match taken {
         // Taken in: the entry waits for the `TookIn` its send brings, and
         // that event is the write that takes it out — once the turn is a
         // record, which is what the mark on the entry is for. Removing it

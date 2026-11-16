@@ -734,6 +734,7 @@ impl Prompts {
             sent_at: chrono::Utc::now(),
             taken: None,
             sender: None,
+            notification: false,
         }
     }
 

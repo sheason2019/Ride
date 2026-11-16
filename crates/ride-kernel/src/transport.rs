@@ -9,7 +9,7 @@
 
 use crate::wasm::{
     Bus, BusError, BusModule, CHAIN_CHANNEL, CHAIN_FRAME, CHAIN_TO, EGRESS_CHANNEL,
-    ListenerInvocation, ModuleManifest, ModulePhase, ModuleTarget,
+    ListenerInvocation, LINK_ERROR_CHANNEL, ModuleManifest, ModulePhase, ModuleTarget,
 };
 use futures::future::BoxFuture;
 
@@ -46,7 +46,28 @@ impl BusModule for SocketTransport {
             },
             None => Err(BusError::internal("an egress chain carries no frame")),
         };
-        Box::pin(async move { written.map_err(|err| err.message) })
+        let refusal = match &written {
+            Err(err) if err.status.is_some() => bus.connections().and_then(|hub| {
+                let err = hub.last_error()?;
+                let failure = serde_json::json!({
+                    "type": "error",
+                    "failure": {
+                        "code": err.code,
+                        "message": err.message,
+                        "status": err.status,
+                    },
+                });
+                Some((hub.connect_id().to_string(), failure.to_string()))
+            }),
+            _ => None,
+        };
+        let bus = bus.clone();
+        Box::pin(async move {
+            if let Some((peer, frame)) = refusal {
+                let _ = bus.deliver(LINK_ERROR_CHANNEL, &peer, frame).await;
+            }
+            written.map_err(|err| err.message)
+        })
     }
 }
 

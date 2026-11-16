@@ -3,11 +3,13 @@
 //! sub-agent itself, through its `report` tool. A sub-agent already at work
 //! takes the task behind the one it is doing.
 //!
-//! However a task ends, the caller is woken once by a line saying so. A
-//! sub-agent that dies — a provider refusing the request, a process cut off —
-//! stops reporting, and a caller that only hears reports waits forever; the
-//! line is what it hears instead, and the `audit` tool is how it finds out
-//! what the sub-agent really did.
+//! However a task ends, the caller is woken once by a line saying so — unless
+//! the user stopped the caller: what the user stopped stays stopped, and the
+//! line waits in its inbox for the next turn the user asks for. A sub-agent
+//! that dies — a provider refusing the request, a process cut off — stops
+//! reporting, and a caller that only hears reports waits forever; the line is
+//! what it hears instead, and the `audit` tool is how it finds out what the
+//! sub-agent really did.
 
 use crate::ai::ContentBlock;
 use crate::workspace::conversation::{Ending, InboxItem, Sender, SenderInfo, wait_for_item};
@@ -36,7 +38,8 @@ impl TypedTool for SubAgent {
     const DESCRIPTION: &'static str = "把一个任务交给在独立上下文中运行的子 agent，立即返回任务 id。\
         子 agent 会用 `report` 工具向你汇报进展和结果，一次任务可以汇报多次；每条汇报都会以一条\
         新消息唤醒你，并显示在用户界面中。任务结束时你还会收到一条结束通知（完成 / 失败原因 / \
-        中断），细节可用 `audit` 查它的历史。`name` 指向你拥有的子 agent：如果同名子 agent 已存在，\
+        中断），细节可用 `audit` 查它的历史；若你已被用户 interrupt，结束通知不会唤醒你，\
+        会留在收件箱等你下一次被唤起时读到。`name` 指向你拥有的子 agent：如果同名子 agent 已存在，\
         它会从已有上下文继续；否则创建一个新的子 agent。忙碌的子 agent 不拒绝任务：新任务排进\
         它的队列，在当前任务完成后依次处理。任务的约束写进 `prompt`。创建时可用 `model` 指定模型 id：重活值得指定\
         强模型，省额度可指定轻模型；缺省继承你当前的模型，已存在的子 agent 忽略该字段。";
@@ -117,7 +120,7 @@ async fn run_sub_agent(context: Arc<Context>, input: SubAgentInput) -> Answer {
         let sender = SenderInfo::now(Sender::Report { name: name.clone() });
         if let Ok(caller) = ride.agent(&owner).await
             && let Err(err) = caller
-                .send(
+                .notify(
                     InboxItem::Prompt(vec![ContentBlock::Text { text: line }]),
                     Some(sender),
                 )

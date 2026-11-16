@@ -231,15 +231,37 @@ impl AgentRuntime {
         sender: Option<SenderInfo>,
         as_id: Uuid,
     ) -> Result<String, RideError> {
+        self.deliver(item, sender, as_id, false).await
+    }
+
+    /// A notice about work done elsewhere — a sub-agent's task ending: taken
+    /// in like any turn, but it never wakes an agent the user stopped. What
+    /// the user stopped stays stopped until the user speaks again; the notice
+    /// waits in the inbox for that turn and is read with it.
+    pub async fn notify(
+        &self,
+        item: InboxItem,
+        sender: Option<SenderInfo>,
+    ) -> Result<String, RideError> {
+        self.deliver(item, sender, Uuid::now_v7(), true).await
+    }
+
+    async fn deliver(
+        &self,
+        item: InboxItem,
+        sender: Option<SenderInfo>,
+        as_id: Uuid,
+        notification: bool,
+    ) -> Result<String, RideError> {
         self.configure.config().await?;
         let ask = match item {
             InboxItem::Prompt(content) => Ask::Prompt(content, sender),
         };
-        if matches!(self.history.state(), Some(Status::Interrupted)) {
+        if !notification && matches!(self.history.state(), Some(Status::Interrupted)) {
             let _ = self.history.set_state(&Status::Answering);
         }
         self.agent
-            .send_as(ask, as_id)
+            .send_as(ask, as_id, notification)
             .await
             .map_err(|err| self.refused(err))
             .map(|id| id.to_string())

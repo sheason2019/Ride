@@ -182,6 +182,10 @@ pub struct Queued<M> {
     pub id: Uuid,
     pub ask: Ask<M>,
     pub from_inbox: bool,
+    /// A notice about work done elsewhere: it queues like any turn but never
+    /// wakes an agent the user stopped.
+    #[serde(default)]
+    pub notification: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

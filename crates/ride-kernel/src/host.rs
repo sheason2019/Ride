@@ -91,6 +91,14 @@ impl ConnectionHub {
         &self.connect_id
     }
 
+    /// The refusal the link dialer last heard, while no link is live: what a
+    /// write failing now is refused with, so a caller hears the daemon's own
+    /// answer instead of a transport timeout.
+    pub fn last_error(&self) -> Option<BusError> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.links.is_empty().then(|| state.last_error.clone())?
+    }
+
     /// Write `value` on `channel` to `to`, or to every live link when `to` is
     /// none. The envelope is what a client parses, so it stays one JSON object
     /// `{channel, source, value}` whatever carried it here.
@@ -199,9 +207,13 @@ impl ConnectionHub {
         Self::authorize(&self.auth, &mut headers)?;
         // A released claim means the daemon that held this port is gone; its
         // socket may still linger, so raise the successor before dialing it.
+        // Only for the daemon this home itself held: a home that never held
+        // one is a guest of somebody else's daemon, and booting a daemon of
+        // its own here would delay the dial — and its refusal — by seconds.
         if crate::host::is_loopback(url)
             && let Some(paths) = &self.paths
             && Daemon::running_url(paths).is_none()
+            && Daemon::last_port(paths).is_some_and(|port| url.ends_with(&format!(":{port}")))
         {
             let _ = Daemon::embedded_in(paths).await;
         }
@@ -274,10 +286,19 @@ impl ConnectionHub {
                         let _ = drop_rx.await;
                     }
                     Err(err) => {
+                        // A refusal the daemon's gate gave — another key's
+                        // token, an expired one — will be given again on every
+                        // redial: keep it, but stop asking. The requests this
+                        // client makes fail with that refusal, as the daemon
+                        // answered, instead of retrying a door that is shut.
+                        let refused = err.status().is_some_and(|code| (400..500).contains(&code));
                         hub.state
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .last_error = Some(err);
+                        if refused {
+                            return;
+                        }
                     }
                 }
                 tokio::time::sleep(backoff).await;

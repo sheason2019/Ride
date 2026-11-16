@@ -54,6 +54,10 @@ struct RpcPending {
             tokio::sync::oneshot::Sender<crate::platform::wire::RpcResponse>,
         >,
     >,
+    /// The refusal the host's transport last gave a write — a daemon's 401
+    /// for a token it did not sign. Kept so every request fails with it while
+    /// it stands; a response that arrives clears it.
+    refused: Mutex<Option<Failure>>,
 }
 
 impl std::fmt::Debug for Session {
@@ -72,14 +76,35 @@ impl Session {
             use crate::platform::wire::{RPC_CHANNEL, RpcResponse};
             let mut answers = crate::network::read(RPC_CHANNEL);
             while let Some(text) = answers.recv().await {
-                if let Ok(resp) = serde_json::from_str::<RpcResponse>(&text)
-                    && let Some(tx) = pending
+                if let Ok(crate::view::SyncFrame::Error { failure }) =
+                    serde_json::from_str::<crate::view::SyncFrame>(&text)
+                {
+                    *pending.refused.lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some(failure.clone());
+                    let mut waiters = pending.waiters.lock().unwrap_or_else(|e| e.into_inner());
+                    for (_, tx) in waiters.drain() {
+                        let body = serde_json::json!({ "error": failure })
+                            .to_string()
+                            .into_bytes();
+                        let _ = tx.send(crate::platform::wire::RpcResponse {
+                            id: String::new(),
+                            status: failure.status.unwrap_or(503),
+                            headers: Vec::new(),
+                            body: crate::platform::wire::encode_bytes(&body),
+                        });
+                    }
+                    continue;
+                }
+                if let Ok(resp) = serde_json::from_str::<RpcResponse>(&text) {
+                    *pending.refused.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    if let Some(tx) = pending
                         .waiters
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .remove(&resp.id)
-                {
-                    let _ = tx.send(resp);
+                    {
+                        let _ = tx.send(resp);
+                    }
                 }
             }
         });
@@ -121,8 +146,40 @@ impl Session {
             body: body.map(|bytes| encode_bytes(&bytes)).unwrap_or_default(),
         };
         let frame = serde_json::to_string(&request)?;
+        // A refusal the transport already heard answers at once: the door is
+        // shut, and asking again would only hear it shut again.
+        if let Some(failure) = self
+            .rpc
+            .refused
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            self.rpc
+                .waiters
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&request.id);
+            return Err(ApiError::from(failure));
+        }
         let mut attempt = 0u32;
         while !crate::network::emit(RPC_CHANNEL, None, frame.clone()).await {
+            // The transport carries a dialer's refusal to this session as an
+            // error frame: once it lands, stop asking — the door is shut.
+            if let Some(failure) = self
+                .rpc
+                .refused
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+            {
+                self.rpc
+                    .waiters
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&request.id);
+                return Err(ApiError::from(failure));
+            }
             attempt += 1;
             if attempt >= 100 {
                 self.rpc

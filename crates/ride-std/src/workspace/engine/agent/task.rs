@@ -197,8 +197,8 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
 
     async fn command(&mut self, command: Command<M>) {
         match command {
-            Command::Send(ask, as_id, reply) => {
-                let _ = reply.send(self.send(ask, as_id));
+            Command::Send(ask, as_id, notification, reply) => {
+                let _ = reply.send(self.send(ask, as_id, notification));
             }
             Command::Interrupt(reply) => {
                 let running = self.run.is_some();
@@ -235,7 +235,12 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
         }
     }
 
-    fn send(&mut self, ask: Ask<M>, as_id: Option<Uuid>) -> Result<Uuid, AgentError> {
+    fn send(
+        &mut self,
+        ask: Ask<M>,
+        as_id: Option<Uuid>,
+        notification: bool,
+    ) -> Result<Uuid, AgentError> {
         if self.closed {
             return Err(AgentError::Closed);
         }
@@ -270,9 +275,13 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
             id,
             ask,
             from_inbox,
+            notification,
         });
         let stopped = self.status.borrow().stopped();
-        if stopped {
+        // What the user stopped stays stopped: a notice about work done
+        // elsewhere queues for the next turn the user asks for, and only
+        // words addressed to the agent wake it.
+        if stopped && !notification {
             self.set_status(Status::Idle);
         }
         Ok(id)

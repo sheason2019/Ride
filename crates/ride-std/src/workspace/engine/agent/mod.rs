@@ -53,6 +53,7 @@ enum Command<M> {
     Send(
         Ask<M>,
         Option<Uuid>,
+        bool,
         oneshot::Sender<Result<Uuid, AgentError>>,
     ),
     Interrupt(oneshot::Sender<bool>),
@@ -66,13 +67,20 @@ type Inspect<M> = Box<dyn FnOnce(&View<'_, M>) + Send>;
 
 impl<M: Clone + Send + Sync + 'static> Agent<M> {
     pub async fn send(&self, ask: Ask<M>) -> Result<Uuid, AgentError> {
-        let sent = self.ask(|reply| Command::Send(ask, None, reply)).await;
+        let sent = self
+            .ask(|reply| Command::Send(ask, None, false, reply))
+            .await;
         sent.unwrap_or(Err(AgentError::Closed))
     }
 
-    pub async fn send_as(&self, ask: Ask<M>, as_id: Uuid) -> Result<Uuid, AgentError> {
+    pub async fn send_as(
+        &self,
+        ask: Ask<M>,
+        as_id: Uuid,
+        notification: bool,
+    ) -> Result<Uuid, AgentError> {
         let sent = self
-            .ask(|reply| Command::Send(ask, Some(as_id), reply))
+            .ask(|reply| Command::Send(ask, Some(as_id), notification, reply))
             .await;
         sent.unwrap_or(Err(AgentError::Closed))
     }

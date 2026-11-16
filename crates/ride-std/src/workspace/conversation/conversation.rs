@@ -189,6 +189,11 @@ pub struct InboxEntry {
     /// the turn back to be sent.
     #[serde(default)]
     pub taken: Option<DateTime<Utc>>,
+    /// A notice about work done elsewhere — a sub-agent's task ending — not
+    /// words addressed to the agent: it waits for the next turn instead of
+    /// waking an agent the user stopped.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notification: bool,
 }
 
 /// The tool result an entry carries, when it is an answer.
@@ -1872,6 +1877,11 @@ fn write_inbox(map: &LoroMap, entry: &InboxEntry) -> Result<(), RideError> {
             map.delete("taken").map_err(corrupt)?;
         }
     };
+    if entry.notification {
+        map.insert("notification", true).map_err(corrupt)?;
+    } else {
+        map.delete("notification").map_err(corrupt)?;
+    }
     match &entry.sender {
         Some(sender) => put_data(
             map,
@@ -1916,6 +1926,10 @@ fn inbox_at(map: &LoroMap) -> Option<InboxEntry> {
         content: blocks_of(map),
         sent_at: time_at(map, "sent_at")?,
         taken: time_at(map, "taken"),
+        notification: matches!(
+            map.get("notification"),
+            Some(loro::ValueOrContainer::Value(loro::LoroValue::Bool(true)))
+        ),
         sender: map_at(map, "sender").and_then(|sender| sender_info_at(&sender)),
     })
 }

@@ -838,6 +838,11 @@ pub const EGRESS_CHANNEL: &str = "egress";
 /// The channel the host announces a dead link on: `peer` names who went away.
 pub const LINK_GONE_CHANNEL: &str = "link-gone";
 
+/// The channel the host's transport refuses a write on when the link dialer
+/// last heard a refusal: the frame is that refusal, as `sync-frame` JSON, so
+/// the guest's session fails a request as the daemon answered it.
+pub const LINK_ERROR_CHANNEL: &str = "link-error";
+
 /// The host-side meaning of a `context` handle: one chain's keyed bytes.
 ///
 /// The bytes live in [`NetworkHub`], not in a store's `ResourceTable`, because
@@ -2651,6 +2656,7 @@ mod host {
             "agent-events".into(),
             "rpc".into(),
             LINK_GONE_CHANNEL.into(),
+            LINK_ERROR_CHANNEL.into(),
         ];
         let permissions = BundlePermissions {
             dangerous: vec![

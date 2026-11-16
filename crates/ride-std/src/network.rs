@@ -31,6 +31,12 @@ const EGRESS: &str = "egress";
 /// The channel the host announces a dropped link on: `peer` names who left.
 pub(crate) const LINK_GONE: &str = "link-gone";
 
+/// The last refusal the host's link dialer heard — a daemon's 401 for a
+/// token it did not sign — carried to the guest on this channel whenever
+/// a write finds no live link, so a request fails as the daemon answered
+/// instead of as a transport timeout.
+pub(crate) const LINK_ERROR: &str = "link-error";
+
 /// Who reads each channel, client role: one sender per open reader.
 static HEARD: LazyLock<Mutex<HashMap<String, Vec<UnboundedSender<String>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -95,6 +101,14 @@ pub(crate) async fn route(channel: &str, peer: &str, text: String) {
             if name != crate::platform::wire::RPC_CHANNEL {
                 readers.clear();
             }
+        }
+        return;
+    }
+    // A refusal the host's transport gave a write: the session's rpc reader
+    // hears it as an error frame and fails its waiting requests with it.
+    if channel == LINK_ERROR {
+        if let Some(readers) = heard.get_mut(crate::platform::wire::RPC_CHANNEL) {
+            readers.retain(|reader| reader.send(text.clone()).is_ok());
         }
         return;
     }

@@ -403,8 +403,26 @@ impl State {
         self.publish_live(agent_id);
     }
 
-    async fn apply_step(state: Arc<State>, agent_id: &str, frame: SyncFrame, prompts: &Prompts) {
+    /// The frame a stream sent after its refusal is the old stream's last
+    /// word: a subscription is one reader per channel, and a switch leaves
+    /// the replaced daemon stream's in-flight frames queued ahead of the new
+    /// stream's. Once the opening was refused the read is over — the frames
+    /// behind the refusal belong to the conversation being switched away
+    /// from, and applying them would answer the new agent with the old one's
+    /// words and wipe its refusal.
+    async fn apply_step(
+        state: Arc<State>,
+        agent_id: &str,
+        frame: SyncFrame,
+        prompts: &Prompts,
+        refused: &mut bool,
+    ) {
         if lock(&state.selected).as_deref() != Some(agent_id) {
+            return;
+        }
+        if matches!(frame, SyncFrame::Error { .. }) {
+            *refused = true;
+        } else if *refused {
             return;
         }
         match frame {
@@ -617,9 +635,21 @@ impl State {
 
     fn clear_daemon_errors(&self) {
         self.errors.send_if_modified(|errors| {
-            let had = errors.daemon().is_some();
+            // A refusal only the handler can give about the selected agent —
+            // a deleted agent's 404 — is the answer to the read itself, not a
+            // daemon break a healthy listing mends: it stands until a read of
+            // that agent succeeds or fails anew.
+            let refusal = errors
+                .agent
+                .as_ref()
+                .and_then(|failure| failure.status)
+                .is_some_and(|status| (400..500).contains(&status));
+            let had = errors.daemon().is_some() || (!refusal && errors.agent.is_some());
             errors.agents = None;
             errors.models = None;
+            if !refusal {
+                errors.agent = None;
+            }
             had
         });
     }
@@ -703,6 +733,9 @@ async fn follow(
     let mut changes = domains.agents.changes();
     let mut model_lists = domains.agents.watch_models();
     let mut watched: Option<(String, SseStream<SyncFrame>)> = None;
+    // Whether the open stream was refused: its trailing frames are the old
+    // conversation's, dropped until the next stream opens.
+    let mut refused = false;
     let mut resync = state.resync.subscribe();
     let prompts = domains.prompts.clone();
     let (written, mut writes) = mpsc::unbounded_channel::<String>();
@@ -717,6 +750,7 @@ async fn follow(
                 };
                 if !unchanged {
                     *lock(&state.pending) = None;
+                    refused = false;
                     watched = agent_id.map(|id| {
                         let steps = domains.prompts.events(&id, state.server_vv.clone());
                         (id, steps)
@@ -735,7 +769,8 @@ async fn follow(
             (agent_id, step) = next_step(&mut watched) => {
                 match step {
                     Some(Ok(step)) => {
-                        State::apply_step(state.clone(), &agent_id, step, &prompts).await;
+                        State::apply_step(state.clone(), &agent_id, step, &prompts, &mut refused)
+                            .await;
                     }
                     Some(Err(err)) => {
                         *lock(&state.pending) = None;
@@ -747,6 +782,7 @@ async fn follow(
                         // got to; one that holds none starts at the beginning.
                         let resume = state.resume_at();
                         watched = None;
+                        refused = false;
                         sleep(REOPEN).await;
                         if lock(&state.selected).as_deref() == Some(agent_id.as_str()) {
                             watched = Some((
@@ -777,6 +813,7 @@ async fn follow(
                 // follows is the whole conversation. Nothing is cleared here:
                 // what a resync starts from is what the failure left.
                 let resume = state.resume_at();
+                refused = false;
                 if let Some((agent_id, _)) = watched.take()
                     && lock(&state.selected).as_deref() == Some(agent_id.as_str()) {
                         watched = Some((
