@@ -52,32 +52,40 @@ fn main() {
     println!("cargo:rustc-env=RIDE_STD_WASM_EMBEDDED={}", out.display());
 }
 
+const WASM_IN_TARGET: [&str; 2] = [
+    "wasm32-wasip2/release/ride_std.wasm",
+    "wasm32-wasip2/debug/ride_std.wasm",
+];
+
 /// The component this build embeds: the one `RIDE_STD_WASM` names, or a
-/// `ride_std.wasm` built into the target directory the build is using, release
-/// before debug. The target directory is read from `CARGO_TARGET_DIR` as well
-/// as from the workspace, because a worktree builds into its own and the
-/// component was built into the main checkout's.
+/// `ride_std.wasm` built into the target directory this very build is using,
+/// release before debug.
+///
+/// Where to look, best first. `cargo` puts this script's `OUT_DIR` inside the
+/// target directory this build is using, so walking up from there finds a
+/// component built for this very build — even when the caller passed
+/// `--target-dir`, which is what the client's build does.
+///
+/// The workspace's own target directory comes next, because the client builds
+/// into a temporary one that never held a component: the component was built
+/// into the checkout's target directory beforehand, and that is what lets a
+/// phone build succeed with nothing exported.
 fn component() -> Option<PathBuf> {
     if let Some(explicit) = std::env::var_os("RIDE_STD_WASM") {
         let path = PathBuf::from(explicit);
         return path.is_file().then_some(path);
     }
+    let out =
+        PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR for a build script"));
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(Path::parent)?;
-    let mut targets = vec![workspace.join("target")];
-    if let Some(explicit) = std::env::var_os("CARGO_TARGET_DIR") {
-        targets.push(PathBuf::from(explicit));
-    }
-    targets.into_iter().find_map(|target| {
-        [
-            "wasm32-wasip2/release/ride_std.wasm",
-            "wasm32-wasip2/debug/ride_std.wasm",
-        ]
-        .into_iter()
-        .map(|relative| target.join(relative))
+        .ancestors()
+        .find(|dir| dir.join("Cargo.toml").is_file() && dir.join("crates").is_dir())
+        .map(|dir| dir.join("target"));
+    out.ancestors()
+        .filter_map(Path::parent)
+        .chain(workspace.as_deref())
+        .flat_map(|dir| WASM_IN_TARGET.map(|relative| dir.join(relative)))
         .find(|path| path.is_file())
-    })
 }
 
 /// The OS this build is for, as cargo spells it (`android`, `linux`, ...).
