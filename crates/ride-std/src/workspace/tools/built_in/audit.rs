@@ -3,6 +3,7 @@
 //! Nothing here writes, and nothing here summarizes: an agent reads its own
 //! conversation — and its sub-agents' — as it is kept, compaction and all, so
 //! what it goes on from is the record rather than somebody's account of it.
+//! Which sub-agents there are, and how they stand, is `sub_agents`' to say.
 
 use crate::workspace::conversation::History;
 use crate::workspace::error::RideError;
@@ -30,8 +31,6 @@ pub enum AuditAction {
     Read,
     /// 在历史正文里按关键词搜索。
     Search,
-    /// 列出自己能审计的下级 agent。
-    Agents,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -72,8 +71,8 @@ impl TypedTool for Audit {
         - `read`：按 record id 直读原文，压缩之前的历史也在；`offset`/`max_chars` 分页读完一条长记录\
         （默认 4000、最多 8000 字符），按 `next_offset` 继续。\n\
         - `search`：在全部记录的正文里做大小写不敏感的子串搜索，返回命中的 record 与前后文。\n\
-        - `agents`：列出你能审计的下级 agent（含孙辈）及其 id、状态、最后活动时间。\n\
-        `agent` 省略时审计你自己；填名字时审计你的后代 agent，别人的 agent 会被拒绝。";
+        `agent` 省略时审计你自己；填名字时审计你的后代 agent（含孙辈），别人的会被拒绝；\
+        有谁、各自什么状态，用 `sub_agents` 看。";
     type Input = AuditInput;
 
     fn execute(&self, input: AuditInput) -> BoxStream<'_, ToolEvent> {
@@ -159,27 +158,6 @@ impl TypedTool for Audit {
                         "hits": hits,
                     }))
                 }
-                AuditAction::Agents => {
-                    let mut listed = Vec::new();
-                    for record in &agents {
-                        if record.id == self.0.agent_id
-                            || !descends_from(&self.0.agent_id, &record.id, &parents)
-                        {
-                            continue;
-                        }
-                        let agent = ride.agent(&record.id).await?;
-                        let status = agent.status();
-                        let seen_at = agent.last_active().await?;
-                        listed.push(serde_json::json!({
-                            "id": record.id,
-                            "name": record.name,
-                            "parent": record.parent_id,
-                            "status": status,
-                            "seen_at": seen_at,
-                        }));
-                    }
-                    json(&serde_json::json!({"agents": listed}))
-                }
             }
         })
     }
@@ -203,7 +181,11 @@ fn record_id(named: Option<&str>) -> Result<Option<Uuid>, RideError> {
 /// Whether `caller` may audit `target`: the walk up the target's parents ends
 /// at the caller, so it is the caller itself or one of its descendants — a
 /// grandchild included, and never a parent or an unrelated agent.
-fn descends_from(caller: &str, target: &str, parents: &HashMap<&str, Option<&str>>) -> bool {
+pub(super) fn descends_from(
+    caller: &str,
+    target: &str,
+    parents: &HashMap<&str, Option<&str>>,
+) -> bool {
     let mut id = target;
     // Every step climbs, and a chain longer than the tree it walks is not a
     // chain: it stops instead of following a parent loop.
