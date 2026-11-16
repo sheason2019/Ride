@@ -512,7 +512,14 @@ class ComposerState extends State<Composer> {
 
   Widget _input() {
     final l10n = context.l10n;
-    final stop = widget.busy;
+    // A stop is for a click that would otherwise have nothing to send: a
+    // draft waiting in the box is a message for the inbox even while the
+    // agent answers, and sending it there interrupts nothing. Spacing alone
+    // is no draft — `onSubmit` trims the same way — and pictures are one
+    // whether or not words came with them.
+    final draft =
+        widget.text.text.trim().isNotEmpty || widget.attachments.isNotEmpty;
+    final stop = widget.busy && !draft;
     // The key handler is not wrapped around this: it is on the field's own
     // focus node, set in initState, so the keys belong to the box that has
     // the focus and nothing has to be refocused to catch them.
