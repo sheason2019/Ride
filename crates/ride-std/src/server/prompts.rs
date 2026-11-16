@@ -531,6 +531,34 @@ fn check_images(content: &[ContentBlock]) -> Result<(), ServeError> {
     Ok(())
 }
 
+/// What a reassembly of one update's slices comes to, for a test that reads a
+/// real document without standing up a socket.
+#[doc(hidden)]
+pub struct Reassembly {
+    pub reassembled: Vec<u8>,
+    pub slices: usize,
+}
+
+/// The bytes one update's slices rebuild, starting at `from`: the same reading
+/// a client does, without a connection.
+#[doc(hidden)]
+pub fn frames_for_test(bytes: &[u8], from: usize) -> Reassembly {
+    let mut reassembled = Vec::new();
+    let mut slices = 0;
+    for text in UpdateFrames::new(bytes, true, from) {
+        if let Ok(SyncFrame::UpdateChunk { update, .. }) = serde_json::from_str::<SyncFrame>(&text)
+        {
+            reassembled.extend(decode(&update).expect("bytes"));
+            slices += 1;
+        }
+    }
+    // A resumed read starts at `from`, so what it rebuilds is `bytes[from..]`.
+    Reassembly {
+        reassembled,
+        slices,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -662,6 +690,77 @@ mod tests {
             largest < UPDATE_CHUNK_BYTES.div_ceil(3) * 4 + 256,
             "a frame carried {largest} bytes"
         );
+    }
+
+    /// The shapes a resume has to survive, over a document big enough to have
+    /// many slices: every offset a reader could break at lands it on the same
+    /// bytes as an uninterrupted read.
+    #[test]
+    fn every_break_point_resumes_to_the_same_bytes() {
+        let bytes: Vec<u8> = (0..UPDATE_CHUNK_BYTES * 2 + 1234)
+            .map(|i| (i * 7) as u8)
+            .collect();
+        let whole: Vec<u8> = UpdateFrames::new(&bytes, true, 0)
+            .filter_map(
+                |text| match serde_json::from_str::<SyncFrame>(&text).ok()? {
+                    SyncFrame::UpdateChunk { update, .. } => decode(&update).ok(),
+                    _ => None,
+                },
+            )
+            .flatten()
+            .collect();
+        assert_eq!(whole, bytes);
+        for cut in [
+            1,
+            UPDATE_CHUNK_BYTES - 1,
+            UPDATE_CHUNK_BYTES,
+            UPDATE_CHUNK_BYTES * 2,
+            bytes.len() - 1,
+        ] {
+            let rest: Vec<u8> = UpdateFrames::new(&bytes, true, cut)
+                .filter_map(
+                    |text| match serde_json::from_str::<SyncFrame>(&text).ok()? {
+                        SyncFrame::UpdateChunk { update, .. } => decode(&update).ok(),
+                        _ => None,
+                    },
+                )
+                .flatten()
+                .collect();
+            assert_eq!(
+                rest,
+                bytes[cut..],
+                "breaking at {cut} lost or repeated bytes"
+            );
+        }
+    }
+
+    /// The real conversation on this machine, when one is pointed at: the
+    /// slices rebuild a 50 MB document byte for byte, and a break anywhere in
+    /// it resumes to the same bytes. Ignored by default, it reads a big file.
+    #[test]
+    #[ignore = "reads a real 50 MB conversation pointed at by RIDE_REAL_SNAPSHOT"]
+    fn a_real_snapshot_survives_every_break_point() {
+        let Ok(path) = std::env::var("RIDE_REAL_SNAPSHOT") else {
+            return;
+        };
+        let bytes = std::fs::read(&path).expect("the snapshot reads");
+        let whole = frames_for_test(&bytes, 0);
+        assert_eq!(
+            whole.reassembled, bytes,
+            "an uninterrupted read rebuilds it"
+        );
+        assert!(
+            whole.slices > 100,
+            "a document this big crosses many slices"
+        );
+        for cut in [1, 1000, bytes.len() / 3, bytes.len() / 2, bytes.len() - 1] {
+            let rest = frames_for_test(&bytes, cut);
+            assert_eq!(
+                rest.reassembled,
+                bytes[cut..],
+                "breaking at {cut} lost or repeated bytes"
+            );
+        }
     }
 
     /// Two updates of different bytes are told apart by name, which is what
