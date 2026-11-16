@@ -26,6 +26,8 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::ErrorKind;
+#[cfg(not(ride_std_embedded_none))]
+use std::io::Read;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -1026,7 +1028,38 @@ impl From<DaemonError> for BusError {
     }
 }
 
+/// The component this build carries inside it, inflated: what a shipped
+/// binary runs, with no file to find beside it. None for a build that had no
+/// component to embed, which reads one off disk instead.
+fn embedded_ride_std_wasm() -> Option<&'static [u8]> {
+    #[cfg(ride_std_embedded_none)]
+    {
+        None
+    }
+    #[cfg(not(ride_std_embedded_none))]
+    {
+        static INFLATED: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+        Some(
+            INFLATED
+                .get_or_init(|| {
+                    let gzipped = include_bytes!(env!("RIDE_STD_WASM_EMBEDDED"));
+                    let mut bytes = Vec::new();
+                    flate2::read::GzDecoder::new(&gzipped[..])
+                        .read_to_end(&mut bytes)
+                        .expect("the embedded component inflates");
+                    bytes
+                })
+                .as_slice(),
+        )
+    }
+}
+
 pub fn find_ride_std_wasm(home: Option<&Path>) -> Result<Vec<u8>, String> {
+    // What this binary carries wins: it is the component the build was made
+    // against, and it is there on a machine that never built one.
+    if let Some(bytes) = embedded_ride_std_wasm() {
+        return Ok(bytes.to_vec());
+    }
     let mut candidates = Vec::new();
     if let Some(explicit) = std::env::var_os("RIDE_STD_WASM") {
         candidates.push(PathBuf::from(explicit));
