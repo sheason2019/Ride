@@ -9,7 +9,7 @@
 
 use crate::wasm::{
     Bus, BusError, BusModule, CHAIN_CHANNEL, CHAIN_FRAME, CHAIN_TO, EGRESS_CHANNEL,
-    ListenerInvocation, LINK_ERROR_CHANNEL, ModuleManifest, ModulePhase, ModuleTarget,
+    LINK_ERROR_CHANNEL, ListenerInvocation, ModuleManifest, ModulePhase, ModuleTarget,
 };
 use futures::future::BoxFuture;
 
