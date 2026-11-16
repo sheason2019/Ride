@@ -53,8 +53,7 @@ fn local_host(host: &str) -> bool {
     }
     let octets: Option<Vec<u8>> = host.split('.').map(|part| part.parse().ok()).collect();
     match octets.as_deref() {
-        Some([10, ..]) => true,
-        Some([192, 168, ..]) => true,
+        Some([10, ..] | [192, 168, ..]) => true,
         Some([172, second, ..]) if (16..=31).contains(second) => true,
         _ => false,
     }

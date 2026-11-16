@@ -59,11 +59,11 @@ impl Agents {
     }
 
     pub fn changes(&self) -> SseStream<AgentChange> {
-        self.session.live("agents", || String::new())
+        self.session.live("agents", String::new)
     }
 
     pub fn watch_models(&self) -> SseStream<Vec<ModelEntry>> {
-        self.session.live("models", || String::new())
+        self.session.live("models", String::new)
     }
 
     pub async fn config(&self) -> Result<RideConfig, ApiError> {

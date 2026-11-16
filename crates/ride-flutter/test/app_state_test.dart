@@ -4,11 +4,11 @@ import 'package:ride_gui/app_state.dart';
 void main() {
   test('a switch never reuses the token it is leaving', () {
     expect(
-      Ride.resolvedToken(token: null, saved: 'remote', useSaved: false),
+      Ride.resolvedToken(saved: 'remote', useSaved: false),
       isNull,
     );
     expect(
-      Ride.resolvedToken(token: null, saved: 'remote', useSaved: true),
+      Ride.resolvedToken(saved: 'remote', useSaved: true),
       'remote',
     );
     expect(

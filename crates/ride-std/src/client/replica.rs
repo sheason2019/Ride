@@ -327,8 +327,12 @@ pub struct Prompts {
     /// by the owner and the path it was kept under. A row asks for this as it
     /// draws, and reading it means opening the file; the same picture is drawn
     /// by every frame of a scroll, so it is read once.
-    media: Arc<std::sync::Mutex<HashMap<(String, String), Option<KeptMedia>>>>,
+    media: KeptMediaMap,
 }
+
+/// What each kept media file came to, by the owner and the path it was kept
+/// under.
+type KeptMediaMap = Arc<std::sync::Mutex<HashMap<(String, String), Option<KeptMedia>>>>;
 
 /// What a media file this client keeps came to: the size the screen lays a row
 /// out by, and the type it draws it as. Read once from the file and kept, so a

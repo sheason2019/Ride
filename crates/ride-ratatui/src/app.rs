@@ -154,15 +154,12 @@ impl App {
     }
 
     pub fn handle_mouse(&mut self, mouse: MouseEvent) {
-        match mouse.kind {
-            MouseEventKind::Down(MouseButton::Left) => {
-                let (column, row) = (mouse.column as usize, mouse.row as usize);
-                // A header a reader can fold: a thought's, or a tool card's.
-                if !self.chat.click_thinking(column, row) {
-                    self.chat.click_tool(column, row);
-                }
+        if let MouseEventKind::Down(MouseButton::Left) = mouse.kind {
+            let (column, row) = (mouse.column as usize, mouse.row as usize);
+            // A header a reader can fold: a thought's, or a tool card's.
+            if !self.chat.click_thinking(column, row) {
+                self.chat.click_tool(column, row);
             }
-            _ => {}
         }
     }
 
@@ -518,6 +515,12 @@ fn leave_terminal(
     Ok(())
 }
 
+// One event loop: select on every wake, draw, repeat. Its length is the number
+// of things that can wake it, and each arm is two lines.
+#[allow(
+    clippy::too_many_lines,
+    reason = "DEBT: one loop over seven wake sources"
+)]
 async fn run_terminal(
     app: &mut App,
     terminal: &mut SessionTerminal,
@@ -544,6 +547,10 @@ async fn run_terminal(
     let mut last_draw = std::time::Instant::now() - FRAME_MIN;
     let mut dirty = true;
 
+    #[allow(
+        clippy::large_enum_variant,
+        reason = "the wake token is a stack slot inside this loop, made and matched once per turn"
+    )]
     enum Wake {
         Event(Option<ClientEvent>),
         Agents,
@@ -1369,8 +1376,6 @@ fn switch_to_session(app: &mut App, session: SessionInfo) {
     app.last_error = None;
     app.in_flight = 0;
 }
-
-/// Offers the targets the domain says a cut may begin at.
 
 #[cfg(test)]
 pub(crate) fn test_app() -> App {

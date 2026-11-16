@@ -32,3 +32,6 @@ objc2-foundation = "0.3"
 [dev-dependencies]
 # The paste-burst tests write a real PNG to a scratch dir and type its path.
 tempfile = "3"
+
+[lints]
+workspace = true

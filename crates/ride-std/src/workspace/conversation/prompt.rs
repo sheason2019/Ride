@@ -181,11 +181,7 @@ fn sender_line(sender: &SenderInfo) -> String {
             "machine": machine,
             "time": time,
         }),
-        Sender::Agent { name } => json!({
-            "source": format!("agent:{name}"),
-            "time": time,
-        }),
-        Sender::Report { name } => json!({
+        Sender::Agent { name } | Sender::Report { name } => json!({
             "source": format!("agent:{name}"),
             "time": time,
         }),

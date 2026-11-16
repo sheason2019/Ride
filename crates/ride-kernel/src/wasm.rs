@@ -838,6 +838,9 @@ struct NetworkChain {
     retired: bool,
 }
 
+/// One step of a chain: the module to call and the channel it is called on.
+type ChainStep = (Arc<dyn BusModule>, String);
+
 /// Every live chain, keyed by the representation carried in its `context`
 /// handle. Chains are per-emit: two concurrent chains share nothing.
 #[derive(Default)]
@@ -915,11 +918,7 @@ impl NetworkHub {
     /// The module at `index`, or `None` when the chain has run out of them.
     /// The cursor moves past `index` first, so a `next` made from inside that
     /// listener resumes where this one left off.
-    fn step(
-        &self,
-        chain: u64,
-        index: usize,
-    ) -> Result<Option<(Arc<dyn BusModule>, String)>, BusError> {
+    fn step(&self, chain: u64, index: usize) -> Result<Option<ChainStep>, BusError> {
         let mut chains = self.chains.lock().unwrap_or_else(|e| e.into_inner());
         let live = chains
             .get_mut(&chain)
@@ -1723,6 +1722,25 @@ mod host {
         table: ResourceTable,
     }
 
+    impl HostState {
+        /// Who answers an import called from inside task group `group`: the
+        /// onion hop that group is in the middle of, when it is in one, and
+        /// the bus the call goes out on.
+        fn onion_target(&self, group: Option<TaskGroupId>) -> (Option<ActiveOnionHop>, Bus) {
+            let hop = group.and_then(|group| {
+                self.onion_hops
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&group)
+                    .cloned()
+            });
+            let bus = hop
+                .as_ref()
+                .map_or_else(|| self.bus.clone(), |hop| hop.bus.clone());
+            (hop, bus)
+        }
+    }
+
     #[derive(Clone)]
     struct ActiveOnionHop {
         chain_id: u64,
@@ -2311,40 +2329,19 @@ mod host {
                     .component_cache
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                if let Some(comp) = cache.get(&hash).cloned() {
-                    comp
-                } else {
-                    let cwasm_path =
-                        std::env::temp_dir().join(format!("ride-wasm-v50-{hash:016x}.cwasm"));
-                    let comp = if raw.len() > 256 * 1024
-                        && cwasm_path.is_file()
-                        && let Ok(loaded) =
-                            unsafe { Component::deserialize_file(&self.engine, &cwasm_path) }
-                    {
-                        loaded
-                    } else {
-                        let comp =
-                            Component::new(&self.engine, raw).map_err(|err| err.to_string())?;
-                        if raw.len() > 256 * 1024
-                            && let Ok(serialized) = comp.serialize()
-                        {
-                            let tmp =
-                                cwasm_path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
-                            if std::fs::write(&tmp, serialized).is_ok() {
-                                let _ = std::fs::rename(&tmp, &cwasm_path);
-                            }
-                        }
+                match cache.get(&hash).cloned() {
+                    Some(comp) => comp,
+                    None => {
+                        let comp = self.compile_component(raw, hash)?;
+                        cache.insert(hash, comp.clone());
                         comp
-                    };
-                    cache.insert(hash, comp.clone());
-                    comp
+                    }
                 }
             };
             let schema = onion_schema(&component, &self.engine, &manifest)?;
             let listener_index = component
                 .get_export_index(None, NETWORK_LISTENER_IFACE)
-                .and_then(|iface| component.get_export_index(Some(&iface), "handle"))
-                .map(Into::into);
+                .and_then(|iface| component.get_export_index(Some(&iface), "handle"));
             Ok(WasmModule {
                 runtime: self.clone(),
                 component,
@@ -2354,6 +2351,31 @@ mod host {
                 listener_index,
                 actor: std::sync::Mutex::new(None),
             })
+        }
+
+        /// Compiles `raw`, reusing the on-disk cwasm cache for anything big
+        /// enough that compiling it again would be felt. A cache file that no
+        /// longer loads is ignored, not trusted: `deserialize_file` fails on a
+        /// cwasm this engine cannot run.
+        fn compile_component(&self, raw: &[u8], hash: u64) -> Result<Component, String> {
+            let big = raw.len() > 256 * 1024;
+            let cwasm_path = std::env::temp_dir().join(format!("ride-wasm-v50-{hash:016x}.cwasm"));
+            // SAFETY: the file is this crate's own compile cache, named by the
+            // hash of the bytes it was made from.
+            let cached = (big && cwasm_path.is_file())
+                .then(|| unsafe { Component::deserialize_file(&self.engine, &cwasm_path) })
+                .and_then(Result::ok);
+            if let Some(comp) = cached {
+                return Ok(comp);
+            }
+            let comp = Component::new(&self.engine, raw).map_err(|err| err.to_string())?;
+            if big && let Ok(serialized) = comp.serialize() {
+                let tmp = cwasm_path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
+                if std::fs::write(&tmp, serialized).is_ok() {
+                    let _ = std::fs::rename(&tmp, &cwasm_path);
+                }
+            }
+            Ok(comp)
         }
 
         pub async fn load_bundle_dir(
@@ -2469,28 +2491,14 @@ mod host {
                                     let iface = iface.clone();
                                     let func_name = func_name.clone();
                                     let params = params.to_vec();
-                                    let current = accessor.with(|mut access| {
-                                        *access
-                                            .get()
+                                    let (hop, bus) = accessor.with(|mut access| {
+                                        let state = access.get();
+                                        let group = *state
                                             .group_tracker
                                             .lock()
-                                            .unwrap_or_else(|e| e.into_inner())
+                                            .unwrap_or_else(|e| e.into_inner());
+                                        state.onion_target(group)
                                     });
-                                    let hop = current.and_then(|group| {
-                                        accessor.with(|mut access| {
-                                            access
-                                                .get()
-                                                .onion_hops
-                                                .lock()
-                                                .unwrap_or_else(|e| e.into_inner())
-                                                .get(&group)
-                                                .cloned()
-                                        })
-                                    });
-                                    let bus =
-                                        hop.as_ref().map(|hop| hop.bus.clone()).unwrap_or_else(
-                                            || accessor.with(|mut access| access.get().bus.clone()),
-                                        );
                                     Box::pin(async move {
                                         let out =
                                             dispatch_onion(bus, iface, func_name, params, hop)
@@ -2510,24 +2518,12 @@ mod host {
                                     let iface = iface.clone();
                                     let func_name = func_name.clone();
                                     let params = params.to_vec();
-                                    let current = *store
+                                    let group = *store
                                         .data()
                                         .group_tracker
                                         .lock()
                                         .unwrap_or_else(|e| e.into_inner());
-                                    let hop = current.and_then(|group| {
-                                        store
-                                            .data()
-                                            .onion_hops
-                                            .lock()
-                                            .unwrap_or_else(|e| e.into_inner())
-                                            .get(&group)
-                                            .cloned()
-                                    });
-                                    let bus = hop
-                                        .as_ref()
-                                        .map(|hop| hop.bus.clone())
-                                        .unwrap_or_else(|| store.data().bus.clone());
+                                    let (hop, bus) = store.data().onion_target(group);
                                     Box::new(async move {
                                         let out =
                                             dispatch_onion(bus, iface, func_name, params, hop)
@@ -2566,30 +2562,38 @@ mod host {
         }
     }
 
+    /// The parts every test-probe call instantiates from: one per harness
+    /// run, so each call names the probe rather than six borrowed pieces.
+    struct TestProbe<'a> {
+        runtime: &'a WasmRuntime,
+        component: &'a Component,
+        bundle_ctx: &'a BundleContext,
+        onion_schema: &'a OnionSchema,
+        listens: &'a [String],
+        bus: &'a Bus,
+    }
+
     /// Instantiate a fresh instance and call one test-probe export. A fresh
     /// instance per test is what isolates failures: the guest is panic=abort,
     /// so a failing assertion kills only its own instance, not the suite.
     async fn invoke_test_export(
-        runtime: &WasmRuntime,
-        component: &Component,
-        bundle_ctx: &BundleContext,
-        onion_schema: &OnionSchema,
-        listens: &[String],
-        bus: &Bus,
+        probe: &TestProbe<'_>,
         iface: &ComponentExportIndex,
         export: &str,
         params: Vec<Val>,
     ) -> Result<Vec<Val>, String> {
-        let func_idx = component
+        let func_idx = probe
+            .component
             .get_export_index(Some(iface), export)
             .ok_or_else(|| format!("test-probe exports no {export}"))?;
-        let (mut store, instance) = runtime
+        let (mut store, instance) = probe
+            .runtime
             .instantiate(
-                component,
-                bus.clone(),
-                bundle_ctx,
-                onion_schema,
-                listens.to_vec(),
+                probe.component,
+                probe.bus.clone(),
+                probe.bundle_ctx,
+                probe.onion_schema,
+                probe.listens.to_vec(),
                 None,
             )
             .await?;
@@ -2614,8 +2618,7 @@ mod host {
             .await;
         match outcome {
             Ok(Ok(results)) => Ok(results),
-            Ok(Err(err)) => Err(err.to_string()),
-            Err(err) => Err(err.to_string()),
+            Ok(Err(err)) | Err(err) => Err(err.to_string()),
         }
     }
 
@@ -2685,18 +2688,15 @@ mod host {
         // Register the harness module so its onion imports (tool-catalog, ...)
         // route back to its own exports, exactly as the production host does.
         let bus = Orchestrator::new().with_module(module).bus();
-        let counted = invoke_test_export(
-            &runtime,
-            &component,
-            &bundle_ctx,
-            &onion_schema,
-            &listens,
-            &bus,
-            &iface,
-            "count",
-            vec![],
-        )
-        .await?;
+        let probe = TestProbe {
+            runtime: &runtime,
+            component: &component,
+            bundle_ctx: &bundle_ctx,
+            onion_schema: &onion_schema,
+            listens: &listens,
+            bus: &bus,
+        };
+        let counted = invoke_test_export(&probe, &iface, "count", vec![]).await?;
         let count = match counted.first() {
             Some(Val::U32(n)) => *n,
             _ => return Err("test-probe count did not answer".into()),
@@ -2704,46 +2704,25 @@ mod host {
 
         let mut failures = 0i32;
         for i in 0..count {
-            let outcome = invoke_test_export(
-                &runtime,
-                &component,
-                &bundle_ctx,
-                &onion_schema,
-                &listens,
-                &bus,
-                &iface,
-                "run-one",
-                vec![Val::U32(i)],
-            )
-            .await;
+            let outcome = invoke_test_export(&probe, &iface, "run-one", vec![Val::U32(i)]).await;
             let passed = matches!(
                 outcome.as_deref().map(|r| r.first()),
                 Ok(Some(Val::Result(Ok(_))))
             );
             if passed {
-                if let Ok(results) = &outcome {
-                    if let Some(Val::Result(Ok(name))) = results.first() {
-                        println!("ok   {name:?}");
-                    }
+                if let Ok(results) = &outcome
+                    && let Some(Val::Result(Ok(name))) = results.first()
+                {
+                    println!("ok   {name:?}");
                 }
             } else {
                 failures += 1;
-                let name = invoke_test_export(
-                    &runtime,
-                    &component,
-                    &bundle_ctx,
-                    &onion_schema,
-                    &listens,
-                    &bus,
-                    &iface,
-                    "name",
-                    vec![Val::U32(i)],
-                )
-                .await
-                .ok()
-                .and_then(|r| r.first().cloned())
-                .map(|v| format!("{v:?}"))
-                .unwrap_or_else(|| format!("test #{i}"));
+                let name = invoke_test_export(&probe, &iface, "name", vec![Val::U32(i)])
+                    .await
+                    .ok()
+                    .and_then(|r| r.first().cloned())
+                    .map(|v| format!("{v:?}"))
+                    .unwrap_or_else(|| format!("test #{i}"));
                 let why = outcome.err().unwrap_or_else(|| "assertion failed".into());
                 println!("FAIL {name}: {why}");
             }
@@ -2820,7 +2799,7 @@ mod host {
             let module_name = self.manifest.name.clone();
             let bundle_ctx = self.bundle_ctx.clone();
             let schema = self.onion_schema.clone();
-            let listener_index = self.listener_index.clone();
+            let listener_index = self.listener_index;
             let listens = self.manifest.listens.clone();
             let phase = self.manifest.phase;
             let abort = wasm_executor()
@@ -2930,7 +2909,6 @@ mod host {
 
     pub(super) fn placeholder_val(ty: &Type) -> Val {
         match ty {
-            Type::Bool => Val::Bool(false),
             Type::S8 => Val::S8(0),
             Type::U8 => Val::U8(0),
             Type::S16 => Val::S16(0),
@@ -2991,12 +2969,11 @@ mod host {
         invocation: ListenerInvocation,
     ) -> Result<(), String> {
         let index = accessor.with(|mut store| {
-            store
+            *store
                 .get()
                 .listener_index
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .clone()
         });
         let index = index.ok_or_else(|| {
             format!("module `{module_name}` does not export `{NETWORK_LISTENER_IFACE}`")

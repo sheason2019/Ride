@@ -190,7 +190,7 @@ class _NewChatPageState extends State<NewChatPage>
             child: ListView(
               padding: const EdgeInsets.fromLTRB(0, 8, 0, 16),
               children: [
-                HelpCard(ride: ride, margin: EdgeInsets.zero, note: blurb),
+                HelpCard(ride: ride, note: blurb),
               ],
             ),
           ),

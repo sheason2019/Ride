@@ -563,7 +563,7 @@ fn media_path(url: &str) -> &str {
 /// reference that is neither an image nor a video is a file, offered to the
 /// reader as an attachment; anything outside the workspace's media is drawn
 /// as the picture it claims to be.
-fn media_kind<'a>(url: &str, kinds: &'a HashMap<String, &'static str>) -> &'static str {
+fn media_kind(url: &str, kinds: &HashMap<String, &'static str>) -> &'static str {
     let path = media_path(url);
     if let Some(media_type) = kinds.get(path) {
         if media_type.starts_with("video/") {

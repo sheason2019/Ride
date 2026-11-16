@@ -272,8 +272,8 @@ pub fn move_cursor_vertically(input: &str, cursor: usize, width: usize, delta: i
         if i == chars.len() || chars[i] == '\n' {
             let mut col = 0usize;
             let mut row_start = hard_start;
-            for j in hard_start..i {
-                let cw = unicode_width::UnicodeWidthChar::width(chars[j])
+            for (j, ch) in chars.iter().enumerate().take(i).skip(hard_start) {
+                let cw = unicode_width::UnicodeWidthChar::width(*ch)
                     .unwrap_or(0)
                     .max(1);
                 if col + cw > width && col > 0 {

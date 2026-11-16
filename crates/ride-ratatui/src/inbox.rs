@@ -68,18 +68,18 @@ fn one(item: &MessageDraft, hint: &str, width: usize) -> Vec<Line<'static>> {
     let waiting = Style::new().fg(THINKING_FG);
     let text = draft_text(item);
     let mut drawn = user_prompt::styled(&text, None, waiting, width);
-    if !hint.is_empty() {
-        if let Some(last) = drawn.last_mut() {
-            let used: usize = last
-                .spans
-                .iter()
-                .map(|s| unicode_width::UnicodeWidthStr::width(s.content.as_ref()))
-                .sum();
-            let room = width.saturating_sub(used + unicode_width::UnicodeWidthStr::width(hint));
-            last.spans.push(Span::raw(" ".repeat(room)));
-            last.spans
-                .push(Span::styled(hint.to_string(), Style::new().fg(MUTED_FG)));
-        }
+    if !hint.is_empty()
+        && let Some(last) = drawn.last_mut()
+    {
+        let used: usize = last
+            .spans
+            .iter()
+            .map(|s| unicode_width::UnicodeWidthStr::width(s.content.as_ref()))
+            .sum();
+        let room = width.saturating_sub(used + unicode_width::UnicodeWidthStr::width(hint));
+        last.spans.push(Span::raw(" ".repeat(room)));
+        last.spans
+            .push(Span::styled(hint.to_string(), Style::new().fg(MUTED_FG)));
     }
     drawn
 }
@@ -133,7 +133,7 @@ mod tests {
         assert!(
             rows.iter()
                 .take(rows.len() - 1)
-                .last()
+                .next_back()
                 .unwrap()
                 .ends_with("↑ edit"),
             "{rows:?}"

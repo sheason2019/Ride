@@ -37,10 +37,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
 }
 
 pub fn cursor_visible(app: &App) -> bool {
-    match super::focus::focus_of(app) {
-        super::focus::Focus::Editor => true,
-        _ => false,
-    }
+    matches!(super::focus::focus_of(app), super::focus::Focus::Editor)
 }
 
 fn draw_chat(frame: &mut Frame, app: &App) {

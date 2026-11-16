@@ -309,6 +309,10 @@ fn finish_delta(reason: &str) -> String {
 }
 
 #[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "the full agent tool loop end to end: every step of it is the test"
+)]
 async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     let wasm_path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -403,6 +407,8 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     //    prefix to it and `stat(cwd)` strips to an empty path.
     // The test binary holds one test; the environment is set before any Wasm
     // host boots, so no other thread reads it concurrently.
+    // SAFETY: one test per binary, set before any Wasm host boots, so nothing
+    // else can be reading the environment while it is written.
     unsafe {
         std::env::set_var("PWD", home.path().display().to_string());
     }

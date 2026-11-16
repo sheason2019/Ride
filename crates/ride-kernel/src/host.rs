@@ -355,6 +355,8 @@ impl ProcessGroup {
     fn kill(&mut self) {
         #[cfg(unix)]
         if let Some(pid) = self.0.take().and_then(|pid| i32::try_from(pid).ok()) {
+            // SAFETY: `pid` is the process group this guard started and has
+            // not yet given up; `killpg` takes no pointers and only signals it.
             unsafe {
                 libc::killpg(pid, libc::SIGKILL);
             }
@@ -799,8 +801,7 @@ fn is_local_host(host: &str) -> bool {
     }
     let octets: Option<Vec<u8>> = host.split('.').map(|part| part.parse().ok()).collect();
     match octets.as_deref() {
-        Some([10, ..]) => true,
-        Some([192, 168, ..]) => true,
+        Some([10, ..] | [192, 168, ..]) => true,
         Some([172, second, ..]) if (16..=31).contains(second) => true,
         _ => false,
     }
@@ -1196,7 +1197,7 @@ impl Daemon {
             host_arch: std::env::consts::ARCH.to_string(),
         };
 
-        let server = serve_wasm_daemon(&wasm_bytes, init, addr)
+        let server = serve_wasm_daemon(wasm_bytes, init, addr)
             .await
             .map_err(|err| {
                 if err.starts_with("bind ") {

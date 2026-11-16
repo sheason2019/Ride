@@ -537,7 +537,7 @@ class Ride extends ChangeNotifier {
   /// The list is (or is no longer) showing the conversation's end. Coming
   /// back applies everything that arrived while the reader was away, in
   /// order, as one notification.
-  void setChatAtEnd(bool atEnd) {
+  void setChatAtEnd({required bool atEnd}) {
     if (atEnd == chatAtEnd) return;
     chatAtEnd = atEnd;
     if (!atEnd || _held.isEmpty) return;
@@ -794,7 +794,7 @@ class Ride extends ChangeNotifier {
     _mediaPathLoads.clear();
   }
 
-  void setHelp(bool shown) {
+  void setHelp({required bool shown}) {
     help = shown;
     notifyListeners();
   }
@@ -931,7 +931,7 @@ class Ride extends ChangeNotifier {
     if (live == null) return;
     inbox = _list(live['inbox']);
     started = live['started'] == true;
-    menu = _list(((live['menu'] as Map?)?['items']));
+    menu = _list((live['menu'] as Map?)?['items']);
     _streamBusy = live['busy'] == true;
   }
 

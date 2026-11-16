@@ -10,7 +10,7 @@ List<String> effortLevelsOf(Map<String, dynamic>? model) {
 
 /// The efforts a model entry of `models` declares, by the workspace's name
 /// for it.
-List<String> modelEfforts(List models, String name) {
+List<String> modelEfforts(List<Map<String, dynamic>> models, String name) {
   for (final entry in models) {
     if ('${entry['name'] ?? ''}'.trim() == name) {
       return effortLevelsOf(entry);

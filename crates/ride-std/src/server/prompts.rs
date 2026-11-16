@@ -447,9 +447,9 @@ pub(crate) async fn ws_stream(
                 Some((wanted, offset)) if update_id(&piece) == *wanted => *offset,
                 // The bytes this reader was in are gone — the conversation
                 // moved past the version it was sent. Start it over rather
-                // than let it stitch two documents into one.
-                Some(_) => 0,
-                None => 0,
+                // than let it stitch two documents into one. A reader that
+                // held nothing starts at the beginning too.
+                _ => 0,
             };
             for text in UpdateFrames::new(&piece, chunked, from) {
                 yield text;
@@ -565,11 +565,11 @@ mod tests {
 
     /// The frames an update crosses as, read back: the bytes they carry and
     /// where each slice said it began.
-    fn read(
-        bytes: &[u8],
-        chunked: bool,
-        from: usize,
-    ) -> (Option<String>, Vec<(usize, Vec<u8>)>, Option<String>) {
+    /// A frame read back: the update id it starts, the slices it carried with
+    /// where each said it began, and the id it ends.
+    type Read = (Option<String>, Vec<(usize, Vec<u8>)>, Option<String>);
+
+    fn read(bytes: &[u8], chunked: bool, from: usize) -> Read {
         let mut id = None;
         let mut total = 0;
         let mut slices = Vec::new();

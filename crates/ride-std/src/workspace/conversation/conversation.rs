@@ -282,7 +282,7 @@ impl Conversation {
         // was writing into: the document keeps what it holds, and no longer
         // says a write is open — this process holds no handle on it, and the
         // next answer opens one of its own.
-        if conversation.doc.get_map(WRITING).len() > 0 {
+        if !conversation.doc.get_map(WRITING).is_empty() {
             conversation.stop_draft()?;
         }
         Ok(conversation)
@@ -1053,10 +1053,9 @@ impl Conversation {
             Status::Idle => "idle",
             Status::Answering => "answering",
             Status::Compacting => "compacting",
-            Status::Interrupted => "interrupted",
             // A failure names a reason, which is a record's to carry: what the
             // state says is that the run is not going on.
-            Status::Failed(_) => "interrupted",
+            Status::Interrupted | Status::Failed(_) => "interrupted",
         };
         let held = self.doc.get_map(STATE);
         if string_at(&held, "run").as_deref() == Some(name) {
@@ -1843,7 +1842,7 @@ fn entries_of(doc: &LoroDoc) -> Vec<prompts::Model> {
 /// The persona the document holds.
 fn persona_of(doc: &LoroDoc) -> Option<crate::workspace::ride::self_state::PersonaState> {
     let map = doc.get_map(PERSONA_STATE);
-    if map.len() == 0 {
+    if map.is_empty() {
         return None;
     }
     serde_json::from_value(serde_json::Value::from(map.get_deep_value())).ok()

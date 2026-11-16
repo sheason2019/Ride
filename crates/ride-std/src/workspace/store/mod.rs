@@ -23,9 +23,6 @@ use tokio::sync::Mutex;
 pub const AGENT: &str = "agent.json";
 /// The directory an agent's sub-agents keep their files in.
 pub const SUB_AGENTS: &str = "sub-agent";
-/// Where an agent's persona versions are appended.
-/// Where an agent's memory changes are appended.
-
 /// What a listing of a directory's sub-directories was at the look it was
 /// taken: the directory's own modification time is what every create, remove
 /// and rename of a child moves, so a listing that still matches it still
@@ -228,10 +225,9 @@ impl Store {
             .lock()
             .expect("listings lock poisoned")
             .get(dir)
+            && listing.modified == modified
         {
-            if listing.modified == modified {
-                return Ok(listing.entries.clone());
-            }
+            return Ok(listing.entries.clone());
         }
         let readers = match std::fs::read_dir(dir) {
             Ok(entries) => entries,

@@ -130,6 +130,8 @@ async fn privileged_bundle_reads_host_cwd_even_when_pwd_matches() {
     let home = tempfile::tempdir().unwrap();
     let cwd = std::env::current_dir().expect("the test has a working directory");
     // The host exports the same directory the client runs in: the old bug.
+    // SAFETY: this test binary holds one test, and the variable is set before
+    // any Wasm host boots, so no other thread reads the environment here.
     unsafe {
         std::env::set_var("PWD", cwd.display().to_string());
     }

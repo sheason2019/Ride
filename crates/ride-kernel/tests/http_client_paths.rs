@@ -81,7 +81,9 @@ async fn a_picture_is_kept_as_a_file_the_document_names() {
     ];
     let image = std::env::temp_dir().join(format!("ride-http-client-{}.png", uuid::Uuid::new_v4()));
     std::fs::write(&image, png).expect("the picture is written");
-    let sent = client.send_chat(&id, "", &[image.clone()]).await;
+    let sent = client
+        .send_chat(&id, "", std::slice::from_ref(&image))
+        .await;
     let _ = std::fs::remove_file(&image);
     sent.expect("the message is appended");
 

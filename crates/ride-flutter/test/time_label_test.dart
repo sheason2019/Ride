@@ -33,10 +33,10 @@ Future<List<String>> _labels(
 void main() {
   final times = [
     DateTime(2026, 10, 31, 9, 5),
-    DateTime(2026, 10, 30, 22, 0),
-    DateTime(2026, 10, 28, 8, 0),
-    DateTime(2026, 10, 1, 8, 0),
-    DateTime(2025, 12, 31, 8, 0),
+    DateTime(2026, 10, 30, 22),
+    DateTime(2026, 10, 28, 8),
+    DateTime(2026, 10, 1, 8),
+    DateTime(2025, 12, 31, 8),
   ];
 
   testWidgets('a conversation reads as WeChat reads it, in Chinese', (

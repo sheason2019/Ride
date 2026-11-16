@@ -45,7 +45,5 @@ tempfile = "3"
 # engine without the 12 MB it weighs uncompressed.
 flate2 = "1"
 
-[lints.rust]
-# `build.rs` sets these to say whether it embedded the component; they are not
-# features because a build machine has no say in what it was handed.
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(ride_std_embedded_none)'] }
+[lints]
+workspace = true

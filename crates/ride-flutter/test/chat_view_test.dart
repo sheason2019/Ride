@@ -772,7 +772,7 @@ void main() {
     // waited for them is the frame around the rows, not the number.
     expect(ride.rowCount, 61);
 
-    ride.setChatAtEnd(true);
+    ride.setChatAtEnd(atEnd: true);
     // The answer being written ticks, so the frames never settle.
     await tester.pump();
     await tester.pump();
@@ -792,7 +792,7 @@ void main() {
         (element.widget as ChatRow).row.id(): (element.widget as ChatRow).row
             .parts()
             .map((part) => part.text() ?? '')
-            .join(''),
+            .join(),
     };
     final before = drawn();
 

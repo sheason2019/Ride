@@ -167,7 +167,7 @@ void main() {
       'ids': ['r1'],
       
     });
-    ride.setChatAtEnd(false);
+    ride.setChatAtEnd(atEnd: false);
 
     _state(ride, {
       'ids': ['r1', 'r2'],
@@ -188,7 +188,7 @@ void main() {
     expect(ride.rowCount, 1, reason: 'the copy lists one now');
     expect(ride.rowsForTest, ['r0'], reason: 'the row that is left is the one listed');
 
-    ride.setChatAtEnd(true);
+    ride.setChatAtEnd(atEnd: true);
     expect(ride.rowsForTest, ['r0'], reason: 'what was held is shown on return');
   });
 }

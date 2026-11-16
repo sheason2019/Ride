@@ -20,5 +20,5 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"
 uuid = { version = "1", features = ["serde"] }
 base64 = "0.22"
 
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(frb_expand)"] }
+[lints]
+workspace = true

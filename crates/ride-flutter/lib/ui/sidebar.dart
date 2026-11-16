@@ -38,7 +38,7 @@ class _NewItemButtonState extends State<_NewItemButton> {
   void _show() {
     _controller.showFlyout<void>(
       placementMode: FlyoutPlacementMode.bottomRight,
-      builder: (context) => _menu(context),
+      builder: _menu,
     );
   }
 

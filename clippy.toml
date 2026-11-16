@@ -1,0 +1,12 @@
+# Read by clippy for every crate in the workspace.
+#
+# `too_many_lines` defaults to 100, which the dense-but-linear functions here
+# (a match over every message part, a test that tells one scenario end to end)
+# would trip on for no reader's benefit. 150 keeps the gate about functions
+# that genuinely no longer fit on a screen.
+too-many-lines-threshold = 150
+
+# `excessive_nesting` only fires when a threshold is set; clippy's docs push it
+# as the replacement for the cognitive-complexity score they withdrew. 8 levels
+# is one the tree already meets everywhere but a single host-callback site.
+excessive-nesting-threshold = 8

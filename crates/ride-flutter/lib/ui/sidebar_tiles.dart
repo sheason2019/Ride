@@ -182,7 +182,6 @@ class _SidebarTile extends StatelessWidget {
       cursor: SystemMouseCursors.click,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
       contentPadding: const EdgeInsetsDirectional.only(
-        start: 0,
         end: 8,
         top: 8,
         bottom: 8,

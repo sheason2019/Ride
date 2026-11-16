@@ -14,7 +14,6 @@ class SlashCommandList extends StatelessWidget {
   Widget build(BuildContext context) {
     return Table(
       columnWidths: const {0: IntrinsicColumnWidth(), 1: FlexColumnWidth()},
-      defaultVerticalAlignment: TableCellVerticalAlignment.top,
       children: [
         for (final item in commands)
           TableRow(

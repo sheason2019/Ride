@@ -42,7 +42,7 @@ class ModelDraft {
 
   bool get seesImages => modalities.contains('image');
 
-  void setSeesImages(bool value) {
+  void setSeesImages({required bool value}) {
     modalities
       ..clear()
       ..addAll(_otherModalities);

@@ -91,8 +91,10 @@ impl DaemonClient {
             Media::new(session.clone(), cache.clone()),
             Prompts::new(session.clone(), cache.clone()),
         );
-        let mut state = State::default();
-        state.cache = Some(cache);
+        let state = State {
+            cache: Some(cache),
+            ..State::default()
+        };
         state.seed();
         let state = Arc::new(state);
         let (selects, selected) = mpsc::unbounded_channel();
@@ -670,13 +672,13 @@ fn feed_query() -> String {
     let cwd = crate::machine::dispatch::host_cwd();
     let machine = crate::machine::dispatch::machine_code();
     let (os, arch) = crate::machine::dispatch::host_os_arch();
-    let query = form_urlencoded::Serializer::new(String::new())
+
+    form_urlencoded::Serializer::new(String::new())
         .append_pair("cwd", &cwd)
         .append_pair("os", &os)
         .append_pair("arch", &arch)
         .append_pair("machine", &machine)
-        .finish();
-    query
+        .finish()
 }
 
 fn ndjson_body(frames: DispatchStream) -> BoxStream<'static, Result<bytes::Bytes, std::io::Error>> {
@@ -775,8 +777,8 @@ async fn follow(
                 // follows is the whole conversation. Nothing is cleared here:
                 // what a resync starts from is what the failure left.
                 let resume = state.resume_at();
-                if let Some((agent_id, _)) = watched.take() {
-                    if lock(&state.selected).as_deref() == Some(agent_id.as_str()) {
+                if let Some((agent_id, _)) = watched.take()
+                    && lock(&state.selected).as_deref() == Some(agent_id.as_str()) {
                         watched = Some((
                             agent_id.clone(),
                             domains.prompts.events_resumable(
@@ -786,7 +788,6 @@ async fn follow(
                             ),
                         ));
                     }
-                }
             },
         }
     }

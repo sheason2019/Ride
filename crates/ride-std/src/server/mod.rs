@@ -120,12 +120,10 @@ async fn handle_http(req: HttpRequest) -> Result<HttpResponse, BusError> {
 fn exec_error(err: String) -> Result<HttpResponse, BusError> {
     let status = err
         .strip_prefix("404:")
-        .and_then(|body| {
-            Some(HttpResponse {
-                status: 404,
-                headers: vec![("content-type".into(), "application/json".into())],
-                body: body.as_bytes().to_vec(),
-            })
+        .map(|body| HttpResponse {
+            status: 404,
+            headers: vec![("content-type".into(), "application/json".into())],
+            body: body.as_bytes().to_vec(),
         })
         .unwrap_or(HttpResponse {
             status: 500,

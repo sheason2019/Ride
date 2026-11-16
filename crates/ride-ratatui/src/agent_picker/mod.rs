@@ -83,11 +83,7 @@ impl AgentPicker {
     pub fn selected_row(&self) -> usize {
         match self.selected_id.as_deref() {
             Some(NEW_ROW) => self.rows.len(),
-            Some(id) => self
-                .rows
-                .iter()
-                .position(|r| &r.agent.id == id)
-                .unwrap_or(0),
+            Some(id) => self.rows.iter().position(|r| r.agent.id == id).unwrap_or(0),
             None => 0,
         }
     }

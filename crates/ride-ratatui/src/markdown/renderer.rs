@@ -84,6 +84,11 @@ impl Renderer {
         self.need_separator = true;
     }
 
+    // A markdown event table: one arm per event kind pulldown-cmark emits.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "DEBT: one arm per markdown event kind, each two to four lines"
+    )]
     pub(super) fn handle(&mut self, event: Event) {
         if let Some(tbl) = &mut self.table {
             match &event {
@@ -110,11 +115,7 @@ impl Renderer {
                     tbl.row_buf.push(std::mem::take(&mut tbl.cell_buf));
                     return;
                 }
-                Event::Text(s) => {
-                    tbl.cell_buf.push_str(s);
-                    return;
-                }
-                Event::Code(s) => {
+                Event::Text(s) | Event::Code(s) => {
                     tbl.cell_buf.push_str(s);
                     return;
                 }
@@ -128,7 +129,7 @@ impl Renderer {
             Event::Start(Tag::Paragraph) => {
                 self.separator();
             }
-            Event::End(TagEnd::Paragraph) => {
+            Event::End(TagEnd::Paragraph) | Event::End(TagEnd::Item) => {
                 self.flush_inline();
             }
 
@@ -174,10 +175,6 @@ impl Renderer {
                 self.flush_inline();
                 self.compute_item_prefix();
             }
-            Event::End(TagEnd::Item) => {
-                self.flush_inline();
-            }
-
             Event::Start(Tag::BlockQuote { .. }) => {
                 self.separator();
                 self.flush_inline();
@@ -233,7 +230,9 @@ impl Renderer {
                     }
                 }
             }
-            Event::Code(s) => {
+            // Inline code and math are drawn the same way: the code style,
+            // then each character pushed with it.
+            Event::Code(s) | Event::InlineMath(s) | Event::DisplayMath(s) => {
                 self.style.code = true;
                 let st = self
                     .style
@@ -254,17 +253,6 @@ impl Renderer {
                 self.separator();
                 self.flush_inline();
                 self.push_rule();
-            }
-
-            Event::InlineMath(s) | Event::DisplayMath(s) => {
-                self.style.code = true;
-                let st = self
-                    .style
-                    .to_style(self.heading_level, self.quote_depth > 0, self.theme);
-                for ch in s.chars() {
-                    self.inline.push((ch, st));
-                }
-                self.style.code = false;
             }
 
             _ => {}
@@ -406,12 +394,12 @@ impl Renderer {
 
             let shrinkable: usize = col_w.iter().map(|w| w.saturating_sub(MIN_W)).sum();
             let target_shrink = total - avail;
-            if shrinkable > 0 {
-                for w in &mut col_w {
-                    let s = w.saturating_sub(MIN_W);
-                    let shrink = s * target_shrink / shrinkable;
-                    *w = w.saturating_sub(shrink).max(MIN_W);
-                }
+            for w in &mut col_w {
+                let s = w.saturating_sub(MIN_W);
+                let Some(shrink) = (s * target_shrink).checked_div(shrinkable) else {
+                    break;
+                };
+                *w = w.saturating_sub(shrink).max(MIN_W);
             }
             while col_w.iter().sum::<usize>() > avail {
                 let Some(i) = col_w

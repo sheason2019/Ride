@@ -475,7 +475,10 @@ fn walk(
     Ok(())
 }
 
-fn read_zip(bytes: Vec<u8>) -> Result<(Vec<u8>, BTreeMap<String, Vec<u8>>), String> {
+/// What a bundle's zip unpacks to: the manifest bytes and every file by path.
+type Unpacked = (Vec<u8>, BTreeMap<String, Vec<u8>>);
+
+fn read_zip(bytes: Vec<u8>) -> Result<Unpacked, String> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|err| err.to_string())?;
     if archive.len() > MAX_ENTRIES {
         return Err("the bundle has too many files".into());

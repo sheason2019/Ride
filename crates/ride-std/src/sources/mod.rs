@@ -172,14 +172,9 @@ fn fingerprint<T: serde::Serialize>(name: &str, config: &T) -> String {
     serde_json::to_string(&(name, config)).unwrap_or_default()
 }
 
+#[derive(Default)]
 struct Backoff {
     attempt: u32,
-}
-
-impl Default for Backoff {
-    fn default() -> Self {
-        Self { attempt: 0 }
-    }
 }
 
 impl Backoff {

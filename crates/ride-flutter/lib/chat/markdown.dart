@@ -104,7 +104,7 @@ GptMarkdownStyleSheet _markdownStyle(FluentThemeData theme, Color accent) {
 GptMarkdownStyleSheet thinkingStyle(BuildContext context) => _sheet(
   'thinking',
   context,
-  (theme, accent, muted) => _thinkingStyle(theme, accent, muted),
+  _thinkingStyle,
 );
 
 GptMarkdownStyleSheet _thinkingStyle(

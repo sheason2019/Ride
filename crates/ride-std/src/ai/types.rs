@@ -249,9 +249,10 @@ pub struct ModelConfig {
     pub effort: Option<Effort>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum ApiType {
     #[serde(rename = "openai_chat_complete")]
+    #[default]
     OpenAiChatComplete,
     #[serde(rename = "openai_responses")]
     OpenAiResponses,
@@ -272,12 +273,6 @@ impl ApiType {
             Self::OpenAiResponses => "openai_responses",
             Self::AnthropicMessages => "anthropic_messages",
         }
-    }
-}
-
-impl Default for ApiType {
-    fn default() -> Self {
-        Self::OpenAiChatComplete
     }
 }
 

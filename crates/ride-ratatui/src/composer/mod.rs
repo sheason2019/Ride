@@ -171,6 +171,11 @@ impl Default for Composer {
 }
 
 impl Composer {
+    // A key table: one arm per binding, in the order a reader checks them.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "DEBT: a key table is long because the binding list is long"
+    )]
     pub fn handle_key(&mut self, key: KeyEvent, busy: bool) -> Outcome {
         if !is_burst_input(&key) {
             self.flush_burst();
@@ -331,19 +336,11 @@ impl Composer {
                 Outcome::Continue
             }
 
-            KeyCode::Left if key.modifiers.contains(KeyModifiers::ALT) => {
+            KeyCode::Left | KeyCode::Char('b') if key.modifiers.contains(KeyModifiers::ALT) => {
                 self.move_word_left();
                 Outcome::Continue
             }
-            KeyCode::Right if key.modifiers.contains(KeyModifiers::ALT) => {
-                self.move_word_right();
-                Outcome::Continue
-            }
-            KeyCode::Char('b') if key.modifiers.contains(KeyModifiers::ALT) => {
-                self.move_word_left();
-                Outcome::Continue
-            }
-            KeyCode::Char('f') if key.modifiers.contains(KeyModifiers::ALT) => {
+            KeyCode::Right | KeyCode::Char('f') if key.modifiers.contains(KeyModifiers::ALT) => {
                 self.move_word_right();
                 Outcome::Continue
             }
@@ -858,8 +855,10 @@ mod regression_tests {
 
     #[test]
     fn insert_keeps_slash_menu_dismissed() {
-        let mut e = Composer::default();
-        e.slash_dismissed = true;
+        let mut e = Composer {
+            slash_dismissed: true,
+            ..Composer::default()
+        };
         e.insert("/c");
         assert!(e.slash_dismissed);
         e.core.cursor = e.core.input.chars().count();

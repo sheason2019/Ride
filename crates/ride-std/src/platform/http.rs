@@ -118,10 +118,14 @@ fn configure(request: &mut Request, url: &url::Url, name: &str) -> Result<(), St
     Ok(())
 }
 
-fn trailers() -> (
+/// What a request's trailers come back as: the writer writes them, the reader
+/// hands them to the host.
+type TrailerPair = (
     FutureWriter<Result<Option<Fields>, ErrorCode>>,
     FutureReader<Result<Option<Fields>, ErrorCode>>,
-) {
+);
+
+fn trailers() -> TrailerPair {
     crate::wit_future::new::<Result<Option<Fields>, ErrorCode>>(|| Ok(None))
 }
 

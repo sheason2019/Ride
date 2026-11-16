@@ -5,12 +5,11 @@ use unicode_width::UnicodeWidthChar;
 pub const CONTENT_PAD: usize = 1;
 
 pub fn tildify_with(path: &str, home: &str) -> String {
-    if !home.is_empty() {
-        if let Some(rest) = path.strip_prefix(home) {
-            if rest.is_empty() || rest.starts_with('/') {
-                return format!("~{rest}");
-            }
-        }
+    if !home.is_empty()
+        && let Some(rest) = path.strip_prefix(home)
+        && (rest.is_empty() || rest.starts_with('/'))
+    {
+        return format!("~{rest}");
     }
     path.to_string()
 }

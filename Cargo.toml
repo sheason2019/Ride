@@ -30,3 +30,39 @@ opt-level = 2
 
 [profile.test.package.cranelift-codegen]
 opt-level = 2
+
+[workspace.lints.rust]
+# The cfgs the build and the bridge generator set on their own: `build.rs` says
+# whether it embedded the component, and flutter_rust_bridge marks its expand
+# pass. They are not features because no build machine has a say in them.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(ride_std_embedded_none)', 'cfg(frb_expand)'] }
+# An `unsafe fn` must say which of its statements are the unsafe ones.
+unsafe_op_in_unsafe_fn = "warn"
+
+[workspace.lints.clippy]
+# `clippy::all` (correctness, suspicious, style, complexity, perf) is on by
+# default and `cargo clippy -- -D warnings` turns all of it into a gate. What
+# this table adds is the part of `pedantic` worth blocking a commit for: the
+# two shapes that make code hard to follow and hard to reuse — a function too
+# long to hold in the head, and the same body written twice. Restriction-level
+# lints are deliberately absent; `cognitive_complexity` in particular is
+# documented by clippy as *not* a measurement ("left in restriction so as to
+# not mislead users"), so no complexity score is gated here. Nesting depth is,
+# by `excessive_nesting`, which is in `complexity` rather than `restriction`.
+#
+# Measured before choosing (see docs/lint-gate.md): `pedantic` wholesale is
+# 175 hits on this tree, `redundant_closure_for_method_calls` alone is 79 of
+# them and is cosmetic, so it is left out rather than rewritten in 44 files.
+too_many_lines = "warn"
+match_same_arms = "warn"
+# Nesting depth, which clippy's docs name as the replacement for the
+# cognitive-complexity score they withdrew. It is in `complexity` and warn by
+# default, but it only fires once `excessive-nesting-threshold` is set in
+# clippy.toml; naming it here keeps the level visible beside the threshold it
+# depends on, so neither can be dropped without the other being noticed.
+excessive_nesting = "warn"
+# Every `allow` in hand-written code must name the reason it is there, so a
+# suppression is a sentence someone wrote down and not a hole in the gate.
+allow_attributes_without_reason = "warn"
+# An `unsafe` block must say what makes it sound.
+undocumented_unsafe_blocks = "warn"

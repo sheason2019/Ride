@@ -10,6 +10,13 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+// An event is made, matched and dropped: one at a time, never collected. The
+// variant size difference costs a memcpy on that one move, not a per-event
+// allocation, so boxing the larger variant would buy nothing.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "an event is moved once and dropped, never held in a collection"
+)]
 pub enum ClientEvent {
     Input(InputEvent),
     Action(ActionResult),
@@ -72,6 +79,10 @@ pub enum ActionResult {
     Reconnected(ReconnectOutcome),
 }
 
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one outcome per reconnect attempt: a client is handed over, not stored"
+)]
 pub enum ReconnectOutcome {
     Connected {
         client: DaemonClient,

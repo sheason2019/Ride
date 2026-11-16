@@ -47,9 +47,6 @@ const WORKER_MARK: &str = "hold a real dispatch call";
 const NOISE_BEFORE_MARK: &str = "noise before";
 const NOISE_AFTER_MARK: &str = "noise after";
 
-/// The anchor the worker sets and every dispatched call in the test names.
-/// A call says where it runs by naming one, so the run has to set one first.
-
 /// What the stub has been asked, and what the runs told it their tools did.
 #[derive(Default)]
 struct Seen {
@@ -130,16 +127,14 @@ fn commands(dir: &Path) -> (Marks, String, String, String) {
         format!("{pid_write}; echo {text} > '{marker}'")
     };
     let long = format!(
-        "{}; {}; {}",
+        "{}; {}; sleep {LONG_SLEEP}",
         writes(&marks.worker_pid, &marks.worker_started, "started"),
         "echo started",
-        format!("sleep {LONG_SLEEP}"),
     );
     let noise_before = format!(
-        "{}; {}; {}",
+        "{}; {}; sleep {NOISE_SLEEP}",
         writes(&marks.noise_pid, &marks.noise_started, "before"),
         "echo before ok",
-        format!("sleep {NOISE_SLEEP}"),
     );
     let noise_after = "echo after ok".to_string();
     (marks, long, noise_before, noise_after)
@@ -448,6 +443,10 @@ fn outcome(raw: &str) -> (i64, bool, String) {
 }
 
 #[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "a whole scenario end to end, in order"
+)]
 async fn an_interrupted_agent_leaves_its_sub_agents_dispatched_call_running() {
     // The commands the dispatched calls run, and the files they mark their
     // run with.

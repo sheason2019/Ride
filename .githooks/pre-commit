@@ -1,6 +1,6 @@
 #!/bin/sh
-# What has to hold before a commit lands: the tree compiles, and the client's
-# Dart compiles against it.
+# What has to hold before a commit lands: the tree compiles, the code is the
+# shape this project keeps, and the client's Dart compiles against it.
 #
 # Why it is here at all: a change to a Rust type that a Dart side reads breaks
 # the build without breaking this crate's. Nothing in `cargo check` sees the
@@ -8,30 +8,167 @@
 # a field from one side only passes both checks and fails at the picker's
 # build machine. This is the one place that reads both.
 #
-# The rules ask for `cargo check --tests` on the tree a commit hands over, and
-# for commits that build. This runs exactly that, plus the client's analyze.
-# It is fast when nothing moved: cargo answers from its cache in a fraction of
-# a second, and the analyzer in a few.
+# The four gates, and what each one is for:
 #
-# Skip it with `git commit --no-verify` when the commit cannot affect either —
-# a document, a script. Not because the check is in the way.
+#   1. `cargo clippy -- -D warnings` on the native crates. `clippy::all` plus
+#      the pedantic rules `Cargo.toml` names: no redundant match arm, no
+#      function too long to hold in the head, no `allow` without a reason, no
+#      `unsafe` without a safety note.
+#   2. The same on `ride-std`, whose target is wasm and which the workspace's
+#      default members therefore exclude. `cargo check` used to miss it; so
+#      would clippy if it were only run workspace-wide.
+#   3. Copy-paste, via `jscpd --baseline --fail-on-new-clones`. The baseline is
+#      the accepted duplicates, committed as `.jscpd-baseline.json`; anything
+#      this tree has that the baseline does not is new copy-paste. A small
+#      tolerance absorbs the one false positive the fingerprint has (a clone
+#      whose file grew after it), which is why the count is 3 rather than 0.
+#   4. File length, in production lines. 1000 is where a file stops being
+#      navigable; the files already past it are listed in docs/lint-gate.md
+#      and may only shrink.
+#
+# Then the Dart analyze.
+#
+# Skip it with `git commit --no-verify` when the commit cannot affect any of
+# it — a document, a script. Not because the check is in the way.
+#
+# Everything here runs from the tree the commit hands over, not the index: a
+# partial `git add` would otherwise gate lines that differ from what lands.
 
 set -e
 
 root=$(git rev-parse --show-toplevel)
+cd "$root"
 
-# ---- Rust ----
+# ---- Rust: does it compile, and is it the shape we keep ----------------------
 # Tests are checked, not run: compilation is the signal, and running them is
 # the user's to schedule.
-if ! out=$(cd "$root" && cargo check --tests --message-format short 2>&1); then
-    printf '%s\n' "$out" | grep -E '^(error|.*: error)' | head -20 >&2
+if ! out=$(cargo clippy --tests --message-format short -- -D warnings 2>&1); then
+    printf '%s\n' "$out" | grep -E ': (error|warning)' | head -25 >&2
     echo "" >&2
-    echo "cargo check --tests failed: the tree does not compile." >&2
-    echo "Run it in the worktree and read the whole of it." >&2
+    echo "clippy found what this project does not commit." >&2
+    echo "Run \`cargo clippy --tests\` in the worktree and read the whole of it." >&2
     exit 1
 fi
 
-# ---- Dart ----
+if ! out=$(cargo clippy -p ride-std --target wasm32-wasip2 --tests \
+        --message-format short -- -D warnings 2>&1); then
+    printf '%s\n' "$out" | grep -E ': (error|warning)' | head -25 >&2
+    echo "" >&2
+    echo "clippy found what this project does not commit in ride-std." >&2
+    exit 1
+fi
+
+# ---- Rust and Dart: is any of it a second copy of something already here? ---
+# `jscpd` fingerprints each clone by the normalised text of the duplicated
+# block, so `.jscpd-baseline.json` — committed, the duplicates this tree
+# already had — keeps matching when a commit moves one, renames the file it is
+# in, or inserts code above it. A clone whose fingerprint is not in the
+# baseline is new copy-paste.
+#
+# The tolerance is 0. Measured on this tree: a clean tree is 0 new; inserting,
+# moving, renaming or appending around an existing clone is 0 new; a verbatim
+# copy of a 15-line block into a new file is 1 new. The one false positive the
+# fingerprint has — a clone that ends a file, whose file then grows below it —
+# was reproduced on a synthetic pair of functions and does not occur on any
+# clone this tree currently has (checked against the report), so 0 costs
+# nothing here and closes the hole a tolerance would leave: a single verbatim
+# duplicate is exactly the smallest thing worth stopping, and a tolerance of 3
+# let it through.
+#
+# Only when the tool is installed. `npm install -g jscpd` puts it on PATH; a
+# machine without it gates on everything else rather than refusing to commit.
+if command -v jscpd >/dev/null 2>&1; then
+    if ! out=$(jscpd --min-tokens 100 --format rust,dart \
+            --ignore "**/frb_generated.rs,**/l10n/generated/**,**/lib/src/rust/**,**/build/**,**/.dart_tool/**,**/ephemeral/**,**/rust_builder/**" \
+            --baseline .jscpd-baseline.json --fail-on-new-clones 0 \
+            --reporters console --no-tips \
+            crates/ride-kernel/src crates/ride-std/src crates/ride-ratatui/src \
+            crates/ride-cli/src crates/ride-flutter/lib crates/ride-flutter/rust/src 2>&1); then
+        # The new ones first: a reader wants the block this commit added, not
+        # the ten the tree already had.
+        printf '%s\n' "$out" | sed -e 's/\x1b\[[0-9;]*m//g' \
+            | grep -A1 -E 'Clone found.*\[NEW\]' | head -12 >&2
+        printf '%s\n' "$out" | sed -e 's/\x1b\[[0-9;]*m//g' \
+            | grep -E 'Found [0-9]+ clones|^ERROR' | head -3 >&2
+        echo "" >&2
+        echo "jscpd found copy-paste this tree did not have before." >&2
+        echo "Reuse what is already there. If a duplicate is genuinely right —" >&2
+        echo "two wire formats that only look alike — accept it in the same" >&2
+        echo "commit that adds it, and say so in the message:" >&2
+        echo "  jscpd --min-tokens 100 --format rust,dart \\" >&2
+        echo "    --ignore '**/frb_generated.rs,**/l10n/generated/**,**/lib/src/rust/**' \\" >&2
+        echo "    --baseline .jscpd-baseline.json --update-baseline crates/*/src crates/ride-flutter/lib" >&2
+        exit 1
+    fi
+elif [ -n "$(git diff --cached --name-only -- '*.rs' '*.dart')" ]; then
+    # Code is being committed and the gate cannot run: say so, once.
+    echo "jscpd is not installed; the copy-paste gate did not run." >&2
+    echo "  npm install -g jscpd" >&2
+fi
+
+# ---- File length, in production lines ---------------------------------------
+# A file past the ceiling stops being navigable, so a new one may not start
+# there. The files already past it are listed below with the size they were
+# frozen at: they may shrink, and may take `slack` more lines of small edits,
+# but a feature does not land in one — it becomes a module of its own. The
+# list is the debt ledger: split a file and lower its number here in the same
+# commit. It is a list and not "as large as HEAD is" on purpose, so the cap
+# cannot creep upwards one commit at a time.
+#
+# `#[cfg(test)]` ends a file's production half: tests are an asset, and a test
+# module is long because the scenarios are, not because the code is tangled.
+limit=1000
+slack=25
+frozen="crates/ride-kernel/src/wasm.rs:3170
+crates/ride-std/src/workspace/conversation/conversation.rs:1948
+crates/ride-kernel/src/host.rs:1644
+crates/ride-kernel/src/client.rs:1511
+crates/ride-ratatui/src/app.rs:1378
+crates/ride-flutter/rust/src/api.rs:1101
+crates/ride-flutter/lib/settings/settings_page.dart:1090"
+
+production_lines() {
+    total=$(wc -l <"$1")
+    case "$1" in
+    *.rs)
+        # A file's production half ends where its test module starts, so the
+        # count is the lines before `#[cfg(test)]` — the blank line that
+        # usually precedes it belongs to neither.
+        cut=$(grep -n -m1 '^#\[cfg(test)\]' "$1" | cut -d: -f1)
+        if [ -n "$cut" ]; then total=$((cut - 2)); fi
+        ;;
+    esac
+    echo "$total"
+}
+
+too_long=""
+for file in $(git ls-files '*.rs' '*.dart' \
+        | grep -v 'l10n/generated' | grep -v 'lib/src/rust/' \
+        | grep -v 'frb_generated' | grep -v 'rust_builder/cargokit'); do
+    [ -f "$file" ] || continue
+    lines=$(production_lines "$file")
+    ceiling=$limit
+    for entry in $frozen; do
+        if [ "${entry%:*}" = "$file" ]; then
+            ceiling=$((${entry##*:} + slack))
+        fi
+    done
+    if [ "$lines" -gt "$ceiling" ]; then
+        too_long="$too_long  $file: $lines production lines (ceiling $ceiling)
+"
+    fi
+done
+if [ -n "$too_long" ]; then
+    printf '%s' "$too_long" >&2
+    echo "" >&2
+    echo "These files are longer than this project keeps them." >&2
+    echo "Split them: a file past $limit production lines stops being navigable," >&2
+    echo "and the part that grows is usually a module of its own. See" >&2
+    echo "docs/lint-gate.md for the files already over the line and why." >&2
+    exit 1
+fi
+
+# ---- Dart -------------------------------------------------------------------
 # Only when the client is here and its analyzer is: a Rust-only checkout has
 # no reason to wait on one.
 flutter_pkg="$root/crates/ride-flutter"
@@ -47,22 +184,17 @@ if [ -d "$flutter_pkg/lib" ] && [ -x "$flutter_bin" ]; then
     # and every commit fails for a reason that has nothing to do with the
     # commit.
     #
-    # Warnings and infos are the tree's business, not this gate's: what must
-    # hold is that the client compiles. `analyze` fails on any diagnostic
-    # without these flags, so a tree that has always had warnings could never
-    # be committed.
+    # Infos are fatal here: `analysis_options.yaml` names the rules this
+    # project keeps, and the tree passes all of them. A rule that turns out to
+    # be wrong for the tree is removed from that file with a reason, not
+    # silenced per line.
     if ! out=$(cd "$flutter_pkg" && \
         env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY \
-        "$flutter_bin" analyze --no-fatal-infos --no-fatal-warnings 2>&1); then
-        printf '%s\n' "$out" | grep -E '^\s+error' | head -20 >&2
+        "$flutter_bin" analyze --fatal-infos --fatal-warnings 2>&1); then
+        printf '%s\n' "$out" | grep -E '^\s+(error|warning|info)' | head -25 >&2
         echo "" >&2
-        echo "flutter analyze found errors: the client does not compile." >&2
-        exit 1
-    fi
-    # An error is an error even where the analyzer did not stop on it.
-    if printf '%s\n' "$out" | grep -qE '^\s+error'; then
-        printf '%s\n' "$out" | grep -E '^\s+error' | head -20 >&2
-        echo "flutter analyze found errors: the client does not compile." >&2
+        echo "flutter analyze found what this project does not commit." >&2
+        echo "Run it in crates/ride-flutter and read the whole of it." >&2
         exit 1
     fi
 fi

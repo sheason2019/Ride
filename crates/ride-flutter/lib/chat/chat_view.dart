@@ -88,7 +88,7 @@ class _ChatViewState extends State<ChatView>
     _text.addListener(_rememberDraft);
     _scroll.addListener(_onScroll);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) ride.setChatAtEnd(true);
+      if (mounted) ride.setChatAtEnd(atEnd: true);
     });
   }
 
@@ -144,7 +144,7 @@ class _ChatViewState extends State<ChatView>
         _list.jumpToItem(
           index: last,
           scrollController: _scroll,
-          alignment: 1.0,
+          alignment: 1,
         );
       }
       // The last row sits inside the list's padding, and the extent its
@@ -159,7 +159,7 @@ class _ChatViewState extends State<ChatView>
       }
       _pinScheduled = false;
       _atEnd = true;
-      ride.setChatAtEnd(true);
+      ride.setChatAtEnd(atEnd: true);
       setState(() => _pinned = true);
     }
 
@@ -170,7 +170,7 @@ class _ChatViewState extends State<ChatView>
   /// while content changes; this only covers content that is already waiting.
   void _toEnd() {
     _atEnd = true;
-    ride.setChatAtEnd(true);
+    ride.setChatAtEnd(atEnd: true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scroll.hasClients) return;
       final position = _scroll.position;
@@ -205,7 +205,7 @@ class _ChatViewState extends State<ChatView>
   void _toggleHeld(String row, VoidCallback toggle) {
     if (_atEnd) {
       _atEnd = false;
-      ride.setChatAtEnd(false);
+      ride.setChatAtEnd(atEnd: false);
     }
     toggle();
   }
@@ -217,7 +217,7 @@ class _ChatViewState extends State<ChatView>
     final atEnd = position.extentAfter <= endSlack;
     if (atEnd != _atEnd) {
       _atEnd = atEnd;
-      ride.setChatAtEnd(atEnd);
+      ride.setChatAtEnd(atEnd: atEnd);
     }
   }
 
@@ -287,7 +287,7 @@ class _ChatViewState extends State<ChatView>
 
   @override
   void slashHelp() {
-    ride.setHelp(true);
+    ride.setHelp(shown: true);
     _toEnd();
   }
 

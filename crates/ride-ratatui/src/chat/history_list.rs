@@ -244,6 +244,10 @@ impl HistoryList {
     /// Lazily decodes and renders only the indices needed for the viewport
     /// (`viewport_height`), walking backwards from the end (when following) or
     /// around `anchor_row` (when scrolled up).
+    #[allow(
+        clippy::too_many_lines,
+        reason = "DEBT: three steps (tail, anchor, scroll) that share the slot state"
+    )]
     pub fn rebuild_viewport(
         &mut self,
         rows: &Rows,
@@ -757,12 +761,12 @@ fn markdown_lines(part: &ContentPart, width: usize, lead: bool) -> Vec<Line<'sta
     if lead {
         // The first line's pad opens on the circle instead: the mark of a
         // reply, in the arrow's column, the same width the pad had.
-        if let Some(first) = lines.first_mut() {
-            if let Some(span) = first.spans.first_mut() {
-                if span.content.trim().is_empty() && span.content.len() == indent {
-                    *span = lead_span(Some(("●", Style::new().fg(crate::theme::TEXT_FG))), BG);
-                }
-            }
+        if let Some(first) = lines.first_mut()
+            && let Some(span) = first.spans.first_mut()
+            && span.content.trim().is_empty()
+            && span.content.len() == indent
+        {
+            *span = lead_span(Some(("●", Style::new().fg(crate::theme::TEXT_FG))), BG);
         }
     }
     lines

@@ -187,12 +187,11 @@ async fn externalize_blocks(ride: &Ride, owner: &str, blocks: &mut Vec<ContentBl
     let mut kept = Vec::with_capacity(blocks.len());
     for block in std::mem::take(blocks) {
         match block {
+            // The bytes may not be written. Then the picture is lost and the
+            // conversation keeps its words.
             ContentBlock::Image { source } => {
-                match externalize_image(ride, owner, source).await {
-                    Some(reference) => kept.push(ContentBlock::Image { source: reference }),
-                    // The bytes would not be written. The picture is lost and
-                    // the conversation keeps its words.
-                    None => {}
+                if let Some(reference) = externalize_image(ride, owner, source).await {
+                    kept.push(ContentBlock::Image { source: reference });
                 }
             }
             ContentBlock::ToolResult(mut result) => {

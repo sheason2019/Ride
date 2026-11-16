@@ -147,8 +147,7 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
     /// the history leaves unanswered are answered, but `waiting`: one left
     /// for a result still to come, as a question the user answers does.
     pub(super) async fn recover(&mut self) -> Result<(), AgentError> {
-        if (self.history.last()).is_some_and(|entry| entry.state == State::Writing) {
-            let mut cut = self.history.pop().expect("the history has a head");
+        if let Some(mut cut) = self.history.pop_if(|entry| entry.state == State::Writing) {
             // A thought already going when the process left ends here: left
             // open, its clock would walk on with no run behind it.
             if cut.thinking_started_at.is_some() && cut.thinking_ended_at.is_none() {
@@ -241,7 +240,7 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
             return Err(AgentError::Closed);
         }
         let from_inbox = as_id.is_some();
-        let id = as_id.unwrap_or_else(|| Uuid::now_v7());
+        let id = as_id.unwrap_or_else(Uuid::now_v7);
         // 为什么：consume_inbox 的两个入口（流与 serve_inboxes 周期）可能在
         // mark_taken 落盘前并发到达，队列幂等是最后一道防线。同 id 的消息
         // 只排一次；已在排的当作再次发送的同一封，直接回它的 id。
@@ -443,10 +442,11 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
     /// the history. Nothing is, if nothing of it came.
     async fn end(&mut self, state: State) -> Result<(), AgentError> {
         let run = self.run();
-        if let Some(open) = &mut run.open {
-            if open.thinking_started_at.is_some() && open.thinking_ended_at.is_none() {
-                open.thinking_ended_at = Some(Utc::now());
-            }
+        if let Some(open) = &mut run.open
+            && open.thinking_started_at.is_some()
+            && open.thinking_ended_at.is_none()
+        {
+            open.thinking_ended_at = Some(Utc::now());
         }
         let Some(entry) = run.written(state) else {
             return Ok(());

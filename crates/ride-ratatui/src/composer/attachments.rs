@@ -125,6 +125,10 @@ impl EditorAttachments {
         self.items.len()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
     pub fn stage(&mut self, path: PathBuf, media_type: String, is_temp: bool) -> usize {
         self.items.push(StagedAttachment {
             path,

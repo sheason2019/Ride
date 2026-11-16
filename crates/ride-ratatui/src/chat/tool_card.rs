@@ -254,10 +254,9 @@ fn title_lines(call: &ToolView, width: usize) -> Vec<Line<'static>> {
     };
     let target = call.summary.unwrap_or_default();
     let title = match call.verb.unwrap_or_default() {
-        "run" => target.to_string(),
+        "run" | "search" => target.to_string(),
         "delegate" => format!("Sub-agent: {target}"),
         "read" | "write" | "edit" => tildify(target),
-        "search" => target.to_string(),
         _ if !target.is_empty() => target.to_string(),
         _ => call
             .arguments

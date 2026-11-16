@@ -245,7 +245,7 @@ class BootScreen extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       FilledButton(
-                        onPressed: () => ride.boot(),
+                        onPressed: ride.boot,
                         child: Text(l10n.retry),
                       ),
                       const SizedBox(width: 8),

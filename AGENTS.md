@@ -35,20 +35,28 @@
 - 替换旧逻辑时，**必须在同一个 commit 里把旧函数、旧枚举变体、旧参数彻底删干净**。
 
 ### Step 4：仅用 `cargo check` 验证（Format & Check Only）
-- **铁律**：**只允许运行 `cargo fmt` 和 `cargo check --tests` 验证编译**。除非用户明确要求，**严禁运行 `cargo build` 或 `cargo test`**（测试和构建由用户统一调度）。
+- **铁律**：**只允许运行 `cargo fmt`、`cargo check --tests` 和 `cargo clippy --tests` 验证编译与 lint**。除非用户明确要求，**严禁运行 `cargo build` 或 `cargo test`**（测试和构建由用户统一调度）。
 - **零警告要求**：`cargo check --tests` 必须 **0 error、0 warning**。出现 unused 警告时，**直接删掉未使用的代码/参数/字段**，严禁加 `#[allow(dead_code)]` 或给参数加 `_` 前缀糊弄编译器！
 
 ### Step 5：在 Worktree 分支提交并等待用户 Review（Commit & Wait for User Review）
 - **随修随交（Commit in worktree）**：在 `.worktrees/<task>` 分支上，解决一个问题就提交一个原子 commit，不要攒成大杂烩。
 - **Commit Message 规范**：使用**全小写、英文祈使句**，一句话说明用户可见的变化或代码简化的事实（例如：`fold waiting state into conversation doc`、`lazily decode and render chat rows by viewport index`）。
-- **Pre-commit 钩子**：仓库启用了 `.githooks/pre-commit`，会自动执行 `cargo check --tests` 和 `flutter analyze`。只有纯文档/脚本改动才允许加 `--no-verify`，代码改动严禁跳过。
+- **Pre-commit 钩子**：仓库启用了 `.githooks/pre-commit`，它跑的不是「能不能编译」，而是「这份代码配不配 commit」：
+  1. `cargo clippy --tests -- -D warnings`（native crates）
+  2. `cargo clippy -p ride-std --target wasm32-wasip2 --tests -- -D warnings`
+  3. `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0`（新增逐字重复）
+  4. 文件生产行数 ≤ 1000（超标存量文件冻结，只准缩）
+  5. `flutter analyze --fatal-infos --fatal-warnings`
+
+  规则从哪来、为什么选这些、阈值多少、豁免了什么，全部写在 **`docs/lint-gate.md`**——改 lint 规则前先读它。
+  只有纯文档/脚本改动才允许加 `--no-verify`，代码改动严禁跳过。门禁在本仓库实测过**零误拦**（干净树 exit 0，热缓存约 5 秒），所以「它挡了我」不是跳过它的理由，是修代码的理由。
 - **铁律：严禁擅自合入 `main`！**
   - 完成编码与编译检查后，**只允许把 commit 留在 `.worktrees/<task>` 的 `<task>` 分支上**，然后向用户汇报分支名、commit 哈希和修改摘要，**停下来等待用户 Review**。
   - **绝对禁止**在未收到用户本轮明确指示（如“可以合入 main 了”）的情况下自行移动 `main` 分支！
 - **阶段 A：任务完成时的标准提交命令（所有任务必做，做完即停）**：
   ```bash
-  # 1. 在 worktree 内格式化并检查编译
-  cargo fmt && cargo check --tests
+  # 1. 在 worktree 内格式化并检查编译与 lint
+  cargo fmt && cargo check --tests && cargo clippy --tests
 
   # 2. 仅在当前 worktree 分支上提交，然后停下来等待用户 Review！
   git add -A && git commit -m "<all-lowercase imperative sentence>"
@@ -121,4 +129,9 @@
 2. **[零死代码检查]**：我的改动是否让原有的某些函数、参数、枚举变体或字段变成了无用代码？我是否已经把它们彻底删掉了（且没有使用 `#[allow(dead_code)]`）？
 3. **[单一机制检查]**：我是否复用了现有的 Loro 文档和 WebSocket 通道，而没有发明新的旁路状态、新的 Channel 或重复的包装函数？
 4. **[复杂度检查]**：我改动的代码如果运行在每帧绘制或每个流式 token 到达的路径上，它的复杂度是否为 $O(1)$ 或 $O(\text{viewport})$（绝无 `0..total` 全量遍历或全量深拷贝）？
-5. **[编译门禁检查]**：我是否在 worktree 中运行了 `cargo fmt && cargo check --tests`，且输出为 **0 errors, 0 warnings**？
+5. **[编译与 lint 门禁检查]**：我是否在 worktree 中运行了 `cargo fmt && cargo check --tests && cargo clippy --tests`，且输出为 **0 errors, 0 warnings**？`.githooks/pre-commit` 会替我再确认一遍（含 ride-std 的 wasm 目标、重复代码、文件行数、Dart），过不了就说明有东西该修。
+
+### 反劣化规则从哪来
+
+`docs/lint-gate.md` 记着每条 lint 的来源、阈值实测与豁免理由。新增或调整一条规则时，
+**先把本文档对应小节补上**再改配置——门禁的规则和它对人的解释不能漂移。

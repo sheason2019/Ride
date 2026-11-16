@@ -84,7 +84,7 @@ fn mend_broken_calls(messages: Vec<Message<'_>>) -> Vec<Message<'_>> {
                     .into_iter()
                     .filter(|call| {
                         if broken.contains(call.id) {
-                            notes.push(mend_note(&call.function.name, &call.function.arguments));
+                            notes.push(mend_note(call.function.name, &call.function.arguments));
                             false
                         } else {
                             true

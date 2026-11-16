@@ -160,6 +160,10 @@ where
 }
 
 #[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "a whole scenario end to end, in order"
+)]
 async fn an_interrupt_leaves_no_consumed_message_in_both_segments() {
     // The provider: replies scripted above, on an address of its own.
     let stub = Stub {

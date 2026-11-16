@@ -21,3 +21,6 @@ ride-ratatui = { path = "../ride-ratatui" }
 [dependencies.tokio]
 version = "1"
 features = ["macros", "rt-multi-thread", "signal"]
+
+[lints]
+workspace = true

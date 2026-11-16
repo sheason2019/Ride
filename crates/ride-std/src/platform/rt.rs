@@ -23,10 +23,17 @@ impl AbortGuard {
     }
 }
 
-static TASK_QUEUE: LazyLock<(
-    mpsc::UnboundedSender<BoxFuture<'static, ()>>,
-    std::sync::Mutex<Option<mpsc::UnboundedReceiver<BoxFuture<'static, ()>>>>,
-)> = LazyLock::new(|| {
+/// One spawned-but-not-yet-polled task: what the pump drains.
+type Task = BoxFuture<'static, ()>;
+
+/// The queue the pump is built around: the sender anyone can push to, and the
+/// receiver the pump takes out of the mutex exactly once.
+type TaskQueue = (
+    mpsc::UnboundedSender<Task>,
+    std::sync::Mutex<Option<mpsc::UnboundedReceiver<Task>>>,
+);
+
+static TASK_QUEUE: LazyLock<TaskQueue> = LazyLock::new(|| {
     let (tx, rx) = mpsc::unbounded_channel();
     (tx, std::sync::Mutex::new(Some(rx)))
 });
@@ -35,7 +42,9 @@ static TASK_QUEUE: LazyLock<(
 pub fn ensure_pump_started() {
     static STARTED: AtomicBool = AtomicBool::new(false);
     if !STARTED.swap(true, Ordering::SeqCst) {
-        let _ = wit_bindgen::rt::async_support::spawn_local(pump_forever());
+        // The pump outlives every caller: its handle is dropped so the task
+        // detaches rather than being cancelled with the first export's scope.
+        drop(wit_bindgen::rt::async_support::spawn_local(pump_forever()));
     }
 }
 
@@ -146,6 +155,12 @@ pub async fn sleep(dur: Duration) {
     crate::wasi::clocks::monotonic_clock::wait_for(nanos).await;
 }
 
+/// `Err(())` is the whole of what a timeout has to say: the only way to fail
+/// is that `dur` passed, and every caller turns it into its own message.
+#[allow(
+    clippy::result_unit_err,
+    reason = "the unit says it all: a wait either finished or ran out"
+)]
 pub async fn timeout<F, T>(dur: Duration, fut: F) -> Result<T, ()>
 where
     F: Future<Output = T>,

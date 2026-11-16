@@ -2,6 +2,12 @@
 //! it, the [`crate::workspace::engine::Agent`] it runs as, how what it does is written down
 //! in its [`History`], what it runs on, and who watches it.
 
+// The file is named for what it holds — the conversation — and so is this
+// module; `conversation::Conversation` is the path every other module uses.
+#[allow(
+    clippy::module_inception,
+    reason = "the module and its parent are both named for the conversation"
+)]
 mod conversation;
 mod history;
 mod journal;

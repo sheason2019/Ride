@@ -912,7 +912,7 @@ class _SettingsPageState extends State<SettingsPage> {
           alignment: Alignment.centerLeft,
           child: ToggleSwitch(
             checked: model.seesImages,
-            onChanged: (value) => setState(() => model.setSeesImages(value)),
+            onChanged: (value) => setState(() => model.setSeesImages(value: value)),
           ),
         ),
       ),

@@ -128,7 +128,6 @@ class _ChatVideoState extends State<ChatVideo> {
                     // choice the platform's players make.
                     ? Video(
                         controller: controller,
-                        controls: AdaptiveVideoControls,
                         onEnterFullscreen: () {
                           _fullscreenOwner = this;
                           return enterVideoFullscreen();
