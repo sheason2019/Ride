@@ -24,6 +24,7 @@ use crate::platform::rt::{AbortGuard, sleep, spawn, spawn_abortable};
 use crate::platform::wire::{Failure, decode_bytes as decode};
 use crate::view::SyncFrame;
 use crate::view::status::{AgentChange, AgentInfo, ModelEntry};
+use crate::workspace::Conversation;
 
 const REOPEN: Duration = Duration::from_millis(500);
 
@@ -156,10 +157,17 @@ impl DaemonClient {
         let selects = self.running.selects.clone();
         let id = agent_id.to_string();
         spawn(async move {
-            prompts.load_cached(&id).await;
+            let cached = prompts.load_cached(&id).await;
             if lock(&state.selected).as_deref() != Some(id.as_str()) {
                 return;
             }
+            // What this client already holds is what the stream is asked from:
+            // the daemon then answers with the ops that moved since, not with
+            // the whole conversation again. It is written before the selection
+            // is announced, since announcing it is what opens the stream — and
+            // nothing between the check above and the send waits, so no other
+            // selection can slip in between and leave its version here.
+            state.seed_server_vv(cached.as_ref());
             let _ = selects.send(Some(id.clone()));
             let copy = prompts.replica_of(&id);
             state.history.send_modify(|h| *h = copy);
@@ -262,9 +270,25 @@ impl State {
         *selected = agent_id.map(str::to_string);
         self.history.send_replace(None);
         *lock(&self.sent) = Sent::default();
-        *self.server_vv.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.forget_server_vv();
         *lock(&self.pending) = None;
         self.set_error(|e| &mut e.agent, None);
+    }
+
+    /// Takes what this client already holds of the conversation as the version
+    /// its stream is asked from: the daemon then answers with the ops that
+    /// moved since, not with the whole conversation again. Nothing is written
+    /// for a client that holds no copy — it knows no version, and asks for
+    /// everything, which is what a first opening is.
+    fn seed_server_vv(&self, copy: Option<&Conversation>) {
+        let Some(copy) = copy else { return };
+        *self.server_vv.lock().unwrap_or_else(|e| e.into_inner()) = Some(copy.version_now());
+    }
+
+    /// Drops the version the stream is asked from: the next subscription reads
+    /// the whole conversation instead of a delta.
+    fn forget_server_vv(&self) {
+        *self.server_vv.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     fn seed(&self) {
@@ -485,8 +509,7 @@ impl State {
                 .get_or_insert_with(loro::VersionVector::new)
                 .merge(&landed),
             Err(err) => {
-                state.agent_stream_broke(agent_id, err);
-                state.request_resync_because("an update would not apply");
+                state.update_would_not_apply(agent_id, err);
                 return;
             }
         }
@@ -546,6 +569,26 @@ impl State {
             eprintln!("resync: {why}");
         }
         self.request_resync();
+    }
+
+    /// What an update that arrived whole and would not apply leaves behind:
+    /// nothing, and a read of the whole conversation.
+    ///
+    /// The copy this client holds would not take what the daemon sent, so the
+    /// version it names is one the daemon cannot aim from — a copy that wrote
+    /// past it, or a history rewritten under it — and asking from that version
+    /// again leaves the same gap and fails the same way, round after round.
+    /// The version goes, and whatever part of an update was being assembled
+    /// with it: the next read is the whole conversation, which the copy takes
+    /// as its own.
+    ///
+    /// The other resync — a large update that broke while it arrived — keeps
+    /// both, and is what `resume_at` and `server_vv` are for.
+    fn update_would_not_apply(&self, agent_id: &str, err: ApiError) {
+        self.agent_stream_broke(agent_id, err);
+        *lock(&self.pending) = None;
+        self.forget_server_vv();
+        self.request_resync_because("an update would not apply");
     }
 
     /// Where a resume should pick up: the update this reader is in the middle
@@ -720,9 +763,17 @@ async fn follow(
                 state.push(&written, &prompts).await;
             }
             _ = resync.changed() => {
-                // A resync keeps what this reader already assembled and asks
-                // for the rest of it, which is the whole point of carrying the
-                // offset: a 50 MB opening that broke at 40 MB sends 10.
+                // Two failures ask for this, and they ask for different
+                // things. A large update that broke while it arrived — a
+                // slice that would not decode, a gap between slices, an end
+                // that came early — keeps what this reader already assembled
+                // and the version it is catching up from, and asks for the
+                // rest of it: that is what carrying the offset is for, and a
+                // 50 MB opening that broke at 40 MB sends 10. An update that
+                // arrived whole and would not apply has already dropped both
+                // (the copy cannot take that version), so the read that
+                // follows is the whole conversation. Nothing is cleared here:
+                // what a resync starts from is what the failure left.
                 let resume = state.resume_at();
                 if let Some((agent_id, _)) = watched.take() {
                     if lock(&state.selected).as_deref() == Some(agent_id.as_str()) {
@@ -751,5 +802,127 @@ async fn next_step(
     match watched {
         Some((agent_id, steps)) => (agent_id.clone(), steps.next().await),
         None => pending().await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::{ContentBlock, Role};
+    use crate::workspace::Prompt;
+    use crate::workspace::store::model::prompts;
+
+    /// A conversation holding one message: the copy a client that opened this
+    /// agent before already has.
+    fn copy_with_a_message() -> Conversation {
+        let record = prompts::Model {
+            id: Uuid::now_v7(),
+            parent_id: None,
+            created_at: chrono::Utc::now(),
+            sender: None,
+            prompt: Prompt::Provider(crate::ai::Prompt {
+                role: Role::User,
+                content: vec![ContentBlock::Text {
+                    text: "hello".into(),
+                }],
+            }),
+            input_tokens: None,
+            output_tokens: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            state: Default::default(),
+            thinking_started_at: None,
+            thinking_ended_at: None,
+        };
+        Conversation::from_records(&[record]).expect("a conversation")
+    }
+
+    /// The version the stream would be asked from.
+    fn asked_from(state: &State) -> Option<loro::VersionVector> {
+        state
+            .server_vv
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// The point of the seed: a conversation this client already holds is
+    /// asked for from the version it stands at, so the daemon answers with
+    /// what moved since instead of the whole of it again.
+    #[test]
+    fn a_copy_a_client_holds_names_the_version_its_opening_asks_from() {
+        let state = State::default();
+        let copy = copy_with_a_message();
+        state.seed_server_vv(Some(&copy));
+        let seeded = asked_from(&state).expect("the copy names a version");
+        assert_eq!(seeded, copy.version_now());
+        assert!(
+            !seeded.is_empty(),
+            "a copy holding a message stands past version zero"
+        );
+    }
+
+    /// A conversation this client holds nothing of is asked for whole: it
+    /// knows no version, and a first opening is unchanged by the seed.
+    #[test]
+    fn a_conversation_held_nowhere_is_still_read_whole() {
+        let state = State::default();
+        state.seed_server_vv(None);
+        assert!(
+            asked_from(&state).is_none(),
+            "no copy, no version: the daemon sends it all"
+        );
+    }
+
+    /// The version names the copy of one agent, so a selection that moves
+    /// leaves none behind for the agent it moved to.
+    #[test]
+    fn a_selection_that_moves_forgets_the_version_it_held() {
+        let state = State::default();
+        state.seed_server_vv(Some(&copy_with_a_message()));
+        state.select(Some("another"));
+        assert!(asked_from(&state).is_none(), "another agent, another copy");
+    }
+
+    /// The two failures ask for different things: a large update that broke
+    /// while it arrived asks again from where it got to, and one that arrived
+    /// whole and would not apply is worth nothing to ask from.
+    #[test]
+    fn an_update_that_will_not_apply_is_read_whole_where_a_broken_one_asks_again() {
+        let state = State::default();
+        // A selection, then the copy it found: the order an opening runs in.
+        state.select(Some("an-agent"));
+        state.seed_server_vv(Some(&copy_with_a_message()));
+        *lock(&state.pending) = Some(Pending {
+            id: "one".into(),
+            total: 9,
+            bytes: b"half".to_vec(),
+        });
+
+        // A slice that arrived out of the update it belongs to: what the
+        // reader holds and the version it catches up from both stand, or the
+        // rest of a large opening would be lost with it.
+        state.request_resync_because("an update slice arrived out of its update");
+        assert!(
+            asked_from(&state).is_some(),
+            "a broken read keeps the version it catches up from"
+        );
+        assert!(
+            state.resume_at().is_some(),
+            "and the update it is in the middle of"
+        );
+
+        // An update that arrived whole and would not apply: neither is worth
+        // keeping, since the copy cannot take the version it names. It goes,
+        // and the next read is the whole conversation.
+        state.update_would_not_apply("an-agent", ApiError::Other("it would not apply".into()));
+        assert!(
+            asked_from(&state).is_none(),
+            "an update that will not apply drops the version"
+        );
+        assert!(
+            state.resume_at().is_none(),
+            "and the bytes it was assembling"
+        );
     }
 }
