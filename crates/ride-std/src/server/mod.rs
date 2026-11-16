@@ -413,11 +413,10 @@ type StreamKey = (String, String);
 static STREAMS: LazyLock<RwLock<HashMap<StreamKey, Arc<PeerStream>>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
 
-/// The stream one peer holds on one channel, opened on the agent the peer named
-/// and written to whenever the peer sends on that channel.
+/// The stream one peer holds on one channel, written to whenever the peer
+/// sends on that channel.
 struct PeerStream {
     key: StreamKey,
-    agent: Option<String>,
     inbox: UnboundedSender<String>,
 }
 
@@ -439,9 +438,23 @@ impl PeerStream {
         }
     }
 
-    /// Serve a subscription as this peer's stream, unless the peer already
-    /// watches the same agent — then it keeps what it has, and a client that
-    /// re-subscribes on every reconnect does not restart its snapshot.
+    /// Serve a subscription as this peer's stream.
+    ///
+    /// A listing keeps the stream the peer already has; a conversation always
+    /// opens a fresh one, replacing what was held.
+    ///
+    /// A conversation stream is fed by the link its client reads, and that link
+    /// can go without the daemon noticing: it only finds out when a frame it
+    /// writes fails to arrive, and a quiet conversation writes none. So the
+    /// stream kept here may be an orphan whose reader is gone. A client that
+    /// redials names the conversation it holds from the connection id it always
+    /// uses, and reusing the orphan swallows that subscribe — nothing is
+    /// applied, and nothing opens in place of the stream that stopped. Its
+    /// query names the version it holds, so the stream that opens answers with
+    /// what it missed.
+    ///
+    /// A listing holds no inbound and goes on serving whichever link the peer
+    /// has now; a second one would leave the first writing forever.
     fn open(channel: &str, peer: String, subscribe: String) {
         let agent = serde_json::from_str::<serde_json::Value>(&subscribe)
             .ok()
@@ -449,10 +462,13 @@ impl PeerStream {
         let key = (channel.to_string(), peer);
         let mut streams = STREAMS.write().unwrap_or_else(|e| e.into_inner());
         match streams.get(&key) {
-            Some(held) if held.agent == agent && !held.inbox.is_closed() => {
-                let _ = held.inbox.send(subscribe);
-                return;
-            }
+            // Nothing to do: a listing holds no inbound (only `agent-events`
+            // is served one), so the stream it has goes on announcing every
+            // change to whichever link the peer holds now. Writing the
+            // subscribe into its inbox would hand a listing a frame nothing
+            // reads, and would tell a future reader of that inbox that the
+            // subscribe text was the conversation.
+            Some(held) if agent.is_none() && !held.inbox.is_closed() => return,
             _ => {
                 streams.remove(&key);
             }
@@ -460,7 +476,6 @@ impl PeerStream {
         let (inbox, incoming) = unbounded_channel();
         let held = Arc::new(PeerStream {
             key: key.clone(),
-            agent,
             inbox,
         });
         streams.insert(key, held.clone());
@@ -522,6 +537,7 @@ fn error_frame(err: BusError) -> Result<String, serde_json::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     /// A dropped link leaves the daemon's streams alone. A client redials under
     /// the same uid, so the goodbye for its old socket can arrive after its new
@@ -535,7 +551,6 @@ mod tests {
             key.clone(),
             Arc::new(PeerStream {
                 key: key.clone(),
-                agent: None,
                 inbox,
             }),
         );
@@ -553,6 +568,80 @@ mod tests {
             incoming.try_recv().ok().as_deref(),
             Some("a write"),
             "a write still reaches the stream the peer holds"
+        );
+        STREAMS
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key);
+    }
+
+    /// A conversation re-subscribed by the same peer opens a new stream, so the
+    /// frames go into the inbox that peer reads now.
+    ///
+    /// The stream kept here may be an orphan: its reader is the client's link,
+    /// and a link that dropped is only found when a frame fails to arrive, which
+    /// a quiet conversation never gives it. A client redials under the same uid
+    /// and names the conversation it holds again. Answering that into the orphan
+    /// is what left a resumed phone waiting on frames nobody sent.
+    #[test]
+    fn a_resubscribed_conversation_replaces_the_stream_that_stopped_serving() {
+        let peer = "machine@resub".to_string();
+        let key = ("agent-events".to_string(), peer.clone());
+        let (old, mut old_incoming) = unbounded_channel();
+        STREAMS.write().unwrap_or_else(|e| e.into_inner()).insert(
+            key.clone(),
+            Arc::new(PeerStream {
+                key: key.clone(),
+                inbox: old,
+            }),
+        );
+
+        // The same peer names the same conversation again.
+        PeerStream::open(
+            "agent-events",
+            peer.clone(),
+            json!({ "id": "alice" }).to_string(),
+        );
+
+        let replaced = PeerStream::held("agent-events", &peer).expect("a stream is still held");
+        assert!(
+            replaced.inbox.send("new frame".to_string()).is_ok(),
+            "the peer has a stream to read"
+        );
+        assert_eq!(
+            old_incoming.try_recv().ok().as_deref(),
+            None,
+            "the stream that stopped serving is not written to any more"
+        );
+        STREAMS
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key);
+    }
+
+    /// A listing keeps the stream the peer already has: it holds no inbound, so
+    /// it goes on serving whichever link the peer has now, and a second one
+    /// would leave the first writing forever.
+    #[test]
+    fn a_resubscribed_listing_keeps_the_stream_it_has() {
+        let peer = "machine@list".to_string();
+        let key = ("agents".to_string(), peer.clone());
+        let (held, mut incoming) = unbounded_channel();
+        STREAMS.write().unwrap_or_else(|e| e.into_inner()).insert(
+            key.clone(),
+            Arc::new(PeerStream {
+                key: key.clone(),
+                inbox: held,
+            }),
+        );
+
+        PeerStream::open("agents", peer.clone(), String::new());
+
+        PeerStream::write("agents", &peer, "a change".to_string());
+        assert_eq!(
+            incoming.try_recv().ok().as_deref(),
+            Some("a change"),
+            "the listing the peer held is the one written to"
         );
         STREAMS
             .write()

@@ -11,6 +11,7 @@ import '../l10n/l10n.dart';
 import '../theme.dart';
 import '../ui/failure_view.dart';
 import '../ui/title_bar.dart';
+import 'resume.dart';
 import 'router.dart';
 import 'window.dart';
 
@@ -24,6 +25,7 @@ class RideApp extends StatefulWidget {
 class _RideAppState extends State<RideApp>
     with WidgetsBindingObserver, WindowListener {
   final ride = Ride();
+  late final _resume = Resume(redial: ride.reconnect);
   late final _router = rideRouter(ride);
 
   /// The mode the window's brightness was last set from: a cache of the
@@ -60,6 +62,11 @@ class _RideAppState extends State<RideApp>
   @override
   void didChangePlatformBrightness() {
     if (ride.themeMode == 'system') _syncWindowBrightness();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _resume.take(state);
   }
 
   Widget _titleBar(BuildContext context) => AnimatedBuilder(

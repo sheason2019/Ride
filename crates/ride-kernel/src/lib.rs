@@ -6,6 +6,7 @@
 pub mod auth;
 pub mod client;
 pub mod host;
+pub mod socket;
 pub mod std_bindings;
 pub mod transport;
 pub mod wasm;

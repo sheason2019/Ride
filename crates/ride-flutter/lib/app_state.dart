@@ -445,6 +445,11 @@ class Ride extends ChangeNotifier {
     }
   }
 
+  /// Redials the daemon, reopening its streams from the version this copy
+  /// stands at — the ops it missed, not the conversation whole. A suspended
+  /// process returns to a link that never failed, so only the shell that knows
+  /// it is running again can ask for this; the lifecycle says when.
+  void reconnect() => _gui?.reconnect();
   /// The menu items `input`'s command name matches: the domain's matching,
   /// rendered as the overlay shows it.
   List<Map<String, dynamic>> menuMatches(String input) {

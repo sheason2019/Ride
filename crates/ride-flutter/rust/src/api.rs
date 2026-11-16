@@ -295,6 +295,14 @@ impl Gui {
         self.inner.client.unselect();
     }
 
+    /// Redials the daemon and reopens every stream, from the version this
+    /// client's copy stands at: what a shell says when the process comes back
+    /// from a suspend, whose socket never reported the failure.
+    #[frb(sync)]
+    pub fn reconnect(&self) {
+        self.inner.client.reconnect();
+    }
+
     /// Everything wrong with `config`, as JSON issues a screen localizes:
     /// the same list the daemon refuses a save on.
     #[frb(sync)]

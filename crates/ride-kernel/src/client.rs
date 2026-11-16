@@ -1041,6 +1041,18 @@ impl KernelClient {
         let _ = futures::executor::block_on(self.session(SessionAction::Unselect));
     }
 
+    /// Redials the daemon, reopening its streams from the version this client
+    /// holds — the ops it missed, not the conversation whole.
+    ///
+    /// A suspended process comes back to a link that never failed: open,
+    /// buffered, awaiting. Nothing inside the connection can notice, so this is
+    /// the way in from outside, for the shell that knows it is running again.
+    pub fn reconnect(&self) {
+        if let Some(connections) = self.inner.orchestrator.connections() {
+            connections.reconnect();
+        }
+    }
+
     pub fn prompt_at(&self, agent_id: &str, index: usize) -> Option<PromptView> {
         let cache = self
             .inner
