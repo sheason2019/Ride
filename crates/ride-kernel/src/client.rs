@@ -142,9 +142,51 @@ fn answer_json(answer: &SlashAnswer) -> Value {
     })
 }
 
+/// Whether `input` is a command line: it opens with `/` and is one line. What
+/// a client sends as a command instead of a message.
+pub fn is_slash_line(input: &str) -> bool {
+    let trimmed = input.trim_start();
+    trimmed.starts_with('/') && !trimmed.contains('\n')
+}
+
+/// Whether `input` is a line naming a command: a command line that has not
+/// reached the command's arguments yet. An empty box, a message and a command
+/// already taking arguments all name none.
+pub fn naming_command(input: &str) -> bool {
+    is_slash_line(input)
+        && !input
+            .trim_start()
+            .trim_start_matches('/')
+            .chars()
+            .any(char::is_whitespace)
+}
+
+/// The commands `input` offers: the catalog entries whose name starts with
+/// the name being typed. A line that names no command offers none, so an empty
+/// box and a message both offer nothing.
+pub fn menu_commands<'a>(commands: &'a [SlashCommand], input: &str) -> Vec<&'a SlashCommand> {
+    if !naming_command(input) {
+        return Vec::new();
+    }
+    let prefix = input
+        .trim_start()
+        .trim_start_matches('/')
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
+    commands
+        .iter()
+        .filter(|command| command.name.starts_with(&prefix))
+        .collect()
+}
+
 /// The command a line names, and its arguments; `None` when the line is a
 /// message.
-fn parse_slash(line: &str) -> Option<(String, &str)> {
+pub fn parse_slash(line: &str) -> Option<(String, &str)> {
+    if !is_slash_line(line) {
+        return None;
+    }
     let rest = line.trim_start().strip_prefix('/')?;
     let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
     (!name.is_empty()).then(|| (name.to_lowercase(), args.trim()))
@@ -760,19 +802,12 @@ impl KernelClient {
         })
     }
 
-    /// The slash catalog, filtered by the name typed so far in `input`.
+    /// The slash catalog, filtered by the name typed so far in `input`: what
+    /// the menu offers while a command is being named. A line that names no
+    /// command offers none, so an empty box opens no menu.
     pub fn menu_matching(input: &str) -> (String, Vec<SlashCommand>) {
-        let prefix = input
-            .trim()
-            .trim_start_matches('/')
-            .split_whitespace()
-            .next()
-            .unwrap_or_default()
-            .to_lowercase();
-        let items: Vec<SlashCommand> = Self::meta()
-            .commands
-            .iter()
-            .filter(|command| command.name.starts_with(&prefix))
+        let items: Vec<SlashCommand> = menu_commands(&Self::meta().commands, input)
+            .into_iter()
             .cloned()
             .collect();
         let raw = serde_json::to_string(&items).unwrap_or_else(|_| "[]".into());
@@ -1473,4 +1508,62 @@ fn temp_path(prefix: &str, extension: &str) -> PathBuf {
         .map(|d| d.as_nanos())
         .unwrap_or_default();
     std::env::temp_dir().join(format!("{prefix}-{stamp}.{extension}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{menu_commands, naming_command, parse_slash};
+    use crate::view::{CommandScope, SlashCommand};
+
+    fn catalog() -> Vec<SlashCommand> {
+        ["help", "reload", "compact"]
+            .map(|name| SlashCommand {
+                name: name.to_string(),
+                usage: format!("/{name}"),
+                description: String::new(),
+                scope: CommandScope::Local,
+            })
+            .to_vec()
+    }
+
+    fn offered(input: &str) -> Vec<String> {
+        menu_commands(&catalog(), input)
+            .into_iter()
+            .map(|command| command.name.clone())
+            .collect()
+    }
+
+    /// An empty box and a message name no command, so the menu they offer is
+    /// empty: a menu that listed the whole catalog there was open on every
+    /// screen, before a line named anything.
+    #[test]
+    fn a_line_that_names_no_command_offers_no_menu() {
+        for line in ["", "   ", "hello", "/ ", "/help now", "hi /help", "/a\nb"] {
+            assert!(
+                offered(line).is_empty(),
+                "{line:?} offered a menu it should not"
+            );
+        }
+    }
+
+    /// A line on its way to a name still offers one, from its opening `/` to
+    /// the prefix typed so far.
+    #[test]
+    fn a_line_naming_a_command_offers_its_matches() {
+        assert_eq!(offered("/"), ["help", "reload", "compact"]);
+        assert_eq!(offered("/r"), ["reload"]);
+        assert_eq!(offered("/HELP"), ["help"]);
+        assert_eq!(offered("  /co"), ["compact"]);
+    }
+
+    /// The line a client sends, the menu it offers and the command it runs
+    /// are read by one rule: a line with arguments is still a command, and
+    /// still no menu.
+    #[test]
+    fn a_command_line_runs_its_command_once_arguments_start() {
+        assert!(naming_command("/help"));
+        assert!(!naming_command("/help now"));
+        assert_eq!(parse_slash("/help now"), Some(("help".to_string(), "now")));
+        assert_eq!(parse_slash("hello"), None);
+    }
 }
