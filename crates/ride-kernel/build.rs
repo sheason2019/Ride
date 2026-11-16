@@ -20,16 +20,34 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=RIDE_STD_WASM");
 
-    let packaged = matches!(target_os().as_str(), "android" | "ios");
-
-    let Some(component) = component() else {
-        if packaged {
+    let candidates = candidates();
+    let Some(component) = candidates.iter().find(|path| path.is_file()).cloned() else {
+        // A name that points at nothing is a typo, not a machine without a
+        // component: say so instead of quietly shipping a binary that reads
+        // one off disk.
+        if let Some(explicit) = std::env::var_os("RIDE_STD_WASM") {
+            panic!(
+                "RIDE_STD_WASM names {}, which is not a file",
+                PathBuf::from(explicit).display()
+            );
+        }
+        let os = target_os();
+        if matches!(os.as_str(), "android" | "ios") {
             panic!(
                 "no ride_std.wasm to embed, and a {os} build has none beside it at runtime: \
-                 point `RIDE_STD_WASM` at the component, or build it with \
-                 `cargo build --release -p ride-std --target wasm32-wasip2`",
-                os = target_os()
+                 build it with `cargo build --release -p ride-std --target wasm32-wasip2`"
             );
+        }
+        // Watch where a component would appear, not just the component itself:
+        // a tree that builds the component after this crate would otherwise
+        // keep the cache from an earlier build that found nothing, and the
+        // binary would silently carry no engine.
+        let mut watched: Vec<&Path> = Vec::new();
+        for dir in candidates.iter().filter_map(|path| path.parent()) {
+            if !watched.contains(&dir) {
+                watched.push(dir);
+                println!("cargo:rerun-if-changed={}", dir.display());
+            }
         }
         println!(
             "cargo:warning=ride_std.wasm not found; this build reads it off disk at runtime \
@@ -57,23 +75,21 @@ const WASM_IN_TARGET: [&str; 2] = [
     "wasm32-wasip2/debug/ride_std.wasm",
 ];
 
-/// The component this build embeds: the one `RIDE_STD_WASM` names, or a
-/// `ride_std.wasm` built into the target directory this very build is using,
-/// release before debug.
+/// Where a component could be, best first: the one `RIDE_STD_WASM` names, or a
+/// `ride_std.wasm` built into a target directory, release before debug.
 ///
-/// Where to look, best first. `cargo` puts this script's `OUT_DIR` inside the
-/// target directory this build is using, so walking up from there finds a
-/// component built for this very build — even when the caller passed
-/// `--target-dir`, which is what the client's build does.
+/// `cargo` puts this script's `OUT_DIR` inside the target directory this build
+/// is using, so walking up from there finds a component built for this very
+/// build — even when the caller passed `--target-dir`, which is what the
+/// client's build does.
 ///
 /// The workspace's own target directory comes next, because the client builds
 /// into a temporary one that never held a component: the component was built
 /// into the checkout's target directory beforehand, and that is what lets a
 /// phone build succeed with nothing exported.
-fn component() -> Option<PathBuf> {
+fn candidates() -> Vec<PathBuf> {
     if let Some(explicit) = std::env::var_os("RIDE_STD_WASM") {
-        let path = PathBuf::from(explicit);
-        return path.is_file().then_some(path);
+        return vec![PathBuf::from(explicit)];
     }
     let out =
         PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR for a build script"));
@@ -85,7 +101,7 @@ fn component() -> Option<PathBuf> {
         .filter_map(Path::parent)
         .chain(workspace.as_deref())
         .flat_map(|dir| WASM_IN_TARGET.map(|relative| dir.join(relative)))
-        .find(|path| path.is_file())
+        .collect()
 }
 
 /// The OS this build is for, as cargo spells it (`android`, `linux`, ...).
