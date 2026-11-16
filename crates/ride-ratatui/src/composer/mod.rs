@@ -13,9 +13,6 @@ use crate::ui;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ride_kernel::DaemonClient;
 use ride_kernel::client::SlashAnswer;
-// What a command line is, and what it names, is the kernel's rule: the GUI
-// reads the same one, so a box the two draw offers the same menu.
-pub use ride_kernel::client::{is_slash_line, menu_commands, naming_command, parse_slash};
 use ride_kernel::view::{MessageDraft, SlashCommand};
 use std::time::Instant;
 use unicode_width::UnicodeWidthStr;
@@ -59,7 +56,12 @@ impl Menu {
     }
 
     pub fn matching(&self, input: &str) -> Vec<&SlashCommand> {
-        menu_commands(&self.items, input)
+        if !naming_command(input) {
+            return Vec::new();
+        }
+        let rest = input.trim_start().trim_start_matches('/');
+        let typed = rest.split_whitespace().next().unwrap_or("");
+        self.filter(typed)
     }
 
     pub fn answer(&self, line: &str, selected: usize) -> Option<SlashAnswer> {
@@ -84,6 +86,35 @@ impl Menu {
             },
         })
     }
+}
+
+pub fn is_slash_line(input: &str) -> bool {
+    let trimmed = input.trim_start();
+    trimmed.starts_with('/') && !trimmed.contains('\n')
+}
+
+pub fn naming_command(input: &str) -> bool {
+    is_slash_line(input)
+        && !input
+            .trim_start()
+            .trim_start_matches('/')
+            .chars()
+            .any(char::is_whitespace)
+}
+
+pub fn parse_slash(line: &str) -> Option<(String, &str)> {
+    if !is_slash_line(line) {
+        return None;
+    }
+    let rest = line.trim_start().strip_prefix('/')?;
+    let (name, args) = match rest.split_once(char::is_whitespace) {
+        Some((n, a)) => (n, a.trim()),
+        None => (rest, ""),
+    };
+    if name.is_empty() {
+        return None;
+    }
+    Some((name.to_lowercase(), args))
 }
 
 pub fn first_slash_arg(args: &str) -> Option<&str> {
@@ -815,8 +846,8 @@ mod regression_tests {
     use super::*;
     use ride_kernel::view::{CommandScope, SlashCommand};
 
-    /// An empty box opens no menu: the same rule the GUI reads, so neither
-    /// screen lists the catalog before a line names anything.
+    /// An empty box opens no menu: the TUI has held this rule since the
+    /// panel first shipped; the kernel now holds the same one for the GUI.
     #[test]
     fn an_empty_box_opens_no_slash_menu() {
         let e = Composer::default();
