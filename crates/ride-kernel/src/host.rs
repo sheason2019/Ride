@@ -5,7 +5,9 @@
 //! access to TCP sockets or child processes; outbound HTTP is mediated by the
 //! `wasi:http` hooks. The kernel [`Bus`] bridges inbound Axum HTTP onto the
 //! typed `WASI HTTP handler` and keeps WebSocket connections in the
-//! [`ConnectionHub`], which the guest reaches through `ride-connections`.
+//! [`ConnectionHub`], whose frames cross `ride-network` channels: a socket
+//! frame the host reads opens a chain on its channel, and a guest that emits on
+//! `egress` names the peer it wants written to.
 
 use crate::auth::{AuthGate, AuthReply, ClientCredential};
 use crate::wasm::{
@@ -56,14 +58,7 @@ pub struct ConnectionHub {
 #[derive(Default)]
 struct HubState {
     links: HashMap<String, mpsc::Sender<String>>,
-    listeners: HashMap<String, Vec<mpsc::UnboundedSender<ConnMessage>>>,
     last_error: Option<BusError>,
-}
-
-#[derive(Clone, Debug)]
-pub struct ConnMessage {
-    pub source: String,
-    pub value: String,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -96,7 +91,10 @@ impl ConnectionHub {
         &self.connect_id
     }
 
-    pub fn emit(&self, channel: &str, target: Option<&str>, value: String) -> Result<(), BusError> {
+    /// Write `value` on `channel` to `to`, or to every live link when `to` is
+    /// none. The envelope is what a client parses, so it stays one JSON object
+    /// `{channel, source, value}` whatever carried it here.
+    pub fn deliver(&self, to: Option<&str>, channel: &str, value: String) -> Result<(), BusError> {
         let frame = serde_json::to_string(&Frame {
             channel: channel.to_string(),
             source: self.uid.clone(),
@@ -104,7 +102,7 @@ impl ConnectionHub {
         })
         .map_err(|e| BusError::internal(e.to_string()))?;
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        match target {
+        match to {
             Some(uid) => {
                 let tx = state
                     .links
@@ -128,18 +126,6 @@ impl ConnectionHub {
         }
     }
 
-    pub fn listen(&self, channel: &str) -> mpsc::UnboundedReceiver<ConnMessage> {
-        let (tx, rx) = mpsc::unbounded_channel();
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .listeners
-            .entry(channel.to_string())
-            .or_default()
-            .push(tx);
-        rx
-    }
-
     pub fn register(&self, uid: &str, egress: mpsc::Sender<String>) {
         self.state
             .lock()
@@ -156,17 +142,20 @@ impl ConnectionHub {
             .remove(uid);
     }
 
-    pub fn incoming(&self, text: &str) {
-        let Ok(frame) = serde_json::from_str::<Frame>(text) else {
+    /// The channel and sender a socket frame names, and its text; `None` for
+    /// bytes that are not a frame this host writes.
+    pub fn parse_frame(text: &str) -> Option<(String, String, String)> {
+        let frame = serde_json::from_str::<Frame>(text).ok()?;
+        Some((frame.channel, frame.source, frame.value))
+    }
+
+    /// Hand one frame off a socket to the chain its channel names.
+    pub async fn take(bus: &crate::wasm::Bus, text: &str) {
+        let Some((channel, peer, value)) = Self::parse_frame(text) else {
             return;
         };
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(listeners) = state.listeners.get_mut(&frame.channel) {
-            let msg = ConnMessage {
-                source: frame.source,
-                value: frame.value,
-            };
-            listeners.retain(|tx| tx.send(msg.clone()).is_ok());
+        if let Err(err) = bus.deliver(&channel, &peer, value).await {
+            eprintln!("warning: `{channel}` did not take a frame: {err}");
         }
     }
 
@@ -193,7 +182,11 @@ impl ConnectionHub {
         Ok(())
     }
 
-    pub async fn connect(&self, url: &str) -> Result<tokio::sync::oneshot::Receiver<()>, BusError> {
+    pub async fn connect(
+        &self,
+        bus: &crate::wasm::Bus,
+        url: &str,
+    ) -> Result<tokio::sync::oneshot::Receiver<()>, BusError> {
         let url = if let Some(rest) = url.strip_prefix("https://") {
             format!("wss://{rest}")
         } else if let Some(rest) = url.strip_prefix("http://") {
@@ -234,39 +227,44 @@ impl ConnectionHub {
         self.register("remote", egress);
         let (drop_tx, drop_rx) = tokio::sync::oneshot::channel();
         let hub = self.clone();
+        let bus = bus.clone();
         tokio::spawn(async move {
             while let Some(frame) = inbound.next().await {
                 match frame {
-                    Ok(text) => hub.incoming(&text),
+                    Ok(text) => ConnectionHub::take(&bus, &text).await,
                     Err(_) => break,
                 }
             }
             hub.unregister("remote");
             // Only a daemon that is truly gone (its claim released) ends the
-            // subscriptions it carried: close the listen streams so each
-            // follower reopens on the successor. A transient redial keeps its
+            // subscriptions it carried: tell the guest, so each reader closes
+            // and reopens on the successor. A transient redial keeps its
             // subscriptions intact.
-            let mut state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
-            let gone = hub
-                .paths
-                .as_ref()
-                .is_some_and(|paths| Daemon::running_url(paths).is_none());
-            if state.links.is_empty() && gone {
-                state.listeners.clear();
+            let gone = {
+                let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+                state.links.is_empty()
+                    && hub
+                        .paths
+                        .as_ref()
+                        .is_some_and(|paths| Daemon::running_url(paths).is_none())
+            };
+            if gone {
+                let _ = bus
+                    .deliver(crate::wasm::LINK_GONE_CHANNEL, &hub.uid, String::new())
+                    .await;
             }
-            drop(state);
             let _ = drop_tx.send(());
         });
         Ok(drop_rx)
     }
 
     /// Keep a client-side link to the remote daemon alive, redialing on drop.
-    pub fn spawn_remote(&self, url: String) {
+    pub fn spawn_remote(&self, bus: crate::wasm::Bus, url: String) {
         let hub = self.clone();
         tokio::spawn(async move {
             let mut backoff = std::time::Duration::from_millis(250);
             loop {
-                match hub.connect(&url).await {
+                match hub.connect(&bus, &url).await {
                     Ok(drop_rx) => {
                         backoff = std::time::Duration::from_millis(250);
                         hub.state
@@ -1450,8 +1448,8 @@ async fn handle_bus_request(State(state): State<ServerState>, req: Request<Body>
         };
         let (egress_tx, mut egress_rx) = mpsc::channel::<String>(256);
         hub.register(&uid, egress_tx);
-        let hub_incoming = hub.clone();
         let hub_cleanup = hub;
+        let inbound_bus = orchestrator.bus();
         return upgrade
             .max_message_size(MAX_SOCKET_FRAME_BYTES)
             .max_frame_size(MAX_SOCKET_FRAME_BYTES)
@@ -1479,7 +1477,10 @@ async fn handle_bus_request(State(state): State<ServerState>, req: Request<Body>
                             let Some(Ok(msg)) = incoming else { break };
                             heard = Instant::now();
                             if let Message::Text(text) = msg {
-                                hub_incoming.incoming(&text);
+                                let bus = inbound_bus.clone();
+                                tokio::spawn(async move {
+                                    ConnectionHub::take(&bus, &text).await;
+                                });
                             } else if matches!(msg, Message::Close(_)) {
                                 break;
                             }
@@ -1488,6 +1489,9 @@ async fn handle_bus_request(State(state): State<ServerState>, req: Request<Body>
                 }
                 hub_cleanup.unregister(&uid);
                 let _ = out.close().await;
+                let _ = inbound_bus
+                    .deliver(crate::wasm::LINK_GONE_CHANNEL, &uid, String::new())
+                    .await;
             });
     }
 

@@ -7,6 +7,7 @@ pub mod auth;
 pub mod client;
 pub mod host;
 pub mod std_bindings;
+pub mod transport;
 pub mod wasm;
 
 pub use auth::{

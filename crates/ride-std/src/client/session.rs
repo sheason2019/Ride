@@ -1,7 +1,8 @@
 //! Pure WIT-backed HTTP and WebSocket client session (`Session`).
 //!
-//! Network requests use native `wasi:http@0.3.0`; WebSocket dialing and
-//! embedded-daemon takeover travel over `ride:kernel/bus`.
+//! Network requests use native `wasi:http@0.3.0`; frames travel as
+//! `ride-network` chains, and this session's `handle` is what a frame arriving
+//! on a channel it watches is handed to.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -17,15 +18,6 @@ use super::sse::SseStream;
 use super::{ApiError, Failure};
 use crate::machine::dispatch::{CONNECT_ID_HEADER, connect_id};
 
-fn typed_error(err: crate::ride::kernel::types::BusError) -> crate::BusError {
-    crate::BusError {
-        code: err.code,
-        message: err.message,
-        status: err.status,
-        detail: err.detail,
-    }
-}
-
 pub use crate::platform::wire::MAX_SOCKET_FRAME_BYTES;
 const ZIP: &str = "application/zip";
 const STEADY: Duration = Duration::from_secs(10);
@@ -37,9 +29,14 @@ pub struct WsEgress {
 
 impl WsEgress {
     pub async fn send(&self, text: String) -> Result<(), crate::BusError> {
-        crate::ride::kernel::ride_connections::emit(self.channel.clone(), None, text)
-            .await
-            .map_err(typed_error)
+        if crate::network::emit(&self.channel, None, text).await {
+            Ok(())
+        } else {
+            Err(crate::BusError::new(
+                "unavailable",
+                "no live connection took the frame",
+            ))
+        }
     }
 }
 
@@ -73,24 +70,16 @@ impl Session {
         let pending = rpc.clone();
         crate::platform::rt::spawn(async move {
             use crate::platform::wire::{RPC_CHANNEL, RpcResponse};
-            // The link may drop and redial (a daemon takeover); keep relistening
-            // so responses keep finding their waiters on the new connection.
-            loop {
-                let Ok(mut incoming) =
-                    crate::ride::kernel::ride_connections::listen(RPC_CHANNEL.to_string()).await
-                else {
-                    return;
-                };
-                while let Some(msg) = incoming.next().await {
-                    if let Ok(resp) = serde_json::from_str::<RpcResponse>(&msg.value)
-                        && let Some(tx) = pending
-                            .waiters
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .remove(&resp.id)
-                    {
-                        let _ = tx.send(resp);
-                    }
+            let mut answers = crate::network::read(RPC_CHANNEL);
+            while let Some(text) = answers.recv().await {
+                if let Ok(resp) = serde_json::from_str::<RpcResponse>(&text)
+                    && let Some(tx) = pending
+                        .waiters
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&resp.id)
+                {
+                    let _ = tx.send(resp);
                 }
             }
         });
@@ -133,28 +122,17 @@ impl Session {
         };
         let frame = serde_json::to_string(&request)?;
         let mut attempt = 0u32;
-        loop {
-            match crate::ride::kernel::ride_connections::emit(
-                RPC_CHANNEL.to_string(),
-                None,
-                frame.clone(),
-            )
-            .await
-            {
-                Ok(()) => break,
-                Err(err) => {
-                    attempt += 1;
-                    if attempt >= 100 {
-                        self.rpc
-                            .waiters
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .remove(&request.id);
-                        return Err(ApiError::from(typed_error(err)));
-                    }
-                    crate::platform::rt::sleep(Duration::from_millis(50)).await;
-                }
+        while !crate::network::emit(RPC_CHANNEL, None, frame.clone()).await {
+            attempt += 1;
+            if attempt >= 100 {
+                self.rpc
+                    .waiters
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&request.id);
+                return Err(ApiError::Other("no daemon took the request".into()));
             }
+            crate::platform::rt::sleep(Duration::from_millis(50)).await;
         }
         let resp = rx
             .await
@@ -287,18 +265,19 @@ impl Session {
         channel: &str,
         subscribe: String,
     ) -> Result<(SseStream<T>, WsEgress), ApiError> {
-        let mut inbound = crate::ride::kernel::ride_connections::listen(channel.to_string())
-            .await
-            .map_err(|err| ApiError::from(typed_error(err)))?;
-        crate::ride::kernel::ride_connections::emit(channel.to_string(), None, subscribe)
-            .await
-            .map_err(|err| ApiError::from(typed_error(err)))?;
+        // Open the reader before asking, so a frame the daemon answers at once
+        // still finds it; a reader nothing was sent to is dropped with the
+        // stream it belongs to.
+        let mut inbound = crate::network::read(channel);
+        if !crate::network::emit(channel, None, subscribe).await {
+            return Err(ApiError::Other("no daemon took the subscription".into()));
+        }
         let egress = WsEgress {
             channel: channel.to_string(),
         };
         let stream = async_stream::stream! {
-            while let Some(msg) = inbound.next().await {
-                match serde_json::from_str::<T>(&msg.value) {
+            while let Some(text) = inbound.recv().await {
+                match serde_json::from_str::<T>(&text) {
                     Ok(val) => yield Ok(val),
                     Err(err) => {
                         eprintln!("warning: a socket frame did not read: {err}");

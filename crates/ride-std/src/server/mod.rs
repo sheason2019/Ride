@@ -2,7 +2,8 @@
 //!
 //! Hosts the workspace (`Ride`), `Machines`, and `OwnClient`
 //! behind the strongly-typed `workspace` and `WASI HTTP handler` WIT exports,
-//! with stream traffic carried over `ride-connections` channels.
+//! with stream traffic arriving as `ride-network` chains on each channel a peer
+//! subscribes to.
 
 //! Serving gateway: `ride:std/workspace` with the kernel HTTP/WebSocket gateways.
 
@@ -22,8 +23,9 @@ use crate::workspace::Ride;
 use crate::{BusError, StdComponent};
 use futures::StreamExt;
 use futures::stream::BoxStream;
+use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, RwLock};
-use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 struct HostedDaemonState {
     workspace: Arc<Ride>,
@@ -199,7 +201,6 @@ async fn open_workspace_inner(init: WorkspaceOpenInit) -> Result<(), BusError> {
         machines,
         own_client: Some(own_client),
     }));
-    crate::platform::rt::spawn(serve_channels());
     Ok(())
 }
 
@@ -334,142 +335,228 @@ server_handle!(
     core_prompt_ingest
 );
 
-/// Listen on every declared channel and fan each peer (`source`) out to its
-/// own served stream, emitting that stream's frames back to the peer.
-async fn serve_channels() {
-    for channel in ["models", "agents", "dispatch", "agent-events"] {
-        crate::platform::rt::spawn(async move {
-            pump_channel(channel).await;
-        });
-    }
-    crate::platform::rt::spawn(pump_rpc());
+/// Whether this instance is the daemon: the one role with a workspace to
+/// serve. A client instance reads frames instead of serving them.
+pub(crate) fn is_serving() -> bool {
+    STATE.read().unwrap_or_else(|e| e.into_inner()).is_some()
 }
 
-/// Request/response over the `rpc` channel: each frame is routed through the
-/// same business handlers the HTTP gateway used, and the answer is emitted
-/// back to the calling peer.
-async fn pump_rpc() {
-    use crate::platform::wire::{RPC_CHANNEL, RpcRequest, RpcResponse, decode_bytes, encode_bytes};
-    let Ok(mut incoming) =
-        crate::ride::kernel::ride_connections::listen(RPC_CHANNEL.to_string()).await
-    else {
+/// One frame off a socket, on `channel` from `peer`.
+///
+/// `rpc` answers each frame on its own; every other channel belongs to the
+/// stream one peer holds for it, opened by the first frame and written to by
+/// the ones after it. A peer holds one stream per channel — it reads `agents`
+/// and `agent-events` at once — so the two together name a stream.
+///
+/// A stream whose peer is gone retires itself, since the frame it cannot write
+/// is how it learns. Nothing here watches for a dropped link: a client keeps one
+/// uid across a redial, so the goodbye for its old socket can arrive after its
+/// new one has subscribed, and acting on it would strand that peer.
+pub(crate) async fn take_frame(channel: &str, peer: &str, text: String) {
+    if channel == crate::network::LINK_GONE {
         return;
-    };
-    while let Some(msg) = incoming.next().await {
-        let source = msg.source.clone();
-        let Ok(request) = serde_json::from_str::<RpcRequest>(&msg.value) else {
-            continue;
-        };
-        crate::platform::rt::spawn(async move {
-            let req = HttpRequest {
-                method: request.method,
-                path: request.path,
-                headers: request.headers,
-                body: decode_bytes(&request.body).unwrap_or_default(),
-            };
-            let resp = match handle_http(req).await {
-                Ok(resp) => resp,
-                Err(err) => HttpResponse {
-                    status: 500,
-                    headers: vec![],
-                    body: err.message.into_bytes(),
-                },
-            };
-            let frame = RpcResponse {
-                id: request.id,
-                status: resp.status,
-                headers: resp.headers,
-                body: encode_bytes(&resp.body),
-            };
-            if let Ok(text) = serde_json::to_string(&frame) {
-                let _ = crate::ride::kernel::ride_connections::emit(
-                    RPC_CHANNEL.to_string(),
-                    Some(source),
-                    text,
-                )
-                .await;
-            }
-        });
+    }
+    if channel == crate::platform::wire::RPC_CHANNEL {
+        let peer = peer.to_string();
+        crate::platform::rt::spawn(async move { answer_rpc(peer, text).await });
+        return;
+    }
+    // A frame carrying a `type` is a write for the stream already serving this
+    // peer on this channel; it never opens a stream of its own.
+    if serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .is_some_and(|frame| frame.get("type").is_some())
+    {
+        PeerStream::write(channel, peer, text);
+    } else {
+        PeerStream::open(channel, peer.to_string(), text);
     }
 }
 
-async fn pump_channel(channel: &'static str) {
-    let Ok(mut incoming) = crate::ride::kernel::ride_connections::listen(channel.to_string()).await
-    else {
+/// Request/response over the `rpc` channel: the frame goes through the same
+/// handlers the HTTP gateway uses, and the answer goes back to the caller.
+async fn answer_rpc(peer: String, text: String) {
+    use crate::platform::wire::{RpcRequest, RpcResponse, decode_bytes, encode_bytes};
+    let Ok(request) = serde_json::from_str::<RpcRequest>(&text) else {
         return;
     };
-    let mut links: std::collections::HashMap<
-        String,
-        (tokio::sync::mpsc::UnboundedSender<String>, Option<String>),
-    > = std::collections::HashMap::new();
-    while let Some(msg) = incoming.next().await {
-        let source = msg.source.clone();
-        let parsed = serde_json::from_str::<serde_json::Value>(&msg.value).ok();
-        // A frame with a `type` is a write for the stream already serving this
-        // peer; it never opens a stream of its own.
-        let is_write = parsed
-            .as_ref()
-            .is_some_and(|value| value.get("type").is_some());
-        if is_write {
-            if let Some((tx, _)) = links.get(&source) {
-                let _ = tx.send(msg.value);
+    let req = HttpRequest {
+        method: request.method,
+        path: request.path,
+        headers: request.headers,
+        body: decode_bytes(&request.body).unwrap_or_default(),
+    };
+    let resp = match handle_http(req).await {
+        Ok(resp) => resp,
+        Err(err) => HttpResponse {
+            status: 500,
+            headers: vec![],
+            body: err.message.into_bytes(),
+        },
+    };
+    let frame = RpcResponse {
+        id: request.id,
+        status: resp.status,
+        headers: resp.headers,
+        body: encode_bytes(&resp.body),
+    };
+    if let Ok(text) = serde_json::to_string(&frame) {
+        crate::network::emit(crate::platform::wire::RPC_CHANNEL, Some(&peer), text).await;
+    }
+}
+
+/// Which stream a peer holds: the channel it reads, and the peer reading it.
+type StreamKey = (String, String);
+
+/// Every peer's open stream, by channel and peer. The daemon's own map: it
+/// lives as long as a workspace does.
+static STREAMS: LazyLock<RwLock<HashMap<StreamKey, Arc<PeerStream>>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
+
+/// The stream one peer holds on one channel, opened on the agent the peer named
+/// and written to whenever the peer sends on that channel.
+struct PeerStream {
+    key: StreamKey,
+    agent: Option<String>,
+    inbox: UnboundedSender<String>,
+}
+
+impl PeerStream {
+    /// The stream `peer` holds on `channel`, when it is still alive.
+    fn held(channel: &str, peer: &str) -> Option<Arc<PeerStream>> {
+        STREAMS
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(channel.to_string(), peer.to_string()))
+            .cloned()
+    }
+
+    /// Hand a write to the stream this peer holds: the client's half of the
+    /// conversation, applied by the daemon's stream.
+    fn write(channel: &str, peer: &str, text: String) {
+        if let Some(held) = Self::held(channel, peer) {
+            let _ = held.inbox.send(text);
+        }
+    }
+
+    /// Serve a subscription as this peer's stream, unless the peer already
+    /// watches the same agent — then it keeps what it has, and a client that
+    /// re-subscribes on every reconnect does not restart its snapshot.
+    fn open(channel: &str, peer: String, subscribe: String) {
+        let agent = serde_json::from_str::<serde_json::Value>(&subscribe)
+            .ok()
+            .and_then(|value| value.get("id").and_then(|id| id.as_str()).map(String::from));
+        let key = (channel.to_string(), peer);
+        let mut streams = STREAMS.write().unwrap_or_else(|e| e.into_inner());
+        match streams.get(&key) {
+            Some(held) if held.agent == agent && !held.inbox.is_closed() => {
+                let _ = held.inbox.send(subscribe);
+                return;
             }
-            continue;
+            _ => {
+                streams.remove(&key);
+            }
         }
-        let agent_id = parsed
-            .as_ref()
-            .and_then(|value| value.get("id"))
-            .and_then(|value| value.as_str())
-            .map(str::to_string);
-        // The same peer re-subscribing to the same agent keeps the stream it
-        // already holds; only a different agent opens a new one (a client
-        // moving between agents reuses its connection uid).
-        if let Some((tx, held)) = links.get(&source)
-            && *held == agent_id
-        {
-            let _ = tx.send(msg.value);
-            continue;
-        }
-        let (in_tx, in_rx) = unbounded_channel();
-        links.insert(source.clone(), (in_tx, agent_id));
-        let peer = source.clone();
-        let subscribe = msg.value;
-        crate::platform::rt::spawn(async move {
-            let mut text_stream = match serve_ws(channel, &peer, &subscribe, in_rx).await {
-                Ok(stream) => stream,
-                Err(err) if err.code == "unavailable" => futures::stream::empty().boxed(),
-                Err(err) => {
-                    let failure = crate::platform::wire::Failure {
-                        code: err.code,
-                        message: err.message,
-                        status: err.status,
-                        detail: err.detail,
-                    };
-                    if let Ok(text) =
-                        serde_json::to_string(&crate::view::SyncFrame::Error { failure })
-                    {
-                        let _ = crate::ride::kernel::ride_connections::emit(
-                            channel.to_string(),
-                            Some(peer),
-                            text,
-                        )
-                        .await;
-                    }
-                    return;
-                }
-            };
-            while let Some(text) = text_stream.next().await {
-                if crate::ride::kernel::ride_connections::emit(
-                    channel.to_string(),
-                    Some(peer.clone()),
-                    text,
-                )
-                .await
-                .is_err()
+        let (inbox, incoming) = unbounded_channel();
+        let held = Arc::new(PeerStream {
+            key: key.clone(),
+            agent,
+            inbox,
+        });
+        streams.insert(key, held.clone());
+        drop(streams);
+        crate::platform::rt::spawn(Arc::clone(&held).serve(subscribe, incoming));
+    }
+
+    /// Serve `subscribe` to its end, writing each frame to this peer. A frame
+    /// the wire refuses means the peer is gone: stop rather than write into
+    /// nothing for the rest of the conversation.
+    async fn serve(self: Arc<Self>, subscribe: String, incoming: UnboundedReceiver<String>) {
+        let (channel, peer) = &self.key;
+        let mut frames = match serve_ws(channel, peer, &subscribe, incoming).await {
+            Ok(frames) => frames,
+            // Nothing to serve an agent that is not there yet; a reader that
+            // waited hears why rather than watching the stream go quiet.
+            Err(err) => {
+                if err.code != "unavailable"
+                    && let Ok(text) = error_frame(err)
                 {
-                    break;
+                    crate::network::emit(channel, Some(peer), text).await;
                 }
+                Self::retire(&self);
+                return;
             }
-        });
+        };
+        while let Some(text) = frames.next().await {
+            if !crate::network::emit(channel, Some(peer), text).await {
+                break;
+            }
+        }
+        Self::retire(&self);
+    }
+
+    /// Drop this stream's entry, unless a newer stream for the same pair has
+    /// already replaced it.
+    fn retire(&self) {
+        let mut streams = STREAMS.write().unwrap_or_else(|e| e.into_inner());
+        if streams
+            .get(&self.key)
+            .is_some_and(|held| std::ptr::eq(Arc::as_ptr(held), self))
+        {
+            streams.remove(&self.key);
+        }
+    }
+}
+
+/// The refusal a stream that cannot open answers with, as a frame.
+fn error_frame(err: BusError) -> Result<String, serde_json::Error> {
+    let failure = crate::platform::wire::Failure {
+        code: err.code,
+        message: err.message,
+        status: err.status,
+        detail: err.detail,
+    };
+    serde_json::to_string(&crate::view::SyncFrame::Error { failure })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A dropped link leaves the daemon's streams alone. A client redials under
+    /// the same uid, so the goodbye for its old socket can arrive after its new
+    /// one has subscribed: acting on it would stop a stream that is still being
+    /// read.
+    #[test]
+    fn a_dropped_link_does_not_end_the_stream_a_peer_holds() {
+        let (inbox, mut incoming) = unbounded_channel();
+        let key = ("agent-events".to_string(), "machine@abc".to_string());
+        STREAMS.write().unwrap_or_else(|e| e.into_inner()).insert(
+            key.clone(),
+            Arc::new(PeerStream {
+                key: key.clone(),
+                agent: None,
+                inbox,
+            }),
+        );
+        futures::executor::block_on(take_frame(
+            crate::network::LINK_GONE,
+            "machine@abc",
+            String::new(),
+        ));
+        assert!(
+            PeerStream::held("agent-events", "machine@abc").is_some(),
+            "the stream a peer holds outlives the goodbye for its old socket"
+        );
+        PeerStream::write("agent-events", "machine@abc", "a write".to_string());
+        assert_eq!(
+            incoming.try_recv().ok().as_deref(),
+            Some("a write"),
+            "a write still reaches the stream the peer holds"
+        );
+        STREAMS
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key);
     }
 }

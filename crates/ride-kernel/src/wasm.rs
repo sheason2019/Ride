@@ -6,7 +6,7 @@
 //! `crates/ride-std/wit` and are bound by [`crate::std_bindings`].
 
 use futures::future::BoxFuture;
-use futures::stream::{BoxStream, StreamExt};
+use futures::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -17,7 +17,7 @@ pub use wasmtime::component::Val;
 use wasmtime::component::types::{ComponentInstance, ComponentItem};
 use wasmtime::component::{Component, ComponentExportIndex, Resource, ResourceAny, Type};
 
-pub use bindings::ride::kernel::{process, ride_connections, sys};
+pub use bindings::ride::kernel::{process, sys};
 pub(crate) use host::ChannelConsumer;
 pub use host::HostState;
 pub use host::bindings::ride::kernel::types::BusError;
@@ -816,6 +816,28 @@ struct RoutingTable {
 /// The WIT interface a module implements to hear a channel.
 pub const NETWORK_LISTENER_IFACE: &str = "ride:kernel/ride-network-guest@0.1.0";
 
+/// The context keys a socket frame travels under, the one contract the WIT
+/// interfaces cannot spell out because they carry bytes, not shapes:
+///
+/// * inbound — the host reads a frame off a socket, opens the chain its
+///   `channel` names and writes `peer` (the sender's `<machine>@<connect>`)
+///   and `frame` (the text) into that chain;
+/// * outbound — the guest opens a chain on [`EGRESS_CHANNEL`] and writes
+///   `channel`, `frame`, and `to` (one receiver, absent for every live link).
+///
+/// `ride-std`'s `network` module writes the same names from the guest side.
+pub const CHAIN_PEER: &str = "peer";
+pub const CHAIN_FRAME: &str = "frame";
+pub const CHAIN_CHANNEL: &str = "channel";
+pub const CHAIN_TO: &str = "to";
+
+/// The channel only the host's own socket transport listens on, so a guest
+/// emit reaches a wire and nothing else.
+pub const EGRESS_CHANNEL: &str = "egress";
+
+/// The channel the host announces a dead link on: `peer` names who went away.
+pub const LINK_GONE_CHANNEL: &str = "link-gone";
+
 /// The host-side meaning of a `context` handle: one chain's keyed bytes.
 ///
 /// The bytes live in [`NetworkHub`], not in a store's `ResourceTable`, because
@@ -998,7 +1020,7 @@ impl Orchestrator {
     }
 
     pub fn for_target(target: ModuleTarget) -> Self {
-        Self {
+        let orchestrator = Self {
             table: Arc::new(RwLock::new(RoutingTable {
                 target,
                 ..RoutingTable::default()
@@ -1006,7 +1028,13 @@ impl Orchestrator {
             middlewares: Arc::default(),
             connections: Arc::default(),
             network: Arc::default(),
-        }
+        };
+        // The host owns the sockets in either subject, so every orchestrator
+        // carries the transport that writes a guest's frames to them.
+        orchestrator.mount_module(Arc::new(crate::transport::SocketTransport::for_target(
+            target,
+        )));
+        orchestrator
     }
 
     pub fn target(&self) -> ModuleTarget {
@@ -1466,6 +1494,38 @@ impl Bus {
         Ok(Arc::clone(&self.table))
     }
 
+    /// Run the chain one inbound socket frame opens: every listener that
+    /// declared `channel` sees `peer` and the frame's text in its context.
+    pub async fn deliver(&self, channel: &str, peer: &str, value: String) -> Result<(), String> {
+        let chain = self.network.open();
+        self.network
+            .set(chain, CHAIN_PEER.to_string(), peer.as_bytes().to_vec());
+        self.network
+            .set(chain, CHAIN_FRAME.to_string(), value.into_bytes());
+        let out = match self.open_network(chain, channel) {
+            Ok(()) => self.run_network(chain, 0).await,
+            Err(err) => Err(err),
+        };
+        self.network.retire(chain);
+        self.network.close(chain);
+        out
+    }
+
+    /// What a chain holds under `key`: how a native listener reads the bytes a
+    /// guest wrote before entering it.
+    pub(crate) fn chain_value(&self, chain: u64, key: &str) -> Option<Vec<u8>> {
+        self.network.get(chain, key)
+    }
+
+    /// The socket hub an upgraded connection registered on, for the transport
+    /// that writes a guest's frames to it.
+    pub(crate) fn connections(&self) -> Option<crate::host::ConnectionHub> {
+        self.connections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     pub fn caller_has_permission(&self, caller: &str, permission: DangerousPermission) -> bool {
         let Ok(table) = self.upgrade() else {
             return false;
@@ -1682,7 +1742,7 @@ impl Bus {
 mod host {
     use super::*;
     use bindings::ride::kernel::types::BusError as TypedBusError;
-    use bindings::ride::kernel::{process, ride_connections, sys};
+    use bindings::ride::kernel::{process, sys};
     use std::pin::Pin;
     use std::task::{Context, Poll};
     use wasmtime::component::{
@@ -1717,7 +1777,6 @@ mod host {
         onion_hops: Arc<std::sync::Mutex<HashMap<TaskGroupId, ActiveOnionHop>>>,
         bundle_ctx: BundleContext,
         connections: crate::host::ConnectionHub,
-        listens: Vec<String>,
         listener_index: Arc<std::sync::Mutex<Option<ComponentExportIndex>>>,
         table: ResourceTable,
     }
@@ -1909,7 +1968,6 @@ mod host {
         fn new(
             bus: Bus,
             bundle_ctx: BundleContext,
-            listens: Vec<String>,
             listener_index: Option<ComponentExportIndex>,
             group_tracker: Arc<std::sync::Mutex<Option<TaskGroupId>>>,
             onion_hops: Arc<std::sync::Mutex<HashMap<TaskGroupId, ActiveOnionHop>>>,
@@ -1985,7 +2043,6 @@ mod host {
                 onion_hops,
                 bundle_ctx,
                 connections,
-                listens,
                 listener_index: Arc::new(std::sync::Mutex::new(listener_index)),
                 table: ResourceTable::new(),
             }
@@ -1995,7 +2052,6 @@ mod host {
     impl bindings::ride::kernel::types::Host for HostState {}
     impl bindings::ride::kernel::sys::Host for HostState {}
     impl bindings::ride::kernel::process::Host for HostState {}
-    impl bindings::ride::kernel::ride_connections::Host for HostState {}
     impl bindings::ride::kernel::ride_network_host::Host for HostState {}
 
     impl bindings::ride::kernel::ride_network_host::HostContext for HostState {
@@ -2141,67 +2197,6 @@ mod host {
             let out = bus.run_network(chain_id, 0).await;
             bus.network.retire(chain_id);
             out
-        }
-    }
-
-    impl<T: 'static + Send> bindings::ride::kernel::ride_connections::HostWithStore<T>
-        for HasSelf<HostState>
-    {
-        async fn emit(
-            accessor: &Accessor<T, Self>,
-            channel: String,
-            target: Option<String>,
-            value: String,
-        ) -> Result<(), TypedBusError> {
-            let hub = accessor.with(|mut access| access.get().connections.clone());
-            hub.emit(&channel, target.as_deref(), value)
-                .map_err(typed_error)
-        }
-
-        async fn listen(
-            accessor: &Accessor<T, Self>,
-            channel: String,
-        ) -> Result<StreamReader<ride_connections::ConnectionMessage>, TypedBusError> {
-            let (hub, allowed) = accessor.with(|mut access| {
-                let state = access.get();
-                (
-                    state.connections.clone(),
-                    state.listens.iter().any(|c| c == &channel),
-                )
-            });
-            if !allowed {
-                return Err(typed_error(BusError::not_found(format!(
-                    "channel {channel}"
-                ))));
-            }
-            let mut rx = hub.listen(&channel);
-            let messages = async_stream::stream! {
-                while let Some(msg) = rx.recv().await {
-                    yield Ok(ride_connections::ConnectionMessage {
-                        source: msg.source,
-                        value: msg.value,
-                    });
-                }
-            };
-            accessor
-                .with(|mut access| {
-                    StreamReader::new(
-                        &mut access,
-                        TypedProducer {
-                            stream: messages.boxed(),
-                            on_error: None,
-                        },
-                    )
-                })
-                .map_err(|err| typed_internal(err.to_string()))
-        }
-    }
-    fn typed_error(err: BusError) -> TypedBusError {
-        TypedBusError {
-            code: err.code,
-            message: err.message,
-            status: err.status,
-            detail: err.detail,
         }
     }
 
@@ -2463,7 +2458,6 @@ mod host {
             bus: Bus,
             bundle_ctx: &BundleContext,
             schema: &OnionSchema,
-            listens: Vec<String>,
             listener_index: Option<ComponentExportIndex>,
         ) -> Result<(Store<HostState>, Instance), String> {
             let mut linker = Linker::<HostState>::new(&self.engine);
@@ -2544,7 +2538,6 @@ mod host {
                 HostState::new(
                     bus,
                     bundle_ctx.clone(),
-                    listens,
                     listener_index,
                     tracker.clone(),
                     onion_hops.clone(),
@@ -2569,7 +2562,6 @@ mod host {
         component: &'a Component,
         bundle_ctx: &'a BundleContext,
         onion_schema: &'a OnionSchema,
-        listens: &'a [String],
         bus: &'a Bus,
     }
 
@@ -2593,7 +2585,6 @@ mod host {
                 probe.bus.clone(),
                 probe.bundle_ctx,
                 probe.onion_schema,
-                probe.listens.to_vec(),
                 None,
             )
             .await?;
@@ -2634,7 +2625,7 @@ mod host {
         manifest.emits = vec![
             "ride:kernel/sys@0.1.0".into(),
             "ride:kernel/process@0.1.0".into(),
-            "ride:kernel/ride-connections@0.1.0".into(),
+            "ride:kernel/ride-network-host@0.1.0".into(),
             "ride:std/prompt-ingest@0.1.0".into(),
             "ride:std/turn-prepare@0.1.0".into(),
             "ride:std/provider-request@0.1.0".into(),
@@ -2651,6 +2642,7 @@ mod host {
             "ride:std/provider-request@0.1.0".into(),
             "ride:std/tool-catalog@0.1.0".into(),
             "ride:std/tool-execute@0.1.0".into(),
+            "ride:kernel/ride-network-guest@0.1.0".into(),
         ];
         manifest.listens = vec![
             "models".into(),
@@ -2658,6 +2650,7 @@ mod host {
             "dispatch".into(),
             "agent-events".into(),
             "rpc".into(),
+            LINK_GONE_CHANNEL.into(),
         ];
         let permissions = BundlePermissions {
             dangerous: vec![
@@ -2684,7 +2677,6 @@ mod host {
         let component = module.component.clone();
         let bundle_ctx = module.bundle_ctx.clone();
         let onion_schema = module.onion_schema.clone();
-        let listens = module.manifest.listens.clone();
         // Register the harness module so its onion imports (tool-catalog, ...)
         // route back to its own exports, exactly as the production host does.
         let bus = Orchestrator::new().with_module(module).bus();
@@ -2693,7 +2685,6 @@ mod host {
             component: &component,
             bundle_ctx: &bundle_ctx,
             onion_schema: &onion_schema,
-            listens: &listens,
             bus: &bus,
         };
         let counted = invoke_test_export(&probe, &iface, "count", vec![]).await?;
@@ -2800,19 +2791,11 @@ mod host {
             let bundle_ctx = self.bundle_ctx.clone();
             let schema = self.onion_schema.clone();
             let listener_index = self.listener_index;
-            let listens = self.manifest.listens.clone();
             let phase = self.manifest.phase;
             let abort = wasm_executor()
                 .spawn(async move {
                     let (mut store, instance) = match runtime
-                        .instantiate(
-                            &component,
-                            init_bus,
-                            &bundle_ctx,
-                            &schema,
-                            listens,
-                            listener_index,
-                        )
+                        .instantiate(&component, init_bus, &bundle_ctx, &schema, listener_index)
                         .await
                     {
                         Ok(value) => value,
@@ -2840,7 +2823,8 @@ mod host {
                         }
                     };
                     if let Some(url) = bundle_ctx.remote_url.clone() {
-                        store.data().connections.spawn_remote(url);
+                        let bus = store.data().bus.clone();
+                        store.data().connections.spawn_remote(bus, url);
                     }
                     let instance = Arc::new(instance);
                     let _ = store
@@ -3673,6 +3657,28 @@ mod tests {
         );
     }
 
+    /// A local frame the host itself hands over — a dropped remote link is the
+    /// one it announces — reaches a listener that declared that channel, and
+    /// carries the peer it names: what tells a client to reopen its readers.
+    #[tokio::test]
+    async fn a_delivered_frame_reaches_its_listener_with_the_peer() {
+        let visits = Arc::new(Mutex::new(Vec::new()));
+        let (bus, _network) = network_bus(vec![listener(
+            "client",
+            ModulePhase::Core,
+            &[LINK_GONE_CHANNEL],
+            NetworkBehavior::WriteOnly("heard", "1"),
+            visits.clone(),
+        )]);
+        bus.deliver(LINK_GONE_CHANNEL, "machine@abc", String::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            visits.lock().unwrap().as_slice(),
+            &[format!("client:{LINK_GONE_CHANNEL}")]
+        );
+    }
+
     #[tokio::test]
     async fn a_listener_keeps_working_after_next_returns() {
         let visits = Arc::new(Mutex::new(Vec::new()));
@@ -4155,6 +4161,40 @@ mod tests {
         assert_eq!(
             bus.network.get(chain, "raw").as_deref(),
             Some(&[0xff, 0x00, 0x80][..])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_listener_can_reenter_itself_on_one_chain() {
+        let Some(_) = listener_wasm() else { return };
+        let runtime = WasmRuntime::new().unwrap();
+        let bus = Orchestrator::new()
+            .with_module(listener_module(
+                &runtime,
+                "solo",
+                ModulePhase::Core,
+                "selfemit",
+            ))
+            .bus();
+        let chain = bus.network.open();
+        bus.open_network(chain, "selfemit").unwrap();
+        // A listener that emits its own channel re-enters this same instance
+        // while it is suspended: the two passes must both complete, and the
+        // nested one must see what the outer one wrote before entering.
+        let out = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            bus.run_network(chain, 0),
+        )
+        .await
+        .expect("the reentrant emit completes instead of hanging");
+        out.expect("the reentrant emit succeeded");
+        assert_eq!(
+            bus.network.get(chain, "inner-saw").as_deref(),
+            Some(&b"outer"[..])
+        );
+        assert_eq!(
+            bus.network.get(chain, "after").as_deref(),
+            Some(&b"outer-continued"[..])
         );
     }
 

@@ -52,22 +52,6 @@ interface process {
     spawn: async func(req: spawn-request, stdin: option<stream<string>>) -> result<stream<process-event>, bus-error>;
 }
 
-/// Kernel-maintained client↔daemon links. The host owns every connection;
-/// the guest only emits and listens on a channel. `target` names a receiver
-/// as `<machine-code>@<connect-id>`; none broadcasts. `source` on an incoming
-/// message is the sender's `<machine-code>@<connect-id>`.
-interface ride-connections {
-    use types.{bus-error};
-
-    record connection-message {
-        source: string,
-        value: string,
-    }
-
-    emit: async func(channel: string, target: option<string>, value: string) -> result<_, bus-error>;
-    listen: async func(channel: string) -> result<stream<connection-message>, bus-error>;
-}
-
 /// Host-implemented onion over a named channel. `emit` starts a chain; every
 /// listener registered for the channel sees the same `context`, so values one
 /// listener writes are readable by the ones after it and by the emitter after
@@ -95,7 +79,6 @@ world kernel-module {
     import types;
     import sys;
     import process;
-    import ride-connections;
     import ride-network-host;
     export ride-network-guest;
 }

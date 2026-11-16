@@ -15,7 +15,7 @@ mod bindings {
 }
 
 use bindings::exports::ride::kernel::ride_network_guest::Guest;
-use bindings::ride::kernel::ride_network_host::Context;
+use bindings::ride::kernel::ride_network_host::{self, Context};
 
 struct Listener;
 
@@ -29,6 +29,19 @@ impl Guest for Listener {
         ctx.set_value("seen", &seed);
         // Bytes that are not UTF-8 survive the boundary untouched.
         ctx.set_value("raw", &[0xff, 0x00, 0x80]);
+        if channel == "selfemit" {
+            if ctx.get_value("mark").is_none() {
+                // The outer pass: emit the SAME channel on the SAME borrowed
+                // context, so the host re-enters this very instance while this
+                // call is suspended. The nested pass sees the key this one set.
+                ctx.set_value("mark", b"outer");
+                ride_network_host::emit("selfemit".to_string(), ctx).await?;
+                ctx.set_value("after", b"outer-continued");
+            } else {
+                ctx.set_value("inner-saw", &ctx.get_value("mark").unwrap());
+            }
+            return Ok(());
+        }
         if channel == "onion" {
             // Enter the next listener, then write again: the post phase.
             ctx.next().await?;

@@ -7,13 +7,17 @@ use ride_kernel::{
     BundleManifest, DangerousPermission, ModuleTarget, Orchestrator, RidePaths, WasmRuntime,
 };
 
+/// The manifest below is deliberately minimal: it names only the interfaces
+/// these tests need to be valid WIT, and does not track the real
+/// `crates/ride-std/bundle.json` (no `listens`, no network listener). Nothing
+/// here exercises the network, so a drift from that file is not a defect.
 fn write_bundle(dir: &Path, name: &str, permissions: &str, modules: &[(&str, &str)]) {
     std::fs::create_dir_all(dir).unwrap();
     let modules: Vec<String> = modules
         .iter()
         .map(|(module, accepts)| {
             format!(
-                r#"{{"name":"{module}","target":"kernel","wasm":"ride_std.wasm","phase":"core","emits":["ride:kernel/sys@0.1.0","ride:kernel/process@0.1.0","ride:kernel/ride-connections@0.1.0","ride:std/turn-prepare@0.1.0","ride:std/provider-request@0.1.0","ride:std/tool-catalog@0.1.0","ride:std/tool-execute@0.1.0","ride:std/prompt-ingest@0.1.0","ride:std/slash@0.1.0","ride:std/chat@0.1.0","ride:std/agents@0.1.0"],"accepts":{accepts}}}"#
+                r#"{{"name":"{module}","target":"kernel","wasm":"ride_std.wasm","phase":"core","emits":["ride:kernel/sys@0.1.0","ride:kernel/process@0.1.0","ride:kernel/ride-network-host@0.1.0","ride:std/turn-prepare@0.1.0","ride:std/provider-request@0.1.0","ride:std/tool-catalog@0.1.0","ride:std/tool-execute@0.1.0","ride:std/prompt-ingest@0.1.0","ride:std/slash@0.1.0","ride:std/chat@0.1.0","ride:std/agents@0.1.0"],"accepts":{accepts}}}"#
             )
         })
         .collect();

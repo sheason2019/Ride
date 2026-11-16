@@ -3,6 +3,7 @@
 pub mod ai;
 pub mod client;
 pub mod machine;
+pub mod network;
 pub mod onion;
 pub mod platform;
 pub mod server;
@@ -103,5 +104,15 @@ impl From<&str> for BusError {
 }
 
 pub struct StdComponent;
+
+impl exports::ride::kernel::ride_network_guest::Guest for StdComponent {
+    async fn handle(
+        channel: String,
+        ctx: &crate::ride::kernel::ride_network_host::Context,
+    ) -> Result<(), String> {
+        network::handle(&channel, ctx).await;
+        Ok(())
+    }
+}
 
 export!(StdComponent);
