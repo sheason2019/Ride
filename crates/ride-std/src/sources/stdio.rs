@@ -6,7 +6,7 @@ use crate::ai::{ContentBlock, Role};
 use crate::ride::kernel::process;
 use crate::workspace::config::SourceConfig;
 use crate::workspace::conversation::{
-    Conversation, InboxItem, Prompt, Sender, SenderInfo, State, wait_for_item,
+    Conversation, Ending, InboxItem, Prompt, Sender, SenderInfo, State, wait_for_item,
 };
 use crate::workspace::ride::Ride;
 use futures::StreamExt;
@@ -208,7 +208,9 @@ async fn deliver(
             from.clone(),
         );
         crate::platform::rt::spawn(async move {
-            if wait_for_item(updates, &item).await.is_err() {
+            // Only a turn that came to rest has an answer to relay: a cut
+            // one, or a watch that lost the agent, has none.
+            if !matches!(wait_for_item(updates, &item).await, Ok(Ending::Idle)) {
                 return;
             }
             // A weak sender: once the source is gone, no long answer keeps

@@ -1232,7 +1232,9 @@ impl KernelClient {
             .await?
             .output
         {
-            Some(AgentsOutput::SelfState(state)) => self_state_json(&state),
+            Some(AgentsOutput::SelfState(state)) => {
+                serde_json::to_string(&state).map_err(|err| BusError::internal(err.to_string()))
+            }
             _ => Err(BusError::internal("client.agent_self returned no state")),
         }
     }
@@ -1463,22 +1465,6 @@ impl KernelClient {
             )),
         }
     }
-}
-
-/// The self state as a screen reads it: the memory kinds in the lowercase
-/// words both shells test, whichever way the bindings name their variants.
-fn self_state_json(state: &crate::view::AgentSelf) -> Result<String, BusError> {
-    let mut value =
-        serde_json::to_value(state).map_err(|err| BusError::internal(err.to_string()))?;
-    if let Some(nodes) = value.get_mut("memory").and_then(Value::as_array_mut) {
-        for node in nodes {
-            if let Some(kind) = node.get("kind").and_then(Value::as_str) {
-                let kind = kind.to_ascii_lowercase();
-                node["kind"] = Value::String(kind);
-            }
-        }
-    }
-    serde_json::to_string(&value).map_err(|err| BusError::internal(err.to_string()))
 }
 
 fn temp_path(prefix: &str, extension: &str) -> PathBuf {

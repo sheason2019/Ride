@@ -161,56 +161,34 @@ void main() {
     expect(find.text(r'C:\tmp\test.png'), findsOneWidget);
   });
 
-  testWidgets('a memory update names what it recorded', (tester) async {
+  testWidgets('an audit shows what it audited', (tester) async {
     await _pump(tester, {
       'kind': 'tool',
-      'name': 'memory',
-      'verb': 'memory-update',
+      'name': 'audit',
+      'verb': 'audit',
       'category': 'prose',
-      'target': 'Rewrote the scroll',
+      'target': 'scout',
     });
 
-    expect(find.text('Memory updated'), findsOneWidget);
-    expect(find.text('Rewrote the scroll'), findsOneWidget);
-    expect(find.text('memory'), findsNothing);
+    expect(find.text('Audited the history'), findsOneWidget);
+    expect(find.text('scout'), findsOneWidget);
+    expect(find.text('audit'), findsNothing);
   });
 
-  testWidgets('a memory read says it read, not updated', (tester) async {
+  testWidgets('an audit of one record shows the record', (tester) async {
     await _pump(tester, {
       'kind': 'tool',
-      'name': 'memory',
-      'verb': 'memory-read',
-      'category': 'prose',
-    });
-
-    expect(find.text('Read memory'), findsOneWidget);
-    expect(find.text('memory'), findsNothing);
-  });
-
-  testWidgets('a memory search shows its query', (tester) async {
-    await _pump(tester, {
-      'kind': 'tool',
-      'name': 'memory',
-      'verb': 'memory-read',
-      'category': 'prose',
-      'target': 'scroll',
-    });
-
-    expect(find.text('Read memory'), findsOneWidget);
-    expect(find.text('scroll'), findsOneWidget);
-  });
-
-  testWidgets('a memory record shows the cited record', (tester) async {
-    await _pump(tester, {
-      'kind': 'tool',
-      'name': 'memory',
-      'verb': 'memory-read',
+      'name': 'audit',
+      'verb': 'audit',
       'category': 'prose',
       'target': '0198f0c4-1a2b-7c3d-8e4f-0123456789ab',
     });
 
-    expect(find.text('Read memory'), findsOneWidget);
-    expect(find.text('0198f0c4-1a2b-7c3d-8e4f-0123456789ab'), findsOneWidget);
+    expect(find.text('Audited the history'), findsOneWidget);
+    expect(
+      find.text('0198f0c4-1a2b-7c3d-8e4f-0123456789ab'),
+      findsOneWidget,
+    );
   });
 
   testWidgets('an old call without a result does not keep running', (

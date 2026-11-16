@@ -339,16 +339,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get toolPersonaRead => '读取了人设';
 
   @override
-  String get toolMemoryRead => '查看了记忆';
+  String get toolAudited => '审计了历史';
 
   @override
-  String get toolMemoryReading => '正在查看记忆';
-
-  @override
-  String get toolMemoryUpdated => '已更新记忆';
-
-  @override
-  String get toolMemoryUpdating => '正在更新记忆';
+  String get toolAuditing => '正在审计历史';
 
   @override
   String get toolMediaUpdating => '正在更新媒体设置';
@@ -819,16 +813,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get agentSelf => '人设';
 
   @override
-  String get agentSelfNote => '这是 Agent 自己维护的公开资料、人设与长期记忆。对话中的工具写入，这里只读。';
+  String get agentSelfNote => '这是 Agent 自己维护的公开资料与人设。对话中的工具写入，这里只读。';
 
   @override
   String get noProfile => '还没有公开资料。';
-
-  @override
-  String get longTermMemory => '长期记忆';
-
-  @override
-  String get noMemories => '还没有长期记忆。';
 
   @override
   String get noPersona => '还没有写下自己的人设。';

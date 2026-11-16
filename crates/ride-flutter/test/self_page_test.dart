@@ -17,7 +17,9 @@ class _SelfRide extends Ride {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('the self page browses the memory tree', (tester) async {
+  testWidgets('the self page reads the profile and the persona', (
+    tester,
+  ) async {
     final ride = _SelfRide({
       'agent_id': 'a1',
       'name': 'Ada',
@@ -27,38 +29,6 @@ void main() {
         'text': 'I keep answers short and ask before assuming.',
         'updated_at': '2026-10-25T10:00:00Z',
       },
-      'memory': [
-        {
-          'id': 'd1',
-          'parent_id': null,
-          'kind': 'dir',
-          'name': 'Projects',
-          'text': 'Ride work.',
-          'created_at': '2026-10-25T10:00:00Z',
-          'seen_at': '2026-10-25T10:00:00Z',
-          'updated_at': '2026-10-25T10:00:00Z',
-        },
-        {
-          'id': 'd2',
-          'parent_id': 'd1',
-          'kind': 'dir',
-          'name': 'Chat',
-          'text': 'Scroll and recovery.',
-          'created_at': '2026-10-25T10:00:00Z',
-          'seen_at': '2026-10-25T10:00:00Z',
-          'updated_at': '2026-10-25T10:00:00Z',
-        },
-        {
-          'id': 'l1',
-          'parent_id': 'd2',
-          'kind': 'log',
-          'name': 'Rewrote the scroll',
-          'text': 'Kept the end pinned without fighting the wheel.',
-          'created_at': '2026-10-25T10:00:00Z',
-          'seen_at': '2026-10-25T10:00:00Z',
-          'updated_at': '2026-10-25T10:00:00Z',
-        },
-      ],
     });
     await tester.pumpWidget(
       FluentApp(
@@ -82,30 +52,10 @@ void main() {
       find.text('I keep answers short and ask before assuming.'),
       findsOneWidget,
     );
-
-    expect(find.text('Projects'), findsOneWidget);
-    expect(find.text('Ride work.'), findsNothing);
-
-    await tester.tap(find.text('Projects'));
-    await tester.pumpAndSettle();
-    expect(find.text('Ride work.'), findsOneWidget);
-    expect(find.text('Chat'), findsOneWidget);
-
-    await tester.tap(find.text('Chat'));
-    await tester.pumpAndSettle();
-    expect(find.text('Scroll and recovery.'), findsOneWidget);
-    expect(find.text('Rewrote the scroll'), findsOneWidget);
-
-    await tester.tap(find.text('Rewrote the scroll'));
-    await tester.pumpAndSettle();
-    expect(
-      find.text('Kept the end pinned without fighting the wheel.'),
-      findsOneWidget,
-    );
   });
 
   testWidgets('an agent with no self shows its empty states', (tester) async {
-    final ride = _SelfRide({'agent_id': 'a1', 'name': 'Ada', 'memory': []});
+    final ride = _SelfRide({'agent_id': 'a1', 'name': 'Ada'});
     await tester.pumpWidget(
       FluentApp(
         locale: const Locale('en'),
@@ -120,6 +70,5 @@ void main() {
 
     expect(find.text('No public profile yet.'), findsOneWidget);
     expect(find.text('No persona written yet.'), findsOneWidget);
-    expect(find.text('No long-term memories yet.'), findsOneWidget);
   });
 }

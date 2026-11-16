@@ -5,7 +5,7 @@
 //! they carry — a machine's agents are its own, so its `~/.agents` stands in
 //! the prompt every one of them reads, read once as the process starts.
 
-use super::prompts::{INSTRUCTIONS, MACHINES, MEMORY, SYSTEM, WORKSPACE_MEDIA};
+use super::prompts::{AUDIT, INSTRUCTIONS, MACHINES, SYSTEM, WORKSPACE_MEDIA};
 use crate::ai::Effort;
 use crate::workspace::config::RideConfig;
 use crate::workspace::error::RideError;
@@ -138,7 +138,7 @@ fn with_machine(parts: &[&str]) -> String {
 }
 
 static AGENT_SYSTEM: LazyLock<String> =
-    LazyLock::new(|| with_machine(&[SYSTEM, MEMORY, MACHINES, WORKSPACE_MEDIA, INSTRUCTIONS]));
+    LazyLock::new(|| with_machine(&[SYSTEM, AUDIT, MACHINES, WORKSPACE_MEDIA, INSTRUCTIONS]));
 
 static SUBAGENT_SYSTEM: LazyLock<String> =
-    LazyLock::new(|| with_machine(&[SYSTEM, MEMORY, MACHINES, WORKSPACE_MEDIA]));
+    LazyLock::new(|| with_machine(&[SYSTEM, AUDIT, MACHINES, WORKSPACE_MEDIA]));

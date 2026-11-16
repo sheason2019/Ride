@@ -728,29 +728,17 @@ abstract class AppLocalizations {
   /// **'Read persona'**
   String get toolPersonaRead;
 
-  /// No description provided for @toolMemoryRead.
+  /// No description provided for @toolAudited.
   ///
   /// In en, this message translates to:
-  /// **'Read memory'**
-  String get toolMemoryRead;
+  /// **'Audited the history'**
+  String get toolAudited;
 
-  /// No description provided for @toolMemoryReading.
+  /// No description provided for @toolAuditing.
   ///
   /// In en, this message translates to:
-  /// **'Reading memory'**
-  String get toolMemoryReading;
-
-  /// No description provided for @toolMemoryUpdated.
-  ///
-  /// In en, this message translates to:
-  /// **'Memory updated'**
-  String get toolMemoryUpdated;
-
-  /// No description provided for @toolMemoryUpdating.
-  ///
-  /// In en, this message translates to:
-  /// **'Updating memory'**
-  String get toolMemoryUpdating;
+  /// **'Auditing the history'**
+  String get toolAuditing;
 
   /// No description provided for @toolMediaUpdating.
   ///
@@ -1643,7 +1631,7 @@ abstract class AppLocalizations {
   /// No description provided for @agentSelfNote.
   ///
   /// In en, this message translates to:
-  /// **'The public profile, persona and long-term memories this agent maintains. Tools write them during conversation; this page only reads them.'**
+  /// **'The public profile and persona this agent maintains. Its tools write them during conversation; this page only reads them.'**
   String get agentSelfNote;
 
   /// No description provided for @noProfile.
@@ -1651,18 +1639,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'No public profile yet.'**
   String get noProfile;
-
-  /// No description provided for @longTermMemory.
-  ///
-  /// In en, this message translates to:
-  /// **'Long-term memory'**
-  String get longTermMemory;
-
-  /// No description provided for @noMemories.
-  ///
-  /// In en, this message translates to:
-  /// **'No long-term memories yet.'**
-  String get noMemories;
 
   /// No description provided for @noPersona.
   ///

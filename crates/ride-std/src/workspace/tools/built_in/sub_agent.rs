@@ -2,9 +2,15 @@
 //! returns at once with the task's id; what the task comes to is said by the
 //! sub-agent itself, through its `report` tool. A sub-agent already at work
 //! takes the task behind the one it is doing.
+//!
+//! However a task ends, the caller is woken once by a line saying so. A
+//! sub-agent that dies — a provider refusing the request, a process cut off —
+//! stops reporting, and a caller that only hears reports waits forever; the
+//! line is what it hears instead, and the `audit` tool is how it finds out
+//! what the sub-agent really did.
 
 use crate::ai::ContentBlock;
-use crate::workspace::conversation::{InboxItem, Sender, SenderInfo};
+use crate::workspace::conversation::{Ending, InboxItem, Sender, SenderInfo, wait_for_item};
 use crate::workspace::engine::Answer;
 use crate::workspace::tools::{Context, ToolEvent, TypedTool, json, once};
 use futures::stream::BoxStream;
@@ -18,7 +24,7 @@ pub struct SubAgentInput {
     pub name: String,
     pub prompt: String,
     /// 创建该子 agent 时使用的模型 id；缺省继承创建者当前的模型。仅对
-    /// 新创建的子 agent 生效，已存在的子 agent 忽略此字段。
+    /// 新创建的子 agent 生效，已存在的子 agent 忽略该字段。
     #[serde(default)]
     pub model: Option<String>,
 }
@@ -29,7 +35,8 @@ impl TypedTool for SubAgent {
     const NAME: &'static str = "sub_agent";
     const DESCRIPTION: &'static str = "把一个任务交给在独立上下文中运行的子 agent，立即返回任务 id。\
         子 agent 会用 `report` 工具向你汇报进展和结果，一次任务可以汇报多次；每条汇报都会以一条\
-        新消息唤醒你，并显示在用户界面中。`name` 指向你拥有的子 agent：如果同名子 agent 已存在，\
+        新消息唤醒你，并显示在用户界面中。任务结束时你还会收到一条结束通知（完成 / 失败原因 / \
+        中断），细节可用 `audit` 查它的历史。`name` 指向你拥有的子 agent：如果同名子 agent 已存在，\
         它会从已有上下文继续；否则创建一个新的子 agent。忙碌的子 agent 不拒绝任务：新任务排进\
         它的队列，在当前任务完成后依次处理。任务的约束写进 `prompt`。创建时可用 `model` 指定模型 id：重活值得指定\
         强模型，省额度可指定轻模型；缺省继承你当前的模型，已存在的子 agent 忽略该字段。";
@@ -99,13 +106,24 @@ async fn run_sub_agent(context: Arc<Context>, input: SubAgentInput) -> Answer {
         .await?;
 
     let task_id = Uuid::new_v4().to_string();
-    let task = task_id.clone();
+    let told = task_id.clone();
     crate::platform::rt::spawn(async move {
         // The handle keeps the sub-agent open for the wait.
-        let waited = crate::workspace::conversation::wait_for_item(updates, &item).await;
+        let ended = wait_for_item(updates, &item).await;
         drop(subagent);
-        if let Err(error) = waited {
-            eprintln!("warning: sub-agent task `{task}` ended: {error}");
+        // A caller is told how every task ended, without being told what it
+        // said: the words are the history's, and `audit` reads them.
+        let line = ended_line(&name, &told, &ended);
+        let sender = SenderInfo::now(Sender::Report { name: name.clone() });
+        if let Ok(caller) = ride.agent(&owner).await
+            && let Err(err) = caller
+                .send(
+                    InboxItem::Prompt(vec![ContentBlock::Text { text: line }]),
+                    Some(sender),
+                )
+                .await
+        {
+            eprintln!("warning: sub-agent task `{told}` was not reported to `{owner}`: {err}");
         }
     });
 
@@ -114,4 +132,56 @@ async fn run_sub_agent(context: Arc<Context>, input: SubAgentInput) -> Answer {
         "sub_agent": requested,
         "status": "started"
     }))
+}
+
+/// What a caller is told a task ended as: which task, how it ended, and how to
+/// read what it did.
+fn ended_line(name: &str, task: &str, ended: &Result<Ending, String>) -> String {
+    let ending = match ended {
+        Ok(Ending::Idle) => "finished".to_string(),
+        Ok(Ending::Interrupted) => "was interrupted".to_string(),
+        Ok(Ending::Failed(message)) => format!("failed: {message}"),
+        Err(err) => format!("could not be watched to its end: {err}"),
+    };
+    format!(
+        "sub-agent `{name}` task `{task}` {ending}. What it did is in its history: \
+         audit(action:\"history\", agent:\"{name}\"), then audit(action:\"read\", agent:\"{name}\", record:\"<id>\")."
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_finished_task_is_told_as_finished() {
+        let line = ended_line("scout", "t1", &Ok(Ending::Idle));
+        assert!(line.contains("`scout`"), "{line}");
+        assert!(line.contains("`t1`"), "{line}");
+        assert!(line.contains("finished"), "{line}");
+        assert!(
+            line.contains("audit(action:\"history\", agent:\"scout\")"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn a_failure_carries_what_broke() {
+        let line = ended_line(
+            "scout",
+            "t1",
+            &Ok(Ending::Failed("inference_failed".into())),
+        );
+        assert!(line.contains("failed: inference_failed"), "{line}");
+        assert!(!line.contains("finished"), "{line}");
+    }
+
+    #[test]
+    fn a_cut_run_and_a_lost_watch_are_told_apart() {
+        let cut = ended_line("scout", "t1", &Ok(Ending::Interrupted));
+        assert!(cut.contains("was interrupted"), "{cut}");
+        let lost = ended_line("scout", "t1", &Err("sub-agent events were missed".into()));
+        assert!(lost.contains("events were missed"), "{lost}");
+        assert!(!lost.contains("finished"), "{lost}");
+    }
 }

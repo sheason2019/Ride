@@ -285,12 +285,8 @@ class ToolRow extends StatelessWidget {
         running ? l10n.toolPersonaReading : l10n.toolPersonaRead,
         FluentIcons.contact,
       ),
-      'memory-read' => (
-        running ? l10n.toolMemoryReading : l10n.toolMemoryRead,
-        FluentIcons.library,
-      ),
-      'memory-update' => (
-        running ? l10n.toolMemoryUpdating : l10n.toolMemoryUpdated,
+      'audit' => (
+        running ? l10n.toolAuditing : l10n.toolAudited,
         FluentIcons.library,
       ),
       'sources-set' => (

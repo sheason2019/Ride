@@ -8,7 +8,7 @@ mod bundle;
 pub(crate) mod media;
 pub(crate) mod self_state;
 pub use bundle::ImportSummary;
-pub use self_state::{AgentSelf, MemoryNode, PersonaState, memory_tree};
+pub use self_state::{AgentSelf, PersonaState};
 
 use crate::sources::Connectors;
 use crate::workspace::config::RideConfig;

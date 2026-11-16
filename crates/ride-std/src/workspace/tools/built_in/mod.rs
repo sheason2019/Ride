@@ -1,6 +1,7 @@
-//! The built-in tools: the agent's own self, handing work to sub-agents, and
-//! reporting back from one.
+//! The built-in tools: the agent's own self and its history, handing work to
+//! sub-agents, and reporting back from one.
 
+mod audit;
 mod report;
 mod self_state;
 mod sub_agent;
@@ -23,7 +24,7 @@ pub(super) fn tools(context: Context) -> Vec<Box<dyn Tool>> {
     let mut tools: Vec<Box<dyn Tool>> = vec![
         Box::new(sub_agent::SubAgent(context.clone())),
         Box::new(sub_agents::SubAgents(context.clone())),
-        Box::new(self_state::Memory(context.clone())),
+        Box::new(audit::Audit(context.clone())),
     ];
     if personal {
         tools.push(Box::new(self_state::Persona(context.clone())));

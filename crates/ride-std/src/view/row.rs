@@ -386,10 +386,7 @@ fn tool_verb(name: &str, input: &Value) -> Option<&'static str> {
                 "persona-read"
             }
         }
-        "memory" => match input["action"].as_str() {
-            Some("tree" | "read" | "search" | "record") => "memory-read",
-            _ => "memory-update",
-        },
+        "audit" => "audit",
         "sources" => match input["action"].as_str() {
             Some("set") => "sources-set",
             Some("remove") => "sources-remove",
@@ -439,22 +436,16 @@ fn tool_target(
             }
             (None, None)
         }
-        "memory" => {
-            if input["action"].as_str() == Some("record") {
-                return (field(input, "record"), None);
+        "audit" => {
+            // What the call looked at: the record it read, the words it
+            // searched for, or the sub-agent it audited.
+            if let Some(record) = field(input, "record").or_else(|| field(input, "before")) {
+                return (Some(record), None);
             }
             if let Some(query) = field(input, "query") {
                 return (Some(query), None);
             }
-            if let Some(node) = field(input, "name") {
-                return (Some(node), None);
-            }
-            (
-                answered
-                    .and_then(|held| held.get("node"))
-                    .and_then(|node| field(node, "name")),
-                None,
-            )
+            (field(input, "agent"), None)
         }
         "machines" => {
             let urls = answered

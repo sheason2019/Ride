@@ -91,11 +91,10 @@ const SPENT: &str = "spent";
 /// the list only ever grows at its end and loses from the middle — a client
 /// and the daemon never rewrite what the other wrote.
 const INBOX: &str = "inbox";
-/// An agent's self: the persona it wrote for itself, and the memory tree it
-/// keeps. Both follow the conversation, so a rewind takes back what a
-/// discarded answer wrote and a fork carries what it can reach.
+/// An agent's self: the persona it wrote for itself. It follows the
+/// conversation, so a rewind takes back what a discarded answer wrote and a
+/// fork carries what it can reach.
 const PERSONA_STATE: &str = "persona";
-const MEMORY_TREE: &str = "memory";
 /// What the agent is doing, and what a client wants it to do: one field both
 /// sides say a state in. A draft — `Answering`, `Compacting` — is the
 /// daemon's, written as the run moves; a client writes `Interrupted` for a
@@ -446,46 +445,10 @@ impl Conversation {
         persona_of(&self.doc)
     }
 
-    /// Writes `node` over the memory node of its id, a field each.
-    pub(crate) async fn put_memory(
-        &self,
-        node: &crate::workspace::ride::self_state::MemoryNode,
-    ) -> Result<(), RideError> {
-        self.put_child(MEMORY_TREE, &node.id, &serde_json::to_value(node)?)?;
-        self.doc.commit();
-        Ok(())
-    }
-
-    /// Forgets the memory node `id`.
-    pub(crate) async fn remove_memory(&self, id: &str) -> Result<(), RideError> {
-        self.doc.get_map(MEMORY_TREE).delete(id).map_err(corrupt)?;
-        self.doc.commit();
-        Ok(())
-    }
-
-    /// The memory tree the document holds, by name.
-    pub fn memory(&self) -> Vec<crate::workspace::ride::self_state::MemoryNode> {
-        memory_of(&self.doc)
-    }
-
     /// Writes `value` as the data of the root map `key` names.
     fn put_root(&self, key: &str, value: &serde_json::Value) -> Result<(), RideError> {
         match value {
             serde_json::Value::Object(fields) => put_fields(&self.doc.get_map(key), fields),
-            _ => Ok(()),
-        }
-    }
-
-    /// Writes `value` as the data of the entry `id` in the root map `key`
-    /// names, a field each.
-    fn put_child(&self, key: &str, id: &str, value: &serde_json::Value) -> Result<(), RideError> {
-        let map = self
-            .doc
-            .get_map(key)
-            .ensure_mergeable_map(id)
-            .map_err(corrupt)?;
-        match value {
-            serde_json::Value::Object(fields) => put_fields(&map, fields),
             _ => Ok(()),
         }
     }
@@ -1884,26 +1847,6 @@ fn persona_of(doc: &LoroDoc) -> Option<crate::workspace::ride::self_state::Perso
         return None;
     }
     serde_json::from_value(serde_json::Value::from(map.get_deep_value())).ok()
-}
-
-/// The memory nodes the document holds, by name.
-fn memory_of(doc: &LoroDoc) -> Vec<crate::workspace::ride::self_state::MemoryNode> {
-    let serde_json::Value::Object(map) =
-        serde_json::Value::from(doc.get_map(MEMORY_TREE).get_deep_value())
-    else {
-        return Vec::new();
-    };
-    let mut nodes: Vec<crate::workspace::ride::self_state::MemoryNode> = map
-        .values()
-        .filter_map(|value| serde_json::from_value(value.clone()).ok())
-        .collect();
-    nodes.sort_by(|left, right| {
-        left.name
-            .to_lowercase()
-            .cmp(&right.name.to_lowercase())
-            .then_with(|| left.id.cmp(&right.id))
-    });
-    nodes
 }
 
 /// The content a prompt carries, for the row being written into; a notice

@@ -344,16 +344,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get toolPersonaRead => 'Read persona';
 
   @override
-  String get toolMemoryRead => 'Read memory';
+  String get toolAudited => 'Audited the history';
 
   @override
-  String get toolMemoryReading => 'Reading memory';
-
-  @override
-  String get toolMemoryUpdated => 'Memory updated';
-
-  @override
-  String get toolMemoryUpdating => 'Updating memory';
+  String get toolAuditing => 'Auditing the history';
 
   @override
   String get toolMediaUpdating => 'Updating the media settings';
@@ -840,16 +834,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get agentSelfNote =>
-      'The public profile, persona and long-term memories this agent maintains. Tools write them during conversation; this page only reads them.';
+      'The public profile and persona this agent maintains. Its tools write them during conversation; this page only reads them.';
 
   @override
   String get noProfile => 'No public profile yet.';
-
-  @override
-  String get longTermMemory => 'Long-term memory';
-
-  @override
-  String get noMemories => 'No long-term memories yet.';
 
   @override
   String get noPersona => 'No persona written yet.';

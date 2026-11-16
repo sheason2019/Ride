@@ -169,21 +169,6 @@ interface view {
         usage: token-meter,
     }
 
-    enum memory-kind {
-        dir,
-        log,
-    }
-
-    record memory-node {
-        id: string,
-        parent-id: option<string>,
-        kind: memory-kind,
-        name: string,
-        text: string,
-        created-at: string,
-        updated-at: string,
-    }
-
     record persona-view {
         text: string,
         updated-at: string,
@@ -195,7 +180,6 @@ interface view {
         description: option<string>,
         avatar: option<string>,
         persona: option<persona-view>,
-        memory: list<memory-node>,
     }
 
     record imported-agent {

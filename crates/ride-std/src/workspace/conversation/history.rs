@@ -9,9 +9,11 @@
 
 use super::conversation::Conversation;
 use super::prompt;
+use super::{SenderInfo, State};
 use crate::ai::Usage;
 use crate::workspace::error::RideError;
 use crate::workspace::store::model::prompts;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
@@ -40,6 +42,24 @@ impl Spent {
         add(&mut self.cache_read_tokens, usage.cache_read_tokens);
         add(&mut self.cache_write_tokens, usage.cache_write_tokens);
     }
+}
+
+/// One record as it is read back: the words kept of it, in slices a caller can
+/// page through, and where it stands between its neighbours.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecordRead {
+    pub record: Uuid,
+    pub at: DateTime<Utc>,
+    pub sender: Option<SenderInfo>,
+    pub state: State,
+    pub parent: Option<Uuid>,
+    pub next: Option<Uuid>,
+    /// Unicode character slice of the stored prompt's JSON. A partial slice
+    /// may not itself be valid JSON; follow next_offset to continue.
+    pub content: String,
+    pub offset: usize,
+    pub total_chars: usize,
+    pub next_offset: Option<usize>,
 }
 
 /// The history of one agent.
@@ -117,6 +137,48 @@ impl History {
         };
         let start = end.saturating_sub(limit as usize);
         Ok(entries[start..end].to_vec())
+    }
+
+    /// The record `record` as it is kept, characters `offset..` of it up to
+    /// `max_chars`: the whole of what was said, compaction included, rather
+    /// than what a summary of it claims.
+    pub async fn read_record(
+        &self,
+        record: Uuid,
+        offset: usize,
+        max_chars: usize,
+    ) -> Result<RecordRead, RideError> {
+        let entries = self.entries();
+        let at = entries
+            .iter()
+            .position(|entry| entry.id == record)
+            .ok_or_else(|| self.unknown(record))?;
+        let original = &entries[at];
+        let text = serde_json::to_string(&original.prompt)?;
+        let total_chars = text.chars().count();
+        if offset > total_chars {
+            return Err(RideError::Usage {
+                usage: "audit: offset must not exceed total_chars".into(),
+            });
+        }
+        let content: String = text
+            .chars()
+            .skip(offset)
+            .take(max_chars.clamp(1, 8000))
+            .collect();
+        let end = offset + content.chars().count();
+        Ok(RecordRead {
+            record,
+            at: original.created_at,
+            sender: original.sender.clone(),
+            state: original.state,
+            parent: entries[..at].last().map(|entry| entry.id),
+            next: entries.get(at + 1).map(|entry| entry.id),
+            content,
+            offset,
+            total_chars,
+            next_offset: (end < total_chars).then_some(end),
+        })
     }
 
     /// What the agent goes on from: its conversation from the last compaction

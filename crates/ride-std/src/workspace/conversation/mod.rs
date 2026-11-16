@@ -5,14 +5,12 @@
 mod conversation;
 mod history;
 mod journal;
-mod memory;
 mod prompt;
 mod prompts;
 mod settings;
 
 pub use conversation::{Conversation, InboxEntry};
-pub use history::{History, Spent};
-pub use memory::MemoryRead;
+pub use history::{History, RecordRead, Spent};
 pub use prompt::{Compaction, Notice, Prompt, Sender, SenderInfo, State};
 pub use settings::Settings;
 
@@ -45,18 +43,32 @@ pub enum AgentRuntimeEvent {
     Status(Status),
 }
 
+/// What a task's run came to, as the watch over it saw it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ending {
+    /// The agent came back to rest: the task is done.
+    Idle,
+    /// The run was stopped before it finished.
+    Interrupted,
+    /// The run broke, and what broke it.
+    Failed(String),
+}
+
+/// Waits until the turn `item` names is over, and answers how it ended. The
+/// error is the watch itself failing — events missed, or the agent gone —
+/// which is not an ending the run chose.
 pub(crate) async fn wait_for_item(
     mut updates: broadcast::Receiver<AgentRuntimeEvent>,
     item: &str,
-) -> Result<(), String> {
+) -> Result<Ending, String> {
     let mut took_in = false;
     loop {
         match updates.recv().await {
             Ok(AgentRuntimeEvent::TookIn(id)) if id == item => took_in = true,
             Ok(AgentRuntimeEvent::Status(status)) if took_in => match status {
-                Status::Idle => return Ok(()),
-                Status::Interrupted => return Err("sub-agent was interrupted".into()),
-                Status::Failed(message) => return Err(format!("sub-agent failed: {message}")),
+                Status::Idle => return Ok(Ending::Idle),
+                Status::Interrupted => return Ok(Ending::Interrupted),
+                Status::Failed(message) => return Ok(Ending::Failed(message)),
                 Status::Answering | Status::Compacting => {}
             },
             Ok(_) => {}

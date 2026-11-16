@@ -968,7 +968,7 @@ impl PartView {
     pub fn category(&self) -> Option<String> {
         self.tool()
             .map(|tool| match tool.name.as_str() {
-                "persona" | "memory" => "prose",
+                "persona" | "audit" => "prose",
                 _ => "plain",
             })
             .map(str::to_string)

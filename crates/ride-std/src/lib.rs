@@ -26,9 +26,9 @@ pub use ride::kernel::types::BusError;
 
 pub use ride::std::view::{
     AgentSelf, AgentState, AgentView, ChatPart, CommandScope, ContentPart, FilePart,
-    ImageAttachment, ImageDimension, ImportSummary, ImportedAgent, MemoryKind, MemoryNode,
-    MessageDraft, ModelView, NoticePart, PersonaView, PromptRole, PromptStatus, PromptView,
-    SenderView, SlashCommand, ThinkingPart, TokenMeter, ToolPart, ToolStatus, VideoPart,
+    ImageAttachment, ImageDimension, ImportSummary, ImportedAgent, MessageDraft, ModelView,
+    NoticePart, PersonaView, PromptRole, PromptStatus, PromptView, SenderView, SlashCommand,
+    ThinkingPart, TokenMeter, ToolPart, ToolStatus, VideoPart,
 };
 
 impl BusError {

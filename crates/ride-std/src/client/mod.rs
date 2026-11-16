@@ -645,23 +645,6 @@ fn agent_self(state: crate::workspace::AgentSelf) -> crate::AgentSelf {
             text: persona.text,
             updated_at: persona.updated_at.to_rfc3339(),
         }),
-        memory: state
-            .memory
-            .into_iter()
-            .map(|node| crate::MemoryNode {
-                id: node.id,
-                parent_id: node.parent_id,
-                kind: if node.kind == crate::workspace::ride::self_state::MEMORY_DIR {
-                    crate::MemoryKind::Dir
-                } else {
-                    crate::MemoryKind::Log
-                },
-                name: node.name,
-                text: node.text,
-                created_at: node.created_at.to_rfc3339(),
-                updated_at: node.updated_at.to_rfc3339(),
-            })
-            .collect(),
     }
 }
 
