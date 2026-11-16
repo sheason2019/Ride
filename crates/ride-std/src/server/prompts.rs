@@ -274,6 +274,43 @@ async fn watch_open(workspace: &Arc<Ride>, watching: &mut HashMap<String, loro::
 
 const PUSH_WINDOW: std::time::Duration = std::time::Duration::from_millis(16);
 
+/// Bytes per `update-chunk`. A chunk stays well inside one timing window on
+/// a slow link, so a reader that asked for chunks never sees the whole
+/// snapshot as one long silent frame.
+const UPDATE_CHUNK_BYTES: usize = 256 * 1024;
+
+/// The frames one update crosses as: a whole `update` when it is small or the
+/// reader did not ask for chunks, else a start, bounded base64 chunks, and an
+/// end.
+fn update_frames(bytes: &[u8], chunked: bool) -> Vec<String> {
+    if bytes.is_empty() {
+        return Vec::new();
+    }
+    if !chunked || bytes.len() <= UPDATE_CHUNK_BYTES {
+        return serde_json::to_string(&SyncFrame::Update {
+            update: encode(bytes),
+        })
+        .ok()
+        .into_iter()
+        .collect();
+    }
+    let mut frames = Vec::with_capacity(bytes.len() / UPDATE_CHUNK_BYTES + 2);
+    if let Ok(text) = serde_json::to_string(&SyncFrame::UpdateStart) {
+        frames.push(text);
+    }
+    for chunk in bytes.chunks(UPDATE_CHUNK_BYTES) {
+        if let Ok(text) = serde_json::to_string(&SyncFrame::UpdateChunk {
+            update: encode(chunk),
+        }) {
+            frames.push(text);
+        }
+    }
+    if let Ok(text) = serde_json::to_string(&SyncFrame::UpdateEnd) {
+        frames.push(text);
+    }
+    frames
+}
+
 pub(crate) async fn ws_stream(
     workspace: Arc<Ride>,
     id: String,
@@ -281,8 +318,15 @@ pub(crate) async fn ws_stream(
     mut inbound: UnboundedReceiver<String>,
 ) -> Result<BoxStream<'static, String>, ServeError> {
     workspace.agent_record(&id).await?;
-    let held = form_urlencoded::parse(query.as_bytes())
-        .find_map(|(k, v)| (k == "vv").then(|| decode_vv(&v))?);
+    let mut held = None;
+    let mut chunked = false;
+    for (key, value) in form_urlencoded::parse(query.as_bytes()) {
+        match key.as_ref() {
+            "vv" => held = decode_vv(&value),
+            "chunks" => chunked = value == "1",
+            _ => {}
+        }
+    }
     let out_stream = async_stream::stream! {
         let Ok(agent) = workspace.agent(&id).await else {
             eprintln!("warning: stream of {id} did not open");
@@ -301,11 +345,7 @@ pub(crate) async fn ws_stream(
         };
         let Some(pieces) = pieces else { return };
         for piece in pieces {
-            if !piece.is_empty()
-                && let Ok(text) = serde_json::to_string(&SyncFrame::Update {
-                    update: encode(&piece),
-                })
-            {
+            for text in update_frames(&piece, chunked) {
                 yield text;
             }
         }
@@ -347,12 +387,7 @@ pub(crate) async fn ws_stream(
                         continue;
                     };
                     since = now;
-                    if bytes.is_empty() {
-                        continue;
-                    }
-                    if let Ok(text) = serde_json::to_string(&SyncFrame::Update {
-                        update: encode(&bytes),
-                    }) {
+                    for text in update_frames(&bytes, chunked) {
                         yield text;
                     }
                 }
@@ -388,4 +423,50 @@ fn check_images(content: &[ContentBlock]) -> Result<(), ServeError> {
             .map_err(|e| ServeError::InvalidRequest(format!("block #{i}: invalid base64 ({e})")))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_large_update_crosses_in_bounded_frames() {
+        let bytes = vec![7u8; UPDATE_CHUNK_BYTES * 2 + 5];
+        let frames = update_frames(&bytes, true);
+        assert_eq!(frames.len(), 5);
+        let mut reassembled = Vec::new();
+        for (index, text) in frames.iter().enumerate() {
+            match serde_json::from_str::<SyncFrame>(text).expect("a frame") {
+                SyncFrame::UpdateStart => assert_eq!(index, 0),
+                SyncFrame::UpdateChunk { update } => {
+                    assert!(update.len() <= UPDATE_CHUNK_BYTES.div_ceil(3) * 4);
+                    reassembled.extend(decode(&update).expect("a chunk"));
+                }
+                SyncFrame::UpdateEnd => assert_eq!(index, frames.len() - 1),
+                other => panic!("unexpected frame {other:?}"),
+            }
+        }
+        assert_eq!(reassembled, bytes);
+    }
+
+    #[test]
+    fn a_small_update_stays_one_frame() {
+        let frames = update_frames(b"small", true);
+        assert_eq!(frames.len(), 1);
+        assert!(matches!(
+            serde_json::from_str::<SyncFrame>(&frames[0]).expect("a frame"),
+            SyncFrame::Update { .. }
+        ));
+    }
+
+    #[test]
+    fn a_reader_that_did_not_ask_for_chunks_gets_one_frame() {
+        let bytes = vec![7u8; UPDATE_CHUNK_BYTES + 1];
+        let frames = update_frames(&bytes, false);
+        assert_eq!(frames.len(), 1);
+        assert!(matches!(
+            serde_json::from_str::<SyncFrame>(&frames[0]).expect("a frame"),
+            SyncFrame::Update { .. }
+        ));
+    }
 }

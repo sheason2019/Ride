@@ -21,7 +21,7 @@ use crate::client::replica::{Part, Prompts, Replica};
 use crate::machine::dispatch::{DispatchStream, Message, serve};
 use crate::platform::paths::{DEFAULT_PORT, local_url};
 use crate::platform::rt::{AbortGuard, sleep, spawn, spawn_abortable};
-use crate::platform::wire::Failure;
+use crate::platform::wire::{Failure, decode_bytes as decode};
 use crate::view::SyncFrame;
 use crate::view::status::{AgentChange, AgentInfo, ModelEntry};
 
@@ -219,6 +219,8 @@ struct State {
     screens: Mutex<Option<mpsc::UnboundedSender<Part>>>,
     sent: Mutex<Sent>,
     server_vv: std::sync::Arc<Mutex<Option<loro::VersionVector>>>,
+    /// Bytes of a chunked update the peer is still sending.
+    pending: Mutex<Option<Vec<u8>>>,
     cache: Option<Cache>,
 }
 
@@ -240,6 +242,7 @@ impl Default for State {
             screens: Mutex::new(None),
             sent: Mutex::new(Sent::default()),
             server_vv: std::sync::Arc::new(Mutex::new(None)),
+            pending: Mutex::new(None),
             cache: None,
         }
     }
@@ -252,6 +255,7 @@ impl State {
         self.history.send_replace(None);
         *lock(&self.sent) = Sent::default();
         *self.server_vv.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *lock(&self.pending) = None;
         self.set_error(|e| &mut e.agent, None);
     }
 
@@ -371,23 +375,38 @@ impl State {
         }
         match frame {
             SyncFrame::Update { update } => {
-                match prompts.apply_update(agent_id, &update).await {
-                    Ok(landed) => state
-                        .server_vv
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .get_or_insert_with(loro::VersionVector::new)
-                        .merge(&landed),
-                    Err(err) => {
-                        state.agent_stream_broke(agent_id, err);
-                        state.request_resync_because("an update would not apply");
-                        return;
-                    }
+                let landed = prompts.apply_update(agent_id, &update).await;
+                State::apply_landed(state, agent_id, landed, prompts).await;
+            }
+            SyncFrame::UpdateStart => {
+                *lock(&state.pending) = Some(Vec::new());
+            }
+            SyncFrame::UpdateChunk { update } => {
+                let Ok(bytes) = decode(&update) else {
+                    *lock(&state.pending) = None;
+                    state.agent_stream_broke(
+                        agent_id,
+                        ApiError::from(Failure::new(
+                            "conversation",
+                            "conversation: a chunk did not decode",
+                        )),
+                    );
+                    state.request_resync_because("an update chunk would not decode");
+                    return;
+                };
+                if let Some(pending) = lock(&state.pending).as_mut() {
+                    pending.extend_from_slice(&bytes);
                 }
-                state.set_error(|e| &mut e.agent, None);
-                state.land(agent_id, prompts);
+            }
+            SyncFrame::UpdateEnd => {
+                let bytes = lock(&state.pending).take();
+                if let Some(bytes) = bytes {
+                    let landed = prompts.apply_bytes(agent_id, bytes).await;
+                    State::apply_landed(state, agent_id, landed, prompts).await;
+                }
             }
             SyncFrame::Ready { vv } => {
+                *lock(&state.pending) = None;
                 if prompts.view_of(agent_id).is_none() {
                     let empty = loro::LoroDoc::new()
                         .export(loro::ExportMode::Snapshot)
@@ -403,9 +422,33 @@ impl State {
                 state.push(agent_id, prompts).await;
             }
             SyncFrame::Error { failure } => {
+                *lock(&state.pending) = None;
                 state.agent_stream_broke(agent_id, ApiError::from(failure));
             }
         }
+    }
+
+    async fn apply_landed(
+        state: Arc<State>,
+        agent_id: &str,
+        landed: Result<loro::VersionVector, ApiError>,
+        prompts: &Prompts,
+    ) {
+        match landed {
+            Ok(landed) => state
+                .server_vv
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_or_insert_with(loro::VersionVector::new)
+                .merge(&landed),
+            Err(err) => {
+                state.agent_stream_broke(agent_id, err);
+                state.request_resync_because("an update would not apply");
+                return;
+            }
+        }
+        state.set_error(|e| &mut e.agent, None);
+        state.land(agent_id, prompts);
     }
 
     fn publish_moved(&self, agent_id: &str, listing: Option<usize>, writing: Option<Uuid>) {
@@ -577,6 +620,7 @@ async fn follow(
                     _ => false,
                 };
                 if !unchanged {
+                    *lock(&state.pending) = None;
                     watched = agent_id.map(|id| {
                         let steps = domains.prompts.events(&id, state.server_vv.clone());
                         (id, steps)
@@ -597,8 +641,12 @@ async fn follow(
                     Some(Ok(step)) => {
                         State::apply_step(state.clone(), &agent_id, step, &prompts).await;
                     }
-                    Some(Err(err)) => state.agent_stream_broke(&agent_id, err),
+                    Some(Err(err)) => {
+                        *lock(&state.pending) = None;
+                        state.agent_stream_broke(&agent_id, err);
+                    }
                     None => {
+                        *lock(&state.pending) = None;
                         watched = None;
                         sleep(REOPEN).await;
                         if lock(&state.selected).as_deref() == Some(agent_id.as_str()) {
@@ -612,6 +660,7 @@ async fn follow(
                 state.push(&written, &prompts).await;
             }
             _ = resync.changed() => {
+                *lock(&state.pending) = None;
                 if let Some((agent_id, _)) = watched.take() {
                     if lock(&state.selected).as_deref() == Some(agent_id.as_str()) {
                         watched = Some((agent_id.clone(), domains.prompts.events(&agent_id, state.server_vv.clone())));

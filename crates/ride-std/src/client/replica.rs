@@ -870,8 +870,8 @@ impl Prompts {
                 .as_ref()
                 .and_then(encode_vv)
             {
-                Some(vv) => format!("vv={vv}"),
-                None => String::new(),
+                Some(vv) => format!("vv={vv}&chunks=1"),
+                None => "chunks=1".to_string(),
             };
             serde_json::json!({ "id": agent_id, "query": query }).to_string()
         })

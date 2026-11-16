@@ -13,6 +13,14 @@ use serde::{Deserialize, Serialize};
 pub enum SyncFrame {
     /// One update of the conversation, as the document's own bytes, base64.
     Update { update: String },
+    /// A large update begins: `update-chunk` frames follow, and `update-end`
+    /// closes it. A reader that asked for chunks receives no whole `update`
+    /// for it, so one big snapshot never crosses as one slow frame.
+    UpdateStart,
+    /// One bounded slice of a large update's bytes, base64.
+    UpdateChunk { update: String },
+    /// The large update is complete.
+    UpdateEnd,
     /// The opening is over: what follows is only what moves. Carries the
     /// version the sender's document stands at, so the other end can send
     /// back what this one lacks.
