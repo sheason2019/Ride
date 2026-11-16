@@ -862,9 +862,22 @@ impl Prompts {
         agent_id: &str,
         server_vv: std::sync::Arc<std::sync::Mutex<Option<loro::VersionVector>>>,
     ) -> SseStream<SyncFrame> {
+        self.events_resumable(agent_id, server_vv, None)
+    }
+
+    /// The agent's stream, opened as a resume of a large update this reader is
+    /// in the middle of: `resume` names that update and the byte it got to, so
+    /// a link that dropped mid-snapshot asks for the rest instead of the whole
+    /// of it again.
+    pub fn events_resumable(
+        &self,
+        agent_id: &str,
+        server_vv: std::sync::Arc<std::sync::Mutex<Option<loro::VersionVector>>>,
+        resume: Option<(String, usize)>,
+    ) -> SseStream<SyncFrame> {
         let agent_id = agent_id.to_string();
         self.session.live_duplex("agent-events", move || {
-            let query = match server_vv
+            let mut query = match server_vv
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .as_ref()
@@ -873,6 +886,9 @@ impl Prompts {
                 Some(vv) => format!("vv={vv}&chunks=1"),
                 None => "chunks=1".to_string(),
             };
+            if let Some((update, offset)) = &resume {
+                query.push_str(&format!("&update={update}&offset={offset}"));
+            }
             serde_json::json!({ "id": agent_id, "query": query }).to_string()
         })
     }

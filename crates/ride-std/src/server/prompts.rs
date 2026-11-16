@@ -279,36 +279,114 @@ const PUSH_WINDOW: std::time::Duration = std::time::Duration::from_millis(16);
 /// snapshot as one long silent frame.
 const UPDATE_CHUNK_BYTES: usize = 256 * 1024;
 
-/// The frames one update crosses as: a whole `update` when it is small or the
-/// reader did not ask for chunks, else a start, bounded base64 chunks, and an
-/// end.
-fn update_frames(bytes: &[u8], chunked: bool) -> Vec<String> {
-    if bytes.is_empty() {
-        return Vec::new();
-    }
-    if !chunked || bytes.len() <= UPDATE_CHUNK_BYTES {
-        return serde_json::to_string(&SyncFrame::Update {
-            update: encode(bytes),
+/// Names one update's bytes: the document version it was exported at. A reader
+/// resuming mid-update asks for this same name, so a sender that still holds
+/// those bytes resumes them and one that does not says so by naming another.
+fn update_id(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(bytes);
+    digest
+        .iter()
+        .take(8)
+        .fold(String::with_capacity(16), |mut text, byte| {
+            text.push_str(&format!("{byte:02x}"));
+            text
         })
-        .ok()
-        .into_iter()
-        .collect();
-    }
-    let mut frames = Vec::with_capacity(bytes.len() / UPDATE_CHUNK_BYTES + 2);
-    if let Ok(text) = serde_json::to_string(&SyncFrame::UpdateStart) {
-        frames.push(text);
-    }
-    for chunk in bytes.chunks(UPDATE_CHUNK_BYTES) {
-        if let Ok(text) = serde_json::to_string(&SyncFrame::UpdateChunk {
-            update: encode(chunk),
-        }) {
-            frames.push(text);
+}
+
+/// Where an update's frames have got to.
+#[derive(PartialEq)]
+enum Handed {
+    /// Nothing left to hand out.
+    Done,
+    /// The whole update in one frame: small enough, or chunks not asked for.
+    Whole,
+    /// `update-start` goes next.
+    Start,
+    /// A slice at this byte goes next.
+    Slice(usize),
+    /// `update-end` goes next.
+    End,
+}
+
+/// One update, handed out a frame at a time: the bytes stay where they are and
+/// a slice is encoded when the sender asks for it, so a 50 MB document costs
+/// one slice of base64 at a time and never the whole of it.
+struct UpdateFrames<'a> {
+    bytes: &'a [u8],
+    id: String,
+    handed: Handed,
+}
+
+impl<'a> UpdateFrames<'a> {
+    /// Frames for `bytes` from byte `from` on. A reader resuming is handed the
+    /// slices after the byte it already holds, without the opening frame: it
+    /// knows which update it is in the middle of.
+    fn new(bytes: &'a [u8], chunked: bool, from: usize) -> Self {
+        let whole = !chunked || bytes.len() <= UPDATE_CHUNK_BYTES;
+        let handed = if bytes.is_empty() {
+            Handed::Done
+        } else if whole {
+            Handed::Whole
+        } else if from >= bytes.len() {
+            Handed::End
+        } else if from == 0 {
+            Handed::Start
+        } else {
+            Handed::Slice(from)
+        };
+        Self {
+            bytes,
+            id: update_id(bytes),
+            handed,
         }
     }
-    if let Ok(text) = serde_json::to_string(&SyncFrame::UpdateEnd) {
-        frames.push(text);
+}
+
+impl Iterator for UpdateFrames<'_> {
+    type Item = String;
+
+    fn next(&mut self) -> Option<String> {
+        match self.handed {
+            Handed::Done => None,
+            Handed::Whole => {
+                self.handed = Handed::Done;
+                serde_json::to_string(&SyncFrame::Update {
+                    update: encode(self.bytes),
+                })
+                .ok()
+            }
+            Handed::Start => {
+                self.handed = Handed::Slice(0);
+                serde_json::to_string(&SyncFrame::UpdateStart {
+                    id: self.id.clone(),
+                    total: self.bytes.len(),
+                })
+                .ok()
+            }
+            Handed::Slice(offset) => {
+                let end = (offset + UPDATE_CHUNK_BYTES).min(self.bytes.len());
+                self.handed = if end >= self.bytes.len() {
+                    Handed::End
+                } else {
+                    Handed::Slice(end)
+                };
+                serde_json::to_string(&SyncFrame::UpdateChunk {
+                    id: self.id.clone(),
+                    offset,
+                    update: encode(&self.bytes[offset..end]),
+                })
+                .ok()
+            }
+            Handed::End => {
+                self.handed = Handed::Done;
+                serde_json::to_string(&SyncFrame::UpdateEnd {
+                    id: self.id.clone(),
+                })
+                .ok()
+            }
+        }
     }
-    frames
 }
 
 pub(crate) async fn ws_stream(
@@ -320,12 +398,23 @@ pub(crate) async fn ws_stream(
     workspace.agent_record(&id).await?;
     let mut held = None;
     let mut chunked = false;
+    let mut resume_id: Option<String> = None;
+    let mut resume_from: Option<usize> = None;
+    // What a reader that lost the link mid-update already holds: the update it
+    // was in, and the byte it got to. Both or neither — a resume with a byte
+    // and no update name is a reader from a build that did not have them.
+    let mut resuming: Option<(String, usize)> = None;
     for (key, value) in form_urlencoded::parse(query.as_bytes()) {
         match key.as_ref() {
             "vv" => held = decode_vv(&value),
             "chunks" => chunked = value == "1",
+            "update" => resume_id = Some(value.into_owned()),
+            "offset" => resume_from = value.parse::<usize>().ok(),
             _ => {}
         }
+    }
+    if let (Some(update), Some(offset)) = (resume_id, resume_from) {
+        resuming = Some((update, offset));
     }
     let out_stream = async_stream::stream! {
         let Ok(agent) = workspace.agent(&id).await else {
@@ -339,13 +428,30 @@ pub(crate) async fn ws_stream(
         });
         let mut since = history.version_now();
         let document = history.document();
-        let pieces = match held {
-            Some(from) => Some(history.updates_since(&from)),
-            None => history.snapshot().await.ok().map(|bytes| vec![bytes]),
+        // An opening a reader is in the middle of: the same document, exported
+        // again, so the bytes it already holds still line up. The snapshot is
+        // the document's version as well as its history, so an export of the
+        // same conversation at the same version is the same bytes — which is
+        // what makes resuming at a byte meaningful.
+        if !chunked {
+            resuming = None;
+        }
+        let pieces = match (&resuming, held) {
+            (Some(_), _) => history.snapshot().await.ok().map(|bytes| vec![bytes]),
+            (None, Some(from)) => Some(history.updates_since(&from)),
+            (None, None) => history.snapshot().await.ok().map(|bytes| vec![bytes]),
         };
         let Some(pieces) = pieces else { return };
         for piece in pieces {
-            for text in update_frames(&piece, chunked) {
+            let from = match &resuming {
+                Some((wanted, offset)) if update_id(&piece) == *wanted => *offset,
+                // The bytes this reader was in are gone — the conversation
+                // moved past the version it was sent. Start it over rather
+                // than let it stitch two documents into one.
+                Some(_) => 0,
+                None => 0,
+            };
+            for text in UpdateFrames::new(&piece, chunked, from) {
                 yield text;
             }
         }
@@ -387,7 +493,7 @@ pub(crate) async fn ws_stream(
                         continue;
                     };
                     since = now;
-                    for text in update_frames(&bytes, chunked) {
+                    for text in UpdateFrames::new(&bytes, chunked, 0) {
                         yield text;
                     }
                 }
@@ -429,44 +535,142 @@ fn check_images(content: &[ContentBlock]) -> Result<(), ServeError> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_large_update_crosses_in_bounded_frames() {
-        let bytes = vec![7u8; UPDATE_CHUNK_BYTES * 2 + 5];
-        let frames = update_frames(&bytes, true);
-        assert_eq!(frames.len(), 5);
-        let mut reassembled = Vec::new();
-        for (index, text) in frames.iter().enumerate() {
-            match serde_json::from_str::<SyncFrame>(text).expect("a frame") {
-                SyncFrame::UpdateStart => assert_eq!(index, 0),
-                SyncFrame::UpdateChunk { update } => {
-                    assert!(update.len() <= UPDATE_CHUNK_BYTES.div_ceil(3) * 4);
-                    reassembled.extend(decode(&update).expect("a chunk"));
+    /// The frames an update crosses as, read back: the bytes they carry and
+    /// where each slice said it began.
+    fn read(
+        bytes: &[u8],
+        chunked: bool,
+        from: usize,
+    ) -> (Option<String>, Vec<(usize, Vec<u8>)>, Option<String>) {
+        let mut id = None;
+        let mut total = 0;
+        let mut slices = Vec::new();
+        let mut ended = None;
+        for text in UpdateFrames::new(bytes, chunked, from) {
+            match serde_json::from_str::<SyncFrame>(&text).expect("a frame") {
+                SyncFrame::Update { update } => {
+                    slices.push((0, decode(&update).expect("bytes")));
+                    id = Some(String::new());
+                    total = bytes.len();
                 }
-                SyncFrame::UpdateEnd => assert_eq!(index, frames.len() - 1),
+                SyncFrame::UpdateStart {
+                    id: named,
+                    total: size,
+                } => {
+                    assert!(slices.is_empty(), "a start comes first");
+                    id = Some(named);
+                    total = size;
+                }
+                SyncFrame::UpdateChunk {
+                    id: named,
+                    offset,
+                    update,
+                } => {
+                    assert_eq!(Some(named.clone()), id, "a slice names its update");
+                    assert_eq!(offset, slices.iter().map(|(_, b)| b.len()).sum::<usize>());
+                    slices.push((offset, decode(&update).expect("bytes")));
+                }
+                SyncFrame::UpdateEnd { id: named } => {
+                    assert_eq!(Some(named), id, "an end names its update");
+                    ended = Some(String::new());
+                }
                 other => panic!("unexpected frame {other:?}"),
             }
+        }
+        assert_eq!(total, bytes.len());
+        (id, slices, ended)
+    }
+
+    #[test]
+    fn a_large_update_crosses_in_bounded_frames() {
+        let bytes: Vec<u8> = (0..UPDATE_CHUNK_BYTES * 2 + 5).map(|i| i as u8).collect();
+        let (id, slices, ended) = read(&bytes, true, 0);
+        assert!(id.is_some(), "a large update names itself");
+        assert!(ended.is_some(), "and says when it is over");
+        assert_eq!(slices.len(), 3);
+        let mut reassembled = Vec::new();
+        for (_, slice) in &slices {
+            assert!(slice.len() <= UPDATE_CHUNK_BYTES);
+            reassembled.extend_from_slice(slice);
         }
         assert_eq!(reassembled, bytes);
     }
 
     #[test]
     fn a_small_update_stays_one_frame() {
-        let frames = update_frames(b"small", true);
-        assert_eq!(frames.len(), 1);
-        assert!(matches!(
-            serde_json::from_str::<SyncFrame>(&frames[0]).expect("a frame"),
-            SyncFrame::Update { .. }
-        ));
+        let (_, slices, _) = read(b"small", true, 0);
+        assert_eq!(slices.len(), 1);
+        assert_eq!(slices[0].1, b"small");
     }
 
     #[test]
     fn a_reader_that_did_not_ask_for_chunks_gets_one_frame() {
         let bytes = vec![7u8; UPDATE_CHUNK_BYTES + 1];
-        let frames = update_frames(&bytes, false);
-        assert_eq!(frames.len(), 1);
-        assert!(matches!(
-            serde_json::from_str::<SyncFrame>(&frames[0]).expect("a frame"),
-            SyncFrame::Update { .. }
-        ));
+        let (_, slices, _) = read(&bytes, false, 0);
+        assert_eq!(slices.len(), 1);
+        assert_eq!(slices[0].1, bytes);
+    }
+
+    /// The point of the offsets: a reader that broke at byte N asks from there
+    /// and is handed the rest, without the opening frame it already had.
+    #[test]
+    fn a_resumed_update_hands_out_only_what_is_left() {
+        let bytes: Vec<u8> = (0..UPDATE_CHUNK_BYTES * 3).map(|i| i as u8).collect();
+        let from = UPDATE_CHUNK_BYTES + 11;
+        let frames: Vec<SyncFrame> = UpdateFrames::new(&bytes, true, from)
+            .map(|text| serde_json::from_str(&text).expect("a frame"))
+            .collect();
+        assert!(
+            frames
+                .iter()
+                .all(|frame| !matches!(frame, SyncFrame::UpdateStart { .. })),
+            "a resume is not handed the opening again"
+        );
+        let first = match &frames[0] {
+            SyncFrame::UpdateChunk { offset, .. } => *offset,
+            other => panic!("a resume starts with a slice, got {other:?}"),
+        };
+        assert_eq!(first, from, "it starts at the byte the reader got to");
+        let mut rest = Vec::new();
+        for frame in &frames {
+            if let SyncFrame::UpdateChunk { update, .. } = frame {
+                rest.extend(decode(update).expect("bytes"));
+            }
+        }
+        assert_eq!(rest, bytes[from..], "and what it gets completes the update");
+    }
+
+    /// The reason the slices are handed out one at a time: a whole big update
+    /// is never encoded at once, so what a sender holds is one slice, not the
+    /// document's base64 in full.
+    #[test]
+    fn slices_are_encoded_one_at_a_time() {
+        let bytes = vec![9u8; UPDATE_CHUNK_BYTES * 40];
+        let mut frames = UpdateFrames::new(&bytes, true, 0);
+        // The opening frame carries no bytes at all.
+        match serde_json::from_str::<SyncFrame>(&frames.next().expect("a start")).expect("a frame")
+        {
+            SyncFrame::UpdateStart { total, .. } => assert_eq!(total, bytes.len()),
+            other => panic!("a start comes first, got {other:?}"),
+        }
+        let mut largest = 0usize;
+        for text in frames {
+            largest = largest.max(text.len());
+        }
+        // One slice's base64, not forty slices' worth.
+        assert!(
+            largest < UPDATE_CHUNK_BYTES.div_ceil(3) * 4 + 256,
+            "a frame carried {largest} bytes"
+        );
+    }
+
+    /// Two updates of different bytes are told apart by name, which is what
+    /// stops a reader from stitching the tail of one onto the head of another.
+    #[test]
+    fn an_update_is_named_by_its_bytes() {
+        let one = vec![1u8; UPDATE_CHUNK_BYTES + 1];
+        let other = vec![2u8; UPDATE_CHUNK_BYTES + 1];
+        assert_ne!(update_id(&one), update_id(&other));
+        assert_eq!(update_id(&one), update_id(&one.clone()));
     }
 }

@@ -209,6 +209,13 @@ impl StreamErrors {
 
 type Slot = fn(&mut StreamErrors) -> &mut Option<Failure>;
 
+/// A large update being assembled: which one, how big, and what has arrived.
+struct Pending {
+    id: String,
+    total: usize,
+    bytes: Vec<u8>,
+}
+
 struct State {
     agent_list: watch::Sender<Option<Vec<AgentInfo>>>,
     models: watch::Sender<Option<Vec<ModelEntry>>>,
@@ -219,8 +226,9 @@ struct State {
     screens: Mutex<Option<mpsc::UnboundedSender<Part>>>,
     sent: Mutex<Sent>,
     server_vv: std::sync::Arc<Mutex<Option<loro::VersionVector>>>,
-    /// Bytes of a chunked update the peer is still sending.
-    pending: Mutex<Option<Vec<u8>>>,
+    /// A chunked update this reader is in the middle of: which update it is,
+    /// how many bytes it holds, and the bytes so far.
+    pending: Mutex<Option<Pending>>,
     cache: Option<Cache>,
 }
 
@@ -378,10 +386,14 @@ impl State {
                 let landed = prompts.apply_update(agent_id, &update).await;
                 State::apply_landed(state, agent_id, landed, prompts).await;
             }
-            SyncFrame::UpdateStart => {
-                *lock(&state.pending) = Some(Vec::new());
+            SyncFrame::UpdateStart { id, total } => {
+                *lock(&state.pending) = Some(Pending {
+                    id,
+                    total,
+                    bytes: Vec::new(),
+                });
             }
-            SyncFrame::UpdateChunk { update } => {
+            SyncFrame::UpdateChunk { id, offset, update } => {
                 let Ok(bytes) = decode(&update) else {
                     *lock(&state.pending) = None;
                     state.agent_stream_broke(
@@ -394,15 +406,46 @@ impl State {
                     state.request_resync_because("an update chunk would not decode");
                     return;
                 };
-                if let Some(pending) = lock(&state.pending).as_mut() {
-                    pending.extend_from_slice(&bytes);
+                let mut pending = lock(&state.pending);
+                let Some(held) = pending.as_mut().filter(|held| held.id == id) else {
+                    // A slice of an update this reader is not in: it lost the
+                    // start, or the boundary fell between two reads. Saying so
+                    // is what gets it resumed from where it actually got to,
+                    // instead of a document stitched from two halves.
+                    drop(pending);
+                    state.request_resync_because("an update slice arrived out of its update");
+                    return;
+                };
+                // A slice that does not begin where the held bytes end is a
+                // gap: refuse it and ask again from the end of what is here.
+                if held.bytes.len() != offset {
+                    drop(pending);
+                    state.request_resync_because("an update slice did not meet the bytes held");
+                    return;
                 }
+                held.bytes.extend_from_slice(&bytes);
             }
-            SyncFrame::UpdateEnd => {
-                let bytes = lock(&state.pending).take();
-                if let Some(bytes) = bytes {
-                    let landed = prompts.apply_bytes(agent_id, bytes).await;
-                    State::apply_landed(state, agent_id, landed, prompts).await;
+            SyncFrame::UpdateEnd { id } => {
+                // The whole of it arrived: the bytes leave the lock before the
+                // import, which waits.
+                let whole = {
+                    let mut pending = lock(&state.pending);
+                    match pending.as_ref().filter(|held| held.id == id) {
+                        Some(held) if held.total == held.bytes.len() => {
+                            pending.take().map(|held| held.bytes)
+                        }
+                        // The update ended early, or it is not the one this
+                        // reader is in: ask for the rest from what it holds.
+                        Some(_) => None,
+                        None => return,
+                    }
+                };
+                match whole {
+                    Some(bytes) => {
+                        let landed = prompts.apply_bytes(agent_id, bytes).await;
+                        State::apply_landed(state, agent_id, landed, prompts).await;
+                    }
+                    None => state.request_resync_because("an update ended before its bytes did"),
                 }
             }
             SyncFrame::Ready { vv } => {
@@ -503,6 +546,14 @@ impl State {
             eprintln!("resync: {why}");
         }
         self.request_resync();
+    }
+
+    /// Where a resume should pick up: the update this reader is in the middle
+    /// of, and the byte it got to. None when it is not mid-update.
+    fn resume_at(&self) -> Option<(String, usize)> {
+        lock(&self.pending)
+            .as_ref()
+            .map(|held| (held.id.clone(), held.bytes.len()))
     }
 
     fn request_resync(&self) {
@@ -646,12 +697,21 @@ async fn follow(
                         state.agent_stream_broke(&agent_id, err);
                     }
                     None => {
-                        *lock(&state.pending) = None;
+                        // The stream ended, mid-update or not. A reader that
+                        // holds part of an update opens the next one where it
+                        // got to; one that holds none starts at the beginning.
+                        let resume = state.resume_at();
                         watched = None;
                         sleep(REOPEN).await;
                         if lock(&state.selected).as_deref() == Some(agent_id.as_str()) {
-                            watched =
-                                Some((agent_id.clone(), domains.prompts.events(&agent_id, state.server_vv.clone())));
+                            watched = Some((
+                                agent_id.clone(),
+                                domains.prompts.events_resumable(
+                                    &agent_id,
+                                    state.server_vv.clone(),
+                                    resume,
+                                ),
+                            ));
                         }
                     }
                 }
@@ -660,10 +720,20 @@ async fn follow(
                 state.push(&written, &prompts).await;
             }
             _ = resync.changed() => {
-                *lock(&state.pending) = None;
+                // A resync keeps what this reader already assembled and asks
+                // for the rest of it, which is the whole point of carrying the
+                // offset: a 50 MB opening that broke at 40 MB sends 10.
+                let resume = state.resume_at();
                 if let Some((agent_id, _)) = watched.take() {
                     if lock(&state.selected).as_deref() == Some(agent_id.as_str()) {
-                        watched = Some((agent_id.clone(), domains.prompts.events(&agent_id, state.server_vv.clone())));
+                        watched = Some((
+                            agent_id.clone(),
+                            domains.prompts.events_resumable(
+                                &agent_id,
+                                state.server_vv.clone(),
+                                resume,
+                            ),
+                        ));
                     }
                 }
             },

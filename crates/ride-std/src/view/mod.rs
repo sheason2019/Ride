@@ -16,11 +16,24 @@ pub enum SyncFrame {
     /// A large update begins: `update-chunk` frames follow, and `update-end`
     /// closes it. A reader that asked for chunks receives no whole `update`
     /// for it, so one big snapshot never crosses as one slow frame.
-    UpdateStart,
-    /// One bounded slice of a large update's bytes, base64.
-    UpdateChunk { update: String },
-    /// The large update is complete.
-    UpdateEnd,
+    ///
+    /// `id` names the bytes this update is made of — the document's version at
+    /// the export — and `total` is how many there are. Together they are what
+    /// a reader that lost the link mid-update resumes against: it asks for the
+    /// same `id` from the byte it already holds, and a sender that can no
+    /// longer produce those bytes names a new `id` instead of letting the
+    /// reader stitch two different documents together.
+    UpdateStart { id: String, total: usize },
+    /// One bounded slice of a large update's bytes, base64, and the byte it
+    /// starts at. The offset is what makes a slice placeable: an update that
+    /// arrives out of order, or twice, is refused rather than appended.
+    UpdateChunk {
+        id: String,
+        offset: usize,
+        update: String,
+    },
+    /// The large update named `id` is complete.
+    UpdateEnd { id: String },
     /// The opening is over: what follows is only what moves. Carries the
     /// version the sender's document stands at, so the other end can send
     /// back what this one lacks.
