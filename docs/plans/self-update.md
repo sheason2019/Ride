@@ -2,6 +2,8 @@
 
 **Date:** 2026-11-01
 
+> 过时：§1 描述的是 2026-11-01 那棵树——`deploy/`、`tools/swap-ride.ps1` 都不在 HEAD，客户端也从 SSE 换成了 WebSocket；决策部分尚未实现。
+
 **Goal:** Ride can move itself forward: the Linux daemon, the `ride` CLI/TUI,
 and the Flutter desktop clients on Windows and macOS (plus the Android APK)
 can all check for, fetch, verify, and apply updates of themselves — with

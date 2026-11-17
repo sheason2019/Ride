@@ -2,6 +2,8 @@
 
 **Date:** 2026-11-01
 
+> 过时：§1 描述的是 2026-11-01 那棵树——`deploy/`、`health.rs` 都不在 HEAD，客户端也从 SSE 换成了 WebSocket；决策部分尚未实现。
+
 **Goal:** Ride's daemon and the clients that host it survive their own crashes.
 When the process dies, hangs, or tears its data mid-write, the service comes
 back on its own — detected, restarted with storm protection, diagnosed, and
