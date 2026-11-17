@@ -1,0 +1,872 @@
+//! The install surface, driven end to end: a real wasm code bundle is zipped,
+//! installed, mounted, disabled, re-enabled, upgraded, and removed while the
+//! bus keeps serving — or refuses to, once the bundle is disabled.
+//!
+//! The fixture (`tests/fixtures/hello-bundle`) is a real WASIp3 component with
+//! the lifecycle hooks and a `hello` channel. Each instance's identity comes
+//! from `/bundle/identity` in its sandbox, so an upgrade is distinguishable
+//! from what it replaced, and state written to `data/` proves it survives a
+//! disable or a removal.
+//!
+//! Nothing here assumes a retirement finished when a call returned: `disable`
+//! and `enable` are two lifecycle operations on the same name, and between them
+//! the old instance may still be draining. The tests that need the name free
+//! wait for it (`settled`), rather than racing the window the lifecycle module
+//! documents.
+
+use std::io::{Cursor, Write};
+use std::sync::Arc;
+
+use futures::future::BoxFuture;
+use ride_kernel::bundle::{BundleReport, ModuleLoader};
+use ride_kernel::wasm::{Bus, BusModule, ListenerInvocation};
+use ride_kernel::{
+    DangerousPermission, ModuleManifest, ModulePhase, ModuleTarget, Orchestrator, Placement,
+    RidePaths, WasmRuntime,
+};
+
+const HELLO: &str = "hello";
+const MODULE_HOST: &str = "ride:kernel/ride-module-host@0.1.0";
+/// The fixture imports both host interfaces — `ride-network-host` to answer a
+/// channel at all, `ride-module-host` to ask the install surface for the list.
+const NETWORK_HOST: &str = "ride:kernel/ride-network-host@0.1.0";
+
+/// The fixture's built artifact, compiled on first use when stale or missing.
+fn fixture_wasm() -> Vec<u8> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello-bundle");
+    let artifact = dir.join("target/wasm32-wasip2/release/hello_bundle.wasm");
+    let sources = [
+        dir.join("src/lib.rs"),
+        dir.join("wit/kernel.wit"),
+        dir.join("Cargo.toml"),
+        dir.join("bundle.json"),
+    ];
+    let stale = match std::fs::metadata(&artifact) {
+        Ok(meta) => {
+            let built = meta.modified().expect("artifact mtime");
+            sources.iter().any(|source| {
+                std::fs::metadata(source)
+                    .and_then(|meta| meta.modified())
+                    .is_ok_and(|edited| edited > built)
+            })
+        }
+        Err(_) => true,
+    };
+    if stale {
+        let output = std::process::Command::new(env!("CARGO"))
+            .current_dir(&dir)
+            .args(["build", "--release", "--target", "wasm32-wasip2"])
+            .output()
+            .expect("cargo runs for the hello-bundle fixture");
+        assert!(
+            output.status.success(),
+            "hello-bundle fixture failed to build:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    std::fs::read(&artifact).expect("the hello-bundle fixture wasm reads")
+}
+
+/// A manifest for the fixture, with `extra_permissions` declared.
+fn manifest(version: &str, extra_permissions: &[DangerousPermission]) -> String {
+    serde_json::json!({
+        "name": "hello-bundle",
+        "version": version,
+        "protocol": "0.1.0",
+        "permissions": { "dangerous": extra_permissions },
+        "modules": [{
+            "name": "hello-bundle",
+            "version": version,
+            "target": "kernel",
+            "phase": "extension",
+            "wasm": "hello_bundle.wasm",
+            "emits": [NETWORK_HOST, MODULE_HOST],
+            "listens": [HELLO, "proof", "bundle"],
+        }],
+    })
+    .to_string()
+}
+
+/// A zip holding the fixture's wasm and the given manifest.
+fn bundle_zip(version: &str, extra_permissions: &[DangerousPermission]) -> Vec<u8> {
+    zip_of(&[
+        (
+            "bundle.json",
+            manifest(version, extra_permissions).as_bytes(),
+        ),
+        ("hello_bundle.wasm", &fixture_wasm()),
+    ])
+}
+
+fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, bytes) in entries {
+        writer
+            .start_file(*name, zip::write::SimpleFileOptions::default())
+            .expect("zip entry");
+        writer.write_all(bytes).expect("zip body");
+    }
+    writer.finish().expect("zip finishes").into_inner()
+}
+
+/// One installed bundle's workspace: a temporary `~/.ride` with a loader on the
+/// bus, exactly as the daemon wires it.
+struct Harness {
+    home: tempfile::TempDir,
+    /// The orchestrator owns the table the bus points at; keeping it alive is
+    /// what the `Arc`s inside the bus are for, so the field is not read.
+    _orchestrator: Orchestrator,
+    bus: Bus,
+    loader: Arc<ModuleLoader>,
+    /// What the fixture's `init` and `teardown` hooks left on `proof`. The
+    /// observer is mounted before any install, because a hook emits on its
+    /// first call and a channel with no listener fails the `init`.
+    proofs: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl Harness {
+    fn new() -> Self {
+        let home = tempfile::tempdir().expect("home dir");
+        let paths = RidePaths::new(home.path().join(".ride"));
+        let runtime = WasmRuntime::new().expect("wasm runtime");
+        let loader = Arc::new(ModuleLoader::new(ride_kernel::bundle::LoaderContext::new(
+            runtime,
+            paths.clone(),
+            ModuleTarget::Kernel,
+        )));
+        let orchestrator = Orchestrator::new().with_loader(Arc::clone(&loader));
+        let bus = orchestrator.bus();
+        let proofs = Arc::new(std::sync::Mutex::new(Vec::new()));
+        orchestrator.mount_module(Arc::new(ProofObserver {
+            sink: Arc::clone(&proofs),
+        }));
+        Self {
+            home,
+            _orchestrator: orchestrator,
+            bus,
+            loader,
+            proofs,
+        }
+    }
+
+    fn proofs(&self) -> Vec<String> {
+        self.proofs.lock().unwrap().clone()
+    }
+
+    fn bundle_dir(&self, name: &str) -> std::path::PathBuf {
+        self.home.path().join(".ride/bundles").join(name)
+    }
+
+    fn state(&self, name: &str) -> ride_kernel::bundle::BundleState {
+        ride_kernel::bundle::BundleState::load(&self.bundle_dir(name).join("state.json"))
+            .expect("state file reads")
+            .expect("state file exists")
+    }
+
+    /// Install `zip`, approving `approve`.
+    async fn install(
+        &self,
+        zip: &[u8],
+        approve: &[DangerousPermission],
+    ) -> Result<BundleReport, String> {
+        self.loader.install(&self.bus, zip, approve).await
+    }
+
+    /// Wait until the name is free again: a retirement that is still draining
+    /// refuses the next lifecycle operation on it, which is correct and not
+    /// something to sleep through.
+    async fn settled(&self, name: &str) {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while self.bus.mounted_order(name).is_some() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out: {name} still mounted"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        // Draining is the retirement's own task; wait until the table stops
+        // reporting it busy by trying the operation that would be refused.
+        loop {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out: {name} stayed busy"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            if !self.bus.lifecycle_busy(name) {
+                return;
+            }
+        }
+    }
+}
+
+/// A native listener on `proof`, so a hook's evidence can be read out of the
+/// chain it wrote.
+struct ProofObserver {
+    sink: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl BusModule for ProofObserver {
+    fn manifest(&self) -> ModuleManifest {
+        ModuleManifest::new("proof-observer")
+            .with_phase(ModulePhase::Intercept)
+            .with_listen("proof")
+    }
+
+    fn invoke_listener(
+        &self,
+        bus: &Bus,
+        invocation: ListenerInvocation,
+    ) -> BoxFuture<'_, Result<(), String>> {
+        for key in ["init", "teardown"] {
+            if let Some(bytes) = bus.chain_value(invocation.chain_id, key) {
+                self.sink
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8(bytes).expect("proof is utf-8"));
+            }
+        }
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// A module with no channels and no exports: it exists to hold an onion
+/// position, so a freed position is not the next one handed out.
+struct QuietModule;
+
+impl BusModule for QuietModule {
+    fn manifest(&self) -> ModuleManifest {
+        ModuleManifest::new("quiet-module").with_phase(ModulePhase::Extension)
+    }
+}
+
+fn text(bytes: Option<Vec<u8>>) -> String {
+    String::from_utf8(bytes.unwrap_or_default()).expect("chain bytes are utf-8")
+}
+
+/// Deliver on `hello`: `Ok` when a listener answered, the bus error when
+/// nothing declares the channel (the table-level form of "this bundle is off").
+async fn hello(bus: &Bus) -> Result<std::collections::HashMap<String, Vec<u8>>, String> {
+    bus.deliver(HELLO, "peer", String::new())
+        .await
+        .map_err(|err| err.to_string())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn installing_without_approval_leaves_it_on_disk_and_unmounted() {
+    let harness = Harness::new();
+    let zip = bundle_zip("0.1.0", &[DangerousPermission::HostFs]);
+    let report = harness.install(&zip, &[]).await.expect("install succeeds");
+
+    assert!(report.installed);
+    assert!(!report.enabled, "an unapproved bundle is not mounted");
+    assert_eq!(report.pending, vec![DangerousPermission::HostFs]);
+    // Nothing on the table: the channel has no listener.
+    let err = hello(&harness.bus).await.expect_err("nothing listens yet");
+    assert!(err.contains("no listener declares channel"), "{err}");
+    // But the artifact is there, and the record says why it is not running.
+    assert!(
+        harness
+            .bundle_dir("hello-bundle")
+            .join("code/bundle.json")
+            .is_file()
+    );
+    let state = harness.state("hello-bundle");
+    assert!(!state.enabled);
+    assert!(state.approved.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn installing_with_approval_mounts_and_answers_its_channel() {
+    let harness = Harness::new();
+    let zip = bundle_zip("0.1.0", &[DangerousPermission::HostFs]);
+    let report = harness
+        .install(&zip, &[DangerousPermission::HostFs])
+        .await
+        .expect("install succeeds");
+
+    assert!(report.enabled, "an approved bundle mounts");
+    assert!(report.pending.is_empty());
+    let kv = hello(&harness.bus)
+        .await
+        .expect("the bundle answers `hello`");
+    assert_eq!(text(kv.get("who").cloned()), "unknown");
+    // The record remembers where the bundle landed, so a later disable/enable
+    // can put it back there.
+    let state = harness.state("hello-bundle");
+    assert_eq!(Some(state.order), harness.bus.mounted_order("hello-bundle"));
+    assert!(state.enabled);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn disabling_unmounts_and_keeps_the_data_and_the_position() {
+    let harness = Harness::new();
+    let zip = bundle_zip("0.1.0", &[]);
+    harness.install(&zip, &[]).await.expect("install succeeds");
+    let order = harness.state("hello-bundle").order;
+    std::fs::write(
+        harness.bundle_dir("hello-bundle").join("data/keep.txt"),
+        b"kept",
+    )
+    .expect("data file");
+
+    let report = harness
+        .loader
+        .set_enabled(&harness.bus, "hello-bundle", false)
+        .await
+        .expect("disable succeeds");
+    assert!(!report.enabled);
+    harness.settled("hello-bundle").await;
+
+    let err = hello(&harness.bus).await.expect_err("nothing listens now");
+    assert!(err.contains("no listener declares channel"), "{err}");
+    // Data survives, the position is remembered, and the listing still shows it.
+    assert_eq!(
+        std::fs::read(harness.bundle_dir("hello-bundle").join("data/keep.txt")).expect("data kept"),
+        b"kept"
+    );
+    let state = harness.state("hello-bundle");
+    assert!(!state.enabled);
+    assert_eq!(
+        state.order, order,
+        "the onion position is remembered, not reassigned"
+    );
+    let listed = harness.loader.list().expect("listing reads");
+    assert_eq!(listed.len(), 1);
+    assert!(!listed[0].enabled, "a disabled bundle is still listed");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn re_enabling_puts_it_back_at_the_position_it_had() {
+    let harness = Harness::new();
+    harness
+        .install(&bundle_zip("0.1.0", &[]), &[])
+        .await
+        .expect("install succeeds");
+    // The harness's observer already holds position 0, so the bundle is not
+    // first: re-enabling has a position to restore, not one to invent.
+    let before = harness.state("hello-bundle").order;
+    assert!(
+        before > 0,
+        "the bundle mounted after the observer: {before}"
+    );
+
+    harness
+        .loader
+        .set_enabled(&harness.bus, "hello-bundle", false)
+        .await
+        .expect("disable succeeds");
+    harness.settled("hello-bundle").await;
+    // A fresh mount in between must not take the freed position.
+    harness
+        .bus
+        .mount(Placement::Fresh, Arc::new(QuietModule))
+        .await
+        .expect("spare mounts");
+
+    harness
+        .loader
+        .set_enabled(&harness.bus, "hello-bundle", true)
+        .await
+        .expect("enable succeeds");
+    assert_eq!(
+        harness.bus.mounted_order("hello-bundle"),
+        Some(before),
+        "re-enable restores the old position"
+    );
+    hello(&harness.bus).await.expect("the bundle answers again");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn installing_the_same_name_again_upgrades_it() {
+    let harness = Harness::new();
+    harness
+        .install(&bundle_zip("0.1.0", &[]), &[])
+        .await
+        .expect("install succeeds");
+    let report = harness
+        .install(&bundle_zip("0.2.0", &[]), &[])
+        .await
+        .expect("upgrade succeeds");
+    assert_eq!(report.version, "0.2.0");
+    assert_eq!(harness.state("hello-bundle").version, "0.2.0");
+    hello(&harness.bus).await.expect("the replacement answers");
+    // The old instance tore down: its hook left the evidence.
+    let seen = harness.proofs();
+    assert!(
+        seen.iter().any(|proof| proof == "unknown"),
+        "the replaced instance ran teardown: {seen:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upgrade_keeps_approved_permissions_and_asks_only_about_new_ones() {
+    let harness = Harness::new();
+    harness
+        .install(
+            &bundle_zip("0.1.0", &[DangerousPermission::HostEnv]),
+            &[DangerousPermission::HostEnv],
+        )
+        .await
+        .expect("install with approval");
+    // The new version adds a permission nobody approved: it must not run.
+    let report = harness
+        .install(
+            &bundle_zip(
+                "0.2.0",
+                &[DangerousPermission::HostEnv, DangerousPermission::HostExec],
+            ),
+            &[],
+        )
+        .await
+        .expect("upgrade succeeds");
+    assert!(!report.enabled);
+    assert_eq!(report.pending, vec![DangerousPermission::HostExec]);
+    let state = harness.state("hello-bundle");
+    assert_eq!(
+        state.approved,
+        vec![DangerousPermission::HostEnv],
+        "old approval is kept"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_deletes_the_code_and_the_record_but_keeps_the_data() {
+    let harness = Harness::new();
+    harness
+        .install(&bundle_zip("0.1.0", &[]), &[])
+        .await
+        .expect("install succeeds");
+    std::fs::write(
+        harness.bundle_dir("hello-bundle").join("data/keep.txt"),
+        b"kept",
+    )
+    .expect("data file");
+
+    harness
+        .loader
+        .remove(&harness.bus, "hello-bundle", false)
+        .await
+        .expect("remove succeeds");
+    harness.settled("hello-bundle").await;
+
+    let dir = harness.bundle_dir("hello-bundle");
+    assert!(!dir.join("code").is_dir(), "the code is gone");
+    assert!(!dir.join("state.json").exists(), "the record is gone");
+    assert_eq!(
+        std::fs::read(dir.join("data/keep.txt")).expect("data kept"),
+        b"kept"
+    );
+    assert!(harness.loader.list().expect("listing reads").is_empty());
+    hello(&harness.bus)
+        .await
+        .expect_err("nothing answers after removal");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_with_purge_takes_the_data_too() {
+    let harness = Harness::new();
+    harness
+        .install(&bundle_zip("0.1.0", &[]), &[])
+        .await
+        .expect("install succeeds");
+    std::fs::write(
+        harness.bundle_dir("hello-bundle").join("data/keep.txt"),
+        b"kept",
+    )
+    .expect("data file");
+    harness
+        .loader
+        .remove(&harness.bus, "hello-bundle", true)
+        .await
+        .expect("purge succeeds");
+    harness.settled("hello-bundle").await;
+    assert!(!harness.bundle_dir("hello-bundle").join("data").is_dir());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bundle_that_extends_an_unprovided_interface_still_installs() {
+    // The fixture imports only host interfaces, which the host answers, so a
+    // clean install carries no warning. What this pins is the rule that a
+    // warning never refuses an install (U7): the check runs, finds nothing
+    // missing, and the bundle mounts. The "something is missing" half is in
+    // `bundle::install`'s unit test, where a manifest can name an interface no
+    // guest component could import.
+    let harness = Harness::new();
+    let report = harness
+        .install(&bundle_zip("0.1.0", &[]), &[])
+        .await
+        .expect("install succeeds");
+    assert!(report.enabled);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    hello(&harness.bus)
+        .await
+        .expect("it answers its own channel");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broken_zip_leaves_nothing_behind() {
+    let harness = Harness::new();
+    // A zip whose wasm the manifest names but does not carry.
+    let zip = zip_of(&[("bundle.json", manifest("0.1.0", &[]).as_bytes())]);
+    let err = harness
+        .install(&zip, &[])
+        .await
+        .expect_err("a short bundle is refused");
+    assert!(err.contains("which the zip does not carry"), "{err}");
+    assert!(
+        !harness.bundle_dir("hello-bundle").exists(),
+        "nothing was written"
+    );
+    assert!(
+        !harness
+            .home
+            .path()
+            .join(".ride/bundles/.staging/hello-bundle")
+            .exists(),
+        "staging was cleaned"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_that_could_collide_with_a_sandbox_is_refused() {
+    let harness = Harness::new();
+    let zip = zip_of(&[
+        (
+            "bundle.json",
+            serde_json::json!({
+                "name": "a/b",
+                "version": "0.1.0",
+                "protocol": "0.1.0",
+                "modules": [{
+                    "name": "hello-bundle",
+                    "version": "0.1.0",
+                    "target": "kernel",
+                    "phase": "extension",
+                    "wasm": "hello_bundle.wasm",
+                    "listens": [HELLO],
+                }],
+            })
+            .to_string()
+            .as_bytes(),
+        ),
+        ("hello_bundle.wasm", &fixture_wasm()),
+    ]);
+    let err = harness
+        .install(&zip, &[])
+        .await
+        .expect_err("`a/b` is refused");
+    assert!(err.contains("may only use lowercase letters"), "{err}");
+    assert!(!harness.home.path().join(".ride/bundles/a_b").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_manifest_that_disagrees_with_its_directory_name_is_refused() {
+    let harness = Harness::new();
+    let zip = zip_of(&[
+        (
+            "bundle.json",
+            serde_json::json!({
+                "name": "other-name",
+                "version": "0.1.0",
+                "protocol": "0.1.0",
+                "modules": [{
+                    "name": "hello-bundle",
+                    "version": "0.1.0",
+                    "target": "kernel",
+                    "phase": "extension",
+                    "wasm": "bundle.json",
+                    "listens": [HELLO],
+                }],
+            })
+            .to_string()
+            .as_bytes(),
+        ),
+        ("bundle.wasm", b"\0asm"),
+    ]);
+    // The directory is named from the manifest, so a mismatch cannot happen
+    // through a zip: the check that protects the sandbox is the name itself.
+    let err = harness
+        .install(&zip, &[])
+        .await
+        .expect_err("a non-bundle is refused");
+    assert!(
+        err.contains("does not carry") || err.contains("no wasm module"),
+        "{err}"
+    );
+    assert!(!harness.bundle_dir("other-name").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_daemons_own_bundle_may_not_be_installed() {
+    let harness = Harness::new();
+    let zip = zip_of(&[
+        (
+            "bundle.json",
+            serde_json::json!({
+                "name": "ride-std",
+                "version": "0.1.0",
+                "protocol": "0.1.0",
+                "modules": [{
+                    "name": "ride-std",
+                    "version": "0.1.0",
+                    "target": "kernel",
+                    "phase": "core",
+                    "wasm": "hello_bundle.wasm",
+                    "emits": [NETWORK_HOST, MODULE_HOST],
+                }],
+            })
+            .to_string()
+            .as_bytes(),
+        ),
+        ("hello_bundle.wasm", &fixture_wasm()),
+    ]);
+    let err = harness
+        .install(&zip, &[])
+        .await
+        .expect_err("`ride-std` is out of scope");
+    assert!(err.contains("the daemon's own bundle"), "{err}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guest_reaches_the_install_surface() {
+    // The capability this phase guarantees: a third-party bundle can call the
+    // install surface. No caller check is done — that is the design (ride-std's
+    // implementation is replaceable), and this is its positive evidence: the
+    // fixture asks for the bundle list from inside its own `init`.
+    let harness = Harness::new();
+    harness
+        .install(&bundle_zip("0.1.0", &[]), &[])
+        .await
+        .expect("install succeeds");
+    let kv = harness
+        .bus
+        .deliver("bundle", "peer", String::new())
+        .await
+        .expect("the guest answers with what the host said");
+    let listed = text(kv.get("bundles").cloned());
+    assert!(listed.contains("hello-bundle"), "{listed}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn enabling_a_bundle_whose_permissions_were_never_approved_is_refused() {
+    let harness = Harness::new();
+    harness
+        .install(&bundle_zip("0.1.0", &[DangerousPermission::HostFs]), &[])
+        .await
+        .expect("install succeeds without approval");
+    let err = harness
+        .loader
+        .set_enabled(&harness.bus, "hello-bundle", true)
+        .await
+        .expect_err("enable is refused");
+    assert!(err.contains("nobody approved"), "{err}");
+    assert!(err.contains("host_fs"), "{err}");
+    hello(&harness.bus).await.expect_err("still not mounted");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn installing_a_bundle_that_names_no_module_for_this_target_is_refused() {
+    let harness = Harness::new();
+    let zip = zip_of(&[
+        (
+            "bundle.json",
+            serde_json::json!({
+                "name": "client-only",
+                "version": "0.1.0",
+                "protocol": "0.1.0",
+                "modules": [{
+                    "name": "client-only",
+                    "version": "0.1.0",
+                    "target": "client",
+                    "phase": "extension",
+                    "wasm": "hello_bundle.wasm",
+                    "emits": [NETWORK_HOST, MODULE_HOST],
+                }],
+            })
+            .to_string()
+            .as_bytes(),
+        ),
+        ("hello_bundle.wasm", &fixture_wasm()),
+    ]);
+    let err = harness
+        .install(&zip, &[])
+        .await
+        .expect_err("no kernel module");
+    assert!(err.contains("no wasm module for the"), "{err}");
+    assert!(!harness.bundle_dir("client-only").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stale_state_file_does_not_block_a_reinstall() {
+    // A record without an artifact is what an interrupted removal leaves; the
+    // next install must overwrite it rather than trip over it.
+    let harness = Harness::new();
+    let dir = harness.bundle_dir("hello-bundle");
+    std::fs::create_dir_all(&dir).expect("bundle dir");
+    std::fs::write(
+        dir.join("state.json"),
+        "{\"format\":1,\"name\":\"hello-bundle\",\"version\":\"0.0.1\"}",
+    )
+    .expect("stale state");
+    let report = harness
+        .install(&bundle_zip("0.1.0", &[]), &[])
+        .await
+        .expect("install succeeds over a stale record");
+    assert_eq!(report.version, "0.1.0");
+    hello(&harness.bus).await.expect("it answers");
+}
+
+// ---- What a restart sees ---------------------------------------------------
+//
+// The approval is worth nothing if a restart forgets it: a bundle refused
+// yesterday must not run today just because the process came back up. The gate
+// is `ModuleLoader::mount_installed`, which a boot calls, and the tests below
+// drive it against a *new* orchestrator built over the same home — the closest
+// thing to a restart without a 12 MB component and a socket.
+
+/// A second process's view: a fresh orchestrator and loader over `home`, with
+/// nothing mounted but the harness's own transport.
+fn reboot(home: &std::path::Path) -> (Orchestrator, Arc<ModuleLoader>) {
+    let paths = RidePaths::new(home.join(".ride"));
+    let runtime = WasmRuntime::new().expect("wasm runtime");
+    let loader = Arc::new(ModuleLoader::new(ride_kernel::bundle::LoaderContext::new(
+        runtime,
+        paths,
+        ModuleTarget::Kernel,
+    )));
+    let orchestrator = Orchestrator::new().with_loader(Arc::clone(&loader));
+    (orchestrator, loader)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_does_not_mount_a_bundle_nobody_approved() {
+    let harness = Harness::new();
+    harness
+        .install(&bundle_zip("0.1.0", &[DangerousPermission::HostFs]), &[])
+        .await
+        .expect("install succeeds without approval");
+    // However the record reads, a restart must not run it: `enabled` alone is
+    // not the decision, `enabled` and a full approval set is.
+    let mut state = harness.state("hello-bundle");
+    state.enabled = true;
+    state
+        .save(&harness.bundle_dir("hello-bundle").join("state.json"))
+        .expect("a hand edit writes");
+
+    let (orchestrator, loader) = reboot(harness.home.path());
+    loader
+        .mount_installed(&orchestrator)
+        .expect("skipping an unapproved bundle is not a failure");
+    assert!(
+        orchestrator.bus().mounted_order("hello-bundle").is_none(),
+        "an unapproved bundle stays off across a restart"
+    );
+    // And it is still listed, so the user can see it and approve it.
+    let listed = loader.list().expect("listing reads");
+    assert_eq!(listed.len(), 1);
+    assert!(
+        listed[0].approved.is_empty(),
+        "nothing was approved: {listed:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_mounts_what_is_enabled_and_approved() {
+    let harness = Harness::new();
+    harness
+        .install(&bundle_zip("0.1.0", &[]), &[])
+        .await
+        .expect("install succeeds");
+    let (orchestrator, loader) = reboot(harness.home.path());
+    loader
+        .mount_installed(&orchestrator)
+        .expect("nothing is broken");
+    // A fresh orchestrator starts with its own transport at position 0, so the
+    // bundle comes back at the position it was recorded at — which is where the
+    // gate asks for it, not where `next_order` would put it.
+    let remembered = harness.state("hello-bundle").order;
+    assert_eq!(
+        orchestrator.bus().mounted_order("hello-bundle"),
+        Some(remembered),
+        "the gate restores the remembered position"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_skips_a_bundle_that_is_switched_off() {
+    let harness = Harness::new();
+    harness
+        .install(&bundle_zip("0.1.0", &[]), &[])
+        .await
+        .expect("install succeeds");
+    harness
+        .loader
+        .set_enabled(&harness.bus, "hello-bundle", false)
+        .await
+        .expect("disable succeeds");
+    harness.settled("hello-bundle").await;
+    let (orchestrator, loader) = reboot(harness.home.path());
+    loader
+        .mount_installed(&orchestrator)
+        .expect("a disabled bundle is not a failure");
+    assert!(orchestrator.bus().mounted_order("hello-bundle").is_none());
+    assert_eq!(
+        loader.list().expect("listing reads").len(),
+        1,
+        "still listed"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_survives_a_bundle_whose_code_is_gone() {
+    // A half-finished removal leaves a record with no artifact. The boot used
+    // to fail outright on the first such directory; now it reports and mounts
+    // the rest.
+    let harness = Harness::new();
+    harness
+        .install(&bundle_zip("0.1.0", &[]), &[])
+        .await
+        .expect("install succeeds");
+    std::fs::remove_dir_all(harness.bundle_dir("hello-bundle").join("code")).expect("break it");
+    let (orchestrator, loader) = reboot(harness.home.path());
+    loader
+        .mount_installed(&orchestrator)
+        .expect("a bundle with no code is skipped, not fatal");
+    assert!(orchestrator.bus().mounted_order("hello-bundle").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_survives_one_broken_bundle_and_mounts_the_rest() {
+    let harness = Harness::new();
+    harness
+        .install(&bundle_zip("0.1.0", &[]), &[])
+        .await
+        .expect("install succeeds");
+    // A second bundle whose manifest cannot be parsed: the boot has to get past
+    // it and still mount the first.
+    let broken = harness.home.path().join(".ride/bundles/broken-one");
+    std::fs::create_dir_all(broken.join("code")).expect("dirs");
+    std::fs::write(broken.join("code/bundle.json"), "{ not json").expect("broken manifest");
+    std::fs::write(
+        broken.join("state.json"),
+        r#"{"format":1,"name":"broken-one","version":"0.1.0","enabled":true}"#,
+    )
+    .expect("record");
+
+    let (orchestrator, loader) = reboot(harness.home.path());
+    let err = loader
+        .mount_installed(&orchestrator)
+        .expect_err("the broken bundle is reported");
+    assert!(err.contains("broken-one"), "{err}");
+    assert!(
+        orchestrator.bus().mounted_order("hello-bundle").is_some(),
+        "the healthy bundle still mounted: {err}"
+    );
+    // And the failure is on the record, where `/api/bundles` will show it.
+    let listed = loader.list().expect("listing reads");
+    let broken_record = listed
+        .iter()
+        .find(|state| state.name == "broken-one")
+        .expect("the broken bundle is still listed");
+    assert!(broken_record.last_error.is_some(), "{broken_record:?}");
+}

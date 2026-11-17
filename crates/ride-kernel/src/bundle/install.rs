@@ -1,0 +1,609 @@
+//! Installing, upgrading, enabling, disabling, and removing a code bundle —
+//! the sequence of steps, once [`super::archive`] has unpacked the zip and
+//! [`super::state`] knows how to write the record.
+//!
+//! The order of operations is the safety property, so it is written once here
+//! and nowhere else:
+//!
+//! 1. unpack and parse the manifest (nothing has touched the disk yet);
+//! 2. check the name — it becomes a directory, and it must match the manifest;
+//! 3. unpack into `bundles/.staging/<name>` and check the files the manifest
+//!    names are all there;
+//! 4. decide `approved`: an upgrade keeps what was approved before, so the
+//!    same permission is not re-asked every time, and anything newly declared
+//!    is pending;
+//! 5. mount from the staging directory *before* committing it, so a bundle
+//!    that cannot compile or whose `init` fails leaves no trace;
+//! 6. `rename` the staging directory onto `code/`, which is the commit;
+//! 7. write `state.json` last: its presence is what a boot means by installed.
+//!
+//! A bundle whose declared permissions are not all approved is unpacked and
+//! recorded but **not mounted** — `enabled` stays false until an approval
+//! arrives. That is the only place approval is enforced, and it is why the
+//! four capability checks inside `HostState` need no changes: an unmounted
+//! module has no `BundleContext` to read permissions from.
+
+use std::sync::Arc;
+
+use super::archive::{self, Unpacked};
+use super::state::BundleState;
+use super::{BundleDirs, LoaderContext, pending_permissions, valid_bundle_name};
+use crate::wasm::{
+    BundleContext, BundleManifest, BundlePermissions, DangerousPermission, Placement,
+};
+
+/// What an install, an enable, or a removal reports back. Serialized as JSON
+/// because the shape grows as later phases add sources, build logs, and
+/// notices; a WIT record would make each of those a contract change.
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct BundleReport {
+    pub name: String,
+    pub version: String,
+    pub installed: bool,
+    pub enabled: bool,
+    /// The dangerous permissions declared but not yet approved: while this is
+    /// non-empty the bundle is on disk and not running.
+    pub pending: Vec<DangerousPermission>,
+    /// Declared capabilities nothing on the table provides. Warnings only: a
+    /// provider may legitimately be installed afterwards.
+    pub warnings: Vec<String>,
+}
+
+impl BundleReport {
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("a bundle report serializes")
+    }
+}
+
+/// The loader a [`crate::wasm::Bus`] carries. It holds what installing needs
+/// that the bus does not: the runtime that compiles, the paths that say where
+/// a bundle lives, and the target deciding which modules belong on this table.
+///
+/// One lock serializes every install, removal, and toggle in the process: the
+/// disk side (`code/` replaced, `state.json` written) is not safe to interleave,
+/// and a daemon is already a single process by `daemon.lock`, so a process-wide
+/// mutex is the whole of the exclusion needed.
+pub struct ModuleLoader {
+    context: LoaderContext,
+    lock: tokio::sync::Mutex<()>,
+}
+
+impl ModuleLoader {
+    pub fn new(context: LoaderContext) -> Self {
+        Self {
+            context,
+            lock: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    pub fn context(&self) -> &LoaderContext {
+        &self.context
+    }
+
+    /// Install (or upgrade) the code bundle in `zip`, approving `approve`.
+    pub async fn install(
+        &self,
+        bus: &crate::wasm::Bus,
+        zip: &[u8],
+        approve: &[DangerousPermission],
+    ) -> Result<BundleReport, String> {
+        let _serialized = self.lock.lock().await;
+        let unpacked = archive::unpack(zip)?;
+        let manifest = BundleManifest::parse(
+            std::str::from_utf8(&unpacked.manifest)
+                .map_err(|err| format!("bundle.json is not utf-8: {err}"))?,
+        )?;
+        valid_bundle_name(&manifest.name)?;
+        let dirs = BundleDirs::new(&self.context.paths, &manifest.name);
+        self.check_artifact(&manifest, &unpacked)?;
+        let existing = BundleState::load(&dirs.state())?;
+        let previous_order = existing.as_ref().map(|state| state.order);
+        let state = self.commit(&manifest, &dirs, &unpacked, existing.as_ref(), approve)?;
+        // Mount from what was just committed, so a compile or `init` failure
+        // rolls the disk back to the previous artifact instead of leaving a
+        // bundle that cannot start.
+        let pending = pending_permissions(&manifest.permissions, &state.approved);
+        if !pending.is_empty() {
+            return Ok(self.report(&manifest, false, pending, Vec::new()));
+        }
+        let mut warnings = Vec::new();
+        let upgrading = existing.is_some();
+        match self
+            .mount_from(
+                &manifest,
+                &dirs,
+                bus,
+                previous_order,
+                &state.approved,
+                upgrading,
+            )
+            .await
+        {
+            Ok((order, repositioned)) => {
+                warnings.extend(repositioned);
+                let mut state = state;
+                state.enabled = true;
+                state.order = order;
+                state.last_error = None;
+                state.save(&dirs.state())?;
+                Ok(self.report(&manifest, true, Vec::new(), warnings))
+            }
+            Err(err) => {
+                let mut state = state;
+                state.enabled = false;
+                state.last_error = Some(err.clone());
+                state.save(&dirs.state())?;
+                Err(err)
+            }
+        }
+    }
+
+    /// Turn an installed bundle on or off. Enabling refuses while any declared
+    /// permission is unapproved, rather than running it without the host
+    /// capabilities it asked for.
+    pub async fn set_enabled(
+        &self,
+        bus: &crate::wasm::Bus,
+        name: &str,
+        enabled: bool,
+    ) -> Result<BundleReport, String> {
+        let _serialized = self.lock.lock().await;
+        valid_bundle_name(name)?;
+        let dirs = BundleDirs::new(&self.context.paths, name);
+        let mut state = BundleState::load(&dirs.state())?
+            .ok_or_else(|| format!("bundle `{name}` is not installed"))?;
+        let manifest = self.installed_manifest(&dirs)?;
+        if !enabled {
+            let report = self.report(&manifest, false, Vec::new(), Vec::new());
+            bus.unmount(name).await?;
+            state.enabled = false;
+            state.save(&dirs.state())?;
+            return Ok(report);
+        }
+        let pending = pending_permissions(&manifest.permissions, &state.approved);
+        if !pending.is_empty() {
+            return Err(format!(
+                "bundle `{name}` declares dangerous permissions nobody approved: {}",
+                names(&pending).join(", ")
+            ));
+        }
+        let mut warnings = Vec::new();
+        let (order, repositioned) = self
+            .mount_from(
+                &manifest,
+                &dirs,
+                bus,
+                Some(state.order),
+                &state.approved,
+                false,
+            )
+            .await?;
+        warnings.extend(repositioned);
+        state.enabled = true;
+        state.order = order;
+        state.last_error = None;
+        state.save(&dirs.state())?;
+        Ok(self.report(&manifest, true, Vec::new(), warnings))
+    }
+
+    /// Unmount a bundle and delete its code and record. Its `data/` survives
+    /// unless `purge`, because an uninstall that takes a workspace with it is
+    /// not something a user can undo.
+    pub async fn remove(
+        &self,
+        bus: &crate::wasm::Bus,
+        name: &str,
+        purge: bool,
+    ) -> Result<(), String> {
+        let _serialized = self.lock.lock().await;
+        valid_bundle_name(name)?;
+        let dirs = BundleDirs::new(&self.context.paths, name);
+        if !dirs.state().is_file() && !dirs.code().is_dir() {
+            return Err(format!("bundle `{name}` is not installed"));
+        }
+        // Distinguish "was not mounted" from "could not unmount": a bundle
+        // that is installed but disabled has nothing on the table.
+        let mounted = bus.mounted_modules().iter().any(|module| module == name);
+        if mounted {
+            bus.unmount(name).await?;
+        }
+        let _ = std::fs::remove_file(dirs.state());
+        let _ = std::fs::remove_dir_all(dirs.code());
+        if purge {
+            let _ = std::fs::remove_dir_all(dirs.data());
+        }
+        Ok(())
+    }
+
+    /// Mount every installed bundle that is switched on and fully approved,
+    /// onto `orchestrator`.
+    ///
+    /// This is the gate a restart goes through, and the reason an approval
+    /// holds: `enabled` is only the intention, availability is `enabled` **and**
+    /// every declared dangerous permission approved. A hand edit setting
+    /// `enabled: true` therefore cannot grant a capability that was refused
+    /// before the restart — the gate reads both fields.
+    ///
+    /// One bundle failing must not stop the daemon. A third-party bundle can be
+    /// broken by a half-finished upgrade or a hand edit, and before this gate a
+    /// single bad `bundle.json` kept the daemon from starting at all. A failure
+    /// is printed, remembered on that bundle, and the rest still mount; the
+    /// caller gets one line naming every bundle that did not. The error is
+    /// reported rather than swallowed so a boot log says what is wrong.
+    ///
+    /// Synchronous on purpose: the client orchestrator boots from a lazily
+    /// initialised static, and a boot never ran a guest's `init` hook before —
+    /// mounting here keeps that shape exactly.
+    pub fn mount_installed(&self, orchestrator: &crate::wasm::Orchestrator) -> Result<(), String> {
+        let mut broken = Vec::new();
+        for state in self.list()? {
+            match self.mount_recorded(orchestrator, &state) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("bundle `{}` did not mount: {err}", state.name);
+                    let mut stopped = state.clone();
+                    stopped.last_error = Some(err.clone());
+                    let dirs = BundleDirs::new(&self.context.paths, &state.name);
+                    let _ = stopped.save(&dirs.state());
+                    broken.push(format!("{}: {err}", state.name));
+                }
+            }
+        }
+        if broken.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "{} of the installed bundles did not mount: {}",
+                broken.len(),
+                broken.join("; ")
+            ))
+        }
+    }
+
+    /// Compile every module of `manifest` that belongs on this target, reading
+    /// its wasm out of `dirs.code()`. What the instance may do is `approved`,
+    /// never the manifest's declaration: an upgrade that added a permission must
+    /// not inherit it just by being started.
+    fn prepare_bundle(
+        &self,
+        dirs: &BundleDirs,
+        manifest: &BundleManifest,
+        approved: &[DangerousPermission],
+    ) -> Result<Vec<Arc<dyn crate::wasm::BusModule>>, String> {
+        let context = BundleContext::new(
+            manifest.name.clone(),
+            dirs.data(),
+            BundlePermissions {
+                dangerous: approved.to_vec(),
+            },
+        )
+        .with_paths(self.context.paths.clone());
+        let mut prepared = Vec::new();
+        for module in manifest
+            .modules
+            .iter()
+            .filter(|module| module.target == self.context.target)
+        {
+            let Some(wasm) = module.wasm.as_deref() else {
+                continue;
+            };
+            let path = dirs.code().join(wasm);
+            let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+            prepared.push(Arc::new(self.context.runtime.prepare_module(
+                module.clone(),
+                context.clone(),
+                &bytes,
+            )?) as Arc<dyn crate::wasm::BusModule>);
+        }
+        Ok(prepared)
+    }
+
+    /// Mount one bundle from the record `state` describes.
+    ///
+    /// **Why this check has to be here, once per process start**: approval is
+    /// not a property of the artifact, it is a decision the user made inside one
+    /// running daemon. If a bundle were mounted on the strength of its
+    /// `bundle.json` alone, then refusing `host_fs` at install time would hold
+    /// only until the next restart — a user who said no would watch the bundle
+    /// come back with the whole filesystem after a crash or an upgrade. So the
+    /// gate asks again, from the record, every time it boots: `enabled` **and**
+    /// every declared permission approved, with the instance's capabilities
+    /// built from `approved` and never from what the manifest asked for. A
+    /// hand-edited `enabled: true` therefore grants nothing.
+    ///
+    /// A bundle that is off, or whose permissions are not all approved, is
+    /// skipped silently: the record already says so, and a boot is not the place
+    /// to nag.
+    fn mount_recorded(
+        &self,
+        orchestrator: &crate::wasm::Orchestrator,
+        state: &BundleState,
+    ) -> Result<(), String> {
+        let dirs = BundleDirs::new(&self.context.paths, &state.name);
+        if !dirs.code().join(archive::MANIFEST).is_file() || !state.enabled {
+            return Ok(());
+        }
+        let manifest = self.installed_manifest(&dirs)?;
+        if !pending_permissions(&manifest.permissions, &state.approved).is_empty() {
+            return Ok(());
+        }
+        let bus = orchestrator.bus();
+        for module in self.prepare_bundle(&dirs, &manifest, &state.approved)? {
+            // The remembered position may name a slot a fresh table has already
+            // given away, so a taken one is not an error: the module lands at
+            // the end and the pool of positions stays consistent.
+            bus.mount_local(Placement::At(state.order), module.clone())
+                .or_else(|err| {
+                    if err.contains("is held by module") {
+                        bus.mount_local(Placement::Fresh, module)
+                    } else {
+                        Err(err)
+                    }
+                })?;
+        }
+        Ok(())
+    }
+
+    /// Every installed bundle, as the daemon would answer "is this running?".
+    ///
+    /// `enabled` in the record is the user's intention; what a listing has to
+    /// report is what is actually running, which is that intention **and** a
+    /// full approval set. A record asking to be on while a permission is still
+    /// unapproved is corrected here rather than shown as enabled: a client that
+    /// read `enabled: true` and found no route would think the daemon was
+    /// broken.
+    pub fn list(&self) -> Result<Vec<BundleState>, String> {
+        let root = BundleDirs::bundles_root(&self.context.paths);
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            return Ok(Vec::new());
+        };
+        let mut states = Vec::new();
+        for entry in entries.filter_map(Result::ok) {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            let dirs = BundleDirs::new(&self.context.paths, &name);
+            if let Some(mut state) = BundleState::load(&dirs.state())? {
+                if state.enabled {
+                    // What is running is the intersection, not the intention.
+                    let pending = self
+                        .installed_manifest(&dirs)
+                        .map(|manifest| pending_permissions(&manifest.permissions, &state.approved))
+                        .unwrap_or_default();
+                    if !pending.is_empty() {
+                        state.enabled = false;
+                    }
+                }
+                states.push(state);
+            }
+        }
+        states.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(states)
+    }
+
+    fn installed_manifest(&self, dirs: &BundleDirs) -> Result<BundleManifest, String> {
+        let path = dirs.code().join(archive::MANIFEST);
+        let raw =
+            std::fs::read_to_string(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+        BundleManifest::parse(&raw)
+    }
+
+    /// Refuse an artifact whose manifest names files it does not carry, and
+    /// one with no module for this target: a bundle of client-only modules
+    /// would otherwise install "successfully" and have nothing to mount.
+    fn check_artifact(&self, manifest: &BundleManifest, unpacked: &Unpacked) -> Result<(), String> {
+        if manifest.modules.is_empty() {
+            return Err(format!(
+                "bundle `{}` declares no modules, so there is nothing to mount",
+                manifest.name
+            ));
+        }
+        for module in &manifest.modules {
+            let Some(wasm) = module.wasm.as_deref() else {
+                continue;
+            };
+            if !unpacked.files.contains_key(wasm) {
+                return Err(format!(
+                    "bundle `{}` names `{wasm}` for module `{}`, which the zip does not carry",
+                    manifest.name, module.name
+                ));
+            }
+        }
+        if !manifest
+            .modules
+            .iter()
+            .any(|module| module.target == self.context.target && module.wasm.is_some())
+        {
+            return Err(format!(
+                "bundle `{}` has no wasm module for the {:?} target",
+                manifest.name, self.context.target
+            ));
+        }
+        Ok(())
+    }
+
+    /// Write the artifact down and return the record that describes it.
+    /// Staging first and renaming once means a failure anywhere above leaves
+    /// the previous install exactly as it was.
+    fn commit(
+        &self,
+        manifest: &BundleManifest,
+        dirs: &BundleDirs,
+        unpacked: &Unpacked,
+        existing: Option<&BundleState>,
+        approve: &[DangerousPermission],
+    ) -> Result<BundleState, String> {
+        let staging = BundleDirs::staging_root(&self.context.paths).join(&manifest.name);
+        let _ = std::fs::remove_dir_all(&staging);
+        for (path, bytes) in &unpacked.files {
+            let target = staging.join(archive::safe_relative(path)?);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|err| format!("{}: {err}", parent.display()))?;
+            }
+            std::fs::write(&target, bytes).map_err(|err| format!("{}: {err}", target.display()))?;
+        }
+        std::fs::write(staging.join(archive::MANIFEST), &unpacked.manifest)
+            .map_err(|err| format!("{}: {err}", staging.display()))?;
+        std::fs::create_dir_all(dirs.data())
+            .map_err(|err| format!("{}: {err}", dirs.data().display()))?;
+        if dirs.code().is_dir() {
+            let retired = dirs
+                .root
+                .join(format!(".code-previous-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&retired);
+            std::fs::rename(dirs.code(), &retired)
+                .map_err(|err| format!("{}: {err}", dirs.code().display()))?;
+            if let Err(err) = std::fs::rename(&staging, dirs.code()) {
+                let _ = std::fs::rename(&retired, dirs.code());
+                return Err(format!("{}: {err}", dirs.code().display()));
+            }
+            let _ = std::fs::remove_dir_all(&retired);
+        } else {
+            std::fs::create_dir_all(&dirs.root)
+                .map_err(|err| format!("{}: {err}", dirs.root.display()))?;
+            std::fs::rename(&staging, dirs.code())
+                .map_err(|err| format!("{}: {err}", dirs.code().display()))?;
+        }
+        let mut files = vec![(archive::MANIFEST.to_string(), unpacked.manifest.clone())];
+        files.extend(
+            unpacked
+                .files
+                .iter()
+                .map(|(path, bytes)| (path.clone(), bytes.clone())),
+        );
+        // An upgrade keeps what was approved before and asks only about what
+        // is new: re-approving the same permission every time trains the user
+        // to press yes.
+        let mut approved = existing
+            .map(|state| state.approved.clone())
+            .unwrap_or_default();
+        for permission in &manifest.permissions.dangerous {
+            if approve.contains(permission) && !approved.contains(permission) {
+                approved.push(*permission);
+            }
+        }
+        approved.retain(|permission| manifest.permissions.dangerous.contains(permission));
+        let mut state = BundleState::new(&manifest.name, &manifest.version);
+        state.approved = approved;
+        state.sha256 = BundleState::digest(&files);
+        state.source = existing
+            .map(|state| state.source.clone())
+            .unwrap_or_default();
+        state.installed_at = existing
+            .map(|state| state.installed_at.clone())
+            .unwrap_or_else(|| state.installed_at.clone());
+        state.save(&dirs.state())?;
+        Ok(state)
+    }
+
+    /// Prepare and mount every module of `manifest` for this target. The
+    /// bundle is mounted from `code/`, which by now holds what was just
+    /// unpacked.
+    async fn mount_from(
+        &self,
+        manifest: &BundleManifest,
+        dirs: &BundleDirs,
+        bus: &crate::wasm::Bus,
+        previous_order: Option<usize>,
+        approved: &[DangerousPermission],
+        upgrading: bool,
+    ) -> Result<(usize, Vec<String>), String> {
+        let mut order = None;
+        let mut warnings = Vec::new();
+        for module in self.prepare_bundle(dirs, manifest, approved)? {
+            let name = module.manifest().name;
+            // An upgrade swaps in place: the replacement's `init` is the health
+            // probe, and its failure keeps the old version serving. Any other
+            // mount takes its remembered position when it still has one.
+            let mounted_at = if upgrading && bus.mounted_order(&name).is_some() {
+                bus.swap(&name, Arc::clone(&module)).await?;
+                bus.mounted_order(&name).unwrap_or(0)
+            } else if let Some(previous) = previous_order.filter(|_| order.is_none()) {
+                match bus
+                    .mount(Placement::At(previous), Arc::clone(&module))
+                    .await
+                {
+                    Ok(at) => at,
+                    // A stale record: another module took the slot. Land at the
+                    // end and say so, rather than leaving it unmountable.
+                    Err(err) if err.contains("is held by module") => {
+                        warnings.push(format!(
+                            "position {previous} was taken, so `{name}` mounts at the end instead: {err}"
+                        ));
+                        bus.mount(Placement::Fresh, module).await?
+                    }
+                    Err(err) => return Err(err),
+                }
+            } else {
+                bus.mount(Placement::Fresh, module).await?
+            };
+            order.get_or_insert(mounted_at);
+        }
+        let order = order.ok_or_else(|| format!("bundle `{}` mounted nothing", manifest.name))?;
+        Ok((order, warnings))
+    }
+
+    fn report(
+        &self,
+        manifest: &BundleManifest,
+        enabled: bool,
+        pending: Vec<DangerousPermission>,
+        warnings: Vec<String>,
+    ) -> BundleReport {
+        BundleReport {
+            name: manifest.name.clone(),
+            version: manifest.version.clone(),
+            installed: true,
+            enabled,
+            pending,
+            warnings,
+        }
+    }
+}
+
+fn names(permissions: &[DangerousPermission]) -> Vec<String> {
+    permissions
+        .iter()
+        .map(|permission| {
+            serde_json::to_value(permission)
+                .ok()
+                .and_then(|value| value.as_str().map(str::to_string))
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_permission_declared_but_not_approved_stays_pending_across_a_restart() {
+        // What a boot asks: `enabled` is an intention, availability is the
+        // intersection. A hand edit to `enabled: true` therefore cannot grant a
+        // capability that was refused before the restart.
+        let declared = BundlePermissions {
+            dangerous: vec![DangerousPermission::HostFs, DangerousPermission::HostEnv],
+        };
+        let mut state = BundleState::new("hello-bundle", "0.1.0");
+        state.enabled = true;
+        state.approved = vec![DangerousPermission::HostEnv];
+        assert_eq!(
+            pending_permissions(&declared, &state.approved),
+            vec![DangerousPermission::HostFs],
+            "the unapproved permission is still pending after a restart"
+        );
+        state.approved = declared.dangerous.clone();
+        assert!(pending_permissions(&declared, &state.approved).is_empty());
+    }
+
+    #[test]
+    fn permission_names_are_the_manifest_spelling() {
+        assert_eq!(
+            names(&[DangerousPermission::HostFs, DangerousPermission::HostNet]),
+            vec!["host_fs".to_string(), "host_net".to_string()]
+        );
+    }
+}

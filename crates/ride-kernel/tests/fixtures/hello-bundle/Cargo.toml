@@ -1,0 +1,16 @@
+# A real code bundle: a manifest, one wasm module with a channel, and the
+# lifecycle hooks the install surface probes. Separate package so the
+# workspace does not build it; compiled for wasm32-wasip2 on demand by tests.
+[package]
+name = "hello-bundle"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.63", features = ["async-spawn", "futures-stream", "inter-task-wakeup"] }
+
+[workspace]
