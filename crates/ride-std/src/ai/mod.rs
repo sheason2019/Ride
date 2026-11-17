@@ -46,8 +46,14 @@ impl ProviderModule for AiProvider {
         let model = model.clone();
         let session = session.to_string();
         Box::pin(async_stream::try_stream! {
+            if std::env::var_os("RIDE_LIFE_LOG").is_some() {
+                eprintln!("ai stream: begin");
+            }
             let protocol = Protocol::new(&endpoint);
             let (url, headers, body) = protocol.http_spec(&model, &session, &prompts, &tools);
+            if std::env::var_os("RIDE_LIFE_LOG").is_some() {
+                eprintln!("ai stream: spec ready, calling onion");
+            }
             let patched = crate::onion::provider_request(
                 crate::ride::std::context::ProviderRequestContext {
                     state: Vec::new(),
@@ -61,10 +67,16 @@ impl ProviderModule for AiProvider {
             .map_err(|err| -> Box<dyn Error + Send + Sync> { Box::new(ProviderError::Transport(err.message)) })?;
             let body = serde_json::from_str(&patched.body_json)
                 .map_err(|err| -> Box<dyn Error + Send + Sync> { Box::new(ProviderError::Transport(err.to_string())) })?;
+            if std::env::var_os("RIDE_LIFE_LOG").is_some() {
+                eprintln!("ai stream: onion done, sending");
+            }
             let req = HttpSseRequest { url: patched.url, headers: patched.headers, body };
             let mut sse = wasi_http::sse_stream(req);
             let mut calls = ToolCalls::default();
             while let Some(data) = sse.next().await {
+                if std::env::var_os("RIDE_LIFE_LOG").is_some() {
+                    eprintln!("ai sse frame: {:?}", data.as_ref().map(|d| d.chars().take(60).collect::<String>()));
+                }
                 let data = data.map_err(|e| -> Box<dyn Error + Send + Sync> {
                     Box::new(ProviderError::Transport(e))
                 })?;

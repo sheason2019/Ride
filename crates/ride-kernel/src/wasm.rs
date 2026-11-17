@@ -857,8 +857,12 @@ pub const MODULE_LIFECYCLE_IFACE: &str = "ride:kernel/ride-module-guest@0.1.0";
 /// store is aborted anyway.
 pub const DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// How long a retiring instance's `teardown` hook gets before the abort.
-pub const TEARDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long a retiring instance's `teardown` hook gets before the abort. The
+/// budget is the drain's own: what it waits for is not actor-level calls
+/// (those the drain already counted) but the guest's own in-flight work — a
+/// turn an agent is still answering — which only the guest can see and only
+/// `teardown` can wait for, so the hook carries the full allowance.
+pub const TEARDOWN_TIMEOUT: std::time::Duration = DRAIN_TIMEOUT;
 
 /// The context keys a socket frame travels under, the one contract the WIT
 /// interfaces cannot spell out because they carry bytes, not shapes:
@@ -2140,9 +2144,20 @@ mod host {
             let takeover_paths = bundle_ctx
                 .allow_embedded_takeover
                 .then(|| bundle_ctx.paths.clone());
-            let connections =
-                crate::host::ConnectionHub::new(bundle_ctx.client_auth.clone(), takeover_paths);
-            *bus.connections.lock().unwrap_or_else(|e| e.into_inner()) = Some(connections.clone());
+            // The hub belongs to the host, not to one guest instance: a
+            // replacement instantiation must keep the links already
+            // registered on it (a swap replaces the module under live
+            // sockets), so the first hub made is the one every instance
+            // shares. Its uid is the identity the sockets were admitted
+            // under; a fresh hub would strand every registered peer.
+            let connections = bus
+                .connections
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_or_insert_with(|| {
+                    crate::host::ConnectionHub::new(bundle_ctx.client_auth.clone(), takeover_paths)
+                })
+                .clone();
             let mut builder = WasiCtxBuilder::new();
             builder
                 .allow_blocking_current_thread(true)

@@ -337,6 +337,22 @@ impl Session {
                 match serde_json::from_str::<T>(&text) {
                     Ok(val) => yield Ok(val),
                     Err(err) => {
+                        // A goodbye the stream's own type cannot read is still
+                        // a goodbye: a replaced daemon module ends every
+                        // stream it served, and a listing's reader learns it
+                        // here — the frame's shape is the listing's, but the
+                        // refusal is the wire's. End so the retrying reopens
+                        // on the successor; the aborted instance cannot end
+                        // this reader itself.
+                        if serde_json::from_str::<serde_json::Value>(&text)
+                            .ok()
+                            .and_then(|frame| {
+                                frame.get("failure")?.get("code")?.as_str().map(str::to_string)
+                            })
+                            .is_some_and(|code| code == "stream_gone")
+                        {
+                            break;
+                        }
                         eprintln!("warning: a socket frame did not read: {err}");
                     }
                 }

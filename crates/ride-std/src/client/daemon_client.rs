@@ -510,6 +510,14 @@ impl State {
             }
             SyncFrame::Error { failure } => {
                 *lock(&state.pending) = None;
+                // A replaced daemon module says goodbye with `stream_gone`:
+                // the conversation is intact on its disk, and the successor
+                // serves it. Ask for the reopen now, from the version this
+                // copy holds — waiting for the stream to end would wait on a
+                // reader the aborted instance can no longer end.
+                if failure.code == "stream_gone" {
+                    state.request_resync_because("the daemon module was replaced");
+                }
                 state.agent_stream_broke(agent_id, ApiError::from(failure));
             }
         }

@@ -139,6 +139,9 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
                 made = next(&mut self.run) => self.made(made).await,
             }
         }
+        if std::env::var_os("RIDE_LIFE_LOG").is_some() {
+            eprintln!("task serve loop ended");
+        }
         self.stop(Status::Interrupted).await;
     }
 
@@ -146,7 +149,21 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
     /// summary it was writing ends cut, as interrupted. Then the tool calls
     /// the history leaves unanswered are answered, but `waiting`: one left
     /// for a result still to come, as a question the user answers does.
-    pub(super) async fn recover(&mut self) -> Result<(), AgentError> {
+    /// Recovers a run the process left, optionally settling it. A reader's
+    /// boot (a stream, a listing during a swap) keeps the writing record as
+    /// it stands: the run belongs to another instance, and settling it here
+    /// would cut a turn that instance is still answering.
+    pub(super) async fn recover_settled(&mut self, settle: bool) -> Result<(), AgentError> {
+        if std::env::var_os("RIDE_LIFE_LOG").is_some() {
+            eprintln!(
+                "task recover: {} entries, writing={} settle={settle}",
+                self.history.len(),
+                self.history.iter().any(|e| e.state == State::Writing)
+            );
+        }
+        if !settle {
+            return Ok(());
+        }
         if let Some(mut cut) = self.history.pop_if(|entry| entry.state == State::Writing) {
             // A thought already going when the process left ends here: left
             // open, its clock would walk on with no run behind it.
@@ -201,6 +218,9 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
                 let _ = reply.send(self.send(ask, as_id, notification));
             }
             Command::Interrupt(reply) => {
+                if std::env::var_os("RIDE_LIFE_LOG").is_some() {
+                    eprintln!("task interrupt command");
+                }
                 let running = self.run.is_some();
                 if running {
                     self.stop(Status::Interrupted).await;
@@ -228,6 +248,9 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
                     .retain(|queued| !queued.from_inbox || keep.contains(&queued.id));
             }
             Command::Close(reply) => {
+                if std::env::var_os("RIDE_LIFE_LOG").is_some() {
+                    eprintln!("task close command");
+                }
                 self.closed = true;
                 self.stop(Status::Interrupted).await;
                 let _ = reply.send(());
@@ -314,12 +337,21 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
     /// Takes what the run made: one more piece of its step, the step done,
     /// or why the run fails.
     async fn made(&mut self, made: Result<Option<Made<M>>, AgentError>) {
+        if std::env::var_os("RIDE_LIFE_LOG").is_some() {
+            eprintln!(
+                "task made: {:?}",
+                made.as_ref().map(|m| m.as_ref().map(|_| "some"))
+            );
+        }
         let done = match made {
             Ok(Some(made)) => self.take(made).await,
             Ok(None) => self.step_done().await,
             Err(err) => Err(err),
         };
         if let Err(err) = done {
+            if std::env::var_os("RIDE_LIFE_LOG").is_some() {
+                eprintln!("task made failed: {err:?}");
+            }
             self.stop(Status::Failed(err.to_string())).await;
         }
     }
@@ -379,6 +411,9 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
 
     /// Folds `delta` into what is being written, kept from the first one on.
     async fn delta(&mut self, delta: PromptDelta) -> Result<(), AgentError> {
+        if std::env::var_os("RIDE_LIFE_LOG").is_some() {
+            eprintln!("task delta: {delta:?}");
+        }
         if self.run().open.is_none() {
             self.open().await?;
         }
@@ -583,6 +618,9 @@ impl<M: Clone + Send + Sync + 'static> Task<M> {
     /// and so is the rest of what the run leaves; why it stopped is still
     /// noted.
     async fn stop(&mut self, status: Status) {
+        if std::env::var_os("RIDE_LIFE_LOG").is_some() {
+            eprintln!("task stop: {status:?}");
+        }
         let Some(mut run) = self.run.take() else {
             return;
         };

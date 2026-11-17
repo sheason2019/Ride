@@ -266,7 +266,13 @@ pub fn sse_stream(req: HttpSseRequest) -> BoxStream<'static, Result<String, Stri
             drop(body_tx);
             let _ = trailers_tx.write(Ok(None)).await;
         });
+        if std::env::var_os("RIDE_LIFE_LOG").is_some() {
+            eprintln!("sse: sending request");
+        }
         let response = client::send(request).await.map_err(error)?;
+        if std::env::var_os("RIDE_LIFE_LOG").is_some() {
+            eprintln!("sse: response headers arrived");
+        }
         let status = response.get_status_code();
         let (res_tx, res_rx) = crate::wit_future::new::<Result<(), ErrorCode>>(|| Ok(()));
         let (mut body_rx, resp_trailers_rx) = Response::consume_body(response, res_rx);
@@ -287,6 +293,9 @@ pub fn sse_stream(req: HttpSseRequest) -> BoxStream<'static, Result<String, Stri
             let mut pending = Vec::new();
             loop {
                 let (result, chunk) = body_rx.read(Vec::with_capacity(16384)).await;
+                if std::env::var_os("RIDE_LIFE_LOG").is_some() {
+                    eprintln!("sse read: result={result:?} chunk={}", chunk.len());
+                }
                 pending.extend_from_slice(&chunk);
                 while let Some((end, delimiter)) = sse_boundary(&pending) {
                     let event = pending[..end].to_vec();

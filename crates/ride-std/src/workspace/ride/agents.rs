@@ -18,6 +18,17 @@ impl Ride {
     /// Agent `id`, made on its first use, going on from the conversation it
     /// keeps.
     pub async fn agent(&self, id: &str) -> Result<Arc<AgentRuntime>, RideError> {
+        self.agent_open(id, !crate::server::is_reopening()).await
+    }
+
+    /// Agent `id` for a reader: opened without settling a busy state. A
+    /// stream or a listing reads the conversation; it does not own the run,
+    /// and during a swap the run belongs to the retiring instance.
+    pub async fn agent_reading(&self, id: &str) -> Result<Arc<AgentRuntime>, RideError> {
+        self.agent_open(id, false).await
+    }
+
+    async fn agent_open(&self, id: &str, settle: bool) -> Result<Arc<AgentRuntime>, RideError> {
         if let Some(runtime) = self.runtimes.lock().await.get(id) {
             return Ok(runtime.clone());
         }
@@ -28,6 +39,9 @@ impl Ride {
         if let Some(runtime) = self.runtimes.lock().await.get(id) {
             return Ok(runtime.clone());
         }
+        if std::env::var_os("RIDE_LIFE_LOG").is_some() {
+            eprintln!("ride: opening agent {id} settle={settle}");
+        }
         let runtime = AgentRuntime::open(
             id,
             self.store.clone(),
@@ -35,6 +49,7 @@ impl Ride {
             self.tools.clone(),
             self.changes.clone(),
             self.me.clone(),
+            settle,
         )
         .await?;
         let runtime = Arc::new(runtime);

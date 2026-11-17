@@ -42,6 +42,19 @@ impl Drop for HostedDaemonState {
 static STATE: LazyLock<RwLock<Option<Arc<HostedDaemonState>>>> =
     LazyLock::new(|| RwLock::new(None));
 
+/// A lifecycle `init` is rebuilding this instance's workspace: it is a
+/// replacement under probe, and the instance it replaces may still be
+/// answering. Opens made during the rebuild keep the busy states the
+/// documents hold — those runs belong to the old instance until it retires.
+/// A daemon that truly died has no rebuild in progress, so its next open
+/// reads an abandoned run as interrupted, exactly as before.
+static REOPENING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a lifecycle `init` is rebuilding this instance's workspace.
+pub(crate) fn is_reopening() -> bool {
+    REOPENING.load(std::sync::atomic::Ordering::Acquire)
+}
+
 fn daemon_state() -> Result<Arc<HostedDaemonState>, BusError> {
     STATE
         .read()
@@ -170,6 +183,78 @@ pub async fn serve_ws(
         _ => return Err(BusError::not_found("not found")),
     };
     Ok(text_stream)
+}
+
+/// Rebuild the workspace this instance serves, as the lifecycle's `init`
+/// asks: same open as the first, over the disk the last instance left.
+pub(crate) async fn reopen_workspace(init: WorkspaceOpenInit) -> Result<(), BusError> {
+    REOPENING.store(true, std::sync::atomic::Ordering::Release);
+    let out = open_workspace_inner(init).await;
+    REOPENING.store(false, std::sync::atomic::Ordering::Release);
+    out
+}
+
+/// Let the served state go: wait out the turns this instance is still
+/// answering, flush what every opened conversation still owes the disk, say
+/// goodbye on each stream this daemon holds so its reader reopens on the
+/// successor, then drop the state. Called from `teardown`, whose host-side
+/// allowance is the drain's own; a turn that outruns it is cut by the abort,
+/// as an interrupt would be.
+pub(crate) async fn retire() {
+    // A turn the old instance is still answering belongs to it: its words
+    // reach the disk through this instance's own persisting, which only a
+    // live store can do. The host's actor-level drain cannot see a turn —
+    // the call that started one returns long before the turn does — so this
+    // wait is what makes a swap hold still for it.
+    let turns_within = std::time::Duration::from_secs(55);
+    let deadline = std::time::Instant::now() + turns_within;
+    loop {
+        // The workspace is cloned out of the state before the await: a read
+        // guard must not ride an await point, and the map is what says busy.
+        let workspace = STATE
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|state| state.workspace.clone());
+        let busy = match workspace {
+            Some(workspace) => workspace
+                .opened()
+                .await
+                .iter()
+                .any(|agent| agent.status().is_busy()),
+            None => false,
+        };
+        if !busy || std::time::Instant::now() >= deadline {
+            break;
+        }
+        crate::platform::rt::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let state = STATE.write().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(state) = &state {
+        for agent in state.workspace.opened().await {
+            agent.history().persisted().await;
+        }
+    }
+    let held: Vec<Arc<PeerStream>> = STREAMS
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .drain()
+        .map(|(_, stream)| stream)
+        .collect();
+    for stream in held {
+        let (channel, peer) = &stream.key;
+        let goodbye = error_frame(
+            BusError::new(
+                "stream_gone",
+                "the daemon module was replaced; subscribe again",
+            )
+            .with_status(503),
+        );
+        if let Ok(text) = goodbye {
+            crate::network::emit(channel, Some(peer), text).await;
+        }
+    }
+    drop(state);
 }
 
 async fn open_workspace_inner(init: WorkspaceOpenInit) -> Result<(), BusError> {

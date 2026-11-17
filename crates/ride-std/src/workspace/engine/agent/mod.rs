@@ -15,7 +15,12 @@ use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::sync::{oneshot, watch};
 use uuid::Uuid;
 
-pub struct Engine;
+/// The agent engine. `settle_on_boot` says whether a boot settles a run the
+/// document left writing: an owner's boot does (the process that ran it is
+/// gone), a reader's does not (the run belongs to whoever is answering).
+pub struct Engine {
+    pub settle_on_boot: bool,
+}
 
 impl<M: Clone + Send + Sync + 'static> EngineModule<M> for Engine {
     type Handle = Agent<M>;
@@ -30,7 +35,7 @@ impl<M: Clone + Send + Sync + 'static> EngineModule<M> for Engine {
             let (status, statuses) = watch::channel(Status::Idle);
             let (context, contexts) = watch::channel(None);
             let mut task = Task::new(seed, config, module, status, context);
-            task.recover().await?;
+            task.recover_settled(self.settle_on_boot).await?;
             let (commands, asked) = mpsc::unbounded_channel();
             crate::platform::rt::spawn(task.serve(asked));
             Ok(Agent {

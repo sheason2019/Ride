@@ -14,7 +14,8 @@ pub(crate) async fn read_agent_info(
     workspace: &Ride,
     record: agents::Model,
 ) -> Result<AgentInfo, RideError> {
-    let agent = workspace.agent(&record.id).await?;
+    // A listing reads the conversation; it does not own the agent's run.
+    let agent = workspace.agent_reading(&record.id).await?;
     let config = workspace.settings.config();
     let model = record.model.as_deref().and_then(|name| config.model(name));
     let window = model.and_then(|(_, model)| model.context_length);
@@ -39,7 +40,7 @@ pub(crate) async fn handle_get_agent(
     workspace: &Ride,
     id: &str,
 ) -> Result<ServerResponse, ServeError> {
-    let record = workspace.agent(id).await?.record().await?;
+    let record = workspace.agent_reading(id).await?.record().await?;
     Ok(ServerResponse::json(
         200,
         &read_agent_info(workspace, record).await?,
@@ -173,6 +174,9 @@ pub(crate) async fn handle_reload(workspace: &Ride) -> Result<ServerResponse, Se
 pub(crate) async fn ws_changes(
     workspace: Arc<Ride>,
 ) -> Result<BoxStream<'static, String>, ServeError> {
+    if std::env::var_os("RIDE_LIFE_LOG").is_some() {
+        eprintln!("ws_changes: snapshot begin");
+    }
     let changed = heard(workspace.changes.subscribe());
     let first = AgentChange::Snapshot(every_agent(&workspace).await?);
     let changes = changed.filter_map(move |id| {
@@ -186,7 +190,7 @@ pub(crate) async fn ws_changes(
 
 async fn change(workspace: &Ride, id: String) -> Option<AgentChange> {
     let read = async {
-        let record = workspace.agent(&id).await?.record().await?;
+        let record = workspace.agent_reading(&id).await?.record().await?;
         if record.parent_id.is_some() {
             return Ok(None);
         }

@@ -2,6 +2,7 @@
 
 pub mod ai;
 pub mod client;
+pub mod lifecycle;
 pub mod machine;
 pub mod network;
 pub mod onion;

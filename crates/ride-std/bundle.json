@@ -20,6 +20,7 @@
         "ride:kernel/sys@0.1.0",
         "ride:kernel/process@0.1.0",
         "ride:kernel/ride-network-host@0.1.0",
+        "ride:kernel/ride-module-host@0.1.0",
         "ride:std/prompt-ingest@0.1.0",
         "ride:std/turn-prepare@0.1.0",
         "ride:std/provider-request@0.1.0",
@@ -36,7 +37,8 @@
         "ride:std/provider-request@0.1.0",
         "ride:std/tool-catalog@0.1.0",
         "ride:std/tool-execute@0.1.0",
-        "ride:kernel/ride-network-guest@0.1.0"
+        "ride:kernel/ride-network-guest@0.1.0",
+        "ride:kernel/ride-module-guest@0.1.0"
       ],
       "listens": [
         "models",
@@ -57,6 +59,7 @@
         "ride:kernel/sys@0.1.0",
         "ride:kernel/process@0.1.0",
         "ride:kernel/ride-network-host@0.1.0",
+        "ride:kernel/ride-module-host@0.1.0",
         "ride:std/prompt-ingest@0.1.0",
         "ride:std/turn-prepare@0.1.0",
         "ride:std/provider-request@0.1.0",
@@ -73,7 +76,8 @@
         "ride:std/agents@0.1.0",
         "ride:std/settings@0.1.0",
         "ride:std/session-stream@0.1.0",
-        "ride:kernel/ride-network-guest@0.1.0"
+        "ride:kernel/ride-network-guest@0.1.0",
+        "ride:kernel/ride-module-guest@0.1.0"
       ],
       "listens": [
         "models",

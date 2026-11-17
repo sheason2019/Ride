@@ -107,6 +107,10 @@ pub struct AgentRuntime {
 }
 
 impl AgentRuntime {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the open carries what a runtime is made of; a struct would name the same fields"
+    )]
     pub(crate) async fn open(
         id: &str,
         store: Store,
@@ -114,6 +118,7 @@ impl AgentRuntime {
         tools: Offered,
         changes: broadcast::Sender<String>,
         ride: Weak<Ride>,
+        settle: bool,
     ) -> Result<Self, RideError> {
         let home = store
             .agent_home(id)
@@ -140,7 +145,18 @@ impl AgentRuntime {
                 eprintln!("warning: agent {id} config was not kept: {err}");
             }
         }
-        if history.state().is_some_and(|state| state.is_busy())
+        // A busy state belongs to the instance running it. A reader's open
+        // (a stream, a listing) never settles it, and neither does an open
+        // during a lifecycle rebuild: the old instance may still be
+        // answering, and cutting the state here would interrupt its run.
+        if std::env::var_os("RIDE_LIFE_LOG").is_some() {
+            eprintln!(
+                "runtime open {id}: settle={settle} state={:?}",
+                history.state()
+            );
+        }
+        if settle
+            && history.state().is_some_and(|state| state.is_busy())
             && let Err(err) = history.set_state(&Status::Interrupted)
         {
             eprintln!("warning: agent {id} was cut off and its state was not kept: {err}");
@@ -167,7 +183,9 @@ impl AgentRuntime {
         let agent = Kernel::new()
             .with_config(configure.clone())
             .with_module(host)
-            .with_engine(Engine)
+            .with_engine(Engine {
+                settle_on_boot: settle,
+            })
             .start()
             .await?;
         let wanted = wanted(&agent, &history);
