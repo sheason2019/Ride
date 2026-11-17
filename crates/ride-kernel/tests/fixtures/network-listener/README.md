@@ -22,6 +22,9 @@ cd crates/ride-kernel/tests/fixtures/network-listener
 cargo build --release --target wasm32-wasip2
 ```
 
-`wit/kernel.wit` here is a copy of `crates/ride-kernel/wit/kernel.wit`; keep
-them identical. The staleness check compares modification times, so a hand
-copy of the file is picked up on the next test run.
+`wit/kernel.wit` here mirrors `crates/ride-kernel/wit/kernel.wit` interface
+for interface; the one deliberate divergence is the world: this fixture
+exports no `ride-module-guest`, because it is the hookless guest the
+lifecycle tests use to pin backward compatibility. The staleness check
+compares modification times, so a hand copy of the file is picked up on the
+next test run.

@@ -17,3 +17,6 @@ graphify-out/
 # Android build output: the APK is delivered, not committed.
 crates/ride-flutter/android/build/
 *.log
+
+# The lifecycle fixture is an independent crate too: its build output stays out.
+/crates/ride-kernel/tests/fixtures/lifecycle-module/target

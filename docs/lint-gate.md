@@ -168,7 +168,7 @@ jscpd --min-tokens 100 --format rust,dart \
 
 | 文件 | 生产行数 | 说明 |
 |---|---|---|
-| `crates/ride-kernel/src/wasm.rs` | 3170 | wasmtime 宿主 + 全部组件绑定接线，最大债务 |
+| `crates/ride-kernel/src/wasm.rs` | 2983 | wasmtime 宿主 + 组件绑定接线（actor 已拆 `wasm/host/actor.rs`，生命周期在 `lifecycle.rs`） |
 | `crates/ride-std/src/workspace/conversation/conversation.rs` | 1948 | 单个 Loro 文档的全部读写 |
 | `crates/ride-kernel/src/host.rs` | 1644 | daemon 启动、路径、连接管理 |
 | `crates/ride-kernel/src/client.rs` | 1511 | 客户端代理（`KernelClient`/`DaemonClient`） |

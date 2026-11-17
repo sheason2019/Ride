@@ -1,0 +1,16 @@
+# A real WASIp3 module with lifecycle hooks, used by ride-kernel's module
+# table lifecycle tests. Separate package so the workspace does not build it;
+# compiled for wasm32-wasip2 on demand by the tests.
+[package]
+name = "lifecycle-module"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.63", features = ["async-spawn", "futures-stream", "inter-task-wakeup"] }
+
+[workspace]

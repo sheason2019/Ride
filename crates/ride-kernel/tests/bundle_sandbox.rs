@@ -55,7 +55,8 @@ async fn bundle_manifest_shares_one_sandbox_and_grants_only_declared_permissions
         "",
         &[
             ("alpha", r#"["ride:std/workspace-open@0.1.0"]"#),
-            ("beta", r#"["ride:std/workspace-open@0.1.0"]"#),
+            // One core per iface+func: beta answers a different slice.
+            ("beta", r#"["ride:std/prompt-ingest@0.1.0"]"#),
         ],
     );
     write_bundle(

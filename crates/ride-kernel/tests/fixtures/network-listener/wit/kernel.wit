@@ -75,10 +75,40 @@ interface ride-network-guest {
     handle: async func(channel: string, ctx: borrow<context>) -> result<_, string>;
 }
 
+/// Host-side handles to the module table. A `module` names one mounted
+/// instance; a `bundle` names the package it arrived in. Both are read-only
+/// in this phase: construction and destruction hooks land with install.
+interface ride-module-host {
+    resource module {
+        constructor();
+        name: func() -> string;
+        sandbox: func() -> string;
+    }
+    resource bundle {
+        constructor();
+        name: func() -> string;
+        modules: func() -> list<string>;
+    }
+}
+
+/// Guest-implemented lifecycle hooks, both optional: a module that exports
+/// neither mounts, swaps, and unmounts exactly as before. `init` doubles as
+/// the health probe of a swap — a failure keeps the old instance serving.
+interface ride-module-guest {
+    use ride-module-host.{module};
+
+    init: async func(m: borrow<module>) -> result<_, string>;
+    teardown: async func(m: borrow<module>) -> result<_, string>;
+}
+
+/// The hookless fixture's world: the shared kernel-module minus the
+/// lifecycle exports — this guest deliberately implements no hooks, which
+/// is the backward-compatibility case the lifecycle tests pin.
 world kernel-module {
     import types;
     import sys;
     import process;
     import ride-network-host;
+    import ride-module-host;
     export ride-network-guest;
 }

@@ -119,7 +119,7 @@ fi
 # module is long because the scenarios are, not because the code is tangled.
 limit=1000
 slack=25
-frozen="crates/ride-kernel/src/wasm.rs:3170
+frozen="crates/ride-kernel/src/wasm.rs:2983
 crates/ride-std/src/workspace/conversation/conversation.rs:1948
 crates/ride-kernel/src/host.rs:1644
 crates/ride-kernel/src/client.rs:1511
