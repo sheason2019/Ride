@@ -156,6 +156,19 @@ impl Chat {
         false
     }
 
+    /// A report card's header, clicked: `true` when this click was one.
+    pub fn click_report(&mut self, column: usize, row: usize) -> bool {
+        if column >= self.viewport_width || row >= self.viewport_height {
+            return false;
+        }
+        let top = self.chat_scroll.top_line();
+        if self.history_list.toggle_report_at(top + row) {
+            self.chat_scroll.anchor_line(top, &self.history_list);
+            return true;
+        }
+        false
+    }
+
     fn page_step(&self) -> i32 {
         (self.viewport_height.max(4).saturating_sub(3)) as i32
     }

@@ -13,7 +13,7 @@ use ride_kernel::view::{
 };
 
 use crate::text::{CONTENT_PAD, LEAD, blank_line, body_width, lead_span, with_lead, wrapped};
-use crate::theme::{BG, ERROR_FG};
+use crate::theme::{BG, ERROR_FG, MUTED_FG};
 
 const MSG_GAP: usize = 1;
 
@@ -35,6 +35,8 @@ struct RenderedRow {
     thinking_headers: Arc<[(usize, usize)]>,
     /// Each tool header's line offset and content block index.
     tool_headers: Arc<[(usize, usize)]>,
+    /// Each report header's line offset and content block index.
+    report_headers: Arc<[(usize, usize)]>,
 }
 
 impl From<Vec<Line<'static>>> for RenderedRow {
@@ -43,6 +45,7 @@ impl From<Vec<Line<'static>>> for RenderedRow {
             lines: lines.into(),
             thinking_headers: Arc::default(),
             tool_headers: Arc::default(),
+            report_headers: Arc::default(),
         }
     }
 }
@@ -105,6 +108,9 @@ pub struct HistoryList {
     /// The same for the cards of tool calls.
     tool_overrides: HashMap<(usize, usize), bool>,
     tool_headers: Vec<(usize, usize, usize)>,
+    /// The same for the progress cards of sub-agent reports.
+    report_overrides: HashMap<(usize, usize), bool>,
+    report_headers: Vec<(usize, usize, usize)>,
     /// Set by an animation tick: re-render the unsettled rows from the view
     /// they already hold, without asking the client for it again.
     clocks_only: bool,
@@ -127,6 +133,8 @@ impl Default for HistoryList {
             thinking_headers: Vec::new(),
             tool_overrides: HashMap::new(),
             tool_headers: Vec::new(),
+            report_overrides: HashMap::new(),
+            report_headers: Vec::new(),
             clocks_only: false,
         }
     }
@@ -206,6 +214,23 @@ impl HistoryList {
             return false;
         };
         let open = self.tool_overrides.entry((row, block)).or_insert(false);
+        *open = !*open;
+        self.invalidate_row(row);
+        self.mark_dirty();
+        true
+    }
+
+    /// One report card's header, clicked: it alone turns over.
+    pub fn toggle_report_at(&mut self, line: usize) -> bool {
+        let at = self.report_headers.partition_point(|(at, _, _)| *at < line);
+        let Some(&(_, row, block)) = self
+            .report_headers
+            .get(at)
+            .filter(|(found, _, _)| *found == line)
+        else {
+            return false;
+        };
+        let open = self.report_overrides.entry((row, block)).or_insert(false);
         *open = !*open;
         self.invalidate_row(row);
         self.mark_dirty();
@@ -293,6 +318,7 @@ impl HistoryList {
             let folds = Folds {
                 thinking: &self.thinking_overrides,
                 tool: &self.tool_overrides,
+                report: &self.report_overrides,
             };
             let gap = self.gap;
 
@@ -395,6 +421,7 @@ impl HistoryList {
         self.total_lines = 0;
         self.thinking_headers.clear();
         self.tool_headers.clear();
+        self.report_headers.clear();
 
         let gap = self.gap;
         for (offset, slot) in self
@@ -414,8 +441,11 @@ impl HistoryList {
             push_rendered(
                 &mut self.ordered,
                 &mut self.total_lines,
-                &mut self.thinking_headers,
-                &mut self.tool_headers,
+                &mut HeaderSets {
+                    thinking: &mut self.thinking_headers,
+                    tool: &mut self.tool_headers,
+                    report: &mut self.report_headers,
+                },
                 self.first_loaded + offset,
                 rendered.clone(),
                 gap,
@@ -434,8 +464,11 @@ impl HistoryList {
             push_rendered(
                 &mut self.ordered,
                 &mut self.total_lines,
-                &mut self.thinking_headers,
-                &mut self.tool_headers,
+                &mut HeaderSets {
+                    thinking: &mut self.thinking_headers,
+                    tool: &mut self.tool_headers,
+                    report: &mut self.report_headers,
+                },
                 HELP_ROW,
                 rendered,
                 gap,
@@ -584,11 +617,19 @@ fn ensure_slot_rendered(
     slot.rendered.as_ref().map_or(0, |r| r.lines.len())
 }
 
+/// The three families of fold headers a rebuild gathers, keyed by absolute
+/// line, row and block. Bundled so `push_rendered` need not thread three
+/// near-identical vectors through its arguments.
+struct HeaderSets<'a> {
+    thinking: &'a mut Vec<(usize, usize, usize)>,
+    tool: &'a mut Vec<(usize, usize, usize)>,
+    report: &'a mut Vec<(usize, usize, usize)>,
+}
+
 fn push_rendered(
     ordered: &mut Vec<(usize, std::ops::Range<usize>, RenderedRow)>,
     total_lines: &mut usize,
-    thinking_headers: &mut Vec<(usize, usize, usize)>,
-    tool_headers: &mut Vec<(usize, usize, usize)>,
+    headers: &mut HeaderSets<'_>,
     key: usize,
     rendered: RenderedRow,
     gap: usize,
@@ -598,18 +639,17 @@ fn push_rendered(
     }
     let start = *total_lines;
     let end = start + rendered.lines.len() + gap;
-    thinking_headers.extend(
-        rendered
-            .thinking_headers
-            .iter()
-            .map(|&(line, block)| (start + line, key, block)),
-    );
-    tool_headers.extend(
-        rendered
-            .tool_headers
-            .iter()
-            .map(|&(line, block)| (start + line, key, block)),
-    );
+    for (out, local) in [
+        (&mut headers.thinking, &rendered.thinking_headers),
+        (&mut headers.tool, &rendered.tool_headers),
+        (&mut headers.report, &rendered.report_headers),
+    ] {
+        out.extend(
+            local
+                .iter()
+                .map(|&(line, block)| (start + line, key, block)),
+        );
+    }
     ordered.push((key, start..end, rendered));
     *total_lines = end;
 }
@@ -618,6 +658,7 @@ fn push_rendered(
 struct Folds<'a> {
     thinking: &'a HashMap<(usize, usize), bool>,
     tool: &'a HashMap<(usize, usize), bool>,
+    report: &'a HashMap<(usize, usize), bool>,
 }
 
 impl Folds<'_> {
@@ -626,6 +667,12 @@ impl Folds<'_> {
     fn is_open(&self, row: usize, block: usize, thinking: bool) -> bool {
         let overrides = if thinking { self.thinking } else { self.tool };
         overrides.get(&(row, block)).copied().unwrap_or(false)
+    }
+
+    /// Whether a report's progress card is unfolded. Like the others, a card
+    /// nobody turned over stays folded.
+    fn is_report_open(&self, row: usize, block: usize) -> bool {
+        self.report.get(&(row, block)).copied().unwrap_or(false)
     }
 }
 
@@ -656,20 +703,7 @@ fn row_lines(
             };
             notice_lines(&text, width)
         }
-        PromptRole::Report => {
-            let text = row
-                .parts
-                .iter()
-                .filter_map(part_text)
-                .collect::<Vec<_>>()
-                .join("\n");
-            let label = row
-                .sender
-                .as_ref()
-                .map(|sender| sender.label.as_str())
-                .unwrap_or_default();
-            notice_lines(&format!("{label} reported new progress: {text}"), width)
-        }
+        PromptRole::Report => report_lines(row, key, width, folds),
         PromptRole::User => {
             let body = user_text.unwrap_or_default();
             let chrome = row.sender.as_ref().map(user_prompt::info_chrome_label);
@@ -744,6 +778,7 @@ fn answer_lines(row: &PromptView, key: usize, width: usize, folds: &Folds<'_>) -
         lines: out_lines.into(),
         thinking_headers: thinking_headers.into(),
         tool_headers: tool_headers.into(),
+        report_headers: Arc::default(),
     }
 }
 
@@ -795,6 +830,52 @@ fn placeholder(label: &str) -> Line<'static> {
     ))
 }
 
+/// A sub-agent's progress, as a collapsible card: a one-line header that says
+/// who reported, and — once opened — the report's own words in muted ink. Not
+/// an error: the bang and red of a notice are reserved for failures.
+fn report_lines(row: &PromptView, key: usize, width: usize, folds: &Folds<'_>) -> RenderedRow {
+    const BLOCK: usize = 0;
+    let open = folds.is_report_open(key, BLOCK);
+    let muted = Style::new().fg(MUTED_FG).bg(BG);
+
+    let text = row
+        .parts
+        .iter()
+        .filter_map(part_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let name = row
+        .sender
+        .as_ref()
+        .map(|sender| sender.label.as_str())
+        .filter(|label| !label.is_empty())
+        .unwrap_or("sub-agent");
+
+    // The header carries the disclosure arrow where a reply's circle or a
+    // fold's arrow opens, then who reported and what it was, in muted ink.
+    let arrow = if open { "▾" } else { "▸" };
+    let mut header = vec![lead_span(Some((arrow, muted)), BG)];
+    header.push(Span::styled(format!("{name} "), muted.bold()));
+    header.push(Span::styled("reported new progress", muted));
+    let mut lines = vec![Line::from(header)];
+
+    if open {
+        lines.push(blank_line(width));
+        lines.extend(with_lead(
+            wrapped(&text, body_width(width), muted, 0),
+            None,
+            BG,
+        ));
+    }
+
+    RenderedRow {
+        lines: lines.into(),
+        thinking_headers: Arc::default(),
+        tool_headers: Arc::default(),
+        report_headers: Arc::from([(0, BLOCK)]),
+    }
+}
+
 /// A notice takes the body's own front — the block's edge and the lead — so
 /// its words stand in the column every other row's words stand in; the lead
 /// opens on a bang, so the row reads as a notice and not as prose.
@@ -840,6 +921,14 @@ pub(crate) mod fixtures {
         record(n, provider("assistant", content))
     }
 
+    /// A sub-agent's report: a user-shaped prompt whose sender is a report.
+    /// The marker is read by `prompt` the way `row.rs` reads a `Report` sender.
+    pub fn report(n: u128, name: &str, said: &str) -> Value {
+        let mut line = record(n, provider("user", text(said)));
+        line["report"] = json!(name);
+        line
+    }
+
     pub fn provider(role: &str, content: Vec<Value>) -> Value {
         json!({ "kind": "provider", "role": role, "content": content })
     }
@@ -863,9 +952,11 @@ pub(crate) mod fixtures {
     fn prompt(record: &Value, records: &[Value]) -> ride_kernel::view::PromptView {
         let prompt = &record["prompt"];
         let kind = prompt["kind"].as_str().unwrap_or_default();
+        let reported = record["report"].as_str();
         let role = match kind {
             "notice" => ride_kernel::view::PromptRole::Notice,
             "compaction" => ride_kernel::view::PromptRole::Compaction,
+            _ if reported.is_some() => ride_kernel::view::PromptRole::Report,
             _ => match prompt["role"].as_str().unwrap_or_default() {
                 "user" => ride_kernel::view::PromptRole::User,
                 "assistant" => ride_kernel::view::PromptRole::Assistant,
@@ -918,7 +1009,10 @@ pub(crate) mod fixtures {
                 Some("cut") => ride_kernel::view::PromptStatus::Interrupted,
                 _ => ride_kernel::view::PromptStatus::Complete,
             },
-            sender: None,
+            sender: reported.map(|name| ride_kernel::view::SenderView {
+                label: name.to_string(),
+                sent_at: None,
+            }),
             images: Vec::new(),
             parts,
         }
@@ -1170,8 +1264,81 @@ mod tests {
         assert!(all_text(&buf).contains("provider down"));
     }
 
-    /// A notice stands where the conversation's words stand: the block's
-    /// edge and the lead, with the mark on the lead saying it is a notice.
+    /// The report card folds to a single header that says who reported, with
+    /// no trace of the report's words and none of a notice's error styling.
+    #[test]
+    fn a_report_folds_to_its_header_by_default() {
+        let records = [report(1, "scout", "the private key is in the blue folder")];
+        let buf = build(&records, "");
+        // The rendered card itself is exactly one header line; the trailing
+        // blank is the message gap the list keeps between rows.
+        assert_eq!(
+            buf.ordered[0].2.lines.len(),
+            1,
+            "only the header is in the folded card"
+        );
+        let lines = buf.render_lines(0, buf.total_lines());
+        let text = all_text(&buf);
+        assert!(text.contains("scout reported new progress"), "{text}");
+        assert!(
+            !text.contains("blue folder"),
+            "the body stays folded: {text}"
+        );
+        for span in lines[0].spans.iter() {
+            assert_ne!(span.style.fg, Some(ERROR_FG), "a report is not an error");
+        }
+    }
+
+    /// Clicking the report header reveals the body in muted ink; clicking
+    /// again folds it back, without disturbing the header's own line.
+    #[test]
+    fn a_report_opens_on_its_header_and_folds_again() {
+        let records = [report(1, "scout", "the private key is in the blue folder")];
+        let history = history(&records, "");
+        let rows = Rows {
+            replica: Some(&history),
+            help: None,
+        };
+        let mut buf = build(&records, "");
+        let header = buf.report_headers[0].0;
+        assert!(buf.toggle_report_at(header));
+        buf.rebuild(&rows, 80);
+
+        let text = all_text(&buf);
+        assert!(text.contains("blue folder"), "the body opens: {text}");
+        let body = buf
+            .render_lines(0, buf.total_lines())
+            .into_iter()
+            .find(|line| {
+                line.spans
+                    .iter()
+                    .any(|span| span.content.contains("blue folder"))
+            })
+            .expect("the body is drawn");
+        assert!(
+            body.spans
+                .iter()
+                .any(|span| span.style.fg == Some(MUTED_FG)),
+            "the report body is muted: {body:?}"
+        );
+        assert!(
+            body.spans
+                .iter()
+                .all(|span| span.style.fg != Some(ERROR_FG)),
+            "the report body is not an error: {body:?}"
+        );
+
+        let header = buf.report_headers[0].0;
+        assert!(buf.toggle_report_at(header));
+        buf.rebuild(&rows, 80);
+        assert!(
+            !all_text(&buf).contains("blue folder"),
+            "the report folds by its own header"
+        );
+    }
+
+    /// A notice still takes the body front and opens on the bang, untouched
+    /// by the report card's new muted disclosure.
     #[test]
     fn a_notice_takes_the_body_front_and_opens_on_a_mark() {
         let buf = build(

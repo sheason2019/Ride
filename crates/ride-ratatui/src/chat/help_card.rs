@@ -26,8 +26,8 @@ fn card_inner_width(rows: &[String]) -> usize {
 /// stops being named here with it: the card is read by someone trying to make
 /// the client do something, and a key that does nothing is worse than no key.
 pub const SHORTCUTS: [&str; 2] = [
-    "9. Click a THINKING or tool header to open just that block, and click",
-    "   it again to fold it: each one turns over on its own.",
+    "9. Click a THINKING, tool, or progress header to open just that block,",
+    "   and click it again to fold it: each one turns over on its own.",
 ];
 
 pub fn lines(data: &HelpCard) -> Vec<Line<'static>> {
@@ -136,6 +136,9 @@ mod tests {
     #[test]
     fn the_card_says_a_header_is_what_opens_a_block() {
         let named = SHORTCUTS.join(" ");
-        assert!(named.contains("Click a THINKING or tool header"), "{named}");
+        assert!(
+            named.contains("Click a THINKING, tool, or progress header"),
+            "{named}"
+        );
     }
 }

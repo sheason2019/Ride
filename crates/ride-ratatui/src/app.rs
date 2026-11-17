@@ -156,9 +156,10 @@ impl App {
     pub fn handle_mouse(&mut self, mouse: MouseEvent) {
         if let MouseEventKind::Down(MouseButton::Left) = mouse.kind {
             let (column, row) = (mouse.column as usize, mouse.row as usize);
-            // A header a reader can fold: a thought's, or a tool card's.
-            if !self.chat.click_thinking(column, row) {
-                self.chat.click_tool(column, row);
+            // A header a reader can fold: a thought's, a tool card's, or a
+            // sub-agent's progress report.
+            if !self.chat.click_thinking(column, row) && !self.chat.click_tool(column, row) {
+                self.chat.click_report(column, row);
             }
         }
     }
