@@ -639,7 +639,7 @@ pub async fn serve_wasm_daemon(
         .map(PathBuf::from)
         .unwrap_or_else(|| RidePaths::default().root().to_path_buf());
     let paths = RidePaths::new(home);
-    let bundle = ride_std_bundle(&paths)?;
+    let bundle = ride_std_bundle()?;
     init.bundle_host_dir = paths.bundle_sandbox(&bundle.name).display().to_string();
     let auth = AuthGate::open(&paths).map_err(|err| err.to_string())?;
     auth.admit(config["remote_secret"].as_str().map(str::to_string))
@@ -673,10 +673,8 @@ fn global_wasm_runtime() -> Result<&'static WasmRuntime, String> {
 
 const RIDE_STD_BUNDLE: &str = include_str!("../../ride-std/bundle.json");
 
-fn ride_std_bundle(paths: &RidePaths) -> Result<BundleManifest, String> {
-    let external = paths.bundle_manifest("ride-std");
-    let raw = std::fs::read_to_string(&external).unwrap_or_else(|_| RIDE_STD_BUNDLE.to_string());
-    BundleManifest::parse(&raw)
+fn ride_std_bundle() -> Result<BundleManifest, String> {
+    BundleManifest::parse(RIDE_STD_BUNDLE)
 }
 
 fn bundle_module<'a>(
@@ -734,7 +732,7 @@ pub fn boot_wasm_orchestrator(
     paths: &RidePaths,
     auth: AuthGate,
 ) -> Result<Orchestrator, String> {
-    let manifest = ride_std_bundle(paths)?;
+    let manifest = ride_std_bundle()?;
     let module = bundle_module(&manifest, ModuleTarget::Kernel, "ride-std")?.clone();
     let context = BundleContext::new(
         manifest.name.clone(),
@@ -758,7 +756,7 @@ pub fn boot_client_orchestrator(
     allow_takeover: bool,
     remote_url: Option<String>,
 ) -> Result<Orchestrator, String> {
-    let manifest = ride_std_bundle(paths)?;
+    let manifest = ride_std_bundle()?;
     let module = bundle_module(&manifest, ModuleTarget::Client, "ride-std-client")?.clone();
     let context = BundleContext::new(
         manifest.name.clone(),
@@ -944,14 +942,6 @@ impl RidePaths {
             })
             .collect();
         self.root.join("bundles").join(name).join("data")
-    }
-
-    /// The `bundle.json` a bundle keeps, when one was installed beside its data.
-    pub fn bundle_manifest(&self, bundle_name: &str) -> PathBuf {
-        self.root
-            .join("bundles")
-            .join(bundle_name)
-            .join("bundle.json")
     }
 }
 
