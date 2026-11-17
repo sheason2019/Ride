@@ -29,6 +29,7 @@ use crate::composer::Composer;
 use crate::disconnected::Disconnected;
 use crate::inbox;
 use crate::session::SessionInfo;
+use crate::sub_agent_panel::SubAgentPanel;
 
 /// How long a submit keeps the composer's height when nothing confirms
 /// it: the echo, a listing change, or this beat, whichever comes first.
@@ -79,6 +80,7 @@ pub struct App {
     pub mode: AppMode,
 
     pub picker: AgentPicker,
+    pub panel: SubAgentPanel,
 
     pub model_selector: ModelSelector,
 
@@ -111,6 +113,7 @@ impl App {
             composer: Composer::default(),
             mode: AppMode::Chat,
             picker: AgentPicker::default(),
+            panel: SubAgentPanel::default(),
             model_selector: ModelSelector::default(),
             disconnected: Disconnected::default(),
             rebind_streams: false,
@@ -196,7 +199,8 @@ impl App {
 
     pub fn update_layout(&mut self, size: ratatui::layout::Size) {
         self.term_size = size;
-        let queue_h = inbox::height(&self.chat.inbox(), self.term_size.width as usize);
+        let queue_h =
+            inbox::height(&self.chat.inbox(), self.term_size.width as usize) + self.panel.height();
         self.layout.msg_view_width = size.width.max(1) as usize;
 
         let editor_h = if self.model_selector.is_open() {
@@ -266,7 +270,8 @@ impl App {
     /// Freezes the composer's height where it stands, for one beat: see
     /// [`App::held_editor`].
     fn hold_editor_height(&mut self, now: std::time::Instant) {
-        let queue_h = inbox::height(&self.chat.inbox(), self.term_size.width as usize);
+        let queue_h =
+            inbox::height(&self.chat.inbox(), self.term_size.width as usize) + self.panel.height();
         let height =
             self.composer
                 .total_height(self.term_size.width, self.term_size.height, queue_h);
@@ -292,7 +297,7 @@ impl App {
             // held height go.
             sooner(until);
         }
-        if self.is_agent_busy() || self.disconnected.is_connecting() {
+        if self.is_agent_busy() || self.panel.is_busy() || self.disconnected.is_connecting() {
             sooner(std::time::Instant::now() + crate::loader::SPINNER_INTERVAL);
         }
         at
@@ -760,6 +765,7 @@ fn handle_input(app: &mut App, input: InputEvent, bus: &BusHandle) -> bool {
                 focus::Outcome::ModelSelect => handle_model_select(app, bus),
                 focus::Outcome::Interrupt => request_interrupt(app, bus),
                 focus::Outcome::TakeBack => request_take_back(app, bus),
+                focus::Outcome::EnterSubAgents(action) => app.panel_act(action, bus),
                 focus::Outcome::Reconnect { url, secret } => {
                     request_reconnect(app, url, secret, bus);
                 }
@@ -807,11 +813,22 @@ fn handle_input(app: &mut App, input: InputEvent, bus: &BusHandle) -> bool {
 
 /// The workspace's agents as they now are: the current one follows its
 /// changes, or is left for another once it is gone.
+///
+/// The listing carries the sub-agents whose runtime stands open beside the
+/// top-level agents — the ones a screen watches while they work. The picker is
+/// a list of the workspace's own conversations, so only the top-level rows
+/// reach it; the current conversation is looked for in the whole listing, so a
+/// sub-agent a screen opened is followed rather than left for another.
 fn show_agents(app: &mut App, agents: Vec<AgentView>) {
-    app.picker.sync(&agents);
+    let top: Vec<AgentView> = agents
+        .iter()
+        .filter(|agent| agent.parent_id.is_none())
+        .cloned()
+        .collect();
+    app.picker.sync(&top);
     if let Some(session) = &app.session {
         let current_id = session.id().to_string();
-        match app.picker.agent(&current_id) {
+        match agents.iter().find(|agent| agent.id == current_id) {
             Some(current) => app.session = Some(SessionInfo(current.clone())),
             None => {
                 let next = app
@@ -825,6 +842,7 @@ fn show_agents(app: &mut App, agents: Vec<AgentView>) {
             }
         }
     }
+    app.sync_sub_agents(&agents);
 }
 
 fn handle_action(app: &mut App, act: ActionResult) {
@@ -857,9 +875,9 @@ fn handle_action(app: &mut App, act: ActionResult) {
             }
         }
         ActionResult::Interrupt { session_id, result } => {
-            if app.session.as_ref().map(SessionInfo::id) == Some(session_id.as_str())
-                && let Err(err) = result
-            {
+            let mine = app.session.as_ref().map(SessionInfo::id) == Some(session_id.as_str())
+                || app.panel.shows(&session_id);
+            if mine && let Err(err) = result {
                 app.set_client_error(format!("interrupt failed: {}", err.message));
             }
         }
@@ -1127,19 +1145,20 @@ fn attachments_of(
 }
 
 fn request_interrupt(app: &App, bus: &BusHandle) {
-    let Some(session) = &app.session else {
-        return;
-    };
-    let client = app.client.clone();
-    let agent_id = session.id().to_string();
+    if let Some(session) = &app.session {
+        interrupt_agent(app.client.clone(), session.id().to_string(), bus);
+    }
+}
+
+/// Stops one agent, whoever asked: Esc for the open conversation, `x` for a row
+/// of the panel. The answer comes back under the same result, either way.
+pub(crate) fn interrupt_agent(client: DaemonClient, agent_id: String, bus: &BusHandle) {
     let result_for = agent_id.clone();
-    bus.push_call(
-        async move { client.interrupt(&agent_id).await },
-        move |result| ActionResult::Interrupt {
-            session_id: result_for,
-            result,
-        },
-    );
+    let call = async move { client.interrupt(&agent_id).await };
+    bus.push_call(call, move |result| ActionResult::Interrupt {
+        session_id: result_for,
+        result,
+    });
 }
 
 /// Takes the newest of the current agent's inbox back, into the composer.
@@ -1365,7 +1384,7 @@ fn enter_new_agent(app: &mut App) {
     show_help_card(app);
 }
 
-fn switch_to_session(app: &mut App, session: SessionInfo) {
+pub(crate) fn switch_to_session(app: &mut App, session: SessionInfo) {
     app.client.select(session.id());
     if let Some(model) = session.model() {
         app.pending_model = Some(model.to_string());
@@ -1376,6 +1395,7 @@ fn switch_to_session(app: &mut App, session: SessionInfo) {
     app.composer.reset_history_nav();
     app.last_error = None;
     app.in_flight = 0;
+    app.panel.clear();
 }
 
 #[cfg(test)]
@@ -1658,6 +1678,75 @@ mod tests {
         let others = vec![agent("b1", "idle")];
         show_agents(&mut app, others);
         assert_eq!(app.session.as_ref().unwrap().id(), "b1");
+    }
+
+    /// The listing carries the sub-agents a screen watches running; the picker
+    /// is a list of the workspace's own conversations, so none of them may
+    /// reach it — while the sub-agent a screen opened is still followed.
+    #[tokio::test]
+    async fn the_picker_lists_the_workspace_but_not_its_sub_agents() {
+        let mut app = test_app();
+        let mut sub = agent("s1", "answering");
+        sub.name = "scout".into();
+        sub.parent_id = Some("a1".into());
+
+        show_agents(&mut app, vec![agent("a1", "idle"), sub.clone()]);
+
+        let listed: Vec<&str> = app
+            .picker
+            .rows()
+            .iter()
+            .map(|r| r.agent.id.as_str())
+            .collect();
+        assert_eq!(listed, vec!["a1"], "the picker holds the workspace alone");
+        assert!(
+            app.picker.agent("s1").is_none(),
+            "a sub-agent is not one of the workspace's conversations"
+        );
+
+        // A screen that opened the sub-agent keeps following it: the row is in
+        // the listing, even though the picker does not carry it.
+        switch_to_session(&mut app, crate::session::SessionInfo(sub));
+        let mut moved = agent("s1", "idle");
+        moved.name = "scout".into();
+        moved.parent_id = Some("a1".into());
+        show_agents(&mut app, vec![agent("a1", "idle"), moved]);
+        assert_eq!(
+            app.session.as_ref().unwrap().id(),
+            "s1",
+            "the opened sub-agent is followed, not left for another"
+        );
+        assert_eq!(app.session.as_ref().unwrap().state_label(), "idle");
+    }
+
+    /// The panel's band comes out of the conversation's viewport, not out of
+    /// the composer's room alone: `update_layout` is what the terminal lays the
+    /// screen out from, and a chat that fit in the lines above the composer has
+    /// to start scrolling once five rows of sub-agents stand under it.
+    #[tokio::test]
+    async fn the_panels_rows_come_out_of_the_conversation_viewport() {
+        let mut app = test_app();
+        let history = crate::chat::history_list::fixtures::history_of(
+            &(1..=4)
+                .map(|i| crate::chat::history_list::fixtures::user(i, "a message"))
+                .collect::<Vec<_>>(),
+        );
+        let (_, rx) = tokio::sync::watch::channel(Some(history));
+        app.chat = crate::chat::Chat::new(rx);
+        app.update_layout(ratatui::layout::Size::new(80, 16));
+        assert!(!app.chat.scrollable(), "four messages fit the viewport");
+
+        let subs: Vec<AgentView> = (0..5)
+            .map(|i| {
+                let mut row = agent(&format!("s{i}"), "answering");
+                row.parent_id = Some("a1".into());
+                row
+            })
+            .collect();
+        app.sync_sub_agents(&subs);
+        assert_eq!(app.panel.height(), 5);
+        app.update_layout(ratatui::layout::Size::new(80, 16));
+        assert!(app.chat.scrollable(), "five rows of panel took the room");
     }
 
     #[tokio::test]

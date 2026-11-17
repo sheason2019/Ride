@@ -10,15 +10,26 @@ use crate::session::SessionInfo;
 use crate::text::CONTENT_PAD;
 use crate::theme::{BG, ERROR_FG, MUTED_FG};
 
-pub fn render(
-    frame: &mut Frame,
-    area: Rect,
-    cwd: &str,
-    git_branch: Option<&str>,
-    session: Option<&SessionInfo>,
-    pending_model: Option<&str>,
-    error: Option<&str>,
-) {
+/// What the two rows below the composer say: where this client stands, which
+/// conversation it has open, and how much of its work is running elsewhere.
+pub struct Bar<'a> {
+    pub cwd: &'a str,
+    pub git_branch: Option<&'a str>,
+    pub session: Option<&'a SessionInfo>,
+    pub pending_model: Option<&'a str>,
+    pub error: Option<&'a str>,
+    pub busy_agents: usize,
+}
+
+pub fn render(frame: &mut Frame, area: Rect, bar: Bar<'_>) {
+    let Bar {
+        cwd,
+        git_branch,
+        session,
+        pending_model,
+        error,
+        busy_agents,
+    } = bar;
     let width = area.width.max(1) as usize;
     let muted = Style::new().fg(MUTED_FG).bg(BG);
     let path = match git_branch {
@@ -45,9 +56,18 @@ pub fn render(
     };
     let lines = vec![
         row(&path, &agent_label, width, muted),
-        row_styles(&left, "", width, left_style, muted),
+        row_styles(&left, &agent_count(busy_agents), width, left_style, muted),
     ];
     frame.render_widget(Paragraph::new(lines), area);
+}
+
+/// How many sub-agents are running, beside the status the second row carries.
+fn agent_count(busy: usize) -> String {
+    match busy {
+        0 => String::new(),
+        1 => "1 agent".to_string(),
+        n => format!("{n} agents"),
+    }
 }
 
 /// One row `width` wide: `left` after the pad, `right` against the right

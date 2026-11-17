@@ -1092,5 +1092,16 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String backgroundTasks(int count) {
+    return '后台任务 $count';
+  }
+
+  @override
+  String get backgroundTasksTitle => '后台任务';
+
+  @override
+  String get backgroundTasksEmpty => '没有正在运行的后台任务。';
+
+  @override
   String get backToParentAgent => '返回上级 Agent';
 }

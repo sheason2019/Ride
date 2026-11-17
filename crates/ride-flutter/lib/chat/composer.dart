@@ -13,6 +13,7 @@ import '../theme.dart';
 import '../ui/effort.dart';
 import '../ui/model_summary.dart';
 import 'attachment.dart';
+import 'delegate_tasks.dart';
 
 class Composer extends StatefulWidget {
   const Composer({
@@ -379,6 +380,7 @@ class ComposerState extends State<Composer> {
     final current = _currentModel;
     final efforts = _effortsOf(current);
     final effort = _currentEffort;
+    final tasks = runningTasks(ride);
     final dpr = MediaQuery.devicePixelRatioOf(context);
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -439,6 +441,15 @@ class ComposerState extends State<Composer> {
                       tooltip: l10n.attachImage,
                       onPressed: widget.onAttach,
                     ),
+                    // The sub-agents this conversation has at work: how many,
+                    // and — through the tag — which and how long.
+                    if (tasks.isNotEmpty)
+                      _tag(
+                        label: l10n.backgroundTasks(tasks.length),
+                        leading: FluentIcons.robot,
+                        tooltip: l10n.backgroundTasksTitle,
+                        onPressed: () => showBackgroundTasks(context, ride),
+                      ),
                     _tag(
                       label: current.isEmpty ? l10n.selectModel : current,
                       trailing: FluentIcons.chevron_down,

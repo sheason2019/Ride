@@ -16,6 +16,7 @@ pub mod model_selector;
 pub mod paste_burst;
 pub mod session;
 pub mod status_bar;
+pub mod sub_agent_panel;
 pub mod text;
 pub mod theme;
 pub mod ui;

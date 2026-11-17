@@ -133,12 +133,16 @@ class Sidebar extends StatelessWidget {
           child: ListView(
             padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
             children: [
+              // The listing carries the sub-agents a screen watches running
+              // beside its own conversation; this sidebar lists the
+              // workspace's conversations, so only the top-level rows belong.
               for (final agent in ride.agents)
-                AgentTile(
-                  ride: ride,
-                  agent: agent,
-                  closeOnSelect: closeOnSelect,
-                ),
+                if (agent['parent_id'] == null)
+                  AgentTile(
+                    ride: ride,
+                    agent: agent,
+                    closeOnSelect: closeOnSelect,
+                  ),
             ],
           ),
         ),

@@ -1120,5 +1120,16 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String backgroundTasks(int count) {
+    return 'Background tasks $count';
+  }
+
+  @override
+  String get backgroundTasksTitle => 'Background tasks';
+
+  @override
+  String get backgroundTasksEmpty => 'No background tasks are running.';
+
+  @override
   String get backToParentAgent => 'Back to parent agent';
 }

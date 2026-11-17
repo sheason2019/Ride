@@ -30,7 +30,9 @@ pub fn draw(frame: &mut Frame, app: &App) {
             let area = frame.area();
             app.picker.render(frame, area);
         }
-        super::focus::Focus::ModelSelector | super::focus::Focus::Editor => {
+        super::focus::Focus::ModelSelector
+        | super::focus::Focus::SubAgents
+        | super::focus::Focus::Editor => {
             draw_chat(frame, app);
         }
     }
@@ -46,11 +48,17 @@ fn draw_chat(frame: &mut Frame, app: &App) {
     frame.render_widget(Paragraph::new("").style(Style::default().bg(BG)), area);
 
     let queue_h = inbox::height(&app.chat.inbox(), area.width as usize);
+    let panel_h = app.panel.height();
 
     let editor_h = if app.model_selector.is_open() {
         app.model_selector.height()
     } else {
-        app.composer_height(area.width, area.height, queue_h, std::time::Instant::now())
+        app.composer_height(
+            area.width,
+            area.height,
+            queue_h + panel_h,
+            std::time::Instant::now(),
+        )
     };
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -58,6 +66,7 @@ fn draw_chat(frame: &mut Frame, app: &App) {
             Constraint::Min(3),
             Constraint::Length(queue_h),
             Constraint::Length(editor_h),
+            Constraint::Length(panel_h),
             Constraint::Length(STATUS_ROWS),
         ])
         .split(area);
@@ -68,16 +77,23 @@ fn draw_chat(frame: &mut Frame, app: &App) {
     }
 
     let editor_area = chunks[2];
-    let status_area = chunks[3];
+    let status_area = chunks[4];
+
+    if panel_h > 0 {
+        app.panel.render(frame, chunks[3]);
+    }
 
     crate::status_bar::render(
         frame,
         status_area,
-        &app.cwd_display,
-        app.git_branch.as_deref(),
-        app.session.as_ref(),
-        app.current_model().as_deref(),
-        app.last_error.as_deref(),
+        crate::status_bar::Bar {
+            cwd: &app.cwd_display,
+            git_branch: app.git_branch.as_deref(),
+            session: app.session.as_ref(),
+            pending_model: app.current_model().as_deref(),
+            error: app.last_error.as_deref(),
+            busy_agents: app.panel.busy_count(),
+        },
     );
 
     if app.model_selector.is_open() {
@@ -244,6 +260,86 @@ fn draw_messages(frame: &mut Frame, area: Rect, app: &App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A conversation with `n` sub-agents of its own, as the listing has them.
+    fn app_with_sub_agents(n: usize) -> App {
+        let mut app = crate::app::test_app();
+        let subs: Vec<ride_kernel::view::AgentView> = (0..n)
+            .map(|i| {
+                let mut row =
+                    crate::agent_picker::agent_row::fixtures::agent(&format!("s{i}"), "answering");
+                row.parent_id = Some("a1".into());
+                row
+            })
+            .collect();
+        app.sync_sub_agents(&subs);
+        app
+    }
+
+    fn screen(app: &App, width: u16, height: u16) -> Vec<String> {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| draw(frame, app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol().to_string())
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// No sub-agent, no band: the composer keeps every row the terminal can
+    /// spare, and nothing of the panel is drawn.
+    #[test]
+    fn a_panel_with_no_rows_takes_no_room() {
+        let plan = app_with_sub_agents(0);
+        assert_eq!(plan.panel.height(), 0);
+        assert_eq!(
+            crate::app::App::composer_height(&plan, 80, 20, 0, std::time::Instant::now()),
+            editor_total_height("", 80, 20, 0, 0)
+        );
+        let text = screen(&plan, 80, 20).join("\n");
+        assert!(!text.contains("idle agents"), "{text:?}");
+    }
+
+    /// Five rows of sub-agents take five rows of the screen, and a composer
+    /// pressed for room gives exactly that much back.
+    #[test]
+    fn a_panel_of_five_shrinks_the_composer_by_five() {
+        let plan = app_with_sub_agents(5);
+        assert_eq!(plan.panel.height(), 5);
+        let tall = "line\n".repeat(13);
+        let free = editor_total_height(&tall, 80, 16, 0, 0);
+        let beside = editor_total_height(&tall, 80, 16, 5, 0);
+        assert_eq!(beside + 5, free, "{beside} beside {free}");
+
+        let rows = screen(&plan, 60, 24);
+        let panel_row = rows
+            .iter()
+            .position(|row| row.contains("s0"))
+            .expect("the first sub-agent is drawn");
+        assert!(rows[panel_row..].iter().any(|row| row.contains("s4")));
+        assert!(
+            panel_row < rows.len() - 2,
+            "the panel sits above the status bar: {rows:#?}"
+        );
+        assert!(
+            !rows[rows.len() - 2].contains("s0"),
+            "the status bar keeps its own rows"
+        );
+    }
+
+    /// The status bar's second row counts what is running, and says nothing
+    /// when nothing is.
+    #[test]
+    fn the_status_bar_counts_the_running_sub_agents() {
+        let busy = screen(&app_with_sub_agents(2), 60, 24);
+        assert!(busy[busy.len() - 1].contains("2 agents"), "{busy:#?}");
+        let quiet = screen(&app_with_sub_agents(0), 60, 24);
+        assert!(!quiet[quiet.len() - 1].contains("agents"), "{quiet:#?}");
+    }
 
     #[test]
     fn visual_line_count_honors_newlines() {

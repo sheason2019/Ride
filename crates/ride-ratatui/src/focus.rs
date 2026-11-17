@@ -14,7 +14,19 @@ pub enum Focus {
     Disconnected,
     AgentPicker,
     ModelSelector,
+    SubAgents,
     Editor,
+}
+
+/// What the sub-agent panel is asked for, as the key that asked it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PanelAction {
+    /// A `Down` on the composer's last row: the panel takes the arrows.
+    Focus,
+    /// A row's own conversation, the way a screen opens a sub-agent.
+    Open(String),
+    /// Stop a row that is running.
+    Interrupt(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +57,9 @@ pub enum Outcome {
     /// Take the newest of the inbox back into the composer.
     TakeBack,
 
+    /// The sub-agent panel's own, carrying what it asked for.
+    EnterSubAgents(PanelAction),
+
     /// Reconnect to `url` (after ensuring the local daemon), optionally
     /// signing in with `secret`.
     Reconnect {
@@ -68,6 +83,9 @@ pub fn focus_of(app: &App) -> Focus {
     }
     if app.model_selector.is_open() {
         return Focus::ModelSelector;
+    }
+    if app.panel.is_focused() {
+        return Focus::SubAgents;
     }
     Focus::Editor
 }
@@ -99,10 +117,23 @@ pub fn route(app: &mut App, key: KeyEvent) -> Outcome {
         {
             Outcome::TakeBack
         }
-        // The arrows are the composer's, always: Up and Down walk the
-        // draft's rows or recall history, and the chat never takes them —
-        // it scrolls on PageUp / PageDown and on the wheel, which arrives
-        // as mouse events rather than as keys.
+        // Down on the composer's last visual row is the panel's: the edge is
+        // what hands the arrow over, and there it must not fall through to
+        // recall — the same key, read as history, would send the draft away.
+        // Alt+Down and Ctrl+N stay the recallers for anyone who wants them.
+        Focus::Editor
+            if key.code == KeyCode::Down
+                && key.modifiers.is_empty()
+                && app.panel.takes_down(&app.composer) =>
+        {
+            Outcome::EnterSubAgents(PanelAction::Focus)
+        }
+        Focus::SubAgents => app.panel.handle_key(key),
+        // Otherwise the arrows are the composer's: Up and Down walk the
+        // draft's rows or recall history, and the chat never takes them — it
+        // scrolls on PageUp / PageDown and on the wheel, which arrives as
+        // mouse events rather than as keys. The one exception is the guard
+        // above, and it is the composer's last row that makes it.
         Focus::Editor => {
             let busy = app.is_agent_busy();
             app.composer.handle_key(key, busy)
@@ -211,6 +242,111 @@ mod tests {
         assert!(!app.chat.scrollable());
         assert_eq!(route(&mut app, bare(KeyCode::Up)), Outcome::Continue);
         assert_eq!(route(&mut app, bare(KeyCode::Down)), Outcome::Continue);
+    }
+
+    fn panel_app(sub: &str) -> App {
+        let mut app = test_app();
+        let mut row = crate::agent_picker::agent_row::fixtures::agent(sub, "answering");
+        row.parent_id = Some("a1".into());
+        app.sync_sub_agents(&[row]);
+        app
+    }
+
+    /// Two sent messages behind the draft, with the older one recalled: a
+    /// bare Down would step to the newer one if the composer still had it.
+    fn app_recalled_older(app: &mut App) {
+        app.composer.push_history("older");
+        app.composer.push_history("newer");
+        app.composer.core.set_text(String::new());
+        app.composer.recall_prev();
+        app.composer.recall_prev();
+        assert_eq!(app.composer.core.input, "older");
+    }
+
+    /// Down on the composer's last visual row hands the arrows to the panel,
+    /// and there it must not also be read as history: the recalled line is not
+    /// stepped away.
+    #[tokio::test]
+    async fn down_on_the_last_row_enters_the_panel_and_does_not_recall() {
+        let mut app = panel_app("s1");
+        app_recalled_older(&mut app);
+        assert_eq!(
+            route(&mut app, bare(KeyCode::Down)),
+            Outcome::EnterSubAgents(PanelAction::Focus)
+        );
+        assert_eq!(
+            app.composer.core.input, "older",
+            "the panel took the key, not recall"
+        );
+    }
+
+    /// Above the last row the arrow still walks the draft: the panel only
+    /// takes the key at the edge.
+    #[tokio::test]
+    async fn down_above_the_last_row_still_walks_the_draft() {
+        let mut app = panel_app("s1");
+        app.composer.core.set_text("one\ntwo".into());
+        app.composer.core.cursor = 3;
+        assert_eq!(route(&mut app, bare(KeyCode::Down)), Outcome::Continue);
+        assert_eq!(app.composer.core.cursor, 7, "the cursor moved down a row");
+    }
+
+    /// With no row to go to, every key stays the composer's — history replay
+    /// included, down to stepping back to the newer line.
+    #[tokio::test]
+    async fn an_empty_panel_leaves_the_arrows_alone() {
+        let mut app = test_app();
+        app_recalled_older(&mut app);
+        assert_eq!(route(&mut app, bare(KeyCode::Down)), Outcome::Continue);
+        assert_eq!(
+            app.composer.core.input, "newer",
+            "recall still reaches the arrow"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_panel_holds_the_arrows_until_esc() {
+        let mut app = panel_app("s1");
+        assert_eq!(
+            route(&mut app, bare(KeyCode::Down)),
+            Outcome::EnterSubAgents(PanelAction::Focus)
+        );
+        app.panel_act(PanelAction::Focus, &crate::bus::BusHandle::for_test());
+        assert_eq!(focus_of(&app), Focus::SubAgents);
+        assert_eq!(route(&mut app, bare(KeyCode::Esc)), Outcome::Continue);
+        assert_eq!(focus_of(&app), Focus::Editor, "Esc gives the arrows back");
+    }
+
+    /// Enter on a row opens that conversation, the way a screen opens one.
+    #[tokio::test]
+    async fn enter_on_a_row_asks_for_its_conversation() {
+        let mut app = panel_app("s1");
+        app.panel.focus();
+        assert_eq!(
+            route(&mut app, bare(KeyCode::Enter)),
+            Outcome::EnterSubAgents(PanelAction::Open("s1".into()))
+        );
+    }
+
+    /// `x` stops a running row, and says nothing about a quiet one.
+    #[tokio::test]
+    async fn x_stops_a_running_row_only() {
+        let mut app = panel_app("s1");
+        app.panel.focus();
+        assert_eq!(
+            route(&mut app, bare(KeyCode::Char('x'))),
+            Outcome::EnterSubAgents(PanelAction::Interrupt("s1".into()))
+        );
+
+        let mut quiet = test_app();
+        let mut row = crate::agent_picker::agent_row::fixtures::agent("s1", "idle");
+        row.parent_id = Some("a1".into());
+        quiet.sync_sub_agents(&[row]);
+        quiet.panel.focus();
+        assert_eq!(
+            route(&mut quiet, bare(KeyCode::Char('x'))),
+            Outcome::Continue
+        );
     }
 
     #[tokio::test]

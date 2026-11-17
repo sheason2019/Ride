@@ -99,8 +99,8 @@ struct Inner {
     sink: Mutex<Option<StreamSink<String>>>,
     /// The agent the chat shows.
     selected: Mutex<Option<String>>,
-    /// The sub-agent that selection names, when it is one: the top-level
-    /// listings do not carry sub-agents, so the selection says so itself.
+    /// The sub-agent that selection names, when it is one. An open sub-agent
+    /// has a listing row too, but a selection outlives a quiet runtime.
     sub_selected: Mutex<Option<String>>,
     /// Tells the forwarding tasks that the screen is done with this client.
     stopped: watch::Sender<bool>,
@@ -265,9 +265,9 @@ impl Gui {
         self.inner.client.select(&id);
     }
 
-    /// Opens a sub-agent's conversation — the one a delegate task names. It
-    /// is not in the top-level listing, so the selection carries it, and
-    /// answers its listing row for the screen's header.
+    /// Opens a sub-agent's conversation — the one a delegate task names. The
+    /// listing carries its row while its runtime is open; a selection is what
+    /// keeps it open, so a row outlives the quiet.
     pub async fn open_sub_agent(&self, id: String) -> Result<String, Failure> {
         let agent = self.inner.client.get_agent(&id).await?;
         if agent.parent_id.is_none() {

@@ -389,5 +389,15 @@
   },
   "storyAdvancing": "故事推进",
   "mediaFlowTooLong": "媒体生成流程最多 {max} 个字符",
+  "backgroundTasks": "后台任务 {count}",
+  "@backgroundTasks": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "backgroundTasksTitle": "后台任务",
+  "backgroundTasksEmpty": "没有正在运行的后台任务。",
   "backToParentAgent": "返回上级 Agent"
 }

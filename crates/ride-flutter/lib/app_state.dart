@@ -77,8 +77,9 @@ class Ride extends ChangeNotifier {
   /// The id of the question the selected agent waits on, when one does: what
   /// it asked is drawn from the row that made the call.
 
-  /// The sub-agent a delegate task opened, as its listing row: top-level
-  /// listings do not carry sub-agents, so the screen reads this one.
+  /// The sub-agent a delegate task opened, as its listing row. The listing
+  /// carries an open sub-agent's row too; this keeps the one a screen opened
+  /// after its runtime goes quiet, so the header still has a row to name.
   Map<String, dynamic>? subAgent;
 
   /// Whether the conversation has a row.

@@ -627,5 +627,15 @@
       }
     }
   },
+  "backgroundTasks": "Background tasks {count}",
+  "@backgroundTasks": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "backgroundTasksTitle": "Background tasks",
+  "backgroundTasksEmpty": "No background tasks are running.",
   "backToParentAgent": "Back to parent agent"
 }

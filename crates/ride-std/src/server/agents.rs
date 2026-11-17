@@ -47,12 +47,29 @@ pub(crate) async fn handle_get_agent(
     ))
 }
 
+/// The ids of the agents whose runtime stands open right now: the ones a
+/// pass over the listing may carry without waking anything.
+async fn open_ids(workspace: &Ride) -> std::collections::HashSet<String> {
+    workspace
+        .opened()
+        .await
+        .iter()
+        .map(|agent| agent.id().to_string())
+        .collect()
+}
+
+/// Every agent a listing carries: the top-level agents whole, and the
+/// sub-agents whose runtime stands open — one that is running, or one a screen
+/// is reading. A sub-agent at rest is not woken to be listed: it belongs to a
+/// conversation, not to the workspace's own listing, and waking every one of
+/// them on every listing change would open the whole tree off the disk.
 async fn every_agent(workspace: &Ride) -> Result<Vec<AgentInfo>, RideError> {
+    let opened = open_ids(workspace).await;
     let records: Vec<_> = workspace
         .agents()
         .await?
         .into_iter()
-        .filter(|record| record.parent_id.is_none())
+        .filter(|record| record.parent_id.is_none() || opened.contains(&record.id))
         .collect();
     let mut agents = Vec::new();
     for read in futures::future::join_all(
@@ -190,8 +207,11 @@ pub(crate) async fn ws_changes(
 
 async fn change(workspace: &Ride, id: String) -> Option<AgentChange> {
     let read = async {
-        let record = workspace.agent_reading(&id).await?.record().await?;
-        if record.parent_id.is_some() {
+        // The row off the disk, not through a runtime: whether this id is one
+        // the listing carries is a question about the tree, and opening an
+        // agent to answer it would wake every sub-agent that ever moved.
+        let record = workspace.agent_record(&id).await?;
+        if record.parent_id.is_some() && !open_ids(workspace).await.contains(&id) {
             return Ok(None);
         }
         Ok(Some(read_agent_info(workspace, record).await?))
@@ -201,6 +221,10 @@ async fn change(workspace: &Ride, id: String) -> Option<AgentChange> {
         Ok(None) => None,
         Err(RideError::UnknownAgent { .. }) => Some(AgentChange::Removed(id)),
         Err(err) => {
+            // A row that would not read is not one the listing carries any
+            // more — a sub-agent's file half written, or gone. Saying nothing
+            // leaves the last row this id had in place, which is a lie about
+            // an agent that is no longer there.
             eprintln!("warning: read agent {id}: {err}");
             None
         }
