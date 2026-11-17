@@ -34,6 +34,7 @@ pub struct DaemonClient {
     pub bundles: Bundles,
     pub media: Media,
     pub prompts: Prompts,
+    session: Arc<Session>,
     running: Arc<Running>,
 }
 
@@ -113,7 +114,7 @@ impl DaemonClient {
             state,
             selects,
             screens: Mutex::new(Some(raw_screens)),
-            dispatch: spawn_abortable(serve_dispatch(session)),
+            dispatch: spawn_abortable(serve_dispatch(Arc::clone(&session))),
             streams: spawn_abortable(follow),
         };
         Self {
@@ -121,12 +122,19 @@ impl DaemonClient {
             bundles,
             media,
             prompts,
+            session,
             running: Arc::new(running),
         }
     }
 
     pub fn url(&self) -> &str {
         &self.running.url
+    }
+
+    /// The request door, for the calls that have no typed slice: the code
+    /// bundle surface's answers are the kernel's JSON, not this crate's shapes.
+    pub(crate) fn session(&self) -> Arc<Session> {
+        Arc::clone(&self.session)
     }
 
     pub fn agent_list(&self) -> watch::Receiver<Option<Vec<AgentInfo>>> {

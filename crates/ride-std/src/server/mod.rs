@@ -9,6 +9,7 @@
 
 pub mod agents;
 pub mod bundles;
+pub mod code_bundles;
 pub mod media;
 pub mod prompts;
 pub mod response;
@@ -307,6 +308,18 @@ async fn dispatch_http(req: &HttpRequest) -> ServerResponse {
         ("POST", "/api/config/reload") => agents::handle_reload(ws).await,
         ("POST", "/api/agents") => agents::handle_create(ws, &body).await,
         ("POST", "/api/bundles/import") => bundles::handle_import_bundle(ws, body).await,
+        ("GET", path) if code_bundles::path_of(path) == "/api/bundles" => {
+            code_bundles::handle_list_bundles().await
+        }
+        ("POST", path) if code_bundles::path_of(path) == "/api/bundles/install" => {
+            let approve = code_bundles::approve_param(code_bundles::query_of(path));
+            code_bundles::handle_install_bundle(
+                ws,
+                code_bundles::InstallBody::sniff(body),
+                &approve,
+            )
+            .await
+        }
         _ => {
             if let Some(rest) = path.strip_prefix("/api/agents/") {
                 if let Some(id) = rest.strip_suffix("/self")
@@ -326,6 +339,24 @@ async fn dispatch_http(req: &HttpRequest) -> ServerResponse {
                     }
                 } else {
                     return ServerResponse::text(404, "not found");
+                }
+            } else if let Some(rest) = code_bundles::path_of(path).strip_prefix("/api/bundles/") {
+                // `{name}` alone, `{name}/enable`, `{name}/disable`; `install`
+                // was matched above, so it cannot arrive here.
+                let query = code_bundles::query_of(path);
+                match rest.split_once('/') {
+                    None if method == "DELETE" => {
+                        let name = percent_decode(rest);
+                        code_bundles::handle_remove_bundle(&name, code_bundles::purge_param(query))
+                            .await
+                    }
+                    Some((name, "enable")) if method == "POST" => {
+                        code_bundles::handle_set_enabled(&percent_decode(name), true).await
+                    }
+                    Some((name, "disable")) if method == "POST" => {
+                        code_bundles::handle_set_enabled(&percent_decode(name), false).await
+                    }
+                    _ => return ServerResponse::text(404, "not found"),
                 }
             } else if let Some(rest) = path.strip_prefix("/api/media/")
                 && let Some((ctx_enc, rel_enc)) = rest.split_once('/')

@@ -694,38 +694,6 @@ fn bundle_module<'a>(
         })
 }
 
-fn mount_external_bundles(
-    wasm: &WasmRuntime,
-    paths: &RidePaths,
-    target: ModuleTarget,
-    client_auth: Option<ClientCredential>,
-    orchestrator: &Orchestrator,
-) -> Result<(), String> {
-    let root = paths.root().join("bundles");
-    let Ok(entries) = std::fs::read_dir(&root) else {
-        return Ok(());
-    };
-    let mut dirs: Vec<_> = entries
-        .filter_map(|entry| entry.ok())
-        .filter(|entry| entry.path().is_dir())
-        .collect();
-    dirs.sort_by_key(|entry| entry.file_name());
-    for entry in dirs {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name == "ride-std" {
-            continue;
-        }
-        let dir = entry.path();
-        if !dir.join("bundle.json").is_file() {
-            continue;
-        }
-        let sandbox = paths.bundle_sandbox(&name);
-        let bundle = wasm.load_bundle_dir_for_sync(target, &dir, &sandbox, client_auth.clone())?;
-        orchestrator.try_mount_bundle(bundle)?;
-    }
-    Ok(())
-}
-
 /// Boots an [`Orchestrator`] hosting `wasm_bytes` with typed host capabilities.
 pub fn boot_wasm_orchestrator(
     wasm_bytes: &[u8],
@@ -740,11 +708,16 @@ pub fn boot_wasm_orchestrator(
         manifest.permissions.clone(),
     )
     .with_auth(auth.clone())
-    .with_paths(paths.clone());
+    .with_paths((*paths).clone());
     let wasm = global_wasm_runtime()?;
     let prepared = wasm.prepare_module(module, context, wasm_bytes)?;
-    let orchestrator = Orchestrator::new().with_module(prepared);
-    mount_external_bundles(wasm, paths, ModuleTarget::Kernel, None, &orchestrator)?;
+    let loader = Arc::new(crate::bundle::ModuleLoader::new(
+        crate::bundle::LoaderContext::new(wasm.clone(), paths.clone(), ModuleTarget::Kernel),
+    ));
+    let orchestrator = Orchestrator::new()
+        .with_module(prepared)
+        .with_loader(loader.clone());
+    loader.mount_installed(&orchestrator)?;
     Ok(orchestrator)
 }
 
@@ -772,15 +745,11 @@ pub fn boot_client_orchestrator(
     };
     let wasm = global_wasm_runtime()?;
     let prepared = wasm.prepare_module(module, context, wasm_bytes)?;
-    let orchestrator = Orchestrator::for_client().with_module(prepared);
-    mount_external_bundles(
-        wasm,
-        paths,
-        ModuleTarget::Client,
-        Some(credential),
-        &orchestrator,
-    )?;
-    Ok(orchestrator)
+    // No install surface on the client side: P3 installs code bundles into the
+    // daemon, and a client reaches them over its socket. That is also why this
+    // boot never scans a `bundles/` directory — and why the one synchronous
+    // entry point into the install surface is the kernel boot below.
+    Ok(Orchestrator::for_client().with_module(prepared))
 }
 
 // ---- Workspace Paths, URL Helpers & Native Wasm Daemon Launcher ----

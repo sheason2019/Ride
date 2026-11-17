@@ -24,6 +24,8 @@ enum Command {
     /// Have this machine's daemon read config.json again, its remote_secret
     /// included
     Reload,
+    /// Install, switch, or remove code bundles
+    Bundle(crate::bundle::BundleArgs),
 }
 
 /// The environment variable a remote daemon's secret is read from before it
@@ -62,6 +64,7 @@ impl Cli {
             Command::Connect(args) => Self::connect(args).await,
             Command::Daemon(args) => Self::daemon(args).await,
             Command::Reload => Self::reload().await,
+            Command::Bundle(args) => args.run().await,
         }
     }
 
@@ -70,7 +73,7 @@ impl Cli {
     /// takes it; else one its secret (read from RIDE_SECRET or asked for)
     /// proves for. A daemon that takes this machine's key is asked for
     /// nothing.
-    async fn sign_in(
+    pub(crate) async fn sign_in(
         typed: &str,
     ) -> Result<(Option<String>, Option<String>), Box<dyn std::error::Error>> {
         let url = ride_kernel::daemon_url(typed)?;

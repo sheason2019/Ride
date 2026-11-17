@@ -1219,7 +1219,7 @@ fn send_slash(app: &App, line: String, bus: &BusHandle) {
                     .await
                     .map(|_| ())
             }
-            _ => Ok(()),
+            _ => client.run_slash(&agent_id, &line).await,
         };
         ActionResult::Slashed {
             session_id: agent_id,

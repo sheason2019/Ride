@@ -31,8 +31,8 @@ use crate::ride::std::context::{
     self as ctx, AgentsAction, AgentsContext, AgentsOutput, BundleExportRequest, ChatAction,
     ChatContext, ChatOutput, ChatSend, CreateAgentRequest, EffortAssignment, InitMode, MediaRef,
     MediaUpload, ModelAssignment, PromptQuery, SessionAction, SessionContext, SessionOutput,
-    SettingsAction, SettingsContext, SettingsOutput, SlashAction, SlashContext, SlashInvocation,
-    SlashOutput,
+    SessionRequest, SessionResponse, SettingsAction, SettingsContext, SettingsOutput, SlashAction,
+    SlashContext, SlashInvocation, SlashOutput,
 };
 use crate::view::row;
 use crate::view::slash::catalog;
@@ -409,8 +409,24 @@ pub async fn core_session(mut ctx: SessionContext) -> Result<SessionContext, Bus
         }
         SessionAction::Select(agent_id) => select(agent_id)?,
         SessionAction::Unselect => unselect()?,
+        SessionAction::Request(request) => {
+            ctx.output = Some(SessionOutput::Responded(session_request(request).await?));
+        }
     }
     Ok(ctx)
+}
+
+/// One request to the daemon, answered as the kernel wrote it. The status is
+/// carried rather than turned into an error here: a bundle install that
+/// refused says why in its body, and the caller is the one that knows how to
+/// show it.
+async fn session_request(request: SessionRequest) -> Result<SessionResponse, BusError> {
+    let (status, body) = current_client()?
+        .session()
+        .request(&request.method, &request.path, request.body)
+        .await
+        .map_err(|err| BusError::internal(err.to_string()))?;
+    Ok(SessionResponse { status, body })
 }
 
 pub async fn core_slash(mut ctx: SlashContext) -> Result<SlashContext, BusError> {

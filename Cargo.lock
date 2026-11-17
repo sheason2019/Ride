@@ -3813,6 +3813,7 @@ dependencies = [
  "wasmtime",
  "wasmtime-wasi",
  "wasmtime-wasi-http",
+ "zip",
 ]
 
 [[package]]

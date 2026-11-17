@@ -1,5 +1,6 @@
-//! The module table's lifecycle: swapping a mounted module for a replacement
-//! and unmounting one, without stopping the bus.
+//! The module table's lifecycle: mounting at a chosen position, swapping a
+//! mounted module for a replacement, and unmounting one — without stopping the
+//! bus.
 //!
 //! A swap runs the replacement's `init` hook first — that hook is the health
 //! probe, and its failure leaves the mounted instance serving — then replaces
@@ -11,7 +12,7 @@
 //! back into the host can neither race its own swap nor deadlock on it.
 
 use super::{
-    Bus, BusModule, DRAIN_TIMEOUT, Lifecycle, ModulePhase, TEARDOWN_TIMEOUT,
+    Bus, BusModule, DRAIN_TIMEOUT, Lifecycle, ModulePhase, Placement, TEARDOWN_TIMEOUT, place,
     validate_module_patterns, validate_onion_declarations,
 };
 use std::sync::Arc;
@@ -53,6 +54,48 @@ impl Drop for Busy<'_> {
             .lifecycle
             .remove(&self.name);
     }
+}
+
+/// Mount `module` at `placement`, running its `init` hook first as the health
+/// probe: an instance that cannot start never reaches the table.
+///
+/// The two placements differ only in where the entry lands — a re-enable must
+/// return to the hole it left, because positions are never renumbered and the
+/// end of the onion is a different set of listeners around it. Everything that
+/// decides whether it may land at all lives in [`super::place`], so the async
+/// and synchronous mounts cannot drift apart.
+///
+/// A name still draining refuses this the same way any mount does: the old
+/// instance has not finished its `teardown`, and mounting over it would race
+/// the store it is tearing down. That refusal is the caller's answer, not
+/// something this function waits out.
+pub(super) async fn mount(
+    bus: &Bus,
+    middlewares: &AtomicUsize,
+    placement: Placement,
+    module: Arc<dyn BusModule>,
+) -> Result<usize, String> {
+    let manifest = module.manifest();
+    validate_module_patterns(&manifest)?;
+    let schema = module.onion_schema();
+    validate_onion_declarations(&manifest, &schema)?;
+    // Before the probe, not after: a held position must not cost a guest's
+    // `init`.
+    bus.fits(&module, placement)?;
+    let busy = Busy::mark(bus, &manifest.name, Lifecycle::Installing)?;
+    if let Some(Err(err)) = module.init(bus).await {
+        return Err(format!("module `{}` init failed: {err}", manifest.name));
+    }
+    let placed = place(
+        &mut bus.table.write().expect("orchestrator lock"),
+        middlewares,
+        module,
+        manifest,
+        schema,
+        placement,
+    );
+    drop(busy);
+    placed
 }
 
 /// Replace the entry `name` with `module`, retiring the old instance.

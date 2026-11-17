@@ -88,10 +88,28 @@ interface context {
         init(client-init),
         select(string),
         unselect,
+        /// One request to the daemon this client is attached to. The code
+        /// bundle surface has no typed slice of its own: its four calls are a
+        /// method, a path, and bytes, and the answer is JSON the kernel wrote.
+        /// Modelling them here keeps one door instead of five near-identical
+        /// ones, and covers the surface a later phase adds to.
+        request(session-request),
+    }
+
+    record session-request {
+        method: string,
+        path: string,
+        body: option<list<u8>>,
     }
 
     variant session-output {
         initialized(string),
+        responded(session-response),
+    }
+
+    record session-response {
+        status: u16,
+        body: list<u8>,
     }
 
     record session-context {

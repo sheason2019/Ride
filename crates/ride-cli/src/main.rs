@@ -1,3 +1,4 @@
+mod bundle;
 mod cli;
 
 use std::process::ExitCode;

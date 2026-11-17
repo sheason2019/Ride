@@ -991,7 +991,7 @@ impl KernelClient {
         active_client()
     }
 
-    async fn session(&self, action: SessionAction) -> Result<SessionContext, BusError> {
+    pub(crate) async fn session(&self, action: SessionAction) -> Result<SessionContext, BusError> {
         client_slice!(
             self,
             "ride:std/session@0.1.0",

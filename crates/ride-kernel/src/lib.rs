@@ -4,7 +4,12 @@
 //! [`KernelClient`] / [`DaemonClient`] ([`client`]).
 
 pub mod auth;
+pub mod bundle;
 pub mod client;
+/// The code-bundle door on the client side, kept out of `client.rs`'s frozen
+/// budget: its four calls are thin passes over one request.
+#[path = "client_bundles.rs"]
+mod client_bundles;
 pub mod host;
 pub mod socket;
 pub mod std_bindings;
@@ -32,6 +37,7 @@ pub mod view {
 pub use wasm::{
     Bundle, BundleContext, BundleManifest, BundlePermissions, Bus, BusError, BusModule,
     DangerousPermission, ModuleManifest, ModulePhase, ModuleTarget, OnionFunction, OnionInterface,
-    OnionInvocation, OnionSchema, Orchestrator, PROTOCOL_VERSION, Val, WIT_DEFINITION, WasmModule,
-    WasmRuntime, bindings, json_to_val, val_into_serde, val_to_json, wit_interface_matches,
+    OnionInvocation, OnionSchema, Orchestrator, PROTOCOL_VERSION, Placement, Val, WIT_DEFINITION,
+    WasmModule, WasmRuntime, bindings, json_to_val, val_into_serde, val_to_json,
+    wit_interface_matches,
 };

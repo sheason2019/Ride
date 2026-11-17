@@ -76,9 +76,16 @@ interface ride-network-guest {
 }
 
 /// Host-side handles to the module table. A `module` names one mounted
-/// instance; a `bundle` names the package it arrived in. Both are read-only
-/// in this phase: construction and destruction hooks land with install.
+/// instance; a `bundle` names the package it arrived in.
+///
+/// The five calls below are the install surface: a guest hands over a code
+/// bundle (a zip of `bundle.json` plus `*.wasm`) and the host decides whether
+/// it may run. Every one of them answers with JSON text rather than a record,
+/// because the report grows (pending permissions, warnings, source, build
+/// log) and a record would make each new field a new contract version.
 interface ride-module-host {
+    use types.{bus-error};
+
     resource module {
         constructor();
         name: func() -> string;
@@ -89,6 +96,23 @@ interface ride-module-host {
         name: func() -> string;
         modules: func() -> list<string>;
     }
+
+    /// Install a code bundle from its zip bytes. `approve` names the
+    /// dangerous permissions the caller has the user's consent for; anything
+    /// declared but not approved lands on disk without being mounted, and the
+    /// report's `pending` list says which. Installing a name that is already
+    /// installed upgrades it, keeping the permissions approved last time.
+    install-bundle: async func(zip: list<u8>, approve: list<string>) -> result<string, bus-error>;
+    /// Install from an artifact URL. The bytes are downloaded host-side, so
+    /// no artifact crosses the guest boundary.
+    install-bundle-from: async func(url: string, approve: list<string>) -> result<string, bus-error>;
+    /// Every installed bundle, with its `state.json` fields.
+    list-bundles: func() -> result<string, bus-error>;
+    /// Turn an installed bundle on or off. Enabling one whose declared
+    /// permissions are not all approved refuses rather than running it.
+    set-enabled: async func(name: string, enabled: bool) -> result<string, bus-error>;
+    /// Unmount a bundle and delete its code, keeping its data unless `purge`.
+    remove-bundle: async func(name: string, purge: bool) -> result<_, bus-error>;
 }
 
 /// Guest-implemented lifecycle hooks, both optional: a module that exports

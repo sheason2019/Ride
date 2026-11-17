@@ -20,3 +20,5 @@ crates/ride-flutter/android/build/
 
 # The lifecycle fixture is an independent crate too: its build output stays out.
 /crates/ride-kernel/tests/fixtures/lifecycle-module/target
+# So is the code-bundle fixture: a real bundle whose wasm the tests zip.
+/crates/ride-kernel/tests/fixtures/hello-bundle/target

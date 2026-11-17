@@ -836,7 +836,7 @@ struct ActiveOnionChain {
 }
 
 #[derive(Default)]
-struct RoutingTable {
+pub(crate) struct RoutingTable {
     target: ModuleTarget,
     modules: Vec<ModuleEntry>,
     active_onions: HashMap<u64, ActiveOnionChain>,
@@ -1068,6 +1068,7 @@ pub struct Orchestrator {
     middlewares: Arc<AtomicUsize>,
     connections: Arc<std::sync::Mutex<Option<crate::host::ConnectionHub>>>,
     network: Arc<NetworkHub>,
+    loader: Option<Arc<crate::bundle::ModuleLoader>>,
 }
 
 /// Handle to the [`Orchestrator`]'s message and stream bus.
@@ -1077,6 +1078,8 @@ pub struct Bus {
     middlewares: Arc<AtomicUsize>,
     connections: Arc<std::sync::Mutex<Option<crate::host::ConnectionHub>>>,
     network: Arc<NetworkHub>,
+    /// The install surface's driver; absent on a bus nobody may install from.
+    loader: Option<Arc<crate::bundle::ModuleLoader>>,
 }
 
 impl Orchestrator {
@@ -1097,6 +1100,7 @@ impl Orchestrator {
             middlewares: Arc::default(),
             connections: Arc::default(),
             network: Arc::default(),
+            loader: None,
         };
         // The host owns the sockets in either subject, so every orchestrator
         // carries the transport that writes a guest's frames to them.
@@ -1140,29 +1144,23 @@ impl Orchestrator {
     }
 
     pub fn try_mount_module(&self, module: Arc<dyn BusModule>) -> Result<(), String> {
+        // A module aimed at the other target is not this table's business: it
+        // mounts on its own, and skipping it here is not a failure.
         let manifest = module.manifest();
-        validate_module_patterns(&manifest)?;
-        let schema = module.onion_schema();
-        validate_onion_declarations(&manifest, &schema)?;
-        let mut table = self.table.write().expect("orchestrator lock");
-        if manifest.target != table.target {
+        if manifest.target != self.target() {
             return Ok(());
         }
-        check_table_fit(&table, &manifest.name, &schema, manifest.phase)?;
-        let order = table.next_order;
-        table.next_order += 1;
-        let permissions = module.permissions();
-        if manifest.phase != ModulePhase::Core {
-            self.middlewares.fetch_add(1, Ordering::AcqRel);
-        }
-        table.modules.push(ModuleEntry {
+        let schema = module.onion_schema();
+        let mut table = self.table.write().expect("orchestrator lock");
+        place(
+            &mut table,
+            &self.middlewares,
             module,
             manifest,
-            permissions,
-            order,
             schema,
-        });
-        Ok(())
+            Placement::Fresh,
+        )
+        .map(drop)
     }
 
     /// Replace the mounted module `name` with `module`: run the replacement's
@@ -1188,6 +1186,7 @@ impl Orchestrator {
             middlewares: Arc::clone(&self.middlewares),
             connections: Arc::clone(&self.connections),
             network: Arc::clone(&self.network),
+            loader: self.loader.clone(),
         }
     }
 
@@ -1890,11 +1889,26 @@ impl Bus {
 }
 
 #[path = "lifecycle.rs"]
-mod lifecycle;
+pub(crate) mod lifecycle;
+
+pub use bus_view::Placement;
+pub(crate) use bus_view::place;
+
+/// The install surface's view of the table (the async lifecycle operations and
+/// the read-only questions a caller cannot answer for itself). An inherent
+/// `impl` must name the types this file defines, so it is included here while
+/// its lines count against `bundle/`'s budget.
+#[path = "bundle/bus_view.rs"]
+mod bus_view;
 
 mod host {
     use super::*;
     mod actor;
+    /// The `bundle` resource's host implementation and the five install calls:
+    /// moved here from this file so the frozen file keeps shrinking as the
+    /// install surface grows.
+    #[path = "../../bundle/host_api.rs"]
+    mod bundle_api;
     pub use actor::WasmModule;
     pub(super) use actor::placeholder_val;
     pub(crate) use actor::wasm_executor;
@@ -2232,8 +2246,6 @@ mod host {
         }
     }
 
-    impl bindings::ride::kernel::ride_module_host::Host for HostState {}
-
     impl bindings::ride::kernel::ride_module_host::HostModule for HostState {
         fn new(&mut self) -> Resource<ModuleInfo> {
             self.table
@@ -2258,45 +2270,6 @@ mod host {
         }
 
         fn drop(&mut self, rep: Resource<ModuleInfo>) -> wasmtime::Result<()> {
-            self.table.delete(rep)?;
-            Ok(())
-        }
-    }
-
-    impl bindings::ride::kernel::ride_module_host::HostBundle for HostState {
-        fn new(&mut self) -> Resource<BundleInfo> {
-            let info = BundleInfo {
-                name: self.bundle_ctx.bundle_name.clone(),
-                modules: self
-                    .bus
-                    .table
-                    .read()
-                    .expect("orchestrator lock")
-                    .modules
-                    .iter()
-                    .map(|entry| entry.manifest.name.clone())
-                    .collect(),
-            };
-            self.table.push(info).expect("bundle table")
-        }
-
-        fn name(&mut self, self_: Resource<BundleInfo>) -> String {
-            self.table
-                .get(&self_)
-                .expect("bundle resource")
-                .name
-                .clone()
-        }
-
-        fn modules(&mut self, self_: Resource<BundleInfo>) -> Vec<String> {
-            self.table
-                .get(&self_)
-                .expect("bundle resource")
-                .modules
-                .clone()
-        }
-
-        fn drop(&mut self, rep: Resource<BundleInfo>) -> wasmtime::Result<()> {
             self.table.delete(rep)?;
             Ok(())
         }

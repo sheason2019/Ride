@@ -24,10 +24,11 @@ pub enum Builtin {
     Compact,
     Models,
     Effort,
+    Bundle,
 }
 
 /// Each built-in: its name, how it is called, and what it does.
-const BUILTINS: [(Builtin, &str, &str, &str); 4] = [
+const BUILTINS: [(Builtin, &str, &str, &str); 5] = [
     (
         Builtin::New,
         "new",
@@ -51,6 +52,12 @@ const BUILTINS: [(Builtin, &str, &str, &str); 4] = [
         "effort",
         "/effort <low|medium|high|xhigh|max|default>",
         "Set how hard the current agent's model thinks",
+    ),
+    (
+        Builtin::Bundle,
+        "bundle",
+        "/bundle <list|install|enable|disable|remove> [name|path]",
+        "Install, switch, or remove a code bundle",
     ),
 ];
 
