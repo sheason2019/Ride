@@ -3,15 +3,12 @@
 //!
 //! The component is 12 MB and gzips to 3, so what is embedded is the gzipped
 //! bytes and `host` inflates them once on first use. A build with no component
-//! to hand — a checkout that never built it — embeds none, and the runtime
-//! falls back to reading one off disk, which is how a developer's tree works.
+//! to hand fails here, on every platform: a binary that reads a component off
+//! disk instead can pick up a stale one and fail at runtime with a version
+//! mismatch, so there is no silent fallback to guard against.
 //!
 //! `RIDE_STD_WASM` overrides what is embedded; without it the workspace's own
 //! `target/wasm32-wasip2/<profile>/ride_std.wasm` is used.
-//!
-//! A build for a phone has no tree to read a component from — an APK unpacks to
-//! a directory the app never writes — so that build fails here rather than
-//! shipping an app that starts and then cannot find its engine.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -31,17 +28,10 @@ fn main() {
                 PathBuf::from(explicit).display()
             );
         }
-        let os = target_os();
-        if matches!(os.as_str(), "android" | "ios") {
-            panic!(
-                "no ride_std.wasm to embed, and a {os} build has none beside it at runtime: \
-                 build it with `cargo build --release -p ride-std --target wasm32-wasip2`"
-            );
-        }
         // Watch where a component would appear, not just the component itself:
         // a tree that builds the component after this crate would otherwise
-        // keep the cache from an earlier build that found nothing, and the
-        // binary would silently carry no engine.
+        // keep the cache from an earlier build that found nothing, and never
+        // re-run this script once the component exists.
         let mut watched: Vec<&Path> = Vec::new();
         for dir in candidates.iter().filter_map(|path| path.parent()) {
             if !watched.contains(&dir) {
@@ -49,17 +39,12 @@ fn main() {
                 println!("cargo:rerun-if-changed={}", dir.display());
             }
         }
-        println!(
-            "cargo:warning=ride_std.wasm not found; this build reads it off disk at runtime \
-             (build it with `cargo build --release -p ride-std --target wasm32-wasip2`)"
+        panic!(
+            "no ride_std.wasm to embed; every build carries its own engine: \
+             build it with `cargo build --release -p ride-std --target wasm32-wasip2`"
         );
-        println!("cargo:rustc-cfg=ride_std_embedded_none");
-        return;
     };
     println!("cargo:rerun-if-changed={}", component.display());
-    // A note, not a warning: embedding is what should happen. The warning is
-    // kept for the build that has no component, where the binary really does
-    // need one beside it at runtime.
     println!("embedding {} into the binary", component.display());
 
     let wasm = std::fs::read(&component).expect("the component reads");
@@ -102,11 +87,6 @@ fn candidates() -> Vec<PathBuf> {
         .chain(workspace.as_deref())
         .flat_map(|dir| WASM_IN_TARGET.map(|relative| dir.join(relative)))
         .collect()
-}
-
-/// The OS this build is for, as cargo spells it (`android`, `linux`, ...).
-fn target_os() -> String {
-    std::env::var("CARGO_CFG_TARGET_OS").expect("cargo sets the target os for a build script")
 }
 
 fn gzip(bytes: &[u8]) -> Vec<u8> {
