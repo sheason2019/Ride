@@ -13,7 +13,7 @@ use ride_kernel::view::{
 };
 
 use crate::text::{CONTENT_PAD, LEAD, blank_line, body_width, lead_span, with_lead, wrapped};
-use crate::theme::{BG, ERROR_FG, MUTED_FG};
+use crate::theme::{BG, ERROR_FG, MUTED_FG, TEXT_FG, TOOL_FG};
 
 const MSG_GAP: usize = 1;
 
@@ -831,12 +831,15 @@ fn placeholder(label: &str) -> Line<'static> {
 }
 
 /// A sub-agent's progress, as a collapsible card: a one-line header that says
-/// who reported, and — once opened — the report's own words in muted ink. Not
-/// an error: the bang and red of a notice are reserved for failures.
+/// what was reported in the card's own white and then, in the tool card's body
+/// ink, who reported it — and, once opened, the report's own words in muted
+/// ink. Not an error: the bang and red of a notice are reserved for failures.
 fn report_lines(row: &PromptView, key: usize, width: usize, folds: &Folds<'_>) -> RenderedRow {
     const BLOCK: usize = 0;
     let open = folds.is_report_open(key, BLOCK);
     let muted = Style::new().fg(MUTED_FG).bg(BG);
+    let head = Style::new().fg(TEXT_FG).bg(BG);
+    let body = Style::new().fg(TOOL_FG).bg(BG);
 
     let text = row
         .parts
@@ -849,14 +852,18 @@ fn report_lines(row: &PromptView, key: usize, width: usize, folds: &Folds<'_>) -
         .as_ref()
         .map(|sender| sender.label.as_str())
         .filter(|label| !label.is_empty())
-        .unwrap_or("sub-agent");
+        .unwrap_or("sub-agent")
+        .to_string();
 
     // The header carries the disclosure arrow where a reply's circle or a
-    // fold's arrow opens, then who reported and what it was, in muted ink.
+    // fold's arrow opens, then what was reported — the card's title, in its
+    // own white — and who reported it, in the ink a tool card gives the target
+    // beside its verb. The space between is part of the row, as it is there.
     let arrow = if open { "▾" } else { "▸" };
-    let mut header = vec![lead_span(Some((arrow, muted)), BG)];
-    header.push(Span::styled(format!("{name} "), muted.bold()));
-    header.push(Span::styled("reported new progress", muted));
+    let mut header = vec![lead_span(Some((arrow, head)), BG)];
+    header.push(Span::styled("new progress reported", head.bold()));
+    header.push(Span::styled(" ", body));
+    header.push(Span::styled(name, body));
     let mut lines = vec![Line::from(header)];
 
     if open {
@@ -1093,6 +1100,7 @@ pub(crate) mod fixtures {
 mod tests {
     use super::fixtures::*;
     use super::*;
+    use ratatui::style::Modifier;
     use serde_json::{Value, json};
 
     /// The id of the answer being written.
@@ -1264,8 +1272,9 @@ mod tests {
         assert!(all_text(&buf).contains("provider down"));
     }
 
-    /// The report card folds to a single header that says who reported, with
-    /// no trace of the report's words and none of a notice's error styling.
+    /// The report card folds to a single header that says what was reported,
+    /// white, and then who reported it, in a tool card's body ink, with no
+    /// trace of the report's words and none of a notice's error styling.
     #[test]
     fn a_report_folds_to_its_header_by_default() {
         let records = [report(1, "scout", "the private key is in the blue folder")];
@@ -1279,12 +1288,52 @@ mod tests {
         );
         let lines = buf.render_lines(0, buf.total_lines());
         let text = all_text(&buf);
-        assert!(text.contains("scout reported new progress"), "{text}");
+        assert!(
+            text.contains("new progress reported scout"),
+            "what was reported comes first, then who, spaced apart: {text}"
+        );
+        assert!(
+            !text.contains(" · "),
+            "no dot stands before the name: {text}"
+        );
         assert!(
             !text.contains("blue folder"),
             "the body stays folded: {text}"
         );
-        for span in lines[0].spans.iter() {
+        let header = &lines[0];
+        let title = header
+            .spans
+            .iter()
+            .find(|span| span.content.as_ref() == "new progress reported")
+            .expect("the header says what was reported");
+        assert_eq!(
+            title.style.fg,
+            Some(TEXT_FG),
+            "the title is the card's white: {title:?}"
+        );
+        assert!(
+            title.style.add_modifier.contains(Modifier::BOLD),
+            "{title:?}"
+        );
+        let name = header
+            .spans
+            .iter()
+            .find(|span| span.content.as_ref() == "scout")
+            .expect("the header names who reported");
+        assert_eq!(
+            name.style.fg,
+            Some(TOOL_FG),
+            "the name takes a tool card's body ink: {name:?}"
+        );
+        // The space between is a span of its own, in the name's ink, as it is
+        // in a tool card's header.
+        let gap = header
+            .spans
+            .iter()
+            .find(|span| span.content.as_ref() == " ")
+            .expect("a space stands before the name");
+        assert_eq!(gap.style.fg, Some(TOOL_FG), "{gap:?}");
+        for span in header.spans.iter() {
             assert_ne!(span.style.fg, Some(ERROR_FG), "a report is not an error");
         }
     }
@@ -1306,6 +1355,10 @@ mod tests {
 
         let text = all_text(&buf);
         assert!(text.contains("blue folder"), "the body opens: {text}");
+        assert!(
+            text.contains("new progress reported scout"),
+            "the header keeps its words and order: {text}"
+        );
         let body = buf
             .render_lines(0, buf.total_lines())
             .into_iter()
