@@ -708,9 +708,7 @@ fn row_lines(
             let body = user_text.unwrap_or_default();
             let chrome = row.sender.as_ref().map(user_prompt::info_chrome_label);
             let mut lines = user_prompt::lines(body.trim(), chrome, width);
-            for _ in &row.images {
-                lines.push(placeholder("[image]"));
-            }
+            lines.extend(user_prompt::image_lines(row.images.len()));
             lines.into()
         }
         _ => answer_lines(row, key, width, folds),
@@ -924,6 +922,18 @@ pub(crate) mod fixtures {
         record(n, provider("user", text(said)))
     }
 
+    /// A user's message carrying `images` pictures besides its words.
+    pub fn user_with_images(n: u128, said: &str, images: usize) -> Value {
+        let mut content = text(said);
+        content.extend((0..images).map(|i| {
+            json!({
+                "type": "image",
+                "source": { "type": "url", "url": format!("asset:images/{n}-{i}.png") },
+            })
+        }));
+        record(n, provider("user", content))
+    }
+
     pub fn assistant(n: u128, content: Vec<Value>) -> Value {
         record(n, provider("assistant", content))
     }
@@ -1020,9 +1030,26 @@ pub(crate) mod fixtures {
                 label: name.to_string(),
                 sent_at: None,
             }),
-            images: Vec::new(),
+            images: content_images(&record["prompt"]),
             parts,
         }
+    }
+
+    /// The pictures a user's prompt carried, as `row.rs` reads them: the
+    /// `url` of each image block.
+    fn content_images(prompt: &Value) -> Vec<ride_kernel::view::ImageAttachment> {
+        prompt["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|block| block["type"].as_str() == Some("image"))
+            .filter_map(|block| block["source"]["url"].as_str())
+            .map(|url| ride_kernel::view::ImageAttachment {
+                url: url.to_string(),
+                width: None,
+                height: None,
+            })
+            .collect()
     }
 
     fn content_text(prompt: &Value) -> String {
@@ -1412,6 +1439,73 @@ mod tests {
             "the front is the body's, and it opens on the mark: {line:?}"
         );
         assert_eq!(line.chars().nth(CONTENT_PAD + LEAD), Some('i'));
+    }
+
+    /// A message's pictures stand in the column its words stand in: the
+    /// lead's blank where the words open on the diamond, one line a picture,
+    /// after the words.
+    #[test]
+    fn a_users_pictures_stand_in_the_words_column() {
+        for count in [1, 2] {
+            let buf = build(&[user_with_images(1, "look at this", count)], "");
+            let lines = buf.render_lines(0, buf.total_lines());
+            let drawn: Vec<String> = lines
+                .iter()
+                .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
+                .collect();
+            let pictures: Vec<&String> = drawn
+                .iter()
+                .filter(|line| line.trim_start().starts_with("[image]"))
+                .collect();
+            assert_eq!(pictures.len(), count, "one line a picture: {drawn:?}");
+
+            let words = drawn
+                .iter()
+                .position(|line| line.contains("look at this"))
+                .expect("the message is drawn");
+            let first_picture = drawn
+                .iter()
+                .position(|line| line.trim_start().starts_with("[image]"))
+                .expect("a picture is drawn");
+            assert!(first_picture > words, "the pictures follow the words");
+            // The words' front is the diamond in the lead; a picture's is the
+            // same width with nothing in it.
+            let lead = CONTENT_PAD + LEAD;
+            assert_eq!(
+                drawn[words].chars().take(lead).collect::<String>(),
+                " ◆ ",
+                "the words open on the mark: {drawn:?}"
+            );
+            for picture in &pictures {
+                assert_eq!(
+                    picture.chars().take(lead).collect::<String>(),
+                    " ".repeat(lead),
+                    "a picture takes the lead, blank: {drawn:?}"
+                );
+                assert_eq!(
+                    picture.chars().nth(lead),
+                    Some('['),
+                    "and starts right where the words do: {drawn:?}"
+                );
+            }
+            // The same as spans: the lead is one span of its own, before the
+            // stand-in, so a picture's structure mirrors the words' second row.
+            for line in lines
+                .iter()
+                .filter(|line| line.spans.iter().any(|s| s.content.contains("[image]")))
+            {
+                assert!(
+                    line.spans.len() >= 2,
+                    "the lead and the label, not one bare span: {line:?}"
+                );
+                assert_eq!(
+                    line.spans[0].content.len(),
+                    lead,
+                    "the lead's own span: {line:?}"
+                );
+                assert_eq!(line.spans[1].content.as_ref(), "[image]");
+            }
+        }
     }
 
     #[test]

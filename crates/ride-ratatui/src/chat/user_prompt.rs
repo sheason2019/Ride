@@ -3,7 +3,7 @@ use ratatui::text::{Line, Span};
 use ride_kernel::view::SenderView;
 
 use crate::text::{body_width, lead_span, with_lead, wrapped};
-use crate::theme::{BG, RIDE_ORANGE};
+use crate::theme::{BG, MUTED_FG, RIDE_ORANGE};
 
 /// A user's message, drawn like a reply's prose: its sender named above,
 /// then what they said, opening on a filled diamond where a reply
@@ -38,6 +38,17 @@ pub fn styled(
         BG,
     ));
     out
+}
+
+/// The pictures a message carried: one `[image]` stand-in a line, each in
+/// the column the words stand in. The lead is blank instead of the diamond
+/// the message's first line opens on, the same width, so a picture never
+/// falls back to the block's edge.
+pub fn image_lines(count: usize) -> Vec<Line<'static>> {
+    let muted = Style::new().fg(MUTED_FG).bg(BG);
+    (0..count)
+        .map(|_| Line::from(vec![lead_span(None, BG), Span::styled("[image]", muted)]))
+        .collect()
 }
 
 /// Who sent a prompt and when, in the sender's local time.
@@ -79,6 +90,32 @@ mod tests {
         let out = lines("hello", None, 40);
         assert_eq!(out.len(), 1, "no bubble chrome: {out:?}");
         assert!(text_of(&out).starts_with(" ◆ hello"), "{out:?}");
+    }
+
+    /// A picture's stand-in takes the message's own lead, blank, so it lines
+    /// up under the words instead of the block's edge.
+    #[test]
+    fn pictures_take_the_messages_lead() {
+        let out = image_lines(2);
+        assert_eq!(out.len(), 2, "one line a picture: {out:?}");
+        assert_eq!(
+            text_of(&out),
+            format!("{0}[image]\n{0}[image]", " ".repeat(3)),
+            "each picture starts where the words do"
+        );
+        let words = lines("hi", None, 40);
+        let front = |line: &Line<'_>| {
+            line.spans
+                .iter()
+                .take(1)
+                .map(|span| span.content.to_string())
+                .collect::<String>()
+        };
+        assert_eq!(
+            front(&out[0]).chars().count(),
+            front(&words[0]).chars().count(),
+            "the lead is as wide as the diamond's"
+        );
     }
 
     #[test]
