@@ -56,10 +56,6 @@ pub struct BundleState {
     /// later without another install.
     #[serde(default)]
     pub approved: Vec<DangerousPermission>,
-    /// The artifact's digest: `sha256` over the sorted `(path, sha256)` list,
-    /// so an upgrade or a boot can tell the disk from the record.
-    #[serde(default)]
-    pub sha256: String,
     /// The onion position this bundle was mounted at. Kept across
     /// disable/enable so re-enabling puts it back where it was rather than at
     /// the end of the chain.
@@ -83,7 +79,6 @@ impl BundleState {
             version: version.into(),
             enabled: false,
             approved: Vec::new(),
-            sha256: String::new(),
             order: 0,
             source: BundleSource::default(),
             installed_at: timestamp(),
@@ -128,40 +123,8 @@ impl BundleState {
         })
     }
 
-    /// The digest of what is on disk: `sha256` over `(path, sha256)` pairs
-    /// sorted by path, one `path\0sha256\n` line each. Sorted so a
-    /// re-unpack of the same tree hashes the same, and not the crate's
-    /// `DefaultHasher` cache key, which is not stable across processes.
-    pub fn digest(files: &[(String, Vec<u8>)]) -> String {
-        use sha2::{Digest, Sha256};
-        let mut sorted: Vec<_> = files
-            .iter()
-            .map(|(path, bytes)| (path.clone(), hex_sha256(bytes)))
-            .collect();
-        sorted.sort_by(|a, b| a.0.cmp(&b.0));
-        let mut hasher = Sha256::new();
-        for (path, digest) in sorted {
-            hasher.update(path.as_bytes());
-            hasher.update([0u8]);
-            hasher.update(digest.as_bytes());
-            hasher.update(b"\n");
-        }
-        hasher
-            .finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
-    }
 }
 
-/// One file's `sha256`, lower-case hex.
-pub fn hex_sha256(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
 
 fn timestamp() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
@@ -192,7 +155,6 @@ mod tests {
         state.enabled = true;
         state.approved = vec![DangerousPermission::HostFs];
         state.order = 7;
-        state.sha256 = "abc".into();
         state.save(&path).expect("state saves");
         let read = BundleState::load(&path)
             .expect("state loads")
@@ -213,18 +175,4 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn the_digest_ignores_file_order() {
-        let a = ("a.wasm".to_string(), b"one".to_vec());
-        let b = ("b.wasm".to_string(), b"two".to_vec());
-        let forward = BundleState::digest(&[a.clone(), b.clone()]);
-        let backward = BundleState::digest(&[b, a]);
-        assert_eq!(forward, backward);
-        assert_eq!(forward.len(), 64);
-        let changed = BundleState::digest(&[
-            ("a.wasm".to_string(), b"one".to_vec()),
-            ("b.wasm".to_string(), b"three".to_vec()),
-        ]);
-        assert_ne!(forward, changed);
-    }
 }

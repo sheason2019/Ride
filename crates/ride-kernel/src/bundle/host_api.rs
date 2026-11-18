@@ -17,6 +17,48 @@ use super::*;
 /// so a caller (and a test) can tell a phase boundary from a failure.
 pub(super) const NOT_IN_THIS_PHASE: &str = "not in this phase";
 
+impl<T: 'static> bindings::ride::kernel::sys::HostWithStore<T> for HasSelf<HostState> {
+    /// What this instance can say about the machine it runs on — and which
+    /// engine it is. The engine is read off the instance the call arrived on,
+    /// not looked up again: a swap replaces the engine under a running daemon
+    /// while the outgoing instance is still draining, and both must answer with
+    /// what they are. A guest cannot read its own component, so this is the one
+    /// channel that can tell it, and a replacement's `init` is what asks.
+    async fn env(accessor: &Accessor<T, Self>) -> sys::SysEnv {
+        let (host_env, connect_id, engine) = accessor.with(|mut access| {
+            let state = access.get();
+            (
+                state.bundle_ctx.allows(DangerousPermission::HostEnv),
+                state.connections.connect_id().to_string(),
+                state.bundle_ctx.engine.clone(),
+            )
+        });
+        let cwd = if host_env {
+            std::env::current_dir()
+                .map(|dir| dir.display().to_string())
+                .unwrap_or_default()
+        } else {
+            "/bundle".into()
+        };
+        sys::SysEnv {
+            cwd,
+            os: std::env::consts::OS.into(),
+            arch: std::env::consts::ARCH.into(),
+            machine_code: if host_env {
+                crate::host::host_machine_code()
+            } else {
+                String::new()
+            },
+            connect_id,
+            engine_source: engine
+                .as_ref()
+                .map(|engine| engine.source.clone())
+                .unwrap_or_default(),
+            engine_path: engine.map(|engine| engine.path).unwrap_or_default(),
+        }
+    }
+}
+
 impl bindings::ride::kernel::ride_module_host::HostBundle for HostState {
     fn new(&mut self) -> Resource<BundleInfo> {
         let info = BundleInfo {

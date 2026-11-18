@@ -210,7 +210,7 @@ async fn boot_scans_and_mounts_external_wat_bundles() {
     }
     let auth = AuthGate::open(&paths).unwrap();
     let wasm = ride_kernel::host::ride_std_wasm_bytes(None).expect("ride_std.wasm");
-    let orchestrator = ride_kernel::host::boot_wasm_orchestrator(wasm, &paths, auth).unwrap();
+    let orchestrator = ride_kernel::host::boot_wasm_orchestrator(wasm, &paths, auth, None).unwrap();
     for (n, count) in count_round_trip(&orchestrator.bus())
         .await
         .into_iter()

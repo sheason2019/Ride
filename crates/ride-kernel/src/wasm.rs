@@ -466,6 +466,21 @@ pub struct BundleContext {
     pub paths: crate::host::RidePaths,
     pub allow_embedded_takeover: bool,
     pub remote_url: Option<String>,
+    /// Which engine's bytes this instance was compiled from, when the bundle
+    /// is the daemon's own. Carried per instance rather than looked up again at
+    /// answer time: a swap puts a different engine on the table while the old
+    /// one is still draining, and a fresh disk read would tell both of them the
+    /// same thing. Empty for every other bundle.
+    pub engine: Option<EngineIdentity>,
+}
+
+/// Which engine an instance is, as the host knows it when it prepares one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineIdentity {
+    /// `installed`, `embedded`, or `override`.
+    pub source: String,
+    /// The file the bytes were read from, empty for the embedded copy.
+    pub path: String,
 }
 
 impl BundleContext {
@@ -483,7 +498,13 @@ impl BundleContext {
             paths: crate::host::RidePaths::default(),
             allow_embedded_takeover: false,
             remote_url: None,
+            engine: None,
         }
+    }
+
+    pub fn with_engine(mut self, engine: EngineIdentity) -> Self {
+        self.engine = Some(engine);
+        self
     }
 
     pub fn with_auth(mut self, auth: crate::auth::AuthGate) -> Self {
@@ -2333,36 +2354,6 @@ mod host {
                 .cursor(hop.chain_id)
                 .map_err(|err| err.message)?;
             bus.run_network(hop.chain_id, step).await
-        }
-    }
-
-    impl<T: 'static> bindings::ride::kernel::sys::HostWithStore<T> for HasSelf<HostState> {
-        async fn env(accessor: &Accessor<T, Self>) -> sys::SysEnv {
-            let (host_env, connect_id) = accessor.with(|mut access| {
-                let state = access.get();
-                (
-                    state.bundle_ctx.allows(DangerousPermission::HostEnv),
-                    state.connections.connect_id().to_string(),
-                )
-            });
-            let cwd = if host_env {
-                std::env::current_dir()
-                    .map(|dir| dir.display().to_string())
-                    .unwrap_or_default()
-            } else {
-                "/bundle".into()
-            };
-            sys::SysEnv {
-                cwd,
-                os: std::env::consts::OS.into(),
-                arch: std::env::consts::ARCH.into(),
-                machine_code: if host_env {
-                    crate::host::host_machine_code()
-                } else {
-                    String::new()
-                },
-                connect_id,
-            }
         }
     }
 

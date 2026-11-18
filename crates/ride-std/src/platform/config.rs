@@ -43,6 +43,16 @@ pub(crate) fn set_config_home(home: std::path::PathBuf) {
     *CONFIG_HOME.write().unwrap_or_else(|e| e.into_inner()) = Some(home);
 }
 
+/// The home this instance serves, for a caller that has to look at a path
+/// beside `config.json` — an installed engine, an agent's snapshot. `None`
+/// before `workspace.open` and for a client, which serves no home at all.
+pub fn config_home() -> Option<std::path::PathBuf> {
+    CONFIG_HOME
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
 /// `<home>/config.json` as the guest sees it, under the `host_fs` mount.
 fn config_file() -> Result<std::path::PathBuf, String> {
     let home = CONFIG_HOME

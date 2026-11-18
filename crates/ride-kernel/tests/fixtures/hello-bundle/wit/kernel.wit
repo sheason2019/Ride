@@ -18,6 +18,13 @@ interface sys {
         arch: string,
         machine-code: string,
         connect-id: string,
+        // Where this instance's engine came from, as the kernel that
+        // instantiated it knows it: a guest cannot read its own component, so
+        // "which engine am I running" has to be told. `engine-source` is one of
+        // embedded/installed/override; `engine-path` names the file when there
+        // is one. Empty when nobody named an engine.
+        engine-source: string,
+        engine-path: string,
     }
 
     env: async func() -> sys-env;

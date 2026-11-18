@@ -26,6 +26,8 @@ enum Command {
     Reload,
     /// Install, switch, or remove code bundles
     Bundle(crate::bundle::BundleArgs),
+    /// Check that this daemon and its bundles are well, as a program reads it
+    Doctor(crate::doctor::DoctorArgs),
 }
 
 /// The environment variable a remote daemon's secret is read from before it
@@ -65,6 +67,7 @@ impl Cli {
             Command::Daemon(args) => Self::daemon(args).await,
             Command::Reload => Self::reload().await,
             Command::Bundle(args) => args.run().await,
+            Command::Doctor(args) => args.run().await,
         }
     }
 

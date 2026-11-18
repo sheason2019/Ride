@@ -2,6 +2,7 @@
 //! config persistence, and pure wire helpers.
 
 pub mod config;
+pub mod engine;
 pub mod fs;
 pub mod http;
 pub mod paths;

@@ -648,7 +648,12 @@ pub async fn serve_wasm_daemon(
         object.remove("remote_secret");
     }
     init.config_json = serde_json::to_string(&config).map_err(|err| err.to_string())?;
-    let orchestrator = boot_wasm_orchestrator(wasm_bytes, &paths, auth.clone())?;
+    // Which engine these bytes are, from the pairs the caller put in the open
+    // context. `Daemon::new` fills them from the engine it chose; a test that
+    // boots directly may leave them out, and then the instance simply names no
+    // engine — better than naming the wrong one.
+    let engine = engine_identity_from_state(&init.state);
+    let orchestrator = boot_wasm_orchestrator(wasm_bytes, &paths, auth.clone(), engine)?;
     crate::std_bindings::workspace_open(&orchestrator.bus(), init)
         .await
         .map_err(|err| err.to_string())?;
@@ -695,20 +700,29 @@ fn bundle_module<'a>(
 }
 
 /// Boots an [`Orchestrator`] hosting `wasm_bytes` with typed host capabilities.
+///
+/// `engine` says which engine those bytes are. It travels on the context rather
+/// than being looked up again when someone asks, because a swap replaces the
+/// engine under a running daemon: the outgoing instance must go on answering
+/// with what it is.
 pub fn boot_wasm_orchestrator(
     wasm_bytes: &[u8],
     paths: &RidePaths,
     auth: AuthGate,
+    engine: Option<crate::wasm::EngineIdentity>,
 ) -> Result<Orchestrator, String> {
     let manifest = ride_std_bundle()?;
     let module = bundle_module(&manifest, ModuleTarget::Kernel, "ride-std")?.clone();
-    let context = BundleContext::new(
+    let mut context = BundleContext::new(
         manifest.name.clone(),
         paths.bundle_sandbox(&manifest.name),
         manifest.permissions.clone(),
     )
     .with_auth(auth.clone())
     .with_paths((*paths).clone());
+    if let Some(engine) = engine {
+        context = context.with_engine(engine);
+    }
     let wasm = global_wasm_runtime()?;
     let prepared = wasm.prepare_module(module, context, wasm_bytes)?;
     let loader = Arc::new(crate::bundle::ModuleLoader::new(
@@ -1050,40 +1064,112 @@ fn embedded_ride_std_wasm() -> Option<&'static [u8]> {
     }
 }
 
-pub fn find_ride_std_wasm(home: Option<&Path>) -> Result<Vec<u8>, String> {
-    // What this binary carries wins: it is the component the build was made
-    // against, and it is there on a machine that never built one.
-    if let Some(bytes) = embedded_ride_std_wasm() {
-        return Ok(bytes.to_vec());
+/// Where an engine someone installed into `home` lives. It is the same
+/// `code/` directory every installed bundle unpacks into — an engine is an
+/// ordinary code bundle — so installing one writes the file this reads.
+fn installed_ride_std(home: &Path) -> PathBuf {
+    home.join("bundles/ride-std/code/ride_std.wasm")
+}
+
+/// Every place an engine could be, in the order that decides which one runs.
+///
+/// The order is the whole of what makes `ride-std` replaceable. An engine
+/// installed into the home wins over the one this binary carries, because
+/// otherwise "install a new engine" would mean nothing: the binary would go on
+/// running the copy it was built with. The embedded copy is the fallback — a
+/// shipped binary must still start on a machine that never installed one, and
+/// deleting `bundles/ride-std/` is the way back to it. `RIDE_STD_WASM` outranks
+/// both: it names one exact file, which is what a developer measuring a fresh
+/// build means, so it is not a guess to be overruled.
+fn engine_candidates(home: Option<&Path>) -> Vec<(PathBuf, &'static str)> {
+    let mut candidates: Vec<(PathBuf, &'static str)> = Vec::new();
+    // Only the bundle slot is an install somebody asked for. The older layouts
+    // are a tree that predates bundles, and calling those "installed" would
+    // tell a client to look where the install surface does not write.
+    for root in [
+        home.map(Path::to_path_buf),
+        Some(RidePaths::default().root().to_path_buf()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        candidates.push((installed_ride_std(&root), "installed"));
     }
-    let mut candidates = Vec::new();
-    if let Some(explicit) = std::env::var_os("RIDE_STD_WASM") {
-        candidates.push(PathBuf::from(explicit));
+    for root in [
+        home.map(Path::to_path_buf),
+        Some(RidePaths::default().root().to_path_buf()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        candidates.push((root.join("bundle/kernel/ride_std.wasm"), "override"));
+        candidates.push((root.join("modules/ride_std.wasm"), "override"));
     }
-    if let Some(home) = home {
-        candidates.push(home.join("bundles/ride-std/ride_std.wasm"));
-        candidates.push(home.join("bundle/kernel/ride_std.wasm"));
-        candidates.push(home.join("modules/ride_std.wasm"));
-    }
-    let default_home = RidePaths::default();
-    candidates.push(default_home.root().join("bundles/ride-std/ride_std.wasm"));
-    candidates.push(default_home.root().join("bundle/kernel/ride_std.wasm"));
-    candidates.push(default_home.root().join("modules/ride_std.wasm"));
     if let Some(workspace_root) = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(Path::parent)
     {
-        candidates.push(workspace_root.join("target/wasm32-wasip2/release/ride_std.wasm"));
-        candidates.push(workspace_root.join("target/wasm32-wasip2/debug/ride_std.wasm"));
+        candidates.push((
+            workspace_root.join("target/wasm32-wasip2/release/ride_std.wasm"),
+            "override",
+        ));
+        candidates.push((
+            workspace_root.join("target/wasm32-wasip2/debug/ride_std.wasm"),
+            "override",
+        ));
     }
-    for path in &candidates {
-        if let Ok(bytes) = std::fs::read(path) {
-            return Ok(bytes);
+    candidates
+}
+
+/// An engine and where it came from: what a boot has to know to say which one
+/// it is running, not just what bytes it handed the runtime.
+pub struct Engine {
+    pub bytes: Vec<u8>,
+    /// `installed`, `embedded`, or `override` — the same words the report
+    /// spells, so the two cannot drift apart.
+    pub source: &'static str,
+    /// The file it was read from, empty for the embedded copy.
+    pub path: String,
+}
+
+pub fn find_ride_std_wasm(home: Option<&Path>) -> Result<Vec<u8>, String> {
+    find_engine(home).map(|engine| engine.bytes)
+}
+
+/// Which engine to run, and where it came from.
+pub fn find_engine(home: Option<&Path>) -> Result<Engine, String> {
+    // `RIDE_STD_WASM` outranks everything: it names one exact file, which is
+    // what a developer measuring a fresh build means. A name that points at
+    // nothing is a typo, so it fails here rather than quietly running another
+    // engine the caller did not ask for.
+    if let Some(explicit) = std::env::var_os("RIDE_STD_WASM") {
+        let path = PathBuf::from(explicit);
+        return match std::fs::read(&path) {
+            Ok(bytes) => Ok(Engine {
+                bytes,
+                source: "override",
+                path: path.display().to_string(),
+            }),
+            Err(err) => Err(format!("RIDE_STD_WASM names {}: {err}", path.display())),
+        };
+    }
+    for (path, source) in engine_candidates(home) {
+        if let Ok(bytes) = std::fs::read(&path) {
+            return Ok(Engine {
+                bytes,
+                source,
+                path: path.display().to_string(),
+            });
         }
     }
-    Err(format!(
-        "ride_std.wasm not found in any candidate path ({candidates:?}); run `cargo build --release -p ride-std --target wasm32-wasip2` first"
-    ))
+    if let Some(bytes) = embedded_ride_std_wasm() {
+        return Ok(Engine {
+            bytes: bytes.to_vec(),
+            source: "embedded",
+            path: String::new(),
+        });
+    }
+    Err("ride_std.wasm not found on disk and this build carries none; run `cargo build --release -p ride-std --target wasm32-wasip2` first".to_string())
 }
 
 /// Locate the ride-std lib-test harness (a wasm command component) produced by
@@ -1148,15 +1234,53 @@ pub fn find_ride_std_test_harness() -> Result<Vec<u8>, String> {
     ))
 }
 
-/// Cached process-wide bytes of `ride_std.wasm` so multiple `Daemon` and
-/// `KernelClient` Wasm instances never re-read 12 MiB from disk.
+/// Cached process-wide engine: the bytes, and which copy they are.
+///
+/// The cache is what keeps several `Daemon` and `KernelClient` instances from
+/// re-reading 12 MiB each. It is also why a daemon cannot be talked into a
+/// different engine while it runs: the first reader decides what this process
+/// executes, and a later install takes effect on the next boot. That is the
+/// intended shape — "install a new engine" means "put it where the next boot
+/// finds it", and a swap of the running one is the install surface's job, not
+/// the loader's.
+pub fn ride_std_engine(home: Option<&Path>) -> Result<&'static Engine, String> {
+    static CACHED: std::sync::OnceLock<Result<Engine, String>> = std::sync::OnceLock::new();
+    CACHED
+        .get_or_init(|| find_engine(home))
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
 pub fn ride_std_wasm_bytes(home: Option<&Path>) -> Result<&'static [u8], String> {
-    static CACHED: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-    if let Some(bytes) = CACHED.get() {
-        return Ok(bytes.as_slice());
-    }
-    let bytes = find_ride_std_wasm(home)?;
-    Ok(CACHED.get_or_init(|| bytes).as_slice())
+    ride_std_engine(home).map(|engine| engine.bytes.as_slice())
+}
+
+/// The engine identity carried in an open context's `state` bag, when the
+/// caller put one there.
+fn engine_identity_from_state(state: &[(String, String)]) -> Option<crate::wasm::EngineIdentity> {
+    let read = |key: &str| {
+        state
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.clone())
+    };
+    // The source is what makes an identity: a kernel too old to name one, or a
+    // caller that filled no state, leaves it out. Path is optional detail.
+    Some(crate::wasm::EngineIdentity {
+        source: read("engine.source")?,
+        path: read("engine.path").unwrap_or_default(),
+    })
+}
+
+/// The `(key, value)` pairs that tell the guest which engine it is, spelled
+/// with the same keys `ride_std::platform::engine` reads. Kept as strings on
+/// purpose: the bag is a list of string pairs, and a typed channel would make
+/// every future field a WIT contract change.
+fn engine_state(engine: &Engine) -> Vec<(String, String)> {
+    vec![
+        ("engine.source".to_string(), engine.source.to_string()),
+        ("engine.path".to_string(), engine.path.clone()),
+    ]
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1180,10 +1304,14 @@ impl Daemon {
         let claim = Self::acquire_claim(&paths)?;
         std::fs::create_dir_all(paths.root())?;
 
-        let wasm_bytes = ride_std_wasm_bytes(Some(paths.root())).map_err(DaemonError::Wasm)?;
+        let engine = ride_std_engine(Some(paths.root())).map_err(DaemonError::Wasm)?;
+        let wasm_bytes = engine.bytes.as_slice();
         let addr = SocketAddr::new(config.bind, config.port);
         let init = crate::std_bindings::WorkspaceOpenContext {
-            state: Vec::new(),
+            // Which engine this process runs, told to the guest so it can be
+            // asked: the guest cannot read its own component, and "which
+            // version am I" has to be answerable from outside.
+            state: engine_state(engine),
             config_json: serde_json::to_string(&config)
                 .map_err(|e| DaemonError::Wasm(e.to_string()))?,
             bundle_host_dir: String::new(),

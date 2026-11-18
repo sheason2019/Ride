@@ -596,8 +596,12 @@ async fn a_manifest_that_disagrees_with_its_directory_name_is_refused() {
     assert!(!harness.bundle_dir("other-name").exists());
 }
 
+/// P4 reverses what this file used to assert: `ride-std` is an ordinary code
+/// bundle now, so installing one is exactly how the engine is replaced. What
+/// stays refused are the two calls that would leave no engine at all —
+/// switching it off and removing it — and this is their evidence.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_daemons_own_bundle_may_not_be_installed() {
+async fn the_daemons_own_bundle_is_installed_but_may_not_be_switched_off() {
     let harness = Harness::new();
     let zip = zip_of(&[
         (
@@ -620,11 +624,30 @@ async fn the_daemons_own_bundle_may_not_be_installed() {
         ),
         ("hello_bundle.wasm", &fixture_wasm()),
     ]);
-    let err = harness
+    // Installing it succeeds: an engine is replaced through the same door any
+    // other code bundle uses, with no separate command and no extra flag.
+    let report = harness
         .install(&zip, &[])
         .await
-        .expect_err("`ride-std` is out of scope");
-    assert!(err.contains("the daemon's own bundle"), "{err}");
+        .expect("an engine installs like any other bundle");
+    assert_eq!(report.name, "ride-std");
+
+    // Switching it off would unmount the only core module, leaving the daemon
+    // with nothing to serve the request that asked. Refused, by shape.
+    let err = harness
+        .loader
+        .set_enabled(&harness.bus, "ride-std", false)
+        .await
+        .expect_err("the engine may not be switched off");
+    assert!(err.contains("may not be"), "{err}");
+    // And removing it likewise — the daemon would have no engine left to ask
+    // for a replacement.
+    let err = harness
+        .loader
+        .remove(&harness.bus, "ride-std", false)
+        .await
+        .expect_err("the engine may not be removed");
+    assert!(err.contains("may not be"), "{err}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

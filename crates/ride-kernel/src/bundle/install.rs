@@ -27,7 +27,10 @@ use std::sync::Arc;
 
 use super::archive::{self, Unpacked};
 use super::state::BundleState;
-use super::{BundleDirs, LoaderContext, pending_permissions, valid_bundle_name};
+use super::{
+    BundleDirs, LoaderContext, RIDE_STD_NAME, engine_may_not_disappear, pending_permissions,
+    valid_bundle_name,
+};
 use crate::wasm::{
     BundleContext, BundleManifest, BundlePermissions, DangerousPermission, Placement,
 };
@@ -107,16 +110,8 @@ impl ModuleLoader {
             return Ok(self.report(&manifest, false, pending, Vec::new()));
         }
         let mut warnings = Vec::new();
-        let upgrading = existing.is_some();
         match self
-            .mount_from(
-                &manifest,
-                &dirs,
-                bus,
-                previous_order,
-                &state.approved,
-                upgrading,
-            )
+            .mount_from(&manifest, &dirs, bus, previous_order, &state.approved)
             .await
         {
             Ok((order, repositioned)) => {
@@ -154,6 +149,9 @@ impl ModuleLoader {
             .ok_or_else(|| format!("bundle `{name}` is not installed"))?;
         let manifest = self.installed_manifest(&dirs)?;
         if !enabled {
+            if name == RIDE_STD_NAME {
+                return Err(engine_may_not_disappear("switched off"));
+            }
             let report = self.report(&manifest, false, Vec::new(), Vec::new());
             bus.unmount(name).await?;
             state.enabled = false;
@@ -169,14 +167,7 @@ impl ModuleLoader {
         }
         let mut warnings = Vec::new();
         let (order, repositioned) = self
-            .mount_from(
-                &manifest,
-                &dirs,
-                bus,
-                Some(state.order),
-                &state.approved,
-                false,
-            )
+            .mount_from(&manifest, &dirs, bus, Some(state.order), &state.approved)
             .await?;
         warnings.extend(repositioned);
         state.enabled = true;
@@ -201,10 +192,17 @@ impl ModuleLoader {
         if !dirs.state().is_file() && !dirs.code().is_dir() {
             return Err(format!("bundle `{name}` is not installed"));
         }
+        // Unmounting the engine leaves the daemon with nothing to serve the
+        // `remove` that asked, so the whole call is refused. Purging its data
+        // is still allowed: that is how a user reclaims a broken engine's
+        // workspace without touching the code the running process holds.
+        if name == RIDE_STD_NAME && !purge {
+            return Err(engine_may_not_disappear("removed"));
+        }
         // Distinguish "was not mounted" from "could not unmount": a bundle
         // that is installed but disabled has nothing on the table.
         let mounted = bus.mounted_modules().iter().any(|module| module == name);
-        if mounted {
+        if mounted && name != RIDE_STD_NAME {
             bus.unmount(name).await?;
         }
         let _ = std::fs::remove_file(dirs.state());
@@ -289,9 +287,22 @@ impl ModuleLoader {
             };
             let path = dirs.code().join(wasm);
             let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+            // An installed engine is a different engine, and this instance is
+            // about to serve as it: `sys::env` answers off this context, so the
+            // bytes being prepared are the ones it has to name. Read here
+            // rather than looked up later, because the outgoing instance is
+            // still answering while this one is being built.
+            let context = if manifest.name == RIDE_STD_NAME {
+                context.clone().with_engine(crate::wasm::EngineIdentity {
+                    source: "installed".to_string(),
+                    path: path.display().to_string(),
+                })
+            } else {
+                context.clone()
+            };
             prepared.push(Arc::new(self.context.runtime.prepare_module(
                 module.clone(),
-                context.clone(),
+                context,
                 &bytes,
             )?) as Arc<dyn crate::wasm::BusModule>);
         }
@@ -466,13 +477,6 @@ impl ModuleLoader {
             std::fs::rename(&staging, dirs.code())
                 .map_err(|err| format!("{}: {err}", dirs.code().display()))?;
         }
-        let mut files = vec![(archive::MANIFEST.to_string(), unpacked.manifest.clone())];
-        files.extend(
-            unpacked
-                .files
-                .iter()
-                .map(|(path, bytes)| (path.clone(), bytes.clone())),
-        );
         // An upgrade keeps what was approved before and asks only about what
         // is new: re-approving the same permission every time trains the user
         // to press yes.
@@ -487,7 +491,6 @@ impl ModuleLoader {
         approved.retain(|permission| manifest.permissions.dangerous.contains(permission));
         let mut state = BundleState::new(&manifest.name, &manifest.version);
         state.approved = approved;
-        state.sha256 = BundleState::digest(&files);
         state.source = existing
             .map(|state| state.source.clone())
             .unwrap_or_default();
@@ -501,6 +504,13 @@ impl ModuleLoader {
     /// Prepare and mount every module of `manifest` for this target. The
     /// bundle is mounted from `code/`, which by now holds what was just
     /// unpacked.
+    ///
+    /// Whether a module replaces one already on the table is read off the table
+    /// itself, not off a caller's flag: `ride-std` is mounted by the kernel
+    /// before any install runs, so an engine being upgraded is "already there"
+    /// while a bundle being installed is not, and a flag built from "was there
+    /// a record on disk" would have called the engine's first install a fresh
+    /// mount and failed with `already mounted`.
     async fn mount_from(
         &self,
         manifest: &BundleManifest,
@@ -508,7 +518,6 @@ impl ModuleLoader {
         bus: &crate::wasm::Bus,
         previous_order: Option<usize>,
         approved: &[DangerousPermission],
-        upgrading: bool,
     ) -> Result<(usize, Vec<String>), String> {
         let mut order = None;
         let mut warnings = Vec::new();
@@ -517,7 +526,7 @@ impl ModuleLoader {
             // An upgrade swaps in place: the replacement's `init` is the health
             // probe, and its failure keeps the old version serving. Any other
             // mount takes its remembered position when it still has one.
-            let mounted_at = if upgrading && bus.mounted_order(&name).is_some() {
+            let mounted_at = if bus.mounted_order(&name).is_some() {
                 bus.swap(&name, Arc::clone(&module)).await?;
                 bus.mounted_order(&name).unwrap_or(0)
             } else if let Some(previous) = previous_order.filter(|_| order.is_none()) {
