@@ -95,11 +95,29 @@ fn active_client() -> Option<KernelClient> {
         .map(|inner| KernelClient { inner })
 }
 
+/// Blocks this thread on a future that reaches into `ride_std.wasm`.
+///
+/// A screen renders on a tokio worker, so the future it waits on here is
+/// polled from inside a task: every tokio primitive that future awaits takes
+/// one step off that task's cooperative budget, and tokio hands back a
+/// `Pending` once the 128 are spent, meaning to be repolled by its scheduler.
+/// `futures::executor::block_on` has no scheduler — only this thread can
+/// repoll — so that `Pending` turns the park into a spin at 100% CPU that
+/// never returns. A frame that reads 128 rows reaches it exactly, and the
+/// client freezes for good.
+///
+/// `unconstrained` is the fix: the budget is not drawn down, so the only
+/// `Pending` left is one a real wake will come back for, and a real wake is
+/// the thread that owns the answer. The wait is the answer's own latency.
+fn block_on_here<F: std::future::Future>(future: F) -> F::Output {
+    futures::executor::block_on(tokio::task::coop::unconstrained(future))
+}
+
 fn block_slice<Ctx>(bus: &Bus, iface: &str, ctx: Ctx) -> Result<Ctx, BusError>
 where
     Ctx: serde::Serialize + serde::de::DeserializeOwned,
 {
-    futures::executor::block_on(bus.call_slice(iface, &ctx))
+    block_on_here(bus.call_slice(iface, &ctx))
 }
 
 /// One slice, through the typed export when no middleware is mounted and the
@@ -389,7 +407,7 @@ fn fetch_prompt(bus: &Bus, agent_id: &str, index: usize) -> Option<PromptView> {
     let context = if bus.has_middlewares() {
         block_slice(bus, "ride:std/chat@0.1.0", ctx)
     } else {
-        futures::executor::block_on(crate::std_bindings::call_chat(bus, ctx))
+        block_on_here(crate::std_bindings::call_chat(bus, ctx))
     }
     .ok()?;
     match context.output {
@@ -611,7 +629,7 @@ impl KernelClient {
         let session = if bus.has_middlewares() {
             block_slice(&bus, "ride:std/session@0.1.0", session_ctx)
         } else {
-            futures::executor::block_on(crate::std_bindings::call_session(&bus, session_ctx))
+            block_on_here(crate::std_bindings::call_session(&bus, session_ctx))
         }
         .expect("ride_std.wasm client.init succeeds");
         let url = match session.output {
@@ -731,7 +749,7 @@ impl KernelClient {
         static META: OnceLock<ClientMeta> = OnceLock::new();
         META.get_or_init(|| {
             let context = match Self::active() {
-                Some(client) => futures::executor::block_on(client.settings(SettingsAction::Meta)),
+                Some(client) => block_on_here(client.settings(SettingsAction::Meta)),
                 None => block_slice(
                     utility_bus(),
                     "ride:std/settings@0.1.0",
@@ -821,7 +839,7 @@ impl KernelClient {
     pub fn config_issues(raw_config: &str) -> Result<String, BusError> {
         let action = SettingsAction::ConfigIssues(raw_config.to_string());
         let context = match Self::active() {
-            Some(client) => futures::executor::block_on(client.settings(action))?,
+            Some(client) => block_on_here(client.settings(action))?,
             None => block_slice(
                 utility_bus(),
                 "ride:std/settings@0.1.0",
@@ -1034,11 +1052,11 @@ impl KernelClient {
     // ---- Selection & Synchronous Viewport Queries ----
 
     pub fn select(&self, id: &str) {
-        let _ = futures::executor::block_on(self.session(SessionAction::Select(id.to_string())));
+        let _ = block_on_here(self.session(SessionAction::Select(id.to_string())));
     }
 
     pub fn unselect(&self) {
-        let _ = futures::executor::block_on(self.session(SessionAction::Unselect));
+        let _ = block_on_here(self.session(SessionAction::Unselect));
     }
 
     /// Redials the daemon, reopening its streams from the version this client
@@ -1085,7 +1103,7 @@ impl KernelClient {
     }
 
     fn fetch_prompt_at(&self, agent_id: &str, index: usize) -> Option<PromptView> {
-        futures::executor::block_on(self.chat(ChatAction::PromptAt(PromptQuery {
+        block_on_here(self.chat(ChatAction::PromptAt(PromptQuery {
             agent_id: agent_id.to_string(),
             index: index as u64,
         })))
@@ -1097,12 +1115,11 @@ impl KernelClient {
     }
 
     pub fn media_size(&self, context: &str, path: &str) -> Option<(u32, u32)> {
-        let context =
-            futures::executor::block_on(self.settings(SettingsAction::MediaSize(MediaRef {
-                scope: context.to_string(),
-                path: path.to_string(),
-            })))
-            .ok()?;
+        let context = block_on_here(self.settings(SettingsAction::MediaSize(MediaRef {
+            scope: context.to_string(),
+            path: path.to_string(),
+        })))
+        .ok()?;
         match context.output {
             Some(SettingsOutput::Size(size)) => size,
             _ => None,
