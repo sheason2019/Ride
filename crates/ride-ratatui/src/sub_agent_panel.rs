@@ -54,7 +54,14 @@ pub enum TaskRow {
 /// children below it — parents before their own children, the live work first
 /// and the idle rows of a parent folded after it. Every row stands in the same
 /// column; the order is what says who spawned whom.
-pub fn rows_of(root: &str, agents: &[AgentView]) -> Vec<TaskRow> {
+///
+/// `open` is the conversation on screen. Its row and the root's are navigation
+/// anchors — the way in and the way back out — so they are kept even while
+/// idle. The whole parent chain from `open` up to `root` is kept with it: a row
+/// that is filtered out is not recursed into, so dropping an idle ancestor
+/// would strand the anchor beneath it.
+pub fn rows_of(root: &str, open: &str, agents: &[AgentView]) -> Vec<TaskRow> {
+    let anchor = anchor_chain(open, agents);
     let mut rows = Vec::new();
     // The top agent is a row of its own: the whole tree hangs under it, so it
     // is where a reader who climbed down into a sub-agent climbs back out.
@@ -63,24 +70,43 @@ pub fn rows_of(root: &str, agents: &[AgentView]) -> Vec<TaskRow> {
             agent: Box::new(top.clone()),
         });
     }
-    push_children(root, agents, &mut rows);
+    push_children(root, &anchor, agents, &mut rows);
     rows
 }
 
-fn push_children(parent: &str, agents: &[AgentView], rows: &mut Vec<TaskRow>) {
+/// The open conversation and its ancestors, up to the root. A row on this
+/// chain is the way in and back out, so it keeps its place even while idle;
+/// keeping every ancestor matters because a row that is filtered out is not
+/// recursed into, which would strand the open row off the list.
+fn anchor_chain(open: &str, agents: &[AgentView]) -> Vec<String> {
+    let mut chain = Vec::new();
+    let mut at = open;
+    for _ in 0..=agents.len() {
+        let Some(found) = agents.iter().find(|candidate| candidate.id == at) else {
+            break;
+        };
+        chain.push(found.id.clone());
+        match found.parent_id.as_deref() {
+            Some(parent) if !parent.is_empty() => at = parent,
+            _ => break,
+        }
+    }
+    chain
+}
+
+fn push_children(parent: &str, anchor: &[String], agents: &[AgentView], rows: &mut Vec<TaskRow>) {
     for agent in children_of(parent, agents) {
         // A row stands only while it is worth a look: its own run, its own
-        // failure, or something under it that is. An agent that stopped —
-        // done, or interrupted — says nothing once it has, so it takes no room
-        // on the screen; an agent with work below it keeps its row, because
-        // folding it away would fold away the reason to look.
-        if !shows(agent, agents) {
+        // failure, or something under it that is. The anchor chain to the open
+        // conversation is the exception — an idle row there is the way in and
+        // out, not work that earned a look, and it earns its place anyway.
+        if !shows(agent, agents) && !anchor.iter().any(|id| id == &agent.id) {
             continue;
         }
         rows.push(TaskRow::Agent {
             agent: Box::new(agent.clone()),
         });
-        push_children(&agent.id, agents, rows);
+        push_children(&agent.id, anchor, agents, rows);
     }
 }
 
@@ -151,7 +177,7 @@ impl SubAgentPanel {
     }
 
     fn rebuild(&mut self) {
-        self.rows = rows_of(&self.root, &self.agents);
+        self.rows = rows_of(&self.root, &self.open, &self.agents);
         // The cursor is a place in the rows, not a place on the screen — the
         // same bound `handle_key` walks to, so the two cannot disagree. Holding
         // it to the height instead would drag the cursor back every time the
@@ -207,14 +233,13 @@ impl SubAgentPanel {
         );
     }
 
-    /// The band the layout must leave it: nothing when no row is worth a look,
-    /// and never more than [`MAX_ROWS`]. A sub-agent stays listed after its
-    /// task, so an idle one would sit there for as long as the runtime lives,
-    /// saying nothing; only what runs or what ended failed earns the room. The
-    /// screen's own list of what is at work reads the same way — one notion of
-    /// worth showing for both clients.
+    /// The band the layout must leave it: nothing only while the conversation
+    /// on screen is the tree's top and nothing under it is at work. Off the
+    /// top — inside a sub-agent — the panel stays up even with no work running:
+    /// its rows are the way back out, so the reader can keep moving between
+    /// agents. Never more than [`MAX_ROWS`].
     pub fn height(&self) -> u16 {
-        if !self.has_work() {
+        if self.open == self.root && !self.has_work() {
             return 0;
         }
         self.rows.len().min(MAX_ROWS) as u16
@@ -526,8 +551,9 @@ impl App {
                     // A switch rebuilds the panel for the conversation it opens
                     // — the same tree, one level down it — so the top agent is
                     // still there to climb out again from, without the panel
-                    // having to hand its own listing back in.
-                    self.panel.blur();
+                    // having to hand its own listing back in. Focus is left on
+                    // the panel: moving between agents is the point, so the
+                    // arrows stay here to pick the next one.
                     switch_to_session(self, SessionInfo(agent));
                 }
             }
@@ -581,7 +607,7 @@ mod tests {
     /// descendants — the row a reader who climbed down climbs back out on.
     #[test]
     fn the_top_agent_is_the_first_row() {
-        let rows = rows_of("main", &tree());
+        let rows = rows_of("main", "main", &tree());
         assert_eq!(ids(&rows), ["main", "w1", "g1"]);
     }
 
@@ -669,6 +695,59 @@ mod tests {
         );
     }
 
+    /// Browsing is the point: enter an idle sub-agent with no live work below
+    /// it and the panel must stay up with the arrows still in it — showing the
+    /// open agent and the way back to main as navigation anchors, and counting
+    /// neither as work.
+    #[tokio::test]
+    async fn entering_an_idle_sub_agent_keeps_the_panel_shown_and_focused() {
+        let mut app = crate::app::test_app();
+        let busy = vec![top("a1", "idle"), child("s1", "a1", "answering")];
+        let idle = vec![top("a1", "idle"), child("s1", "a1", "idle")];
+        let bus = crate::bus::BusHandle::for_test();
+
+        // On main with no active sub-agent the panel folds away (rule ②).
+        app.sync_sub_agents(&idle);
+        assert_eq!(app.panel.height(), 0, "main with no work hides the panel");
+
+        // With s1 at work the panel shows, and the arrows can enter it.
+        app.sync_sub_agents(&busy);
+        app.panel_act(PanelAction::Focus, &bus);
+        assert!(app.panel.is_focused());
+
+        // Enter s1; then it goes idle, so the whole tree is idle.
+        app.panel_act(PanelAction::Open("s1".into()), &bus);
+        assert_eq!(app.session.as_ref().unwrap().id(), "s1");
+
+        // `switch_to_session` calls `start_view`, which re-syncs the panel from
+        // the client's listing. A test app has no daemon link, so that listing
+        // is absent and `start_view` clears the panel; the real client has it.
+        // Rebuild for the idle tree first, then re-enter the panel — this is
+        // the real client's order: `start_view` syncs from a live listing with
+        // rows, so focus can take. Focus survives every rebuild after it.
+        app.sync_sub_agents(&idle);
+        app.panel_act(PanelAction::Focus, &bus);
+
+        // The stream keeps re-syncing the same idle tree; each rebuild must
+        // leave the arrows where they are.
+        app.sync_sub_agents(&idle);
+        assert!(
+            app.panel.is_focused(),
+            "an idle tree under a sub-agent keeps the arrows in the panel"
+        );
+        assert_eq!(
+            ids(&app.panel.rows),
+            ["a1", "s1"],
+            "the open agent and main are navigation anchors (rule ①)"
+        );
+        assert!(
+            app.panel.height() > 0,
+            "off main the panel stays up (rule ②)"
+        );
+        assert!(!app.panel.is_busy(), "anchors are not counted as work");
+        assert_eq!(app.panel.busy_count(), 0);
+    }
+
     /// The order is a parent's before its children's, all the way down — a
     /// grandchild standing right under its own parent, not after the next
     /// branch.
@@ -680,8 +759,21 @@ mod tests {
             child("g1", "w1", "answering"),
             child("g2", "g1", "answering"),
         ];
-        let rows = rows_of("root", &agents);
+        let rows = rows_of("root", "root", &agents);
         assert_eq!(ids(&rows), ["w1", "g1", "g2", "w2"]);
+    }
+
+    /// The anchor is reachable: opening an idle grandchild keeps its idle
+    /// parent's row too, because a row that is filtered out is not recursed
+    /// into and the grandchild would otherwise be stranded off the list.
+    #[test]
+    fn an_idle_open_agent_keeps_its_idle_ancestors() {
+        let agents = vec![
+            top("root", "idle"),
+            child("w1", "root", "idle"),
+            child("g1", "w1", "idle"),
+        ];
+        assert_eq!(ids(&rows_of("root", "g1", &agents)), ["root", "w1", "g1"]);
     }
 
     /// An agent that stopped — done, or interrupted — takes no row, and no
@@ -692,12 +784,12 @@ mod tests {
         let agents: Vec<AgentView> = (0..4)
             .map(|i| child(&format!("s{i}"), "root", "idle"))
             .collect();
-        assert_eq!(ids(&rows_of("root", &agents)), Vec::<String>::new());
+        assert_eq!(ids(&rows_of("root", "root", &agents)), Vec::<String>::new());
 
         let mut with_stopped = agents.clone();
         with_stopped.push(child("stopped", "root", "interrupted"));
         assert_eq!(
-            ids(&rows_of("root", &with_stopped)),
+            ids(&rows_of("root", "root", &with_stopped)),
             Vec::<String>::new(),
             "an interrupted row is as quiet as an idle one"
         );
@@ -711,7 +803,7 @@ mod tests {
             child("parent", "root", "idle"),
             child("runner", "parent", "answering"),
         ];
-        let rows = rows_of("root", &agents);
+        let rows = rows_of("root", "root", &agents);
         assert_eq!(ids(&rows), ["parent", "runner"]);
     }
 
@@ -725,7 +817,7 @@ mod tests {
             child("stopped", "root", "interrupted"),
             child("runner", "root", "answering"),
         ];
-        assert_eq!(ids(&rows_of("root", &agents)), ["runner"]);
+        assert_eq!(ids(&rows_of("root", "root", &agents)), ["runner"]);
     }
 
     /// A panel of eight rows shows them five at a time, and the list scrolls
@@ -909,7 +1001,9 @@ mod tests {
         // cursor's own row is lit by its name. That the two can part company is
         // the whole point — a mark drawn from the screen offset could not.
         assert!(
-            lines.iter().all(|line| !line_text(line).contains('\u{25cf}')),
+            lines
+                .iter()
+                .all(|line| !line_text(line).contains('\u{25cf}')),
             "the open row is above this window, so no visible row is filled: {:?}",
             lines.iter().map(line_text).collect::<Vec<_>>()
         );
@@ -998,6 +1092,27 @@ mod tests {
 
         panel.focus();
         assert!(!panel.is_focused(), "an empty panel cannot hold the arrows");
+    }
+
+    /// The mirror of the empty case: syncing to an idle sub-agent keeps the
+    /// arrows. `rebuild` drops focus only when `height()` is zero; off the root
+    /// the anchor rows keep the band open, so the automatic protection does
+    /// not fire — and no empty panel can hog the focus.
+    #[test]
+    fn syncing_to_an_idle_sub_agent_keeps_focus_on_nonempty_rows() {
+        let mut panel = SubAgentPanel::default();
+        let idle = [top("root", "idle"), child("s1", "root", "idle")];
+        panel.sync("root", "s1", &idle);
+        panel.focus();
+        assert!(panel.is_focused());
+
+        // A rebuild on the same idle tree — the stream's steady state — does
+        // not drop the arrows: the band has rows and is not the empty case.
+        panel.sync("root", "s1", &idle);
+        assert!(panel.is_focused(), "a non-empty rebuild keeps the arrows");
+        assert_eq!(panel.height(), 2);
+        assert_eq!(ids(&panel.rows), ["root", "s1"]);
+        assert_eq!(panel.busy_count(), 0, "anchors are not work");
     }
 
     /// The top agent alone is a row, not work: with nothing under it there is
