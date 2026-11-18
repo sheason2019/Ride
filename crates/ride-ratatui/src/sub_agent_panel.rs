@@ -1,17 +1,17 @@
-//! The sub-agents of the open conversation, at the foot of the chat: one row
-//! each — what it is doing, for how long — indented under the agent that
-//! spawned it, however deep the chain runs.
+//! The agents of the open conversation's tree, at the very foot of the screen:
+//! one row each — the top agent first, then what it spawned, indented under
+//! it, however deep the chain runs.
 //!
 //! The rows come from the same listing the picker reads: a sub-agent whose
 //! runtime stands open is in it, and this panel keeps the part of that
-//! listing whose parent chain reaches the open conversation. Which idle rows
+//! listing whose parent chain reaches the tree's top agent. Which idle rows
 //! are merged, and whether that merge is open, is a `bool` here — the panel's
 //! own, not a field in the conversation's document.
 //!
-//! It is its own band of the layout, never part of the status bar:
-//! [`SubAgentPanel::height`] is what the layout asks for, and the composer is
-//! told the same number through `extra_chrome` so the editor never draws over
-//! it.
+//! It is the last band of the layout, under the status bar, and it is there
+//! only while a row is at work: [`SubAgentPanel::height`] is what the layout
+//! asks for, and the composer is told the same number through `extra_chrome`
+//! so the editor never draws over it.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -27,83 +27,72 @@ use crate::composer::Composer;
 use crate::focus::{Outcome, PanelAction};
 use crate::loader;
 use crate::session::SessionInfo;
-use crate::text::{CONTENT_PAD, pad_to_width};
+use crate::text::{self, lead_span, pad_to_width};
 use crate::theme::{BG, ERROR_FG, MUTED_FG, RIDE_ORANGE, TEXT_FG, THINKING_FG};
 
-/// The rows the panel may take. Past this, the last row counts what is left.
+/// The rows the panel may take. Past this, the list scrolls under the cursor.
 pub const MAX_ROWS: usize = 5;
 
-/// Idle rows past this many under one parent fold into a single row.
-const MAX_IDLE: usize = 3;
+/// Rows the panel keeps between the cursor and its edge while more lie beyond.
+const MARGIN: usize = 1;
 
-/// What one level of nesting indents by.
-const INDENT: usize = 2;
-
-/// One line of the panel, at the depth it sits under the open conversation.
+/// One line of the panel: one agent of the tree.
+///
+/// A row says nothing about how deep its agent sits. The listing is flat — the
+/// tree is walked in parent-before-child order, and that order is the whole of
+/// what a reader needs; an indent would spend columns on a hierarchy the panel
+/// is too short to draw.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TaskRow {
-    /// A sub-agent with something to say: running, failed, interrupted, or
-    /// idle with work of its own below it. Boxed: the row is a line of text,
-    /// and the view it names is far larger than the other two shapes.
-    Agent { agent: Box<AgentView>, depth: usize },
-    /// The idle sub-agents of one parent, folded into one row.
-    Idle { count: usize, depth: usize },
-    /// The rows the panel's height had no room for.
-    More { count: usize },
+    /// One agent of the tree: its top agent, or a sub-agent with something to
+    /// say. Boxed: the row is a line of text, and the view it names is far
+    /// larger than the other two shapes.
+    Agent { agent: Box<AgentView> },
 }
 
-impl TaskRow {
-    /// How far the row sits under the open conversation.
-    pub fn depth(&self) -> usize {
-        match self {
-            Self::Agent { depth, .. } | Self::Idle { depth, .. } => *depth,
-            Self::More { .. } => 0,
-        }
-    }
-}
-
-/// The rows the tree under `root` draws: parents before their children, the
-/// live work first and the idle rows of a parent folded after it.
-pub fn rows_of(root: &str, agents: &[AgentView], unfolded: bool) -> Vec<TaskRow> {
+/// The rows the tree under `root` draws: the tree's top agent first, then its
+/// children below it — parents before their own children, the live work first
+/// and the idle rows of a parent folded after it. Every row stands in the same
+/// column; the order is what says who spawned whom.
+pub fn rows_of(root: &str, agents: &[AgentView]) -> Vec<TaskRow> {
     let mut rows = Vec::new();
-    push_children(root, agents, 1, unfolded, &mut rows);
+    // The top agent is a row of its own: the whole tree hangs under it, so it
+    // is where a reader who climbed down into a sub-agent climbs back out.
+    if let Some(top) = agents.iter().find(|agent| agent.id == root) {
+        rows.push(TaskRow::Agent {
+            agent: Box::new(top.clone()),
+        });
+    }
+    push_children(root, agents, &mut rows);
     rows
 }
 
-fn push_children(
-    parent: &str,
-    agents: &[AgentView],
-    depth: usize,
-    unfolded: bool,
-    rows: &mut Vec<TaskRow>,
-) {
-    // A row holds its place in the open while anything below it is running,
-    // failed or stopped: folding it would fold away the reason to look.
-    let (idle, active): (Vec<&AgentView>, Vec<&AgentView>) = children_of(parent, agents)
-        .into_iter()
-        .partition(|agent| is_quiet(agent) && children_of(&agent.id, agents).is_empty());
+fn push_children(parent: &str, agents: &[AgentView], rows: &mut Vec<TaskRow>) {
+    for agent in children_of(parent, agents) {
+        // A row stands only while it is worth a look: its own run, its own
+        // failure, or something under it that is. An agent that stopped —
+        // done, or interrupted — says nothing once it has, so it takes no room
+        // on the screen; an agent with work below it keeps its row, because
+        // folding it away would fold away the reason to look.
+        if !shows(agent, agents) {
+            continue;
+        }
+        rows.push(TaskRow::Agent {
+            agent: Box::new(agent.clone()),
+        });
+        push_children(&agent.id, agents, rows);
+    }
+}
 
-    for agent in active {
-        rows.push(TaskRow::Agent {
-            agent: Box::new(agent.clone()),
-            depth,
-        });
-        push_children(&agent.id, agents, depth + 1, unfolded, rows);
-    }
-    if !unfolded && idle.len() > MAX_IDLE {
-        rows.push(TaskRow::Idle {
-            count: idle.len(),
-            depth,
-        });
-        return;
-    }
-    for agent in idle {
-        rows.push(TaskRow::Agent {
-            agent: Box::new(agent.clone()),
-            depth,
-        });
-        push_children(&agent.id, agents, depth + 1, unfolded, rows);
-    }
+/// Whether `agent` earns a row: it is at work, or something below it is. This
+/// is the one place that answers "does this show at all" — the rows are built
+/// from it and the panel's height is decided by it, so the two cannot disagree
+/// about what an agent that stopped is worth.
+fn shows(agent: &AgentView, agents: &[AgentView]) -> bool {
+    is_at_work(agent)
+        || children_of(&agent.id, agents)
+            .iter()
+            .any(|child| shows(child, agents))
 }
 
 fn children_of<'a>(parent: &str, agents: &'a [AgentView]) -> Vec<&'a AgentView> {
@@ -113,10 +102,13 @@ fn children_of<'a>(parent: &str, agents: &'a [AgentView]) -> Vec<&'a AgentView> 
         .collect()
 }
 
-/// Whether nothing is happening on this row itself: no run, no failure, no
-/// stop left behind.
-fn is_quiet(agent: &AgentView) -> bool {
-    matches!(agent.state, AgentState::Idle)
+/// Whether an agent is at work: it runs, or it ended failed and is worth a
+/// look. Idle and interrupted are both "stopped" — neither is a run in flight
+/// and neither is a failure left behind — so neither earns a row. That is the
+/// same reading the screen gives the listing, so both clients agree on what is
+/// worth showing.
+fn is_at_work(agent: &AgentView) -> bool {
+    agent.is_busy() || agent.failed().is_some()
 }
 
 /// The panel as it stands: one conversation's sub-agents, the row the cursor
@@ -125,29 +117,56 @@ fn is_quiet(agent: &AgentView) -> bool {
 pub struct SubAgentPanel {
     /// Every depth, in listing order: what the rows are built from.
     agents: Vec<AgentView>,
+    /// The agent at the top of the tree the rows describe. Its own row is the
+    /// way back up, not work the conversation handed off — so it is named
+    /// here rather than counted among the rows that hold the panel open.
+    root: String,
+    /// The conversation this screen has open: whose row opens on a filled
+    /// circle. The cursor is a different thing — it moves without switching
+    /// the conversation — so it is marked behind the text, not on the circle.
+    open: String,
     /// The whole model; [`SubAgentPanel::visible_rows`] is the part the
     /// height shows.
     rows: Vec<TaskRow>,
     selected: usize,
-    unfolded: bool,
+    /// The first row the band shows. Carried between frames the way the slash
+    /// menu carries its own, so the list moves only as far as the selection
+    /// needs and never jumps back to the start between two keystrokes.
+    top: usize,
     focused: bool,
 }
 
 impl SubAgentPanel {
-    /// Takes the listing as it now is, for the conversation rooted at `root`.
-    pub fn sync(&mut self, root: &str, agents: &[AgentView]) {
+    /// Takes the listing as it now is, for the tree rooted at `root`: the tree's
+    /// top agent — whose own row is the first one — and everything under it.
+    pub fn sync(&mut self, root: &str, open: &str, agents: &[AgentView]) {
         self.agents = agents
             .iter()
-            .filter(|agent| descends_from(root, agents, agent))
+            .filter(|agent| agent.id == root || descends_from(root, agents, agent))
             .cloned()
             .collect();
-        self.rebuild(root);
+        self.root = root.to_string();
+        self.open = open.to_string();
+        self.rebuild();
     }
 
-    fn rebuild(&mut self, root: &str) {
-        self.rows = rows_of(root, &self.agents, self.unfolded);
-        self.selected = self.selected.min(self.height().saturating_sub(1) as usize);
-        if self.rows.is_empty() {
+    fn rebuild(&mut self) {
+        self.rows = rows_of(&self.root, &self.agents);
+        // The cursor is a place in the rows, not a place on the screen — the
+        // same bound `handle_key` walks to, so the two cannot disagree. Holding
+        // it to the height instead would drag the cursor back every time the
+        // listing moved, and with it the window: a streamed update lands far
+        // more often than a keystroke, so the list would jump rather than
+        // scroll.
+        self.selected = self.selected.min(self.rows.len().saturating_sub(1));
+        self.top = text::scroll_top(
+            self.top,
+            self.selected,
+            self.rows.len(),
+            self.height() as usize,
+            MARGIN,
+        );
+        if self.height() == 0 {
             self.focused = false;
         }
     }
@@ -157,38 +176,75 @@ impl SubAgentPanel {
     pub fn clear(&mut self) {
         self.agents.clear();
         self.rows.clear();
+        self.root.clear();
+        self.open.clear();
         self.selected = 0;
-        self.unfolded = false;
+        self.top = 0;
         self.focused = false;
     }
 
-    /// The rows the height shows, the last of them counting what did not fit.
+    /// The rows the band shows: `height` of them from where the window
+    /// stands. The list scrolls under the cursor rather than counting what did
+    /// not fit — the same way the slash menu moves.
     pub fn visible_rows(&self) -> Vec<TaskRow> {
         let height = self.height() as usize;
-        if self.rows.len() <= height {
-            return self.rows.clone();
+        if height == 0 {
+            return Vec::new();
         }
-        let mut rows: Vec<TaskRow> = self.rows[..height - 1].to_vec();
-        rows.push(TaskRow::More {
-            count: self.rows.len() - (height - 1),
-        });
-        rows
+        let end = (self.top + height).min(self.rows.len());
+        self.rows[self.top.min(end)..end].to_vec()
     }
 
-    /// The band the layout must leave it: nothing when there is no one to
-    /// show, and never more than [`MAX_ROWS`].
+    /// Moves the window the least it can to keep the cursor inside it, with
+    /// [`MARGIN`] rows of warning before either edge.
+    fn follow_cursor(&mut self) {
+        self.top = text::scroll_top(
+            self.top,
+            self.selected,
+            self.rows.len(),
+            self.height() as usize,
+            MARGIN,
+        );
+    }
+
+    /// The band the layout must leave it: nothing when no row is worth a look,
+    /// and never more than [`MAX_ROWS`]. A sub-agent stays listed after its
+    /// task, so an idle one would sit there for as long as the runtime lives,
+    /// saying nothing; only what runs or what ended failed earns the room. The
+    /// screen's own list of what is at work reads the same way — one notion of
+    /// worth showing for both clients.
     pub fn height(&self) -> u16 {
+        if !self.has_work() {
+            return 0;
+        }
         self.rows.len().min(MAX_ROWS) as u16
     }
 
-    /// Whether a row is work in flight — what the spinner's beat follows.
+    /// The rows the tree put under its top agent — what is at work for this
+    /// conversation. The top agent's own row is how a reader climbs out, not
+    /// work it handed off, so it is not one of these.
+    fn below_top(&self) -> impl Iterator<Item = &AgentView> {
+        self.rows.iter().filter_map(|row| match row {
+            TaskRow::Agent { agent } if agent.id != self.root => Some(agent.as_ref()),
+            _ => None,
+        })
+    }
+
+    /// Whether any row below the top is at work: running, or failed and worth
+    /// a look.
+    fn has_work(&self) -> bool {
+        self.below_top().any(is_at_work)
+    }
+
+    /// Whether a row below the top is work in flight — what the spinner's beat
+    /// follows.
     pub fn is_busy(&self) -> bool {
-        self.agents.iter().any(AgentView::is_busy)
+        self.below_top().any(AgentView::is_busy)
     }
 
     /// How many are running, for the status bar's count.
     pub fn busy_count(&self) -> usize {
-        self.agents.iter().filter(|agent| agent.is_busy()).count()
+        self.below_top().filter(|agent| agent.is_busy()).count()
     }
 
     pub fn is_focused(&self) -> bool {
@@ -196,7 +252,7 @@ impl SubAgentPanel {
     }
 
     pub fn focus(&mut self) {
-        self.focused = !self.rows.is_empty();
+        self.focused = self.height() > 0;
     }
 
     pub fn blur(&mut self) {
@@ -215,33 +271,37 @@ impl SubAgentPanel {
     }
 
     /// Whether a bare `Down` belongs to the panel rather than to the composer:
-    /// the panel has rows, no menu of its own wants the key, and the composer's
-    /// cursor already stands on its last visual row. That edge is what hands
-    /// the arrow over, and only then — above it the arrow still walks the
-    /// draft, as it always did.
+    /// the panel has rows, no menu of its own wants the key, and the composer
+    /// holds no draft. A draft is the composer's — the arrow walks its rows, or
+    /// steps its history — so only there is the key free to hand over.
     pub fn takes_down(&self, composer: &Composer) -> bool {
-        if self.rows.is_empty() || composer.slash_menu_open() {
-            return false;
-        }
-        let width = composer.core.text_width.max(1);
-        let input = &composer.core.input;
-        let (row, _) = crate::editor::cursor_visual_pos(input, composer.core.cursor, width);
-        row + 1 >= crate::text::visual_row_count(input, width)
+        self.height() > 0 && !composer.slash_menu_open() && composer.core.input.is_empty()
     }
 
     pub fn handle_key(&mut self, key: crossterm::event::KeyEvent) -> Outcome {
-        let last = self.height().saturating_sub(1) as usize;
+        // The cursor walks the whole list, not just the rows on screen: its
+        // index is a place in the rows, and the window follows it.
+        let last = self.rows.len().saturating_sub(1);
         match key.code {
             crossterm::event::KeyCode::Esc => {
                 self.focused = false;
                 Outcome::Continue
             }
             crossterm::event::KeyCode::Up => {
-                self.selected = self.selected.saturating_sub(1);
+                // The panel's top row is the way back out, the mirror of the
+                // edge that let Down hand the arrows over: Up crosses back to
+                // the composer instead of standing still on the first row.
+                if self.selected == 0 {
+                    self.focused = false;
+                    return Outcome::Continue;
+                }
+                self.selected -= 1;
+                self.follow_cursor();
                 Outcome::Continue
             }
             crossterm::event::KeyCode::Down => {
                 self.selected = (self.selected + 1).min(last);
+                self.follow_cursor();
                 Outcome::Continue
             }
             crossterm::event::KeyCode::Enter => self.open_selected(),
@@ -252,13 +312,9 @@ impl SubAgentPanel {
         }
     }
 
-    /// Enter: the idle fold opens, or the row's own conversation is entered.
+    /// Enter: the row's own conversation is entered.
     fn open_selected(&mut self) -> Outcome {
         match self.visible_rows().get(self.selected) {
-            Some(TaskRow::Idle { .. }) => {
-                self.unfolded = true;
-                Outcome::Continue
-            }
             Some(TaskRow::Agent { agent, .. }) => {
                 Outcome::EnterSubAgents(PanelAction::Open(agent.id.clone()))
             }
@@ -283,48 +339,52 @@ impl SubAgentPanel {
         frame.render_widget(Paragraph::new(lines), area);
     }
 
-    /// One line per visible row: the cursor's mark, the indent, the name and
-    /// what it is doing on the left, how long it has been so on the right.
+    /// One line per visible row: the reply's circle, the name and what it is
+    /// doing on the left, how long it has been so on the right.
     fn lines(&self, width: usize) -> Vec<Line<'static>> {
         let rows = self.visible_rows();
         let lines = rows
             .iter()
             .enumerate()
-            .map(|(index, row)| self.row_line(index, row, width));
+            // The row's place in the whole list, not its place on the screen:
+            // the cursor's index is a place in the rows, and once the window
+            // has moved the two stop agreeing. Handing the row its own place
+            // is what keeps the mark on the row the arrows are actually on.
+            .map(|(offset, row)| self.row_line(self.top + offset, row, width));
         lines.collect()
     }
 
-    fn row_line(&self, index: usize, row: &TaskRow, width: usize) -> Line<'static> {
+    /// One row, drawn. `at` is the row's place in the whole list — not its
+    /// offset within the window — because that is what the cursor's index is.
+    fn row_line(&self, at: usize, row: &TaskRow, width: usize) -> Line<'static> {
+        // Two marks, two meanings, and neither one moves a column.
+        //
+        // The circle says which conversation is open — filled and in the
+        // accent, on every frame, whether or not the arrows are in the panel.
+        // Which conversation is open is not a fact about the focus; it does
+        // not dim when the arrows leave.
+        //
+        // The name says where the arrows are: the row under the cursor carries
+        // it in the same accent the slash menu gives the command it stands on.
+        // The circle keeps that accent too, so the open row still reads as the
+        // open one — the cursor never overrules what the circle says.
         let muted = Style::new().fg(MUTED_FG).bg(BG);
-        let mark_style = if self.focused {
-            Style::new().fg(RIDE_ORANGE).bg(BG)
-        } else {
-            muted
-        };
-        let mark = if index == self.selected {
-            Span::styled("▸ ", mark_style)
-        } else {
-            Span::styled("  ", muted)
-        };
-        let mut spans = vec![
-            Span::styled(
-                " ".repeat(CONTENT_PAD + row.depth() * INDENT),
-                Style::new().bg(BG),
-            ),
-            mark,
-        ];
+        let open = matches!(row, TaskRow::Agent { agent } if agent.id == self.open);
+        let under_cursor = at == self.selected && self.focused;
+        let accent = Style::new().fg(RIDE_ORANGE).bg(BG);
+        let mark_style = if open { accent } else { muted };
+        // The circle stands where a reply's does — the same three columns of
+        // lead, from the same function — and every row of the panel opens on
+        // it: the listing is flat, so how deep an agent sits in the tree is
+        // not something a column says.
+        let mut spans = vec![lead_span(
+            Some((if open { "●" } else { "○" }, mark_style)),
+            BG,
+        )];
         let right = match row {
-            TaskRow::Agent { agent, .. } => {
-                spans.extend(agent_spans(agent));
+            TaskRow::Agent { agent } => {
+                spans.extend(agent_spans(agent, under_cursor));
                 duration_label(&agent.seen_at)
-            }
-            TaskRow::Idle { count, .. } => {
-                spans.push(Span::styled(format!("{count} idle agents"), muted));
-                String::new()
-            }
-            TaskRow::More { count } => {
-                spans.push(Span::styled(format!("↓ {count} more"), muted));
-                String::new()
             }
         };
         let used: usize = spans.iter().map(Span::width).sum();
@@ -337,27 +397,43 @@ impl SubAgentPanel {
 }
 
 /// The icon and the name a sub-agent's row carries: a spinner while it runs,
-/// a mark for how it ended, then the name and a word on what it is doing.
-fn agent_spans(agent: &AgentView) -> Vec<Span<'static>> {
-    let text = Style::new().fg(TEXT_FG).bg(BG);
+/// a mark for how it ended, then the name and — when it has one — the word on
+/// what it is doing.
+///
+/// The icon slot is one column on every row, filled or not, so the names line
+/// up. What the icon already says is not said again: a row at rest opens on a
+/// blank rather than a dot, because the circle in the lead is the mark every
+/// row carries and a second one only repeats it. And no state word follows the
+/// name when there is no description — the spinner says a run is in flight,
+/// and the circle says the rest.
+fn agent_spans(agent: &AgentView, under_cursor: bool) -> Vec<Span<'static>> {
+    // The row the arrows stand on says so in the accent, the way the slash
+    // menu paints the command it stands on: the colour of the name is the
+    // mark, so no character is spent saying it and no column moves.
+    let text = match under_cursor {
+        true => Style::new().fg(RIDE_ORANGE).bg(BG),
+        false => Style::new().fg(TEXT_FG).bg(BG),
+    };
     let (icon, style) = match &agent.state {
         AgentState::Answering | AgentState::Compacting => {
             (loader::frame_now(), Style::new().fg(RIDE_ORANGE).bg(BG))
         }
         AgentState::Failed(_) => ("✗", Style::new().fg(ERROR_FG).bg(BG)),
         AgentState::Interrupted => ("⏸", Style::new().fg(MUTED_FG).bg(BG)),
-        AgentState::Idle => ("·", Style::new().fg(THINKING_FG).bg(BG)),
+        AgentState::Idle => (" ", Style::new().fg(THINKING_FG).bg(BG)),
     };
-    let activity = agent
-        .description
-        .as_deref()
-        .filter(|d| !d.trim().is_empty())
-        .unwrap_or_else(|| agent.state_label());
-    vec![
+    let mut spans = vec![
         Span::styled(format!("{icon} "), style),
         Span::styled(agent.name.clone(), text),
-        Span::styled(format!(" · {activity}"), muted_span()),
-    ]
+    ];
+    if let Some(activity) = agent
+        .description
+        .as_deref()
+        .filter(|description| !description.trim().is_empty())
+    {
+        spans.push(Span::styled(format!(" — {activity}"), muted_span()));
+    }
+    spans
 }
 
 fn muted_span() -> Style {
@@ -381,8 +457,10 @@ pub fn duration_label(seen_at: &str) -> String {
     }
 }
 
-/// Whether `agent`'s parent chain reaches `root`, so it belongs to the open
-/// conversation's tree however many levels down it was spawned.
+/// Whether `agent`'s parent chain reaches `root`, so it belongs to the tree
+/// `root` stands on top of, however many levels down it was spawned. `root`
+/// itself is not one of them: a row's own agent is named, and its ancestry is
+/// what this asks about.
 fn descends_from(root: &str, agents: &[AgentView], agent: &AgentView) -> bool {
     let mut at = agent;
     while let Some(parent) = at.parent_id.as_deref() {
@@ -397,16 +475,42 @@ fn descends_from(root: &str, agents: &[AgentView], agent: &AgentView) -> bool {
     false
 }
 
+/// The agent at the top of `start`'s tree: the one whose `parent_id` is none.
+///
+/// The panel is the whole tree, not the branch the open conversation stands
+/// on — so the conversation may be a sub-agent and the tree still starts at
+/// the agent that spawned it, which is what makes its row there to go back to.
+/// A listing that does not reach the top — the parents it names are not in it —
+/// falls back to `start`: the branch is all that is known, and it is still
+/// this conversation's.
+pub fn tree_top<'a>(start: &'a str, agents: &'a [AgentView]) -> &'a str {
+    let mut at = start;
+    // A parent loop is not a tree this walk should follow forever; the
+    // listing bounds it.
+    for _ in 0..agents.len() + 1 {
+        let Some(found) = agents.iter().find(|candidate| candidate.id == at) else {
+            return start;
+        };
+        match found.parent_id.as_deref() {
+            Some(parent) if !parent.is_empty() => at = parent,
+            _ => return found.id.as_str(),
+        }
+    }
+    start
+}
+
 impl App {
-    /// Hands the panel the listing for the conversation that is open: the
-    /// sub-agents of its own tree, at every depth.
+    /// Hands the panel the listing for the conversation that is open: its whole
+    /// tree — the agent at the top of it first, then what that agent spawned,
+    /// at every depth. Being a sub-agent narrows the conversation, not the
+    /// tree: the top agent stays the first row, so Enter on it is the way back.
     pub fn sync_sub_agents(&mut self, agents: &[AgentView]) {
-        let root = self
-            .session
-            .as_ref()
-            .map(|session| session.id().to_string());
-        match root {
-            Some(root) => self.panel.sync(&root, agents),
+        let session = self.session.as_ref();
+        match session {
+            Some(session) => {
+                let root = tree_top(session.id(), agents).to_string();
+                self.panel.sync(&root, session.id(), agents);
+            }
             None => self.panel.clear(),
         }
     }
@@ -419,6 +523,10 @@ impl App {
             PanelAction::Open(agent_id) => {
                 let agent = self.panel.agent(&agent_id).cloned();
                 if let Some(agent) = agent {
+                    // A switch rebuilds the panel for the conversation it opens
+                    // — the same tree, one level down it — so the top agent is
+                    // still there to climb out again from, without the panel
+                    // having to hand its own listing back in.
                     self.panel.blur();
                     switch_to_session(self, SessionInfo(agent));
                 }
@@ -443,9 +551,7 @@ mod tests {
     fn ids(rows: &[TaskRow]) -> Vec<String> {
         rows.iter()
             .map(|row| match row {
-                TaskRow::Agent { agent, depth } => format!("{}@{}", agent.id, depth),
-                TaskRow::Idle { count, depth } => format!("idle{count}@{depth}"),
-                TaskRow::More { count } => format!("more{count}"),
+                TaskRow::Agent { agent } => agent.id.clone(),
             })
             .collect()
     }
@@ -457,54 +563,427 @@ mod tests {
             .collect()
     }
 
+    /// A tree's top agent: the one with no parent above it.
+    fn top(id: &str, state: &str) -> AgentView {
+        agent(id, state)
+    }
+
+    /// The whole tree a listing holds, top agent first.
+    fn tree() -> Vec<AgentView> {
+        vec![
+            top("main", "answering"),
+            child("w1", "main", "answering"),
+            child("g1", "w1", "answering"),
+        ]
+    }
+
+    /// The tree's own top agent is a row of its own, first, above all of its
+    /// descendants — the row a reader who climbed down climbs back out on.
     #[test]
-    fn rows_run_depth_first_with_a_grandchild_indented_under_its_parent() {
+    fn the_top_agent_is_the_first_row() {
+        let rows = rows_of("main", &tree());
+        assert_eq!(ids(&rows), ["main", "w1", "g1"]);
+    }
+
+    /// It is selectable like any other row, and Enter on it asks for its own
+    /// conversation: `Open` is the same request every row makes.
+    #[test]
+    fn enter_on_the_top_row_asks_for_the_conversations_own_agent() {
+        let mut panel = SubAgentPanel::default();
+        panel.sync("main", "main", &tree());
+        panel.focus();
+        assert_eq!(
+            panel.handle_key(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Enter,
+                crossterm::event::KeyModifiers::NONE,
+            )),
+            Outcome::EnterSubAgents(PanelAction::Open("main".into()))
+        );
+    }
+
+    /// The listing's own reach is what the panel keeps: the top agent and
+    /// everything under it, and nothing of another tree.
+    #[test]
+    fn sync_keeps_the_top_agent_and_its_descendants_alone() {
+        let mut agents = tree();
+        agents.push(top("other", "answering"));
+        agents.push(child("x1", "other", "answering"));
+        let mut panel = SubAgentPanel::default();
+        panel.sync("main", "main", &agents);
+        assert_eq!(
+            ids(&panel.rows),
+            ["main", "w1", "g1"],
+            "the other tree stays out of it"
+        );
+    }
+
+    /// Walking up the parents reaches the agent the whole tree hangs under,
+    /// whatever level it starts from.
+    #[test]
+    fn the_tree_top_is_the_agent_with_no_parent_above_it() {
+        let agents = tree();
+        assert_eq!(tree_top("main", &agents), "main");
+        assert_eq!(tree_top("w1", &agents), "main", "from a sub-agent");
+        assert_eq!(tree_top("g1", &agents), "main", "from a grandchild");
+        assert_eq!(
+            tree_top("gone", &agents),
+            "gone",
+            "a listing that does not reach the top falls back to where it began"
+        );
+
+        // A parent chain that names an agent the listing does not carry is
+        // still bounded: it falls back rather than looping.
+        let cut = vec![
+            child("w1", "main", "answering"),
+            child("g1", "w1", "answering"),
+        ];
+        assert_eq!(tree_top("g1", &cut), "g1");
+    }
+
+    /// The path that matters: a conversation that moved down into a sub-agent
+    /// still shows the whole tree, its top agent on the first row, so Enter on
+    /// that row is the way back up — the reason the panel reads the top of the
+    /// tree and not the open conversation.
+    #[tokio::test]
+    async fn entering_a_sub_agent_keeps_the_top_of_the_tree_on_the_first_row() {
+        let mut app = crate::app::test_app();
+        assert_eq!(app.session.as_ref().unwrap().id(), "a1");
+        let listing = vec![top("a1", "answering"), child("s1", "a1", "answering")];
+        app.sync_sub_agents(&listing);
+        assert_eq!(ids(&app.panel.rows), ["a1", "s1"]);
+
+        // Enter on the sub-agent's row: the conversation moves down a level.
+        let bus = crate::bus::BusHandle::for_test();
+        app.panel_act(PanelAction::Open("s1".into()), &bus);
+        assert_eq!(app.session.as_ref().unwrap().id(), "s1");
+        app.sync_sub_agents(&listing);
+
+        assert_eq!(
+            ids(&app.panel.rows),
+            ["a1", "s1"],
+            "the tree stands as it was: the top agent is still the first row"
+        );
+        assert!(
+            app.panel.agent("a1").is_some(),
+            "Enter on it can open the conversation above"
+        );
+    }
+
+    /// The order is a parent's before its children's, all the way down — a
+    /// grandchild standing right under its own parent, not after the next
+    /// branch.
+    #[test]
+    fn rows_run_parent_before_child_all_the_way_down() {
         let agents = vec![
             child("w1", "root", "answering"),
             child("w2", "root", "answering"),
             child("g1", "w1", "answering"),
             child("g2", "g1", "answering"),
         ];
-        let rows = rows_of("root", &agents, false);
-        assert_eq!(ids(&rows), ["w1@1", "g1@2", "g2@3", "w2@1"]);
+        let rows = rows_of("root", &agents);
+        assert_eq!(ids(&rows), ["w1", "g1", "g2", "w2"]);
     }
 
+    /// An agent that stopped — done, or interrupted — takes no row, and no
+    /// row is left counting it: the panel lists what is worth a look and
+    /// nothing else.
     #[test]
-    fn four_idle_children_fold_into_one_row_until_it_is_opened() {
+    fn a_stopped_child_takes_no_row_at_all() {
         let agents: Vec<AgentView> = (0..4)
             .map(|i| child(&format!("s{i}"), "root", "idle"))
             .collect();
-        assert_eq!(ids(&rows_of("root", &agents, false)), ["idle4@1"]);
+        assert_eq!(ids(&rows_of("root", &agents)), Vec::<String>::new());
+
+        let mut with_stopped = agents.clone();
+        with_stopped.push(child("stopped", "root", "interrupted"));
         assert_eq!(
-            ids(&rows_of("root", &agents, true)),
-            ["s0@1", "s1@1", "s2@1", "s3@1"]
+            ids(&rows_of("root", &with_stopped)),
+            Vec::<String>::new(),
+            "an interrupted row is as quiet as an idle one"
         );
     }
 
+    /// A parent that stopped keeps its row while something under it is at
+    /// work: folding it away would fold away the reason to look.
     #[test]
-    fn a_running_child_is_never_folded_away() {
-        let mut agents: Vec<AgentView> = (0..4)
-            .map(|i| child(&format!("s{i}"), "root", "idle"))
-            .collect();
-        agents.push(child("runner", "root", "answering"));
-        let rows = rows_of("root", &agents, false);
-        assert_eq!(ids(&rows), ["runner@1", "idle4@1"]);
+    fn a_stopped_parent_keeps_its_row_while_a_child_runs() {
+        let agents = vec![
+            child("parent", "root", "idle"),
+            child("runner", "parent", "answering"),
+        ];
+        let rows = rows_of("root", &agents);
+        assert_eq!(ids(&rows), ["parent", "runner"]);
     }
 
-    /// A tree whose rows are more than the panel may take ends on a count of
-    /// what did not fit, and its height stops at `MAX_ROWS`.
+    /// The one test the user asked for, at the level the rows are built: of an
+    /// idle, an interrupted and a running agent, only the running one earns a
+    /// row.
     #[test]
-    fn more_rows_than_the_height_shows_end_on_a_count() {
+    fn of_an_idle_an_interrupted_and_a_running_agent_only_the_runner_shows() {
+        let agents = vec![
+            child("sleeper", "root", "idle"),
+            child("stopped", "root", "interrupted"),
+            child("runner", "root", "answering"),
+        ];
+        assert_eq!(ids(&rows_of("root", &agents)), ["runner"]);
+    }
+
+    /// A panel of eight rows shows them five at a time, and the list scrolls
+    /// under the cursor instead of counting what did not fit.
+    ///
+    /// This is the shape the new content adds, so it is worth saying exactly:
+    /// eight rows, a band of five, the cursor walked from the top to the
+    /// bottom, and the window following it one row at a time.
+    #[test]
+    fn a_list_taller_than_the_band_scrolls_under_the_cursor() {
         let mut panel = SubAgentPanel::default();
-        let agents: Vec<AgentView> = (0..7)
-            .map(|i| child(&format!("s{i}"), "root", "answering"))
-            .collect();
-        panel.sync("root", &agents);
+        let mut agents: Vec<AgentView> = vec![top("root", "answering")];
+        agents.extend((0..7).map(|i| child(&format!("s{i}"), "root", "answering")));
+        panel.sync("root", "root", &agents);
+        panel.focus();
         assert_eq!(panel.height(), MAX_ROWS as u16);
+        assert_eq!(panel.rows.len(), 8, "the top agent and seven under it");
+
+        // The cursor starts at the top: the window does too.
+        assert_eq!(panel.selected, 0);
+        assert_eq!(ids(&panel.visible_rows()), ["root", "s0", "s1", "s2", "s3"]);
+
+        // Down to the last row: the window follows, and the cursor is in it.
+        for _ in 0..7 {
+            panel.handle_key(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Down,
+                crossterm::event::KeyModifiers::NONE,
+            ));
+        }
+        assert_eq!(panel.selected, 7, "the cursor reached the last row");
         assert_eq!(
             ids(&panel.visible_rows()),
-            ["s0@1", "s1@1", "s2@1", "s3@1", "more3"]
+            ["s2", "s3", "s4", "s5", "s6"],
+            "the window scrolled to keep it in view"
         );
+
+        // And back up: past the top, Up gives the arrows back rather than
+        // scrolling further.
+        for _ in 0..7 {
+            panel.handle_key(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Up,
+                crossterm::event::KeyModifiers::NONE,
+            ));
+        }
+        assert_eq!(panel.selected, 0);
+        assert_eq!(ids(&panel.visible_rows()), ["root", "s0", "s1", "s2", "s3"]);
+    }
+
+    /// A cursor that walks to the bottom of the list stays there across a
+    /// listing update, and the window stays with it.
+    ///
+    /// The update is the point: `rebuild` runs on every listing change, and a
+    /// streamed run moves the listing far more often than a keystroke does. A
+    /// rebuild that held the cursor to the height rather than to the rows would
+    /// drop it back to the last row on screen and compute the window from
+    /// there — the list would jump back under the reader mid-scroll.
+    #[test]
+    fn the_window_follows_a_cursor_that_walks_the_whole_list() {
+        let mut panel = SubAgentPanel::default();
+        let mut agents: Vec<AgentView> = vec![top("root", "answering")];
+        agents.extend((0..6).map(|i| child(&format!("s{i}"), "root", "answering")));
+        panel.sync("root", "root", &agents);
+        panel.focus();
+        assert_eq!(panel.rows.len(), 7, "the top agent and six under it");
+        assert_eq!(panel.height(), MAX_ROWS as u16, "the band is five rows");
+
+        // Every step is a keystroke followed by a listing update, which is what
+        // the stream does: the cursor must survive the update each time.
+        let expected = [
+            (0usize, ["root", "s0", "s1", "s2", "s3"]),
+            (1, ["root", "s0", "s1", "s2", "s3"]),
+            (2, ["root", "s0", "s1", "s2", "s3"]),
+            (3, ["root", "s0", "s1", "s2", "s3"]),
+            (4, ["s0", "s1", "s2", "s3", "s4"]),
+            (5, ["s1", "s2", "s3", "s4", "s5"]),
+            (6, ["s1", "s2", "s3", "s4", "s5"]),
+        ];
+        for (step, (selected, window)) in expected.iter().enumerate() {
+            if step > 0 {
+                panel.handle_key(crossterm::event::KeyEvent::new(
+                    crossterm::event::KeyCode::Down,
+                    crossterm::event::KeyModifiers::NONE,
+                ));
+            }
+            // The listing moved under the cursor, as it does mid-stream.
+            panel.sync("root", "root", &agents);
+            assert_eq!(
+                panel.selected, *selected,
+                "step {step}: the cursor survived the update"
+            );
+            assert_eq!(
+                ids(&panel.visible_rows()),
+                *window,
+                "step {step}: and the window is the one the cursor needs"
+            );
+        }
+        assert_eq!(
+            panel.selected, 6,
+            "the cursor is on the last row, not row 4"
+        );
+    }
+
+    /// A list shorter than the band keeps the same bound: the cursor reaches
+    /// its last row, and survives a listing update there.
+    #[test]
+    fn a_cursor_walks_a_list_shorter_than_the_band_to_its_end() {
+        let mut panel = SubAgentPanel::default();
+        let agents = vec![
+            top("root", "answering"),
+            child("s0", "root", "answering"),
+            child("s1", "root", "answering"),
+        ];
+        panel.sync("root", "root", &agents);
+        panel.focus();
+        assert_eq!(panel.rows.len(), 3);
+        assert_eq!(panel.height(), 3, "the band is the whole list");
+
+        for step in 1..=2 {
+            panel.handle_key(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Down,
+                crossterm::event::KeyModifiers::NONE,
+            ));
+            panel.sync("root", "root", &agents);
+            assert_eq!(panel.selected, step, "the cursor reached row {step}");
+        }
+        assert_eq!(panel.selected, 2, "the last row");
+        assert_eq!(panel.top, 0, "and the window never had to move");
+    }
+
+    /// Which visible rows the cursor's mark is on, by agent id: the rows whose
+    /// name carries the accent. A window that has moved draws its rows from a
+    /// place in the list, so this is what "the mark is on the right row" means.
+    fn lit(panel: &SubAgentPanel) -> Vec<String> {
+        let visible = panel.visible_rows();
+        panel
+            .lines(60)
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| {
+                line.spans
+                    .iter()
+                    .any(|span| span.style.fg == Some(RIDE_ORANGE) && span.content.contains('s'))
+            })
+            .map(|(offset, _)| ids(&[visible[offset].clone()]).remove(0))
+            .collect()
+    }
+
+    /// The mark that says what the arrows are on is the row the cursor
+    /// actually stands on — its place in the whole list, not its place on the
+    /// screen. Once the window has moved those stop agreeing, and a mark drawn
+    /// from the screen offset lands on the wrong agent.
+    #[test]
+    fn the_cursor_lights_the_row_it_stands_on_once_the_window_has_moved() {
+        let mut panel = SubAgentPanel::default();
+        let mut agents: Vec<AgentView> = vec![top("root", "answering")];
+        agents.extend((0..6).map(|i| child(&format!("s{i}"), "root", "answering")));
+        panel.sync("root", "root", &agents);
+        panel.focus();
+        for _ in 0..5 {
+            panel.handle_key(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Down,
+                crossterm::event::KeyModifiers::NONE,
+            ));
+        }
+        assert_eq!(panel.selected, 5);
+        assert_eq!(panel.top, 2, "the window moved under the cursor");
+
+        let lines = panel.lines(60);
+        assert_eq!(lines.len(), MAX_ROWS, "the band is full");
+        // The window stands on rows 2..7: s1, s2, s3, s4, s5. The cursor is
+        // on row 5, which is s4 — the sixth row of the list.
+        assert_eq!(
+            lit(&panel),
+            vec!["s4".to_string()],
+            "the mark is on s4 — row 5 of the list, offset 3 in the window"
+        );
+
+        // Two marks, two facts, and with the window here they are not even on
+        // the same screen: the open conversation is `root`, which row 2 has
+        // scrolled past, so every visible row carries a hollow circle while the
+        // cursor's own row is lit by its name. That the two can part company is
+        // the whole point — a mark drawn from the screen offset could not.
+        assert!(
+            lines.iter().all(|line| !line_text(line).contains('\u{25cf}')),
+            "the open row is above this window, so no visible row is filled: {:?}",
+            lines.iter().map(line_text).collect::<Vec<_>>()
+        );
+        assert!(
+            panel.open == "root",
+            "the open conversation is still root, whether or not it is on screen"
+        );
+    }
+
+    /// The last row of a window is still the cursor's when it is the last row
+    /// of the list: there is no offset past the end for it to fall off.
+    #[test]
+    fn the_cursor_lights_the_lists_last_row() {
+        let mut panel = SubAgentPanel::default();
+        let mut agents: Vec<AgentView> = vec![top("root", "answering")];
+        agents.extend((0..6).map(|i| child(&format!("s{i}"), "root", "answering")));
+        panel.sync("root", "root", &agents);
+        panel.focus();
+        for _ in 0..6 {
+            panel.handle_key(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Down,
+                crossterm::event::KeyModifiers::NONE,
+            ));
+        }
+        assert_eq!(panel.selected, 6);
+        assert_eq!(panel.top, 2);
+
+        assert_eq!(
+            lit(&panel),
+            vec!["s5".to_string()],
+            "the mark is on s5 — the last row of the list, offset 4 in the window"
+        );
+    }
+
+    /// A list shorter than the band shows all of it, with no window to move:
+    /// three rows in a band of five stand still and start at the top.
+    #[test]
+    fn a_list_shorter_than_the_band_shows_all_of_it() {
+        let mut panel = SubAgentPanel::default();
+        panel.sync(
+            "root",
+            "root",
+            &[
+                top("root", "answering"),
+                child("s0", "root", "answering"),
+                child("s1", "root", "answering"),
+            ],
+        );
+        panel.focus();
+        assert_eq!(panel.rows.len(), 3);
+        assert_eq!(panel.top, 0);
+        assert_eq!(ids(&panel.visible_rows()), ["root", "s0", "s1"]);
+        panel.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Down,
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        panel.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Down,
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        assert_eq!(panel.selected, 2, "the cursor reached the last row");
+        assert_eq!(panel.top, 0, "and the window never had to move");
+    }
+
+    /// A closed panel scrolls nowhere: with no band to draw, the window is at
+    /// the top and shows nothing, whatever the rows say.
+    #[test]
+    fn a_closed_panel_shows_no_window_at_all() {
+        let mut panel = SubAgentPanel::default();
+        let mut agents: Vec<AgentView> = vec![top("root", "answering")];
+        agents.extend((0..7).map(|i| child(&format!("s{i}"), "root", "idle")));
+        panel.sync("root", "root", &agents);
+        assert_eq!(panel.height(), 0, "nothing under the top is at work");
+        assert!(panel.visible_rows().is_empty());
     }
 
     /// A conversation with no sub-agent of its own takes no room, and another
@@ -512,7 +991,7 @@ mod tests {
     #[test]
     fn an_empty_panel_takes_no_rows_and_drops_focus() {
         let mut panel = SubAgentPanel::default();
-        panel.sync("root", &[child("other", "elsewhere", "answering")]);
+        panel.sync("root", "root", &[child("other", "elsewhere", "answering")]);
         assert_eq!(panel.height(), 0);
         assert!(panel.visible_rows().is_empty());
         assert!(!panel.is_busy());
@@ -521,12 +1000,31 @@ mod tests {
         assert!(!panel.is_focused(), "an empty panel cannot hold the arrows");
     }
 
+    /// The top agent alone is a row, not work: with nothing under it there is
+    /// nothing to show, and the band stays closed.
     #[test]
-    fn the_count_is_the_running_rows_alone() {
+    fn the_top_agent_alone_holds_no_band() {
+        let mut panel = SubAgentPanel::default();
+        panel.sync("root", "root", &[top("root", "answering")]);
+        assert_eq!(ids(&panel.rows), ["root"]);
+        assert_eq!(
+            panel.height(),
+            0,
+            "the conversation's own run is not a row of work"
+        );
+        assert!(!panel.is_busy());
+    }
+
+    /// The count is what the conversation handed off: the top agent's own run
+    /// is the conversation's, and the status bar names it elsewhere.
+    #[test]
+    fn the_count_is_the_running_rows_below_the_top_alone() {
         let mut panel = SubAgentPanel::default();
         panel.sync(
             "root",
+            "root",
             &[
+                top("root", "answering"),
                 child("a", "root", "answering"),
                 child("b", "root", "idle"),
                 child("c", "root", "failed"),
@@ -536,58 +1034,427 @@ mod tests {
         assert!(panel.is_busy());
     }
 
+    /// A row opens on the reply's circle, drawn by the same lead a body line
+    /// uses, so a depth-0 circle lands in the column a reply's `●` does.
     #[test]
-    fn a_row_draws_its_indent_and_what_it_is_doing() {
+    fn a_row_opens_on_the_lead_a_reply_opens_on() {
         let mut panel = SubAgentPanel::default();
         panel.sync(
             "root",
-            &[child("w1", "root", "answering"), child("g1", "w1", "idle")],
+            "root",
+            &[
+                child("w1", "root", "answering"),
+                child("w2", "root", "answering"),
+            ],
+        );
+        panel.selected = 1;
+        let line = &panel.lines(60)[0];
+        let reply = lead_span(Some(("●", Style::new())), BG);
+        assert_eq!(
+            line.spans[0].content.as_ref(),
+            " ○ ",
+            "the lead of a reply, with a hollow circle"
+        );
+        assert_eq!(line.spans[0].width(), reply.width());
+    }
+
+    /// A row opens on the circle, then the icon's one column, then the name:
+    /// and a description, when it has one, follows behind an em dash rather
+    /// than the bare dot that only repeated the circle.
+    #[test]
+    fn a_row_draws_its_circle_its_name_and_what_it_is_doing() {
+        let mut panel = SubAgentPanel::default();
+        // The conversation open is the top agent, so its row is the one with
+        // the filled circle.
+        panel.sync(
+            "root",
+            "root",
+            &[top("root", "answering"), child("w1", "root", "answering")],
         );
         let lines = panel.lines(60);
-        let first = line_text(&lines[0]);
-        assert!(first.starts_with("   "), "one level in: {first:?}");
+        let top_row = line_text(&lines[0]);
+        assert_eq!(
+            top_row.chars().nth(1),
+            Some('●'),
+            "the open conversation's circle is filled: {top_row:?}"
+        );
+        let first = line_text(&lines[1]);
+        assert_eq!(
+            first.chars().nth(1),
+            Some('○'),
+            "a row that is not the open conversation's: {first:?}"
+        );
+        assert!(
+            first.starts_with(" ○ "),
+            "the reply's lead, then the icon's column: {first:?}"
+        );
         assert!(first.contains("w1"), "{first:?}");
-        assert!(first.contains("works on w1"), "{first:?}");
-        let second = line_text(&lines[1]);
-        assert!(second.starts_with("     "), "two levels in: {second:?}");
-        assert!(second.contains("g1"), "{second:?}");
+        assert!(
+            first.contains("w1 — works on w1"),
+            "the description follows the name behind an em dash: {first:?}"
+        );
+        assert!(
+            first.starts_with(" ○ "),
+            "the same lead, not one column deeper: {first:?}"
+        );
         assert_eq!(line_text(&lines[0]).width(), 60);
     }
 
-    /// As drawn: every level of nesting moves the row two columns right, so a
-    /// grandchild stands four columns in from the conversation's own edge.
+    /// The listing is flat: an agent at any depth opens its circle in the same
+    /// column, and its name starts in the same column too. A grandchild is
+    /// told apart from its grandparent by the order of the rows alone.
     #[test]
-    fn a_grandchild_is_drawn_two_columns_deeper_than_its_parent() {
+    fn a_grandchild_stands_in_the_same_columns_as_its_grandparent() {
         let mut panel = SubAgentPanel::default();
         panel.sync(
             "root",
+            "root",
             &[
+                top("root", "answering"),
                 child("w1", "root", "answering"),
                 child("g1", "w1", "answering"),
                 child("gg1", "g1", "answering"),
             ],
         );
-        // Where each name starts, in columns — the indent, then the cursor's
-        // mark and the state's icon, which are as wide on every row.
-        let columns: Vec<usize> = ["w1", "g1", "gg1"]
+        let lines: Vec<String> = panel.lines(60).iter().map(line_text).collect();
+        // Where each name starts, in columns — past the lead and the icon's
+        // one column, neither of which a row's depth moves.
+        let name_columns: Vec<usize> = ["root", "w1", "g1", "gg1"]
             .iter()
-            .zip(panel.lines(60))
-            .map(|(name, line)| {
-                let chars: Vec<char> = line_text(&line).chars().collect();
-                chars
-                    .windows(name.len())
-                    .position(|window| window.iter().collect::<String>() == *name)
-                    .unwrap()
-            })
+            .zip(&lines)
+            .map(|(name, line)| line.find(name).expect("the row carries its name"))
             .collect();
-        let first = CONTENT_PAD + INDENT;
         assert_eq!(
-            columns[0] - first,
-            columns[1] - first - INDENT,
-            "two, then one"
+            name_columns,
+            vec![name_columns[0]; 4],
+            "every name starts in one column: {lines:#?}"
         );
-        assert_eq!(columns[1] - columns[0], INDENT, "{columns:?}");
-        assert_eq!(columns[2] - columns[1], INDENT, "{columns:?}");
+        let circle_columns: Vec<usize> = lines
+            .iter()
+            .map(|line| line.find(['●', '○']).expect("the row opens on its circle"))
+            .collect();
+        assert_eq!(
+            circle_columns,
+            vec![circle_columns[0]; 4],
+            "every circle stands in one column: {lines:#?}"
+        );
+    }
+
+    /// A row with no description says its icon and its name and nothing else:
+    /// no state word repeating what the icon shows, no dot standing in for the
+    /// one the lead already carries.
+    #[test]
+    fn a_row_without_a_description_says_only_its_icon_and_its_name() {
+        let mut panel = SubAgentPanel::default();
+        let mut bare = child("w1", "root", "answering");
+        bare.description = None;
+        panel.sync("root", "root", &[bare]);
+        let row = line_text(&panel.lines(60)[0]);
+        assert!(row.contains("w1"), "{row:?}");
+        for gone in ["answering", " · ", "· "] {
+            assert!(
+                !row.contains(gone),
+                "{gone:?} should not be on the row: {row:?}"
+            );
+        }
+    }
+
+    /// A row at rest fills the icon's column with a blank rather than a dot:
+    /// the circle in the lead is the mark every row opens on, and a second one
+    /// beside it only says the same thing twice.
+    #[test]
+    fn a_row_at_rest_opens_on_its_circle_alone() {
+        let mut panel = SubAgentPanel::default();
+        let mut resting = child("resting", "root", "idle");
+        resting.description = None;
+        // A stopped agent is drawn only when something under it is at work:
+        // on its own it would hold no row at all.
+        panel.sync(
+            "root",
+            "root",
+            &[
+                child("busy", "root", "answering"),
+                resting,
+                child("under-resting", "resting", "answering"),
+            ],
+        );
+        let row = line_text(&panel.lines(60)[1]);
+        assert!(
+            row.contains("○   resting"),
+            "the circle, then a blank icon column, then the name: {row:?}"
+        );
+        assert_eq!(row.matches('·').count(), 0, "{row:?}");
+    }
+
+    /// The whole point of drawing the circle from the reply's own lead: every
+    /// panel row's circle stands in the very column a reply's does, measured
+    /// against the chat's own rows rather than against a constant.
+    ///
+    /// The agents measured sit at three different depths of one tree, and the
+    /// chat's mark is filled where the panel's are not — so this only passes
+    /// if the panel is flat (depth moves nothing) and the lead is shared.
+    #[test]
+    fn every_rows_circle_stands_in_the_replys_column() {
+        use crate::chat::history_list::fixtures;
+        let reply = fixtures::history_of(&[
+            fixtures::user(1, "hi"),
+            fixtures::assistant(2, fixtures::text("yo")),
+        ]);
+        let mut chat = crate::chat::history_list::HistoryList::default();
+        chat.rebuild(
+            &crate::chat::history_list::Rows {
+                replica: Some(&reply),
+                help: None,
+            },
+            60,
+        );
+        let reply_line: String = chat
+            .render_lines(0, chat.total_lines())
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|s| s.content.as_ref())
+                    .collect::<String>()
+            })
+            .find(|line| line.contains('●'))
+            .expect("the reply opens on its circle");
+        let reply_column = reply_line.find('●').expect("the circle's column");
+
+        let mut panel = SubAgentPanel::default();
+        panel.sync(
+            "main",
+            "main",
+            &[
+                top("main", "answering"),
+                child("w1", "main", "compacting"),
+                child("g1", "w1", "answering"),
+            ],
+        );
+        // The cursor stands on the first row, so that one is filled and the
+        // two below it are hollow: both marks have to land on the reply's
+        // column, which is what makes the lead one thing and not two.
+        let lines: Vec<String> = panel.lines(60).iter().map(line_text).collect();
+        assert_eq!(lines.len(), 3, "{lines:#?}");
+        assert_eq!(
+            lines[0].find('●'),
+            Some(reply_column),
+            "the row under the cursor: {:?} against the reply's {reply_line:?}",
+            lines[0]
+        );
+        for row in &lines[1..] {
+            assert_eq!(
+                row.find('○'),
+                Some(reply_column),
+                "a row of another depth: {row:?} against the reply's {reply_line:?}"
+            );
+        }
+    }
+
+    /// The name of the row the arrows stand on carries the accent, the way the
+    /// slash menu paints the command it stands on — and it is still the name
+    /// in the same column, with the same circle in front of it.
+    #[test]
+    fn the_cursor_row_colours_its_name_without_moving_a_column() {
+        let mut panel = SubAgentPanel::default();
+        panel.sync(
+            "root",
+            "root",
+            &[
+                top("root", "answering"),
+                child("w1", "root", "answering"),
+                child("w2", "root", "answering"),
+            ],
+        );
+        panel.focus();
+        // The cursor starts on the top agent's row; walk it down to w1.
+        assert_eq!(panel.selected, 0);
+        panel.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Down,
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        assert_eq!(panel.selected, 1);
+
+        let lines = panel.lines(60);
+        let under_cursor = &lines[1];
+        let plain = &lines[2];
+        let name_colour = |line: &Line<'static>, name: &str| {
+            line.spans
+                .iter()
+                .find(|span| span.content.as_ref() == name)
+                .map(|span| span.style.fg)
+                .unwrap_or_else(|| panic!("the row names {name}: {line:#?}"))
+        };
+        assert_eq!(
+            name_colour(under_cursor, "w1"),
+            Some(RIDE_ORANGE),
+            "the cursor row's name is in the accent: {under_cursor:#?}"
+        );
+        assert_eq!(
+            name_colour(plain, "w2"),
+            Some(TEXT_FG),
+            "the name beside it is not: {plain:#?}"
+        );
+        assert!(
+            under_cursor
+                .spans
+                .iter()
+                .all(|span| span.style.bg.unwrap_or(BG) == BG),
+            "no band behind it: {under_cursor:#?}"
+        );
+        let (accented, off) = (line_text(under_cursor), line_text(plain));
+        assert_eq!(
+            accented.chars().nth(1),
+            off.chars().nth(1),
+            "both rows open on the same circle: {accented:?} against {off:?}"
+        );
+        assert_eq!(
+            accented.find("w1"),
+            off.find("w2"),
+            "the name starts in the same column either way"
+        );
+    }
+
+    /// The circle follows the conversation, not the arrows: with the cursor
+    /// walked down to the second row, the filled circle stays on the row of
+    /// the conversation that is actually open.
+    #[test]
+    fn the_filled_circle_marks_the_open_conversation_not_the_cursor() {
+        let mut panel = SubAgentPanel::default();
+        panel.sync(
+            "main",
+            "w1",
+            &[
+                top("main", "answering"),
+                child("w1", "main", "answering"),
+                child("w2", "main", "answering"),
+            ],
+        );
+        panel.focus();
+        assert_eq!(panel.selected, 0, "the cursor starts on the first row");
+        panel.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Down,
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        assert_eq!(panel.selected, 1, "the cursor walked to the second row");
+
+        let circles: Vec<Option<char>> = panel
+            .lines(60)
+            .iter()
+            .map(|line| line_text(line).chars().nth(1))
+            .collect();
+        assert_eq!(
+            circles,
+            [Some('○'), Some('●'), Some('○')],
+            "the filled circle is on the open conversation's row — the second — \
+             not on the cursor's, which is the same one"
+        );
+    }
+
+    /// Walked one row further, the two disagree outright: the cursor is on the
+    /// third row and the filled circle is still on the second.
+    #[test]
+    fn the_circle_and_the_cursor_part_ways_when_the_arrows_move() {
+        let mut panel = SubAgentPanel::default();
+        panel.sync(
+            "main",
+            "w1",
+            &[
+                top("main", "answering"),
+                child("w1", "main", "answering"),
+                child("w2", "main", "answering"),
+            ],
+        );
+        panel.focus();
+        for _ in 0..2 {
+            panel.handle_key(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Down,
+                crossterm::event::KeyModifiers::NONE,
+            ));
+        }
+        assert_eq!(panel.selected, 2, "the cursor is on the third row");
+
+        let lines = panel.lines(60);
+        let text: Vec<String> = lines.iter().map(line_text).collect();
+        assert_eq!(
+            text[1].chars().nth(1),
+            Some('●'),
+            "the filled circle never left the open conversation's row: {text:#?}"
+        );
+        // Read the name's own colour: the spinner in the icon column is in the
+        // accent too, so asking "is this row orange anywhere" would catch it.
+        let name_colour = |index: usize, name: &str| {
+            lines[index]
+                .spans
+                .iter()
+                .find(|span| span.content.as_ref() == name)
+                .map(|span| span.style.fg)
+                .unwrap_or_else(|| panic!("row {index} names {name}: {text:#?}"))
+        };
+        assert_eq!(
+            name_colour(1, "w1"),
+            Some(TEXT_FG),
+            "the open row's name is not accented — the arrows are not on it: {text:#?}"
+        );
+        assert_eq!(
+            name_colour(2, "w2"),
+            Some(RIDE_ORANGE),
+            "the cursor's row is, and it is a different row: {text:#?}"
+        );
+    }
+
+    /// Which conversation is open is not a fact about the focus: the filled
+    /// circle keeps the accent with the arrows in the panel and with them
+    /// gone. Only the cursor's row is a fact about the focus, so only that one
+    /// changes when the arrows leave.
+    #[test]
+    fn the_open_conversations_circle_stays_accented_when_the_arrows_leave() {
+        let mut panel = SubAgentPanel::default();
+        panel.sync(
+            "main",
+            "w1",
+            &[
+                top("main", "answering"),
+                child("w1", "main", "answering"),
+                child("w2", "main", "answering"),
+            ],
+        );
+        let circle_colour =
+            |panel: &SubAgentPanel, index: usize| panel.lines(60)[index].spans[0].style.fg;
+        let name_colour = |panel: &SubAgentPanel, index: usize, name: &str| {
+            panel.lines(60)[index]
+                .spans
+                .iter()
+                .find(|span| span.content.as_ref() == name)
+                .map(|span| span.style.fg)
+        };
+
+        // The arrows are in the panel, on the first row — not the open one.
+        panel.focus();
+        assert_eq!(
+            circle_colour(&panel, 1),
+            Some(RIDE_ORANGE),
+            "the open conversation's circle is accented"
+        );
+        assert_eq!(
+            name_colour(&panel, 1, "w1"),
+            Some(Some(TEXT_FG)),
+            "but its name is not: the arrows are not on it"
+        );
+
+        // The arrows leave for the composer: the circle keeps its accent.
+        panel.blur();
+        assert_eq!(
+            circle_colour(&panel, 1),
+            Some(RIDE_ORANGE),
+            "and stays accented with the arrows gone — the open conversation \
+             did not change"
+        );
+        assert_eq!(
+            circle_colour(&panel, 2),
+            Some(MUTED_FG),
+            "a row that is not the open one stays muted"
+        );
     }
 
     #[test]

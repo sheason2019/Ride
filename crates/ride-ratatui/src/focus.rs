@@ -117,9 +117,9 @@ pub fn route(app: &mut App, key: KeyEvent) -> Outcome {
         {
             Outcome::TakeBack
         }
-        // Down on the composer's last visual row is the panel's: the edge is
-        // what hands the arrow over, and there it must not fall through to
-        // recall — the same key, read as history, would send the draft away.
+        // Down on a composer holding nothing is the panel's: with no draft to
+        // walk there is no row for the arrow to cross first, so a bare Down
+        // goes straight into the panel rather than dying on a single line.
         // Alt+Down and Ctrl+N stay the recallers for anyone who wants them.
         Focus::Editor
             if key.code == KeyCode::Down
@@ -133,7 +133,7 @@ pub fn route(app: &mut App, key: KeyEvent) -> Outcome {
         // draft's rows or recall history, and the chat never takes them — it
         // scrolls on PageUp / PageDown and on the wheel, which arrives as
         // mouse events rather than as keys. The one exception is the guard
-        // above, and it is the composer's last row that makes it.
+        // above, and it is an empty composer that makes it.
         Focus::Editor => {
             let busy = app.is_agent_busy();
             app.composer.handle_key(key, busy)
@@ -263,25 +263,39 @@ mod tests {
         assert_eq!(app.composer.core.input, "older");
     }
 
-    /// Down on the composer's last visual row hands the arrows to the panel,
-    /// and there it must not also be read as history: the recalled line is not
-    /// stepped away.
+    /// Down on an empty composer hands the arrows to the panel, and there it
+    /// must not also be read as history: the recall never steps the editor.
     #[tokio::test]
-    async fn down_on_the_last_row_enters_the_panel_and_does_not_recall() {
+    async fn down_on_an_empty_composer_enters_the_panel_and_does_not_recall() {
         let mut app = panel_app("s1");
-        app_recalled_older(&mut app);
+        app.composer.push_history("older");
+        app.composer.push_history("newer");
+        app.composer.reset_history_nav();
+        assert!(app.composer.core.input.is_empty());
         assert_eq!(
             route(&mut app, bare(KeyCode::Down)),
             Outcome::EnterSubAgents(PanelAction::Focus)
         );
         assert_eq!(
-            app.composer.core.input, "older",
+            app.composer.core.input, "",
             "the panel took the key, not recall"
         );
     }
 
+    /// A draft holds Down: the panel is for the empty composer, so the arrow
+    /// keeps walking the draft's own rows instead of jumping away from them.
+    #[tokio::test]
+    async fn a_draft_keeps_down_off_the_panel() {
+        let mut app = panel_app("s1");
+        app.composer.core.set_text("draft".into());
+        app.composer.core.cursor = 0;
+        assert_eq!(route(&mut app, bare(KeyCode::Down)), Outcome::Continue);
+        assert_eq!(focus_of(&app), Focus::Editor, "the panel was not entered");
+        assert_eq!(app.composer.core.input, "draft", "the draft stands");
+    }
+
     /// Above the last row the arrow still walks the draft: the panel only
-    /// takes the key at the edge.
+    /// takes the key with no draft at all.
     #[tokio::test]
     async fn down_above_the_last_row_still_walks_the_draft() {
         let mut app = panel_app("s1");
@@ -315,6 +329,44 @@ mod tests {
         assert_eq!(focus_of(&app), Focus::SubAgents);
         assert_eq!(route(&mut app, bare(KeyCode::Esc)), Outcome::Continue);
         assert_eq!(focus_of(&app), Focus::Editor, "Esc gives the arrows back");
+    }
+
+    /// Up on the panel's own first row is the way back out: the mirror of the
+    /// edge that let Down hand the arrows over, so a panel entered by accident
+    /// is never a room without a door.
+    #[tokio::test]
+    async fn up_on_the_first_row_gives_the_arrows_back_to_the_composer() {
+        let mut app = panel_app("s1");
+        app.panel_act(PanelAction::Focus, &crate::bus::BusHandle::for_test());
+        assert_eq!(focus_of(&app), Focus::SubAgents);
+        assert_eq!(route(&mut app, bare(KeyCode::Up)), Outcome::Continue);
+        assert_eq!(focus_of(&app), Focus::Editor, "Up at the top leaves");
+    }
+
+    /// Below the first row Up still walks the panel's rows, and the composer
+    /// stays out of it.
+    #[tokio::test]
+    async fn up_below_the_first_row_walks_the_panels_rows() {
+        let mut app = test_app();
+        let rows: Vec<ride_kernel::view::AgentView> = (0..2)
+            .map(|i| {
+                let mut row =
+                    crate::agent_picker::agent_row::fixtures::agent(&format!("s{i}"), "answering");
+                row.parent_id = Some("a1".into());
+                row
+            })
+            .collect();
+        app.sync_sub_agents(&rows);
+        app.panel_act(PanelAction::Focus, &crate::bus::BusHandle::for_test());
+        assert_eq!(
+            route(&mut app, bare(KeyCode::Down)),
+            Outcome::Continue,
+            "Down steps onto the second row"
+        );
+        assert_eq!(route(&mut app, bare(KeyCode::Up)), Outcome::Continue);
+        assert_eq!(focus_of(&app), Focus::SubAgents, "still on the first row");
+        assert_eq!(route(&mut app, bare(KeyCode::Up)), Outcome::Continue);
+        assert_eq!(focus_of(&app), Focus::Editor, "the second Up is the door");
     }
 
     /// Enter on a row opens that conversation, the way a screen opens one.

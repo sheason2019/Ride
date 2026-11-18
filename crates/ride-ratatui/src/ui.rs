@@ -66,8 +66,8 @@ fn draw_chat(frame: &mut Frame, app: &App) {
             Constraint::Min(3),
             Constraint::Length(queue_h),
             Constraint::Length(editor_h),
-            Constraint::Length(panel_h),
             Constraint::Length(STATUS_ROWS),
+            Constraint::Length(panel_h),
         ])
         .split(area);
 
@@ -77,10 +77,13 @@ fn draw_chat(frame: &mut Frame, app: &App) {
     }
 
     let editor_area = chunks[2];
-    let status_area = chunks[4];
+    let status_area = chunks[3];
 
+    // The panel is the last band of the screen, under the status bar: a sub-
+    // agent at work is something the conversation below says, not a bar of its
+    // own over the composer.
     if panel_h > 0 {
-        app.panel.render(frame, chunks[3]);
+        app.panel.render(frame, chunks[4]);
     }
 
     crate::status_bar::render(
@@ -99,9 +102,18 @@ fn draw_chat(frame: &mut Frame, app: &App) {
     if app.model_selector.is_open() {
         app.model_selector.render(frame, editor_area);
     } else {
-        app.composer.render(frame, editor_area, composer_meta(app));
+        let focused = matches!(super::focus::focus_of(app), super::focus::Focus::Editor);
+        app.composer
+            .render(frame, editor_area, composer_meta(app), focused);
 
-        frame.set_cursor_position(app.composer.cursor_position(editor_area));
+        // Only while the composer holds the arrows. Ratatui shows the caret
+        // whenever a frame names a position — `apply_buffer_with_cursor` calls
+        // `show_cursor` for `Some` — so naming one with the arrows elsewhere
+        // would put the caret back on every frame, undoing the hide. Leaving it
+        // unnamed is what keeps it hidden; the frame then hides it itself.
+        if focused {
+            frame.set_cursor_position(app.composer.cursor_position(editor_area));
+        }
     }
 }
 
@@ -261,19 +273,195 @@ fn draw_messages(frame: &mut Frame, area: Rect, app: &App) {
 mod tests {
     use super::*;
 
-    /// A conversation with `n` sub-agents of its own, as the listing has them.
+    /// A conversation with `n` sub-agents of its own, as the listing has them:
+    /// the conversation's own agent first, then what it spawned.
     fn app_with_sub_agents(n: usize) -> App {
         let mut app = crate::app::test_app();
-        let subs: Vec<ride_kernel::view::AgentView> = (0..n)
-            .map(|i| {
-                let mut row =
-                    crate::agent_picker::agent_row::fixtures::agent(&format!("s{i}"), "answering");
-                row.parent_id = Some("a1".into());
-                row
-            })
-            .collect();
-        app.sync_sub_agents(&subs);
+        let mut listing = vec![crate::agent_picker::agent_row::fixtures::agent(
+            "a1", "idle",
+        )];
+        listing.extend((0..n).map(|i| {
+            let mut row =
+                crate::agent_picker::agent_row::fixtures::agent(&format!("s{i}"), "answering");
+            row.parent_id = Some("a1".into());
+            row
+        }));
+        app.sync_sub_agents(&listing);
         app
+    }
+
+    /// A backend that draws nothing and remembers what the terminal did with
+    /// the caret, plus whether a frame named a position.
+    ///
+    /// `TestBackend` keeps its own cursor flag private, so a test cannot ask it
+    /// which of `show_cursor` / `hide_cursor` a frame ended on. This one can,
+    /// and that is the whole of what it does.
+    #[derive(Default)]
+    struct CaretBackend {
+        visible: bool,
+        placed: Option<ratatui::layout::Position>,
+    }
+
+    impl ratatui::backend::Backend for CaretBackend {
+        type Error = std::io::Error;
+
+        fn draw<'a, I>(&mut self, _content: I) -> std::io::Result<()>
+        where
+            I: Iterator<Item = (u16, u16, &'a ratatui::buffer::Cell)>,
+        {
+            Ok(())
+        }
+
+        fn hide_cursor(&mut self) -> std::io::Result<()> {
+            self.visible = false;
+            Ok(())
+        }
+
+        fn show_cursor(&mut self) -> std::io::Result<()> {
+            self.visible = true;
+            Ok(())
+        }
+
+        fn get_cursor_position(&mut self) -> std::io::Result<ratatui::layout::Position> {
+            Ok(self.placed.unwrap_or_default())
+        }
+
+        fn set_cursor_position<P: Into<ratatui::layout::Position>>(
+            &mut self,
+            position: P,
+        ) -> std::io::Result<()> {
+            self.placed = Some(position.into());
+            Ok(())
+        }
+
+        fn clear(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn clear_region(
+            &mut self,
+            _clear_type: ratatui::backend::ClearType,
+        ) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn size(&self) -> std::io::Result<ratatui::layout::Size> {
+            Ok(ratatui::layout::Size::new(60, 24))
+        }
+
+        fn window_size(&mut self) -> std::io::Result<ratatui::backend::WindowSize> {
+            Ok(ratatui::backend::WindowSize {
+                columns_rows: ratatui::layout::Size::new(60, 24),
+                pixels: ratatui::layout::Size::new(0, 0),
+            })
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// One frame of `app` through [`CaretBackend`]: what the caret ended up
+    /// doing, and where the frame put it.
+    fn caret_after(app: &App) -> (bool, Option<ratatui::layout::Position>) {
+        let mut terminal = ratatui::Terminal::new(CaretBackend::default()).unwrap();
+        terminal.draw(|frame| draw(frame, app)).unwrap();
+        let backend = terminal.backend();
+        (backend.visible, backend.placed)
+    }
+
+    /// The terminal after one frame of `app` on the test backend, for reading
+    /// the drawn cells.
+    fn terminal_of(
+        app: &App,
+        width: u16,
+        height: u16,
+    ) -> ratatui::Terminal<ratatui::backend::TestBackend> {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| draw(frame, app)).unwrap();
+        terminal
+    }
+
+    /// The caret is the composer's, and only while the composer has the
+    /// arrows: with the arrows elsewhere the frame names no position, so
+    /// ratatui's own step ends on `hide_cursor`.
+    ///
+    /// This is what a frame that named a position unconditionally would break:
+    /// `Terminal::apply_buffer_with_cursor` calls `show_cursor` for `Some`, so
+    /// naming a position with the arrows in the panel would show the caret and
+    /// undo every hide the loop had asked for.
+    #[test]
+    fn the_caret_is_the_composers_and_only_while_it_has_the_arrows() {
+        let mut app = app_with_sub_agents(1);
+        assert_eq!(
+            crate::focus::focus_of(&app),
+            crate::focus::Focus::Editor,
+            "the composer holds the arrows to begin with"
+        );
+        let (visible, placed) = caret_after(&app);
+        assert!(visible, "the composer has the arrows: the caret shows");
+        assert!(placed.is_some(), "and the frame names where it stands");
+
+        // Down at an empty composer hands the arrows to the panel.
+        app.panel.focus();
+        assert_eq!(
+            crate::focus::focus_of(&app),
+            crate::focus::Focus::SubAgents,
+            "the panel took them"
+        );
+        let (visible, placed) = caret_after(&app);
+        assert!(
+            !visible,
+            "no arrows in the composer, no caret — the frame must not name a \
+             position, or ratatui would show it again"
+        );
+        assert!(
+            placed.is_none(),
+            "and no position is named at all: {placed:?}"
+        );
+    }
+
+    /// The composer's rule colour this frame, read off the drawn cells.
+    fn rule_colour(app: &App) -> ratatui::style::Color {
+        let buffer = terminal_of(app, 60, 24).backend().buffer().clone();
+        (0..24u16)
+            .find_map(|y| {
+                let line: String = (0..60u16)
+                    .map(|x| buffer[(x, y)].symbol().to_string())
+                    .collect();
+                (line.matches('─').count() > 40).then(|| buffer[(30, y)].fg)
+            })
+            .expect("the composer draws its rule")
+    }
+
+    /// The composer's rules dim when the arrows leave it: the border grey while
+    /// it has them, the muted grey while the panel does.
+    #[test]
+    fn the_composers_rules_dim_when_the_arrows_leave() {
+        let mut app = app_with_sub_agents(1);
+        assert_eq!(
+            crate::focus::focus_of(&app),
+            crate::focus::Focus::Editor,
+            "the composer holds the arrows to begin with"
+        );
+        assert_eq!(
+            rule_colour(&app),
+            crate::theme::COMPOSER_FG,
+            "with the arrows, the rules are in the border grey"
+        );
+
+        app.panel.focus();
+        assert_eq!(
+            crate::focus::focus_of(&app),
+            crate::focus::Focus::SubAgents,
+            "the panel took them"
+        );
+        assert_eq!(
+            rule_colour(&app),
+            crate::theme::MUTED_FG,
+            "without them, they dim"
+        );
     }
 
     fn screen(app: &App, width: u16, height: u16) -> Vec<String> {
@@ -304,11 +492,12 @@ mod tests {
         assert!(!text.contains("idle agents"), "{text:?}");
     }
 
-    /// Five rows of sub-agents take five rows of the screen, and a composer
-    /// pressed for room gives exactly that much back.
+    /// Five rows of the tree — the conversation's own agent and four under it
+    /// — take five rows of the screen, at the very bottom of it: the panel is
+    /// the last band, under the status bar, so the bar keeps the rows above it.
     #[test]
-    fn a_panel_of_five_shrinks_the_composer_by_five() {
-        let plan = app_with_sub_agents(5);
+    fn a_panel_of_five_sits_under_the_status_bar() {
+        let plan = app_with_sub_agents(4);
         assert_eq!(plan.panel.height(), 5);
         let tall = "line\n".repeat(13);
         let free = editor_total_height(&tall, 80, 16, 0, 0);
@@ -320,23 +509,66 @@ mod tests {
             .iter()
             .position(|row| row.contains("s0"))
             .expect("the first sub-agent is drawn");
-        assert!(rows[panel_row..].iter().any(|row| row.contains("s4")));
-        assert!(
-            panel_row < rows.len() - 2,
-            "the panel sits above the status bar: {rows:#?}"
+        assert!(rows[panel_row..].iter().any(|row| row.contains("s3")));
+        assert_eq!(
+            rows.len() - (panel_row - 1),
+            5,
+            "the panel is the last five rows of the screen: {rows:#?}"
         );
         assert!(
-            !rows[rows.len() - 2].contains("s0"),
-            "the status bar keeps its own rows"
+            !rows[rows.len() - 5].contains("agents"),
+            "the status bar sits above the panel, not below it"
         );
+        assert!(
+            rows[rows.len() - 6].contains("agents"),
+            "the status bar keeps its own rows above the panel: {rows:#?}"
+        );
+    }
+
+    /// An idle or interrupted sub-agent says nothing that outlives its task,
+    /// so it holds no band of the screen: the panel is for work in flight and
+    /// for what ended failed, as the screen's own list of tasks is.
+    #[test]
+    fn a_panel_of_quiet_rows_takes_no_room() {
+        let mut app = crate::app::test_app();
+        let rows: Vec<ride_kernel::view::AgentView> = ["idle", "interrupted"]
+            .iter()
+            .enumerate()
+            .map(|(i, state)| {
+                let mut row =
+                    crate::agent_picker::agent_row::fixtures::agent(&format!("s{i}"), state);
+                row.parent_id = Some("a1".into());
+                row
+            })
+            .collect();
+        app.sync_sub_agents(&rows);
+        assert_eq!(app.panel.height(), 0, "nothing is at work");
+        assert!(app.panel.visible_rows().is_empty());
+        let text = screen(&app, 80, 20).join("\n");
+        assert!(!text.contains("s0"), "{text:?}");
+    }
+
+    /// A failed row is what a reader must see, so it alone keeps the band.
+    #[test]
+    fn a_failed_row_alone_holds_the_band() {
+        let mut app = crate::app::test_app();
+        let mut row = crate::agent_picker::agent_row::fixtures::agent("s0", "failed");
+        row.parent_id = Some("a1".into());
+        app.sync_sub_agents(&[row]);
+        assert_eq!(app.panel.height(), 1);
     }
 
     /// The status bar's second row counts what is running, and says nothing
     /// when nothing is.
     #[test]
     fn the_status_bar_counts_the_running_sub_agents() {
-        let busy = screen(&app_with_sub_agents(2), 60, 24);
-        assert!(busy[busy.len() - 1].contains("2 agents"), "{busy:#?}");
+        let plan = app_with_sub_agents(2);
+        let panel_h = plan.panel.height() as usize;
+        let busy = screen(&plan, 60, 24);
+        assert!(
+            busy[busy.len() - panel_h - 1].contains("2 agents"),
+            "the bar's count row stands above the panel: {busy:#?}"
+        );
         let quiet = screen(&app_with_sub_agents(0), 60, 24);
         assert!(!quiet[quiet.len() - 1].contains("agents"), "{quiet:#?}");
     }

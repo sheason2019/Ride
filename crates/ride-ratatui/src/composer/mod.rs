@@ -18,7 +18,7 @@ use std::time::Instant;
 use unicode_width::UnicodeWidthStr;
 
 use crate::editor::{EDITOR_BORDER_V, EDITOR_MIN_ROWS};
-use crate::text::{CONTENT_PAD, LEAD, lead_span, pad_to_width};
+use crate::text::{CONTENT_PAD, LEAD, lead_span, pad_to_width, scroll_top};
 
 pub mod attachments;
 
@@ -205,14 +205,24 @@ impl Composer {
                         } else {
                             self.slash_selected -= 1;
                         }
-                        self.slash_top =
-                            slash_top(self.slash_top, self.slash_selected, filtered.len());
+                        self.slash_top = scroll_top(
+                            self.slash_top,
+                            self.slash_selected,
+                            filtered.len(),
+                            SLASH_MAX_ROWS,
+                            SLASH_MARGIN,
+                        );
                         return Outcome::Continue;
                     }
                     KeyCode::Down => {
                         self.slash_selected = (self.slash_selected + 1) % filtered.len();
-                        self.slash_top =
-                            slash_top(self.slash_top, self.slash_selected, filtered.len());
+                        self.slash_top = scroll_top(
+                            self.slash_top,
+                            self.slash_selected,
+                            filtered.len(),
+                            SLASH_MAX_ROWS,
+                            SLASH_MARGIN,
+                        );
                         return Outcome::Continue;
                     }
                     KeyCode::Tab => {
@@ -685,10 +695,18 @@ impl Composer {
 }
 
 impl Composer {
-    pub fn render(&self, frame: &mut Frame, area: Rect, meta: Vec<Span<'static>>) {
+    /// Draws the frame and its rules. `focused` is whether the arrows are the
+    /// composer's: its rules are drawn in the border grey when they are, and in
+    /// the muted grey when they are not — the whole of what a composer says
+    /// about being left, since the terminal's own caret is hidden then too.
+    pub fn render(&self, frame: &mut Frame, area: Rect, meta: Vec<Span<'static>>, focused: bool) {
         let w = area.width.max(1) as usize;
         let body = Style::new().fg(TEXT_FG).bg(BG);
-        let border = Style::new().fg(COMPOSER_FG).bg(BG);
+        let rule = match focused {
+            true => COMPOSER_FG,
+            false => MUTED_FG,
+        };
+        let border = Style::new().fg(rule).bg(BG);
         let slash_h = self.slash_menu_height();
         let box_h = self
             .total_height(area.width, u16::MAX, 0)
@@ -775,13 +793,6 @@ impl Composer {
     }
 }
 
-fn slash_top(top: usize, selected: usize, n: usize) -> usize {
-    let lowest = (selected + SLASH_MARGIN + 1).saturating_sub(SLASH_MAX_ROWS);
-    let highest = selected.saturating_sub(SLASH_MARGIN);
-    top.clamp(lowest, highest)
-        .min(n.saturating_sub(SLASH_MAX_ROWS))
-}
-
 fn slash_lines(composer: &Composer, width: usize) -> Vec<Line<'static>> {
     if !composer.slash_menu_open() {
         let style = Style::new().bg(BG);
@@ -803,7 +814,13 @@ fn slash_lines(composer: &Composer, width: usize) -> Vec<Line<'static>> {
         return vec![Line::from(spans)];
     }
     let selected = composer.slash_selected.min(filtered.len() - 1);
-    let start = slash_top(composer.slash_top, selected, filtered.len());
+    let start = scroll_top(
+        composer.slash_top,
+        selected,
+        filtered.len(),
+        SLASH_MAX_ROWS,
+        SLASH_MARGIN,
+    );
     let mut lines = Vec::new();
     for (i, cmd) in filtered.iter().enumerate().skip(start).take(SLASH_MAX_ROWS) {
         let desc = if cmd.description.is_empty() {

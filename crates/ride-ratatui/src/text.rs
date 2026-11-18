@@ -223,6 +223,30 @@ pub fn edge_filled(line: Line<'static>, width: usize, style: Style) -> Line<'sta
     Line::from(spans)
 }
 
+/// Where the window over `total` items starts, so that `selected` stays in it
+/// with `margin` items between it and either edge: the scroll every list that
+/// is taller than its band moves by.
+///
+/// `shown` is how many items fit, and `top` is where the window stood before —
+/// carried in so the list only moves as far as the selection needs, and never
+/// jumps back to the start between two keystrokes.
+pub fn scroll_top(top: usize, selected: usize, total: usize, shown: usize, margin: usize) -> usize {
+    if shown == 0 {
+        return 0;
+    }
+    // A margin wider than the band it sits in means nothing: keeping `margin`
+    // rows on both sides of the selection needs `2 * margin + 1` to fit, and a
+    // band of one or two has no room for any. Taking the margin as read would
+    // ask the window to start after the very row it must keep visible, and
+    // `clamp` panics when its bounds cross. Half the band above and below is
+    // as much as there is room for — which is the margin asked for in a band
+    // of five, and none at all in a band of one.
+    let margin = margin.min(shown.saturating_sub(1) / 2);
+    let lowest = (selected + margin + 1).saturating_sub(shown);
+    let highest = selected.saturating_sub(margin);
+    top.clamp(lowest, highest).min(total.saturating_sub(shown))
+}
+
 /// Fill `spans` with spaces until they span `width` columns.
 pub fn pad_to_width(spans: &mut Vec<Span<'static>>, width: usize, style: Style) {
     let used: usize = spans.iter().map(Span::width).sum();
@@ -249,6 +273,77 @@ mod tests {
         let plain = with_lead(vec![Line::from("x")], None, Color::Reset);
         let text: String = plain[0].spans.iter().map(|s| s.content.as_ref()).collect();
         assert_eq!(text, "   x", "without a marker the lead is blank");
+    }
+
+    /// The window over eight items in a band of five, walked from top to
+    /// bottom: it starts at the top, follows the selection down one row at a
+    /// time, and never leaves the selection outside itself.
+    #[test]
+    fn a_window_follows_the_selection_down_a_list_longer_than_it() {
+        assert_eq!(scroll_top(0, 0, 8, 5, 1), 0, "the top of the list");
+        assert_eq!(scroll_top(0, 3, 8, 5, 1), 0, "still inside the band");
+        assert_eq!(
+            scroll_top(0, 4, 8, 5, 1),
+            1,
+            "the fifth row: one row of warning is left below it, so the window \
+             moves while the row was already on screen"
+        );
+        assert_eq!(scroll_top(0, 5, 8, 5, 1), 2, "one row past it: follow");
+        assert_eq!(
+            scroll_top(1, 7, 8, 5, 1),
+            3,
+            "the last row: the window's end"
+        );
+        assert_eq!(
+            scroll_top(3, 0, 8, 5, 1),
+            0,
+            "walked back up, the window returns to the top"
+        );
+    }
+
+    /// A list shorter than the band is not scrolled at all: the window stays
+    /// at the top and shows all of it.
+    #[test]
+    fn a_window_over_a_list_shorter_than_it_stays_at_the_top() {
+        for selected in 0..3 {
+            assert_eq!(scroll_top(0, selected, 3, 5, 1), 0);
+        }
+        // And nothing ever asks for a start past the end of the list.
+        assert_eq!(scroll_top(9, 2, 3, 5, 1), 0);
+    }
+
+    /// A band narrower than the margin's two sides: keeping a margin on both
+    /// sides of the selection needs room the band does not have. The margin
+    /// gives way rather than the selection — a band of one shows the selected
+    /// row, and none of this panics.
+    #[test]
+    fn a_band_narrower_than_the_margin_still_shows_the_selection() {
+        // A band of one: whatever is selected is what it shows.
+        for selected in 0..4 {
+            assert_eq!(
+                scroll_top(0, selected, 4, 1, 1),
+                selected,
+                "a band of one shows the selected row"
+            );
+        }
+        // A band of two: room for the selection and the row after it, no
+        // margin either side.
+        assert_eq!(scroll_top(0, 0, 4, 2, 1), 0);
+        assert_eq!(scroll_top(0, 1, 4, 2, 1), 0);
+        assert_eq!(scroll_top(0, 2, 4, 2, 1), 1);
+        assert_eq!(scroll_top(1, 3, 4, 2, 1), 2);
+        // A band of three: one row of margin above and below is exactly what
+        // fits, so the margin stands.
+        assert_eq!(scroll_top(0, 2, 6, 3, 1), 1);
+    }
+
+    /// A band with no rows shows no window, and the selection still indexes
+    /// nothing rather than panicking.
+    #[test]
+    fn a_band_of_no_rows_scrolls_nowhere() {
+        for selected in [0, 3, 99] {
+            assert_eq!(scroll_top(0, selected, 8, 0, 1), 0);
+        }
     }
 
     #[test]

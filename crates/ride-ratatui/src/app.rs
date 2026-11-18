@@ -1365,22 +1365,29 @@ fn request_create_agent(app: &mut App, bus: &BusHandle) {
     });
 }
 
+/// What opening a conversation leaves behind in the view — the draft, the
+/// history walk, the last failure, the sends the old view still owed — and the
+/// panel rebuilt for the tree now open: the listing is already in hand, and
+/// waiting for it to change would leave the new tree out of sight.
+fn start_view(app: &mut App) {
+    app.chat.reset();
+    app.composer.core.history.clear();
+    app.composer.reset_history_nav();
+    app.last_error = None;
+    app.in_flight = 0;
+    match app.client.agent_list().borrow().clone() {
+        Some(agents) => app.sync_sub_agents(&agents),
+        None => app.panel.clear(),
+    }
+}
+
 fn enter_new_agent(app: &mut App) {
-    if let Some(current) = &app.session
-        && let Some(model) = current.model()
-    {
+    if let Some(model) = app.session.as_ref().and_then(SessionInfo::model) {
         app.pending_model = Some(model.to_string());
     }
     app.client.unselect();
     app.session = None;
-    app.chat.reset();
-
-    app.composer.core.history.clear();
-    app.composer.reset_history_nav();
-    app.last_error = None;
-    // What this view's sends still owe the daemon does not follow it into
-    // another conversation.
-    app.in_flight = 0;
+    start_view(app);
     show_help_card(app);
 }
 
@@ -1390,12 +1397,7 @@ pub(crate) fn switch_to_session(app: &mut App, session: SessionInfo) {
         app.pending_model = Some(model.to_string());
     }
     app.session = Some(session);
-    app.chat.reset();
-    app.composer.core.history.clear();
-    app.composer.reset_history_nav();
-    app.last_error = None;
-    app.in_flight = 0;
-    app.panel.clear();
+    start_view(app);
 }
 
 #[cfg(test)]
@@ -1719,6 +1721,85 @@ mod tests {
         assert_eq!(app.session.as_ref().unwrap().state_label(), "idle");
     }
 
+    /// The panel is the whole tree, not the branch the open conversation stands
+    /// on: a screen that opened a sub-agent still lists the agent that spawned
+    /// it first, so Enter there is the way back up.
+    #[tokio::test]
+    async fn a_screen_inside_a_sub_agent_still_sees_the_whole_tree() {
+        fn rows(app: &App) -> Vec<String> {
+            app.panel
+                .visible_rows()
+                .iter()
+                .map(|row| match row {
+                    crate::sub_agent_panel::TaskRow::Agent { agent } => agent.id.clone(),
+                })
+                .collect()
+        }
+
+        let mut app = test_app();
+        let mut sub = agent("s1", "answering");
+        sub.parent_id = Some("a1".into());
+        let listing = vec![agent("a1", "answering"), sub.clone()];
+        show_agents(&mut app, listing.clone());
+        assert_eq!(app.session.as_ref().unwrap().id(), "a1");
+        assert_eq!(rows(&app), ["a1", "s1"]);
+
+        switch_to_session(&mut app, crate::session::SessionInfo(sub));
+        show_agents(&mut app, listing);
+        assert_eq!(app.session.as_ref().unwrap().id(), "s1");
+        assert_eq!(
+            rows(&app),
+            ["a1", "s1"],
+            "the top agent is still the first row, from inside the sub-agent"
+        );
+    }
+
+    /// The filled circle follows the conversation through the real path: a
+    /// switch moves it in the same listing pass, so it is never a frame behind
+    /// the row it is meant to mark.
+    #[tokio::test]
+    async fn a_switch_moves_the_filled_circle_in_the_same_pass() {
+        /// The circle each row opens on, read off the drawn screen: the panel
+        /// is the last band, so its lines are the last `height` rows.
+        fn circles(app: &App) -> Vec<Option<char>> {
+            let height = app.panel.height() as usize;
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 24)).unwrap();
+            terminal.draw(|frame| ui::draw(frame, app)).unwrap();
+            let buffer = terminal.backend().buffer();
+            (0..height)
+                .map(|row| {
+                    let y = 24 - height as u16 + row as u16;
+                    let line: String = (0..60)
+                        .map(|x| buffer[(x, y)].symbol().to_string())
+                        .collect();
+                    line.chars().nth(1)
+                })
+                .collect()
+        }
+
+        let mut app = test_app();
+        let mut sub = agent("s1", "answering");
+        sub.parent_id = Some("a1".into());
+        let listing = vec![agent("a1", "answering"), sub.clone()];
+        show_agents(&mut app, listing.clone());
+        assert_eq!(app.session.as_ref().unwrap().id(), "a1");
+        assert_eq!(
+            circles(&app),
+            [Some('●'), Some('○')],
+            "the top agent's conversation is the one open"
+        );
+
+        switch_to_session(&mut app, crate::session::SessionInfo(sub));
+        show_agents(&mut app, listing);
+        assert_eq!(app.session.as_ref().unwrap().id(), "s1");
+        assert_eq!(
+            circles(&app),
+            [Some('○'), Some('●')],
+            "the circle moved to the sub-agent, in the pass that switched"
+        );
+    }
+
     /// The panel's band comes out of the conversation's viewport, not out of
     /// the composer's room alone: `update_layout` is what the terminal lays the
     /// screen out from, and a chat that fit in the lines above the composer has
@@ -1736,13 +1817,12 @@ mod tests {
         app.update_layout(ratatui::layout::Size::new(80, 16));
         assert!(!app.chat.scrollable(), "four messages fit the viewport");
 
-        let subs: Vec<AgentView> = (0..5)
-            .map(|i| {
-                let mut row = agent(&format!("s{i}"), "answering");
-                row.parent_id = Some("a1".into());
-                row
-            })
-            .collect();
+        let mut subs: Vec<AgentView> = vec![agent("a1", "answering")];
+        subs.extend((0..5).map(|i| {
+            let mut row = agent(&format!("s{i}"), "answering");
+            row.parent_id = Some("a1".into());
+            row
+        }));
         app.sync_sub_agents(&subs);
         assert_eq!(app.panel.height(), 5);
         app.update_layout(ratatui::layout::Size::new(80, 16));
