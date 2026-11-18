@@ -52,22 +52,11 @@ fn lines(items: &[MessageDraft], width: usize) -> Vec<Line<'static>> {
     out
 }
 
-/// The words a waiting draft reads as, each picture as `[image]`.
-fn draft_text(item: &MessageDraft) -> String {
-    let mut parts: Vec<&str> = Vec::new();
-    if !item.text.trim().is_empty() {
-        parts.push(&item.text);
-    }
-    parts.extend(std::iter::repeat_n("[image]", item.media.len()));
-    parts.join("\n")
-}
-
 /// One waiting item, in the chat's own shape. The take-back hint, when
 /// there is one, stands at the row's far right.
 fn one(item: &MessageDraft, hint: &str, width: usize) -> Vec<Line<'static>> {
     let waiting = Style::new().fg(THINKING_FG);
-    let text = draft_text(item);
-    let mut drawn = user_prompt::styled(&text, None, waiting, width);
+    let mut drawn = user_prompt::styled(&item.draft_text(), None, waiting, width);
     if !hint.is_empty()
         && let Some(last) = drawn.last_mut()
     {
@@ -93,6 +82,31 @@ mod tests {
             text: text.to_string(),
             media: Vec::new(),
         }
+    }
+
+    fn with_pictures(text: &str, pictures: usize) -> MessageDraft {
+        MessageDraft {
+            text: text.to_string(),
+            media: (0..pictures).map(|n| format!("asset:{n}.png")).collect(),
+        }
+    }
+
+    /// What the waiting line says, without the `◆` and the take-back hint.
+    fn said(item: &MessageDraft, width: usize) -> String {
+        let drawn = one(item, "", width);
+        drawn
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .skip(1)
+                    .map(|s| s.content.as_ref())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     fn rendered(items: &[MessageDraft], width: usize) -> Vec<String> {
@@ -143,6 +157,31 @@ mod tests {
             "a blank line closes the queue: {:?}",
             rows.last()
         );
+    }
+
+    /// A picture is one line, once: the stand-in is the picture, and the
+    /// draft holds no words to stand for it a second time.
+    #[test]
+    fn one_picture_alone_is_one_line() {
+        assert_eq!(said(&with_pictures("", 1), 40), "[image]");
+    }
+
+    /// Pictures alone stand one a line, as many as there are.
+    #[test]
+    fn three_pictures_alone_are_three_lines() {
+        assert_eq!(said(&with_pictures("", 3), 40), "[image]\n[image]\n[image]");
+    }
+
+    /// Words and a picture read as both: the words first, the picture under.
+    #[test]
+    fn words_and_a_picture_read_as_both() {
+        assert_eq!(said(&with_pictures("看这个", 1), 40), "看这个\n[image]");
+    }
+
+    /// Words alone read as their words, with nothing added under them.
+    #[test]
+    fn words_alone_read_as_their_words() {
+        assert_eq!(said(&with_pictures("看这个", 0), 40), "看这个");
     }
 
     /// The earliest fold away, and the count says how many.

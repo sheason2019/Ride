@@ -105,8 +105,19 @@ async fn a_picture_is_kept_as_a_file_the_document_names() {
     .expect("the inbox arrives");
     assert_eq!(named.len(), 1, "{named:?}");
     let relative = DaemonClient::content_path(png);
-    let held = named[0].text.as_str();
-    assert!(held.contains("[image]"), "a picture reads as one: {held:?}");
+    // A picture alone is one line on a screen, and its draft holds no words:
+    // the `[image]` is the screen's reading of `media`, so a draft of one
+    // picture reads as one stand-in — not one from the words it never had
+    // and one from the picture beside them.
+    assert_eq!(
+        named[0].text, "",
+        "a picture alone puts no words in the draft: {named:?}"
+    );
+    assert_eq!(
+        named[0].draft_text(),
+        "[image]",
+        "one picture reads as one stand-in: {named:?}"
+    );
     // The bytes are the daemon's, under the agent's media directory, by the
     // name the document would give them.
     let kept = RidePaths::new(home.path())

@@ -646,17 +646,7 @@ fn inbox_json(inbox: &[ride_kernel::view::MessageDraft]) -> Value {
     Value::Array(
         inbox
             .iter()
-            .map(|draft| {
-                let mut parts: Vec<String> = Vec::new();
-                if !draft.text.trim().is_empty() {
-                    parts.push(draft.text.clone());
-                }
-                parts.extend(std::iter::repeat_n(
-                    "[image]".to_string(),
-                    draft.media.len(),
-                ));
-                json!({ "text": parts.join("\n"), "media": draft.media.clone() })
-            })
+            .map(|draft| json!({ "text": draft.draft_text(), "media": draft.media.clone() }))
             .collect(),
     )
 }

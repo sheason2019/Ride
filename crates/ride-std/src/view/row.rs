@@ -53,12 +53,13 @@ pub fn draft_of(content: &[ContentBlock]) -> MessageDraft {
 }
 
 /// A message waiting in the document's inbox, as the draft a screen lists.
+///
+/// Its words are the words its sender wrote, and its pictures are `media`:
+/// what a line reads for it — the `[image]` stand-ins included — is
+/// [`MessageDraft::draft_text`]'s to say, so the draft a take-back puts back
+/// in the composer carries no text the composer never held.
 pub fn inbox_draft(entry: &crate::workspace::InboxEntry) -> MessageDraft {
-    let mut draft = draft_of(&entry.content);
-    if draft.text.is_empty() && !draft.media.is_empty() {
-        draft.text = "[image]".to_string();
-    }
-    draft
+    draft_of(&entry.content)
 }
 
 /// The draft a take-back puts back in the composer.

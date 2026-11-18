@@ -10,6 +10,7 @@ pub mod client;
 /// budget: its four calls are thin passes over one request.
 #[path = "client_bundles.rs"]
 mod client_bundles;
+pub mod draft;
 pub mod host;
 pub mod socket;
 pub mod std_bindings;
