@@ -18,6 +18,12 @@ pub const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_EDIT_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_GREP_MATCHES: usize = 100;
 pub const MAX_GLOB_RESULTS: usize = 200;
+/// The most entries one walk steps over, whatever they are: a tree bigger
+/// than this is walked no further. Grep and glob pull the walk lazily and
+/// often stop at their own caps long before — but a pattern that matches
+/// nothing would otherwise step over a whole disk before answering, and the
+/// single-threaded store every timer runs on does not survive that.
+pub const MAX_WALK_ENTRIES: usize = 50_000;
 
 const SKIP_DIRS: [&str; 3] = [".git", "target", "node_modules"];
 
@@ -482,7 +488,8 @@ pub fn grep(input: &GrepInput) -> Result<GrepOutcome, FileError> {
         GrepMode::Count => GrepMatches::Count(Vec::new()),
     };
     let mut truncated = false;
-    for path in walk(root)? {
+    let mut walk = walk(root)?;
+    for path in &mut walk {
         if matches.len() >= MAX_GREP_MATCHES {
             truncated = true;
             break;
@@ -533,6 +540,9 @@ pub fn grep(input: &GrepInput) -> Result<GrepOutcome, FileError> {
             },
         }
     }
+    if walk.truncated() {
+        truncated = true;
+    }
     Ok(GrepOutcome { matches, truncated })
 }
 
@@ -544,7 +554,8 @@ pub fn glob(input: &GlobInput) -> Result<GlobOutcome, FileError> {
     })?;
     let mut files = Vec::new();
     let mut truncated = false;
-    for path in walk(root)? {
+    let mut walk = walk(root)?;
+    for path in &mut walk {
         if !pattern.matches(&relative(root, &path)) {
             continue;
         }
@@ -554,26 +565,75 @@ pub fn glob(input: &GlobInput) -> Result<GlobOutcome, FileError> {
         }
         files.push(unmap_host_path(&path).display().to_string());
     }
+    if walk.truncated() {
+        truncated = true;
+    }
     Ok(GlobOutcome { files, truncated })
 }
 
 /// The files under `root`, each directory walked in name order, skipping build
-/// and VCS directories; or `root` itself when it is a file.
-fn walk(root: &Path) -> Result<Vec<PathBuf>, FileError> {
-    if std::fs::metadata(root)
+/// and VCS directories; or `root` itself when it is a file. The walk is lazy —
+/// a caller reading only what it needs never steps over the rest — and stops
+/// for good at [`MAX_WALK_ENTRIES`], saying so through [`Walk::truncated`].
+fn walk(root: &Path) -> Result<Walk, FileError> {
+    // A root that is missing is the caller's error to hear. A root that is a
+    // file — a symlink to one included, which `metadata` sees through — walks
+    // as the one-entry tree it is, and says so as a file: a plain walk would
+    // stop at the link itself and read nothing.
+    let is_file = std::fs::metadata(root)
         .map_err(|err| missing(root, err))?
-        .is_file()
-    {
-        return Ok(vec![root.to_path_buf()]);
+        .is_file();
+    Ok(Walk {
+        entries: Box::new(
+            walkdir::WalkDir::new(root)
+                .follow_links(is_file)
+                .sort_by_file_name()
+                .into_iter()
+                .filter_entry(|e| e.depth() == 0 || !SKIP_DIRS.iter().any(|d| e.file_name() == *d))
+                .flatten(),
+        ),
+        scanned: 0,
+        cap: MAX_WALK_ENTRIES,
+        truncated: false,
+    })
+}
+
+/// The lazy walk [`walk`] hands back: files only, pulled as far as its caller
+/// reads, and cut off at its cap — the entries a walk steps over are the cost
+/// of the walk, directories and all.
+struct Walk {
+    entries: Box<dyn Iterator<Item = walkdir::DirEntry>>,
+    scanned: usize,
+    cap: usize,
+    truncated: bool,
+}
+
+impl Walk {
+    /// Whether the cap cut the walk short before the tree was done.
+    fn truncated(&self) -> bool {
+        self.truncated
     }
-    Ok(walkdir::WalkDir::new(root)
-        .sort_by_file_name()
-        .into_iter()
-        .filter_entry(|e| e.depth() == 0 || !SKIP_DIRS.iter().any(|d| e.file_name() == *d))
-        .flatten()
-        .filter(|e| e.file_type().is_file())
-        .map(walkdir::DirEntry::into_path)
-        .collect())
+}
+
+impl Iterator for Walk {
+    type Item = PathBuf;
+
+    fn next(&mut self) -> Option<PathBuf> {
+        loop {
+            if self.truncated {
+                return None;
+            }
+            let entry = self.entries.next()?;
+            if self.scanned >= self.cap {
+                self.truncated = true;
+                return None;
+            }
+            self.scanned += 1;
+            if entry.file_type().is_file() {
+                return Some(entry.into_path());
+            }
+        }
+    }
 }
 
 /// `path` as a glob pattern is matched against: relative to the `root` walked,
@@ -603,4 +663,62 @@ fn is_binary(head: &[u8]) -> bool {
             Ok(_) => false,
             Err(err) => err.error_len().is_some(),
         }
+}
+
+#[cfg(test)]
+mod walk_tests {
+    use super::*;
+
+    fn temp_tree(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ride-walk-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a temp tree");
+        for file in ["a", "b", "c"] {
+            std::fs::write(dir.join(file), "").expect("a file");
+        }
+        dir
+    }
+
+    fn walk_capped(dir: &Path, cap: usize) -> Walk {
+        Walk {
+            entries: Box::new(
+                walkdir::WalkDir::new(dir)
+                    .sort_by_file_name()
+                    .into_iter()
+                    .flatten(),
+            ),
+            scanned: 0,
+            cap,
+            truncated: false,
+        }
+    }
+
+    /// A walk that runs past its cap stops there and says so: the tree is
+    /// never stepped over whole, and the caller learns the answer came up
+    /// short.
+    #[test]
+    fn a_walk_cut_at_its_cap_stops_and_says_so() {
+        let dir = temp_tree("capped");
+        let mut walk = walk_capped(&dir, 3);
+        let pulled: Vec<String> = (&mut walk)
+            .map(|path| path.file_name().unwrap().to_string_lossy().to_string())
+            .collect();
+        assert!(walk.truncated(), "the cap says the walk came up short");
+        assert_eq!(pulled, vec!["a", "b"], "nothing is pulled past the cap");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A tree smaller than the cap is walked whole, and says nothing of
+    /// truncation: the cap is for the disk-sized tree, not this one.
+    #[test]
+    fn a_walk_under_its_cap_answers_whole_and_untruncated() {
+        let dir = temp_tree("whole");
+        let mut walk = walk_capped(&dir, 100);
+        let pulled: Vec<String> = (&mut walk)
+            .filter(|path| path.is_file())
+            .map(|path| path.file_name().unwrap().to_string_lossy().to_string())
+            .collect();
+        assert!(!walk.truncated());
+        assert_eq!(pulled, vec!["a", "b", "c"]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
