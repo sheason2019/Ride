@@ -5,6 +5,7 @@ use crate::server::response::{ServeError, ServerResponse};
 use crate::view::status::{AgentChange, AgentInfo, CreateAgent, ModelEntry};
 use crate::workspace::store::model::agents;
 use crate::workspace::{Ride, RideConfig, RideConfigPatch, RideError};
+use futures::Stream;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use std::sync::Arc;
@@ -196,13 +197,77 @@ pub(crate) async fn ws_changes(
     }
     let changed = heard(workspace.changes.subscribe());
     let first = AgentChange::Snapshot(every_agent(&workspace).await?);
-    let changes = changed.filter_map(move |id| {
+    let changes = throttled(changed).filter_map(move |id| {
         let workspace = workspace.clone();
         async move { change(&workspace, id).await }
     });
     Ok(json_stream(
         futures::stream::once(async { first }).chain(changes),
     ))
+}
+
+/// How long one agent's changes wait before a second read of its row: the
+/// first move reaches the screens the moment it happens, and a burst behind
+/// it — usage counts, context meters ticking while a sub-agent works —
+/// collapses into at most one read each window.
+const CHANGE_WINDOW: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// The ids `changed` names, thinned per agent: an id nobody named inside the
+/// window reads through at once; one still cooling down is held, and
+/// everything it did lands as a single read when its window closes.
+fn throttled(
+    changed: impl Stream<Item = String> + Send + 'static,
+) -> impl Stream<Item = String> + Send + 'static {
+    async_stream::stream! {
+        use std::collections::{HashMap, HashSet};
+        let mut changed = std::pin::pin!(changed);
+        let mut last_sent: HashMap<String, std::time::Instant> = HashMap::new();
+        let mut pending: HashSet<String> = HashSet::new();
+        loop {
+            let due = pending
+                .iter()
+                .map(|id| last_sent[id] + CHANGE_WINDOW)
+                .min();
+            tokio::select! {
+                id = changed.next() => {
+                    let Some(id) = id else {
+                        for id in std::mem::take(&mut pending) {
+                            yield id;
+                        }
+                        break;
+                    };
+                    let now = std::time::Instant::now();
+                    let cooled = last_sent
+                        .get(&id)
+                        .is_none_or(|at| now.duration_since(*at) >= CHANGE_WINDOW);
+                    if cooled {
+                        // Already held and now cooled again counts once: the
+                        // held entry goes, or the window's flush would repeat
+                        // a read this yield already made.
+                        pending.remove(&id);
+                        last_sent.insert(id.clone(), now);
+                        yield id;
+                    } else {
+                        pending.insert(id);
+                    }
+                }
+                _ = crate::platform::rt::sleep(
+                    due.unwrap_or_else(std::time::Instant::now)
+                        .saturating_duration_since(std::time::Instant::now()),
+                ), if due.is_some() => {
+                    let now = std::time::Instant::now();
+                    for id in std::mem::take(&mut pending) {
+                        last_sent.insert(id.clone(), now);
+                        yield id;
+                    }
+                    // An agent nobody has named since its window closed owes
+                    // the map nothing: the ids a workspace churns through do
+                    // not gather here for good.
+                    last_sent.retain(|_, at| now.duration_since(*at) < CHANGE_WINDOW);
+                }
+            }
+        }
+    }
 }
 
 async fn change(workspace: &Ride, id: String) -> Option<AgentChange> {

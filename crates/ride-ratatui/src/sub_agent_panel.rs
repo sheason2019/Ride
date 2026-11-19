@@ -19,6 +19,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ride_kernel::view::{AgentState, AgentView};
+use std::collections::HashMap;
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, interrupt_agent, switch_to_session};
@@ -50,6 +51,30 @@ pub enum TaskRow {
     Agent { agent: Box<AgentView> },
 }
 
+/// One listing's shape, built once per pass: every agent by its id, and every
+/// agent's children under it. The tree walk reads lookups from here instead
+/// of scanning the whole listing at every step.
+struct Tree<'a> {
+    by_id: HashMap<&'a str, &'a AgentView>,
+    children: HashMap<&'a str, Vec<&'a AgentView>>,
+}
+
+impl<'a> Tree<'a> {
+    fn of(agents: &'a [AgentView]) -> Self {
+        let mut tree = Self {
+            by_id: HashMap::with_capacity(agents.len()),
+            children: HashMap::new(),
+        };
+        for agent in agents {
+            tree.by_id.insert(agent.id.as_str(), agent);
+            if let Some(parent) = agent.parent_id.as_deref() {
+                tree.children.entry(parent).or_default().push(agent);
+            }
+        }
+        tree
+    }
+}
+
 /// The rows the tree under `root` draws: the tree's top agent first, then its
 /// children below it — parents before their own children, the live work first
 /// and the idle rows of a parent folded after it. Every row stands in the same
@@ -61,16 +86,17 @@ pub enum TaskRow {
 /// that is filtered out is not recursed into, so dropping an idle ancestor
 /// would strand the anchor beneath it.
 pub fn rows_of(root: &str, open: &str, agents: &[AgentView]) -> Vec<TaskRow> {
-    let anchor = anchor_chain(open, agents);
+    let tree = Tree::of(agents);
+    let anchor = anchor_chain(open, &tree);
     let mut rows = Vec::new();
     // The top agent is a row of its own: the whole tree hangs under it, so it
     // is where a reader who climbed down into a sub-agent climbs back out.
-    if let Some(top) = agents.iter().find(|agent| agent.id == root) {
+    if let Some(top) = tree.by_id.get(root) {
         rows.push(TaskRow::Agent {
-            agent: Box::new(top.clone()),
+            agent: Box::new((*top).clone()),
         });
     }
-    push_children(root, &anchor, agents, &mut rows);
+    push_children(root, &anchor, &tree, &mut rows);
     rows
 }
 
@@ -78,11 +104,11 @@ pub fn rows_of(root: &str, open: &str, agents: &[AgentView]) -> Vec<TaskRow> {
 /// chain is the way in and back out, so it keeps its place even while idle;
 /// keeping every ancestor matters because a row that is filtered out is not
 /// recursed into, which would strand the open row off the list.
-fn anchor_chain(open: &str, agents: &[AgentView]) -> Vec<String> {
+fn anchor_chain(open: &str, tree: &Tree<'_>) -> Vec<String> {
     let mut chain = Vec::new();
     let mut at = open;
-    for _ in 0..=agents.len() {
-        let Some(found) = agents.iter().find(|candidate| candidate.id == at) else {
+    for _ in 0..=tree.by_id.len() {
+        let Some(found) = tree.by_id.get(at) else {
             break;
         };
         chain.push(found.id.clone());
@@ -94,19 +120,22 @@ fn anchor_chain(open: &str, agents: &[AgentView]) -> Vec<String> {
     chain
 }
 
-fn push_children(parent: &str, anchor: &[String], agents: &[AgentView], rows: &mut Vec<TaskRow>) {
-    for agent in children_of(parent, agents) {
+fn push_children(parent: &str, anchor: &[String], tree: &Tree<'_>, rows: &mut Vec<TaskRow>) {
+    let Some(children) = tree.children.get(parent) else {
+        return;
+    };
+    for agent in children {
         // A row stands only while it is worth a look: its own run, its own
         // failure, or something under it that is. The anchor chain to the open
         // conversation is the exception — an idle row there is the way in and
         // out, not work that earned a look, and it earns its place anyway.
-        if !shows(agent, agents) && !anchor.iter().any(|id| id == &agent.id) {
+        if !shows(agent, tree) && !anchor.iter().any(|id| id == &agent.id) {
             continue;
         }
         rows.push(TaskRow::Agent {
-            agent: Box::new(agent.clone()),
+            agent: Box::new((*agent).clone()),
         });
-        push_children(&agent.id, anchor, agents, rows);
+        push_children(&agent.id, anchor, tree, rows);
     }
 }
 
@@ -114,18 +143,12 @@ fn push_children(parent: &str, anchor: &[String], agents: &[AgentView], rows: &m
 /// is the one place that answers "does this show at all" — the rows are built
 /// from it and the panel's height is decided by it, so the two cannot disagree
 /// about what an agent that stopped is worth.
-fn shows(agent: &AgentView, agents: &[AgentView]) -> bool {
+fn shows(agent: &AgentView, tree: &Tree<'_>) -> bool {
     is_at_work(agent)
-        || children_of(&agent.id, agents)
-            .iter()
-            .any(|child| shows(child, agents))
-}
-
-fn children_of<'a>(parent: &str, agents: &'a [AgentView]) -> Vec<&'a AgentView> {
-    agents
-        .iter()
-        .filter(|agent| agent.parent_id.as_deref() == Some(parent))
-        .collect()
+        || tree
+            .children
+            .get(agent.id.as_str())
+            .is_some_and(|children| children.iter().any(|child| shows(child, tree)))
 }
 
 /// Whether an agent is at work: it runs, or it ended failed and is worth a
@@ -165,12 +188,18 @@ pub struct SubAgentPanel {
 impl SubAgentPanel {
     /// Takes the listing as it now is, for the tree rooted at `root`: the tree's
     /// top agent — whose own row is the first one — and everything under it.
+    /// A listing that leaves the tree exactly as it was leaves the panel
+    /// alone: no rebuild, no window moved, no rows made again.
     pub fn sync(&mut self, root: &str, open: &str, agents: &[AgentView]) {
-        self.agents = agents
+        let next_agents: Vec<AgentView> = agents
             .iter()
             .filter(|agent| agent.id == root || descends_from(root, agents, agent))
             .cloned()
             .collect();
+        if self.root == root && self.open == open && self.agents == next_agents {
+            return;
+        }
+        self.agents = next_agents;
         self.root = root.to_string();
         self.open = open.to_string();
         self.rebuild();

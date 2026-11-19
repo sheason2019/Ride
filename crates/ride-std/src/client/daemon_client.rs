@@ -1,6 +1,7 @@
 //! The daemon client: one session, the dialing end of every domain, and the
 //! background tasks serving dispatch and live state streams.
 
+use std::collections::HashMap;
 use std::future::ready;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -27,6 +28,14 @@ use crate::view::status::{AgentChange, AgentInfo, ModelEntry};
 use crate::workspace::Conversation;
 
 const REOPEN: Duration = Duration::from_millis(500);
+
+/// How long a row's bytes wait before the disk sees them: a burst of listing
+/// changes shares one write, carrying the last word any of them said.
+const ROW_WRITE_WINDOW: Duration = Duration::from_secs(1);
+
+/// The latest row bytes per row this client owes the disk: what a write
+/// waits to carry once its window closes.
+type RowWrites = Arc<Mutex<HashMap<(String, String), Vec<u8>>>>;
 
 #[derive(Clone)]
 pub struct DaemonClient {
@@ -240,6 +249,9 @@ struct State {
     /// how many bytes it holds, and the bytes so far.
     pending: Mutex<Option<Pending>>,
     cache: Option<Cache>,
+    /// The latest row bytes this client owes the disk, per row: a burst of
+    /// listing changes leaves one write waiting, carrying the last word.
+    row_writes: RowWrites,
 }
 
 #[derive(Debug, Default)]
@@ -262,6 +274,7 @@ impl Default for State {
             server_vv: std::sync::Arc::new(Mutex::new(None)),
             pending: Mutex::new(None),
             cache: None,
+            row_writes: RowWrites::default(),
         }
     }
 }
@@ -349,15 +362,29 @@ impl State {
             return;
         };
         let path = cache.row(owner, file);
-        spawn(async move {
-            let _ = cache.write(&path, &json).await;
-        });
+        let key = (owner.to_string(), file.to_string());
+        // The row waits one window and writes whatever stands last: a burst
+        // of listing changes costs one trip to the disk, not one per change.
+        let writes = Arc::clone(&self.row_writes);
+        let owed = lock(&writes).insert(key.clone(), json).is_none();
+        if owed {
+            spawn(async move {
+                sleep(ROW_WRITE_WINDOW).await;
+                let json = lock(&writes).remove(&key);
+                if let Some(json) = json {
+                    let _ = cache.write(&path, &json).await;
+                }
+            });
+        }
     }
 
     fn forget_row(&self, owner: &str) {
         let Some(cache) = self.cache.clone() else {
             return;
         };
+        // The row's owed bytes go with it: a write still waiting in its
+        // window would put the row back on the disk after the removal.
+        lock(&self.row_writes).retain(|(id, _), _| id != owner);
         let owner = owner.to_string();
         spawn(async move { cache.remove(&owner).await });
     }
