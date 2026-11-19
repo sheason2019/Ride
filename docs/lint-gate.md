@@ -170,7 +170,7 @@ jscpd --min-tokens 100 --format rust,dart \
 |---|---|---|
 | `crates/ride-kernel/src/wasm.rs` | 2983 | wasmtime 宿主 + 组件绑定接线（actor 已拆 `wasm/host/actor.rs`，生命周期在 `lifecycle.rs`） |
 | `crates/ride-std/src/workspace/conversation/conversation.rs` | 1948 | 单个 Loro 文档的全部读写 |
-| `crates/ride-kernel/src/host.rs` | 1644 | daemon 启动、路径、连接管理 |
+| `crates/ride-kernel/src/host.rs` | 1297 | daemon 启动、路径（连接管理已拆 `hub.rs`） |
 | `crates/ride-kernel/src/client.rs` | 1511 | 客户端代理（`KernelClient`/`DaemonClient`） |
 | `crates/ride-ratatui/src/app.rs` | 1378 | TUI 事件循环与状态机 |
 | `crates/ride-flutter/rust/src/api.rs` | 1101 | FFI 桥接的全部导出（接口面，拆分会打散 funcId） |

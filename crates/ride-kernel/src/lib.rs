@@ -13,6 +13,7 @@ mod client_bundles;
 mod client_prompt;
 pub mod draft;
 pub mod host;
+pub mod hub;
 pub mod socket;
 pub mod std_bindings;
 pub mod transport;

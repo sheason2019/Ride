@@ -98,6 +98,7 @@
         "rpc",
         "link-gone",
         "link-error",
+        "link-up",
         "ride-std::client::session",
         "ride-std::client::slash",
         "ride-std::client::chat",

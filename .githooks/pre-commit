@@ -121,7 +121,7 @@ limit=1000
 slack=25
 frozen="crates/ride-kernel/src/wasm.rs:2983
 crates/ride-std/src/workspace/conversation/conversation.rs:1948
-crates/ride-kernel/src/host.rs:1644
+crates/ride-kernel/src/host.rs:1297
 crates/ride-kernel/src/client.rs:1511
 crates/ride-ratatui/src/app.rs:1378
 crates/ride-flutter/rust/src/api.rs:1101

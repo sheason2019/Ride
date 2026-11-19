@@ -79,7 +79,32 @@ impl Session {
         crate::platform::rt::spawn(async move {
             use crate::platform::wire::{RPC_CHANNEL, RpcResponse};
             let mut answers = crate::network::read(RPC_CHANNEL);
-            while let Some(text) = answers.recv().await {
+            // The link coming back is what un-refuses this session: a refusal
+            // that a working link mends — anything but the gate's own
+            // 401/403 — retires the moment the dialer says one opened, and
+            // the asks this session had given up on go out on the new link.
+            let mut relinks = crate::network::read(crate::network::LINK_UP);
+            loop {
+                let text = tokio::select! {
+                    text = answers.recv() => {
+                        let Some(text) = text else { break };
+                        text
+                    }
+                    frame = relinks.recv() => {
+                        let Some(_) = frame else { break };
+                        let permanent = pending
+                            .refused
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .as_ref()
+                            .and_then(|failure| failure.status)
+                            .is_some_and(|status| status == 401 || status == 403);
+                        if !permanent {
+                            *pending.refused.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                        }
+                        continue;
+                    }
+                };
                 if let Ok(crate::view::SyncFrame::Error { failure }) =
                     serde_json::from_str::<crate::view::SyncFrame>(&text)
                 {
@@ -422,7 +447,16 @@ impl Session {
                     }
                 }
                 attempt = attempt.saturating_add(1);
-                crate::platform::rt::sleep(backoff(attempt)).await;
+                // The wait hears the link: the dialer announces a fresh one,
+                // and the subscription this stream exists for goes out again
+                // at once. The failure was the link's, and the link is back —
+                // waiting out a backoff against a door that just opened is
+                // what turned a one-second break into a long one.
+                let link = crate::network::link_up();
+                tokio::select! {
+                    _ = crate::platform::rt::sleep(backoff(attempt)) => {}
+                    _ = link.notified() => attempt = 0,
+                }
             }
         }
         .boxed()

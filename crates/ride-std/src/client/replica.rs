@@ -871,25 +871,21 @@ impl Prompts {
         decode_vv(text)
     }
 
-    /// The agent's stream: the live state, the ops this copy lacks, `ready`,
-    /// and a frame for every change after.
-    pub fn events(
-        &self,
-        agent_id: &str,
-        server_vv: std::sync::Arc<std::sync::Mutex<Option<loro::VersionVector>>>,
-    ) -> SseStream<SyncFrame> {
-        self.events_resumable(agent_id, server_vv, None)
-    }
-
     /// The agent's stream, opened as a resume of a large update this reader is
-    /// in the middle of: `resume` names that update and the byte it got to, so
-    /// a link that dropped mid-snapshot asks for the rest instead of the whole
-    /// of it again.
+    /// in the middle of: `resume_at` names that update and the byte it got to,
+    /// so a link that dropped mid-snapshot asks for the rest instead of the
+    /// whole of it again.
+    ///
+    /// The ask is read at every open, not once. The session re-opens this
+    /// stream itself after every break, and each open names what this reader
+    /// holds *then*: a snapshot finished since the last open names only its
+    /// version, and the daemon sends the ops after it — the conversation
+    /// never travels whole because a break happened to land inside it once.
     pub fn events_resumable(
         &self,
         agent_id: &str,
         server_vv: std::sync::Arc<std::sync::Mutex<Option<loro::VersionVector>>>,
-        resume: Option<(String, usize)>,
+        resume_at: impl Fn() -> Option<(String, usize)> + Send + Sync + 'static,
     ) -> SseStream<SyncFrame> {
         let agent_id = agent_id.to_string();
         self.session.live_duplex("agent-events", move || {
@@ -902,7 +898,7 @@ impl Prompts {
                 Some(vv) => format!("vv={vv}&chunks=1"),
                 None => "chunks=1".to_string(),
             };
-            if let Some((update, offset)) = &resume {
+            if let Some((update, offset)) = resume_at() {
                 query.push_str(&format!("&update={update}&offset={offset}"));
             }
             serde_json::json!({ "id": agent_id, "query": query }).to_string()

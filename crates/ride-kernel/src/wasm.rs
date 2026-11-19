@@ -662,6 +662,12 @@ pub const LINK_GONE_CHANNEL: &str = "link-gone";
 /// the guest's session fails a request as the daemon answered it.
 pub const LINK_ERROR_CHANNEL: &str = "link-error";
 
+/// The channel the client's own dialer announces a fresh link on. Nothing
+/// rides the frame — the arrival itself is the news — and what waits on a
+/// link re-subscribes the moment it lands, instead of at the end of a
+/// backoff.
+pub const LINK_UP_CHANNEL: &str = "link-up";
+
 /// The host-side meaning of a `context` handle: one chain's keyed bytes.
 ///
 /// The bytes live in [`NetworkHub`], not in a store's `ResourceTable`, because

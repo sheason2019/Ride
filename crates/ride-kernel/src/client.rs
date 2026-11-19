@@ -490,6 +490,17 @@ impl Drop for AbortGuard {
     }
 }
 
+impl Drop for ClientInner {
+    fn drop(&mut self) {
+        // The last handle to this client is gone: end its link and the
+        // redialer that keeps it, so a dropped client leaves no socket
+        // dialing, and no task, for nobody.
+        if let Some(connections) = self.orchestrator.connections() {
+            connections.shutdown();
+        }
+    }
+}
+
 /// Host proxy to a dedicated `ride_std.wasm` (`ModuleTarget::Client`) instance.
 #[derive(Clone)]
 pub struct KernelClient {

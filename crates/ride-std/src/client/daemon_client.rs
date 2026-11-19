@@ -729,7 +729,14 @@ async fn serve_dispatch(session: Arc<Session>) {
             })
             .await;
         }
-        sleep(REOPEN).await;
+        // The reopen wait hears the link: the dialer announces a fresh one,
+        // and the machine's feed is asked for again at once, not at the end
+        // of the half-second a break the link already paid for is worth.
+        let link = crate::network::link_up();
+        tokio::select! {
+            _ = sleep(REOPEN) => {}
+            _ = link.notified() => {}
+        }
     }
 }
 
@@ -786,8 +793,15 @@ async fn follow(
                 if !unchanged {
                     *lock(&state.pending) = None;
                     refused = false;
+                    // The first open is a resume like any other: a 50 MB
+                    // snapshot that breaks mid-flight is picked up from the
+                    // byte it got to on the next open, not read whole again.
                     watched = agent_id.map(|id| {
-                        let steps = domains.prompts.events(&id, state.server_vv.clone());
+                        let steps = domains.prompts.events_resumable(
+                            &id,
+                            state.server_vv.clone(),
+                            resume_ask(&state),
+                        );
                         (id, steps)
                     });
                 }
@@ -812,23 +826,15 @@ async fn follow(
                         state.agent_stream_broke(&agent_id, err);
                     }
                     None => {
-                        // The stream ended, mid-update or not. A reader that
-                        // holds part of an update opens the next one where it
-                        // got to; one that holds none starts at the beginning.
-                        let resume = state.resume_at();
+                        // The stream ended for good. A retrying ends its
+                        // stream only on a failure no redial mends — an agent
+                        // deleted, a credential refused — so re-subscribing
+                        // here would hear the same answer forever, every half
+                        // second. The error stays on the board for the
+                        // reader; selecting this agent again opens a stream
+                        // anew.
                         watched = None;
                         refused = false;
-                        sleep(REOPEN).await;
-                        if lock(&state.selected).as_deref() == Some(agent_id.as_str()) {
-                            watched = Some((
-                                agent_id.clone(),
-                                domains.prompts.events_resumable(
-                                    &agent_id,
-                                    state.server_vv.clone(),
-                                    resume,
-                                ),
-                            ));
-                        }
                     }
                 }
             }
@@ -846,8 +852,10 @@ async fn follow(
                 // arrived whole and would not apply has already dropped both
                 // (the copy cannot take that version), so the read that
                 // follows is the whole conversation. Nothing is cleared here:
-                // what a resync starts from is what the failure left.
-                let resume = state.resume_at();
+                // what a resync starts from is what the failure left, read
+                // where the stream opens — every reopen of this stream asks
+                // from what the reader holds then, not from what it held
+                // when the resync was asked for.
                 refused = false;
                 if let Some((agent_id, _)) = watched.take()
                     && lock(&state.selected).as_deref() == Some(agent_id.as_str()) {
@@ -856,13 +864,22 @@ async fn follow(
                             domains.prompts.events_resumable(
                                 &agent_id,
                                 state.server_vv.clone(),
-                                resume,
+                                resume_ask(&state),
                             ),
                         ));
                     }
             },
         }
     }
+}
+
+/// What an opening of an agent's stream asks to resume from: what the reader
+/// holds *where the stream opens* — every reopen of the stream, whichever of
+/// its paths opens it, reads the state as it stands then, not as it stood
+/// when the stream was first asked for.
+fn resume_ask(state: &Arc<State>) -> impl Fn() -> Option<(String, usize)> + Send + Sync + 'static {
+    let state = Arc::clone(state);
+    move || state.resume_at()
 }
 
 fn read_row<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Option<T> {

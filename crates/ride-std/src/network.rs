@@ -15,7 +15,8 @@
 //!   `emit`'s `target` argument became.
 
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
+use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::ride::kernel::ride_network_host::{self, Context};
@@ -36,6 +37,20 @@ pub(crate) const LINK_GONE: &str = "link-gone";
 /// a write finds no live link, so a request fails as the daemon answered
 /// instead of as a transport timeout.
 pub(crate) const LINK_ERROR: &str = "link-error";
+
+/// The channel the client's own dialer speaks on when a link opens: nothing
+/// rides the frame, the arrival is the whole of the news.
+pub(crate) const LINK_UP: &str = "link-up";
+
+/// What everything waiting on a link waits on. The dialer says a link is up
+/// once, and every backoff it interrupts — a session re-subscribing, the
+/// dispatch feed reopening — ends right there instead of sleeping its full
+/// wait against a door that has just opened.
+static LINK_UP_NOTIFY: LazyLock<Arc<Notify>> = LazyLock::new(|| Arc::new(Notify::new()));
+
+pub(crate) fn link_up() -> Arc<Notify> {
+    Arc::clone(&LINK_UP_NOTIFY)
+}
 
 /// Who reads each channel, client role: one sender per open reader.
 static HEARD: LazyLock<Mutex<HashMap<String, Vec<UnboundedSender<String>>>>> =
@@ -96,9 +111,23 @@ pub(crate) async fn route(channel: &str, peer: &str, text: String) {
     // a subscription on that link, so ending it lets its stream reopen and
     // subscribe again on the successor. `rpc` is not: one reader serves the
     // whole session and answers keep finding it across a takeover.
+    // A fresh link under the client's own feet: whatever was waiting on a
+    // link wakes now. The frame itself goes to the channel's readers below —
+    // the session keeps one, and the refusal it can now retire retires.
+    if channel == LINK_UP {
+        // Every waiter, not one: on a fresh link the agents' listing, the
+        // models', the conversation's and the machine's dispatch feed are
+        // all backing off against the same closed door, and all of them
+        // open at once. Waiters-only means a wake with nobody behind it
+        // leaves no permit behind to be spent by the next break.
+        link_up().notify_waiters();
+    }
     if channel == LINK_GONE {
         for (name, readers) in heard.iter_mut() {
-            if name != crate::platform::wire::RPC_CHANNEL {
+            // `rpc` and `link-up` are the session's own infrastructure
+            // readers, not subscriptions on the link: they outlive the link
+            // and serve the next one.
+            if name != crate::platform::wire::RPC_CHANNEL && name != LINK_UP {
                 readers.clear();
             }
         }
