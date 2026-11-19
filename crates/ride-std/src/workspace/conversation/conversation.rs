@@ -328,9 +328,8 @@ impl Conversation {
     /// place of its result and the result names the place of its call, so
     /// either is found from the other without a search.
     ///
-    /// A round's calls are looked for among the records just before, and no
-    /// further back than the previous tool result: what a result answers is
-    /// the round it belongs to.
+    /// A round's calls are looked for just before, past the sibling results
+    /// of the same round, but no further back than the last visible row.
     fn bind_result(
         &self,
         record: &prompts::Model,
@@ -359,16 +358,16 @@ impl Conversation {
                 continue;
             };
             if !row_at(&entry) {
-                // The previous tool result: the round starts after it.
-                break;
-            }
-            let Some(calls) = tool_calls_of(&entry) else {
+                // A sibling result: what this answers sits behind it.
                 continue;
-            };
-            if calls.iter().any(|id| answering.contains(id)) {
-                call_at = Some(back);
-                break;
             }
+            // The first visible row back is the round's whole ask.
+            if tool_calls_of(&entry)
+                .is_some_and(|calls| calls.iter().any(|id| answering.contains(id)))
+            {
+                call_at = Some(back);
+            }
+            break;
         }
         let Some(call) = call_at else {
             return Ok(());
@@ -1130,23 +1129,24 @@ impl Conversation {
             .map_err(|err| RideError::Corrupt(format!("inbox update: {err}")))?;
         Ok(Some((entry, update)))
     }
-    /// The tool results the record standing at `at` asked for, read by the
-    /// places its calls name: the call and its result point at each other in
-    /// the document, so a row's results cost the calls it made and nothing
-    /// else — no walk of the conversation, and no index beside it.
+    /// The tool results the record standing at `at` asked for: the results
+    /// in the places right behind it, each still this record's to answer.
     pub fn results_of(&self, at: usize) -> Vec<prompts::Model> {
-        let Some(entry) = self.record_map_at(at) else {
-            return Vec::new();
-        };
-        let Some(loro::ValueOrContainer::Value(loro::LoroValue::I64(result_at))) = entry.get(CALL)
-        else {
-            return Vec::new();
-        };
-        usize::try_from(result_at)
-            .ok()
-            .and_then(|result_at| self.record_at(result_at))
-            .into_iter()
-            .collect()
+        let prompts = self.doc.get_list(PROMPTS);
+        let mut results = Vec::new();
+        for place in at + 1..prompts.len() {
+            let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = prompts.get(place)
+            else {
+                break;
+            };
+            if row_at(&entry) || !asked_by(&entry, at) {
+                break;
+            }
+            if let Some(record) = record_of(&entry) {
+                results.push(record);
+            }
+        }
+        results
     }
 
     /// The record standing at `at`, whole.
@@ -1367,6 +1367,16 @@ fn row_at(entry: &LoroMap) -> bool {
         Some(prompt) => string_at(&prompt, "role").as_deref() != Some("tool_result"),
         None => true,
     }
+}
+
+/// The result `entry` stands for was asked by the record standing at `at` —
+/// unless it names another row.
+fn asked_by(entry: &LoroMap, at: usize) -> bool {
+    !matches!(
+        entry.get(RESULT),
+        Some(loro::ValueOrContainer::Value(loro::LoroValue::I64(named)))
+            if usize::try_from(named).ok() != Some(at)
+    )
 }
 
 // ---- reading the document as what it holds ----
@@ -1959,4 +1969,88 @@ fn inbox_position_of(doc: &LoroDoc, id: &str) -> Option<usize> {
 
 fn corrupt(err: loro::LoroError) -> RideError {
     RideError::Corrupt(format!("conversation: {err}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::Prompt;
+
+    /// One provider record standing at the conversation's end.
+    fn record(role: Role, content: Vec<ContentBlock>) -> prompts::Model {
+        prompts::Model {
+            id: Uuid::now_v7(),
+            parent_id: None,
+            created_at: Utc::now(),
+            sender: None,
+            prompt: Prompt::Provider(crate::ai::Prompt { role, content }),
+            input_tokens: None,
+            output_tokens: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            state: Default::default(),
+            thinking_started_at: None,
+            thinking_ended_at: None,
+        }
+    }
+
+    /// The result one call earned, as its turn appends it.
+    fn result_of(call: &str) -> prompts::Model {
+        record(
+            Role::ToolResult,
+            vec![ContentBlock::ToolResult(ToolResult {
+                tool_use_id: call.to_string(),
+                name: "bash".into(),
+                content: Vec::new(),
+                is_error: false,
+                started_at: None,
+                ended_at: None,
+            })],
+        )
+    }
+
+    /// One turn asking two calls, its two results appending after it: each
+    /// result binds to the turn's own record, past the sibling that got
+    /// there first, and the row reads both back.
+    #[test]
+    fn results_of_a_turn_returns_every_result_its_calls_earned() {
+        let assistant = record(
+            Role::Assistant,
+            vec![
+                ContentBlock::ToolCall(ToolCall {
+                    id: "call-one".into(),
+                    name: "bash".into(),
+                    input: serde_json::Value::Object(Default::default()),
+                }),
+                ContentBlock::ToolCall(ToolCall {
+                    id: "call-two".into(),
+                    name: "grep".into(),
+                    input: serde_json::Value::Object(Default::default()),
+                }),
+            ],
+        );
+        let conversation =
+            Conversation::from_records(&[assistant, result_of("call-one"), result_of("call-two")])
+                .expect("a conversation holds a turn of two calls");
+        let results = conversation.results_of(0);
+        assert_eq!(results.len(), 2, "both results of the turn come back");
+        let answered: Vec<String> = results
+            .iter()
+            .flat_map(|record| match &record.prompt {
+                Prompt::Provider(prompt) => prompt
+                    .content
+                    .iter()
+                    .filter_map(|block| match block {
+                        ContentBlock::ToolResult(result) => Some(result.tool_use_id.clone()),
+                        _ => None,
+                    })
+                    .collect::<Vec<String>>(),
+                _ => Vec::new(),
+            })
+            .collect();
+        assert_eq!(
+            answered,
+            vec!["call-one".to_string(), "call-two".to_string()]
+        );
+    }
 }
