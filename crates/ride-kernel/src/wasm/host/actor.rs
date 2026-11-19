@@ -6,7 +6,7 @@
 use super::{ActiveOnionHop, HostState, WasmRuntime};
 use crate::wasm::{
     BundleContext, BundlePermissions, Bus, BusError, BusModule, InstanceTask, ListenerInvocation,
-    ModuleInfo, ModuleManifest, NETWORK_LISTENER_IFACE, NetworkContext, Val,
+    ModuleManifest, NETWORK_LISTENER_IFACE, NetworkContext, Val,
 };
 use futures::future::BoxFuture;
 use std::sync::Arc;
@@ -148,13 +148,7 @@ impl WasmModule {
                 // drained loop releases it when `run_concurrent` returns.
                 let _abort = abort_rx.await.ok().map(AbortOnDrop);
                 let (mut store, instance) = match runtime
-                    .instantiate(
-                        &component,
-                        init_bus,
-                        &bundle_ctx,
-                        listener_index,
-                        &module_name,
-                    )
+                    .instantiate(&component, init_bus, &bundle_ctx, listener_index)
                     .await
                 {
                     Ok(value) => value,
@@ -231,10 +225,8 @@ impl WasmModule {
         Ok(tx)
     }
 
-    /// Call one exported lifecycle hook (`init` / `teardown`) with a
-    /// synthetic `borrow<module>` — its representation is unused, like
-    /// the listener's context borrow, because the host answers from the
-    /// instance's own [`ModuleInfo`].
+    /// Call one exported lifecycle hook (`init` / `teardown`): parameterless
+    /// hooks, so the call carries nothing but the instance it runs in.
     async fn invoke_hook(&self, bus: &Bus, index: ComponentExportIndex) -> Result<(), String> {
         let module_name = self.manifest.name.clone();
         let task: InstanceTask = Box::new(move |acc, instance| {
@@ -368,9 +360,9 @@ async fn invoke_exported_listener(
     }
 }
 
-/// Run one exported lifecycle hook inside the module's own store. The
-/// `borrow<module>` is synthetic (representation unused): the host answers
-/// from the instance's fixed [`ModuleInfo`], never from a table entry.
+/// Run one exported lifecycle hook inside the module's own store: the hooks
+/// are parameterless, so the call is empty and only the hook's own result
+/// decides success.
 async fn invoke_lifecycle_hook(
     accessor: &Accessor<HostState>,
     instance: &Instance,
@@ -380,15 +372,9 @@ async fn invoke_lifecycle_hook(
     let func = accessor
         .with(|mut store| instance.get_func(&mut store, index))
         .ok_or_else(|| BusError::internal("lifecycle hook is not callable"))?;
-    let rep = accessor.with(|mut store| store.get().module_rep);
-    let m: Resource<ModuleInfo> = Resource::new_borrow(rep);
-    let m = accessor
-        .with(|mut store| ResourceAny::try_from_resource(m, &mut store))
-        .map_err(|err| BusError::internal(err.to_string()))?;
-    let params = vec![Val::Resource(m)];
     let mut results = vec![Val::Result(Ok(None))];
     let call = accessor
-        .with(|mut store| func.start_call_concurrent(&mut store, &params, &mut results))
+        .with(|mut store| func.start_call_concurrent(&mut store, &[], &mut results))
         .map_err(|err| BusError::trapped(module_name, err.to_string()))?;
     func.finish_call_concurrent(accessor, call)
         .await

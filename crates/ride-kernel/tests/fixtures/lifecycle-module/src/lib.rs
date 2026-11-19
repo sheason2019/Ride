@@ -25,7 +25,6 @@ mod bindings {
 
 use bindings::exports::ride::kernel::ride_module_guest::Guest as LifecycleGuest;
 use bindings::exports::ride::kernel::ride_network_guest::Guest as NetworkGuest;
-use bindings::ride::kernel::ride_module_host::Module;
 use bindings::ride::kernel::ride_network_host::{self, Context};
 
 struct Guest;
@@ -43,20 +42,16 @@ async fn prove(key: &str, value: &str) -> Result<(), String> {
 }
 
 impl LifecycleGuest for Guest {
-    async fn init(m: &Module) -> Result<(), String> {
+    async fn init() -> Result<(), String> {
         let id = identity();
-        // The module resource must answer who we are and where we live.
-        let name = m.name();
-        let sandbox = m.sandbox();
-        prove("init", &format!("{id}|{name}|{sandbox}")).await?;
+        prove("init", &id).await?;
         if id == "fail-init" {
             return Err("init refuses this instance".into());
         }
         Ok(())
     }
 
-    async fn teardown(m: &Module) -> Result<(), String> {
-        let _ = m;
+    async fn teardown() -> Result<(), String> {
         prove("teardown", &identity()).await
     }
 }

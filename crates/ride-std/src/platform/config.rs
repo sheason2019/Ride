@@ -140,3 +140,27 @@ impl SettingsFile {
         Ok(file.config)
     }
 }
+
+/// Where the host paths this instance was opened with are kept, so a hot
+/// swap's replacement instance reads them back instead of guessing them
+/// from its own mount.
+const HOST_PATHS_FILE: &str = "/bundle/.host-paths.json";
+
+/// The host-side paths a `workspace.open` carried in: persisted at first
+/// open, reloaded on every later `init()`.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct HostPaths {
+    pub home: std::path::PathBuf,
+    pub bundle_host_dir: std::path::PathBuf,
+}
+
+pub(crate) fn save_host_paths(paths: &HostPaths) -> Result<(), String> {
+    let body = serde_json::to_string(paths).map_err(|err| err.to_string())?;
+    std::fs::write(HOST_PATHS_FILE, body).map_err(|err| err.to_string())
+}
+
+pub(crate) fn load_host_paths() -> Result<HostPaths, String> {
+    let raw = std::fs::read_to_string(HOST_PATHS_FILE)
+        .map_err(|err| format!("read {HOST_PATHS_FILE}: {err}"))?;
+    serde_json::from_str(&raw).map_err(|err| format!("parse {HOST_PATHS_FILE}: {err}"))
+}

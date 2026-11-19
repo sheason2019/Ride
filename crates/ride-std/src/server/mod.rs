@@ -263,6 +263,13 @@ async fn open_workspace_inner(init: WorkspaceOpenInit) -> Result<(), BusError> {
     crate::platform::config::set_config_home(init.config.home.clone());
     let root = std::path::PathBuf::from(crate::platform::fs::BUNDLE_ROOT);
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    // Persist what this open carried, so a hot swap's replacement instance
+    // can reload the same paths from disk in its own `init()`.
+    crate::platform::config::save_host_paths(&crate::platform::config::HostPaths {
+        home: init.config.home.clone(),
+        bundle_host_dir: init.bundle_host_dir.clone(),
+    })
+    .map_err(BusError::internal)?;
 
     let machines = Machines::default();
     let workspace = Ride::open(&root, init.config.config, |ride| {

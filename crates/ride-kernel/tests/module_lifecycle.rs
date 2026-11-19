@@ -17,7 +17,6 @@ use ride_kernel::{
 };
 
 const EMIT: &str = "ride:kernel/ride-network-host@0.1.0";
-const MODULE_HOST: &str = "ride:kernel/ride-module-host@0.1.0";
 
 fn fixture_dir() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lifecycle-module")
@@ -64,7 +63,8 @@ fn fixture_wasm() -> Vec<u8> {
 /// the guest knows (and writes) who it is.
 struct Instance {
     module: Arc<WasmModule>,
-    sandbox: tempfile::TempDir,
+    /// Kept alive so the sandbox directory persists while this instance runs.
+    _sandbox: tempfile::TempDir,
 }
 
 fn instance(runtime: &WasmRuntime, name: &str, identity: &str, phase: ModulePhase) -> Instance {
@@ -73,7 +73,6 @@ fn instance(runtime: &WasmRuntime, name: &str, identity: &str, phase: ModulePhas
     let manifest = ModuleManifest::new(name)
         .with_phase(phase)
         .with_emit(EMIT)
-        .with_emit(MODULE_HOST)
         .with_listen("work")
         .with_listen("slow")
         .with_listen("proof");
@@ -87,7 +86,7 @@ fn instance(runtime: &WasmRuntime, name: &str, identity: &str, phase: ModulePhas
         .expect("the lifecycle component prepares");
     Instance {
         module: Arc::new(module),
-        sandbox,
+        _sandbox: sandbox,
     }
 }
 
@@ -249,11 +248,8 @@ async fn init_and_teardown_run_and_leave_proof() {
     eventually("old instance retired", || old.module.is_finished()).await;
 
     let seen = sink.lock().unwrap();
-    // init's proof carries the module resource's answers: name and sandbox.
     assert!(
-        seen.iter()
-            .any(|kv| kv.starts_with("new|worker|")
-                && kv.contains(new.sandbox.path().to_str().unwrap())),
+        seen.iter().any(|kv| kv == "new"),
         "init proof missing or wrong, saw: {seen:?}"
     );
     assert!(
@@ -400,7 +396,6 @@ async fn a_module_without_hooks_swaps_as_before() {
                     ModuleManifest::new(name)
                         .with_phase(ModulePhase::Core)
                         .with_emit(EMIT)
-                        .with_emit(MODULE_HOST)
                         .with_listen("onion"),
                     BundleContext::new(
                         "hookless",

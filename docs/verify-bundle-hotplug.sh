@@ -98,7 +98,6 @@ manifest = {
         "wasm": "hello_bundle.wasm",
         "emits": [
             "ride:kernel/ride-network-host@0.1.0",
-            "ride:kernel/ride-module-host@0.1.0",
         ],
         "listens": ["hello", "proof"],
     }],

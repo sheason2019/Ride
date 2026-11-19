@@ -1,8 +1,7 @@
-//! The host's answer on the `sys` interface, plus the empty host hooks the
-//! module-table resources need. `wasm.rs` includes this file as `mod sys_env`
-//! (`sys` is taken by the bindgen module of that name) so it lands inside the
-//! same module as `HostState`, whose bundle context and connection hub it
-//! reads, while the frozen file keeps shrinking.
+//! The host's answer on the `sys` interface. `wasm.rs` includes this file as
+//! `mod sys_env` (`sys` is taken by the bindgen module of that name) so it
+//! lands inside the same module as `HostState`, whose bundle context and
+//! connection hub it reads, while the frozen file keeps shrinking.
 
 use super::*;
 
@@ -39,7 +38,3 @@ impl<T: 'static> bindings::ride::kernel::sys::HostWithStore<T> for HasSelf<HostS
         }
     }
 }
-
-/// The `module` resource's host side lives in `wasm.rs` (`HostModule`); this
-/// interface has no host functions beyond the resource, so nothing to fill in.
-impl bindings::ride::kernel::ride_module_host::Host for HostState {}

@@ -75,27 +75,12 @@ interface ride-network-guest {
     handle: async func(channel: string, ctx: borrow<context>) -> result<_, string>;
 }
 
-/// Host-side handle to the module table: a `module` names one mounted
-/// instance, fixed for that instance's whole life. The install surface —
-/// installing, listing, toggling, removing code bundles — is not a guest
-/// call anymore: it is the kernel's own HTTP routes, where the caller is
-/// authenticated instead of assumed.
-interface ride-module-host {
-    resource module {
-        constructor();
-        name: func() -> string;
-        sandbox: func() -> string;
-    }
-}
-
 /// Guest-implemented lifecycle hooks, both optional: a module that exports
 /// neither mounts, swaps, and unmounts exactly as before. `init` doubles as
 /// the health probe of a swap — a failure keeps the old instance serving.
 interface ride-module-guest {
-    use ride-module-host.{module};
-
-    init: async func(m: borrow<module>) -> result<_, string>;
-    teardown: async func(m: borrow<module>) -> result<_, string>;
+    init: async func() -> result<_, string>;
+    teardown: async func() -> result<_, string>;
 }
 
 world kernel-module {
@@ -103,7 +88,6 @@ world kernel-module {
     import sys;
     import process;
     import ride-network-host;
-    import ride-module-host;
     export ride-network-guest;
     export ride-module-guest;
 }

@@ -15,9 +15,9 @@
 //!   upgrade-vs-install, and the mount that only happens once the declared
 //!   dangerous permissions are approved.
 //!
-//! The mount surface itself (`ride-module-host`'s `module` resource) is
-//! `wasm/host/sys.rs`, which `wasm.rs` includes so it lands inside the `host`
-//! module that owns `HostState`. The door a client knocks on — install,
+//! The guest-side lifecycle hooks live in `wasm/host/actor.rs` and the
+//! per-instance store wiring in `wasm.rs`'s `host` module that owns
+//! `HostState`. The door a client knocks on — install,
 //! list, toggle, remove, and `/api/version` — is [`http`], the kernel's own
 //! Axum routes; its driver here is the [`ModuleLoader`] the host puts on the
 //! [`Bus`] at boot.

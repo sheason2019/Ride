@@ -26,9 +26,6 @@ use ride_kernel::{
 };
 
 const HELLO: &str = "hello";
-const MODULE_HOST: &str = "ride:kernel/ride-module-host@0.1.0";
-/// The fixture imports both host interfaces — `ride-network-host` to answer a
-/// channel at all, `ride-module-host` for the lifecycle hooks' `module` handle.
 const NETWORK_HOST: &str = "ride:kernel/ride-network-host@0.1.0";
 
 /// The fixture's built artifact, compiled on first use when stale or missing.
@@ -80,7 +77,7 @@ fn manifest(version: &str, extra_permissions: &[DangerousPermission]) -> String 
             "target": "kernel",
             "phase": "extension",
             "wasm": "hello_bundle.wasm",
-            "emits": [NETWORK_HOST, MODULE_HOST],
+            "emits": [NETWORK_HOST],
             "listens": [HELLO, "proof"],
         }],
     })
@@ -616,7 +613,7 @@ async fn the_daemons_own_bundle_is_installed_but_may_not_be_switched_off() {
                     "target": "kernel",
                     "phase": "core",
                     "wasm": "hello_bundle.wasm",
-                    "emits": [NETWORK_HOST, MODULE_HOST],
+                    "emits": [NETWORK_HOST],
                 }],
             })
             .to_string()
@@ -683,7 +680,7 @@ async fn installing_a_bundle_that_names_no_module_for_this_target_is_refused() {
                     "target": "client",
                     "phase": "extension",
                     "wasm": "hello_bundle.wasm",
-                    "emits": [NETWORK_HOST, MODULE_HOST],
+                    "emits": [NETWORK_HOST],
                 }],
             })
             .to_string()

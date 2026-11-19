@@ -8,37 +8,25 @@
 //! nothing: its routing tables refill as subscribers ask again.
 
 use crate::StdComponent;
-use crate::ride::kernel::ride_module_host::Module;
 
-/// How a fresh daemon instance finds the home it serves: its sandbox is
-/// `<home>/bundles/<bundle>/data`, laid out by the host's `RidePaths`.
-fn home_of(sandbox: &std::path::Path) -> Option<std::path::PathBuf> {
-    sandbox
-        .parent()?
-        .parent()?
-        .parent()
-        .map(std::path::Path::to_path_buf)
-}
+/// The name this component reports in the lifecycle log.
+const MODULE_NAME: &str = "ride-std";
 
 impl crate::exports::ride::kernel::ride_module_guest::Guest for StdComponent {
     /// Rebuild what this instance serves before the table moves. The daemon
-    /// reopens its workspace from disk (the sandbox the host names); a client
-    /// only starts its pump — its tables refill when subscribers ask again.
-    /// An `Err` keeps the old instance mounted: this is the swap's probe.
-    async fn init(m: &Module) -> Result<(), String> {
+    /// reopens its workspace from disk (the host paths it persisted at first
+    /// open); a client only starts its pump — its tables refill when
+    /// subscribers ask again. An `Err` keeps the old instance mounted: this
+    /// is the swap's probe.
+    async fn init() -> Result<(), String> {
         if std::env::var_os("RIDE_LIFE_LOG").is_some() {
-            eprintln!("life: init begin {}", m.name());
+            eprintln!("life: init begin {MODULE_NAME}");
         }
         crate::platform::rt::ensure_pump_started();
         crate::platform::rt::refresh_host_env().await;
-        if m.name() != "ride-std" {
-            return Ok(());
-        }
-        let sandbox = std::path::PathBuf::from(m.sandbox());
-        let home = home_of(&sandbox)
-            .ok_or_else(|| format!("sandbox `{}` names no daemon home", sandbox.display()))?;
-        crate::platform::fs::set_bundle_host_dir(sandbox.clone());
-        crate::platform::config::set_config_home(home.clone());
+        let paths = crate::platform::config::load_host_paths()?;
+        crate::platform::fs::set_bundle_host_dir(paths.bundle_host_dir.clone());
+        crate::platform::config::set_config_home(paths.home.clone());
         // Read before opening: a config the disk cannot answer refuses the
         // swap while nothing has been rebuilt yet.
         let config = crate::platform::config::load_config().await?;
@@ -46,10 +34,10 @@ impl crate::exports::ride::kernel::ride_module_guest::Guest for StdComponent {
         crate::server::reopen_workspace(crate::platform::config::WorkspaceOpenInit {
             config: crate::platform::config::DaemonConfig {
                 config,
-                home,
+                home: paths.home,
                 ..crate::platform::config::DaemonConfig::default()
             },
-            bundle_host_dir: sandbox,
+            bundle_host_dir: paths.bundle_host_dir,
             machine_code: env.machine_code,
             host_os: env.os,
             host_arch: env.arch,
@@ -57,7 +45,7 @@ impl crate::exports::ride::kernel::ride_module_guest::Guest for StdComponent {
         .await
         .map_err(|err| err.message)?;
         if std::env::var_os("RIDE_LIFE_LOG").is_some() {
-            eprintln!("life: init done {}", m.name());
+            eprintln!("life: init done {MODULE_NAME}");
         }
         Ok(())
     }
@@ -66,16 +54,15 @@ impl crate::exports::ride::kernel::ride_module_guest::Guest for StdComponent {
     /// about to be aborted. Flush what the documents still owe the disk, say
     /// goodbye on every stream this daemon serves so readers reopen on the
     /// successor, and let the state go.
-    async fn teardown(m: &Module) -> Result<(), String> {
+    async fn teardown() -> Result<(), String> {
         if std::env::var_os("RIDE_LIFE_LOG").is_some() {
-            eprintln!("life: teardown begin {}", m.name());
+            eprintln!("life: teardown begin {MODULE_NAME}");
         }
-        let _ = m;
         if crate::server::is_serving() {
             crate::server::retire().await;
         }
         if std::env::var_os("RIDE_LIFE_LOG").is_some() {
-            eprintln!("life: teardown done {}", m.name());
+            eprintln!("life: teardown done {MODULE_NAME}");
         }
         Ok(())
     }

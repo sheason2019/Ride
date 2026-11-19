@@ -75,7 +75,6 @@ fn bundle_zip() -> Vec<u8> {
             "wasm": "hello_bundle.wasm",
             "emits": [
                 "ride:kernel/ride-network-host@0.1.0",
-                "ride:kernel/ride-module-host@0.1.0",
             ],
             "listens": [HELLO, "proof"],
         }],
@@ -296,7 +295,6 @@ async fn a_bundle_that_asks_for_a_dangerous_permission_waits_for_approval() {
                 "wasm": "hello_bundle.wasm",
                 "emits": [
                     "ride:kernel/ride-network-host@0.1.0",
-                    "ride:kernel/ride-module-host@0.1.0",
                 ],
                 "listens": [HELLO, "proof"],
             }],

@@ -499,7 +499,7 @@ pub trait BusModule: Send + Sync + 'static {
         Box::pin(async { None })
     }
 
-    /// The guest's `teardown(m)` hook, when it exports one: run on a retiring
+    /// The guest's `teardown()` hook, when it exports one: run on a retiring
     /// instance after it drained, before its store is aborted.
     fn teardown(&self) -> BoxFuture<'_, Option<Result<(), String>>> {
         Box::pin(async { None })
@@ -674,14 +674,6 @@ pub const LINK_UP_CHANNEL: &str = "link-up";
 /// every listener sits in its own store. A `borrow` carries only the handle's
 /// representation, so this type is a marker whose `rep` is the chain id.
 pub struct NetworkContext;
-
-/// What a `ride-module-host.module` resource answers: the identity of the
-/// instance the guest runs in, fixed for that instance's whole life.
-#[derive(Clone)]
-pub struct ModuleInfo {
-    pub name: String,
-    pub sandbox: String,
-}
 
 /// The answer a listener gets when it calls `next` after its chain returned.
 const CHAIN_FINISHED: &str = "the chain this context belongs to has already finished";
@@ -1211,7 +1203,6 @@ mod host {
             ],
             with: {
                 "ride:kernel/ride-network-host.context": crate::wasm::NetworkContext,
-                "ride:kernel/ride-module-host.module": crate::wasm::ModuleInfo,
             },
         });
     }
@@ -1226,10 +1217,6 @@ mod host {
         bundle_ctx: BundleContext,
         connections: crate::host::ConnectionHub,
         listener_index: Arc<std::sync::Mutex<Option<ComponentExportIndex>>>,
-        module_info: ModuleInfo,
-        /// The table rep of this instance's own `module` resource, pushed at
-        /// startup: a lifecycle hook's `borrow<module>` names it.
-        module_rep: u32,
         table: ResourceTable,
     }
 
@@ -1396,7 +1383,6 @@ mod host {
             bus: Bus,
             bundle_ctx: BundleContext,
             listener_index: Option<ComponentExportIndex>,
-            module_info: ModuleInfo,
             group_tracker: Arc<std::sync::Mutex<Option<TaskGroupId>>>,
             onion_hops: Arc<std::sync::Mutex<HashMap<TaskGroupId, ActiveOnionHop>>>,
         ) -> Self {
@@ -1473,11 +1459,7 @@ mod host {
                     }
                 }
             }
-            let mut table = ResourceTable::new();
-            let module_rep = table
-                .push(module_info.clone())
-                .expect("module resource table")
-                .rep();
+            let table = ResourceTable::new();
             Self {
                 bus,
                 wasi: builder.build(),
@@ -1488,39 +1470,8 @@ mod host {
                 bundle_ctx,
                 connections,
                 listener_index: Arc::new(std::sync::Mutex::new(listener_index)),
-                module_info,
-                module_rep,
                 table,
             }
-        }
-    }
-
-    impl bindings::ride::kernel::ride_module_host::HostModule for HostState {
-        fn new(&mut self) -> Resource<ModuleInfo> {
-            self.table
-                .push(self.module_info.clone())
-                .expect("module table")
-        }
-
-        fn name(&mut self, self_: Resource<ModuleInfo>) -> String {
-            self.table
-                .get(&self_)
-                .expect("module resource")
-                .name
-                .clone()
-        }
-
-        fn sandbox(&mut self, self_: Resource<ModuleInfo>) -> String {
-            self.table
-                .get(&self_)
-                .expect("module resource")
-                .sandbox
-                .clone()
-        }
-
-        fn drop(&mut self, rep: Resource<ModuleInfo>) -> wasmtime::Result<()> {
-            self.table.delete(rep)?;
-            Ok(())
         }
     }
 
@@ -1915,7 +1866,6 @@ mod host {
             bus: Bus,
             bundle_ctx: &BundleContext,
             listener_index: Option<ComponentExportIndex>,
-            module_name: &str,
         ) -> Result<(Store<HostState>, Instance), String> {
             let mut linker = Linker::<HostState>::new(&self.engine);
             wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(|err| err.to_string())?;
@@ -1931,10 +1881,6 @@ mod host {
                     bus,
                     bundle_ctx.clone(),
                     listener_index,
-                    ModuleInfo {
-                        name: module_name.to_string(),
-                        sandbox: bundle_ctx.sandbox_dir.display().to_string(),
-                    },
                     tracker.clone(),
                     onion_hops.clone(),
                 ),
@@ -1975,13 +1921,7 @@ mod host {
             .ok_or_else(|| format!("test-probe exports no {export}"))?;
         let (mut store, instance) = probe
             .runtime
-            .instantiate(
-                probe.component,
-                probe.bus.clone(),
-                probe.bundle_ctx,
-                None,
-                "ride-std-tests",
-            )
+            .instantiate(probe.component, probe.bus.clone(), probe.bundle_ctx, None)
             .await?;
         let instance = Arc::new(instance);
         let outcome = store
