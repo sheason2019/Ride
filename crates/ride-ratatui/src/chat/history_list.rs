@@ -50,6 +50,16 @@ impl From<Vec<Line<'static>>> for RenderedRow {
     }
 }
 
+/// One rendered block of a row, keyed by what it was drawn from: a part
+/// re-renders only when its view, its fold, or its place in the reply moved.
+#[derive(Clone)]
+struct CachedPart {
+    part: ChatPart,
+    opened: bool,
+    is_lead: bool,
+    lines: Arc<[Line<'static>]>,
+}
+
 /// One record slot in the Loro conversation document, with its projected row
 /// and rendered lines kept statefully across frames.
 struct PlaceSlot {
@@ -59,6 +69,9 @@ struct PlaceSlot {
     /// Whether this record was rendered as the tail of the conversation.
     was_last: bool,
     rendered: Option<RenderedRow>,
+    /// The answer's blocks as they were last drawn, so a stream that grows
+    /// the last one leaves the finished ones alone.
+    parts: Vec<CachedPart>,
 }
 
 impl PlaceSlot {
@@ -75,10 +88,35 @@ impl PlaceSlot {
             )
     }
 
+    /// Whether this row still runs a clock an animation frame redraws: a
+    /// tool call not yet answered, or a thought not yet given way while the
+    /// answer streams.
+    fn has_live_clock(&self) -> bool {
+        let Some(view) = &self.view else {
+            return false;
+        };
+        let streaming = view.status == PromptStatus::Streaming;
+        view.parts
+            .iter()
+            .any(|part| part_has_live_clock(part, streaming))
+    }
+
     /// Whether this record is an Assistant/User/Notice/Control/Compaction row
     /// rather than a standalone `ToolResult` record.
     fn is_row(&self) -> bool {
         self.view.is_some()
+    }
+}
+
+/// Whether one block alone still runs a clock: a running tool call any time,
+/// or an open thought while the row around it is still being written.
+fn part_has_live_clock(part: &ChatPart, streaming: bool) -> bool {
+    match part {
+        ChatPart::Tool(tool) => tool.status == ToolStatus::Running,
+        ChatPart::Thinking(thinking) => {
+            streaming && !thinking.ended && thinking.started_at.is_some()
+        }
+        _ => false,
     }
 }
 
@@ -150,7 +188,7 @@ impl HistoryList {
         let mut moved = false;
         for row in rows {
             if let Some(Some(slot)) = self.slots.get_mut(row)
-                && !slot.is_settled()
+                && slot.has_live_clock()
             {
                 slot.rendered = None;
                 moved = true;
@@ -283,6 +321,7 @@ impl HistoryList {
         if self.width != width {
             for slot in self.slots.iter_mut().flatten() {
                 slot.rendered = None;
+                slot.parts.clear();
             }
             self.cached_help = None;
             self.width = width;
@@ -568,15 +607,14 @@ fn ensure_slot_rendered(
     clocks_only: bool,
 ) -> usize {
     let last = index + 1 == total;
-    let next_unsettled = index + 1 < total
-        && slots
-            .get(index + 1)
-            .and_then(|s| s.as_ref())
-            .is_none_or(|s| !s.is_settled());
+    // The row below this one only drags it back to the client when it has
+    // not been decoded yet: a decoded neighbour — settled or streaming on
+    // its own — says nothing new about this row, and its own pass reads it.
+    let next_undecoded = index + 1 < total && slots.get(index + 1).is_some_and(Option::is_none);
     let need_decode = match &slots[index] {
         None => true,
         Some(_) if clocks_only => false,
-        Some(slot) => !slot.is_settled() || last || next_unsettled,
+        Some(slot) => !slot.is_settled() || last || slot.was_last != last || next_undecoded,
     };
     if need_decode {
         let view = replica.prompt_at(index);
@@ -592,6 +630,7 @@ fn ensure_slot_rendered(
                     view,
                     was_last: last,
                     rendered: None,
+                    parts: Vec::new(),
                 });
             }
         }
@@ -602,8 +641,7 @@ fn ensure_slot_rendered(
     let Some(row) = slot.view.as_ref() else {
         return 0;
     };
-    let live_clock = !slot.is_settled() && (row.status == PromptStatus::Streaming || last);
-    if slot.rendered.is_none() || slot.was_last != last || live_clock {
+    if slot.rendered.is_none() || slot.was_last != last {
         let prompt = (row.role == PromptRole::User).then(|| {
             row.parts
                 .iter()
@@ -611,7 +649,19 @@ fn ensure_slot_rendered(
                 .collect::<Vec<_>>()
                 .join("\n")
         });
-        slot.rendered = Some(row_lines(row, index, width, prompt.as_deref(), folds));
+        let streaming = row.status == PromptStatus::Streaming;
+        let mut parts = std::mem::take(&mut slot.parts);
+        let rendered = row_lines(
+            row,
+            index,
+            width,
+            prompt.as_deref(),
+            folds,
+            &mut parts,
+            streaming,
+        );
+        slot.parts = parts;
+        slot.rendered = Some(rendered);
         slot.was_last = last;
     }
     slot.rendered.as_ref().map_or(0, |r| r.lines.len())
@@ -684,6 +734,8 @@ fn row_lines(
     width: usize,
     user_text: Option<&str>,
     folds: &Folds<'_>,
+    cached: &mut Vec<CachedPart>,
+    streaming: bool,
 ) -> RenderedRow {
     match row.role {
         PromptRole::Compaction => {
@@ -711,7 +763,7 @@ fn row_lines(
             lines.extend(user_prompt::image_lines(row.images.len()));
             lines.into()
         }
-        _ => answer_lines(row, key, width, folds),
+        _ => answer_lines(row, key, width, folds, cached, streaming),
     }
 }
 
@@ -724,36 +776,68 @@ fn part_text(part: &ChatPart) -> Option<&str> {
 }
 
 /// An answer, written or being written: its parts, separated by a blank line.
-fn answer_lines(row: &PromptView, key: usize, width: usize, folds: &Folds<'_>) -> RenderedRow {
+/// Each block's lines come from the cache when what it was drawn from — the
+/// part itself, its fold, its place in the reply — is unchanged and no clock
+/// of its own is walking, so a stream that grows one block never re-runs the
+/// markdown of the ones it left behind.
+fn answer_lines(
+    row: &PromptView,
+    key: usize,
+    width: usize,
+    folds: &Folds<'_>,
+    cached: &mut Vec<CachedPart>,
+    streaming: bool,
+) -> RenderedRow {
     let mut out_lines = Vec::new();
     let mut thinking_headers = Vec::new();
     let mut tool_headers = Vec::new();
     let mut first = true;
     let mut marked_reply = false;
+    let mut cache = std::mem::take(cached);
     for (part_index, part) in row.parts.iter().enumerate() {
         let is_thinking = matches!(part, ChatPart::Thinking(_));
         let opened = folds.is_open(key, part_index, is_thinking);
-        let lines: Vec<Line<'static>> = match part {
-            ChatPart::Content(content) => {
-                let has_text = !content.text.trim().is_empty();
-                let is_lead = has_text && !marked_reply;
-                if has_text {
-                    marked_reply = true;
+        let has_text =
+            matches!(part, ChatPart::Content(content) if !content.text.trim().is_empty());
+        let is_lead = has_text && !marked_reply;
+        if has_text {
+            marked_reply = true;
+        }
+        let hit = cache.get(part_index).is_some_and(|prev| {
+            prev.part == *part
+                && prev.opened == opened
+                && prev.is_lead == is_lead
+                && !part_has_live_clock(part, streaming)
+        });
+        let lines = if hit {
+            cache[part_index].lines.clone()
+        } else {
+            let fresh: Arc<[Line<'static>]> = match part {
+                ChatPart::Content(content) => markdown_lines(content, width, is_lead).into(),
+                ChatPart::Thinking(thinking) => crate::chat::thinking_block::lines(
+                    thinking, part_index, width, opened, streaming,
+                )
+                .into(),
+                ChatPart::Tool(tool) => tool_lines(tool, key, part_index, width, folds).into(),
+                ChatPart::File(file) => vec![placeholder(&file_placeholder(file))].into(),
+                ChatPart::Video(_) => vec![placeholder("▶ video")].into(),
+                ChatPart::Notice(NoticePart::Interrupted) => {
+                    vec![placeholder("interrupted")].into()
                 }
-                markdown_lines(content, width, is_lead)
-            }
-            ChatPart::Thinking(thinking) => crate::chat::thinking_block::lines(
-                thinking,
-                part_index,
-                width,
+                ChatPart::Notice(NoticePart::Failed(message)) => vec![placeholder(message)].into(),
+            };
+            let entry = CachedPart {
+                part: part.clone(),
                 opened,
-                row.status == PromptStatus::Streaming,
-            ),
-            ChatPart::Tool(tool) => tool_lines(tool, key, part_index, width, folds),
-            ChatPart::File(file) => vec![placeholder(&file_placeholder(file))],
-            ChatPart::Video(_) => vec![placeholder("▶ video")],
-            ChatPart::Notice(NoticePart::Interrupted) => vec![placeholder("interrupted")],
-            ChatPart::Notice(NoticePart::Failed(message)) => vec![placeholder(message)],
+                is_lead,
+                lines: fresh.clone(),
+            };
+            if part_index < cache.len() {
+                cache[part_index] = entry;
+            } else {
+                cache.push(entry);
+            }
+            fresh
         };
         if lines.is_empty() {
             continue;
@@ -770,8 +854,10 @@ fn answer_lines(row: &PromptView, key: usize, width: usize, folds: &Folds<'_>) -
             };
             headers.push((out_lines.len(), part_index));
         }
-        out_lines.extend(lines);
+        out_lines.extend(lines.iter().cloned());
     }
+    cache.truncate(row.parts.len());
+    *cached = cache;
     RenderedRow {
         lines: out_lines.into(),
         thinking_headers: thinking_headers.into(),
@@ -1715,6 +1801,51 @@ mod tests {
             None,
         );
         assert!(buf.decoded_count() < 20);
+    }
+
+    #[test]
+    /// An answer that is prose and nothing else keeps its rendered row across
+    /// a clock tick, and when its text grows the finished thought before it is
+    /// not drawn again — its cached lines stand, and only the text re-renders.
+    fn a_clock_tick_keeps_prose_and_growth_reuses_finished_parts() {
+        let thought = json!({ "type": "thinking", "text": "a thought" });
+        let said = |text: &str| json!({ "type": "text", "text": text });
+        let mut short = assistant(WRITING, vec![thought.clone(), said("words")]);
+        short["state"] = json!("writing");
+        let mut long = assistant(WRITING, vec![thought.clone(), said("words and then more")]);
+        long["state"] = json!("writing");
+        let mut buf = HistoryList::default();
+        let rows = Rows {
+            replica: Some(&history_with(&[user(1, "hello")], &short)),
+            help: None,
+        };
+        buf.rebuild(&rows, 80);
+        buf.tick_clocks();
+        let slot = buf.slots[1].as_ref().expect("the answer decoded");
+        assert!(
+            slot.rendered.is_some(),
+            "prose still being written survives a clock tick"
+        );
+        let thought_lines = slot.parts[0].lines.clone();
+        let text_lines = slot.parts[1].lines.clone();
+        // The answer grows — the same move a streamed token makes, announced
+        // the way the chat announces it, with a data dirty.
+        buf.mark_dirty();
+        let rows = Rows {
+            replica: Some(&history_with(&[user(1, "hello")], &long)),
+            help: None,
+        };
+        buf.rebuild(&rows, 80);
+        let slot = buf.slots[1].as_ref().expect("the answer decoded");
+        assert!(
+            Arc::ptr_eq(&thought_lines, &slot.parts[0].lines),
+            "the finished thought's lines are reused, not drawn again"
+        );
+        assert!(
+            !Arc::ptr_eq(&text_lines, &slot.parts[1].lines),
+            "the grown text is drawn again"
+        );
+        assert!(all_text(&buf).contains("words and then more"));
     }
 }
 
