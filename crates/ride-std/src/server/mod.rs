@@ -390,11 +390,26 @@ pub(crate) fn is_serving() -> bool {
 /// and `agent-events` at once — so the two together name a stream.
 ///
 /// A stream whose peer is gone retires itself, since the frame it cannot write
-/// is how it learns. Nothing here watches for a dropped link: a client keeps one
-/// uid across a redial, so the goodbye for its old socket can arrive after its
-/// new one has subscribed, and acting on it would strand that peer.
+/// is how it learns. Mostly nothing here watches for a dropped link: a client
+/// keeps one uid across a redial, so the goodbye for its old socket can arrive
+/// after its new one has subscribed, and acting on it would strand that peer.
+/// The exception is `dispatch`, whose stream is the machine's socket itself —
+/// a goodbye takes it, so the machine's next subscribe opens fresh instead of
+/// being swallowed by the stale one.
 pub(crate) async fn take_frame(channel: &str, peer: &str, text: String) {
     if channel == crate::network::LINK_GONE {
+        // Taking the entry ends the stream: its task is cancelled, and the
+        // attachment the task held drops, failing what it owed. The other
+        // streams outlive their link — a client redials under the same uid,
+        // and the goodbye for its old socket can arrive after its new one
+        // has subscribed, so ending those would strand the peer.
+        let old = STREAMS
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&("dispatch".to_string(), peer.to_string()));
+        if let Some(old) = old {
+            old.abort.abort();
+        }
         return;
     }
     if channel == crate::platform::wire::RPC_CHANNEL {
@@ -459,6 +474,12 @@ static STREAMS: LazyLock<RwLock<HashMap<StreamKey, Arc<PeerStream>>>> =
 struct PeerStream {
     key: StreamKey,
     inbox: UnboundedSender<String>,
+    /// The task serving this stream, by its cancel handle. Dropping the map
+    /// entry drops what the map holds, but the serving task holds the stream
+    /// itself — only the handle ends a stream whose entry is gone, and with
+    /// it everything the stream was keeping: an attachment, a machine's link,
+    /// the calls that hang on both.
+    abort: futures::future::AbortHandle,
 }
 
 impl PeerStream {
@@ -481,8 +502,8 @@ impl PeerStream {
 
     /// Serve a subscription as this peer's stream.
     ///
-    /// A listing keeps the stream the peer already has; a conversation always
-    /// opens a fresh one, replacing what was held.
+    /// A listing keeps the stream the peer already has; a conversation or a
+    /// `dispatch` always opens a fresh one, replacing what was held.
     ///
     /// A conversation stream is fed by the link its client reads, and that link
     /// can go without the daemon noticing: it only finds out when a frame it
@@ -493,6 +514,12 @@ impl PeerStream {
     /// applied, and nothing opens in place of the stream that stopped. Its
     /// query names the version it holds, so the stream that opens answers with
     /// what it missed.
+    ///
+    /// `dispatch` is replaced the same way, and always: the stream is the
+    /// machine's socket — its link registration and every call the machine
+    /// owes live inside it — so serving a stale one strands the machine that
+    /// just redialed, and keeping an orphan holds its calls open long after
+    /// the socket stopped.
     ///
     /// A listing holds no inbound and goes on serving whichever link the peer
     /// has now; a second one would leave the first writing forever.
@@ -509,19 +536,38 @@ impl PeerStream {
             // subscribe into its inbox would hand a listing a frame nothing
             // reads, and would tell a future reader of that inbox that the
             // subscribe text was the conversation.
-            Some(held) if agent.is_none() && !held.inbox.is_closed() => return,
+            Some(held) if agent.is_none() && channel != "dispatch" && !held.inbox.is_closed() => {
+                return;
+            }
+            // The stream that stops serving ends with the entry: the task
+            // holding it must hear the replacement, or it keeps what it
+            // holds — a machine's link registration, its owed calls — long
+            // after anything reads them.
             _ => {
-                streams.remove(&key);
+                if let Some(old) = streams.remove(&key) {
+                    old.abort.abort();
+                }
             }
         }
         let (inbox, incoming) = unbounded_channel();
+        let (abort, registration) = futures::future::AbortHandle::new_pair();
         let held = Arc::new(PeerStream {
             key: key.clone(),
             inbox,
+            abort,
         });
         streams.insert(key, held.clone());
         drop(streams);
-        crate::platform::rt::spawn(Arc::clone(&held).serve(subscribe, incoming));
+        // An aborted serve resolves as cancelled and drops: the stream it
+        // held — an attachment, the calls hanging on it — ends with it.
+        crate::platform::rt::spawn({
+            let held = Arc::clone(&held);
+            async move {
+                let _ =
+                    futures::future::Abortable::new(held.serve(subscribe, incoming), registration)
+                        .await;
+            }
+        });
     }
 
     /// Serve `subscribe` to its end, writing each frame to this peer. A frame
@@ -562,6 +608,17 @@ impl PeerStream {
             streams.remove(&self.key);
         }
     }
+
+    /// A stream for a test to hold in the map: its task handle is a live pair
+    /// nobody polls, and `is_aborted` still says what took the entry.
+    #[cfg(test)]
+    fn held_at(key: StreamKey, inbox: UnboundedSender<String>) -> Self {
+        Self {
+            key,
+            inbox,
+            abort: futures::future::AbortHandle::new_pair().0,
+        }
+    }
 }
 
 /// The refusal a stream that cannot open answers with, as a frame.
@@ -590,10 +647,7 @@ mod tests {
         let key = ("agent-events".to_string(), "machine@abc".to_string());
         STREAMS.write().unwrap_or_else(|e| e.into_inner()).insert(
             key.clone(),
-            Arc::new(PeerStream {
-                key: key.clone(),
-                inbox,
-            }),
+            Arc::new(PeerStream::held_at(key.clone(), inbox)),
         );
         futures::executor::block_on(take_frame(
             crate::network::LINK_GONE,
@@ -629,13 +683,11 @@ mod tests {
         let peer = "machine@resub".to_string();
         let key = ("agent-events".to_string(), peer.clone());
         let (old, mut old_incoming) = unbounded_channel();
-        STREAMS.write().unwrap_or_else(|e| e.into_inner()).insert(
-            key.clone(),
-            Arc::new(PeerStream {
-                key: key.clone(),
-                inbox: old,
-            }),
-        );
+        let held = Arc::new(PeerStream::held_at(key.clone(), old));
+        STREAMS
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.clone(), held.clone());
 
         // The same peer names the same conversation again.
         PeerStream::open(
@@ -670,10 +722,7 @@ mod tests {
         let (held, mut incoming) = unbounded_channel();
         STREAMS.write().unwrap_or_else(|e| e.into_inner()).insert(
             key.clone(),
-            Arc::new(PeerStream {
-                key: key.clone(),
-                inbox: held,
-            }),
+            Arc::new(PeerStream::held_at(key.clone(), held)),
         );
 
         PeerStream::open("agents", peer.clone(), String::new());
@@ -688,5 +737,116 @@ mod tests {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&key);
+    }
+}
+
+#[cfg(test)]
+mod dispatch_tests {
+    use super::*;
+
+    /// A machine's goodbye takes its dispatch stream — so its next subscribe
+    /// opens fresh instead of being swallowed by the stale one — and takes
+    /// nothing else: the other streams outlive their link, since the goodbye
+    /// for a client's old socket can arrive after its new one subscribed.
+    #[test]
+    fn a_goodbye_takes_the_dispatch_stream_but_not_the_others() {
+        let (dispatch, mut dispatch_incoming) = unbounded_channel();
+        let (events, mut events_incoming) = unbounded_channel();
+        let mut streams = STREAMS.write().unwrap_or_else(|e| e.into_inner());
+        for (channel, inbox) in [("dispatch", dispatch), ("agent-events", events)] {
+            let key = (channel.to_string(), "machine@goodbye".to_string());
+            streams.insert(key.clone(), Arc::new(PeerStream::held_at(key, inbox)));
+        }
+        drop(streams);
+
+        futures::executor::block_on(take_frame(
+            crate::network::LINK_GONE,
+            "machine@goodbye",
+            String::new(),
+        ));
+
+        assert!(
+            PeerStream::held("dispatch", "machine@goodbye").is_none(),
+            "the dispatch stream a machine held ends with its socket"
+        );
+        PeerStream::write("agent-events", "machine@goodbye", "a change".to_string());
+        assert_eq!(
+            events_incoming.try_recv().ok().as_deref(),
+            Some("a change"),
+            "the stream a client holds outlives the goodbye for its old socket"
+        );
+        assert_eq!(dispatch_incoming.try_recv().ok(), None);
+        STREAMS
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&("agent-events".to_string(), "machine@goodbye".to_string()));
+    }
+
+    /// A machine re-subscribing dispatch replaces the stream that was held:
+    /// the stale one holds the link registration and the calls of a socket
+    /// that stopped, and serving it would strand the machine that redialed.
+    #[test]
+    fn a_resubscribed_dispatch_replaces_the_stream_that_was_held() {
+        let peer = "machine@redispatch".to_string();
+        let key = ("dispatch".to_string(), peer.clone());
+        let (old, mut old_incoming) = unbounded_channel();
+        let held = Arc::new(PeerStream::held_at(key.clone(), old));
+        STREAMS
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.clone(), held.clone());
+
+        PeerStream::open("dispatch", peer.clone(), String::new());
+
+        let replaced = PeerStream::held("dispatch", &peer).expect("a stream is still held");
+        assert!(
+            !Arc::ptr_eq(&held, &replaced),
+            "the subscribe opened a stream of its own instead of being swallowed"
+        );
+        assert!(
+            held.abort.is_aborted(),
+            "the stream that was held stops serving when it is replaced"
+        );
+        assert_eq!(
+            old_incoming.try_recv().ok(),
+            None,
+            "the stream that was held is not written to any more"
+        );
+        STREAMS
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key);
+    }
+
+    /// The goodbye ends the stream for good: the task serving it is aborted,
+    /// so what the task held — an attachment, the machine's link, the calls
+    /// owed on both — drops with it instead of hanging on a socket nobody
+    /// reads. Dropping the map entry alone cannot do that: the task holds the
+    /// stream itself.
+    #[test]
+    fn a_goodbye_aborts_the_dispatch_task_it_takes() {
+        let (inbox, _incoming) = unbounded_channel();
+        let key = ("dispatch".to_string(), "machine@abort".to_string());
+        let held = Arc::new(PeerStream::held_at(key.clone(), inbox));
+        STREAMS
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, held.clone());
+        assert!(!held.abort.is_aborted());
+
+        futures::executor::block_on(take_frame(
+            crate::network::LINK_GONE,
+            "machine@abort",
+            String::new(),
+        ));
+
+        assert!(
+            held.abort.is_aborted(),
+            "the serving task hears the goodbye and ends"
+        );
+        assert!(
+            PeerStream::held("dispatch", "machine@abort").is_none(),
+            "the entry went with the stream"
+        );
     }
 }

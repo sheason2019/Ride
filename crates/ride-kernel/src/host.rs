@@ -130,8 +130,15 @@ impl ConnectionHub {
                         .clone()
                         .unwrap_or_else(|| BusError::new("unavailable", "no live connection")));
                 }
-                for tx in state.links.values() {
-                    let _ = tx.try_send(frame.clone());
+                // A frame every link refuses went nowhere: say so, rather
+                // than answer as if something took it and leave the caller
+                // waiting on an answer no buffer held.
+                if state
+                    .links
+                    .values()
+                    .all(|tx| tx.try_send(frame.clone()).is_err())
+                {
+                    return Err(BusError::internal("connection send buffer full or closed"));
                 }
                 Ok(())
             }

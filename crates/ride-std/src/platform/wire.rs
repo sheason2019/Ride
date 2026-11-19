@@ -36,6 +36,12 @@ pub struct RpcResponse {
 
 pub const RPC_CHANNEL: &str = "rpc";
 
+/// The refusal a dropped link carries to the requests in flight on it. It is
+/// the transport's goodbye, not the daemon's: a client that hears it fails its
+/// asking and asks again on the next link, instead of treating the door as
+/// shut for good.
+pub const LINK_GONE_FAILURE: &str = "link_gone";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Error)]
 #[error("{message}")]
 pub struct Failure {

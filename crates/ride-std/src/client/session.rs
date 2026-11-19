@@ -21,6 +21,10 @@ use crate::machine::dispatch::{CONNECT_ID_HEADER, connect_id};
 pub use crate::platform::wire::MAX_SOCKET_FRAME_BYTES;
 const ZIP: &str = "application/zip";
 const STEADY: Duration = Duration::from_secs(10);
+/// How long one daemon call may take to come back. An ask that outruns it has
+/// lost its answer — a response after this is someone else's — and the caller
+/// hears that instead of waiting on a daemon that stopped speaking.
+const RPC_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 pub struct WsEgress {
@@ -79,8 +83,15 @@ impl Session {
                 if let Ok(crate::view::SyncFrame::Error { failure }) =
                     serde_json::from_str::<crate::view::SyncFrame>(&text)
                 {
-                    *pending.refused.lock().unwrap_or_else(|e| e.into_inner()) =
-                        Some(failure.clone());
+                    // A goodbye is the transport's, not the daemon's: what was
+                    // asked of that link fails, but the door is not shut — the
+                    // next ask goes out on the next link as if nothing had
+                    // been refused.
+                    let dropped = failure.code == crate::platform::wire::LINK_GONE_FAILURE;
+                    if !dropped {
+                        *pending.refused.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(failure.clone());
+                    }
                     let mut waiters = pending.waiters.lock().unwrap_or_else(|e| e.into_inner());
                     for (_, tx) in waiters.drain() {
                         let body = serde_json::json!({ "error": failure })
@@ -132,12 +143,6 @@ impl Session {
     ) -> Result<(u16, Vec<u8>), ApiError> {
         use crate::platform::wire::{RPC_CHANNEL, RpcRequest, decode_bytes, encode_bytes};
         let id = Uuid::new_v4().to_string();
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        self.rpc
-            .waiters
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(id.clone(), tx);
         let request = RpcRequest {
             id,
             method: method.to_string(),
@@ -155,15 +160,31 @@ impl Session {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
         {
+            return Err(ApiError::from(failure));
+        }
+        let mut attempt = 0u32;
+        let answered = loop {
+            // The waiter goes in just before the ask: a goodbye for a link the
+            // request never travelled on has to find nothing to cancel here,
+            // or the next link's answer would land on a request already
+            // declared dead.
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            self.rpc
+                .waiters
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(request.id.clone(), tx);
+            if crate::network::emit(RPC_CHANNEL, None, frame.clone()).await {
+                break crate::platform::rt::timeout(RPC_TIMEOUT, rx).await;
+            }
+            // The ask went nowhere. Take the waiter back before hearing
+            // whether the door is shut for good, then let the link that is
+            // here now carry the next ask.
             self.rpc
                 .waiters
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&request.id);
-            return Err(ApiError::from(failure));
-        }
-        let mut attempt = 0u32;
-        while !crate::network::emit(RPC_CHANNEL, None, frame.clone()).await {
             // The transport carries a dialer's refusal to this session as an
             // error frame: once it lands, stop asking — the door is shut.
             if let Some(failure) = self
@@ -173,27 +194,27 @@ impl Session {
                 .unwrap_or_else(|e| e.into_inner())
                 .clone()
             {
-                self.rpc
-                    .waiters
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&request.id);
                 return Err(ApiError::from(failure));
             }
             attempt += 1;
             if attempt >= 100 {
-                self.rpc
-                    .waiters
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&request.id);
                 return Err(ApiError::Other("no daemon took the request".into()));
             }
             crate::platform::rt::sleep(Duration::from_millis(50)).await;
-        }
-        let resp = rx
-            .await
-            .map_err(|_| ApiError::Other("rpc response cancelled".into()))?;
+        };
+        // The wait is over either way: a waiter left behind would answer a
+        // response that comes after this caller gave up on it, and hold the
+        // map entry for a request nobody is reading.
+        self.rpc
+            .waiters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&request.id);
+        let resp = match answered {
+            Ok(Ok(resp)) => resp,
+            Ok(Err(_)) => return Err(ApiError::Other("rpc response cancelled".into())),
+            Err(()) => return Err(ApiError::Other("rpc timed out".into())),
+        };
         let bytes = decode_bytes(&resp.body).map_err(|err| ApiError::Other(err.to_string()))?;
         Ok((resp.status, bytes))
     }

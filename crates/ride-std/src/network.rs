@@ -102,6 +102,21 @@ pub(crate) async fn route(channel: &str, peer: &str, text: String) {
                 readers.clear();
             }
         }
+        // What was asked of the link fails with it, now rather than when each
+        // ask runs out of patience: the goodbye reaches the rpc reader as a
+        // cancellation it can hear, and the asking resumes on the next link.
+        if let Some(readers) = heard.get_mut(crate::platform::wire::RPC_CHANNEL)
+            && let Ok(text) = serde_json::to_string(&crate::view::SyncFrame::Error {
+                failure: crate::platform::wire::Failure {
+                    code: crate::platform::wire::LINK_GONE_FAILURE.into(),
+                    message: "the connection carrying this request dropped".into(),
+                    status: None,
+                    detail: None,
+                },
+            })
+        {
+            readers.retain(|reader| reader.send(text.clone()).is_ok());
+        }
         return;
     }
     // A refusal the host's transport gave a write: the session's rpc reader
@@ -123,7 +138,9 @@ mod tests {
 
     /// A dropped link ends the readers that were subscriptions on it, and
     /// leaves the one session-wide `rpc` reader alone: a takeover replaces the
-    /// link under a client, not the client's own request queue.
+    /// link under a client, not the client's own request queue. What the link
+    /// was asked fails with it, as the goodbye the reader hears — not as a
+    /// refusal the next link would be judged by.
     #[test]
     fn a_dropped_link_ends_subscriptions_but_keeps_the_rpc_reader() {
         let mut watch = read("agent-events");
@@ -135,6 +152,18 @@ mod tests {
                 tokio::sync::mpsc::error::TryRecvError::Disconnected
             )),
             "a subscription reader ends with its link"
+        );
+        let cancelled = answers
+            .try_recv()
+            .ok()
+            .and_then(|text| serde_json::from_str::<crate::view::SyncFrame>(&text).ok());
+        assert!(
+            matches!(
+                cancelled,
+                Some(crate::view::SyncFrame::Error { failure })
+                    if failure.code == crate::platform::wire::LINK_GONE_FAILURE
+            ),
+            "the goodbye reaches the rpc reader as the link's cancellation"
         );
         let answer = "{\"id\":\"1\"}".to_string();
         futures::executor::block_on(route(
