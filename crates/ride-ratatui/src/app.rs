@@ -14,6 +14,7 @@ use ratatui::layout::{Alignment, Constraint};
 use ratatui::widgets::Paragraph;
 use ride_kernel::view::{AgentView, ModelView};
 use ride_kernel::{BusError, Daemon, DaemonClient, is_loopback};
+use std::io::Write;
 use std::io::stdout;
 use std::time::Duration;
 
@@ -307,6 +308,11 @@ impl App {
 /// The terminal the client session renders into.
 type SessionTerminal = Terminal<CrosstermBackend<ChannelWriter>>;
 
+/// The writer thread's backpressure: how many byte batches still await the
+/// terminal, counted down as each lands, so the frame loop can wait for the
+/// fall to zero and read the count without a gap between the two.
+struct WriterGate(tokio::sync::watch::Sender<usize>);
+
 /// The client's first waits — daemon ensure, agent handshake, history —
 /// render as a splash view instead of a blank screen.
 fn draw_splash(terminal: &mut SessionTerminal) -> Result<(), Box<dyn std::error::Error>> {
@@ -330,11 +336,11 @@ pub async fn run_connect(
     token: Option<String>,
     agent_ref: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let (mut terminal, writer) = enter_terminal()?;
+    let (mut terminal, gate, writer) = enter_terminal()?;
     let run = async {
         draw_splash(&mut terminal)?;
         let mut app = start_session(url, token, agent_ref).await?;
-        run_terminal(&mut app, &mut terminal).await
+        run_terminal(&mut app, &mut terminal, &gate).await
     }
     .await;
     let left = leave_terminal(terminal, writer);
@@ -442,7 +448,7 @@ async fn first_told<T: Clone>(
 /// Takes the terminal: raw mode, alternate screen, the writer thread.
 /// Every caller owes the paired `leave_terminal`, on every exit path.
 fn enter_terminal()
--> Result<(SessionTerminal, std::thread::JoinHandle<()>), Box<dyn std::error::Error>> {
+-> Result<(SessionTerminal, WriterGate, std::thread::JoinHandle<()>), Box<dyn std::error::Error>> {
     let mut stdout = stdout();
 
     stdout.execute(EnableBracketedPaste)?;
@@ -451,43 +457,41 @@ fn enter_terminal()
     stdout.execute(EnterAlternateScreen)?;
     // Keyboard flags stack per screen (kitty protocol, enforced by Ghostty):
     // push them on the alternate screen, where `leave_terminal` pops them.
+    stdout.write_all(b"\x1b[>4;0m")?;
+    let push = stdout.execute(crossterm::event::PushKeyboardEnhancementFlags(
+        crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+            | crossterm::event::KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS
+            | crossterm::event::KeyboardEnhancementFlags::REPORT_EVENT_TYPES,
+    ));
+    if let Err(e) = push
+        && e.kind() != std::io::ErrorKind::Unsupported
     {
-        use std::io::Write;
-        stdout.write_all(b"\x1b[>4;0m")?;
-
-        let push = stdout.execute(crossterm::event::PushKeyboardEnhancementFlags(
-            crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
-                | crossterm::event::KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS
-                | crossterm::event::KeyboardEnhancementFlags::REPORT_EVENT_TYPES,
-        ));
-        if let Err(e) = push
-            && e.kind() != std::io::ErrorKind::Unsupported
-        {
-            return Err(e.into());
-        }
+        return Err(e.into());
     }
     stdout.execute(EnableMouseCapture)?;
 
     stdout.execute(crossterm::cursor::SetCursorStyle::SteadyBlock)?;
-    {
-        use std::io::Write;
-        stdout.flush()?;
-    }
+    stdout.flush()?;
 
     let (draw_tx, draw_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    let pending = tokio::sync::watch::channel(0usize).0;
     let writer_handle = std::thread::Builder::new()
         .name("tui-writer".into())
-        .spawn(move || {
-            use std::io::Write;
-            let mut stdout = std::io::stdout();
-            while let Ok(bytes) = draw_rx.recv() {
-                let _ = stdout.write_all(&bytes);
-                let _ = stdout.flush();
+        .spawn({
+            let pending = pending.clone();
+            move || {
+                let mut stdout = std::io::stdout();
+                while let Ok(bytes) = draw_rx.recv() {
+                    let _ = stdout.write_all(&bytes);
+                    let _ = stdout.flush();
+                    pending.send_modify(|count| *count = count.saturating_sub(1));
+                }
             }
         })?;
 
-    let backend = CrosstermBackend::new(ChannelWriter::new(draw_tx));
-    Ok((Terminal::new(backend)?, writer_handle))
+    let backend = CrosstermBackend::new(ChannelWriter::new(draw_tx, pending.clone()));
+    let gate = WriterGate(pending);
+    Ok((Terminal::new(backend)?, gate, writer_handle))
 }
 
 /// Hands the terminal back: pops flags, leaves the alternate screen.
@@ -495,26 +499,22 @@ fn leave_terminal(
     mut terminal: SessionTerminal,
     writer_handle: std::thread::JoinHandle<()>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    if let Err(e) = terminal
+        .backend_mut()
+        .execute(crossterm::event::PopKeyboardEnhancementFlags)
+        && e.kind() != std::io::ErrorKind::Unsupported
     {
-        use std::io::Write;
-
-        if let Err(e) = terminal
-            .backend_mut()
-            .execute(crossterm::event::PopKeyboardEnhancementFlags)
-            && e.kind() != std::io::ErrorKind::Unsupported
-        {
-            return Err(e.into());
-        }
-        terminal.backend_mut().write_all(b"\x1b[>4;0m")?;
-        terminal.backend_mut().execute(DisableBracketedPaste)?;
-        terminal.backend_mut().execute(DisableMouseCapture)?;
-        terminal
-            .backend_mut()
-            .execute(crossterm::cursor::SetCursorStyle::DefaultUserShape)?;
-        terminal.backend_mut().execute(LeaveAlternateScreen)?;
-        terminal.show_cursor()?;
-        terminal.backend_mut().flush()?;
+        return Err(e.into());
     }
+    terminal.backend_mut().write_all(b"\x1b[>4;0m")?;
+    terminal.backend_mut().execute(DisableBracketedPaste)?;
+    terminal.backend_mut().execute(DisableMouseCapture)?;
+    terminal
+        .backend_mut()
+        .execute(crossterm::cursor::SetCursorStyle::DefaultUserShape)?;
+    terminal.backend_mut().execute(LeaveAlternateScreen)?;
+    terminal.show_cursor()?;
+    terminal.backend_mut().flush()?;
     drop(terminal);
     writer_handle.join().map_err(|_| "writer thread panicked")?;
     disable_raw_mode()?;
@@ -530,10 +530,11 @@ fn leave_terminal(
 async fn run_terminal(
     app: &mut App,
     terminal: &mut SessionTerminal,
+    gate: &WriterGate,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let mut pending = gate.0.subscribe();
     let mut bus = ClientBus::new();
     let bus_handle = bus.handle();
-    let mut screens = app.client.take_moves();
 
     if let Some(session) = &app.session {
         app.client.select(session.id());
@@ -562,8 +563,8 @@ async fn run_terminal(
         Agents,
         Models,
         History,
-        Screen,
         Errors,
+        FrameReady,
         Animate,
     }
 
@@ -574,7 +575,6 @@ async fn run_terminal(
     while !should_quit {
         if app.rebind_streams {
             app.rebind_streams = false;
-            screens = app.client.take_moves();
             agent_list = app.client.agent_list();
             models = app.client.models();
             history = app.client.history();
@@ -586,21 +586,20 @@ async fn run_terminal(
             dirty = true;
         }
 
-        app.update_layout(cached_size);
-
-        if dirty && last_draw.elapsed() >= FRAME_MIN {
+        if dirty && last_draw.elapsed() >= FRAME_MIN && *pending.borrow() == 0 {
             if ui::cursor_visible(app) {
                 terminal.show_cursor()?;
             } else {
                 terminal.hide_cursor()?;
             }
+            app.update_layout(cached_size);
             terminal.draw(|frame| ui::draw(frame, app))?;
             last_draw = std::time::Instant::now();
             dirty = false;
         }
 
         let mut deadline = app.next_animation_at();
-        if dirty {
+        if dirty && *pending.borrow() == 0 {
             let frame_slot = last_draw + FRAME_MIN;
             deadline = Some(deadline.map_or(frame_slot, |a| a.min(frame_slot)));
         }
@@ -615,13 +614,8 @@ async fn run_terminal(
             Ok(()) = agent_list.changed() => Wake::Agents,
             Ok(()) = models.changed() => Wake::Models,
             Ok(()) = history.changed() => Wake::History,
-            Some(_) = async {
-                match &mut screens {
-                    Some(rx) => rx.recv().await,
-                    None => std::future::pending().await,
-                }
-            } => Wake::Screen,
             Ok(()) = errors.changed() => Wake::Errors,
+            _ = pending.wait_for(|count| *count == 0), if dirty && *pending.borrow() > 0 => Wake::FrameReady,
             _ = &mut anim_sleep => Wake::Animate,
         };
         match wake {
@@ -679,13 +673,7 @@ async fn run_terminal(
                 app.release_held_editor();
                 dirty = true;
             }
-            Wake::Screen => {
-                if let Some(rx) = &mut screens {
-                    while rx.try_recv().is_ok() {}
-                }
-                app.chat.mark_dirty();
-                dirty = true;
-            }
+            Wake::FrameReady => dirty = true,
             Wake::Errors => {
                 let errs = errors.borrow_and_update().clone();
                 if let Some(reason) = errs {
@@ -710,7 +698,7 @@ async fn run_terminal(
                 if handle_client_event(app, ev, &bus_handle) {
                     should_quit = true;
                 }
-                dirty = !is_noop_mouse;
+                dirty |= !is_noop_mouse;
             }
         }
     }
