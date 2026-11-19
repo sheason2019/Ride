@@ -5,7 +5,6 @@ use ratatui::{
     text::Span,
     widgets::Paragraph,
 };
-use unicode_width::UnicodeWidthStr;
 
 use super::app::App;
 use crate::inbox;
@@ -38,16 +37,14 @@ pub fn draw(frame: &mut Frame, app: &App) {
     }
 }
 
-pub fn cursor_visible(app: &App) -> bool {
-    matches!(super::focus::focus_of(app), super::focus::Focus::Editor)
-}
-
 fn draw_chat(frame: &mut Frame, app: &App) {
     let area = frame.area();
 
     frame.render_widget(Paragraph::new("").style(Style::default().bg(BG)), area);
 
-    let queue_h = inbox::height(&app.chat.inbox(), area.width as usize);
+    let items = app.chat.inbox();
+    let queue_lines = inbox::lines(&items, area.width as usize);
+    let queue_h = queue_lines.len() as u16;
     let panel_h = app.panel.height();
 
     let editor_h = if app.model_selector.is_open() {
@@ -73,7 +70,7 @@ fn draw_chat(frame: &mut Frame, app: &App) {
 
     draw_messages(frame, chunks[0], app);
     if queue_h > 0 {
-        inbox::render(&app.chat.inbox(), frame, chunks[1]);
+        frame.render_widget(Paragraph::new(queue_lines), chunks[1]);
     }
 
     let editor_area = chunks[2];
@@ -134,6 +131,19 @@ pub fn editor_total_height(
     extra_chrome: u16,
     slash_rows: u16,
 ) -> u16 {
+    let text_width = crate::text::body_width(term_width as usize);
+    let content = visual_line_count(input, text_width).max(1) as u16;
+    editor_height_rows(content, term_height, extra_chrome, slash_rows)
+}
+
+/// The box's height for a count of content rows: the whole of the arithmetic,
+/// so a caller that already knows its rows pays no wrap again.
+pub(crate) fn editor_height_rows(
+    content: u16,
+    term_height: u16,
+    extra_chrome: u16,
+    slash_rows: u16,
+) -> u16 {
     let max_total = term_height
         .saturating_sub(3 + STATUS_ROWS + extra_chrome)
         .max(EDITOR_MIN_ROWS + EDITOR_BORDER_V + slash_rows);
@@ -141,8 +151,6 @@ pub fn editor_total_height(
         .saturating_sub(slash_rows)
         .max(EDITOR_MIN_ROWS + EDITOR_BORDER_V);
     let max_content = EDITOR_MAX_ROWS.min(max_box.saturating_sub(EDITOR_BORDER_V));
-    let text_width = crate::text::body_width(term_width as usize);
-    let content = visual_line_count(input, text_width).max(1) as u16;
     let box_h = content.clamp(EDITOR_MIN_ROWS, max_content) + EDITOR_BORDER_V;
     box_h + slash_rows
 }
@@ -151,82 +159,13 @@ fn visual_line_count(input: &str, width: usize) -> usize {
     crate::text::visual_row_count(input, width)
 }
 
-pub(crate) fn cursor_offset(
-    input: &str,
-    cursor: usize,
-    width: usize,
-    view_rows: usize,
-    scroll_y: u16,
-) -> (u16, u16) {
-    if width == 0 || view_rows == 0 {
-        return (0, 0);
-    }
-    let (row, col) = cursor_visual_pos(input, cursor, width);
-    let screen_row = row
-        .saturating_sub(scroll_y as usize)
-        .min(view_rows.saturating_sub(1));
-    (
-        (col as u16).min(width.saturating_sub(1) as u16),
-        screen_row as u16,
-    )
-}
-
 pub fn editor_text_width(term_width: u16) -> usize {
     crate::text::body_width(term_width as usize)
 }
 
-fn cursor_visual_pos(input: &str, cursor: usize, width: usize) -> (usize, usize) {
-    let rows = visual_rows(input, width);
-    if rows.is_empty() {
-        return (0, 0);
-    }
-    let chars: Vec<char> = input.chars().collect();
-    let cursor = cursor.min(chars.len());
-    find_visual_row(&rows, cursor, &chars)
-}
-
-pub(crate) fn visual_rows(input: &str, width: usize) -> Vec<(usize, usize)> {
-    let chars: Vec<char> = input.chars().collect();
-    let n = chars.len();
-    let mut rows = Vec::new();
-    let mut i = 0usize;
-    if n == 0 {
-        return vec![(0, 0)];
-    }
-    while i < n {
-        let hard_end = chars[i..]
-            .iter()
-            .position(|&c| c == '\n')
-            .map(|p| i + p)
-            .unwrap_or(n);
-        let hard: String = chars[i..hard_end].iter().collect();
-        if hard.is_empty() {
-            rows.push((i, i));
-        } else {
-            let chunks = crate::text::wrap_chunks(&hard, width);
-            let mut at = i;
-            for chunk in &chunks {
-                let clen = chunk.chars().count();
-                rows.push((at, at + clen));
-                at += clen;
-            }
-        }
-        if hard_end < n {
-            i = hard_end + 1;
-            if i == n {
-                rows.push((n, n));
-            }
-        } else {
-            break;
-        }
-    }
-    if rows.is_empty() {
-        rows.push((0, 0));
-    }
-    rows
-}
-
-fn find_visual_row(rows: &[(usize, usize)], cursor: usize, chars: &[char]) -> (usize, usize) {
+/// Which row a cursor char index lands on: the row whose span holds it, past
+/// a span that ends where the next begins.
+pub(crate) fn cursor_row_of(rows: &[(usize, usize)], cursor: usize) -> usize {
     let mut row_idx = 0usize;
     for (ri, &(start, end)) in rows.iter().enumerate() {
         if cursor < start {
@@ -243,22 +182,12 @@ fn find_visual_row(rows: &[(usize, usize)], cursor: usize, chars: &[char]) -> (u
             }
         }
     }
-    let (start, _) = rows[row_idx];
-    let prefix: String = chars[start..cursor].iter().collect();
-    (row_idx, prefix.width())
+    row_idx
 }
 
 fn draw_messages(frame: &mut Frame, area: Rect, app: &App) {
-    let width = area.width.max(1) as usize;
     let height = area.height.max(1) as usize;
     let top_line = app.chat.chat_scroll().top_line();
-
-    let fill = crate::text::blank_line(width);
-    for row in 0..height {
-        frame
-            .buffer_mut()
-            .set_line(area.left(), area.top() + row as u16, &fill, area.width);
-    }
 
     app.chat
         .history_list()
@@ -272,6 +201,52 @@ fn draw_messages(frame: &mut Frame, area: Rect, app: &App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use unicode_width::UnicodeWidthStr;
+
+    /// The rows the input wraps to, `(start, end)` in chars per row — the
+    /// very shape the composer's wrap cache fills. Living beside the tests
+    /// that check against it: production reads the cache instead.
+    fn visual_rows(input: &str, width: usize) -> Vec<(usize, usize)> {
+        let (rows, _) = crate::composer::wrap_rows_and_chunks(input, width);
+        rows
+    }
+
+    /// The caret's place in an input, wrapped afresh: the tests' window onto
+    /// [`cursor_offset_at`].
+    fn cursor_offset(
+        input: &str,
+        cursor: usize,
+        width: usize,
+        view_rows: usize,
+        scroll_y: u16,
+    ) -> (u16, u16) {
+        fn cursor_offset_at(
+            rows: &[(usize, usize)],
+            chars: &[char],
+            cursor: usize,
+            width: usize,
+            view_rows: usize,
+            scroll_y: u16,
+        ) -> (u16, u16) {
+            if width == 0 || view_rows == 0 || rows.is_empty() {
+                return (0, 0);
+            }
+            let cursor = cursor.min(chars.len());
+            let row = cursor_row_of(rows, cursor);
+            let (start, _) = rows[row];
+            let prefix: String = chars[start..cursor].iter().collect();
+            let screen_row = row
+                .saturating_sub(scroll_y as usize)
+                .min(view_rows.saturating_sub(1));
+            (
+                (prefix.width() as u16).min(width.saturating_sub(1) as u16),
+                screen_row as u16,
+            )
+        }
+        let rows = visual_rows(input, width);
+        let chars: Vec<char> = input.chars().collect();
+        cursor_offset_at(&rows, &chars, cursor, width, view_rows, scroll_y)
+    }
 
     /// A conversation with `n` sub-agents of its own, as the listing has them:
     /// the conversation's own agent first, then what it spawned.

@@ -154,6 +154,48 @@ pub struct Composer {
 
     /// What the slash menu offers.
     pub menu: Menu,
+
+    /// The input's wrap at one width, made once and read by every counter,
+    /// scroller and drawer in the frame. `core.input` is public and edited in
+    /// place all over — by tests too — so there is no dirty flag to trust:
+    /// the cache is keyed on the text itself.
+    wrap_cache: std::cell::RefCell<Option<WrapCache>>,
+}
+
+/// What the input wraps to at a width: each visual row's `(start, end)` in
+/// chars — exactly `ui::visual_rows` — beside each row's wrapped text, the
+/// chunks `crate::text::wrapped` draws.
+struct WrapCache {
+    text: String,
+    width: usize,
+    rows: Vec<(usize, usize)>,
+    chunks: Vec<String>,
+}
+
+/// One pass over the input, hard line by hard line: the same `wrap_chunks`
+/// the visual rows count, their char spans beside the chunks they are.
+pub(crate) fn wrap_rows_and_chunks(
+    input: &str,
+    width: usize,
+) -> (Vec<(usize, usize)>, Vec<String>) {
+    let mut rows = Vec::new();
+    let mut chunks = Vec::new();
+    let mut at = 0usize;
+    for hard in input.split('\n') {
+        if hard.is_empty() {
+            rows.push((at, at));
+            chunks.push(String::new());
+        } else {
+            for chunk in crate::text::wrap_chunks(hard, width) {
+                let len = chunk.chars().count();
+                rows.push((at, at + len));
+                chunks.push(chunk);
+                at += len;
+            }
+        }
+        at += 1; // the newline the split consumed
+    }
+    (rows, chunks)
 }
 
 impl Default for Composer {
@@ -166,6 +208,7 @@ impl Default for Composer {
             paste_burst: crate::paste_burst::PasteBurst::default(),
             attachments: attachments::EditorAttachments::default(),
             menu: Menu::default(),
+            wrap_cache: std::cell::RefCell::new(None),
         }
     }
 }
@@ -665,18 +708,52 @@ impl Composer {
         self.slash_dismissed = false;
     }
 
-    pub fn total_height(&self, term_width: u16, term_height: u16, extra_chrome: u16) -> u16 {
-        ui::editor_total_height(
-            &self.core.input,
-            term_width,
-            term_height,
-            extra_chrome,
-            self.slash_menu_height(),
-        )
+    /// What the input wraps to at this width, made once and reused: the
+    /// frame's counters, scroller and drawer all read the one cache.
+    fn with_wrap_cache<R>(&self, text_width: usize, f: impl FnOnce(&WrapCache) -> R) -> R {
+        let mut cache = self.wrap_cache.borrow_mut();
+        let stale = match cache.as_ref() {
+            Some(cached) => cached.width != text_width || cached.text != self.core.input,
+            None => true,
+        };
+        if stale {
+            let (rows, chunks) = wrap_rows_and_chunks(&self.core.input, text_width);
+            *cache = Some(WrapCache {
+                text: self.core.input.clone(),
+                width: text_width,
+                rows,
+                chunks,
+            });
+        }
+        f(cache.as_ref().expect("the cache was just filled"))
     }
 
+    pub fn total_height(&self, term_width: u16, term_height: u16, extra_chrome: u16) -> u16 {
+        let text_width = ui::editor_text_width(term_width);
+        let content = self.with_wrap_cache(text_width, |cache| cache.rows.len().max(1) as u16);
+        ui::editor_height_rows(content, term_height, extra_chrome, self.slash_menu_height())
+    }
+
+    /// The scroll the cursor's row wants: the same arithmetic
+    /// `scroll_for_cursor` speaks, read off the wrap cache instead of walking
+    /// the input again.
     pub fn sync_scroll(&mut self, view_rows: usize) {
-        self.core.sync_scroll(view_rows);
+        let view_rows = view_rows.max(1);
+        let width = self.core.text_width.max(1);
+        let (content_rows, cursor_row) = self.with_wrap_cache(width, |cache| {
+            let cursor_row = ui::cursor_row_of(&cache.rows, self.core.cursor);
+            (cache.rows.len().max(1), cursor_row)
+        });
+        let max_scroll = content_rows.saturating_sub(view_rows);
+        let margin = if view_rows > 2 { 1 } else { 0 };
+        let mut scroll = self.core.scroll.min(max_scroll);
+        if cursor_row < scroll + margin {
+            scroll = cursor_row.saturating_sub(margin);
+        }
+        if cursor_row > scroll + view_rows.saturating_sub(1).saturating_sub(margin) {
+            scroll = cursor_row + margin + 1 - view_rows;
+        }
+        self.core.scroll = scroll.min(max_scroll);
     }
 
     pub fn slash_menu_open(&self) -> bool {
@@ -715,8 +792,8 @@ impl Composer {
         let inner_h = (box_h - EDITOR_BORDER_V).max(1) as usize;
         let text_width = crate::text::body_width(w);
 
-        let rows = ui::visual_rows(&self.core.input, text_width);
-        let max_scroll = rows.len().saturating_sub(inner_h);
+        let content_rows = self.with_wrap_cache(text_width, |cache| cache.rows.len());
+        let max_scroll = content_rows.saturating_sub(inner_h);
         let scroll = self.core.scroll.min(max_scroll);
 
         let mut lines: Vec<Line<'static>> = Vec::with_capacity((box_h + slash_h) as usize);
@@ -735,23 +812,22 @@ impl Composer {
 
         let blank = || Line::from(Span::styled(" ".repeat(w.max(1)), body));
         let mark = Style::new().fg(TEXT_FG).bg(BG);
-        let text_lines: Vec<Line<'static>> =
-            crate::text::wrapped(&self.core.input, text_width, body, 0)
-                .into_iter()
-                .enumerate()
-                .map(|(index, l)| {
-                    let marker = (index == 0).then_some(("◆", mark));
-                    let mut line = Line::from(lead_span(marker, BG));
-                    line.spans.extend(l.spans);
-                    pad_to_width(&mut line.spans, w, body);
-                    line
-                })
-                .collect();
-        for i in 0..inner_h {
-            match text_lines.get(i + scroll) {
-                Some(l) => lines.push(l.clone()),
-                None => lines.push(blank()),
-            }
+        // Only the window the box shows is built: the cache holds every
+        // row's text, and the rest of the input never becomes a Line.
+        let window = self.with_wrap_cache(text_width, |cache| {
+            let from = scroll.min(cache.chunks.len());
+            let to = (scroll + inner_h).min(cache.chunks.len());
+            cache.chunks[from..to].to_vec()
+        });
+        for (i, chunk) in window.iter().enumerate() {
+            let marker = (i + scroll == 0).then_some(("◆", mark));
+            let mut line = Line::from(lead_span(marker, BG));
+            line.spans.push(Span::styled(chunk.clone(), body));
+            pad_to_width(&mut line.spans, w, body);
+            lines.push(line);
+        }
+        for _ in window.len()..inner_h {
+            lines.push(blank());
         }
         lines.push(Line::from(Span::styled("─".repeat(w.max(1)), border)));
         if slash_h > 0 {
@@ -779,16 +855,27 @@ impl Composer {
             height: inner_h,
         };
         let view_rows = inner_h as usize;
-        let rows = ui::visual_rows(&self.core.input, text_width);
-        let max_scroll = rows.len().saturating_sub(view_rows);
-        let scroll = self.core.scroll.min(max_scroll);
-        let (cx, cy) = ui::cursor_offset(
-            &self.core.input,
-            self.core.cursor,
-            text_width,
-            view_rows,
-            scroll as u16,
-        );
+        let (cx, cy) = self.with_wrap_cache(text_width, |cache| {
+            let row = ui::cursor_row_of(&cache.rows, self.core.cursor);
+            let start = cache.rows[row].0;
+            // The prefix's display width, summed where it lies — no vector
+            // of the input's chars is made for a caret.
+            let col: usize = self
+                .core
+                .input
+                .chars()
+                .skip(start)
+                .take(self.core.cursor.saturating_sub(start))
+                .map(|ch| unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0))
+                .sum();
+            let max_scroll = cache.rows.len().saturating_sub(view_rows);
+            let scroll = self.core.scroll.min(max_scroll);
+            let screen_row = row.saturating_sub(scroll).min(view_rows.saturating_sub(1));
+            (
+                (col as u16).min(text_width.saturating_sub(1) as u16),
+                screen_row as u16,
+            )
+        });
         Position::new(text_area.x + cx, text_area.y + cy)
     }
 }

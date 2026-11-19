@@ -1512,7 +1512,7 @@ fn state_at(meta: &LoroMap) -> State {
 /// A record as its own map holds it: its fields, then its content. A notice
 /// carries its content in its fields and has none of its own.
 fn record_of(map: &LoroMap) -> Option<prompts::Model> {
-    let mut model = prompts::Model {
+    Some(prompts::Model {
         id: uuid_at(map, "id")?,
         parent_id: uuid_at(map, "parent_id"),
         created_at: time_at(map, "created_at")?,
@@ -1525,11 +1525,7 @@ fn record_of(map: &LoroMap) -> Option<prompts::Model> {
         state: state_at(map),
         thinking_started_at: time_at(map, "thinking_started_at"),
         thinking_ended_at: time_at(map, "thinking_ended_at"),
-    };
-    if let Some(content) = content_mut(&mut model.prompt) {
-        *content = blocks_of(map);
-    }
-    Some(model)
+    })
 }
 
 /// The prompt a record holds: which kind it is, from the tag its meta carries,

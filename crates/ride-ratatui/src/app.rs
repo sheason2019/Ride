@@ -28,7 +28,6 @@ use crate::chat::Chat;
 use crate::chat::help_card::HelpCard;
 use crate::composer::Composer;
 use crate::disconnected::Disconnected;
-use crate::inbox;
 use crate::session::SessionInfo;
 use crate::sub_agent_panel::SubAgentPanel;
 
@@ -200,8 +199,7 @@ impl App {
 
     pub fn update_layout(&mut self, size: ratatui::layout::Size) {
         self.term_size = size;
-        let queue_h =
-            inbox::height(&self.chat.inbox(), self.term_size.width as usize) + self.panel.height();
+        let queue_h = self.chat.inbox_height(self.term_size.width as usize) + self.panel.height();
         self.layout.msg_view_width = size.width.max(1) as usize;
 
         let editor_h = if self.model_selector.is_open() {
@@ -271,8 +269,7 @@ impl App {
     /// Freezes the composer's height where it stands, for one beat: see
     /// [`App::held_editor`].
     fn hold_editor_height(&mut self, now: std::time::Instant) {
-        let queue_h =
-            inbox::height(&self.chat.inbox(), self.term_size.width as usize) + self.panel.height();
+        let queue_h = self.chat.inbox_height(self.term_size.width as usize) + self.panel.height();
         let height =
             self.composer
                 .total_height(self.term_size.width, self.term_size.height, queue_h);
@@ -587,13 +584,14 @@ async fn run_terminal(
         }
 
         if dirty && last_draw.elapsed() >= FRAME_MIN && *pending.borrow() == 0 {
-            if ui::cursor_visible(app) {
-                terminal.show_cursor()?;
-            } else {
-                terminal.hide_cursor()?;
-            }
             app.update_layout(cached_size);
-            terminal.draw(|frame| ui::draw(frame, app))?;
+            terminal.backend_mut().write_all(b"\x1b[?2026h")?;
+            // The completed frame borrows the terminal; dropping it here
+            // frees the begin/end markers and the flush around the draw.
+            let drawn = terminal.draw(|frame| ui::draw(frame, app)).map(|_| ());
+            terminal.backend_mut().write_all(b"\x1b[?2026l")?;
+            terminal.backend_mut().flush()?;
+            drawn?;
             last_draw = std::time::Instant::now();
             dirty = false;
         }
@@ -687,18 +685,26 @@ async fn run_terminal(
             }
             Wake::Event(None) => break,
             Wake::Event(Some(ev)) => {
-                if let ClientEvent::Input(InputEvent::Resize(w, h)) = &ev {
-                    cached_size = ratatui::layout::Size::new(*w, *h);
-                    // A held height belongs to the size it was frozen at.
-                    app.release_held_editor();
+                // The first event, then whatever landed in its same beat —
+                // a bounded burst; the bus ending its stream is the quit.
+                let (mut held, mut burst) = (Some(Some(ev)), 0);
+                while !should_quit
+                    && burst < 32
+                    && let Some(next) = held.take().or_else(|| bus.try_next())
+                {
+                    let Some(ev) = next else {
+                        should_quit = true;
+                        break;
+                    };
+                    if let ClientEvent::Input(InputEvent::Resize(w, h)) = &ev {
+                        cached_size = ratatui::layout::Size::new(*w, *h);
+                        app.release_held_editor(); // a held height is frozen to a size
+                    }
+                    dirty |= !matches!(&ev, ClientEvent::Input(InputEvent::Mouse(m))
+                        if !matches!(m.kind, MouseEventKind::Down(MouseButton::Left)));
+                    should_quit |= handle_client_event(app, ev, &bus_handle);
+                    burst += 1;
                 }
-
-                let is_noop_mouse = matches!(&ev, ClientEvent::Input(InputEvent::Mouse(m))
-                    if !matches!(m.kind, MouseEventKind::Down(MouseButton::Left)));
-                if handle_client_event(app, ev, &bus_handle) {
-                    should_quit = true;
-                }
-                dirty |= !is_noop_mouse;
             }
         }
     }

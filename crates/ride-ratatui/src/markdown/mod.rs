@@ -2,6 +2,8 @@ use pulldown_cmark::{Options, Parser};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 
+pub mod stream;
+
 use crate::text::CONTENT_PAD;
 use crate::theme::*;
 

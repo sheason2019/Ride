@@ -1,11 +1,8 @@
 //! The inbox panel: what the agent has been asked and has not yet taken in,
 //! a line each, the newest last and the earliest folded away.
 
-use ratatui::Frame;
-use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
 use ride_kernel::view::MessageDraft;
 
 use crate::chat::user_prompt;
@@ -21,14 +18,10 @@ pub fn height(items: &[MessageDraft], width: usize) -> u16 {
     lines(items, width).len() as u16
 }
 
-pub fn render(items: &[MessageDraft], frame: &mut Frame, area: Rect) {
-    frame.render_widget(Paragraph::new(lines(items, area.width as usize)), area);
-}
-
 /// The message exactly as the chat draws it once taken in — the same wrap,
 /// the same mark — only dimmed while it waits, and the newest told it can be
 /// taken back.
-fn lines(items: &[MessageDraft], width: usize) -> Vec<Line<'static>> {
+pub(crate) fn lines(items: &[MessageDraft], width: usize) -> Vec<Line<'static>> {
     if items.is_empty() {
         return Vec::new();
     }

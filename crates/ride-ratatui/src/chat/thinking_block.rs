@@ -1,9 +1,11 @@
+use std::sync::Arc;
+
 use chrono::{DateTime, Utc};
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 use ride_kernel::view::ThinkingPart;
 
-use crate::component::{compile, thinking_node};
-use crate::text::format_elapsed;
+use crate::component::{TuiTone, compile, thinking_node};
+use crate::text::{CONTENT_PAD, format_elapsed};
 
 /// The time a thought has taken, worked out from when it began and when it
 /// gave way: while its record is still being written, the clock of the
@@ -39,6 +41,40 @@ pub fn lines(
     let elapsed = elapsed_label(part, writing);
     let node = thinking_node(part.text.as_str(), elapsed.as_deref(), index, open);
     compile(&node, width).lines
+}
+
+/// The block's first line alone — `▸ THINKING · 4.2s`, the arrow and the
+/// seconds, none of the body: what a clock tick swaps into a cached block
+/// instead of re-wrapping the thought beneath it.
+pub fn header_line(part: &ThinkingPart, open: bool, writing: bool) -> Line<'static> {
+    let arrow = if open { "▾ " } else { "▸ " };
+    let header = match elapsed_label(part, writing) {
+        Some(elapsed) => format!("THINKING · {elapsed}"),
+        None => "THINKING".to_string(),
+    };
+    Line::from(vec![
+        Span::styled(
+            format!("{}{arrow}", " ".repeat(CONTENT_PAD)),
+            TuiTone::Thinking.style(false),
+        ),
+        Span::styled(header, TuiTone::Thinking.style(false)),
+    ])
+}
+
+/// A clock tick's cheap swap: the cached block's body stands and its header
+/// line — the seconds — is made fresh, the whole block back as one slice.
+pub fn refreshed_lines(
+    prev: &[Line<'static>],
+    part: &ThinkingPart,
+    open: bool,
+    writing: bool,
+) -> Arc<[Line<'static>]> {
+    let mut lines = Vec::with_capacity(prev.len().max(1));
+    lines.push(header_line(part, open, writing));
+    if let Some(rest) = prev.get(1..) {
+        lines.extend_from_slice(rest);
+    }
+    lines.into()
 }
 
 #[cfg(test)]

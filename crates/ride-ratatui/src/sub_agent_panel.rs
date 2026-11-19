@@ -191,9 +191,10 @@ impl SubAgentPanel {
     /// A listing that leaves the tree exactly as it was leaves the panel
     /// alone: no rebuild, no window moved, no rows made again.
     pub fn sync(&mut self, root: &str, open: &str, agents: &[AgentView]) {
+        let tree = Tree::of(agents);
         let next_agents: Vec<AgentView> = agents
             .iter()
-            .filter(|agent| agent.id == root || descends_from(root, agents, agent))
+            .filter(|agent| agent.id == root || descends_from(root, &tree.by_id, agent))
             .cloned()
             .collect();
         if self.root == root && self.open == open && self.agents == next_agents {
@@ -515,13 +516,13 @@ pub fn duration_label(seen_at: &str) -> String {
 /// `root` stands on top of, however many levels down it was spawned. `root`
 /// itself is not one of them: a row's own agent is named, and its ancestry is
 /// what this asks about.
-fn descends_from(root: &str, agents: &[AgentView], agent: &AgentView) -> bool {
+fn descends_from(root: &str, by_id: &HashMap<&str, &AgentView>, agent: &AgentView) -> bool {
     let mut at = agent;
     while let Some(parent) = at.parent_id.as_deref() {
         if parent == root {
             return true;
         }
-        match agents.iter().find(|candidate| candidate.id == parent) {
+        match by_id.get(parent) {
             Some(next) => at = next,
             None => return false,
         }
@@ -538,11 +539,14 @@ fn descends_from(root: &str, agents: &[AgentView], agent: &AgentView) -> bool {
 /// falls back to `start`: the branch is all that is known, and it is still
 /// this conversation's.
 pub fn tree_top<'a>(start: &'a str, agents: &'a [AgentView]) -> &'a str {
+    // One lookup table for the whole climb: a parent is read by id, not
+    // found by a scan of the listing at every step.
+    let tree = Tree::of(agents);
     let mut at = start;
     // A parent loop is not a tree this walk should follow forever; the
     // listing bounds it.
     for _ in 0..agents.len() + 1 {
-        let Some(found) = agents.iter().find(|candidate| candidate.id == at) else {
+        let Some(found) = tree.by_id.get(at) else {
             return start;
         };
         match found.parent_id.as_deref() {

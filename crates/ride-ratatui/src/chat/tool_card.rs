@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ride_kernel::view::{ToolPart, ToolStatus};
@@ -322,21 +324,32 @@ where
 }
 
 /// At most [`TOOL_PREVIEW_LINES`] lines of `text`: its newest when `newest`,
-/// else its first, with a note of how many more there are.
+/// else its first, with a note of how many more there are. One pass either
+/// way, holding no more than the window of lines it keeps.
 fn preview_lines(text: &str, style: Style, newest: bool, width: usize) -> Vec<Line<'static>> {
-    let lines: Vec<&str> = text.lines().collect();
-    if lines.is_empty() {
-        return Vec::new();
-    }
-    let more = lines.len().saturating_sub(TOOL_PREVIEW_LINES);
+    let mut more = 0usize;
     let mut rows: Vec<String> = Vec::new();
     if newest {
+        let mut window: VecDeque<&str> = VecDeque::with_capacity(TOOL_PREVIEW_LINES);
+        for line in text.lines() {
+            if window.len() == TOOL_PREVIEW_LINES {
+                window.pop_front();
+                more += 1;
+            }
+            window.push_back(line);
+        }
         if more > 0 {
             rows.push(format!("… +{more} earlier"));
         }
-        rows.extend(lines[more..].iter().map(|l| l.to_string()));
+        rows.extend(window.into_iter().map(String::from));
     } else {
-        rows.extend(lines[..lines.len() - more].iter().map(|l| l.to_string()));
+        for line in text.lines() {
+            if rows.len() < TOOL_PREVIEW_LINES {
+                rows.push(line.to_string());
+            } else {
+                more += 1;
+            }
+        }
         if more > 0 {
             rows.push(format!("… +{more} more"));
         }
@@ -345,16 +358,23 @@ fn preview_lines(text: &str, style: Style, newest: bool, width: usize) -> Vec<Li
 }
 
 /// The last lines of what a running call printed, newest at the bottom: the
-/// collapsed card's short tail of the work in progress.
+/// collapsed card's short tail of the work in progress. The whole text is
+/// never walked as a list — the scan runs backwards over the lines it keeps.
 fn tail_lines(text: &str, width: usize) -> Vec<Line<'static>> {
     let body = Style::new().fg(TOOL_FG).bg(BG);
-    let lines: Vec<&str> = text.lines().collect();
-    let from = lines.len().saturating_sub(TOOL_TAIL_LINES);
-    body_rows(
-        &lines[from..],
-        width.saturating_sub(CONTENT_PAD + 1).max(1),
-        body,
-    )
+    // `lines` drops the final newline's empty tail and every line's trailing
+    // `\r`; peeling the newline and each kept line's `\r` reads the same way.
+    let whole = text.strip_suffix('\n').unwrap_or(text);
+    if whole.is_empty() {
+        return Vec::new();
+    }
+    let mut rows: Vec<&str> = whole
+        .rsplit('\n')
+        .take(TOOL_TAIL_LINES)
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+        .collect();
+    rows.reverse();
+    body_rows(rows, width.saturating_sub(CONTENT_PAD + 1).max(1), body)
 }
 
 #[cfg(test)]
@@ -538,6 +558,57 @@ mod tests {
             .filter(|l| l.trim().starts_with("line "))
             .count();
         assert_eq!(shown, 16, "expected the last 16 lines, got {shown}");
+    }
+
+    /// A thousand-line answer never becomes a thousand-line list: both the
+    /// preview and the running tail keep only their window, whatever the
+    /// input's length.
+    #[test]
+    fn a_thousand_line_answer_keeps_only_its_window() {
+        let output: String = (1..=1000).map(|i| format!("row {i}\r\n")).collect();
+        let mut opened = view("bash", "run");
+        opened.summary = Some("seq");
+        opened.output = Some(&output);
+        let opened_lines = opened.lines(100, true);
+        let opened_text = text_of(&opened_lines);
+        assert_eq!(
+            opened_lines.len(),
+            1 + 1 + 1 + 1 + TOOL_PREVIEW_LINES,
+            "header, gap, title, the earlier note and the window: {opened_text}"
+        );
+        let shown = opened_text
+            .lines()
+            .filter(|l| l.trim().starts_with("row "))
+            .count();
+        assert_eq!(
+            shown, TOOL_PREVIEW_LINES,
+            "expected the window, got {shown}"
+        );
+        assert!(opened_text.contains("… +984 earlier"), "{opened_text}");
+        assert!(opened_text.contains("row 1000"), "{opened_text}");
+        assert!(
+            !opened_text.contains("row 1\n") && !opened_text.contains("row 10\n"),
+            "only the newest window: {opened_text}"
+        );
+
+        let mut running = view("bash", "run");
+        running.summary = Some("seq");
+        running.output = Some(&output);
+        running.status = ToolStatus::Running;
+        let tail_lines = running.lines(100, false);
+        assert_eq!(
+            tail_lines.len(),
+            1 + TOOL_TAIL_LINES,
+            "{:?}",
+            tail_lines.len()
+        );
+        let tail_text = text_of(&tail_lines);
+        assert!(tail_text.contains("row 1000"), "{tail_text}");
+        assert!(tail_text.contains("row 998"), "{tail_text}");
+        assert!(
+            !tail_text.contains("row 997"),
+            "only the last 3: {tail_text}"
+        );
     }
 
     #[test]

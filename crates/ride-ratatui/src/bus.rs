@@ -147,6 +147,12 @@ impl ClientBus {
     pub fn handle(&self) -> BusHandle {
         self.handle.clone()
     }
+
+    /// What the bus holds this instant, without waiting: an event, `None` on
+    /// a stalled beat, or `None` again once its input stream has ended.
+    pub fn try_next(&mut self) -> Option<Option<ClientEvent>> {
+        self.next().now_or_never()
+    }
 }
 
 impl Default for ClientBus {
@@ -192,43 +198,68 @@ fn input_stream() -> impl Stream<Item = ClientEvent> + Send + 'static {
         }
     });
 
-    let mapped = Box::pin(mapped);
+    coalescing(Box::pin(mapped.fuse()))
+}
 
-    stream::unfold((mapped, 0i32), |(mut stream, mut pending)| async move {
-        loop {
-            if pending != 0 {
-                match tokio::time::timeout(Duration::from_millis(1), stream.next()).await {
-                    Ok(Some(ClientEvent::Input(InputEvent::Mouse(m))))
-                        if matches!(m.kind, MouseEventKind::ScrollUp) =>
-                    {
-                        pending += 1;
-                        continue;
+/// Scroll wheels arrive in bursts far faster than the frames that answer
+/// them, so runs of them fold into one `LogicScroll` — but whatever else
+/// lands inside a run (a key, a click) must not be dropped: it is queued and
+/// handed over right after the scroll the run produced.
+fn coalescing(
+    stream: Pin<Box<dyn Stream<Item = ClientEvent> + Send>>,
+) -> impl Stream<Item = ClientEvent> + Send + 'static {
+    stream::unfold(
+        (stream, 0i32, None),
+        |(mut stream, mut pending, mut queued)| async move {
+            loop {
+                if pending == 0 {
+                    if let Some(ev) = queued.take() {
+                        return Some((ev, (stream, pending, queued)));
                     }
-                    Ok(Some(ClientEvent::Input(InputEvent::Mouse(m))))
-                        if matches!(m.kind, MouseEventKind::ScrollDown) =>
-                    {
-                        pending -= 1;
-                        continue;
+                    match stream.next().await {
+                        Some(ClientEvent::Input(InputEvent::Mouse(m))) => match m.kind {
+                            MouseEventKind::ScrollUp => pending = 1,
+                            MouseEventKind::ScrollDown => pending = -1,
+                            _ => {
+                                return Some((
+                                    ClientEvent::Input(InputEvent::Mouse(m)),
+                                    (stream, pending, queued),
+                                ));
+                            }
+                        },
+                        Some(ev) => return Some((ev, (stream, pending, queued))),
+                        None => return None,
                     }
-                    _ => {
-                        let out = ClientEvent::Input(InputEvent::LogicScroll(pending));
-                        return Some((out, (stream, 0)));
+                } else {
+                    match tokio::time::timeout(Duration::from_millis(1), stream.next()).await {
+                        Ok(Some(ClientEvent::Input(InputEvent::Mouse(m))))
+                            if matches!(m.kind, MouseEventKind::ScrollUp) =>
+                        {
+                            pending += 1;
+                        }
+                        Ok(Some(ClientEvent::Input(InputEvent::Mouse(m))))
+                            if matches!(m.kind, MouseEventKind::ScrollDown) =>
+                        {
+                            pending -= 1;
+                        }
+                        Ok(Some(other_ev)) => {
+                            queued = Some(other_ev);
+                            let out = ClientEvent::Input(InputEvent::LogicScroll(pending));
+                            return Some((out, (stream, 0, queued)));
+                        }
+                        Ok(None) => {
+                            let out = ClientEvent::Input(InputEvent::LogicScroll(pending));
+                            return Some((out, (stream, 0, queued)));
+                        }
+                        Err(_elapsed) => {
+                            let out = ClientEvent::Input(InputEvent::LogicScroll(pending));
+                            return Some((out, (stream, 0, queued)));
+                        }
                     }
                 }
             }
-            match stream.next().await {
-                Some(ClientEvent::Input(InputEvent::Mouse(m))) => match m.kind {
-                    MouseEventKind::ScrollUp => pending = 1,
-                    MouseEventKind::ScrollDown => pending = -1,
-                    _ => {
-                        return Some((ClientEvent::Input(InputEvent::Mouse(m)), (stream, pending)));
-                    }
-                },
-                Some(ev) => return Some((ev, (stream, pending))),
-                None => return None,
-            }
-        }
-    })
+        },
+    )
 }
 
 #[cfg(test)]
@@ -272,6 +303,51 @@ mod tests {
                 result: Err(err), ..
             }) => assert_eq!(err.message, "boom"),
             _ => panic!("unexpected event"),
+        }
+    }
+
+    /// A key landing inside a scroll run is queued, not dropped: the run
+    /// folds into one scroll and the key comes right after, in order.
+    #[tokio::test]
+    async fn a_key_inside_a_scroll_run_is_not_dropped() {
+        let wheel = |kind| {
+            ClientEvent::Input(InputEvent::Mouse(crossterm::event::MouseEvent {
+                kind,
+                column: 0,
+                row: 0,
+                modifiers: crossterm::event::KeyModifiers::NONE,
+            }))
+        };
+        let key = || {
+            ClientEvent::Input(InputEvent::Key(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char('a'),
+                crossterm::event::KeyModifiers::NONE,
+            )))
+        };
+        let input: Pin<Box<dyn Stream<Item = ClientEvent> + Send>> =
+            Box::pin(futures::stream::iter(vec![
+                wheel(MouseEventKind::ScrollUp),
+                wheel(MouseEventKind::ScrollUp),
+                key(),
+            ]));
+        let mut out = std::pin::pin!(coalescing(input));
+        match tokio::time::timeout(std::time::Duration::from_secs(2), out.next())
+            .await
+            .expect("coalescing stalled")
+            .expect("stream ended early")
+        {
+            ClientEvent::Input(InputEvent::LogicScroll(up)) => assert_eq!(up, 2),
+            _ => panic!("expected one folded scroll"),
+        }
+        match tokio::time::timeout(std::time::Duration::from_secs(2), out.next())
+            .await
+            .expect("coalescing stalled")
+            .expect("stream ended early")
+        {
+            ClientEvent::Input(InputEvent::Key(k)) => {
+                assert_eq!(k.code, crossterm::event::KeyCode::Char('a'))
+            }
+            _ => panic!("expected the queued key after the scroll"),
         }
     }
 }

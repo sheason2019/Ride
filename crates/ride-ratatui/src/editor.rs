@@ -40,22 +40,21 @@ impl Editor {
         if text.is_empty() {
             return;
         }
-        let cursor = self.cursor;
-        let mut chars: Vec<char> = self.input.chars().collect();
-        let insert: Vec<char> = text.chars().collect();
-        let n = insert.len();
-        chars.splice(cursor..cursor, insert);
-        self.input = chars.into_iter().collect();
-        self.cursor = cursor + n;
+        let byte = self.cursor_byte();
+        self.input.insert_str(byte, text);
+        self.cursor += text.chars().count();
     }
 
     pub fn backspace(&mut self) {
         if self.cursor == 0 {
             return;
         }
-        let mut chars: Vec<char> = self.input.chars().collect();
-        chars.remove(self.cursor - 1);
-        self.input = chars.into_iter().collect();
+        let Some((byte_idx, _)) = self.input.char_indices().nth(self.cursor - 1) else {
+            // A cursor past the text edits nothing; it lands back in range.
+            self.clamp_cursor();
+            return;
+        };
+        self.input.remove(byte_idx);
         self.cursor -= 1;
     }
 
@@ -71,11 +70,20 @@ impl Editor {
         if start >= end {
             return;
         }
-        let mut chars: Vec<char> = self.input.chars().collect();
-        let end = end.min(chars.len());
+        let count = self.input.chars().count();
+        let end = end.min(count);
         let start = start.min(end);
-        chars.drain(start..end);
-        self.input = chars.into_iter().collect();
+        let start_byte = self
+            .input
+            .char_indices()
+            .nth(start)
+            .map(|(i, _)| i)
+            .unwrap_or(self.input.len());
+        let end_byte = self.input[start_byte..]
+            .char_indices()
+            .nth(end - start)
+            .map_or(self.input.len(), |(i, _)| start_byte + i);
+        self.input.replace_range(start_byte..end_byte, "");
         self.cursor = start;
     }
 
@@ -126,22 +134,19 @@ impl Editor {
     }
 
     pub fn move_line_start(&mut self) {
-        let chars: Vec<char> = self.input.chars().collect();
-        let mut i = self.cursor;
-        while i > 0 && chars[i - 1] != '\n' {
-            i -= 1;
-        }
-        self.cursor = i;
+        let byte = self.cursor_byte();
+        let line_start = self.input[..byte]
+            .rfind('\n')
+            .map_or(0, |i| i + '\n'.len_utf8());
+        self.cursor = self.input[..line_start].chars().count();
     }
 
     pub fn move_line_end(&mut self) {
-        let chars: Vec<char> = self.input.chars().collect();
-        let n = chars.len();
-        let mut i = self.cursor;
-        while i < n && chars[i] != '\n' {
-            i += 1;
-        }
-        self.cursor = i;
+        let byte = self.cursor_byte();
+        let line_end = self.input[byte..]
+            .find('\n')
+            .map_or(self.input.len(), |i| byte + i);
+        self.cursor = self.input[..line_end].chars().count();
     }
 
     pub fn move_up(&mut self) {

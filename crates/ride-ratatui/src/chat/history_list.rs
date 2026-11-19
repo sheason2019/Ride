@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use crate::chat::compact_summary;
 use crate::chat::help_card::{self, HelpCard};
+use crate::chat::thinking_block;
 use crate::chat::tool_card::ToolView;
 use crate::chat::user_prompt;
 use ratatui::style::Style;
@@ -13,7 +14,7 @@ use ride_kernel::view::{
 };
 
 use crate::text::{CONTENT_PAD, LEAD, blank_line, body_width, lead_span, with_lead, wrapped};
-use crate::theme::{BG, ERROR_FG, MUTED_FG, TEXT_FG, TOOL_FG};
+use crate::theme::{BG, ERROR_FG, MD_NORMAL, MUTED_FG, TEXT_FG, TOOL_FG};
 
 const MSG_GAP: usize = 1;
 
@@ -58,6 +59,7 @@ struct CachedPart {
     opened: bool,
     is_lead: bool,
     lines: Arc<[Line<'static>]>,
+    stream: crate::markdown::stream::StreamMarkdownCache,
 }
 
 /// One record slot in the Loro conversation document, with its projected row
@@ -649,7 +651,6 @@ fn ensure_slot_rendered(
                 .collect::<Vec<_>>()
                 .join("\n")
         });
-        let streaming = row.status == PromptStatus::Streaming;
         let mut parts = std::mem::take(&mut slot.parts);
         let rendered = row_lines(
             row,
@@ -658,7 +659,7 @@ fn ensure_slot_rendered(
             prompt.as_deref(),
             folds,
             &mut parts,
-            streaming,
+            clocks_only,
         );
         slot.parts = parts;
         slot.rendered = Some(rendered);
@@ -735,7 +736,7 @@ fn row_lines(
     user_text: Option<&str>,
     folds: &Folds<'_>,
     cached: &mut Vec<CachedPart>,
-    streaming: bool,
+    clocks_only: bool,
 ) -> RenderedRow {
     match row.role {
         PromptRole::Compaction => {
@@ -763,7 +764,7 @@ fn row_lines(
             lines.extend(user_prompt::image_lines(row.images.len()));
             lines.into()
         }
-        _ => answer_lines(row, key, width, folds, cached, streaming),
+        _ => answer_lines(row, key, width, folds, cached, clocks_only),
     }
 }
 
@@ -786,8 +787,9 @@ fn answer_lines(
     width: usize,
     folds: &Folds<'_>,
     cached: &mut Vec<CachedPart>,
-    streaming: bool,
+    clocks_only: bool,
 ) -> RenderedRow {
+    let streaming = row.status == PromptStatus::Streaming;
     let mut out_lines = Vec::new();
     let mut thinking_headers = Vec::new();
     let mut tool_headers = Vec::new();
@@ -800,20 +802,35 @@ fn answer_lines(
         let has_text =
             matches!(part, ChatPart::Content(content) if !content.text.trim().is_empty());
         let is_lead = has_text && !marked_reply;
-        if has_text {
-            marked_reply = true;
-        }
+        marked_reply |= has_text;
+        let live_clock = part_has_live_clock(part, streaming);
         let hit = cache.get(part_index).is_some_and(|prev| {
             prev.part == *part
                 && prev.opened == opened
                 && prev.is_lead == is_lead
-                && !part_has_live_clock(part, streaming)
+                && (!live_clock || clocks_only && matches!(part, ChatPart::Thinking(_)))
         });
         let lines = if hit {
-            cache[part_index].lines.clone()
+            let mut lines: Arc<[Line<'static>]> = cache[part_index].lines.clone();
+            if clocks_only
+                && live_clock
+                && let ChatPart::Thinking(thinking) = part
+            {
+                lines = thinking_block::refreshed_lines(&lines, thinking, opened, streaming);
+                cache[part_index].lines = lines.clone();
+            }
+            lines
         } else {
+            let mut stream = cache
+                .get_mut(part_index)
+                .map_or_else(Default::default, |slot| std::mem::take(&mut slot.stream));
             let fresh: Arc<[Line<'static>]> = match part {
-                ChatPart::Content(content) => markdown_lines(content, width, is_lead).into(),
+                ChatPart::Content(text) => match streaming {
+                    true => stream
+                        .render(&text.text, width, MD_NORMAL, CONTENT_PAD + LEAD, is_lead)
+                        .into(),
+                    false => markdown_lines(text, width, is_lead).into(),
+                },
                 ChatPart::Thinking(thinking) => crate::chat::thinking_block::lines(
                     thinking, part_index, width, opened, streaming,
                 )
@@ -831,6 +848,7 @@ fn answer_lines(
                 opened,
                 is_lead,
                 lines: fresh.clone(),
+                stream: stream.keep_while_streaming(streaming),
             };
             if part_index < cache.len() {
                 cache[part_index] = entry;

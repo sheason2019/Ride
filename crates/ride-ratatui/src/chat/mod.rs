@@ -66,6 +66,16 @@ impl Chat {
             .unwrap_or_default()
     }
 
+    /// How many rows the inbox panel draws at this width, none when nothing
+    /// is held. A borrow does the counting; the drafts are never copied.
+    pub fn inbox_height(&self, width: usize) -> u16 {
+        self.history
+            .borrow()
+            .as_ref()
+            .map(|replica| crate::inbox::height(replica.inbox(), width))
+            .unwrap_or(0)
+    }
+
     /// How many rows the screen draws, none when nothing is held.
     pub fn row_len(&self) -> usize {
         self.history

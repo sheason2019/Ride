@@ -225,6 +225,7 @@ impl Renderer {
                     let st =
                         self.style
                             .to_style(self.heading_level, self.quote_depth > 0, self.theme);
+                    self.inline.reserve(s.len());
                     for ch in s.chars() {
                         self.inline.push((ch, st));
                     }
@@ -237,6 +238,7 @@ impl Renderer {
                 let st = self
                     .style
                     .to_style(self.heading_level, self.quote_depth > 0, self.theme);
+                self.inline.reserve(s.len());
                 for ch in s.chars() {
                     self.inline.push((ch, st));
                 }
@@ -297,11 +299,16 @@ impl Renderer {
             Style::default().bg(BG).fg(self.theme.text_fg)
         };
 
-        let mut chars: Vec<(char, Style)> = Vec::new();
-        for ch in prefix.chars() {
-            chars.push((ch, prefix_style));
-        }
-        chars.append(&mut self.inline);
+        // The prefix joins the buffer; with none, the buffer itself is
+        // handed over whole — nothing copies a long line twice.
+        let mut chars: Vec<(char, Style)> = if prefix.is_empty() {
+            std::mem::take(&mut self.inline)
+        } else {
+            let mut chars = Vec::with_capacity(prefix.len() + self.inline.len());
+            chars.extend(prefix.chars().map(|ch| (ch, prefix_style)));
+            chars.append(&mut self.inline);
+            chars
+        };
 
         let has_box_art = chars.iter().any(|(c, _)| is_box_drawing(*c));
 
@@ -315,12 +322,14 @@ impl Renderer {
                 }
             }
         } else {
-            let wrapped: Vec<(char, Style)> = chars
-                .into_iter()
-                .map(|(c, s)| if c == '\n' { (' ', s) } else { (c, s) })
-                .collect();
+            // A soft break is a space to the wrapper; fixed in place.
+            for (c, _) in &mut chars {
+                if *c == '\n' {
+                    *c = ' ';
+                }
+            }
             let hanging = prefix.width();
-            let lines = wrap_inline(&wrapped, self.inner_w, &self.pad, BG, hanging);
+            let lines = wrap_inline(&chars, self.inner_w, &self.pad, BG, hanging);
             self.out.extend(lines);
         }
     }
