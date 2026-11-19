@@ -1,0 +1,129 @@
+//! The row cache a live conversation replica reads, and the one call that
+//! goes to `ride_std.wasm` for a row nothing cached: what the watch task
+//! keeps fresh and what a frame reads.
+
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex};
+
+use crate::Bus;
+use crate::client::block_on_here;
+use crate::std_bindings::{ChatAction, ChatContext, ChatOutput, PromptQuery};
+use crate::view::{ChatPart, PromptStatus, PromptView, ToolStatus};
+
+/// The per-agent row caches a live replica reads, shared with the watch task.
+pub(crate) type PromptCaches = Arc<Mutex<HashMap<String, Arc<Mutex<PromptCache>>>>>;
+
+/// Rows this client already projected, by their document index: a scroll or
+/// a frame reads them from memory, and the stream invalidates only what moved.
+#[derive(Default)]
+pub(crate) struct PromptCache {
+    pub(crate) doc_id: Option<u64>,
+    /// Outer: cached or not. Inner: the row, or an absorbed tool result.
+    slots: Vec<Option<Option<PromptView>>>,
+    /// Rows this cache holds that a running turn can still move.
+    live: BTreeSet<usize>,
+}
+
+impl PromptCache {
+    pub(crate) fn get(&self, doc_id: u64, index: usize) -> Option<Option<PromptView>> {
+        if self.doc_id != Some(doc_id) {
+            return None;
+        }
+        self.slots.get(index).cloned().flatten()
+    }
+
+    /// Forgets one row: a row watch said its body moved before the stream
+    /// carried the new snapshot.
+    pub(crate) fn evict(&mut self, index: usize) {
+        if let Some(slot) = self.slots.get_mut(index) {
+            *slot = None;
+        }
+        self.live.remove(&index);
+    }
+
+    pub(crate) fn put(&mut self, doc_id: u64, index: usize, view: Option<PromptView>) {
+        if self.doc_id != Some(doc_id) {
+            self.doc_id = Some(doc_id);
+            self.slots.clear();
+            self.live.clear();
+        }
+        if self.slots.len() <= index {
+            self.slots.resize(index + 1, None);
+        }
+        match &view {
+            Some(view) if !settled(view) => {
+                self.live.insert(index);
+            }
+            _ => {
+                self.live.remove(&index);
+            }
+        }
+        self.slots[index] = Some(view);
+    }
+
+    /// Keeps settled history and forgets the rows a stream can still move:
+    /// the tail, and any row still writing or with a call running.
+    pub(crate) fn invalidate(&mut self, doc_id: u64, row_count: usize) {
+        if self.doc_id != Some(doc_id) || self.slots.len() > row_count {
+            self.doc_id = Some(doc_id);
+            self.slots = vec![None; row_count];
+            self.live.clear();
+            return;
+        }
+        // A growing conversation appends at the tail: the old last row may
+        // have just absorbed a tool result, and every row after it is new.
+        let previous = self.slots.len();
+        self.slots.resize(row_count, None);
+        let from = if row_count > previous {
+            previous.saturating_sub(1)
+        } else {
+            row_count.saturating_sub(1)
+        };
+        for slot in &mut self.slots[from.min(row_count)..] {
+            *slot = None;
+        }
+        for index in std::mem::take(&mut self.live) {
+            if index < row_count {
+                self.slots[index] = None;
+            }
+        }
+    }
+}
+
+/// Whether a row is done moving: not being written, and no call of it runs.
+pub(crate) fn settled(view: &PromptView) -> bool {
+    view.status != PromptStatus::Streaming
+        && view
+            .parts
+            .iter()
+            .all(|part| !matches!(part, ChatPart::Tool(tool) if tool.status == ToolStatus::Running))
+}
+
+pub(crate) fn fetch_prompt(bus: &Bus, agent_id: &str, index: usize) -> Option<PromptView> {
+    block_on_here(fetch_prompt_async(bus, agent_id, index))
+}
+
+/// The row at `index`, asked of `ride_std.wasm` asynchronously: what the
+/// watch task awaits, and what a blocking caller wraps in `block_on_here`.
+pub(crate) async fn fetch_prompt_async(
+    bus: &Bus,
+    agent_id: &str,
+    index: usize,
+) -> Option<PromptView> {
+    let ctx = ChatContext {
+        state: Vec::new(),
+        action: ChatAction::PromptAt(PromptQuery {
+            agent_id: agent_id.to_string(),
+            index: index as u64,
+        }),
+        output: None,
+    };
+    let context = bus
+        .slice_call::<_, ChatContext>("ride-std::client::chat", &ctx)
+        .await
+        .ok()?;
+    match context.output {
+        Some(ChatOutput::Prompt(prompt)) => prompt,
+        _ => None,
+    }
+}

@@ -278,6 +278,13 @@ pub fn watch() -> Result<wit_bindgen::StreamReader<Result<WatchEvent, BusError>>
                         None => futures::future::pending().await,
                     }
                 } => {
+                    // The queued moves behind the first are older views of
+                    // the same conversation: drain them, and the host is
+                    // told once about where things stand, not once per
+                    // notification that piled up.
+                    if let Some(rx) = screens.as_mut() {
+                        while rx.try_recv().is_ok() {}
+                    }
                     let snapshot = current_conversation(history.borrow().as_ref());
                     if writer
                         .write_one(Ok(WatchEvent::Conversation(snapshot)))

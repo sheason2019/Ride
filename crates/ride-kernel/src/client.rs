@@ -7,10 +7,11 @@
 //! link `ride-std` natively.
 
 use crate::auth::{ClientCredential, SESSION_COOKIE, Stretch, TokenIssuer, proof};
+use crate::client_prompt::{PromptCache, PromptCaches, fetch_prompt, fetch_prompt_async};
 use crate::host::{
     DEFAULT_PORT, Daemon, RidePaths, boot_client_orchestrator, local_url, ride_std_wasm_bytes,
 };
-use crate::std_bindings::exports::ride::std::session_stream::WatchEvent;
+use crate::std_bindings::exports::ride::std::session_stream::{ConversationSnapshot, WatchEvent};
 use crate::std_bindings::{
     AgentsAction, AgentsContext, AgentsOutput, BundleExportRequest, ChatAction, ChatContext,
     ChatOutput, ChatSend, ClientInit, CreateAgentRequest, EffortAssignment, InitMode, MediaRef,
@@ -18,17 +19,13 @@ use crate::std_bindings::{
     SettingsAction, SettingsContext, SettingsOutput, SlashAction, SlashContext, SlashInvocation,
     client_watch, client_watch_row,
 };
-use crate::view::{
-    AgentState, AgentView, ChatPart, MessageDraft, ModelView, PromptStatus, PromptView,
-    SlashCommand, ToolStatus,
-};
+use crate::view::{AgentState, AgentView, MessageDraft, ModelView, PromptView, SlashCommand};
 use crate::wasm::wasm_executor;
 use crate::{Bus, BusError, Orchestrator};
 use futures::stream::{BoxStream, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 use tokio::sync::{mpsc, watch};
@@ -109,7 +106,7 @@ fn active_client() -> Option<KernelClient> {
 /// `unconstrained` is the fix: the budget is not drawn down, so the only
 /// `Pending` left is one a real wake will come back for, and a real wake is
 /// the thread that owns the answer. The wait is the answer's own latency.
-fn block_on_here<F: std::future::Future>(future: F) -> F::Output {
+pub(crate) fn block_on_here<F: std::future::Future>(future: F) -> F::Output {
     futures::executor::block_on(tokio::task::coop::unconstrained(future))
 }
 
@@ -153,91 +150,6 @@ fn line_of(name: &str, args: &str) -> String {
     } else {
         format!("/{name} {args}")
     }
-}
-
-/// Rows this client already projected, by their document index: a scroll or
-/// a frame reads them from memory, and the stream invalidates only what moved.
-#[derive(Default)]
-struct PromptCache {
-    doc_id: Option<u64>,
-    /// Outer: cached or not. Inner: the row, or an absorbed tool result.
-    slots: Vec<Option<Option<PromptView>>>,
-    /// Rows this cache holds that a running turn can still move.
-    live: BTreeSet<usize>,
-}
-
-impl PromptCache {
-    fn get(&self, doc_id: u64, index: usize) -> Option<Option<PromptView>> {
-        if self.doc_id != Some(doc_id) {
-            return None;
-        }
-        self.slots.get(index).cloned().flatten()
-    }
-
-    /// Forgets one row: a row watch said its body moved before the stream
-    /// carried the new snapshot.
-    fn evict(&mut self, index: usize) {
-        if let Some(slot) = self.slots.get_mut(index) {
-            *slot = None;
-        }
-        self.live.remove(&index);
-    }
-
-    fn put(&mut self, doc_id: u64, index: usize, view: Option<PromptView>) {
-        if self.doc_id != Some(doc_id) {
-            self.doc_id = Some(doc_id);
-            self.slots.clear();
-            self.live.clear();
-        }
-        if self.slots.len() <= index {
-            self.slots.resize(index + 1, None);
-        }
-        match &view {
-            Some(view) if !settled(view) => {
-                self.live.insert(index);
-            }
-            _ => {
-                self.live.remove(&index);
-            }
-        }
-        self.slots[index] = Some(view);
-    }
-
-    /// Keeps settled history and forgets the rows a stream can still move:
-    /// the tail, and any row still writing or with a call running.
-    fn invalidate(&mut self, doc_id: u64, row_count: usize) {
-        if self.doc_id != Some(doc_id) || self.slots.len() > row_count {
-            self.doc_id = Some(doc_id);
-            self.slots = vec![None; row_count];
-            self.live.clear();
-            return;
-        }
-        // A growing conversation appends at the tail: the old last row may
-        // have just absorbed a tool result, and every row after it is new.
-        let previous = self.slots.len();
-        self.slots.resize(row_count, None);
-        let from = if row_count > previous {
-            previous.saturating_sub(1)
-        } else {
-            row_count.saturating_sub(1)
-        };
-        for slot in &mut self.slots[from.min(row_count)..] {
-            *slot = None;
-        }
-        for index in std::mem::take(&mut self.live) {
-            if index < row_count {
-                self.slots[index] = None;
-            }
-        }
-    }
-}
-
-fn settled(view: &PromptView) -> bool {
-    view.status != PromptStatus::Streaming
-        && view
-            .parts
-            .iter()
-            .all(|part| !matches!(part, ChatPart::Tool(tool) if tool.status == ToolStatus::Running))
 }
 
 #[derive(Clone)]
@@ -374,21 +286,73 @@ impl ReplicaHandle {
     }
 }
 
-fn fetch_prompt(bus: &Bus, agent_id: &str, index: usize) -> Option<PromptView> {
-    let ctx = ChatContext {
-        state: Vec::new(),
-        action: ChatAction::PromptAt(PromptQuery {
-            agent_id: agent_id.to_string(),
-            index: index as u64,
-        }),
-        output: None,
+/// The replica a conversation snapshot stands for: its cache invalidated,
+/// its tail row asked for ahead of the frame that wants it, and the move the
+/// screens hear of sent on the way. None when no conversation is open.
+async fn conversation_replica(
+    bus: &Bus,
+    caches: &PromptCaches,
+    moves: &mpsc::UnboundedSender<ConversationMove>,
+    previous: &mut Option<(usize, Option<String>, Option<AgentState>)>,
+    snapshot: Option<ConversationSnapshot>,
+) -> Option<ReplicaHandle> {
+    let s = snapshot?;
+    let cache = caches
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(s.agent_id.clone())
+        .or_default()
+        .clone();
+    // The row a streaming screen draws is the last one, and it is fetched
+    // while the cache as it stands still answers: the await never leaves a
+    // frame a read that blocks on this bus, and the refresh — forget the
+    // moved rows, keep the fetched tail — lands under one lock.
+    let tail = if s.row_count > 0 {
+        fetch_prompt_async(bus, &s.agent_id, s.row_count as usize - 1).await
+    } else {
+        None
     };
-    let context =
-        block_on_here(bus.slice_call::<_, ChatContext>("ride-std::client::chat", &ctx)).ok()?;
-    match context.output {
-        Some(ChatOutput::Prompt(prompt)) => prompt,
-        _ => None,
+    {
+        let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache.invalidate(s.doc_id, s.row_count as usize);
+        if let Some(view) = tail {
+            cache.put(s.doc_id, s.row_count as usize - 1, Some(view));
+        }
     }
+    let handle = ReplicaHandle {
+        source: ReplicaSource::Live {
+            bus: bus.clone(),
+            agent_id: s.agent_id.clone(),
+        },
+        doc_id: s.doc_id,
+        cache,
+        row_count: s.row_count as usize,
+        writing_id: s.writing_id.clone(),
+        state: s.state.clone(),
+        inbox: s.inbox.clone(),
+    };
+    let current = (
+        handle.row_count,
+        handle.writing_id.clone(),
+        handle.state.clone(),
+    );
+    let rows_moved = previous
+        .as_ref()
+        .is_none_or(|(rows, writing, _)| *rows != current.0 || *writing != current.1);
+    let state_moved = previous
+        .as_ref()
+        .is_none_or(|(_, _, state)| *state != current.2);
+    if rows_moved || current.1.is_some() {
+        let _ = moves.send(ConversationMove::Rows {
+            row_count: current.0,
+            writing_id: current.1.clone(),
+        });
+    }
+    if state_moved || (!rows_moved && current.1.is_none()) {
+        let _ = moves.send(ConversationMove::State);
+    }
+    *previous = Some(current);
+    Some(handle)
 }
 
 /// The label a state reads as.
@@ -513,7 +477,7 @@ struct ClientInner {
     errors: watch::Receiver<Option<BusError>>,
     history: watch::Receiver<Option<ReplicaHandle>>,
     /// One row cache per agent, shared by every handle of its conversation.
-    prompt_caches: Arc<Mutex<HashMap<String, Arc<Mutex<PromptCache>>>>>,
+    prompt_caches: PromptCaches,
     moves: Mutex<Option<mpsc::UnboundedReceiver<ConversationMove>>>,
     _watch_abort: AbortGuard,
 }
@@ -618,7 +582,7 @@ impl KernelClient {
         let (errors_tx, errors) = watch::channel(None);
         let (history_tx, history) = watch::channel(None);
         let (moves_tx, moves_rx) = mpsc::unbounded_channel();
-        let prompt_caches: Arc<Mutex<HashMap<String, Arc<Mutex<PromptCache>>>>> = Arc::default();
+        let prompt_caches: PromptCaches = Arc::default();
         let watch_caches = Arc::clone(&prompt_caches);
 
         let watch_bus = bus.clone();
@@ -647,55 +611,16 @@ impl KernelClient {
                             let _ = errors_tx.send(err);
                         }
                         WatchEvent::Conversation(snapshot) => {
-                            let handle = snapshot.map(|s| {
-                                let cache = watch_caches
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .entry(s.agent_id.clone())
-                                    .or_default()
-                                    .clone();
-                                cache
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .invalidate(s.doc_id, s.row_count as usize);
-                                ReplicaHandle {
-                                    source: ReplicaSource::Live {
-                                        bus: watch_bus.clone(),
-                                        agent_id: s.agent_id,
-                                    },
-                                    doc_id: s.doc_id,
-                                    cache,
-                                    row_count: s.row_count as usize,
-                                    writing_id: s.writing_id,
-                                    state: s.state,
-                                    inbox: s.inbox,
-                                }
-                            });
-                            if let Some(handle) = &handle {
-                                let current = (
-                                    handle.row_count,
-                                    handle.writing_id.clone(),
-                                    handle.state.clone(),
-                                );
-                                let rows_moved =
-                                    previous.as_ref().is_none_or(|(rows, writing, _)| {
-                                        *rows != current.0 || *writing != current.1
-                                    });
-                                let state_moved = previous
-                                    .as_ref()
-                                    .is_none_or(|(_, _, state)| *state != current.2);
-                                if rows_moved || current.1.is_some() {
-                                    let _ = moves_tx.send(ConversationMove::Rows {
-                                        row_count: current.0,
-                                        writing_id: current.1.clone(),
-                                    });
-                                }
-                                if state_moved || (!rows_moved && current.1.is_none()) {
-                                    let _ = moves_tx.send(ConversationMove::State);
-                                }
-                                previous = Some(current);
-                            }
-                            let _ = history_tx.send(handle);
+                            let _ = history_tx.send(
+                                conversation_replica(
+                                    &watch_bus,
+                                    &watch_caches,
+                                    &moves_tx,
+                                    &mut previous,
+                                    snapshot,
+                                )
+                                .await,
+                            );
                         }
                     }
                 }

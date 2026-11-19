@@ -97,7 +97,10 @@ impl Drop for ActiveCall {
 pub(crate) fn wasm_executor() -> &'static tokio::runtime::Runtime {
     static EXEC: std::sync::LazyLock<tokio::runtime::Runtime> = std::sync::LazyLock::new(|| {
         tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+            // A fixed pair of workers lets a local daemon's module and the
+            // client's starve each other; a slice of the machine keeps both
+            // moving.
+            .worker_threads(std::thread::available_parallelism().map_or(4, |n| n.get().clamp(4, 8)))
             .enable_all()
             .build()
             .expect("wasm executor runtime builds")

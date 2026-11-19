@@ -833,13 +833,13 @@ impl Conversation {
     }
 
     /// Wires persistence to the document itself: every commit wakes the task
-    /// that rewrites the snapshot in the background, coalescing bursts within
-    /// [`SNAPSHOT_WINDOW`] so no write method persists by hand and a stream of
-    /// tokens costs one snapshot write per window. The callback only wakes —
-    /// Loro notifies inside the commit, where the document cannot be read
-    /// again — and the task exports off the committing thread. Held for the
-    /// conversation's life: dropped with it, the senders close and the task
-    /// ends.
+    /// that rewrites the snapshot in the background, coalescing bursts —
+    /// streamed tokens within [`SNAPSHOT_WINDOW`], structural moves within a
+    /// quarter-second beat — so no write method persists by hand and a burst
+    /// costs one snapshot write. The callback only wakes — Loro notifies
+    /// inside the commit, where the document cannot be read again — and the
+    /// task exports off the committing thread. Held for the conversation's
+    /// life: dropped with it, the senders close and the task ends.
     fn start_persisting(&mut self) {
         let Some(dir) = self.dir.clone() else {
             return;
@@ -863,27 +863,27 @@ impl Conversation {
         crate::platform::rt::spawn(async move {
             let mut dirty = false;
             let mut written: Option<Instant> = None;
+            let mut immediate: Option<Instant> = None;
             let mut flushes: Vec<tokio::sync::oneshot::Sender<()>> = Vec::new();
             loop {
-                let due = dirty
-                    .then(|| {
-                        written
-                            .map(|at| at + SNAPSHOT_WINDOW)
-                            .unwrap_or_else(Instant::now)
-                    })
-                    .filter(|_| flushes.is_empty());
+                let due = (dirty && flushes.is_empty()).then(|| {
+                    let windowed = written.map_or_else(Instant::now, |at| at + SNAPSHOT_WINDOW);
+                    immediate.map_or(windowed, |at| (at + SNAPSHOT_WINDOW / 4).min(windowed))
+                });
                 let write_now = tokio::select! {
                     msg = rx.recv() => match msg {
                         Some(first) => {
-                            let mut immediate = false;
                             for m in std::iter::once(first).chain(std::iter::from_fn(|| rx.try_recv().ok())) {
                                 match m {
-                                    PersistMsg::Immediate => { dirty = true; immediate = true; }
+                                    PersistMsg::Immediate => {
+                                        dirty = true;
+                                        immediate.get_or_insert(Instant::now());
+                                    }
                                     PersistMsg::Windowed => dirty = true,
-                                    PersistMsg::Flush(done) => { flushes.push(done); immediate = true; }
+                                    PersistMsg::Flush(done) => flushes.push(done),
                                 }
                             }
-                            immediate || written.is_none_or(|at| at.elapsed() >= SNAPSHOT_WINDOW)
+                            !flushes.is_empty()
                         }
                         None => break,
                     },
@@ -909,6 +909,7 @@ impl Conversation {
                             dirty = true;
                         }
                     }
+                    immediate = None;
                 }
                 for done in flushes.drain(..) {
                     let _ = done.send(());

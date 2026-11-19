@@ -171,7 +171,12 @@ fn unopened() -> ApiError {
 
 /// How long a moved copy waits for the snapshot that carries it: updates that
 /// arrive together — a burst of follow-ups — share one rewrite.
-const KEEP_WINDOW: std::time::Duration = std::time::Duration::from_secs(1);
+const KEEP_WINDOW: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// How far a wait stretches past the first move that opened it. Streaming
+/// pushes each window back as the next token lands, so the cap is what keeps
+/// the disk's copy from lagging a run that never pauses.
+const KEEP_MAX_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// How long the wait stretches once a rewrite took longer than the window it
 /// was for. A conversation of tens of megabytes costs most of a second to
@@ -201,6 +206,9 @@ async fn keep_updates(
     // The agents whose copy the disk's snapshot stands behind, and when
     // their window closes.
     let mut due: HashMap<String, std::time::Instant> = HashMap::new();
+    // The first move of the wait each agent is in: streaming keeps pushing
+    // the window's end back, so this is what holds it to [`KEEP_MAX_WAIT`].
+    let mut first_dirty: HashMap<String, std::time::Instant> = HashMap::new();
     // How long each agent's window is: the window the last rewrite took to
     // keep up with, at least KEEP_WINDOW. A rewrite that outlasts its window
     // is one the next window would arrive in the middle of, so the wait
@@ -222,7 +230,9 @@ async fn keep_updates(
                         .get(&agent)
                         .copied()
                         .unwrap_or(KEEP_WINDOW);
-                    due.entry(agent).or_insert(now + window);
+                    let began = *first_dirty.entry(agent.clone()).or_insert(now);
+                    let deadline = (now + window).min(began + KEEP_MAX_WAIT);
+                    due.insert(agent, deadline);
                 }
             }
             _ = maybe_sleep(earliest), if earliest.is_some() => {
@@ -234,6 +244,7 @@ async fn keep_updates(
                     .collect();
                 for agent in ready {
                     due.remove(&agent);
+                    first_dirty.remove(&agent);
                     // The lock is held for the lookup alone: the document it
                     // hands back is a handle on the same document, and the
                     // export the write needs runs after the lock is given up.
