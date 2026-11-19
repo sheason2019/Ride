@@ -99,6 +99,20 @@ impl Bus {
         self.loader.clone()
     }
 
+    /// Which engine this bus is serving, when one is mounted: the daemon's
+    /// own module, asked by name. `/api/version` reads this — the one place
+    /// that can tell a caller what is actually running, because the table is
+    /// where the swap happened.
+    pub fn running_engine(&self) -> Option<EngineIdentity> {
+        self.table
+            .read()
+            .expect("orchestrator lock")
+            .modules
+            .iter()
+            .find(|entry| entry.manifest.name == crate::bundle::RIDE_STD_NAME)
+            .and_then(|entry| entry.module.engine_identity())
+    }
+
     /// Whether `module` could take `placement` right now, without touching the
     /// table. The async mounts ask this *before* a guest's `init` runs: an
     /// `init` that only leads to "this position is taken" is a probe spent on

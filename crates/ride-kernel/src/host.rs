@@ -1073,7 +1073,9 @@ fn embedded_ride_std_wasm() -> Option<&'static [u8]> {
 /// Where an engine someone installed into `home` lives. It is the same
 /// `code/` directory every installed bundle unpacks into — an engine is an
 /// ordinary code bundle — so installing one writes the file this reads.
-fn installed_ride_std(home: &Path) -> PathBuf {
+/// `pub(crate)` because `/api/version` checks it too: the running source and
+/// this file are the two halves of "did my install take".
+pub(crate) fn installed_ride_std(home: &Path) -> PathBuf {
     home.join("bundles/ride-std/code/ride_std.wasm")
 }
 
@@ -1278,10 +1280,10 @@ fn engine_identity_from_state(state: &[(String, String)]) -> Option<crate::wasm:
     })
 }
 
-/// The `(key, value)` pairs that tell the guest which engine it is, spelled
-/// with the same keys `ride_std::platform::engine` reads. Kept as strings on
-/// purpose: the bag is a list of string pairs, and a typed channel would make
-/// every future field a WIT contract change.
+/// The `(key, value)` pairs that name the engine in the open context, for
+/// `engine_identity_from_state` to read back on the far side of the guest
+/// boundary. Kept as strings on purpose: the bag is a list of string pairs,
+/// and a typed channel would make every future field a WIT contract change.
 fn engine_state(engine: &Engine) -> Vec<(String, String)> {
     vec![
         ("engine.source".to_string(), engine.source.to_string()),
@@ -1472,6 +1474,9 @@ pub async fn serve_orchestrator_http(
     let bound = listener.local_addr()?;
 
     let (alive, stopped) = tokio::sync::watch::channel(());
+    // The bundle door is the kernel's own: its routes ride the same server
+    // and the same auth gate as everything else here.
+    let bundle_routes = crate::bundle::http::routes(orchestrator.clone(), auth.clone());
     let state = ServerState {
         orchestrator,
         stopped: stopped.clone(),
@@ -1484,7 +1489,8 @@ pub async fn serve_orchestrator_http(
         )
         .route("/api/auth/token", axum::routing::post(handle_auth_token))
         .fallback(handle_bus_request)
-        .with_state(state);
+        .with_state(state)
+        .merge(bundle_routes);
     let app = app.layer(axum::middleware::from_fn(
         move |req, next: axum::middleware::Next| {
             let mut stopped = stopped.clone();

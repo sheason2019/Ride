@@ -453,6 +453,15 @@ impl From<&str> for BusError {
 pub trait BusModule: Send + Sync + 'static {
     fn manifest(&self) -> ModuleManifest;
 
+    /// Which engine this instance is, when the module is the daemon's own
+    /// engine: the identity the host prepared it with, carried per instance
+    /// because a swap replaces the engine while the outgoing one drains.
+    /// `None` for every other module — wasm actors answer through their
+    /// bundle context, plain Rust modules are not an engine at all.
+    fn engine_identity(&self) -> Option<EngineIdentity> {
+        None
+    }
+
     fn permissions(&self) -> BundlePermissions {
         BundlePermissions::default()
     }
@@ -666,14 +675,6 @@ pub struct NetworkContext;
 pub struct ModuleInfo {
     pub name: String,
     pub sandbox: String,
-}
-
-/// What a `ride-module-host.bundle` resource answers: the package's name and
-/// the module names mounted on this table when the guest asked.
-#[derive(Clone)]
-pub struct BundleInfo {
-    pub name: String,
-    pub modules: Vec<String>,
 }
 
 /// The answer a listener gets when it calls `next` after its chain returned.
@@ -1171,11 +1172,12 @@ mod bus_view;
 mod host {
     use super::*;
     mod actor;
-    /// The `bundle` resource's host implementation and the five install calls:
-    /// moved here from this file so the frozen file keeps shrinking as the
-    /// install surface grows.
-    #[path = "../../bundle/host_api.rs"]
-    mod bundle_api;
+    /// The `sys` interface's host side: what the guest learns about the
+    /// machine and its connection, plus the module-table resource's empty
+    /// hook impl. Kept out of this file so the frozen file keeps shrinking.
+    /// (`sys_env`, not `sys`: the bindgen module of that name is in scope.)
+    #[path = "sys.rs"]
+    mod sys_env;
     pub use actor::WasmModule;
     pub(super) use actor::placeholder_val;
     pub(crate) use actor::wasm_executor;
@@ -1204,7 +1206,6 @@ mod host {
             with: {
                 "ride:kernel/ride-network-host.context": crate::wasm::NetworkContext,
                 "ride:kernel/ride-module-host.module": crate::wasm::ModuleInfo,
-                "ride:kernel/ride-module-host.bundle": crate::wasm::BundleInfo,
             },
         });
     }

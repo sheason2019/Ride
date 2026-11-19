@@ -2,11 +2,10 @@
 //! through the HTTP surface, watch its channel answer, switch it off and watch
 //! it stop answering, switch it back on, and remove it while its data survives.
 //!
-//! Everything goes through `DaemonClient`, which is what a real client is: the
-//! kernel's axum does not forward `/api/*` to the guest, so a `curl` at the
-//! daemon's port gets a 401 and then a 404 (documented in the P3 design,
-//! §3.1). The client reaches the daemon's own routing through the guest's
-//! `rpc` channel, which is the only path that exists.
+//! Everything goes through `DaemonClient`, which is what a real client is: it
+//! dials the kernel's own `/api/bundles/*` routes with its session cookie, the
+//! same door an authenticated `curl` could use. What the test also pins is the
+//! door's lock — a caller with no session gets `401`, not an answer.
 //!
 //! The bundle under test is a real component (`tests/fixtures/hello-bundle`),
 //! zipped by this test: `bundle.json` plus the wasm.
@@ -78,7 +77,7 @@ fn bundle_zip() -> Vec<u8> {
                 "ride:kernel/ride-network-host@0.1.0",
                 "ride:kernel/ride-module-host@0.1.0",
             ],
-            "listens": [HELLO, "proof", "bundle"],
+            "listens": [HELLO, "proof"],
         }],
     });
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -299,7 +298,7 @@ async fn a_bundle_that_asks_for_a_dangerous_permission_waits_for_approval() {
                     "ride:kernel/ride-network-host@0.1.0",
                     "ride:kernel/ride-module-host@0.1.0",
                 ],
-                "listens": [HELLO, "proof", "bundle"],
+                "listens": [HELLO, "proof"],
             }],
         });
         let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -364,7 +363,7 @@ async fn a_bundle_that_asks_for_a_permission_is_not_mounted_after_a_restart() {
                 "phase": "extension",
                 "wasm": "hello_bundle.wasm",
                 "emits": ["ride:kernel/ride-network-host@0.1.0"],
-                "listens": [HELLO, "proof", "bundle"],
+                "listens": [HELLO, "proof"],
             }],
         });
         let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -402,5 +401,51 @@ async fn a_bundle_that_asks_for_a_permission_is_not_mounted_after_a_restart() {
         bundle_status(&listed, "hello-bundle"),
         Some((false, None)),
         "and it is still listed, so the user can approve it: {listed}"
+    );
+}
+/// The door is locked: the bundle routes are kernel-native HTTP now, so
+/// anyone on the network can *reach* them, which is exactly why nobody gets
+/// an answer without a session. A raw request with no cookie is refused —
+/// for the read as well as the write, because the listing says what the
+/// daemon runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_bundle_surface_refuses_a_caller_without_a_session() {
+    let home = tempfile::tempdir().unwrap();
+    let hosted = start(home.path()).await;
+    let url = format!("http://127.0.0.1:{}", hosted.port);
+    let anonymous = reqwest::Client::new();
+
+    let listed = anonymous
+        .get(format!("{url}/api/bundles"))
+        .send()
+        .await
+        .expect("the request reaches the daemon");
+    assert_eq!(
+        listed.status(),
+        reqwest::StatusCode::UNAUTHORIZED,
+        "a caller with no session gets no listing"
+    );
+
+    let version = anonymous
+        .get(format!("{url}/api/version"))
+        .send()
+        .await
+        .expect("the request reaches the daemon");
+    assert_eq!(
+        version.status(),
+        reqwest::StatusCode::UNAUTHORIZED,
+        "a caller with no session gets no version report"
+    );
+
+    let installed = anonymous
+        .post(format!("{url}/api/bundles/install"))
+        .body(bundle_zip())
+        .send()
+        .await
+        .expect("the request reaches the daemon");
+    assert_eq!(
+        installed.status(),
+        reqwest::StatusCode::UNAUTHORIZED,
+        "a caller with no session installs nothing"
     );
 }

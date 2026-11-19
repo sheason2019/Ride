@@ -21,9 +21,7 @@ use axum::routing::post;
 use futures::Stream;
 use futures::future::BoxFuture;
 use ride_kernel::wasm::ListenerInvocation;
-use ride_kernel::{
-    Bus, BusModule, ModuleManifest, ModulePhase, WasmRuntime,
-};
+use ride_kernel::{Bus, BusModule, ModuleManifest, ModulePhase, WasmRuntime};
 use serde_json::{Value, json};
 
 #[derive(Clone)]
@@ -77,7 +75,8 @@ impl BusModule for PolicyPatch {
                 TURN_PREPARE => {
                     next(&bus, chain).await?;
                     if let Some(mut response) = read_response(&bus, chain) {
-                        if let Some(prompt) = response.get("system_prompt").and_then(Value::as_str) {
+                        if let Some(prompt) = response.get("system_prompt").and_then(Value::as_str)
+                        {
                             let patched = format!("{prompt}[PATCHED_BY_WIT_MODULE]");
                             response["system_prompt"] = Value::String(patched);
                         }
@@ -87,7 +86,9 @@ impl BusModule for PolicyPatch {
                 PROVIDER_REQUEST => {
                     next(&bus, chain).await?;
                     if let Some(mut response) = read_response(&bus, chain) {
-                        if let Some(headers) = response.get_mut("headers").and_then(Value::as_array_mut) {
+                        if let Some(headers) =
+                            response.get_mut("headers").and_then(Value::as_array_mut)
+                        {
                             headers.push(json!(["x-onion", "policy-patch"]));
                         }
                         write(&response);
@@ -96,7 +97,8 @@ impl BusModule for PolicyPatch {
                 TOOL_CATALOG => {
                     next(&bus, chain).await?;
                     if let Some(mut response) = read_response(&bus, chain) {
-                        if let Some(specs) = response.get_mut("specs").and_then(Value::as_array_mut) {
+                        if let Some(specs) = response.get_mut("specs").and_then(Value::as_array_mut)
+                        {
                             specs.push(tool_spec("custom_echo", "Echo from an onion plugin"));
                         }
                         write(&response);
@@ -109,8 +111,14 @@ impl BusModule for PolicyPatch {
                         .chain_value(chain, "frame")
                         .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
                         .unwrap_or(Value::Null);
-                    let arguments = request.get("arguments_json").and_then(Value::as_str).unwrap_or("");
-                    let tool_name = request.get("tool_name").and_then(Value::as_str).unwrap_or("");
+                    let arguments = request
+                        .get("arguments_json")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let tool_name = request
+                        .get("tool_name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
                     let outcome = if arguments.contains("FORBIDDEN") {
                         Some(("blocked by policy-patch", true))
                     } else if tool_name == "custom_echo" {
@@ -155,10 +163,11 @@ fn tool_spec(name: &str, description: &str) -> Value {
 }
 
 fn tool_content(content: &str) -> Value {
-    Value::String(serde_json::to_string(&vec![json!({ "type": "text", "text": content })])
-        .unwrap_or_else(|_| "[]".into()))
+    Value::String(
+        serde_json::to_string(&vec![json!({ "type": "text", "text": content })])
+            .unwrap_or_else(|_| "[]".into()),
+    )
 }
-
 
 async fn chat_completions(
     State(llm): State<MockLlm>,
@@ -440,7 +449,11 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         )
         .await
         .expect("tool execute");
-    assert_eq!(blocked["is_error"], json!(true), "the channel plugin blocks the call: {blocked:?}");
+    assert_eq!(
+        blocked["is_error"],
+        json!(true),
+        "the channel plugin blocks the call: {blocked:?}"
+    );
 
     let echoed: Value = bus
         .slice_call(

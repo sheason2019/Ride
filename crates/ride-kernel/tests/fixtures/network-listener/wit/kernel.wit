@@ -18,13 +18,6 @@ interface sys {
         arch: string,
         machine-code: string,
         connect-id: string,
-        // Where this instance's engine came from, as the kernel that
-        // instantiated it knows it: a guest cannot read its own component, so
-        // "which engine am I running" has to be told. `engine-source` is one of
-        // embedded/installed/override; `engine-path` names the file when there
-        // is one. Empty when nobody named an engine.
-        engine-source: string,
-        engine-path: string,
     }
 
     env: async func() -> sys-env;
@@ -82,19 +75,16 @@ interface ride-network-guest {
     handle: async func(channel: string, ctx: borrow<context>) -> result<_, string>;
 }
 
-/// Host-side handles to the module table. A `module` names one mounted
-/// instance; a `bundle` names the package it arrived in. Both are read-only
-/// in this phase: construction and destruction hooks land with install.
+/// Host-side handle to the module table: a `module` names one mounted
+/// instance, fixed for that instance's whole life. The install surface —
+/// installing, listing, toggling, removing code bundles — is not a guest
+/// call anymore: it is the kernel's own HTTP routes, where the caller is
+/// authenticated instead of assumed.
 interface ride-module-host {
     resource module {
         constructor();
         name: func() -> string;
         sandbox: func() -> string;
-    }
-    resource bundle {
-        constructor();
-        name: func() -> string;
-        modules: func() -> list<string>;
     }
 }
 
@@ -108,9 +98,6 @@ interface ride-module-guest {
     teardown: async func(m: borrow<module>) -> result<_, string>;
 }
 
-/// The hookless fixture's world: the shared kernel-module minus the
-/// lifecycle exports — this guest deliberately implements no hooks, which
-/// is the backward-compatibility case the lifecycle tests pin.
 world kernel-module {
     import types;
     import sys;

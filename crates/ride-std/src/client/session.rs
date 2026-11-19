@@ -235,19 +235,6 @@ impl Session {
         Ok(serde_json::from_value(Self::json_of(status, bytes)?)?)
     }
 
-    /// One request as the daemon sees it, for the calls that have no typed
-    /// slice of their own: the code bundle surface answers JSON the kernel
-    /// wrote, so its shape is the kernel's to define, not this crate's.
-    pub async fn request(
-        &self,
-        method: &str,
-        path: &str,
-        body: Option<Vec<u8>>,
-    ) -> Result<(u16, Vec<u8>), ApiError> {
-        let headers = Self::request_headers();
-        self.raw_request(method, path, &headers, body).await
-    }
-
     pub async fn bytes(&self, path: &str) -> Result<Vec<u8>, ApiError> {
         let (status, bytes) = self.send_authorized("GET", path, None).await?;
         Self::success(status, bytes)

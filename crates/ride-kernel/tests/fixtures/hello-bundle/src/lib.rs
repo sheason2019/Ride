@@ -10,8 +10,6 @@
 //!
 //! * `hello` — writes `who` = identity and `done:<identity>` = "yes".
 //! * `proof` — where `init` and `teardown` leave evidence.
-//! * `bundle` — answers with what a guest sees when it asks the host for the
-//!   bundle list: the install surface exists and this guest can reach it.
 //!
 //! `init` fails when the identity is `fail-init`, which is how a test drives an
 //! upgrade whose replacement refuses to start.
@@ -27,7 +25,7 @@ mod bindings {
 
 use bindings::exports::ride::kernel::ride_module_guest::Guest as LifecycleGuest;
 use bindings::exports::ride::kernel::ride_network_guest::Guest as NetworkGuest;
-use bindings::ride::kernel::ride_module_host::{self, Module};
+use bindings::ride::kernel::ride_module_host::Module;
 use bindings::ride::kernel::ride_network_host::{self, Context};
 
 struct Guest;
@@ -80,15 +78,6 @@ impl NetworkGuest for Guest {
                 ctx.set_value(&format!("done:{id}"), b"yes");
                 Ok(())
             }
-            // Asking the host for the bundle list is the capability this phase
-            // guarantees: a third-party guest reaches the install surface.
-            "bundle" => match ride_module_host::list_bundles() {
-                Ok(list) => {
-                    ctx.set_value("bundles", list.as_bytes());
-                    Ok(())
-                }
-                Err(err) => Err(err.message),
-            },
             other => Err(format!("unknown channel {other}")),
         }
     }

@@ -43,11 +43,6 @@ impl crate::exports::ride::kernel::ride_module_guest::Guest for StdComponent {
         // swap while nothing has been rebuilt yet.
         let config = crate::platform::config::load_config().await?;
         let env = crate::ride::kernel::sys::env().await;
-        // The replacement is a different engine, and this is how it learns
-        // which one it is: the kernel knows, the guest cannot read its own
-        // component. Recorded before the workspace opens so the answer is
-        // right for the instance that ends up serving.
-        crate::server::set_engine(crate::platform::engine::EngineIdentity::from_env(&env));
         crate::server::reopen_workspace(crate::platform::config::WorkspaceOpenInit {
             config: crate::platform::config::DaemonConfig {
                 config,

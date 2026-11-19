@@ -127,14 +127,26 @@ macro_rules! imported_slice {
     };
 }
 
-imported_slice!(prompt_ingest, "ride-std::core::prompt-ingest", PromptIngestContext);
-imported_slice!(turn_prepare, "ride-std::core::turn-prepare", TurnPrepareContext);
+imported_slice!(
+    prompt_ingest,
+    "ride-std::core::prompt-ingest",
+    PromptIngestContext
+);
+imported_slice!(
+    turn_prepare,
+    "ride-std::core::turn-prepare",
+    TurnPrepareContext
+);
 imported_slice!(
     provider_request,
     "ride-std::core::provider-request",
     ProviderRequestContext
 );
-imported_slice!(tool_catalog, "ride-std::core::tool-catalog", ToolCatalogContext);
+imported_slice!(
+    tool_catalog,
+    "ride-std::core::tool-catalog",
+    ToolCatalogContext
+);
 imported_slice!(
     tool_execute_slice,
     "ride-std::core::tool-execute",

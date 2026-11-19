@@ -52,12 +52,6 @@ pub struct BundleReport {
     pub warnings: Vec<String>,
 }
 
-impl BundleReport {
-    pub fn to_json(&self) -> String {
-        serde_json::to_string(self).expect("a bundle report serializes")
-    }
-}
-
 /// The loader a [`crate::wasm::Bus`] carries. It holds what installing needs
 /// that the bus does not: the runtime that compiles, the paths that say where
 /// a bundle lives, and the target deciding which modules belong on this table.

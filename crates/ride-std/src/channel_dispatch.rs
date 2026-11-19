@@ -32,9 +32,7 @@ pub async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String> {
         "ride-std::client::chat" => call(request, crate::client::core_chat).await,
         "ride-std::client::agents" => call(request, crate::client::core_agents).await,
         "ride-std::client::settings" => call(request, crate::client::core_settings).await,
-        "ride-std::core::workspace-open" => {
-            call(request, crate::onion::core_workspace_open).await
-        }
+        "ride-std::core::workspace-open" => call(request, crate::onion::core_workspace_open).await,
         "ride-std::core::prompt-ingest" => call(request, crate::onion::core_prompt_ingest).await,
         "ride-std::core::turn-prepare" => call(request, crate::onion::core_turn_prepare).await,
         "ride-std::core::provider-request" => {
@@ -44,7 +42,12 @@ pub async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String> {
         "ride-std::core::tool-execute" => call(request, crate::onion::core_tool_execute).await,
         other => {
             let err = BusError::new("not_found", format!("no slice channel `{other}`"));
-            ctx.set_value("error", serde_json::to_vec(&err).map_err(|e| e.to_string())?.as_slice());
+            ctx.set_value(
+                "error",
+                serde_json::to_vec(&err)
+                    .map_err(|e| e.to_string())?
+                    .as_slice(),
+            );
             return Ok(());
         }
     };
@@ -53,7 +56,12 @@ pub async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String> {
         Err(err) => {
             // Carry the full BusError (code/status/detail), not just its reason:
             // an auth refusal is a 401, and flattening it to a string loses that.
-            ctx.set_value("error", serde_json::to_vec(&err).map_err(|e| e.to_string())?.as_slice());
+            ctx.set_value(
+                "error",
+                serde_json::to_vec(&err)
+                    .map_err(|e| e.to_string())?
+                    .as_slice(),
+            );
         }
     }
     Ok(())
@@ -80,8 +88,7 @@ where
     let input: C = serde_json::from_slice(&request)
         .map_err(|e| BusError::new("invalid_request", e.to_string()))?;
     let out = core(input).await?;
-    serde_json::to_vec(&out)
-        .map_err(|e| BusError::internal(e.to_string()))
+    serde_json::to_vec(&out).map_err(|e| BusError::internal(e.to_string()))
 }
 
 /// Guest-internal call to a slice: serialize the context into `frame`, run the
@@ -96,8 +103,7 @@ where
     c.set_value("frame", frame.as_slice());
     dispatch(channel, &c).await.map_err(BusError::internal)?;
     if let Some(err) = c.get_value("error") {
-        return serde_json::from_slice(&err)
-            .map_err(|e| BusError::internal(e.to_string()));
+        return serde_json::from_slice(&err).map_err(|e| BusError::internal(e.to_string()));
     }
     let raw = c
         .get_value("response")

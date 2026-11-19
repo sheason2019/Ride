@@ -12,10 +12,11 @@
 # It builds nothing you have not already built; run `cargo build -p ride-cli`
 # and the fixture's own build first (the script says so if they are missing).
 #
-# Everything goes through `ride bundle`, which talks to the daemon the way any
-# client does. Never `curl` the daemon's port: the kernel does not forward
-# `/api/*` to the guest, so a raw request gets 401 and then 404. That is why
-# this script has no HTTP in it.
+# Everything goes through `ride bundle`, which talks to the daemon's own
+# `/api/bundles/*` routes with this home's session cookie. The routes are the
+# kernel's native HTTP and require a session — an anonymous `curl` gets a
+# plain 401 — and the CLI is what mints that session, so this script has no
+# raw HTTP in it.
 
 set -eu
 
@@ -99,7 +100,7 @@ manifest = {
             "ride:kernel/ride-network-host@0.1.0",
             "ride:kernel/ride-module-host@0.1.0",
         ],
-        "listens": ["hello", "proof", "bundle"],
+        "listens": ["hello", "proof"],
     }],
 }
 with zipfile.ZipFile(out, "w") as z:

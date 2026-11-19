@@ -407,6 +407,14 @@ impl BusModule for WasmModule {
         self.manifest.clone()
     }
 
+    /// Which engine this instance is: the identity the host prepared it with.
+    /// A swap puts a different engine on the table while this one drains, and
+    /// both must answer with what they are, which is why it rides the
+    /// instance instead of being looked up again.
+    fn engine_identity(&self) -> Option<crate::wasm::EngineIdentity> {
+        self.bundle_ctx.engine.clone()
+    }
+
     fn permissions(&self) -> BundlePermissions {
         self.bundle_ctx.permissions.clone()
     }

@@ -15,18 +15,20 @@
 //!   upgrade-vs-install, and the mount that only happens once the declared
 //!   dangerous permissions are approved.
 //!
-//! The mount surface itself (`ride-module-host`'s five calls) is
-//! `bundle/host_api.rs`, which `wasm.rs` includes with `#[path]` so it lands
-//! inside the `host` module that owns `HostState`; its driver here is the
-//! [`ModuleLoader`] the host puts on the [`Bus`] at boot.
+//! The mount surface itself (`ride-module-host`'s `module` resource) is
+//! `wasm/host/sys.rs`, which `wasm.rs` includes so it lands inside the `host`
+//! module that owns `HostState`. The door a client knocks on — install,
+//! list, toggle, remove, and `/api/version` — is [`http`], the kernel's own
+//! Axum routes; its driver here is the [`ModuleLoader`] the host puts on the
+//! [`Bus`] at boot.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use crate::host::RidePaths;
-use crate::wasm::{BundlePermissions, Bus, DangerousPermission, ModuleTarget, WasmRuntime};
+use crate::wasm::{BundlePermissions, DangerousPermission, ModuleTarget, WasmRuntime};
 
 mod archive;
+pub(crate) mod http;
 mod install;
 mod state;
 
@@ -161,15 +163,6 @@ impl LoaderContext {
             target,
         }
     }
-}
-
-/// What a bus without an install surface says. A `Bus` built by hand (a test,
-/// a client-side orchestrator) has no disk to install onto.
-pub(crate) const NO_LOADER: &str = "this bus cannot install bundles: it was built without a loader";
-
-/// A `Bus` whose install surface is live, or a reason it is not.
-pub(crate) fn loader_of(bus: &Bus) -> Result<Arc<ModuleLoader>, String> {
-    bus.loader().ok_or_else(|| NO_LOADER.to_string())
 }
 
 #[cfg(test)]

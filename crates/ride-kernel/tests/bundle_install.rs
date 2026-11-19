@@ -28,7 +28,7 @@ use ride_kernel::{
 const HELLO: &str = "hello";
 const MODULE_HOST: &str = "ride:kernel/ride-module-host@0.1.0";
 /// The fixture imports both host interfaces — `ride-network-host` to answer a
-/// channel at all, `ride-module-host` to ask the install surface for the list.
+/// channel at all, `ride-module-host` for the lifecycle hooks' `module` handle.
 const NETWORK_HOST: &str = "ride:kernel/ride-network-host@0.1.0";
 
 /// The fixture's built artifact, compiled on first use when stale or missing.
@@ -81,7 +81,7 @@ fn manifest(version: &str, extra_permissions: &[DangerousPermission]) -> String 
             "phase": "extension",
             "wasm": "hello_bundle.wasm",
             "emits": [NETWORK_HOST, MODULE_HOST],
-            "listens": [HELLO, "proof", "bundle"],
+            "listens": [HELLO, "proof"],
         }],
     })
     .to_string()
@@ -648,26 +648,6 @@ async fn the_daemons_own_bundle_is_installed_but_may_not_be_switched_off() {
         .await
         .expect_err("the engine may not be removed");
     assert!(err.contains("may not be"), "{err}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_guest_reaches_the_install_surface() {
-    // The capability this phase guarantees: a third-party bundle can call the
-    // install surface. No caller check is done — that is the design (ride-std's
-    // implementation is replaceable), and this is its positive evidence: the
-    // fixture asks for the bundle list from inside its own `init`.
-    let harness = Harness::new();
-    harness
-        .install(&bundle_zip("0.1.0", &[]), &[])
-        .await
-        .expect("install succeeds");
-    let kv = harness
-        .bus
-        .deliver("bundle", "peer", String::new())
-        .await
-        .expect("the guest answers with what the host said");
-    let listed = text(kv.get("bundles").cloned());
-    assert!(listed.contains("hello-bundle"), "{listed}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

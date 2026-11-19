@@ -122,9 +122,7 @@ impl BundleState {
             format!("{}: {err}", path.display())
         })
     }
-
 }
-
 
 fn timestamp() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
@@ -174,5 +172,4 @@ mod tests {
         assert!(err.contains("state format 99"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
-
 }

@@ -9,20 +9,18 @@
 
 pub mod agents;
 pub mod bundles;
-pub mod code_bundles;
 pub mod media;
 pub mod prompts;
 pub mod response;
 pub mod tools;
-pub mod version;
 
 pub use crate::platform::config::{DaemonConfig, WorkspaceOpenInit};
 
+use crate::BusError;
 use crate::machine::dispatch::{self, Attachment, Machines, serve_own_client};
 use crate::ride::std::context::WorkspaceOpenContext;
 use crate::server::response::{ServeError, ServerResponse};
 use crate::workspace::Ride;
-use crate::BusError;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use std::collections::HashMap;
@@ -43,19 +41,6 @@ impl Drop for HostedDaemonState {
 
 static STATE: LazyLock<RwLock<Option<Arc<HostedDaemonState>>>> =
     LazyLock::new(|| RwLock::new(None));
-
-/// Which engine this instance runs, as the kernel named it when it opened the
-/// workspace. `None` for an instance nobody told — a client, or a test that
-/// never went through a daemon boot.
-static ENGINE: LazyLock<RwLock<Option<crate::platform::engine::EngineIdentity>>> =
-    LazyLock::new(|| RwLock::new(None));
-
-/// Record which engine this instance is. Called on the two ways in — a first
-/// `workspace-open` and a replacement's `init` — because a swap is exactly the
-/// case where the identity changes under a running daemon.
-pub(crate) fn set_engine(identity: Option<crate::platform::engine::EngineIdentity>) {
-    *ENGINE.write().unwrap_or_else(|e| e.into_inner()) = identity;
-}
 
 /// A lifecycle `init` is rebuilding this instance's workspace: it is a
 /// replacement under probe, and the instance it replaces may still be
@@ -81,9 +66,6 @@ fn daemon_state() -> Result<Arc<HostedDaemonState>, BusError> {
 pub async fn open_workspace(ctx: &WorkspaceOpenContext) -> Result<(), BusError> {
     let config =
         serde_json::from_str(&ctx.config_json).map_err(|err| BusError::invalid(err.to_string()))?;
-    set_engine(crate::platform::engine::EngineIdentity::from_env(
-        &crate::ride::kernel::sys::env().await,
-    ));
     open_workspace_inner(WorkspaceOpenInit {
         config,
         bundle_host_dir: std::path::PathBuf::from(&ctx.bundle_host_dir),
@@ -325,19 +307,6 @@ async fn dispatch_http(req: &HttpRequest) -> ServerResponse {
         ("POST", "/api/config/reload") => agents::handle_reload(ws).await,
         ("POST", "/api/agents") => agents::handle_create(ws, &body).await,
         ("POST", "/api/bundles/import") => bundles::handle_import_bundle(ws, body).await,
-        ("GET", "/api/version") => version::handle_version().await,
-        ("GET", path) if code_bundles::path_of(path) == "/api/bundles" => {
-            code_bundles::handle_list_bundles().await
-        }
-        ("POST", path) if code_bundles::path_of(path) == "/api/bundles/install" => {
-            let approve = code_bundles::approve_param(code_bundles::query_of(path));
-            code_bundles::handle_install_bundle(
-                ws,
-                code_bundles::InstallBody::sniff(body),
-                &approve,
-            )
-            .await
-        }
         _ => {
             if let Some(rest) = path.strip_prefix("/api/agents/") {
                 if let Some(id) = rest.strip_suffix("/self")
@@ -357,24 +326,6 @@ async fn dispatch_http(req: &HttpRequest) -> ServerResponse {
                     }
                 } else {
                     return ServerResponse::text(404, "not found");
-                }
-            } else if let Some(rest) = code_bundles::path_of(path).strip_prefix("/api/bundles/") {
-                // `{name}` alone, `{name}/enable`, `{name}/disable`; `install`
-                // was matched above, so it cannot arrive here.
-                let query = code_bundles::query_of(path);
-                match rest.split_once('/') {
-                    None if method == "DELETE" => {
-                        let name = percent_decode(rest);
-                        code_bundles::handle_remove_bundle(&name, code_bundles::purge_param(query))
-                            .await
-                    }
-                    Some((name, "enable")) if method == "POST" => {
-                        code_bundles::handle_set_enabled(&percent_decode(name), true).await
-                    }
-                    Some((name, "disable")) if method == "POST" => {
-                        code_bundles::handle_set_enabled(&percent_decode(name), false).await
-                    }
-                    _ => return ServerResponse::text(404, "not found"),
                 }
             } else if let Some(rest) = path.strip_prefix("/api/media/")
                 && let Some((ctx_enc, rel_enc)) = rest.split_once('/')
