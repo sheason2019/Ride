@@ -17,9 +17,6 @@ pub(super) fn parse(frames: &[String]) -> Result<Vec<PromptDelta>, ProviderError
     parse_frames::<Chunk>(frames)
 }
 
-pub(super) fn step(
-    calls: &mut ToolCalls,
-    data: &str,
-) -> Result<Option<Vec<PromptDelta>>, ProviderError> {
+pub(super) fn step(calls: &mut ToolCalls, data: &str) -> Result<super::Step, ProviderError> {
     parse_frame::<Chunk>(calls, data)
 }

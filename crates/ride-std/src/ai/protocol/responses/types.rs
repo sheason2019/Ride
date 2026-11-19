@@ -321,6 +321,12 @@ pub(super) enum Event {
 }
 
 impl StreamEvent for Event {
+    /// `Completed` and `Incomplete` carry the reply's last increments: they
+    /// both yield and end the stream.
+    fn is_done(&self) -> bool {
+        matches!(self, Event::Completed { .. } | Event::Incomplete { .. })
+    }
+
     fn deltas(self, calls: &mut ToolCalls) -> Result<Vec<PromptDelta>, ProviderError> {
         Ok(match self {
             Event::ItemAdded {

@@ -373,6 +373,7 @@ pub(super) enum Event {
         delta: MessageDelta,
         usage: Option<WireUsage>,
     },
+    MessageStop,
     Error {
         error: ApiError,
     },
@@ -381,6 +382,10 @@ pub(super) enum Event {
 }
 
 impl StreamEvent for Event {
+    fn is_done(&self) -> bool {
+        matches!(self, Event::MessageStop)
+    }
+
     fn deltas(self, calls: &mut ToolCalls) -> Result<Vec<PromptDelta>, ProviderError> {
         Ok(match self {
             Event::MessageStart { message } => vec![PromptDelta::Usage(message.usage.into())],
@@ -417,9 +422,10 @@ impl StreamEvent for Event {
                 .chain(delta.stop_reason.map(|r| PromptDelta::Finish(r.into())))
                 .collect(),
             Event::Error { error } => return Err(error.into()),
-            Event::ContentBlockStart { .. } | Event::ContentBlockDelta { .. } | Event::Other => {
-                vec![]
-            }
+            Event::ContentBlockStart { .. }
+            | Event::ContentBlockDelta { .. }
+            | Event::MessageStop
+            | Event::Other => vec![],
         })
     }
 }

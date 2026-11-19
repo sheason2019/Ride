@@ -80,14 +80,14 @@ impl ProviderModule for AiProvider {
                 let data = data.map_err(|e| -> Box<dyn Error + Send + Sync> {
                     Box::new(ProviderError::Transport(e))
                 })?;
-                match protocol.step_frame(&mut calls, &data) {
-                    Ok(Some(deltas)) => {
-                        for delta in deltas {
-                            yield delta;
-                        }
-                    }
-                    Ok(None) => break,
-                    Err(err) => Err(Box::new(err) as Box<dyn Error + Send + Sync>)?,
+                let step = protocol.step_frame(&mut calls, &data)?;
+                for delta in step.deltas {
+                    yield delta;
+                }
+                // The protocol said its goodbye: stop reading. The frames a
+                // dead connection would never bring are not worth waiting for.
+                if step.done {
+                    break;
                 }
             }
             for delta in calls.stop_all() {

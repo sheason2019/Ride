@@ -9,10 +9,23 @@ use serde_json::Value;
 use bytes::Bytes;
 use futures::StreamExt;
 use futures::stream::BoxStream;
+use std::time::Duration;
 use wit_bindgen::rt::async_support::{FutureReader, FutureWriter, StreamResult};
 
 use crate::wasi::http::client;
-use crate::wasi::http::types::{ErrorCode, Fields, Method, Request, Response, Scheme};
+use crate::wasi::http::types::{
+    ErrorCode, Fields, Method, Request, RequestOptions, Response, Scheme,
+};
+
+/// How long any request may take to connect: a server that never accepts is
+/// found out, not waited on.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a plain request may wait between the bytes of its body.
+const BODY_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a reply stream may wait for its first frame and between frames:
+/// a reasoning model thinks for minutes before its first word, and once a
+/// stream is flowing it moves at the server's pace.
+const STREAM_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Payload sent to the native HTTP client for one SSE request.
 #[derive(Debug, Clone)]
@@ -133,6 +146,67 @@ fn error(code: ErrorCode) -> String {
     format!("{code:?}")
 }
 
+/// The timeouts a request carries, in the nanoseconds the wire takes. Left
+/// unset, the host's own defaults are ten minutes each — and its TLS
+/// handshake has no bound at all — so an endpoint that never answers would
+/// hold the store forever.
+fn request_options(
+    first_byte: Duration,
+    between_bytes: Duration,
+) -> Result<RequestOptions, String> {
+    let nanos = |timeout: Duration| u64::try_from(timeout.as_nanos()).unwrap_or(u64::MAX);
+    let options = RequestOptions::new();
+    options
+        .set_connect_timeout(Some(nanos(CONNECT_TIMEOUT)))
+        .map_err(|err| format!("request options: {err:?}"))?;
+    options
+        .set_first_byte_timeout(Some(nanos(first_byte)))
+        .map_err(|err| format!("request options: {err:?}"))?;
+    options
+        .set_between_bytes_timeout(Some(nanos(between_bytes)))
+        .map_err(|err| format!("request options: {err:?}"))?;
+    Ok(options)
+}
+
+/// Ends a response body whose reader has seen the stream drop: acknowledges
+/// the read, then hears the trailers out. A read timeout or a reset
+/// connection is reported on the trailers, not as the dropped stream —
+/// dropping them unread turns a dead reply into a normal end.
+async fn finish_body(
+    res_tx: FutureWriter<Result<(), ErrorCode>>,
+    resp_trailers_rx: FutureReader<Result<Option<Fields>, ErrorCode>>,
+    transmitted: FutureReader<Result<(), ErrorCode>>,
+) -> Result<(), String> {
+    let _ = res_tx.write(Ok(())).await;
+    let result = resp_trailers_rx.await;
+    drop(transmitted);
+    match result {
+        Ok(_) => Ok(()),
+        Err(code) => Err(error(code)),
+    }
+}
+
+/// One response read to the end of its body: its status, and the bytes it
+/// carried — with what the trailers say about how the read went.
+async fn read_body(
+    response: Response,
+    transmitted: FutureReader<Result<(), ErrorCode>>,
+) -> Result<(u16, Vec<u8>), String> {
+    let status = response.get_status_code();
+    let (res_tx, res_rx) = crate::wit_future::new::<Result<(), ErrorCode>>(|| Ok(()));
+    let (mut body_rx, resp_trailers_rx) = Response::consume_body(response, res_rx);
+    let mut body = Vec::new();
+    loop {
+        let (result, chunk) = body_rx.read(Vec::with_capacity(16384)).await;
+        body.extend_from_slice(&chunk);
+        if matches!(result, StreamResult::Dropped) {
+            break;
+        }
+    }
+    finish_body(res_tx, resp_trailers_rx, transmitted).await?;
+    Ok((status, body))
+}
+
 /// Performs one request and returns its status, headers, and complete body.
 pub async fn request(
     name: &str,
@@ -173,29 +247,21 @@ pub async fn request(
             (None, trailers_rx)
         }
     };
-    let (mut request, transmitted) = Request::new(fields, body_rx, trailers_rx, None);
+    let (mut request, transmitted) = Request::new(
+        fields,
+        body_rx,
+        trailers_rx,
+        Some(request_options(BODY_TIMEOUT, BODY_TIMEOUT)?),
+    );
     configure(&mut request, &url, name)?;
     let response = client::send(request).await.map_err(error)?;
-    let status = response.get_status_code();
     let out_headers = response
         .get_headers()
         .copy_all()
         .into_iter()
         .map(|(name, value)| (name, String::from_utf8_lossy(&value).into_owned()))
         .collect();
-    let (res_tx, res_rx) = crate::wit_future::new::<Result<(), ErrorCode>>(|| Ok(()));
-    let (mut body_rx, resp_trailers_rx) = Response::consume_body(response, res_rx);
-    let mut body = Vec::new();
-    loop {
-        let (result, chunk) = body_rx.read(Vec::with_capacity(16384)).await;
-        body.extend_from_slice(&chunk);
-        if matches!(result, StreamResult::Dropped) {
-            break;
-        }
-    }
-    let _ = res_tx.write(Ok(())).await;
-    drop(resp_trailers_rx);
-    drop(transmitted);
+    let (status, body) = read_body(response, transmitted).await?;
     Ok((status, out_headers, body))
 }
 
@@ -211,7 +277,9 @@ pub async fn post_stream(
     let fields = fields(&headers)?;
     let (mut body_tx, body_rx) = crate::wit_stream::new::<u8>();
     let (trailers_tx, trailers_rx) = trailers();
-    let (mut request, transmitted) = Request::new(fields, Some(body_rx), trailers_rx, None);
+    let options = request_options(BODY_TIMEOUT, BODY_TIMEOUT)?;
+    let (mut request, transmitted) =
+        Request::new(fields, Some(body_rx), trailers_rx, Some(options));
     configure(&mut request, &url, "POST")?;
     crate::platform::rt::spawn(async move {
         while let Some(Ok(chunk)) = chunks.next().await {
@@ -226,21 +294,7 @@ pub async fn post_stream(
         let _ = trailers_tx.write(Ok(None)).await;
     });
     let response = client::send(request).await.map_err(error)?;
-    let status = response.get_status_code();
-    let (res_tx, res_rx) = crate::wit_future::new::<Result<(), ErrorCode>>(|| Ok(()));
-    let (mut body_rx, resp_trailers_rx) = Response::consume_body(response, res_rx);
-    let mut body = Vec::new();
-    loop {
-        let (result, chunk) = body_rx.read(Vec::with_capacity(16384)).await;
-        body.extend_from_slice(&chunk);
-        if matches!(result, StreamResult::Dropped) {
-            break;
-        }
-    }
-    let _ = res_tx.write(Ok(())).await;
-    drop(resp_trailers_rx);
-    drop(transmitted);
-    Ok((status, body))
+    read_body(response, transmitted).await
 }
 
 /// Streams SSE `data:` payloads from one provider request.
@@ -259,7 +313,9 @@ pub fn sse_stream(req: HttpSseRequest) -> BoxStream<'static, Result<String, Stri
         let fields = fields(&headers)?;
         let (mut body_tx, body_rx) = crate::wit_stream::new::<u8>();
         let (trailers_tx, trailers_rx) = trailers();
-        let (mut request, transmitted) = Request::new(fields, Some(body_rx), trailers_rx, None);
+        let options = request_options(STREAM_TIMEOUT, STREAM_TIMEOUT)?;
+        let (mut request, transmitted) =
+            Request::new(fields, Some(body_rx), trailers_rx, Some(options));
         configure(&mut request, &url, "POST")?;
         crate::platform::rt::spawn(async move {
             let _ = body_tx.write_all(body).await;
@@ -308,9 +364,7 @@ pub fn sse_stream(req: HttpSseRequest) -> BoxStream<'static, Result<String, Stri
                     break;
                 }
             }
-            let _ = res_tx.write(Ok(())).await;
-            drop(resp_trailers_rx);
-            drop(transmitted);
+            finish_body(res_tx, resp_trailers_rx, transmitted).await?;
             if let Some(data) = sse_data(&pending) {
                 yield data;
             }

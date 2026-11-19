@@ -1348,16 +1348,39 @@ mod host {
             // even when the guest only reads the response body.
             Box::new(async move {
                 use http_body_util::BodyExt;
-                let (response, io) =
-                    wasmtime_wasi_http::default_send_request(request, options).await?;
-                Ok((
-                    response.map(BodyExt::boxed_unsync),
-                    Box::new(io)
-                        as Box<
-                            dyn std::future::Future<Output = Result<(), wasmtime_wasi_http::Error>>
-                                + Send,
-                        >,
-                ))
+                // Its client bounds a send only through the request options,
+                // and its TLS handshake reads none of them: a connect that
+                // hangs would hold the store forever. A send is over once the
+                // first body byte lands, so connect and first byte bound it
+                // together.
+                let sent = options.unwrap_or_default();
+                let outer = sent
+                    .connect_timeout
+                    .unwrap_or(std::time::Duration::from_secs(30))
+                    .saturating_add(
+                        sent.first_byte_timeout
+                            .unwrap_or(std::time::Duration::from_secs(120)),
+                    );
+                let sent = match tokio::time::timeout(
+                    outer,
+                    wasmtime_wasi_http::default_send_request(request, Some(sent)),
+                )
+                .await
+                {
+                    Ok(sent) => sent,
+                    Err(_) => Err(wasmtime_wasi_http::Error::ConnectionTimeout),
+                };
+                sent.map(|(response, io)| {
+                    (
+                        response.map(BodyExt::boxed_unsync),
+                        Box::new(io)
+                            as Box<
+                                dyn std::future::Future<
+                                        Output = Result<(), wasmtime_wasi_http::Error>,
+                                    > + Send,
+                            >,
+                    )
+                })
             })
         }
     }

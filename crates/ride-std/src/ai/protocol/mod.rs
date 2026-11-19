@@ -61,13 +61,9 @@ impl Protocol {
         }
     }
 
-    /// Parses one SSE `data` frame into [`PromptDelta`]s, returning `Ok(None)`
-    /// when the stream end sentinel (`[DONE]`) is reached.
-    pub fn step_frame(
-        &self,
-        calls: &mut ToolCalls,
-        data: &str,
-    ) -> Result<Option<Vec<PromptDelta>>, ProviderError> {
+    /// Parses one SSE `data` frame into a [`Step`]: the [`PromptDelta`]s it
+    /// produced, and whether the protocol ends the stream with this frame.
+    pub fn step_frame(&self, calls: &mut ToolCalls, data: &str) -> Result<Step, ProviderError> {
         match self.endpoint.api_type {
             ApiType::OpenAiChatComplete => openai::step(calls, data),
             ApiType::OpenAiResponses => responses::step(calls, data),
@@ -85,15 +81,34 @@ impl Protocol {
     }
 }
 
+/// One step of a reply stream: the frame's [`PromptDelta`]s, and whether the
+/// protocol ends the stream here. A stream that said its goodbye ends when the
+/// protocol does — waiting for the transport's EOF turns a finished answer
+/// into a hang.
+#[derive(Debug)]
+pub struct Step {
+    /// The increments of the answer this frame carries.
+    pub deltas: Vec<PromptDelta>,
+    /// Whether the protocol ends the stream with this frame.
+    pub done: bool,
+}
+
 pub(super) fn parse_frame<E: StreamEvent>(
     calls: &mut ToolCalls,
     data: &str,
-) -> Result<Option<Vec<PromptDelta>>, ProviderError> {
+) -> Result<Step, ProviderError> {
     if Some(data) == E::DONE {
-        return Ok(None);
+        return Ok(Step {
+            deltas: Vec::new(),
+            done: true,
+        });
     }
-    let deltas = serde_json::from_str::<E>(data)?.deltas(calls)?;
-    Ok(Some(deltas))
+    let event = serde_json::from_str::<E>(data)?;
+    let done = event.is_done();
+    Ok(Step {
+        deltas: event.deltas(calls)?,
+        done,
+    })
 }
 
 pub(super) fn parse_frames<E: StreamEvent>(
@@ -102,10 +117,11 @@ pub(super) fn parse_frames<E: StreamEvent>(
     let mut calls = ToolCalls::default();
     let mut deltas = Vec::new();
     for data in frames {
-        let Some(more) = parse_frame::<E>(&mut calls, data)? else {
+        let step = parse_frame::<E>(&mut calls, data)?;
+        deltas.extend(step.deltas);
+        if step.done {
             break;
-        };
-        deltas.extend(more);
+        }
     }
     deltas.extend(calls.stop_all());
     Ok(deltas)
@@ -134,6 +150,13 @@ fn image_url(source: &ImageSource) -> String {
 pub(super) trait StreamEvent: DeserializeOwned + Send {
     /// The payload that ends the stream, for protocols that send one.
     const DONE: Option<&'static str> = None;
+
+    /// Whether this event ends the stream at the protocol level, before the
+    /// transport does. A reply that said its goodbye ends the read here: the
+    /// frames after it would never come.
+    fn is_done(&self) -> bool {
+        false
+    }
 
     /// The increments of the answer this event carries. `calls` holds the tool
     /// calls the reply has open.
@@ -203,5 +226,73 @@ impl OpenCall {
             name: self.name,
             input,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::FinishReason;
+
+    fn protocol(api_type: ApiType) -> Protocol {
+        Protocol::new(&ProviderConfig {
+            api_type,
+            base_url: String::new(),
+            api_key: String::new(),
+            auth_style: crate::ai::config::AuthStyle::default(),
+        })
+    }
+
+    /// A protocol's goodbye ends the stream: `message_stop` is done even
+    /// though the connection has no EOF to offer, and `parse_frames` reads
+    /// nothing past it.
+    #[test]
+    fn anthropic_message_stop_ends_the_stream() {
+        let protocol = protocol(ApiType::AnthropicMessages);
+        let delta =
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}"#;
+        let mut calls = ToolCalls::default();
+        let step = protocol
+            .step_frame(&mut calls, delta)
+            .expect("a delta steps");
+        assert_eq!(step.deltas, vec![PromptDelta::Text("hi".into())]);
+        assert!(!step.done);
+        let stop = protocol
+            .step_frame(&mut calls, r#"{"type":"message_stop"}"#)
+            .expect("the goodbye steps");
+        assert!(stop.done, "message_stop ends the stream at the protocol");
+        assert!(stop.deltas.is_empty());
+        let frames = protocol
+            .parse_frames(&[
+                delta.to_string(),
+                r#"{"type":"message_stop"}"#.into(),
+                delta.to_string(),
+            ])
+            .expect("frames parse");
+        assert_eq!(
+            frames,
+            vec![PromptDelta::Text("hi".into())],
+            "nothing is read past the goodbye"
+        );
+    }
+
+    /// `response.completed` carries the reply's closing increments — its usage
+    /// and why it ended — and ends the stream in the same frame.
+    #[test]
+    fn responses_completed_yields_deltas_and_ends_the_stream() {
+        let protocol = protocol(ApiType::OpenAiResponses);
+        let mut calls = ToolCalls::default();
+        let step = protocol
+            .step_frame(
+                &mut calls,
+                r#"{"type":"response.completed","response":{"usage":{"input_tokens":3,"output_tokens":4},"output":[]}}"#,
+            )
+            .expect("completed steps");
+        assert!(step.done, "completed ends the stream at the protocol");
+        assert!(
+            step.deltas
+                .contains(&PromptDelta::Finish(FinishReason::Stop)),
+            "the closing frame still yields what it carries"
+        );
     }
 }

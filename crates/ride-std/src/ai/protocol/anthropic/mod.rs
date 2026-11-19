@@ -32,9 +32,6 @@ pub(super) fn parse(frames: &[String]) -> Result<Vec<PromptDelta>, ProviderError
     parse_frames::<Event>(frames)
 }
 
-pub(super) fn step(
-    calls: &mut ToolCalls,
-    data: &str,
-) -> Result<Option<Vec<PromptDelta>>, ProviderError> {
+pub(super) fn step(calls: &mut ToolCalls, data: &str) -> Result<super::Step, ProviderError> {
     parse_frame::<Event>(calls, data)
 }
