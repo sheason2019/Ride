@@ -120,47 +120,23 @@ fn outcome_error(message: String) -> (String, bool) {
 }
 
 macro_rules! imported_slice {
-    ($fn:ident, $module:ident, $context:ty, $core:ident) => {
+    ($fn:ident, $channel:literal, $context:ty) => {
         pub async fn $fn(ctx: $context) -> Result<$context, BusError> {
-            #[cfg(target_arch = "wasm32")]
-            {
-                crate::ride::std::$module::handle(ctx).await
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                $core(ctx).await
-            }
+            crate::channel_dispatch::guest_call($channel, ctx).await
         }
     };
 }
 
-imported_slice!(
-    prompt_ingest,
-    prompt_ingest,
-    PromptIngestContext,
-    core_prompt_ingest
-);
-imported_slice!(
-    turn_prepare,
-    turn_prepare,
-    TurnPrepareContext,
-    core_turn_prepare
-);
+imported_slice!(prompt_ingest, "ride-std::core::prompt-ingest", PromptIngestContext);
+imported_slice!(turn_prepare, "ride-std::core::turn-prepare", TurnPrepareContext);
 imported_slice!(
     provider_request,
-    provider_request,
-    ProviderRequestContext,
-    core_provider_request
+    "ride-std::core::provider-request",
+    ProviderRequestContext
 );
-imported_slice!(
-    tool_catalog,
-    tool_catalog,
-    ToolCatalogContext,
-    core_tool_catalog
-);
+imported_slice!(tool_catalog, "ride-std::core::tool-catalog", ToolCatalogContext);
 imported_slice!(
     tool_execute_slice,
-    tool_execute,
-    ToolExecuteContext,
-    core_tool_execute
+    "ride-std::core::tool-execute",
+    ToolExecuteContext
 );

@@ -37,8 +37,6 @@ pub mod view {
 
 pub use wasm::{
     Bundle, BundleContext, BundleManifest, BundlePermissions, Bus, BusError, BusModule,
-    DangerousPermission, ModuleManifest, ModulePhase, ModuleTarget, OnionFunction, OnionInterface,
-    OnionInvocation, OnionSchema, Orchestrator, PROTOCOL_VERSION, Placement, Val, WIT_DEFINITION,
-    WasmModule, WasmRuntime, bindings, json_to_val, val_into_serde, val_to_json,
-    wit_interface_matches,
+    DangerousPermission, ModuleManifest, ModulePhase, ModuleTarget, Orchestrator, PROTOCOL_VERSION,
+    Placement, Val, WIT_DEFINITION, WasmModule, WasmRuntime, bindings, wit_interface_matches,
 };

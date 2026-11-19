@@ -14,8 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use tokio::sync::mpsc::UnboundedSender;
 pub use wasmtime::component::Val;
-use wasmtime::component::types::{ComponentInstance, ComponentItem};
-use wasmtime::component::{Component, ComponentExportIndex, Resource, Type};
+use wasmtime::component::{ComponentExportIndex, Resource};
 
 pub use bindings::ride::kernel::{process, sys};
 pub(crate) use host::ChannelConsumer;
@@ -297,164 +296,6 @@ fn parse_wit_version(version: &str) -> Option<(u64, u64, u64)> {
     Some((major, minor, patch))
 }
 
-fn contains_handle_type(ty: &Type) -> bool {
-    match ty {
-        Type::Own(_) | Type::Borrow(_) | Type::Future(_) | Type::Stream(_) | Type::ErrorContext => {
-            true
-        }
-        Type::List(list) => contains_handle_type(&list.ty()),
-        Type::Map(map) => contains_handle_type(&map.key()) || contains_handle_type(&map.value()),
-        Type::Record(record) => record.fields().any(|field| contains_handle_type(&field.ty)),
-        Type::Tuple(tuple) => tuple.types().any(|ty| contains_handle_type(&ty)),
-        Type::Variant(variant) => variant
-            .cases()
-            .any(|case| case.ty.is_some_and(|ty| contains_handle_type(&ty))),
-        Type::Option(option) => contains_handle_type(&option.ty()),
-        Type::Result(result) => {
-            result.ok().is_some_and(|ty| contains_handle_type(&ty))
-                || result.err().is_some_and(|ty| contains_handle_type(&ty))
-        }
-        Type::FixedLengthList(list) => contains_handle_type(&list.ty()),
-        _ => false,
-    }
-}
-
-fn onion_interface(
-    component: &Component,
-    engine: &wasmtime::Engine,
-    name: &str,
-    instance: &ComponentInstance,
-    imports_same_iface: bool,
-    with_export_indices: bool,
-) -> Result<OnionInterface, String> {
-    let interface_index = if with_export_indices {
-        component.get_export_index(None, name)
-    } else {
-        None
-    };
-    let mut functions = Vec::new();
-    for (func_name, export) in instance.exports(engine) {
-        let ComponentItem::ComponentFunc(func) = export.ty else {
-            continue;
-        };
-        let export_index = if with_export_indices {
-            component
-                .get_export_index(interface_index.as_ref(), func_name)
-                .ok_or_else(|| format!("onion `{name}/{func_name}` is not a component export"))?
-                .into()
-        } else {
-            None
-        };
-        functions.push(OnionFunction {
-            name: func_name.to_string(),
-            params: func.params().map(|(_, ty)| ty).collect(),
-            results: func.results().collect(),
-            is_async: func.async_(),
-            imports_same_iface,
-            export_index,
-        });
-    }
-    Ok(OnionInterface {
-        name: name.to_string(),
-        functions,
-    })
-}
-
-fn host_import(iface: &str) -> bool {
-    iface.starts_with("ride:kernel/")
-}
-
-fn interface_has_handle(engine: &wasmtime::Engine, instance: &ComponentInstance) -> bool {
-    instance.exports(engine).any(|(_, export)| {
-        let ComponentItem::ComponentFunc(func) = export.ty else {
-            return false;
-        };
-        func.params().any(|(_, ty)| contains_handle_type(&ty))
-            || func.results().any(|ty| contains_handle_type(&ty))
-    })
-}
-
-fn onion_schema(
-    component: &Component,
-    engine: &wasmtime::Engine,
-    manifest: &ModuleManifest,
-) -> Result<OnionSchema, String> {
-    let comp_ty = component.component_type();
-    let mut schema = OnionSchema::default();
-    for (name, item) in comp_ty.imports(engine) {
-        if name.starts_with("wasi:") {
-            continue;
-        }
-        let ComponentItem::ComponentInstance(instance) = item.ty else {
-            continue;
-        };
-        let is_types_only = instance
-            .exports(engine)
-            .all(|(_, export)| matches!(export.ty, ComponentItem::Type(_)));
-        if is_types_only {
-            schema.type_imports.push(name.to_string());
-            continue;
-        }
-        let declared = manifest
-            .emits
-            .iter()
-            .any(|event| wit_interface_matches(event, name));
-        if !declared {
-            return Err(format!(
-                "module `{}` imports WIT interface `{name}` without declaring it in `emits`",
-                manifest.name
-            ));
-        }
-        if host_import(name) {
-            continue;
-        }
-        let also_exported = comp_ty.exports(engine).any(|(export_name, export)| {
-            wit_interface_matches(export_name, name)
-                && matches!(export.ty, ComponentItem::ComponentInstance(_))
-        });
-        schema.imports.push(onion_interface(
-            component,
-            engine,
-            name,
-            &instance,
-            also_exported,
-            false,
-        )?);
-    }
-    for declared in &manifest.accepts {
-        let found = comp_ty
-            .exports(engine)
-            .find(|(name, item)| {
-                wit_interface_matches(declared, name)
-                    && matches!(item.ty, ComponentItem::ComponentInstance(_))
-            })
-            .map(|(name, item)| (name.to_string(), item.ty));
-        let Some((export_name, ComponentItem::ComponentInstance(instance))) = found else {
-            return Err(format!(
-                "module `{}` declares WIT interface `{declared}` in `accepts` but does not export it",
-                manifest.name
-            ));
-        };
-        if interface_has_handle(engine, &instance) {
-            schema.stream_exports.push(export_name);
-            continue;
-        }
-        let imports_same_iface = schema
-            .imports
-            .iter()
-            .any(|import| wit_interface_matches(&import.name, &export_name));
-        schema.exports.push(onion_interface(
-            component,
-            engine,
-            &export_name,
-            &instance,
-            imports_same_iface,
-            true,
-        )?);
-    }
-    Ok(schema)
-}
-
 /// Where a bundle's modules run and what they may reach.
 #[derive(Debug, Clone)]
 pub struct BundleContext {
@@ -608,90 +449,12 @@ impl From<&str> for BusError {
     }
 }
 
-/// One function in a strongly-typed WIT event interface.
-#[derive(Debug, Clone)]
-pub struct OnionFunction {
-    pub name: String,
-    pub params: Vec<Type>,
-    pub results: Vec<Type>,
-    pub is_async: bool,
-    pub imports_same_iface: bool,
-    pub export_index: Option<ComponentExportIndex>,
-}
-
-/// One strongly-typed WIT event interface imported or exported by a module.
-#[derive(Debug, Clone)]
-pub struct OnionInterface {
-    pub name: String,
-    pub functions: Vec<OnionFunction>,
-}
-
-/// The strongly-typed event surface of one module.
-#[derive(Debug, Clone, Default)]
-pub struct OnionSchema {
-    pub imports: Vec<OnionInterface>,
-    pub exports: Vec<OnionInterface>,
-    /// Pure type-definition WIT interfaces imported for nominal type sharing.
-    pub type_imports: Vec<String>,
-    /// Interfaces exported with stream/future/resource handles.
-    pub stream_exports: Vec<String>,
-}
-
-impl OnionSchema {
-    pub fn import(&self, iface: &str, func: &str) -> Option<&OnionFunction> {
-        self.imports
-            .iter()
-            .find(|entry| wit_interface_matches(&entry.name, iface))
-            .and_then(|entry| {
-                entry
-                    .functions
-                    .iter()
-                    .find(|function| function.name == func)
-            })
-    }
-
-    pub fn export(&self, iface: &str, func: &str) -> Option<&OnionFunction> {
-        self.exports
-            .iter()
-            .find(|entry| wit_interface_matches(&entry.name, iface))
-            .and_then(|entry| {
-                entry
-                    .functions
-                    .iter()
-                    .find(|function| function.name == func)
-            })
-    }
-}
-
-/// One dynamic event call handed to a listener module.
-#[derive(Clone)]
-pub struct OnionInvocation {
-    pub iface: String,
-    pub func: String,
-    pub params: Vec<Val>,
-    pub chain_id: u64,
-    pub next_step: usize,
-}
-
 /// The unified declarative module interface for strongly-typed WIT exports.
 pub trait BusModule: Send + Sync + 'static {
     fn manifest(&self) -> ModuleManifest;
 
     fn permissions(&self) -> BundlePermissions {
         BundlePermissions::default()
-    }
-
-    fn onion_schema(&self) -> OnionSchema {
-        OnionSchema::default()
-    }
-
-    fn invoke_onion(
-        &self,
-        bus: &Bus,
-        invocation: OnionInvocation,
-    ) -> BoxFuture<'_, Result<Vec<Val>, BusError>> {
-        let _ = (bus, invocation);
-        Box::pin(async { Err(BusError::internal("module does not export onion functions")) })
     }
 
     /// Call this module's `handle(channel, ctx)` listener entry point.
@@ -825,7 +588,6 @@ struct ModuleEntry {
     manifest: ModuleManifest,
     permissions: BundlePermissions,
     order: usize,
-    schema: OnionSchema,
 }
 
 /// A module name mid-`init` or mid-drain: while it is in this set the host
@@ -837,31 +599,10 @@ enum Lifecycle {
     Draining,
 }
 
-#[derive(Clone)]
-struct OnionStep {
-    module: Arc<dyn BusModule>,
-    iface: String,
-    func: String,
-    params: Vec<Type>,
-    results: Vec<Type>,
-    phase: ModulePhase,
-    order: usize,
-}
-
-#[derive(Clone)]
-struct ActiveOnionChain {
-    iface: String,
-    func: String,
-    results: Vec<Type>,
-    steps: Arc<[OnionStep]>,
-}
-
 #[derive(Default)]
 pub(crate) struct RoutingTable {
     target: ModuleTarget,
     modules: Vec<ModuleEntry>,
-    active_onions: HashMap<u64, ActiveOnionChain>,
-    next_onion_id: u64,
     /// The next stable onion position. Mounts take one, swaps keep theirs,
     /// removals leave a hole: positions are never renumbered.
     next_order: usize,
@@ -1171,14 +912,12 @@ impl Orchestrator {
         if manifest.target != self.target() {
             return Ok(());
         }
-        let schema = module.onion_schema();
         let mut table = self.table.write().expect("orchestrator lock");
         place(
             &mut table,
             &self.middlewares,
             module,
             manifest,
-            schema,
             Placement::Fresh,
         )
         .map(drop)
@@ -1227,136 +966,6 @@ impl Orchestrator {
     }
 }
 
-fn validate_onion_declarations(
-    manifest: &ModuleManifest,
-    schema: &OnionSchema,
-) -> Result<(), String> {
-    for declared in &manifest.emits {
-        if host_import(declared) {
-            continue;
-        }
-        if !schema
-            .imports
-            .iter()
-            .any(|interface| wit_interface_matches(declared, &interface.name))
-        {
-            return Err(format!(
-                "module `{}` declares `{declared}` in `emits` but does not import it",
-                manifest.name
-            ));
-        }
-    }
-    for declared in &manifest.accepts {
-        let exported = schema
-            .exports
-            .iter()
-            .any(|interface| wit_interface_matches(declared, &interface.name))
-            || schema
-                .stream_exports
-                .iter()
-                .any(|interface| wit_interface_matches(declared, interface));
-        if !exported {
-            return Err(format!(
-                "module `{}` declares `{declared}` in `accepts` but does not export it",
-                manifest.name
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn check_onion_compatibility(
-    module_name: &str,
-    schema: &OnionSchema,
-    existing: &ModuleEntry,
-) -> Result<(), String> {
-    for left in schema.imports.iter().chain(&schema.exports) {
-        for right in existing
-            .schema
-            .imports
-            .iter()
-            .chain(&existing.schema.exports)
-        {
-            if !wit_interface_matches(&left.name, &right.name) {
-                continue;
-            }
-            for left_func in &left.functions {
-                let Some(right_func) = right
-                    .functions
-                    .iter()
-                    .find(|function| function.name == left_func.name)
-                else {
-                    continue;
-                };
-                if left_func.params.is_empty() && left_func.results.is_empty() {
-                    continue;
-                }
-                if right_func.params.is_empty() && right_func.results.is_empty() {
-                    continue;
-                }
-                if left_func.params != right_func.params || left_func.results != right_func.results
-                {
-                    return Err(format!(
-                        "module `{module_name}` onion `{}`/`{}` does not match module `{}`",
-                        left.name, left_func.name, existing.manifest.name
-                    ));
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-/// One `iface/func` may have only one core answering it; interceptors and
-/// extensions can stack. A swap of the same name never reaches this check.
-fn check_single_core(
-    module_name: &str,
-    schema: &OnionSchema,
-    existing: &ModuleEntry,
-) -> Result<(), String> {
-    for left in &schema.exports {
-        for right in &existing.schema.exports {
-            if !wit_interface_matches(&left.name, &right.name) {
-                continue;
-            }
-            for function in &left.functions {
-                if right
-                    .functions
-                    .iter()
-                    .any(|other| other.name == function.name)
-                {
-                    return Err(format!(
-                        "module `{module_name}` exports core `{}/{}` already served by core `{}`",
-                        left.name, function.name, existing.manifest.name
-                    ));
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Everything a candidate module must satisfy against the mounted table:
-/// no name collision, compatible onion signatures, and at most one core
-/// answering any one `iface/func`.
-fn check_table_fit(
-    table: &RoutingTable,
-    name: &str,
-    schema: &OnionSchema,
-    phase: ModulePhase,
-) -> Result<(), String> {
-    for existing in &table.modules {
-        if existing.manifest.name == name {
-            return Err(format!("module `{name}` is already mounted"));
-        }
-        check_onion_compatibility(name, schema, existing)?;
-        if phase == ModulePhase::Core && existing.manifest.phase == ModulePhase::Core {
-            check_single_core(name, schema, existing)?;
-        }
-    }
-    Ok(())
-}
-
 fn phase_rank(phase: ModulePhase) -> u8 {
     match phase {
         ModulePhase::Intercept => 0,
@@ -1365,286 +974,7 @@ fn phase_rank(phase: ModulePhase) -> u8 {
     }
 }
 
-/// Encode JSON without a WIT type, for a chain made only of native modules.
-fn plain_json_to_val(value: &serde_json::Value) -> Val {
-    match value {
-        serde_json::Value::Null => Val::Option(None),
-        serde_json::Value::Bool(value) => Val::Bool(*value),
-        serde_json::Value::Number(value) => value
-            .as_u64()
-            .map(Val::U64)
-            .or_else(|| value.as_i64().map(Val::S64))
-            .unwrap_or_else(|| Val::Float64(value.as_f64().unwrap_or_default())),
-        serde_json::Value::String(value) => Val::String(value.clone()),
-        serde_json::Value::Array(values) => {
-            Val::List(values.iter().map(plain_json_to_val).collect())
-        }
-        serde_json::Value::Object(fields) => Val::Record(
-            fields
-                .iter()
-                .map(|(name, value)| (name.replace('_', "-"), plain_json_to_val(value)))
-                .collect(),
-        ),
-    }
-}
-
-/// Encode one JSON value against the WIT type it stands for.
-pub fn json_to_val(ty: &Type, value: &serde_json::Value) -> Result<Val, BusError> {
-    Ok(match ty {
-        Type::Bool => Val::Bool(value.as_bool().unwrap_or(false)),
-        Type::S8 => Val::S8(value.as_i64().unwrap_or_default() as i8),
-        Type::U8 => Val::U8(value.as_u64().unwrap_or_default() as u8),
-        Type::S16 => Val::S16(value.as_i64().unwrap_or_default() as i16),
-        Type::U16 => Val::U16(value.as_u64().unwrap_or_default() as u16),
-        Type::S32 => Val::S32(value.as_i64().unwrap_or_default() as i32),
-        Type::U32 => Val::U32(value.as_u64().unwrap_or_default() as u32),
-        Type::S64 => Val::S64(value.as_i64().unwrap_or_default()),
-        Type::U64 => Val::U64(value.as_u64().unwrap_or_default()),
-        Type::Float32 => Val::Float32(value.as_f64().unwrap_or_default() as f32),
-        Type::Float64 => Val::Float64(value.as_f64().unwrap_or_default()),
-        Type::Char => Val::Char(
-            value
-                .as_str()
-                .and_then(|text| text.chars().next())
-                .unwrap_or('\0'),
-        ),
-        Type::String => Val::String(value.as_str().unwrap_or_default().into()),
-        Type::Option(option) => match value {
-            serde_json::Value::Null => Val::Option(None),
-            value => Val::Option(Some(Box::new(json_to_val(&option.ty(), value)?))),
-        },
-        Type::List(list) => Val::List(
-            value
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|item| json_to_val(&list.ty(), item))
-                .collect::<Result<_, _>>()?,
-        ),
-        Type::Tuple(tuple) => {
-            let values = value.as_array();
-            Val::Tuple(
-                tuple
-                    .types()
-                    .enumerate()
-                    .map(
-                        |(index, ty)| match values.and_then(|values| values.get(index)) {
-                            Some(value) => json_to_val(&ty, value),
-                            None => Ok(host::placeholder_val(&ty)),
-                        },
-                    )
-                    .collect::<Result<_, _>>()?,
-            )
-        }
-        Type::Record(record) => {
-            let object = value.as_object();
-            Val::Record(
-                record
-                    .fields()
-                    .map(|field| {
-                        let value = object.and_then(|object| {
-                            object
-                                .get(field.name)
-                                .or_else(|| object.get(&field.name.replace('-', "_")))
-                        });
-                        let value = match value {
-                            Some(value) => json_to_val(&field.ty, value)?,
-                            None => host::placeholder_val(&field.ty),
-                        };
-                        Ok((field.name.to_string(), value))
-                    })
-                    .collect::<Result<_, BusError>>()?,
-            )
-        }
-        Type::Enum(enumeration) => {
-            let text = value.as_str().unwrap_or_default();
-            let case = enumeration
-                .names()
-                .find(|name| *name == text || pascal(name) == text)
-                .unwrap_or_default();
-            Val::Enum(case.into())
-        }
-        Type::Variant(variant) => {
-            if let Some(text) = value.as_str() {
-                let case = variant
-                    .cases()
-                    .find(|case| case.name == text || pascal(case.name) == text)
-                    .ok_or_else(|| BusError::invalid(format!("unknown variant case `{text}`")))?;
-                Val::Variant(case.name.into(), None)
-            } else {
-                let (key, payload) = value
-                    .as_object()
-                    .and_then(|object| object.iter().next())
-                    .ok_or_else(|| BusError::invalid("a variant needs one case"))?;
-                let case = variant
-                    .cases()
-                    .find(|case| case.name == key || pascal(case.name) == *key)
-                    .ok_or_else(|| BusError::invalid(format!("unknown variant case `{key}`")))?;
-                let payload = match case.ty {
-                    Some(ty) => Some(Box::new(json_to_val(&ty, payload)?)),
-                    None => None,
-                };
-                Val::Variant(case.name.into(), payload)
-            }
-        }
-        Type::Flags(_) => Val::Flags(
-            value
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|flag| flag.as_str().map(str::to_string))
-                .collect(),
-        ),
-        Type::Map(map) => Val::Map(
-            value
-                .as_object()
-                .into_iter()
-                .flatten()
-                .map(|(key, value)| {
-                    Ok((
-                        json_to_val(&map.key(), &serde_json::Value::String(key.clone()))?,
-                        json_to_val(&map.value(), value)?,
-                    ))
-                })
-                .collect::<Result<_, BusError>>()?,
-        ),
-        _ => host::placeholder_val(ty),
-    })
-}
-
-/// Decode a WIT value into the Rust shape generated for the same contract.
-pub fn val_into_serde<T: serde::de::DeserializeOwned>(value: Val) -> Result<T, BusError> {
-    serde_json::from_value(val_to_json(value)).map_err(|err| BusError::internal(err.to_string()))
-}
-
-/// Decode a WIT value into JSON, the inverse of [`json_to_val`].
-pub fn val_to_json(value: Val) -> serde_json::Value {
-    match value {
-        Val::Bool(value) => serde_json::Value::Bool(value),
-        Val::S8(value) => value.into(),
-        Val::U8(value) => value.into(),
-        Val::S16(value) => value.into(),
-        Val::U16(value) => value.into(),
-        Val::S32(value) => value.into(),
-        Val::U32(value) => value.into(),
-        Val::S64(value) => value.into(),
-        Val::U64(value) => value.into(),
-        Val::Float32(value) => value.into(),
-        Val::Float64(value) => value.into(),
-        Val::Char(value) => serde_json::Value::String(value.to_string()),
-        Val::String(value) => serde_json::Value::String(value),
-        Val::List(values) | Val::Tuple(values) | Val::FixedLengthList(values) => {
-            serde_json::Value::Array(values.into_iter().map(val_to_json).collect())
-        }
-        Val::Map(entries) => serde_json::Value::Object(
-            entries
-                .into_iter()
-                .filter_map(|(key, value)| match key {
-                    Val::String(key) => Some((key, val_to_json(value))),
-                    _ => None,
-                })
-                .collect(),
-        ),
-        Val::Record(fields) => serde_json::Value::Object(
-            fields
-                .into_iter()
-                .map(|(name, value)| (name.replace('-', "_"), val_to_json(value)))
-                .collect(),
-        ),
-        Val::Variant(name, payload) => match payload {
-            Some(payload) => {
-                let mut object = serde_json::Map::new();
-                object.insert(pascal(&name), val_to_json(*payload));
-                serde_json::Value::Object(object)
-            }
-            None => serde_json::Value::String(pascal(&name)),
-        },
-        Val::Enum(name) => serde_json::Value::String(pascal(&name)),
-        Val::Option(value) => value.map_or(serde_json::Value::Null, |value| val_to_json(*value)),
-        Val::Result(Ok(value)) => {
-            value.map_or(serde_json::Value::Null, |value| val_to_json(*value))
-        }
-        Val::Result(Err(_)) => serde_json::Value::Null,
-        Val::Flags(names) => {
-            serde_json::Value::Array(names.into_iter().map(serde_json::Value::String).collect())
-        }
-        Val::Resource(_) | Val::Future(_) | Val::Stream(_) | Val::ErrorContext(_) => {
-            serde_json::Value::Null
-        }
-    }
-}
-
-fn pascal(name: &str) -> String {
-    name.split(['-', '_'])
-        .filter(|part| !part.is_empty())
-        .map(|part| {
-            let mut chars = part.chars();
-            match chars.next() {
-                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-                None => String::new(),
-            }
-        })
-        .collect()
-}
-
-fn bus_error_from_val(value: Val) -> BusError {
-    let Val::Record(fields) = value else {
-        return BusError::internal("the onion returned an invalid error");
-    };
-    let field = |name: &str| {
-        fields
-            .iter()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value)
-    };
-    let string = |name: &str| match field(name) {
-        Some(Val::String(text)) => text.clone(),
-        _ => String::new(),
-    };
-    let status = match field("status") {
-        Some(Val::Option(Some(value))) => match value.as_ref() {
-            Val::U16(status) => Some(*status),
-            _ => None,
-        },
-        _ => None,
-    };
-    let detail = match field("detail") {
-        Some(Val::Option(Some(value))) => match value.as_ref() {
-            Val::String(detail) => Some(detail.clone()),
-            _ => None,
-        },
-        _ => None,
-    };
-    BusError {
-        code: string("code"),
-        message: string("message"),
-        status,
-        detail,
-    }
-}
-
-fn unhandled_onion(chain: &ActiveOnionChain) -> Result<Vec<Val>, BusError> {
-    if let [Type::Result(result)] = chain.results.as_slice()
-        && result.err().is_some_and(|err| matches!(err, Type::String))
-    {
-        return Ok(vec![Val::Result(Err(Some(Box::new(Val::String(
-            format!("no module handles `{}`/`{}`", chain.iface, chain.func),
-        )))))]);
-    }
-    Err(BusError::not_found(format!(
-        "{}/{}",
-        chain.iface, chain.func
-    )))
-}
-
 impl Bus {
-    /// Whether a middleware is mounted: the typed fast path is only safe
-    /// while none is. The count moves with mounts and retirements, so a
-    /// swapped-out interceptor gives the fast path back.
-    pub fn has_middlewares(&self) -> bool {
-        self.middlewares.load(Ordering::Acquire) > 0
-    }
-
     fn upgrade(&self) -> Result<Arc<RwLock<RoutingTable>>, BusError> {
         Ok(Arc::clone(&self.table))
     }
@@ -1681,10 +1011,47 @@ impl Bus {
         out.map(|()| bytes)
     }
 
+    /// Call a guest slice by channel: serialize the request into the frame,
+    /// deliver it, and decode the listener's `response` write-back.
+    pub async fn slice_call<Req, Resp>(&self, channel: &str, req: &Req) -> Result<Resp, BusError>
+    where
+        Req: serde::Serialize,
+        Resp: serde::de::DeserializeOwned,
+    {
+        let frame = serde_json::to_vec(req).map_err(|e| BusError::internal(e.to_string()))?;
+        let frame = String::from_utf8(frame).map_err(|e| BusError::internal(e.to_string()))?;
+        let kv = self
+            .deliver(channel, "peer", frame)
+            .await
+            .map_err(BusError::internal)?;
+        if let Some(err) = kv.get("error") {
+            let decoded: BusError =
+                serde_json::from_slice(err).map_err(|e| BusError::internal(e.to_string()))?;
+            return Err(decoded);
+        }
+        let raw = kv
+            .get("response")
+            .ok_or_else(|| BusError::internal(format!("channel `{channel}` wrote no response")))?;
+        serde_json::from_slice(raw).map_err(|e| BusError::internal(e.to_string()))
+    }
+
     /// What a chain holds under `key`: how a native listener reads the bytes a
     /// guest wrote before entering it.
     pub fn chain_value(&self, chain: u64, key: &str) -> Option<Vec<u8>> {
         self.network.get(chain, key)
+    }
+
+    /// Write a value into a live chain. A native listener uses this to hand a
+    /// (possibly rewritten) `response` back to the emitter, the same way a
+    /// guest listener does through its borrowed context.
+    pub fn set_chain_value(&self, chain: u64, key: &str, value: impl Into<Vec<u8>>) {
+        self.network.set(chain, key.to_string(), value.into());
+    }
+
+    /// Where a live chain stands: the step a native listener's `next` resumes
+    /// at, after the listener that is currently running.
+    pub fn chain_cursor(&self, chain: u64) -> Result<usize, BusError> {
+        self.network.cursor(chain)
     }
 
     /// The socket hub an upgraded connection registered on, for the transport
@@ -1705,37 +1072,6 @@ impl Bus {
             .modules
             .iter()
             .any(|entry| entry.manifest.name == caller && entry.permissions.allows(permission))
-    }
-
-    fn onion_steps(&self, iface: &str, func: &str) -> Result<Vec<OnionStep>, BusError> {
-        let table = self.upgrade()?;
-        let table = table.read().expect("orchestrator lock");
-        let mut steps = Vec::new();
-        for entry in &table.modules {
-            for interface in &entry.schema.exports {
-                if !wit_interface_matches(&interface.name, iface) {
-                    continue;
-                }
-                let Some(function) = interface
-                    .functions
-                    .iter()
-                    .find(|function| function.name == func)
-                else {
-                    continue;
-                };
-                steps.push(OnionStep {
-                    module: entry.module.clone(),
-                    iface: interface.name.clone(),
-                    func: function.name.clone(),
-                    params: function.params.clone(),
-                    results: function.results.clone(),
-                    phase: entry.manifest.phase,
-                    order: entry.order,
-                });
-            }
-        }
-        steps.sort_by_key(|step| (phase_rank(step.phase), step.order));
-        Ok(steps)
     }
 
     /// The modules that declared `channel` in `listens`, in the onion's own
@@ -1784,96 +1120,6 @@ impl Bus {
         self.network
             .begin(chain_id, channel, steps)
             .map_err(|err| err.message)
-    }
-
-    pub async fn call_onion(
-        &self,
-        iface: &str,
-        func: &str,
-        params: Vec<Val>,
-    ) -> Result<Vec<Val>, BusError> {
-        let steps = self.onion_steps(iface, func)?;
-        if steps.is_empty() {
-            return Err(BusError::not_found(format!("{iface}/{func}")));
-        }
-        let results = steps[0].results.clone();
-        let chain_id = {
-            let table = self.upgrade()?;
-            let mut table = table.write().expect("orchestrator lock");
-            table.next_onion_id += 1;
-            let chain_id = table.next_onion_id;
-            table.active_onions.insert(
-                chain_id,
-                ActiveOnionChain {
-                    iface: iface.to_string(),
-                    func: func.to_string(),
-                    results,
-                    steps: steps.into(),
-                },
-            );
-            chain_id
-        };
-        let out = self.continue_onion(chain_id, 0, params).await;
-        if let Ok(table) = self.upgrade() {
-            table
-                .write()
-                .expect("orchestrator lock")
-                .active_onions
-                .remove(&chain_id);
-        }
-        out
-    }
-
-    pub async fn continue_onion(
-        &self,
-        chain_id: u64,
-        start_step: usize,
-        params: Vec<Val>,
-    ) -> Result<Vec<Val>, BusError> {
-        let chain = {
-            let table = self.upgrade()?;
-            let table = table.read().expect("orchestrator lock");
-            table.active_onions.get(&chain_id).cloned()
-        };
-        let Some(chain) = chain else {
-            return Err(BusError::internal("no active onion chain"));
-        };
-        let Some(step) = chain.steps.get(start_step).cloned() else {
-            return unhandled_onion(&chain);
-        };
-        step.module
-            .invoke_onion(
-                self,
-                OnionInvocation {
-                    iface: step.iface,
-                    func: step.func,
-                    params,
-                    chain_id,
-                    next_step: start_step + 1,
-                },
-            )
-            .await
-    }
-
-    /// Call one `handle(ctx)` slice, encoding and decoding the whole context.
-    pub async fn call_slice<Ctx>(&self, iface: &str, ctx: &Ctx) -> Result<Ctx, BusError>
-    where
-        Ctx: serde::Serialize + serde::de::DeserializeOwned,
-    {
-        let steps = self.onion_steps(iface, "handle")?;
-        let json = serde_json::to_value(ctx).map_err(|err| BusError::internal(err.to_string()))?;
-        let value = match steps.iter().find_map(|step| step.params.first()) {
-            Some(ty) => json_to_val(ty, &json)?,
-            None => plain_json_to_val(&json),
-        };
-        let out = self.call_onion(iface, "handle", vec![value]).await?;
-        match out.into_iter().next() {
-            Some(Val::Result(Ok(Some(context)))) => serde_json::from_value(val_to_json(*context))
-                .map_err(|err| BusError::internal(err.to_string())),
-            Some(Val::Result(Err(Some(error)))) => Err(bus_error_from_val(*error)),
-            Some(Val::Result(Err(None))) => Err(BusError::internal("no error was named")),
-            _ => Err(BusError::internal("the onion returned no context")),
-        }
     }
 
     fn modules(&self) -> Result<Vec<Arc<dyn BusModule>>, BusError> {
@@ -1980,32 +1226,11 @@ mod host {
         table: ResourceTable,
     }
 
-    impl HostState {
-        /// Who answers an import called from inside task group `group`: the
-        /// onion hop that group is in the middle of, when it is in one, and
-        /// the bus the call goes out on.
-        fn onion_target(&self, group: Option<TaskGroupId>) -> (Option<ActiveOnionHop>, Bus) {
-            let hop = group.and_then(|group| {
-                self.onion_hops
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get(&group)
-                    .cloned()
-            });
-            let bus = hop
-                .as_ref()
-                .map_or_else(|| self.bus.clone(), |hop| hop.bus.clone());
-            (hop, bus)
-        }
-    }
-
+    /// The live network chain a task group is inside, so `ctx.next()` can
+    /// resume it. Only the chain id is needed now that typed onion is gone.
     #[derive(Clone)]
     struct ActiveOnionHop {
         chain_id: u64,
-        next_step: usize,
-        iface: String,
-        func: String,
-        bus: Bus,
     }
 
     struct TaskGroupTracker {
@@ -2038,33 +1263,6 @@ mod host {
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&id);
             Ok(())
-        }
-    }
-
-    fn write_onion_results(slots: &mut [Val], values: Vec<Val>) -> wasmtime::Result<()> {
-        if slots.len() != values.len() {
-            return Err(wasmtime::Error::msg("onion result arity mismatch"));
-        }
-        for (slot, value) in slots.iter_mut().zip(values) {
-            *slot = value;
-        }
-        Ok(())
-    }
-
-    async fn dispatch_onion(
-        bus: Bus,
-        iface: String,
-        func: String,
-        params: Vec<Val>,
-        hop: Option<ActiveOnionHop>,
-    ) -> Result<Vec<Val>, BusError> {
-        if let Some(hop) =
-            hop.filter(|hop| wit_interface_matches(&hop.iface, &iface) && hop.func == func)
-        {
-            bus.continue_onion(hop.chain_id, hop.next_step, params)
-                .await
-        } else {
-            bus.call_onion(&iface, &func, params).await
         }
     }
 
@@ -2550,7 +1748,6 @@ mod host {
                     }
                 }
             };
-            let schema = onion_schema(&component, &self.engine, &manifest)?;
             let listener_index = component
                 .get_export_index(None, NETWORK_LISTENER_IFACE)
                 .and_then(|iface| component.get_export_index(Some(&iface), "handle"));
@@ -2567,7 +1764,6 @@ mod host {
                 component,
                 manifest,
                 bundle_ctx,
-                onion_schema: Arc::new(schema),
                 listener_index,
                 init_index,
                 teardown_index,
@@ -2688,7 +1884,6 @@ mod host {
             component: &Component,
             bus: Bus,
             bundle_ctx: &BundleContext,
-            schema: &OnionSchema,
             listener_index: Option<ComponentExportIndex>,
             module_name: &str,
         ) -> Result<(Store<HostState>, Instance), String> {
@@ -2698,71 +1893,6 @@ mod host {
             wasmtime_wasi_http::p3::add_to_linker(&mut linker).map_err(|err| err.to_string())?;
             bindings::KernelModule::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
                 .map_err(|err| err.to_string())?;
-            for type_iface in &schema.type_imports {
-                let _ = linker.instance(type_iface).map_err(|err| err.to_string())?;
-            }
-            for interface in &schema.imports {
-                let mut instance = linker
-                    .instance(&interface.name)
-                    .map_err(|err| err.to_string())?;
-                for function in &interface.functions {
-                    let iface = interface.name.clone();
-                    let func_name = function.name.clone();
-                    if function.is_async {
-                        instance
-                            .func_new_concurrent(
-                                &function.name,
-                                move |accessor, func_ty, params, results| {
-                                    let _ = func_ty;
-                                    let iface = iface.clone();
-                                    let func_name = func_name.clone();
-                                    let params = params.to_vec();
-                                    let (hop, bus) = accessor.with(|mut access| {
-                                        let state = access.get();
-                                        let group = *state
-                                            .group_tracker
-                                            .lock()
-                                            .unwrap_or_else(|e| e.into_inner());
-                                        state.onion_target(group)
-                                    });
-                                    Box::pin(async move {
-                                        let out =
-                                            dispatch_onion(bus, iface, func_name, params, hop)
-                                                .await
-                                                .map_err(|err| wasmtime::Error::msg(err.message))?;
-                                        write_onion_results(results, out)
-                                    })
-                                },
-                            )
-                            .map_err(|err| err.to_string())?;
-                    } else {
-                        instance
-                            .func_new_async(
-                                &function.name,
-                                move |store, func_ty, params, results| {
-                                    let _ = func_ty;
-                                    let iface = iface.clone();
-                                    let func_name = func_name.clone();
-                                    let params = params.to_vec();
-                                    let group = *store
-                                        .data()
-                                        .group_tracker
-                                        .lock()
-                                        .unwrap_or_else(|e| e.into_inner());
-                                    let (hop, bus) = store.data().onion_target(group);
-                                    Box::new(async move {
-                                        let out =
-                                            dispatch_onion(bus, iface, func_name, params, hop)
-                                                .await
-                                                .map_err(|err| wasmtime::Error::msg(err.message))?;
-                                        write_onion_results(results, out)
-                                    })
-                                },
-                            )
-                            .map_err(|err| err.to_string())?;
-                    }
-                }
-            }
             let tracker = Arc::new(std::sync::Mutex::new(None));
             let onion_hops = Arc::new(std::sync::Mutex::new(HashMap::new()));
             let mut store = Store::new(
@@ -2797,7 +1927,6 @@ mod host {
         runtime: &'a WasmRuntime,
         component: &'a Component,
         bundle_ctx: &'a BundleContext,
-        onion_schema: &'a OnionSchema,
         bus: &'a Bus,
     }
 
@@ -2820,7 +1949,6 @@ mod host {
                 probe.component,
                 probe.bus.clone(),
                 probe.bundle_ctx,
-                probe.onion_schema,
                 None,
                 "ride-std-tests",
             )
@@ -2914,15 +2042,13 @@ mod host {
 
         let component = module.component.clone();
         let bundle_ctx = module.bundle_ctx.clone();
-        let onion_schema = module.onion_schema.clone();
-        // Register the harness module so its onion imports (tool-catalog, ...)
-        // route back to its own exports, exactly as the production host does.
+        // Register the harness module so its network channels route back to its
+        // own listeners, exactly as the production host does.
         let bus = Orchestrator::new().with_module(module).bus();
         let probe = TestProbe {
             runtime: &runtime,
             component: &component,
             bundle_ctx: &bundle_ctx,
-            onion_schema: &onion_schema,
             bus: &bus,
         };
         let counted = invoke_test_export(&probe, &iface, "count", vec![]).await?;
@@ -2992,258 +2118,6 @@ mod tests {
         assert!(!ui.contains("package ride:kernel"));
     }
 
-    const TEST_IFACE: &str = "test:onion/calc@0.1.0";
-
-    #[derive(Clone)]
-    enum TestBehavior {
-        Echo,
-        AddThenNext(u64, u64),
-        ShortCircuit(Val),
-        Reenter,
-        Rpc,
-    }
-
-    struct TestOnionModule {
-        name: &'static str,
-        phase: ModulePhase,
-        imports_same_iface: bool,
-        behavior: TestBehavior,
-        calls: Arc<Mutex<Vec<String>>>,
-        schema_override: Option<OnionSchema>,
-    }
-
-    fn test_onion_schema(
-        imports_same_iface: bool,
-        params: Vec<Type>,
-        results: Vec<Type>,
-    ) -> OnionSchema {
-        let function = OnionFunction {
-            name: "compute".into(),
-            params,
-            results,
-            is_async: false,
-            imports_same_iface,
-            export_index: None,
-        };
-        let interface = OnionInterface {
-            name: TEST_IFACE.into(),
-            functions: vec![function],
-        };
-        OnionSchema {
-            imports: imports_same_iface
-                .then(|| interface.clone())
-                .into_iter()
-                .collect(),
-            exports: vec![interface],
-            ..OnionSchema::default()
-        }
-    }
-
-    impl BusModule for TestOnionModule {
-        fn manifest(&self) -> ModuleManifest {
-            let mut manifest = ModuleManifest::new(self.name)
-                .with_phase(self.phase)
-                .with_accept(TEST_IFACE);
-            if self.imports_same_iface {
-                manifest = manifest.with_emit(TEST_IFACE);
-            }
-            manifest
-        }
-
-        fn onion_schema(&self) -> OnionSchema {
-            self.schema_override.clone().unwrap_or_else(|| {
-                test_onion_schema(self.imports_same_iface, vec![Type::String], vec![Type::U64])
-            })
-        }
-
-        fn invoke_onion(
-            &self,
-            bus: &Bus,
-            invocation: OnionInvocation,
-        ) -> BoxFuture<'_, Result<Vec<Val>, BusError>> {
-            self.calls.lock().unwrap().push(self.name.to_string());
-            let behavior = self.behavior.clone();
-            let bus = bus.clone();
-            Box::pin(async move {
-                match behavior {
-                    TestBehavior::Echo => Ok(invocation.params),
-                    TestBehavior::AddThenNext(add, mul) => {
-                        let mut params = invocation.params;
-                        if let Some(Val::U64(n)) = params.first_mut() {
-                            *n += add;
-                        }
-                        let mut out = bus
-                            .continue_onion(invocation.chain_id, invocation.next_step, params)
-                            .await?;
-                        if let Some(Val::U64(n)) = out.first_mut() {
-                            *n *= mul;
-                        }
-                        Ok(out)
-                    }
-                    TestBehavior::ShortCircuit(value) => Ok(vec![value]),
-                    TestBehavior::Reenter => {
-                        if matches!(invocation.params.first(), Some(Val::U64(0))) {
-                            return bus
-                                .call_onion(&invocation.iface, &invocation.func, vec![Val::U64(1)])
-                                .await;
-                        }
-                        Ok(invocation.params)
-                    }
-                    TestBehavior::Rpc => Ok(vec![Val::Bool(true)]),
-                }
-            })
-        }
-    }
-
-    fn test_module(
-        name: &'static str,
-        phase: ModulePhase,
-        imports_same_iface: bool,
-        behavior: TestBehavior,
-        calls: Arc<Mutex<Vec<String>>>,
-    ) -> TestOnionModule {
-        TestOnionModule {
-            name,
-            phase,
-            imports_same_iface,
-            behavior,
-            calls,
-            schema_override: None,
-        }
-    }
-
-    #[tokio::test]
-    async fn koa_around_orders_intercept_extension_core() {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let bus = Orchestrator::new()
-            .with_module(test_module(
-                "intercept",
-                ModulePhase::Intercept,
-                true,
-                TestBehavior::AddThenNext(10, 2),
-                calls.clone(),
-            ))
-            .with_module(test_module(
-                "extension",
-                ModulePhase::Extension,
-                true,
-                TestBehavior::AddThenNext(5, 1),
-                calls.clone(),
-            ))
-            .with_module(test_module(
-                "core",
-                ModulePhase::Core,
-                false,
-                TestBehavior::Echo,
-                calls.clone(),
-            ))
-            .bus();
-        let out = bus
-            .call_onion(TEST_IFACE, "compute", vec![Val::U64(0)])
-            .await
-            .unwrap();
-        assert_eq!(out, vec![Val::U64(30)]);
-        assert_eq!(
-            calls.lock().unwrap().as_slice(),
-            &[
-                "intercept".to_string(),
-                "extension".to_string(),
-                "core".to_string()
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn a_core_module_reenters_the_whole_onion() {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let bus = Orchestrator::new()
-            .with_module(test_module(
-                "intercept",
-                ModulePhase::Intercept,
-                true,
-                TestBehavior::AddThenNext(0, 1),
-                calls.clone(),
-            ))
-            .with_module(test_module(
-                "core",
-                ModulePhase::Core,
-                true,
-                TestBehavior::Reenter,
-                calls.clone(),
-            ))
-            .bus();
-        let out = bus
-            .call_onion(TEST_IFACE, "compute", vec![Val::U64(0)])
-            .await
-            .unwrap();
-        assert_eq!(out, vec![Val::U64(1)]);
-        assert_eq!(
-            calls.lock().unwrap().as_slice(),
-            &[
-                "intercept".to_string(),
-                "core".to_string(),
-                "intercept".to_string(),
-                "core".to_string()
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn a_short_circuit_never_reaches_the_core() {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let bus = Orchestrator::new()
-            .with_module(test_module(
-                "intercept",
-                ModulePhase::Intercept,
-                true,
-                TestBehavior::ShortCircuit(Val::U64(7)),
-                calls.clone(),
-            ))
-            .with_module(test_module(
-                "core",
-                ModulePhase::Core,
-                false,
-                TestBehavior::Echo,
-                calls.clone(),
-            ))
-            .bus();
-        let out = bus
-            .call_onion(TEST_IFACE, "compute", vec![Val::U64(0)])
-            .await
-            .unwrap();
-        assert_eq!(out, vec![Val::U64(7)]);
-        assert_eq!(calls.lock().unwrap().as_slice(), &["intercept".to_string()]);
-    }
-
-    #[tokio::test]
-    async fn arbitrary_function_results_cross_the_onion() {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let bus = Orchestrator::new()
-            .with_module(test_module(
-                "core",
-                ModulePhase::Core,
-                false,
-                TestBehavior::Rpc,
-                calls,
-            ))
-            .bus();
-        let out = bus
-            .call_onion(TEST_IFACE, "compute", vec![Val::String("request".into())])
-            .await
-            .unwrap();
-        assert_eq!(out, vec![Val::Bool(true)]);
-    }
-
-    #[tokio::test]
-    async fn an_unhandled_onion_function_is_not_found() {
-        let err = Orchestrator::new()
-            .bus()
-            .call_onion(TEST_IFACE, "compute", vec![Val::U64(0)])
-            .await
-            .unwrap_err();
-        assert_eq!(err.code, "not_found");
-    }
-
     #[test]
     fn wit_interface_names_match_with_semver_rules() {
         assert!(wit_interface_matches(
@@ -3268,34 +2142,6 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn mounting_rejects_onion_contract_mismatches() {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let first = test_module(
-            "first",
-            ModulePhase::Extension,
-            false,
-            TestBehavior::Echo,
-            calls.clone(),
-        );
-        let orchestrator = Orchestrator::new().with_module(first);
-        let mismatch = TestOnionModule {
-            name: "mismatch",
-            phase: ModulePhase::Core,
-            imports_same_iface: false,
-            behavior: TestBehavior::Echo,
-            calls,
-            schema_override: None,
-        };
-        let mut schema = mismatch.onion_schema();
-        schema.exports[0].functions[0].params = vec![Type::Bool];
-        let mismatch = TestOnionModule {
-            schema_override: Some(schema),
-            ..mismatch
-        };
-        assert!(orchestrator.try_mount_module(Arc::new(mismatch)).is_err());
-    }
-
     /// A listener stand-in that records its visits and can call `next`, short
     /// circuit, fail, or emit a chain of its own.
     #[derive(Clone)]
@@ -3309,6 +2155,9 @@ mod tests {
         WrapWrite(&'static str, &'static str, &'static str),
         /// Write this chain's own id, so concurrent chains stay distinguishable.
         WriteChainId(&'static str),
+        /// Read the request frame, reverse its bytes, and write them back as
+        /// `response` — a native stand-in for a guest slice's echo.
+        ReverseFrame,
         /// Emit an inner chain, finish it, then continue the outer one.
         NestedThenContinue,
     }
@@ -3381,6 +2230,14 @@ mod tests {
                             .set(chain, key.to_string(), chain.to_le_bytes().to_vec());
                         Ok(())
                     }
+                    NetworkBehavior::ReverseFrame => {
+                        let frame = bus
+                            .chain_value(chain, CHAIN_FRAME)
+                            .ok_or("slice_call delivered no frame")?;
+                        let reversed: Vec<u8> = frame.into_iter().rev().collect();
+                        bus.network.set(chain, "response".to_string(), reversed);
+                        Ok(())
+                    }
                     NetworkBehavior::EmitThenNext(key) => {
                         let inner = bus.network.open();
                         bus.open_network(inner, "inner")?;
@@ -3432,6 +2289,25 @@ mod tests {
         let bus = orchestrator.bus();
         let network = Arc::clone(&bus.network);
         (bus, network)
+    }
+
+    #[tokio::test]
+    async fn slice_call_returns_the_listeners_response() {
+        let visits = Arc::new(Mutex::new(Vec::new()));
+        let (bus, _) = network_bus(vec![listener(
+            "echo-slice",
+            ModulePhase::Core,
+            &["echo-slice"],
+            NetworkBehavior::ReverseFrame,
+            visits,
+        )]);
+        // The request is JSON `"abc"` (quotes included); reversing those bytes
+        // yields JSON `"cba"`, which slice_call decodes back into a String.
+        let reply = bus
+            .slice_call::<_, String>("echo-slice", &"abc".to_string())
+            .await
+            .expect("the native listener wrote a response");
+        assert_eq!(reply, "cba");
     }
 
     #[tokio::test]

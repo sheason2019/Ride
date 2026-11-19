@@ -766,67 +766,16 @@ async fn upload_media(scope: String, source_path: String) -> Result<String, BusE
         .map_err(from_api_err)
 }
 
-impl crate::exports::ride::std::session::Guest for StdComponent {
-    async fn handle(ctx: SessionContext) -> Result<SessionContext, BusError> {
-        core_session(ctx).await
-    }
-}
-
-impl crate::exports::ride::std::slash::Guest for StdComponent {
-    async fn handle(ctx: SlashContext) -> Result<SlashContext, BusError> {
-        core_slash(ctx).await
-    }
-}
-
-impl crate::exports::ride::std::chat::Guest for StdComponent {
-    async fn handle(ctx: ChatContext) -> Result<ChatContext, BusError> {
-        core_chat(ctx).await
-    }
-}
-
-impl crate::exports::ride::std::agents::Guest for StdComponent {
-    async fn handle(ctx: AgentsContext) -> Result<AgentsContext, BusError> {
-        core_agents(ctx).await
-    }
-}
-
-impl crate::exports::ride::std::settings::Guest for StdComponent {
-    async fn handle(ctx: SettingsContext) -> Result<SettingsContext, BusError> {
-        core_settings(ctx).await
-    }
-}
-
 pub async fn slash_slice(ctx: SlashContext) -> Result<SlashContext, BusError> {
-    #[cfg(target_arch = "wasm32")]
-    {
-        crate::ride::std::slash::handle(ctx).await
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        core_slash(ctx).await
-    }
+    crate::channel_dispatch::guest_call("ride-std::client::slash", ctx).await
 }
 
 pub async fn chat_slice(ctx: ChatContext) -> Result<ChatContext, BusError> {
-    #[cfg(target_arch = "wasm32")]
-    {
-        crate::ride::std::chat::handle(ctx).await
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        core_chat(ctx).await
-    }
+    crate::channel_dispatch::guest_call("ride-std::client::chat", ctx).await
 }
 
 pub async fn agents_slice(ctx: AgentsContext) -> Result<AgentsContext, BusError> {
-    #[cfg(target_arch = "wasm32")]
-    {
-        crate::ride::std::agents::handle(ctx).await
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        core_agents(ctx).await
-    }
+    crate::channel_dispatch::guest_call("ride-std::client::agents", ctx).await
 }
 
 impl stream_exports::Guest for StdComponent {

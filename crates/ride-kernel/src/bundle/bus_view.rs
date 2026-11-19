@@ -34,19 +34,25 @@ pub enum Placement {
 /// This is the only place an entry reaches the table — a fresh mount, a
 /// re-enable, and a swap all end here, which is why the checks cannot drift
 /// apart between them. `count_middleware` moves the counter the typed fast path
-/// reads without a lock.
+/// reads without a lock. Two modules may not share a name: network channel
+/// uniqueness rests on that plus each module's `listens` declaration.
 pub(crate) fn place(
     table: &mut RoutingTable,
     middlewares: &AtomicUsize,
     module: Arc<dyn BusModule>,
     manifest: ModuleManifest,
-    schema: OnionSchema,
     placement: Placement,
 ) -> Result<usize, String> {
     if manifest.target != table.target {
         return Err(format!("module `{}` serves another target", manifest.name));
     }
-    check_table_fit(table, &manifest.name, &schema, manifest.phase)?;
+    if table
+        .modules
+        .iter()
+        .any(|entry| entry.manifest.name == manifest.name)
+    {
+        return Err(format!("module `{}` is already mounted", manifest.name));
+    }
     let order = match placement {
         Placement::At(order) => {
             if let Some(taken) = table.modules.iter().find(|entry| entry.order == order) {
@@ -74,7 +80,6 @@ pub(crate) fn place(
         manifest,
         permissions,
         order,
-        schema,
     });
     Ok(order)
 }
@@ -104,7 +109,6 @@ impl Bus {
         placement: Placement,
     ) -> Result<(), String> {
         let manifest = module.manifest();
-        let schema = module.onion_schema();
         let table = self.table.read().expect("orchestrator lock");
         if manifest.target != table.target {
             return Err(format!("module `{}` serves another target", manifest.name));
@@ -117,7 +121,14 @@ impl Bus {
                 taken.manifest.name
             ));
         }
-        check_table_fit(&table, &manifest.name, &schema, manifest.phase)
+        if table
+            .modules
+            .iter()
+            .any(|entry| entry.manifest.name == manifest.name)
+        {
+            return Err(format!("module `{}` is already mounted", manifest.name));
+        }
+        Ok(())
     }
 
     /// Whether `name` is mid-`init` or mid-drain: the window in which any
@@ -141,18 +152,6 @@ impl Bus {
             .iter()
             .find(|entry| entry.manifest.name == name)
             .map(|entry| entry.order)
-    }
-
-    /// What a mounted module exports, for the dependency check an install
-    /// reports.
-    pub fn mounted_schema(&self, name: &str) -> Option<OnionSchema> {
-        self.table
-            .read()
-            .expect("orchestrator lock")
-            .modules
-            .iter()
-            .find(|entry| entry.manifest.name == name)
-            .map(|entry| entry.schema.clone())
     }
 
     /// The mounted module names, in onion order: what a `bundle` resource
@@ -179,13 +178,11 @@ impl Bus {
         module: Arc<dyn BusModule>,
     ) -> Result<usize, String> {
         let manifest = module.manifest();
-        let schema = module.onion_schema();
         place(
             &mut self.table.write().expect("orchestrator lock"),
             &self.middlewares,
             module,
             manifest,
-            schema,
             placement,
         )
     }

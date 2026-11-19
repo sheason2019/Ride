@@ -654,9 +654,15 @@ pub async fn serve_wasm_daemon(
     // engine — better than naming the wrong one.
     let engine = engine_identity_from_state(&init.state);
     let orchestrator = boot_wasm_orchestrator(wasm_bytes, &paths, auth.clone(), engine)?;
-    crate::std_bindings::workspace_open(&orchestrator.bus(), init)
+    orchestrator
+        .bus()
+        .slice_call::<_, crate::std_bindings::WorkspaceOpenContext>(
+            "ride-std::core::workspace-open",
+            &init,
+        )
         .await
-        .map_err(|err| err.to_string())?;
+        .map(drop)
+        .map_err(|e| e.to_string())?;
     let (bound, server) = serve_orchestrator_http(orchestrator.clone(), bind, auth)
         .await
         .map_err(|e| format!("bind {bind}: {e}"))?;

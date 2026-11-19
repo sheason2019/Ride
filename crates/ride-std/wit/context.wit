@@ -1,6 +1,17 @@
 package ride:std@0.1.0;
 
-/// Shared KOA context records for all `ride:std@0.1.0` onion slices.
+/// JSON data contracts carried on `ride:std` channels.
+///
+/// These records used to be the typed parameters and return values of the
+/// `ride:std` onion slice interfaces. Those interfaces no longer exist: module
+/// calls now travel as JSON inside a channel ctx's byte-bag (`get_value` /
+/// `set_value`). These records are therefore pure data schemas — they describe
+/// the on-wire JSON shape only and are no longer bound to any WIT function.
+///
+/// They remain WIT types so `wit-bindgen` keeps generating the
+/// `Serialize + Deserialize` Rust structs shared by the `core_*` functions and
+/// the channel dispatcher. Do not add functions here: this interface is a data
+/// contract, not an API surface.
 interface context {
     use view.{
         agent-self, agent-view, import-summary, message-draft, model-view,

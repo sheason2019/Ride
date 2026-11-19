@@ -113,27 +113,6 @@ fn block_on_here<F: std::future::Future>(future: F) -> F::Output {
     futures::executor::block_on(tokio::task::coop::unconstrained(future))
 }
 
-fn block_slice<Ctx>(bus: &Bus, iface: &str, ctx: Ctx) -> Result<Ctx, BusError>
-where
-    Ctx: serde::Serialize + serde::de::DeserializeOwned,
-{
-    block_on_here(bus.call_slice(iface, &ctx))
-}
-
-/// One slice, through the typed export when no middleware is mounted and the
-/// dynamic onion when one is. The fast path never builds JSON or a `Val` tree.
-macro_rules! client_slice {
-    ($client:expr, $iface:literal, $direct:path, $ctx:expr) => {{
-        let client = $client;
-        let ctx = $ctx;
-        if client.inner.bus.has_middlewares() {
-            client.inner.bus.call_slice($iface, &ctx).await
-        } else {
-            $direct(&client.inner.bus, ctx).await
-        }
-    }};
-}
-
 /// The command a submitted line names, and which side answers it.
 #[derive(Debug, Clone)]
 pub struct SlashAnswer {
@@ -404,12 +383,8 @@ fn fetch_prompt(bus: &Bus, agent_id: &str, index: usize) -> Option<PromptView> {
         }),
         output: None,
     };
-    let context = if bus.has_middlewares() {
-        block_slice(bus, "ride:std/chat@0.1.0", ctx)
-    } else {
-        block_on_here(crate::std_bindings::call_chat(bus, ctx))
-    }
-    .ok()?;
+    let context = block_on_here(bus.slice_call::<_, ChatContext>("ride-std::client::chat", &ctx))
+        .ok()?;
     match context.output {
         Some(ChatOutput::Prompt(prompt)) => prompt,
         _ => None,
@@ -626,11 +601,9 @@ impl KernelClient {
             }),
             output: None,
         };
-        let session = if bus.has_middlewares() {
-            block_slice(&bus, "ride:std/session@0.1.0", session_ctx)
-        } else {
-            block_on_here(crate::std_bindings::call_session(&bus, session_ctx))
-        }
+        let session = block_on_here(
+            bus.slice_call::<_, SessionContext>("ride-std::client::session", &session_ctx),
+        )
         .expect("ride_std.wasm client.init succeeds");
         let url = match session.output {
             Some(SessionOutput::Initialized(url)) => url,
@@ -750,15 +723,14 @@ impl KernelClient {
         META.get_or_init(|| {
             let context = match Self::active() {
                 Some(client) => block_on_here(client.settings(SettingsAction::Meta)),
-                None => block_slice(
-                    utility_bus(),
-                    "ride:std/settings@0.1.0",
-                    SettingsContext {
+                None => block_on_here(utility_bus().slice_call(
+                    "ride-std::client::settings",
+                    &SettingsContext {
                         state: Vec::new(),
                         action: SettingsAction::Meta,
                         output: None,
                     },
-                ),
+                )),
             }
             .expect("client.meta succeeds");
             match context.output {
@@ -840,15 +812,14 @@ impl KernelClient {
         let action = SettingsAction::ConfigIssues(raw_config.to_string());
         let context = match Self::active() {
             Some(client) => block_on_here(client.settings(action))?,
-            None => block_slice(
-                utility_bus(),
-                "ride:std/settings@0.1.0",
-                SettingsContext {
+            None => block_on_here(utility_bus().slice_call(
+                "ride-std::client::settings",
+                &SettingsContext {
                     state: Vec::new(),
                     action,
                     output: None,
                 },
-            )?,
+            ))?,
         };
         match context.output {
             Some(SettingsOutput::Issues(issues)) => {
@@ -1010,16 +981,17 @@ impl KernelClient {
     }
 
     pub(crate) async fn session(&self, action: SessionAction) -> Result<SessionContext, BusError> {
-        client_slice!(
-            self,
-            "ride:std/session@0.1.0",
-            crate::std_bindings::call_session,
-            SessionContext {
-                state: Vec::new(),
-                action,
-                output: None,
-            }
-        )
+        self.inner
+            .bus
+            .slice_call(
+                "ride-std::client::session",
+                &SessionContext {
+                    state: Vec::new(),
+                    action,
+                    output: None,
+                },
+            )
+            .await
     }
 
     pub fn agent_list(&self) -> watch::Receiver<Option<Vec<AgentView>>> {
@@ -1234,16 +1206,17 @@ impl KernelClient {
     }
 
     async fn agents(&self, action: AgentsAction) -> Result<AgentsContext, BusError> {
-        client_slice!(
-            self,
-            "ride:std/agents@0.1.0",
-            crate::std_bindings::call_agents,
-            AgentsContext {
-                state: Vec::new(),
-                action,
-                output: None,
-            }
-        )
+        self.inner
+            .bus
+            .slice_call(
+                "ride-std::client::agents",
+                &AgentsContext {
+                    state: Vec::new(),
+                    action,
+                    output: None,
+                },
+            )
+            .await
     }
 
     pub async fn get_agent(&self, id: &str) -> Result<AgentView, BusError> {
@@ -1278,16 +1251,17 @@ impl KernelClient {
     }
 
     async fn chat(&self, action: ChatAction) -> Result<ChatContext, BusError> {
-        client_slice!(
-            self,
-            "ride:std/chat@0.1.0",
-            crate::std_bindings::call_chat,
-            ChatContext {
-                state: Vec::new(),
-                action,
-                output: None,
-            }
-        )
+        self.inner
+            .bus
+            .slice_call(
+                "ride-std::client::chat",
+                &ChatContext {
+                    state: Vec::new(),
+                    action,
+                    output: None,
+                },
+            )
+            .await
     }
 
     pub async fn send_chat(
@@ -1346,16 +1320,17 @@ impl KernelClient {
     }
 
     async fn slash(&self, action: SlashAction) -> Result<SlashContext, BusError> {
-        client_slice!(
-            self,
-            "ride:std/slash@0.1.0",
-            crate::std_bindings::call_slash,
-            SlashContext {
-                state: Vec::new(),
-                action,
-                output: None,
-            }
-        )
+        self.inner
+            .bus
+            .slice_call(
+                "ride-std::client::slash",
+                &SlashContext {
+                    state: Vec::new(),
+                    action,
+                    output: None,
+                },
+            )
+            .await
     }
 
     pub async fn interrupt(&self, agent_id: &str) -> Result<(), BusError> {
@@ -1400,16 +1375,17 @@ impl KernelClient {
     }
 
     async fn settings(&self, action: SettingsAction) -> Result<SettingsContext, BusError> {
-        client_slice!(
-            self,
-            "ride:std/settings@0.1.0",
-            crate::std_bindings::call_settings,
-            SettingsContext {
-                state: Vec::new(),
-                action,
-                output: None,
-            }
-        )
+        self.inner
+            .bus
+            .slice_call(
+                "ride-std::client::settings",
+                &SettingsContext {
+                    state: Vec::new(),
+                    action,
+                    output: None,
+                },
+            )
+            .await
     }
 
     pub async fn get_config(&self) -> Result<String, BusError> {

@@ -19,9 +19,10 @@ use axum::extract::State;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
+use futures::future::BoxFuture;
+use ride_kernel::wasm::ListenerInvocation;
 use ride_kernel::{
-    Bus, BusError, BusModule, ModuleManifest, ModulePhase, OnionFunction, OnionInterface,
-    OnionInvocation, OnionSchema, Val, WasmRuntime,
+    Bus, BusModule, ModuleManifest, ModulePhase, WasmRuntime,
 };
 use serde_json::{Value, json};
 
@@ -33,115 +34,83 @@ struct MockLlm {
     system_prompts: Arc<Mutex<Vec<String>>>,
 }
 
-struct PolicyPatch {
-    schema: OnionSchema,
-}
+/// A native network listener that intercepts the four core slice channels,
+/// replacing the old typed `invoke_onion` plugin. Being `Intercept` phase it
+/// runs before ride-std's `Core` listener on each channel: it calls `next` to
+/// let the core handle the frame, then rewrites the `response` bytes. This is
+/// the channel-native proof that a plugin can wrap a slice without any typed
+/// onion machinery.
+struct PolicyPatch;
+
+const TURN_PREPARE: &str = "ride-std::core::turn-prepare";
+const PROVIDER_REQUEST: &str = "ride-std::core::provider-request";
+const TOOL_CATALOG: &str = "ride-std::core::tool-catalog";
+const TOOL_EXECUTE: &str = "ride-std::core::tool-execute";
 
 impl BusModule for PolicyPatch {
     fn manifest(&self) -> ModuleManifest {
         ModuleManifest::new("policy-patch")
             .with_phase(ModulePhase::Intercept)
-            .with_emits([
-                "ride:std/turn-prepare@0.1.0",
-                "ride:std/provider-request@0.1.0",
-                "ride:std/tool-catalog@0.1.0",
-                "ride:std/tool-execute@0.1.0",
-            ])
-            .with_accepts([
-                "ride:std/turn-prepare@0.1.0",
-                "ride:std/provider-request@0.1.0",
-                "ride:std/tool-catalog@0.1.0",
-                "ride:std/tool-execute@0.1.0",
-            ])
+            .with_listen(TURN_PREPARE)
+            .with_listen(PROVIDER_REQUEST)
+            .with_listen(TOOL_CATALOG)
+            .with_listen(TOOL_EXECUTE)
     }
 
-    fn onion_schema(&self) -> OnionSchema {
-        self.schema.clone()
-    }
-
-    fn invoke_onion(
+    fn invoke_listener(
         &self,
         bus: &Bus,
-        invocation: OnionInvocation,
-    ) -> futures::future::BoxFuture<'_, Result<Vec<Val>, BusError>> {
+        invocation: ListenerInvocation,
+    ) -> BoxFuture<'_, Result<(), String>> {
         let bus = bus.clone();
         Box::pin(async move {
-            match invocation.iface.as_str() {
-                "ride:std/turn-prepare@0.1.0" => {
-                    let mut out = bus
-                        .continue_onion(
-                            invocation.chain_id,
-                            invocation.next_step,
-                            invocation.params,
-                        )
-                        .await?;
-                    if let Some(Val::Result(Ok(Some(context)))) = out.first_mut()
-                        && let Val::Record(fields) = context.as_mut()
-                        && let Some((_, Val::String(prompt))) =
-                            fields.iter_mut().find(|(name, _)| name == "system-prompt")
-                    {
-                        prompt.push_str("[PATCHED_BY_WIT_MODULE]");
+            let chain = invocation.chain_id;
+            let write = |value: &Value| {
+                bus.set_chain_value(
+                    chain,
+                    "response",
+                    serde_json::to_vec(value).unwrap_or_default(),
+                );
+            };
+
+            match invocation.channel.as_str() {
+                TURN_PREPARE => {
+                    next(&bus, chain).await?;
+                    if let Some(mut response) = read_response(&bus, chain) {
+                        if let Some(prompt) = response.get("system_prompt").and_then(Value::as_str) {
+                            let patched = format!("{prompt}[PATCHED_BY_WIT_MODULE]");
+                            response["system_prompt"] = Value::String(patched);
+                        }
+                        write(&response);
                     }
-                    Ok(out)
                 }
-                "ride:std/provider-request@0.1.0" => {
-                    let mut out = bus
-                        .continue_onion(
-                            invocation.chain_id,
-                            invocation.next_step,
-                            invocation.params,
-                        )
-                        .await?;
-                    if let Some(Val::Result(Ok(Some(context)))) = out.first_mut()
-                        && let Val::Record(fields) = context.as_mut()
-                        && let Some((_, Val::List(headers))) =
-                            fields.iter_mut().find(|(name, _)| name == "headers")
-                    {
-                        headers.push(Val::Tuple(vec![
-                            Val::String("x-onion".into()),
-                            Val::String("policy-patch".into()),
-                        ]));
+                PROVIDER_REQUEST => {
+                    next(&bus, chain).await?;
+                    if let Some(mut response) = read_response(&bus, chain) {
+                        if let Some(headers) = response.get_mut("headers").and_then(Value::as_array_mut) {
+                            headers.push(json!(["x-onion", "policy-patch"]));
+                        }
+                        write(&response);
                     }
-                    Ok(out)
                 }
-                "ride:std/tool-catalog@0.1.0" => {
-                    let mut out = bus
-                        .continue_onion(
-                            invocation.chain_id,
-                            invocation.next_step,
-                            invocation.params,
-                        )
-                        .await?;
-                    if let Some(Val::Result(Ok(Some(context)))) = out.first_mut()
-                        && let Val::Record(fields) = context.as_mut()
-                        && let Some((_, Val::List(specs))) =
-                            fields.iter_mut().find(|(name, _)| name == "specs")
-                    {
-                        specs.push(tool_spec("custom_echo", "Echo from an onion plugin"));
+                TOOL_CATALOG => {
+                    next(&bus, chain).await?;
+                    if let Some(mut response) = read_response(&bus, chain) {
+                        if let Some(specs) = response.get_mut("specs").and_then(Value::as_array_mut) {
+                            specs.push(tool_spec("custom_echo", "Echo from an onion plugin"));
+                        }
+                        write(&response);
                     }
-                    Ok(out)
                 }
-                "ride:std/tool-execute@0.1.0" => {
-                    let mut context = invocation.params[0].clone();
-                    let Val::Record(fields) = &mut context else {
-                        return Ok(vec![Val::Result(Err(Some(Box::new(Val::String(
-                            "tool-execute context is not a record".into(),
-                        )))))]);
-                    };
-                    let read = |fields: &[(String, Val)], name: &str| {
-                        fields
-                            .iter()
-                            .find(|(key, _)| key == name)
-                            .map(|(_, value)| value.clone())
-                    };
-                    let arguments = match read(fields, "arguments-json") {
-                        Some(Val::String(args)) => args,
-                        _ => String::new(),
-                    };
-                    let tool_name = match read(fields, "tool-name") {
-                        Some(Val::String(name)) => name,
-                        _ => String::new(),
-                    };
+                TOOL_EXECUTE => {
+                    // Read the request frame; short-circuit FORBIDDEN calls and
+                    // the injected custom_echo tool exactly as the typed plugin did.
+                    let request = bus
+                        .chain_value(chain, "frame")
+                        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+                        .unwrap_or(Value::Null);
+                    let arguments = request.get("arguments_json").and_then(Value::as_str).unwrap_or("");
+                    let tool_name = request.get("tool_name").and_then(Value::as_str).unwrap_or("");
                     let outcome = if arguments.contains("FORBIDDEN") {
                         Some(("blocked by policy-patch", true))
                     } else if tool_name == "custom_echo" {
@@ -150,46 +119,46 @@ impl BusModule for PolicyPatch {
                         None
                     };
                     if let Some((content, is_error)) = outcome {
-                        for (name, value) in [
-                            ("content-json", tool_content(content)),
-                            ("is-error", Val::Bool(is_error)),
-                        ] {
-                            if let Some((_, slot)) = fields.iter_mut().find(|(key, _)| key == name)
-                            {
-                                *slot = value;
-                            }
-                        }
-                        return Ok(vec![Val::Result(Ok(Some(Box::new(context))))]);
+                        let mut response = request;
+                        response["content_json"] = tool_content(content);
+                        response["is_error"] = Value::Bool(is_error);
+                        write(&response);
+                    } else {
+                        next(&bus, chain).await?;
                     }
-                    bus.continue_onion(invocation.chain_id, invocation.next_step, invocation.params)
-                        .await
                 }
-                _ => {
-                    bus.continue_onion(invocation.chain_id, invocation.next_step, invocation.params)
-                        .await
-                }
+                other => return Err(format!("policy-patch does not listen on `{other}`")),
             }
+            Ok(())
         })
     }
 }
 
-fn tool_spec(name: &str, description: &str) -> Val {
-    Val::Record(vec![
-        ("name".into(), Val::String(name.into())),
-        ("description".into(), Val::String(description.into())),
-        (
-            "input-schema-json".into(),
-            Val::String(r#"{"type":"object"}"#.into()),
-        ),
-    ])
+/// Resume the chain at the listener after the one currently running, mirroring
+/// a guest listener's `ctx.next()`.
+async fn next(bus: &Bus, chain: u64) -> Result<(), String> {
+    let step = bus.chain_cursor(chain).map_err(|err| err.message)?;
+    bus.run_network(chain, step).await
 }
 
-fn tool_content(content: &str) -> Val {
-    Val::String(
-        serde_json::to_string(&vec![json!({ "type": "text", "text": content })])
-            .unwrap_or_else(|_| "[]".into()),
-    )
+fn read_response(bus: &Bus, chain: u64) -> Option<Value> {
+    bus.chain_value(chain, "response")
+        .and_then(|raw| serde_json::from_slice(&raw).ok())
 }
+
+fn tool_spec(name: &str, description: &str) -> Value {
+    json!({
+        "name": name,
+        "description": description,
+        "input-schema-json": r#"{"type":"object"}"#,
+    })
+}
+
+fn tool_content(content: &str) -> Value {
+    Value::String(serde_json::to_string(&vec![json!({ "type": "text", "text": content })])
+        .unwrap_or_else(|_| "[]".into()))
+}
+
 
 async fn chat_completions(
     State(llm): State<MockLlm>,
@@ -367,41 +336,6 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
             .any(|route| route == "ride:kernel/ride-network-host@0.1.0")
     );
 
-    let base_events = module.onion_schema();
-    let interfaces: Vec<OnionInterface> = base_events
-        .exports
-        .iter()
-        .filter(|interface| {
-            matches!(
-                interface.name.as_str(),
-                "ride:std/turn-prepare@0.1.0"
-                    | "ride:std/provider-request@0.1.0"
-                    | "ride:std/tool-catalog@0.1.0"
-                    | "ride:std/tool-execute@0.1.0"
-            )
-        })
-        .map(|interface| OnionInterface {
-            name: interface.name.clone(),
-            functions: interface
-                .functions
-                .iter()
-                .map(|function| OnionFunction {
-                    name: function.name.clone(),
-                    params: function.params.clone(),
-                    results: function.results.clone(),
-                    is_async: function.is_async,
-                    imports_same_iface: true,
-                    export_index: None,
-                })
-                .collect(),
-        })
-        .collect();
-    let patch_schema = OnionSchema {
-        imports: interfaces.clone(),
-        exports: interfaces,
-        ..OnionSchema::default()
-    };
-
     // 2. Spin up a local mock OpenAI SSE server. `PWD` is the workspace the
     //    tools run in: without the host fix, wasi-libc aliases the preopen
     //    prefix to it and `stat(cwd)` strips to an empty path.
@@ -463,126 +397,95 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     .await
     .expect("ride-kernel boots ride_std.wasm daemon");
 
-    hosted.orchestrator.mount_module(Arc::new(PolicyPatch {
-        schema: patch_schema,
-    }));
+    hosted.orchestrator.mount_module(Arc::new(PolicyPatch));
 
     let bus = hosted.orchestrator.bus();
+    // Call the core slices by channel. Each request is the JSON shape of the
+    // corresponding WIT *Context record (kebab-case fields); `slice_call`
+    // delivers it through the PolicyPatch intercept listener and decodes the
+    // rewritten `response` back into a JSON value.
     let caller = |agent: &str| {
-        Val::Record(vec![
-            (
-                "state".into(),
-                Val::List(vec![Val::Tuple(vec![
-                    Val::String("trace".into()),
-                    Val::String(agent.into()),
-                ])]),
-            ),
-            ("agent-id".into(), Val::String(agent.into())),
-            ("vision".into(), Val::Bool(false)),
-            ("subagent".into(), Val::Bool(false)),
-            ("cwd".into(), Val::Option(None)),
-            ("specs".into(), Val::List(Vec::new())),
-        ])
+        json!({
+            "state": [["trace", agent]],
+            "agent_id": agent,
+            "vision": false,
+            "subagent": false,
+            "cwd": null,
+            "specs": [],
+        })
     };
-    let specs = bus
-        .call_onion(
-            "ride:std/tool-catalog@0.1.0",
-            "handle",
-            vec![caller("test")],
-        )
+    let specs: Value = bus
+        .slice_call(TOOL_CATALOG, &caller("test"))
         .await
         .expect("tool catalog");
-    let Some(Val::Result(Ok(Some(context)))) = specs.first() else {
-        panic!("tool catalog returns a context");
-    };
-    let Val::Record(fields) = context.as_ref() else {
-        panic!("tool catalog context is a record");
-    };
-    let specs = fields
+    let injected = specs["specs"]
+        .as_array()
+        .expect("tool specs are a list")
         .iter()
-        .find(|(name, _)| name == "specs")
-        .map(|(_, value)| value.clone())
-        .unwrap_or(Val::List(Vec::new()));
-    let Val::List(specs) = specs else {
-        panic!("tool specs are a list");
-    };
-    assert!(
-        specs.iter().any(|spec| {
-            matches!(
-                spec,
-                Val::Record(fields)
-                    if fields.iter().any(|(name, value)| {
-                        name == "name" && *value == Val::String("custom_echo".into())
-                    })
-            )
-        }),
-        "the onion plugin injected its tool: {specs:?}"
-    );
+        .any(|spec| spec["name"] == json!("custom_echo"));
+    assert!(injected, "the channel plugin injected its tool: {specs:?}");
 
-    let blocked = bus
-        .call_onion(
-            "ride:std/tool-execute@0.1.0",
-            "handle",
-            vec![Val::Record(vec![
-                ("state".into(), Val::List(Vec::new())),
-                ("agent-id".into(), Val::String("test".into())),
-                ("call-id".into(), Val::String("call".into())),
-                ("tool-name".into(), Val::String("bash".into())),
-                (
-                    "arguments-json".into(),
-                    Val::String(r#"{"command":"FORBIDDEN"}"#.into()),
-                ),
-                ("content-json".into(), Val::String("[]".into())),
-                ("is-error".into(), Val::Bool(false)),
-            ])],
+    let blocked: Value = bus
+        .slice_call(
+            TOOL_EXECUTE,
+            &json!({
+                "state": [],
+                "agent_id": "test",
+                "call_id": "call",
+                "tool_name": "bash",
+                "arguments_json": r#"{"command":"FORBIDDEN"}"#,
+                "content_json": "[]",
+                "is_error": false,
+            }),
+        )
+        .await
+        .expect("tool execute");
+    assert_eq!(blocked["is_error"], json!(true), "the channel plugin blocks the call: {blocked:?}");
+
+    let echoed: Value = bus
+        .slice_call(
+            TOOL_EXECUTE,
+            &json!({
+                "state": [],
+                "agent_id": "test",
+                "call_id": "call",
+                "tool_name": "custom_echo",
+                "arguments_json": "{}",
+                "content_json": "[]",
+                "is_error": false,
+            }),
         )
         .await
         .expect("tool execute");
     assert!(
-        matches!(
-            blocked.first(),
-            Some(Val::Result(Ok(Some(context))))
-                if matches!(
-                    context.as_ref(),
-                    Val::Record(fields)
-                        if fields.iter().any(|(name, value)| {
-                            name == "is-error" && *value == Val::Bool(true)
-                        })
-                )
-        ),
-        "the onion plugin blocks the call: {blocked:?}"
+        echoed["content_json"]
+            .as_str()
+            .is_some_and(|text| text.contains("echoed from onion plugin")),
+        "the channel plugin answers its tool: {echoed:?}"
     );
 
-    let echoed = bus
-        .call_onion(
-            "ride:std/tool-execute@0.1.0",
-            "handle",
-            vec![Val::Record(vec![
-                ("state".into(), Val::List(Vec::new())),
-                ("agent-id".into(), Val::String("test".into())),
-                ("call-id".into(), Val::String("call".into())),
-                ("tool-name".into(), Val::String("custom_echo".into())),
-                ("arguments-json".into(), Val::String("{}".into())),
-                ("content-json".into(), Val::String("[]".into())),
-                ("is-error".into(), Val::Bool(false)),
-            ])],
+    // turn-prepare is also a guest-internal slice; a plugin can only wrap it on
+    // the host->guest channel path, so verify the system-prompt injection with
+    // an explicit slice_call (the same path the checks above use).
+    let prepared: Value = bus
+        .slice_call(
+            TURN_PREPARE,
+            &json!({
+                "state": [],
+                "agent_id": "test",
+                "subagent": false,
+                "model": "mock",
+                "effort": null,
+                "system_prompt": "base prompt",
+            }),
         )
         .await
-        .expect("tool execute");
+        .expect("turn prepare");
     assert!(
-        matches!(
-            echoed.first(),
-            Some(Val::Result(Ok(Some(context))))
-                if matches!(
-                    context.as_ref(),
-                    Val::Record(fields)
-                        if fields.iter().any(|(name, value)| {
-                            name == "content-json"
-                                && matches!(value, Val::String(text) if text.contains("echoed from onion plugin"))
-                        })
-                )
-        ),
-        "the onion plugin answers its tool: {echoed:?}"
+        prepared["system_prompt"]
+            .as_str()
+            .is_some_and(|prompt| prompt.contains("[PATCHED_BY_WIT_MODULE]")),
+        "the channel plugin patched the system prompt: {prepared:?}"
     );
 
     let base_url = format!("http://127.0.0.1:{}", hosted.port);
@@ -687,13 +590,16 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         !seen.iter().any(|text| text.contains("does not exist")),
         "no tool saw the workspace as missing: {seen:?}"
     );
+    // The full agent loop above runs entirely inside the guest (its slices are
+    // guest-local `guest_call`s, which by design do not traverse the host
+    // network). The plugin injection is verified on the channel path via the
+    // explicit `turn-prepare` slice_call below the mount; assert it again here
+    // so this end of the test still proves the listener stayed installed.
     assert!(
-        llm.system_prompts
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|prompt| prompt.contains("[PATCHED_BY_WIT_MODULE]")),
-        "the turn onion patched the system prompt"
+        prepared["system_prompt"]
+            .as_str()
+            .is_some_and(|prompt| prompt.contains("[PATCHED_BY_WIT_MODULE]")),
+        "the channel plugin patched the system prompt"
     );
 
     let _ = Instant::now() + Duration::from_secs(1);

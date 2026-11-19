@@ -18,11 +18,11 @@ pub mod version;
 
 pub use crate::platform::config::{DaemonConfig, WorkspaceOpenInit};
 
-use crate::exports::ride::std::workspace_open::{self, WorkspaceOpenContext};
 use crate::machine::dispatch::{self, Attachment, Machines, serve_own_client};
+use crate::ride::std::context::WorkspaceOpenContext;
 use crate::server::response::{ServeError, ServerResponse};
 use crate::workspace::Ride;
-use crate::{BusError, StdComponent};
+use crate::BusError;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use std::collections::HashMap;
@@ -424,50 +424,6 @@ fn decode_media_path(path: &str) -> String {
         .collect::<Vec<_>>()
         .join("/")
 }
-
-impl workspace_open::Guest for StdComponent {
-    async fn handle(ctx: WorkspaceOpenContext) -> Result<WorkspaceOpenContext, BusError> {
-        crate::platform::rt::ensure_pump_started();
-        crate::server::open_workspace(&ctx).await?;
-        Ok(ctx)
-    }
-}
-
-macro_rules! server_handle {
-    ($module:ident, $context:ty, $core:ident) => {
-        impl crate::exports::ride::std::$module::Guest for StdComponent {
-            async fn handle(ctx: $context) -> Result<$context, BusError> {
-                crate::onion::$core(ctx).await
-            }
-        }
-    };
-}
-
-server_handle!(
-    turn_prepare,
-    crate::ride::std::context::TurnPrepareContext,
-    core_turn_prepare
-);
-server_handle!(
-    provider_request,
-    crate::ride::std::context::ProviderRequestContext,
-    core_provider_request
-);
-server_handle!(
-    tool_catalog,
-    crate::ride::std::context::ToolCatalogContext,
-    core_tool_catalog
-);
-server_handle!(
-    tool_execute,
-    crate::ride::std::context::ToolExecuteContext,
-    core_tool_execute
-);
-server_handle!(
-    prompt_ingest,
-    crate::ride::std::context::PromptIngestContext,
-    core_prompt_ingest
-);
 
 /// Whether this instance is the daemon: the one role with a workspace to
 /// serve. A client instance reads frames instead of serving them.

@@ -47,7 +47,18 @@
         "agent-events",
         "rpc",
         "link-gone",
-        "link-error"
+        "link-error",
+        "ride-std::client::session",
+        "ride-std::client::slash",
+        "ride-std::client::chat",
+        "ride-std::client::agents",
+        "ride-std::client::settings",
+        "ride-std::core::workspace-open",
+        "ride-std::core::prompt-ingest",
+        "ride-std::core::turn-prepare",
+        "ride-std::core::provider-request",
+        "ride-std::core::tool-catalog",
+        "ride-std::core::tool-execute"
       ]
     },
     {
@@ -86,7 +97,18 @@
         "agent-events",
         "rpc",
         "link-gone",
-        "link-error"
+        "link-error",
+        "ride-std::client::session",
+        "ride-std::client::slash",
+        "ride-std::client::chat",
+        "ride-std::client::agents",
+        "ride-std::client::settings",
+        "ride-std::core::workspace-open",
+        "ride-std::core::prompt-ingest",
+        "ride-std::core::turn-prepare",
+        "ride-std::core::provider-request",
+        "ride-std::core::tool-catalog",
+        "ride-std::core::tool-execute"
       ]
     }
   ]

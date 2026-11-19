@@ -6,8 +6,7 @@
 use super::{ActiveOnionHop, HostState, WasmRuntime};
 use crate::wasm::{
     BundleContext, BundlePermissions, Bus, BusError, BusModule, InstanceTask, ListenerInvocation,
-    ModuleInfo, ModuleManifest, ModulePhase, NETWORK_LISTENER_IFACE, NetworkContext,
-    OnionInvocation, OnionSchema, Val,
+    ModuleInfo, ModuleManifest, NETWORK_LISTENER_IFACE, NetworkContext, Val,
 };
 use futures::future::BoxFuture;
 use std::sync::Arc;
@@ -23,11 +22,6 @@ enum WasmCommand {
     Drain,
     /// End the actor loop: the store drops when `run_concurrent` returns.
     Shutdown,
-    InvokeEvent {
-        bus: Bus,
-        invocation: OnionInvocation,
-        reply: tokio::sync::oneshot::Sender<Result<Vec<Val>, BusError>>,
-    },
     InvokeListener {
         invocation: ListenerInvocation,
         reply: tokio::sync::oneshot::Sender<Result<(), String>>,
@@ -58,7 +52,6 @@ pub struct WasmModule {
     pub(super) component: Component,
     pub(super) manifest: ModuleManifest,
     pub(super) bundle_ctx: BundleContext,
-    pub(super) onion_schema: Arc<OnionSchema>,
     pub(super) listener_index: Option<ComponentExportIndex>,
     pub(super) init_index: Option<ComponentExportIndex>,
     pub(super) teardown_index: Option<ComponentExportIndex>,
@@ -142,9 +135,7 @@ impl WasmModule {
         let init_bus = bus.clone();
         let module_name = self.manifest.name.clone();
         let bundle_ctx = self.bundle_ctx.clone();
-        let schema = self.onion_schema.clone();
         let listener_index = self.listener_index;
-        let phase = self.manifest.phase;
         let finished = self.finished.clone();
         let (abort_tx, abort_rx) = tokio::sync::oneshot::channel();
         let abort = wasm_executor()
@@ -158,7 +149,6 @@ impl WasmModule {
                         &component,
                         init_bus,
                         &bundle_ctx,
-                        &schema,
                         listener_index,
                         &module_name,
                     )
@@ -171,10 +161,6 @@ impl WasmModule {
                                 WasmCommand::Drain => {}
                                 WasmCommand::Shutdown => break,
                                 WasmCommand::WithInstance { reply, .. } => {
-                                    let _ = reply
-                                        .send(Err(BusError::trapped(&module_name, err.clone())));
-                                }
-                                WasmCommand::InvokeEvent { reply, .. } => {
                                     let _ = reply
                                         .send(Err(BusError::trapped(&module_name, err.clone())));
                                 }
@@ -223,36 +209,6 @@ impl WasmModule {
                                         )
                                         .await;
                                         let _ = reply.send(out);
-                                        Ok(())
-                                    });
-                                }
-                                WasmCommand::InvokeEvent {
-                                    bus,
-                                    invocation,
-                                    reply,
-                                } => {
-                                    if drained {
-                                        let _ = reply.send(Err(BusError::new(
-                                            "module_stopped",
-                                            "wasm module is draining",
-                                        )));
-                                        continue;
-                                    }
-                                    let instance = instance.clone();
-                                    let schema = schema.clone();
-                                    let module_name = module_name.clone();
-                                    let _ = accessor.spawn(async move |acc| {
-                                        let res = invoke_exported_onion(
-                                            acc,
-                                            &instance,
-                                            &schema,
-                                            &module_name,
-                                            phase,
-                                            bus,
-                                            invocation,
-                                        )
-                                        .await;
-                                        let _ = reply.send(res);
                                         Ok(())
                                     });
                                 }
@@ -384,18 +340,11 @@ async fn invoke_exported_listener(
         .with(|mut store| func.start_call_concurrent(&mut store, &params, &mut results))
         .map_err(|err| BusError::trapped(module_name, err.to_string()).message)?;
     let group = call.group();
-    let (hops, bus) = accessor.with(|mut access| {
-        let state = access.get();
-        (state.onion_hops.clone(), state.bus.clone())
-    });
+    let hops = accessor.with(|mut access| access.get().onion_hops.clone());
     hops.lock().unwrap_or_else(|e| e.into_inner()).insert(
         group,
         ActiveOnionHop {
             chain_id: invocation.chain_id,
-            next_step: 0,
-            iface: NETWORK_LISTENER_IFACE.to_string(),
-            func: "handle".to_string(),
-            bus,
         },
     );
     let finished = func.finish_call_concurrent(accessor, call).await;
@@ -453,77 +402,6 @@ async fn invoke_lifecycle_hook(
     }
 }
 
-async fn invoke_exported_onion(
-    accessor: &Accessor<HostState>,
-    instance: &Instance,
-    schema: &OnionSchema,
-    module_name: &str,
-    phase: ModulePhase,
-    bus: Bus,
-    invocation: OnionInvocation,
-) -> Result<Vec<Val>, BusError> {
-    let function = schema
-        .export(&invocation.iface, &invocation.func)
-        .ok_or_else(|| {
-            BusError::internal(format!(
-                "module `{module_name}` does not export onion `{}`/`{}`",
-                invocation.iface, invocation.func
-            ))
-        })?;
-    let index = function.export_index.ok_or_else(|| {
-        BusError::internal(format!(
-            "module `{module_name}` onion `{}`/`{}` has no export index",
-            invocation.iface, invocation.func
-        ))
-    })?;
-    let func = accessor
-        .with(|mut store| instance.get_func(&mut store, index))
-        .ok_or_else(|| {
-            BusError::internal(format!(
-                "module `{module_name}` onion `{}`/`{}` is not callable",
-                invocation.iface, invocation.func
-            ))
-        })?;
-    let mut results: Vec<Val> = function.results.iter().map(placeholder_val).collect();
-    let call = accessor
-        .with(|mut store| func.start_call_concurrent(&mut store, &invocation.params, &mut results))
-        .map_err(|err| BusError::trapped(module_name, err.to_string()))?;
-    let group = call.group();
-    let wraps_next = function.imports_same_iface && phase != ModulePhase::Core;
-    if wraps_next {
-        accessor.with(|mut access| {
-            access
-                .get()
-                .onion_hops
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(
-                    group,
-                    ActiveOnionHop {
-                        chain_id: invocation.chain_id,
-                        next_step: invocation.next_step,
-                        iface: invocation.iface.clone(),
-                        func: invocation.func.clone(),
-                        bus,
-                    },
-                );
-        });
-    }
-    let finished = func.finish_call_concurrent(accessor, call).await;
-    if wraps_next {
-        accessor.with(|mut access| {
-            access
-                .get()
-                .onion_hops
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&group);
-        });
-    }
-    finished.map_err(|err| BusError::trapped(module_name, err.to_string()))?;
-    Ok(results)
-}
-
 impl BusModule for WasmModule {
     fn manifest(&self) -> ModuleManifest {
         self.manifest.clone()
@@ -531,37 +409,6 @@ impl BusModule for WasmModule {
 
     fn permissions(&self) -> BundlePermissions {
         self.bundle_ctx.permissions.clone()
-    }
-
-    fn onion_schema(&self) -> OnionSchema {
-        (*self.onion_schema).clone()
-    }
-
-    fn invoke_onion(
-        &self,
-        bus: &Bus,
-        invocation: OnionInvocation,
-    ) -> BoxFuture<'_, Result<Vec<Val>, BusError>> {
-        let sender = self
-            .sender(bus)
-            .map_err(|err| BusError::new("module_stopped", err));
-        let call = ActiveCall::enter(self);
-        let bus = bus.clone();
-        Box::pin(async move {
-            let _call = call;
-            let sender = sender?;
-            let (reply, rx) = tokio::sync::oneshot::channel();
-            sender
-                .send(WasmCommand::InvokeEvent {
-                    bus,
-                    invocation,
-                    reply,
-                })
-                .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
-            rx.await.map_err(|_| {
-                BusError::new("module_cancelled", "wasm module onion call cancelled")
-            })?
-        })
     }
 
     fn invoke_listener(

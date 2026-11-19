@@ -13,7 +13,7 @@
 
 use super::{
     Bus, BusModule, DRAIN_TIMEOUT, Lifecycle, ModulePhase, Placement, TEARDOWN_TIMEOUT, place,
-    validate_module_patterns, validate_onion_declarations,
+    validate_module_patterns,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -77,8 +77,6 @@ pub(super) async fn mount(
 ) -> Result<usize, String> {
     let manifest = module.manifest();
     validate_module_patterns(&manifest)?;
-    let schema = module.onion_schema();
-    validate_onion_declarations(&manifest, &schema)?;
     // Before the probe, not after: a held position must not cost a guest's
     // `init`.
     bus.fits(&module, placement)?;
@@ -91,7 +89,6 @@ pub(super) async fn mount(
         middlewares,
         module,
         manifest,
-        schema,
         placement,
     );
     drop(busy);
@@ -113,8 +110,6 @@ pub(super) async fn swap(
         ));
     }
     validate_module_patterns(&manifest)?;
-    let schema = module.onion_schema();
-    validate_onion_declarations(&manifest, &schema)?;
     {
         let table = bus.table.read().expect("orchestrator lock");
         if !table
@@ -126,18 +121,6 @@ pub(super) async fn swap(
         }
         if manifest.target != table.target {
             return Err(format!("module `{name}` serves another target"));
-        }
-        // The old entry is skipped: a replacement may change its own core
-        // exports, but must still fit everything else on the table.
-        for existing in table
-            .modules
-            .iter()
-            .filter(|entry| entry.manifest.name != name)
-        {
-            super::check_onion_compatibility(name, &schema, existing)?;
-            if manifest.phase == ModulePhase::Core && existing.manifest.phase == ModulePhase::Core {
-                super::check_single_core(name, &schema, existing)?;
-            }
         }
     }
     let busy = Busy::mark(bus, name, Lifecycle::Installing)?;
@@ -159,7 +142,6 @@ pub(super) async fn swap(
         entry.module = module;
         entry.manifest = manifest;
         entry.permissions = permissions;
-        entry.schema = schema;
         old
     };
     // The swap has happened. Release the installing mark before spawning

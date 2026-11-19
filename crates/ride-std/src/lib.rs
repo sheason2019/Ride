@@ -1,6 +1,7 @@
 //! Pure WIT/Wasm Ride standard library (`ride-std`) hosted by `ride-kernel`.
 
 pub mod ai;
+pub mod channel_dispatch;
 pub mod client;
 pub mod lifecycle;
 pub mod machine;
@@ -111,6 +112,11 @@ impl exports::ride::kernel::ride_network_guest::Guest for StdComponent {
         channel: String,
         ctx: &crate::ride::kernel::ride_network_host::Context,
     ) -> Result<(), String> {
+        // Slice channels are module-internal: dispatch straight to a `core_*`.
+        if channel_dispatch::is_slice(&channel) {
+            return channel_dispatch::dispatch(&channel, ctx).await;
+        }
+        // Real network channels (models/agents/rpc/peer/...) keep their route.
         network::handle(&channel, ctx).await;
         Ok(())
     }

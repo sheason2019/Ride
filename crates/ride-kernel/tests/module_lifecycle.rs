@@ -12,7 +12,7 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use ride_kernel::wasm::{Bus, BusError, BusModule, ListenerInvocation};
 use ride_kernel::{
-    BundleContext, BundlePermissions, ModuleManifest, ModulePhase, Orchestrator, Val, WasmModule,
+    BundleContext, BundlePermissions, ModuleManifest, ModulePhase, Orchestrator, WasmModule,
     WasmRuntime,
 };
 
@@ -295,9 +295,6 @@ impl BusModule for InitBlocker {
     fn manifest(&self) -> ModuleManifest {
         self.inner.manifest()
     }
-    fn onion_schema(&self) -> ride_kernel::OnionSchema {
-        self.inner.onion_schema()
-    }
     fn permissions(&self) -> BundlePermissions {
         self.inner.permissions()
     }
@@ -319,13 +316,6 @@ impl BusModule for InitBlocker {
         invocation: ListenerInvocation,
     ) -> BoxFuture<'_, Result<(), String>> {
         self.inner.invoke_listener(bus, invocation)
-    }
-    fn invoke_onion(
-        &self,
-        bus: &Bus,
-        invocation: ride_kernel::OnionInvocation,
-    ) -> BoxFuture<'_, Result<Vec<Val>, BusError>> {
-        self.inner.invoke_onion(bus, invocation)
     }
     fn run_instance(
         &self,
@@ -477,72 +467,4 @@ async fn swapping_out_the_last_intercept_restores_the_fast_path() {
     assert!(orch.has_middlewares());
     orch.unmount_module("watcher2b").await.unwrap();
     assert!(!orch.has_middlewares());
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_second_core_on_the_same_slice_is_refused() {
-    // Two cores exporting the same onion iface+func: the second is refused.
-    // The schema is declared natively (the wasm fixture's handle-shaped
-    // listener lives in `stream_exports`, not the onion surface).
-    let core = |name: &'static str, phase: ModulePhase| -> Arc<dyn BusModule> {
-        Arc::new(NativeCore {
-            name,
-            phase,
-            schema: ride_kernel::OnionSchema {
-                exports: vec![ride_kernel::OnionInterface {
-                    name: "test:slices/calc@0.1.0".into(),
-                    functions: vec![ride_kernel::OnionFunction {
-                        name: "compute".into(),
-                        params: vec![wasmtime::component::Type::U64],
-                        results: vec![wasmtime::component::Type::U64],
-                        is_async: false,
-                        imports_same_iface: false,
-                        export_index: None,
-                    }],
-                }],
-                ..Default::default()
-            },
-        })
-    };
-    let orch = {
-        let o = Orchestrator::new();
-        o.mount_module(core("first-core", ModulePhase::Core));
-        o
-    };
-    let err = orch
-        .try_mount_module(core("second-core", ModulePhase::Core))
-        .expect_err("one core per iface+func");
-    assert!(err.contains("core"), "{err}");
-
-    // An intercept of the same slice is fine.
-    orch.mount_module(core("intercept", ModulePhase::Intercept));
-
-    // And a same-name swap is exempt from the rule.
-    orch.swap_module("first-core", core("first-core", ModulePhase::Core))
-        .await
-        .expect("same-name swap is exempt");
-}
-
-struct NativeCore {
-    name: &'static str,
-    phase: ModulePhase,
-    schema: ride_kernel::OnionSchema,
-}
-
-impl BusModule for NativeCore {
-    fn manifest(&self) -> ModuleManifest {
-        ModuleManifest::new(self.name)
-            .with_phase(self.phase)
-            .with_accept("test:slices/calc@0.1.0")
-    }
-    fn onion_schema(&self) -> ride_kernel::OnionSchema {
-        self.schema.clone()
-    }
-    fn invoke_onion(
-        &self,
-        _bus: &Bus,
-        _invocation: ride_kernel::OnionInvocation,
-    ) -> BoxFuture<'_, Result<Vec<Val>, BusError>> {
-        Box::pin(async { Ok(vec![Val::U64(7)]) })
-    }
 }
