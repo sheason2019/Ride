@@ -11,20 +11,78 @@
 机器判定，且必须在 commit 之前。**门禁不能只是配置好看**——每一条都在
 本仓库上实测过拦得住，见「实测证据」。
 
-## 五道门，跑在 `.githooks/pre-commit`
+## 六道门，跑在 `.githooks/pre-commit`
 
 | # | 拦什么 | 用什么 | 失败时 |
 |---|---|---|---|
 | 1 | Rust 存量与新增的一切 clippy 违规 | `cargo clippy --tests -- -D warnings` | 打印违规行，拒 commit |
-| 2 | 同上，但目标是 wasm 的 `ride-std` | `cargo clippy -p ride-std --target wasm32-wasip2 --tests -- -D warnings` | 同上 |
-| 3 | 新增的**逐字重复代码**（Rust + Dart） | `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0` | 打印新 clone 的位置，拒 commit |
-| 4 | 超过 1000 生产行的文件 | pre-commit 内的行数检查 + 冻结清单 | 列出超限文件与上限，拒 commit |
-| 5 | Dart 的 lint | `flutter analyze --fatal-infos --fatal-warnings` | 打印诊断，拒 commit |
+| 2 | 同上，但目标是 wasm 的五个模块 | 每个 `cargo clippy -p <crate> --target wasm32-wasip2 --tests -- -D warnings` | 同上 |
+| 3 | guest 侧的 `kernel.wit` 与 host 不一致 | `cmp -s crates/ride-kernel/wit/kernel.wit crates/ride-std*/wit/deps/kernel.wit` | 指出哪个副本不同，拒 commit |
+| 4 | 新增的**逐字重复代码**（Rust + Dart） | `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0` | 打印新 clone 的位置，拒 commit |
+| 5 | 超过 1000 生产行的文件 | pre-commit 内的行数检查 + 冻结清单 | 列出超限文件与上限，拒 commit |
+| 6 | Dart 的 lint | `flutter analyze --fatal-infos --fatal-warnings` | 打印诊断，拒 commit |
+
+第 2 道覆盖的是**五个** wasm crate，不是一个：`ride-std-provider`、
+`ride-std-machine`、`ride-std-agent`、`ride-std-workspace`、`ride-std-client`。
+它们是 `crates/ride-std/bundle.json` 声明的全部模块，且都被 `default-members`
+排除（只对 wasm32-wasip2 编译），所以 workspace 级的 `cargo clippy` 看不到它们。
 
 只读文档、脚本的提交可以 `git commit --no-verify`。代码改动不许跳过。
 
 跳过门禁相当于没有门禁：所以每一道都在本仓库实测过**零误拦**，正常提交
 （改字符串、加测试、移动文件）都能过，见下文实测记录。
+
+## WIT：guest 副本必须是 host 的（第 3 道）
+
+拆分后每个 wasm crate 都自带一份 `wit/deps/kernel.wit`，而**没有任何构建步骤
+生成它们**——`cp` 是唯一把它们放到那里的东西。于是 host 改了
+`crates/ride-kernel/wit/kernel.wit` 而没同步 guest 副本时，两边都编译通过、
+都能链接启动，然后在**第一个两者不一致的调用**上炸，且报错指向不到根因。
+
+契约是逐字节相等，所以检查就是 `cmp -s`，零成本：
+
+```sh
+for guest_wit in crates/ride-std*/wit/deps/kernel.wit; do
+    cmp -s crates/ride-kernel/wit/kernel.wit "$guest_wit" || ...
+done
+```
+
+**实测**（本树）：六个副本全部逐字节相同 → 放行；给
+`crates/ride-std-client/wit/deps/kernel.wit` 末尾追加一行注释 → 拦住，报
+`DIFFERS: crates/ride-std-client/wit/deps/kernel.wit`。同步命令：
+
+```sh
+for f in crates/ride-std*/wit/deps/kernel.wit; do cp crates/ride-kernel/wit/kernel.wit "$f"; done
+```
+
+`crates/ride-kernel/tests/fixtures/*/wit/kernel.wit` 不在这道门里：那些是
+测试夹具自己的最小接口，故意比 host 的窄，不是副本。
+
+## 重复代码扫描覆盖哪些目录（第 4 道）
+
+`crates/ride-kernel/src`、`crates/ride-std-core/src`、
+`crates/ride-std-conversation/src`、五个 wasm crate 的 `src`，加上
+`crates/ride-ratatui/src`、`crates/ride-cli/src`、`crates/ride-flutter/{lib,rust/src}`。
+
+`ride-std-core` 和 `ride-std-conversation` 虽然只是普通 rlib，但它们是五个模块
+**共享代码真正住的地方**：从那里开始的重复会同时扩散到五个模块，所以最值得扫。
+把 `ride-std-core/src` 补进扫描范围时就抓到一处真实重复，说明「只扫 wasm crate
+的 src」是漏的：
+
+**`impl BusError` 有四份。** `ride-std-core/src/types.rs` 里那份纯数据孪生，与
+`ride-std-client/src/lib.rs`、`ride-std-workspace/src/lib.rs`（各自是 WIT 生成
+类型的本地 `impl`）逐字节相同，各 58 行；`ride-kernel/src/wasm.rs` 的 host 侧
+也是同一份。拆之前只有 kernel ↔ `ride-std/src/lib.rs` 一对（`main` 上实测：两边
+各 58 行、`identical: True`），已经进过基线；拆开后一个 crate 变成三个，于是
+「新」的那一对出现了。
+
+处理方式是**删掉不是复制**：`ride-std-core` 那份只被 `channel.rs`、`provider`、
+`agent` 用到 `new` 与 `internal` 两个构造器，其余 `invalid` / `unauthorized` /
+`not_found` / `trapped` / `with_status` / `with_detail` 全是**从未被调用的死代码**
+——正是这六段死代码与 WIT 那份重叠成了 clone。删到只留两个构造器后，
+`crates/ride-std-core/src` 进扫描范围 **0 new**（30 clones，与不含 core 时同数）。
+kernel 侧保留自己的 `impl`：`ride-kernel` 不依赖 `ride-std-core`（host 不该依赖
+guest 词汇），那一对是基线的既有条目，也是「两种拼写天然一样」的合理重复。
 
 ## Rust：启用了哪些 lint，为什么
 
@@ -118,8 +176,22 @@ SARIF 里的 `partialFingerprints["jscpdCloneHash/v1"]`）：文件里已接受�
 | clone 内部改一个变量名 | 变 | 真拦截（内容确实不同了） |
 
 **那条误报**是真实存在的，但只在「clone 结束位置之后紧跟 EOF」时发生。
-已用 `jscpd --reporters json` 核对本树**当前 11 个 clone 没有一个是这样**
-（每个 clone 的 `end` 与文件总行数至少差 8 行）。所以本树容差取 **0**。
+拆分后本树有 15 个 clone 侧落在 EOF（`end` 与文件总行数相差 0–3 行，用
+`--reporters json` 逐个核对），所以在 `jscpd 5.4.3` 上重新实测了这条路径：
+
+| 场景 | 结果 |
+|---|---|
+| 在 `ride-std-client/src/channel_dispatch.rs` 末尾追加注释 | 30 clones，**0 new** ✅ |
+| 在 `platform/paths.rs`、`workspace/view.rs`、`conversation/status.rs` 末尾各追加一行 | 30 clones，**0 new** ✅ |
+| 从 `ride-ratatui/src/text.rs` 逐字复制 35 行到新文件 | **1 new → 拦下，exit 1** ✅ |
+
+也就是说：在当前版本上，EOF 紧邻**不产生误报**，而真正的逐字复制照样拦得住。
+容差取 **0** 因此仍然成立，且比拆分前更有底气——旧文档里「本树没有 clone 落在
+EOF」这个前提已经不成立，结论却仍然成立，因为前提本身在这个版本上不再是误报的
+充分条件。
+
+如果将来某个 jscpd 版本又让这条误报复活，处理方式是**把那个 clone 改成不重复**，
+不是给门禁加容差：容差会把逐字复制放走。
 
 **容差 0 是刻意的，也是这次评审改掉的一处**：最初写的 `--fail-on-new-clones 3`
 是洞——一次**逐字**复制只产生 **1** 个新指纹（两份相同内容 = 1 个 clone 对），
@@ -137,14 +209,17 @@ SARIF 里的 `partialFingerprints["jscpdCloneHash/v1"]`）：文件里已接受�
 - 修掉一处重复后，规范做法是**降低**基线（重跑 `--update-baseline`，count 变少）
   或什么都不做——旧指纹留着不会误报，只是账上有条死记录。
 
-刷新命令：
+刷新命令（目录清单必须与 `.githooks/pre-commit` 里的一致，否则基线与门禁各说各话）：
 
 ```sh
 jscpd --min-tokens 100 --format rust,dart \
   --ignore '**/frb_generated.rs,**/l10n/generated/**,**/lib/src/rust/**,**/build/**,**/.dart_tool/**,**/ephemeral/**,**/rust_builder/**' \
   --baseline .jscpd-baseline.json --update-baseline \
-  crates/ride-kernel/src crates/ride-std/src crates/ride-ratatui/src \
-  crates/ride-cli/src crates/ride-flutter/lib crates/ride-flutter/rust/src
+  crates/ride-kernel/src crates/ride-std-core/src crates/ride-std-conversation/src \
+  crates/ride-std-provider/src crates/ride-std-machine/src crates/ride-std-agent/src \
+  crates/ride-std-workspace/src crates/ride-std-client/src \
+  crates/ride-ratatui/src crates/ride-cli/src crates/ride-flutter/lib \
+  crates/ride-flutter/rust/src
 ```
 
 参数 `--min-tokens 100` 的由来：低于 100 token 的「重复」大量是
@@ -161,19 +236,24 @@ jscpd --min-tokens 100 --format rust,dart \
 「文件太大」，与这个门禁的目的相反。`wasm.rs` 4232 总行里有 1039 行是测试，
 按总行数会误伤。
 
-超标文件（当前 7 个）进 `.githooks/pre-commit` 的 `frozen` 清单，冻结在
+超标文件（当前 6 个）进 `.githooks/pre-commit` 的 `frozen` 清单，冻结在
 **当前**生产行数 + `slack=25`：可以缩、可以做小改动，但**一个功能不许落进来**。
 清单一目了然，也是**待拆分债务台账**：拆开一个就把它的数字降下来，
 拆到 1000 以下就删掉这一行。
 
+拆分后 `wasm.rs` 从 2983 降到 2118、`host.rs` 1297→1182、`client.rs`
+1511→1435：guest 侧整个搬去了 `crates/ride-std-*`，host 只剩宿主那一半。
+清单里的数字随之调低——这是「拆开就降数字」这条纪律本身的执行，不是放松门禁：
+每个文件的**上限**跟着降，可写空间反而更小。
+
 | 文件 | 生产行数 | 说明 |
 |---|---|---|
-| `crates/ride-kernel/src/wasm.rs` | 2983 | wasmtime 宿主 + 组件绑定接线（actor 已拆 `wasm/host/actor.rs`，生命周期在 `lifecycle.rs`） |
-| `crates/ride-std/src/workspace/conversation/conversation.rs` | 1948 | 单个 Loro 文档的全部读写 |
-| `crates/ride-kernel/src/host.rs` | 1297 | daemon 启动、路径（连接管理已拆 `hub.rs`） |
-| `crates/ride-kernel/src/client.rs` | 1511 | 客户端代理（`KernelClient`/`DaemonClient`） |
-| `crates/ride-ratatui/src/app.rs` | 1378 | TUI 事件循环与状态机 |
-| `crates/ride-flutter/rust/src/api.rs` | 1101 | FFI 桥接的全部导出（接口面，拆分会打散 funcId） |
+| `crates/ride-kernel/src/wasm.rs` | 2118 | wasmtime 宿主 + 组件绑定接线（actor 已拆 `wasm/host/actor.rs`，生命周期在 `lifecycle.rs`） |
+| `crates/ride-std-conversation/src/conversation/`（拆分后） | mod 504 / write 435 / rows 462 / draft 143 / inbox 195 / collect 129 | 单个 Loro 文档的全部读写，按读写与流式拆开（**全部 <1000，已出 frozen 名单**） |
+| `crates/ride-kernel/src/client.rs` | 1435 | 客户端代理（`KernelClient`/`DaemonClient`） |
+| `crates/ride-ratatui/src/app.rs` | 1395 | TUI 事件循环与状态机 |
+| `crates/ride-kernel/src/host.rs` | 1182 | daemon 启动、路径（连接管理已拆 `hub.rs`） |
+| `crates/ride-flutter/rust/src/api.rs` | 1099 | FFI 桥接的全部导出（接口面，拆分会打散 funcId） |
 | `crates/ride-flutter/lib/settings/settings_page.dart` | 1090 | 设置页 |
 
 其余全部 ≤ 1000。新文件一落地超 1000 直接拦。
@@ -229,20 +309,30 @@ Dart 没有与 Rust `too_many_lines` 对等的成熟 lint（`cyclomatic_complexi
     `single_match`、`empty_line_after_doc_comments`、`format_in_format_args`、
     `items_after_test_module`。
 
-剩余 **7 处 `#[allow]`**，全部带 `reason`（由 `allow_attributes_without_reason`
-强制），全部是**判定为不该用代码改掉的**：
+剩余 **15 处 `#[allow]`**（不含三个测试夹具的 `#![allow(warnings)]`，那是夹具
+自己的最小模块，不参与本仓库的 lint 纪律），全部带 `reason`（由
+`allow_attributes_without_reason` 强制），全部是**判定为不该用代码改掉的**：
 
 | 位置 | lint | reason 大意 |
 |---|---|---|
-| `ride-std/src/platform/rt.rs` | `result_unit_err` | 超时的唯一失败形态就是超时，`()` 已说清 |
-| `ride-std/src/workspace/conversation/mod.rs` | `module_inception` | 模块与父模块都叫 conversation |
+| `ride-std-client/src/platform/rt.rs` | `result_unit_err` | 超时的唯一失败形态就是超时，`()` 已说清 |
+| `ride-std-machine/src/rt.rs` | `result_unit_err` | 同上（每个模块自带一份 `rt`，是刻意的：模块不共享平台层） |
+| `ride-std-workspace/src/platform/rt.rs` | `result_unit_err` | 同上 |
+| `ride-std-core/src/engine.rs`（`Busy`） | `dead_code` | 每个变体都带着它，暂时有未被读到的 |
+| `ride-std-workspace/src/workspace/conversation/mod.rs`（`open`） | `too_many_arguments` | 打开一个 runtime 需要的就是这些，收成 struct 只是给同样这些字段起名字 |
+| `ride-std-workspace/src/workspace/conversation/mod.rs`（×1） | `unused_imports` | 它与读它的 runtime 放在一起 |
 | `ride-ratatui/src/bus.rs`（×2） | `large_enum_variant` | 事件每次只移动一次、随即丢弃，装箱无收益 |
-| `ride-ratatui/src/app.rs` | `large_enum_variant` | 同上，Wake 是栈上 token |
-| `ride-ratatui/src/app.rs` | `too_many_lines` | **DEBT**：一个循环串七个唤醒源 |
+| `ride-ratatui/src/app.rs`（`Wake`） | `large_enum_variant` | 同上，Wake 是栈上 token |
+| `ride-ratatui/src/app.rs`（`run_terminal`） | `too_many_lines` | **DEBT**：一个循环串七个唤醒源 |
 | `ride-ratatui/src/chat/history_list.rs` | `too_many_lines` | **DEBT**：尾部/锚点/滚动三步共享槽位状态 |
 | `ride-ratatui/src/composer/mod.rs` | `too_many_lines` | **DEBT**：键位表，绑定有多少条就有多长 |
 | `ride-ratatui/src/markdown/renderer.rs` | `too_many_lines` | **DEBT**：markdown 事件表 |
 | `ride-kernel/tests/*.rs`（×3） | `too_many_lines` | 端到端场景，每一步就是测试本身 |
+
+拆分把 `ride-std/src/platform/rt.rs` 一条变成了三份（machine、workspace、
+client 各一），这不是重复而是刻意的：一个 wasm 模块只把自己用到的那几行
+平台胶水编进去，不跨模块共享平台层——`jscpd` 的基线里为此保留着
+`platform/rt.rs ↔ platform/rt.rs` 那几对。
 
 标 **DEBT** 的是真正该拆但不在本次范围内的，`grep -rn DEBT crates/` 可列出。
 
@@ -276,6 +366,8 @@ Dart 没有与 Rust `too_many_lines` 对等的成熟 lint（`cyclomatic_complexi
 | 新文件 1012 生产行（已 `git add`） | 同上 | `crates/ride-ratatui/src/zz_long.rs: 1012 production lines (ceiling 1000)` | **1** |
 | 冻结文件 `wasm.rs` 加 40 行生产代码 | 同上 | `crates/ride-kernel/src/wasm.rs: 3214 production lines (ceiling 3195)` | **1** |
 | Dart 违规（`avoid_dynamic_calls`） | 同上 | `info • Method invocation or property access on a 'dynamic' target • lib/ui/effort.dart:15:12` | **1** |
+| guest `kernel.wit` 与 host 不一致（末尾加一行注释） | 同上 | `crates/ride-std-client/wit/deps/kernel.wit differs from crates/ride-kernel/wit/kernel.wit` | **1** |
+| 从 `ride-ratatui/src/text.rs` 逐字复制 35 行到新文件 | 同上 | `Clone found (rust) [NEW]` / `Found 31 clones (1 new).` / `ERROR: jscpd found 1 new clones not in the baseline (allowed: 0)` | **1** |
 
 ### 不误拦（直接跑脚本）
 
@@ -286,14 +378,20 @@ Dart 没有与 Rust `too_many_lines` 对等的成熟 lint（`cyclomatic_complexi
 | 普通文件加一个不重复的小函数 | **0** | |
 | `git mv` 含已知 clone 的文件（并改 mod 路径） | **0** | 指纹与路径无关 |
 | 在 clone 前面插空行 / 插无关函数 / 改空白 | **0** | 见指纹表 |
+| 六个 guest `kernel.wit` 与 host 全部逐字节相同 | **0** | 第 3 道放行 |
+| 在三个 clone 结束于 EOF 的文件末尾各追加一行 | **0** | 30 clones，0 new（`jscpd 5.4.3`） |
 
 ### 已知边界
 
-`jscpd` 的指纹有一条误报路径：**当 clone 恰好结束在文件末尾**，再往后追加
-内容会得到新指纹。本树 11 个 clone 都不在这个位置（用 `--reporters json`
-逐个核对过），所以容差取 0 不会误拦。若将来新增的 clone 恰好落在文件末尾，
-表现为「加了个无关函数却被 jscpd 拦」，此时合理的处理是**把那个 clone 改成
-不重复**，而不是给门禁加容差——容差会把逐字复制放走。
+`jscpd` 的指纹**曾经**有一条误报路径：clone 恰好结束在文件末尾时，再往后追加
+内容会得到新指纹。拆分后本树有 **15 个 clone 侧**落在 EOF（`end` 与文件总行数
+相差 0–3 行），所以在 `jscpd 5.4.3` 上按这条路径重测了一次：追加注释到
+`channel_dispatch.rs`、`platform/paths.rs`、`workspace/view.rs`、
+`conversation/status.rs` 的末尾，全部仍是 **0 new**；同一次运行里逐字复制 35 行
+照样被拦。也就是说结论没变、前提变了：容差保持 0，误报在当前版本上不出现。
+
+若某个 `jscpd` 版本让它复活，表现为「加了个无关函数却被 jscpd 拦」，此时合理
+的处理是**把那个 clone 改成不重复**，而不是给门禁加容差——容差会把逐字复制放走。
 
 ## 一处必须先知道的事实：`core.hooksPath` 是绝对路径
 
@@ -331,7 +429,13 @@ sh .githooks/pre-commit
 
 # 单独跑某一道
 cargo clippy --tests -- -D warnings
-cargo clippy -p ride-std --target wasm32-wasip2 --tests -- -D warnings
+for c in ride-std-provider ride-std-machine ride-std-agent \
+         ride-std-workspace ride-std-client; do
+  cargo clippy -p "$c" --target wasm32-wasip2 --tests -- -D warnings
+done
+for f in crates/ride-std*/wit/deps/kernel.wit; do
+  cmp -s crates/ride-kernel/wit/kernel.wit "$f" || echo "DIFFERS: $f"
+done
 jscpd --min-tokens 100 --format rust,dart --baseline .jscpd-baseline.json \
       --fail-on-new-clones 0 crates/*/src crates/ride-flutter/lib
 (cd crates/ride-flutter && flutter analyze --fatal-infos --fatal-warnings)
@@ -344,12 +448,18 @@ cargo fmt
 缺失时该道跳过并提示，其余照常）、`flutter`（默认 `$HOME/flutter/bin/flutter`，
 可用 `FLUTTER_BIN` 覆盖）。
 
-构建 `ride-kernel` 需要 `ride_std.wasm`，与门禁无关但会让 clippy 报编译错误：
+构建 `ride-kernel` 需要 **bundle 声明的每一个 wasm**，与门禁无关但会让 clippy
+报编译错误。`RIDE_STD_WASM`（单个文件）在多模块 bundle 上会被**拒绝**，必须用
+`RIDE_STD_WASM_DIR`：
 
 ```sh
-cargo build --release -p ride-std --target wasm32-wasip2
-# 或 RIDE_STD_WASM=/path/to/ride_std.wasm
+cargo build --release -p ride-std-provider -p ride-std-agent -p ride-std-machine \
+    -p ride-std-workspace -p ride-std-client --target wasm32-wasip2
+export RIDE_STD_WASM_DIR=$PWD/target/wasm32-wasip2/release
 ```
+
+不带变量时 `build.rs` 也从本树 `target/wasm32-wasip2/<profile>/` 找全部声明文件，
+但显式给目录能保证跑的是刚建的那份。
 
 ## 改规则的流程
 

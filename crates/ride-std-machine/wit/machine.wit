@@ -1,0 +1,14 @@
+package ride:std-machine@0.1.0;
+
+/// The machine module: the tools any machine runs (bash, the file tools,
+/// instructions), the registry of live machine links, and the dispatch feed
+/// — on the daemon's table and, with the same code, on a client's.
+world machine-guest {
+    import ride:kernel/types@0.1.0;
+    import ride:kernel/sys@0.1.0;
+    import ride:kernel/process@0.1.0;
+    import ride:kernel/ride-network-host@0.1.0;
+    import wasi:clocks/monotonic-clock@0.3.0;
+    export ride:kernel/ride-network-guest@0.1.0;
+    export ride:kernel/ride-module-guest@0.1.0;
+}

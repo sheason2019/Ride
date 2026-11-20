@@ -99,18 +99,19 @@ impl Bus {
         self.loader.clone()
     }
 
-    /// Which engine this bus is serving, when one is mounted: the daemon's
-    /// own module, asked by name. `/api/version` reads this — the one place
-    /// that can tell a caller what is actually running, because the table is
-    /// where the swap happened.
+    /// Which engine this bus is serving, when one is mounted: the first
+    /// mounted module that names an engine. `/api/version` reads this — the
+    /// one place that can tell a caller what is actually running, because
+    /// the table is where the swap happened. A module names an engine only
+    /// when the host prepared it as one, so any module may answer, and a
+    /// bundle whose modules stop all being the engine needs no rename here.
     pub fn running_engine(&self) -> Option<EngineIdentity> {
         self.table
             .read()
             .expect("orchestrator lock")
             .modules
             .iter()
-            .find(|entry| entry.manifest.name == crate::bundle::RIDE_STD_NAME)
-            .and_then(|entry| entry.module.engine_identity())
+            .find_map(|entry| entry.module.engine_identity())
     }
 
     /// Whether `module` could take `placement` right now, without touching the
@@ -178,6 +179,18 @@ impl Bus {
             .modules
             .iter()
             .map(|entry| entry.manifest.name.clone())
+            .collect()
+    }
+
+    /// The mounted modules themselves, in onion order: what a graceful close
+    /// says goodbye to.
+    pub fn running_modules(&self) -> Vec<Arc<dyn BusModule>> {
+        self.table
+            .read()
+            .expect("orchestrator lock")
+            .modules
+            .iter()
+            .map(|entry| Arc::clone(&entry.module))
             .collect()
     }
 

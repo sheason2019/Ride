@@ -17,12 +17,12 @@
 # and the engine's own build first (the script says so if they are missing).
 #
 # ---- the stale-component trap -------------------------------------------------
-# `crates/ride-kernel/build.rs` embeds whatever `ride_std.wasm` it finds — the
-# `RIDE_STD_WASM` it was given, else the newest under `target/`. It cannot tell
-# a stale component from a fresh one, so a build that passes without rebuilding
-# the engine silently embeds the previous one. So the build below always passes
-# `RIDE_STD_WASM=` explicitly (never relies on the search), and `mtime` is
-# checked before the run starts.
+# `crates/ride-kernel/build.rs` embeds every wasm `crates/ride-std/bundle.json`
+# declares, from the `RIDE_STD_WASM_DIR` it was given, else from the newest
+# under `target/`. It cannot tell a stale component from a fresh one, so a
+# build that passes without rebuilding the engine silently embeds the previous
+# one. So the build below always passes `RIDE_STD_WASM_DIR=` explicitly (never
+# relies on the search), and `mtime` is checked before the run starts.
 set -eu
 
 root=$(git rev-parse --show-toplevel)
@@ -41,18 +41,47 @@ fail() { printf '\nFAILED: %s\n' "$1" >&2; exit 1; }
 
 # ---- what the run needs ----------------------------------------------------
 
-[ -x "$ride" ] || fail "build the CLI first: cargo build -p ride-cli"
-component="$root/target/wasm32-wasip2/release/ride_std.wasm"
-[ -f "$component" ] ||
-    fail "build the daemon's component first: cargo build --release -p ride-std --target wasm32-wasip2"
+# The engine is every wasm `bundle.json` declares, so the directory — not one
+# file — is what this script works with. `RIDE_STD_WASM` would be refused: it
+# names one file and cannot say which module it is.
+build_engine() {
+    printf 'cargo build --release -p ride-std-provider -p ride-std-agent \n'
+    printf '    -p ride-std-machine -p ride-std-workspace -p ride-std-client \n'
+    printf '    --target wasm32-wasip2\n'
+}
 
-# A component older than the sources it was built from is the trap described at
-# the top: the checks below would still pass, and mean nothing.
-newest_source=$(find "$root/crates/ride-std" -name '*.rs' -o -name '*.wit' -o -name 'Cargo.toml' |
+[ -x "$ride" ] || fail "build the CLI first: cargo build -p ride-cli"
+engine_dir="$root/target/wasm32-wasip2/release"
+[ -d "$engine_dir" ] ||
+    fail "build the daemon's modules first:
+$(build_engine)"
+
+# Every declared file has to be there, and none of them older than the sources
+# it was built from: that is the trap described at the top.
+python3 - "$root" "$engine_dir" <<'PY' || exit 1
+import json, os, sys
+root, engine_dir = sys.argv[1], sys.argv[2]
+manifest = json.load(open(f"{root}/crates/ride-std/bundle.json"))
+names = list(dict.fromkeys(m["wasm"] for m in manifest["modules"] if m.get("wasm")))
+missing = [n for n in names if not os.path.isfile(f"{engine_dir}/{n}")]
+if missing:
+    sys.exit(f"RIDE_STD_WASM_DIR {engine_dir} is missing {missing}")
+print("   engine modules: " + " ".join(f"{n} ({os.path.getsize(f'{engine_dir}/{n}')} B)"
+                                      for n in names))
+PY
+
+newest_source=$(find "$root/crates/ride-std" "$root/crates/ride-std-core" \
+        "$root/crates/ride-std-conversation" "$root/crates/ride-std-provider" \
+        "$root/crates/ride-std-machine" "$root/crates/ride-std-agent" \
+        "$root/crates/ride-std-workspace" "$root/crates/ride-std-client" \
+        -name '*.rs' -o -name '*.wit' -o -name 'Cargo.toml' 2>/dev/null |
     xargs ls -t 2>/dev/null | head -1)
-if [ -n "$newest_source" ] && [ "$newest_source" -nt "$component" ]; then
-    fail "$component is older than $newest_source; rebuild it: cargo build --release -p ride-std --target wasm32-wasip2"
-fi
+for component in "$engine_dir"/*.wasm; do
+    if [ -n "$newest_source" ] && [ "$newest_source" -nt "$component" ]; then
+        fail "$component is older than $newest_source; rebuild the modules:
+$(build_engine)"
+    fi
+done
 
 mkdir -p "$work/home"
 
@@ -65,25 +94,33 @@ mkdir -p "$work/home"
 # question to be answerable.
 
 say "packing this build's engine as an installable bundle"
-python3 - "$root/crates/ride-std/bundle.json" "$component" "$work/engine.zip" <<'PY'
+# Every declared wasm goes into the zip under the name `bundle.json` gives it:
+# an installed engine is a directory holding exactly those files, so a zip
+# missing one installs something this daemon then refuses to boot.
+python3 - "$root/crates/ride-std/bundle.json" "$engine_dir" "$work/engine.zip" <<'PY'
 import json, sys, zipfile
-manifest_path, wasm, out = sys.argv[1], sys.argv[2], sys.argv[3]
+manifest_path, engine_dir, out = sys.argv[1], sys.argv[2], sys.argv[3]
 manifest = json.load(open(manifest_path))
+names = list(dict.fromkeys(m["wasm"] for m in manifest["modules"] if m.get("wasm")))
 with zipfile.ZipFile(out, "w") as z:
     z.writestr("bundle.json", json.dumps(manifest))
-    z.write(wasm, "ride_std.wasm")
-print(f"{out}: {len(open(out,'rb').read())} bytes")
+    for name in names:
+        z.write(f"{engine_dir}/{name}", name)
+print(f"{out}: {len(open(out,'rb').read())} bytes, {len(names)} modules: {names}")
 PY
 
 # ---- a daemon of this tree's own, carrying the embedded engine --------------
 #
-# `RIDE_STD_WASM` is passed explicitly so the engine is certainly the one named
-# here, and not whatever the build script's search happened to find. It also
-# means boot names this source `override` rather than `embedded`; either is
+# `RIDE_STD_WASM_DIR` is passed explicitly so the engine is certainly the one
+# named here, and not whatever the build script's search happened to find. It
+# also means boot names this source `override` rather than `embedded`; either is
 # fine — the install must turn whatever it was into `installed`.
+#
+# `RIDE_STD_WASM` would not work: it names one file, and a bundle of five
+# cannot be described by one name, so `engine.rs` refuses it outright.
 
 start_daemon() {
-    RIDE_STD_WASM="$component" \
+    RIDE_STD_WASM_DIR="$engine_dir" \
         "$ride" daemon --home "$work/home" --bind 127.0.0.1 --port "$port" &
     pid=$!
     i=0

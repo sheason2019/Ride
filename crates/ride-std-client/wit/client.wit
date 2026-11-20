@@ -1,0 +1,21 @@
+package ride:std-client@0.1.0;
+
+/// The client module: the daemon client a screen drives — the replica of the
+/// conversation it reads, the slash commands it resolves, and the session
+/// streams it subscribes to.
+///
+/// The `session-stream` interface lives in the `ride:std` package (see
+/// `deps/std-types.wit`): the wire name the bundle declares and the host
+/// binds is `ride:std/session-stream@0.1.0`, not one of this package's own.
+world client-guest {
+    import ride:kernel/types@0.1.0;
+    import ride:kernel/sys@0.1.0;
+    import ride:kernel/ride-network-host@0.1.0;
+    import wasi:clocks/monotonic-clock@0.3.0;
+    import ride:std/view@0.1.0;
+    import ride:std/context@0.1.0;
+
+    export ride:kernel/ride-network-guest@0.1.0;
+    export ride:kernel/ride-module-guest@0.1.0;
+    export ride:std/session-stream@0.1.0;
+}

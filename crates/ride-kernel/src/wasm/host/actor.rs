@@ -24,6 +24,11 @@ enum WasmCommand {
     Shutdown,
     InvokeListener {
         invocation: ListenerInvocation,
+        /// Whether this is an event for a stream this instance owns, rather
+        /// than a request seeking an answer. A drained instance answers the
+        /// first — that is what its drain is still for — and refuses the
+        /// second, which belongs to whatever replaced it.
+        callback: bool,
         reply: tokio::sync::oneshot::Sender<Result<(), String>>,
     },
     WithInstance {
@@ -123,6 +128,23 @@ impl WasmModule {
         self.command_sender(bus)
     }
 
+    /// The channel for network listeners. A callback stays open across a
+    /// drain: a listener invocation after the table moved is how an in-flight
+    /// stream still reaches the instance that owns it, and finishing that is
+    /// the whole business a drain exists to let happen. A request does not:
+    /// the business doors a drain closes are closed for its listeners too, or
+    /// the retired instance keeps taking new work and the drain never settles.
+    fn listener_sender(
+        &self,
+        bus: &Bus,
+        callback: bool,
+    ) -> Result<UnboundedSender<WasmCommand>, &'static str> {
+        if !callback && self.draining.load(Ordering::Acquire) {
+            return Err("wasm module is draining");
+        }
+        self.command_sender(bus)
+    }
+
     /// The channel itself, for lifecycle commands (`teardown`, `Shutdown`)
     /// that must reach a draining instance. Starts the actor if it has none.
     fn command_sender(&self, bus: &Bus) -> Result<UnboundedSender<WasmCommand>, &'static str> {
@@ -175,11 +197,18 @@ impl WasmModule {
                     store.data().connections.spawn_remote(bus, url);
                 }
                 let instance = Arc::new(instance);
+                // Whether this instance is on its way out. `Drain` sets it,
+                // and from then on the only listener traffic it takes is the
+                // callbacks its own streams still send.
+                let mut drained = false;
                 let _ = store
                     .run_concurrent(async move |accessor| {
-                        let mut drained = false;
                         while let Some(cmd) = rx.recv().await {
                             match cmd {
+                                // Drain closes the business doors (the module's
+                                // `draining` flag refuses new calls); the loop
+                                // stays up so the instance can still answer its
+                                // listeners and `teardown`.
                                 WasmCommand::Drain => drained = true,
                                 WasmCommand::Shutdown => break,
                                 WasmCommand::WithInstance { task, reply } => {
@@ -190,9 +219,20 @@ impl WasmModule {
                                         Ok(())
                                     });
                                 }
-                                WasmCommand::InvokeListener { invocation, reply } => {
-                                    if drained {
-                                        let _ = reply.send(Err("wasm module is draining".into()));
+                                WasmCommand::InvokeListener {
+                                    invocation,
+                                    callback,
+                                    reply,
+                                } => {
+                                    // A callback is served even when drained:
+                                    // it is how an in-flight stream reaches
+                                    // the instance that owns it, and finishing
+                                    // that is what the drain waits for. A
+                                    // request is not, for the same reason
+                                    // `listener_sender` refuses it.
+                                    if !callback && drained {
+                                        let _ =
+                                            reply.send(Err("wasm module is draining".to_string()));
                                         continue;
                                     }
                                     let instance = instance.clone();
@@ -413,14 +453,29 @@ impl BusModule for WasmModule {
         bus: &Bus,
         invocation: ListenerInvocation,
     ) -> BoxFuture<'_, Result<(), String>> {
-        let sender = self.sender(bus);
+        // Whether this invocation may be served by a module that is draining:
+        // one rule, read off the marks the emitter wrote, the same rule the
+        // chain's shape follows.
+        //
+        // `continue` counts here although it is a request: it is only ever
+        // written for a frame that continues a conversation an instance now
+        // draining opened, and refusing it would drop the answer of a turn the
+        // drain exists to let finish. It is not `callback` for anything else —
+        // the chain a `continue` walks is a `next` chain, so the emitter still
+        // reads a `response` back.
+        let route = bus.route_of(invocation.chain_id);
+        let sender = self.listener_sender(bus, route.reaches_draining());
         let call = ActiveCall::enter(self);
         Box::pin(async move {
             let _call = call;
             let sender = sender?;
             let (reply, rx) = tokio::sync::oneshot::channel();
             sender
-                .send(WasmCommand::InvokeListener { invocation, reply })
+                .send(WasmCommand::InvokeListener {
+                    invocation,
+                    callback: route.reaches_draining(),
+                    reply,
+                })
                 .map_err(|_| "wasm module actor stopped".to_string())?;
             rx.await
                 .map_err(|_| "wasm module listener call cancelled".to_string())?

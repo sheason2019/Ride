@@ -17,7 +17,7 @@ fn write_bundle(dir: &Path, name: &str, permissions: &str, modules: &[(&str, &st
         .iter()
         .map(|(module, accepts)| {
             format!(
-                r#"{{"name":"{module}","target":"kernel","wasm":"ride_std.wasm","phase":"core","emits":["ride:kernel/sys@0.1.0","ride:kernel/process@0.1.0","ride:kernel/ride-network-host@0.1.0","ride:std/turn-prepare@0.1.0","ride:std/provider-request@0.1.0","ride:std/tool-catalog@0.1.0","ride:std/tool-execute@0.1.0","ride:std/prompt-ingest@0.1.0","ride:std/slash@0.1.0","ride:std/chat@0.1.0","ride:std/agents@0.1.0"],"accepts":{accepts}}}"#
+                r#"{{"name":"{module}","target":"kernel","wasm":"ride_std_workspace.wasm","phase":"core","emits":["ride:kernel/sys@0.1.0","ride:kernel/process@0.1.0","ride:kernel/ride-network-host@0.1.0","ride:std/turn-prepare@0.1.0","ride:std/provider-request@0.1.0","ride:std/tool-catalog@0.1.0","ride:std/tool-execute@0.1.0","ride:std/prompt-ingest@0.1.0","ride:std/slash@0.1.0","ride:std/chat@0.1.0","ride:std/agents@0.1.0"],"accepts":{accepts}}}"#
             )
         })
         .collect();
@@ -37,10 +37,10 @@ fn write_bundle(dir: &Path, name: &str, permissions: &str, modules: &[(&str, &st
         .unwrap()
         .parent()
         .unwrap()
-        .join("target/wasm32-wasip2/release/ride_std.wasm");
+        .join("target/wasm32-wasip2/release/ride_std_workspace.wasm");
     let wasm =
         std::fs::read(&wasm_path).unwrap_or_else(|err| panic!("{}: {err}", wasm_path.display()));
-    std::fs::write(dir.join("ride_std.wasm"), wasm).unwrap();
+    std::fs::write(dir.join("ride_std_workspace.wasm"), wasm).unwrap();
 }
 
 #[tokio::test]

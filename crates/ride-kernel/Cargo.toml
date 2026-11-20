@@ -42,9 +42,11 @@ loro = "1.17"
 tempfile = "3"
 
 [build-dependencies]
-# `build.rs` gzips the component it embeds, so a shipped binary carries its
-# engine without the 12 MB it weighs uncompressed.
+# `build.rs` reads `bundle.json` to learn which components it embeds, and
+# gzips each of them, so a shipped binary carries its whole engine without
+# the 12 MB a component weighs uncompressed.
 flate2 = "1"
+serde_json = "1"
 
 [lints]
 workspace = true

@@ -40,9 +40,26 @@ fail() { printf '\nFAILED: %s\n' "$1" >&2; exit 1; }
 
 # ---- what the run needs ----------------------------------------------------
 
+# The engine is every wasm `crates/ride-std/bundle.json` declares, so a daemon
+# needs a directory holding all of them — one file is not an engine any more.
+engine_dir="$root/target/wasm32-wasip2/release"
+build_engine() {
+    printf 'cargo build --release -p ride-std-provider -p ride-std-agent \n'
+    printf '    -p ride-std-machine -p ride-std-workspace -p ride-std-client \n'
+    printf '    --target wasm32-wasip2\n'
+}
+
 [ -x "$ride" ] || fail "build the CLI first: cargo build -p ride-cli"
-[ -f "$root/target/wasm32-wasip2/release/ride_std.wasm" ] ||
-    fail "build the daemon's component first: cargo build --release -p ride-std --target wasm32-wasip2"
+python3 - "$root" "$engine_dir" >/dev/null <<'PY' || fail "build the daemon's modules first:
+$(build_engine)"
+import json, os, sys
+root, engine_dir = sys.argv[1], sys.argv[2]
+manifest = json.load(open(f"{root}/crates/ride-std/bundle.json"))
+names = list(dict.fromkeys(m["wasm"] for m in manifest["modules"] if m.get("wasm")))
+missing = [n for n in names if not os.path.isfile(f"{engine_dir}/{n}")]
+if missing:
+    sys.exit(f"missing {missing}")
+PY
 [ -f "$fixture/target/wasm32-wasip2/release/hello_bundle.wasm" ] || (
     cd "$fixture" && cargo build --release --target wasm32-wasip2
 ) || fail "the fixture did not build"
@@ -54,7 +71,7 @@ fail() { printf '\nFAILED: %s\n' "$1" >&2; exit 1; }
 # it finds any daemon this machine runs.
 
 start_daemon() {
-    RIDE_STD_WASM="$root/target/wasm32-wasip2/release/ride_std.wasm" \
+    RIDE_STD_WASM_DIR="$engine_dir" \
         "$ride" daemon --home "$work/home" --bind 127.0.0.1 --port "$port" &
     pid=$!
     # A 12 MB component takes a while to instantiate; wait for its door instead

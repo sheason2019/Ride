@@ -9,7 +9,7 @@
 use crate::auth::{ClientCredential, SESSION_COOKIE, Stretch, TokenIssuer, proof};
 use crate::client_prompt::{PromptCache, PromptCaches, fetch_prompt, fetch_prompt_async};
 use crate::host::{
-    DEFAULT_PORT, Daemon, RidePaths, boot_client_orchestrator, local_url, ride_std_wasm_bytes,
+    DEFAULT_PORT, Daemon, RidePaths, boot_client_orchestrator, local_url, ride_std_modules,
 };
 use crate::std_bindings::exports::ride::std::session_stream::{ConversationSnapshot, WatchEvent};
 use crate::std_bindings::{
@@ -68,10 +68,10 @@ pub struct ReloadOutcome {
 
 fn utility_bus() -> &'static Bus {
     static UTILITY: LazyLock<Orchestrator> = LazyLock::new(|| {
-        let bytes = ride_std_wasm_bytes(None).expect("ride_std.wasm must be present");
+        let modules = ride_std_modules(None).expect("ride_std.wasm must be present");
         let paths = RidePaths::default();
         let credential = ClientCredential::key(&paths).expect("this home's signing key opens");
-        boot_client_orchestrator(bytes, &paths, credential, true, None)
+        boot_client_orchestrator(modules, &paths, credential, true, None)
             .expect("utility ride_std.wasm client boots")
     });
     static BUS: OnceLock<Bus> = OnceLock::new();
@@ -547,8 +547,7 @@ impl KernelClient {
     }
 
     fn boot(home_hint: Option<&Path>, init: Value) -> Self {
-        let wasm_bytes =
-            ride_std_wasm_bytes(home_hint).expect("ride_std.wasm must be built and present");
+        let modules = ride_std_modules(home_hint).expect("ride_std.wasm must be built and present");
         let paths = home_hint.map(RidePaths::new).unwrap_or_default();
         let credential = match init["mode"].as_str() {
             Some("token") => {
@@ -557,7 +556,7 @@ impl KernelClient {
             _ => ClientCredential::key(&paths).expect("this home's signing key opens"),
         };
         let orchestrator = boot_client_orchestrator(
-            wasm_bytes,
+            modules,
             &paths,
             credential.clone(),
             init["mode"] != "token",
@@ -825,7 +824,7 @@ impl KernelClient {
             .token()
             .map_err(|err| BusError::new("auth", err.to_string()))?;
         let resp = reqwest::Client::new()
-            .get(format!("{target}/api/models/events"))
+            .get(format!("{target}/api/version"))
             .header("cookie", format!("{SESSION_COOKIE}={session}"))
             .send()
             .await

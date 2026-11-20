@@ -144,6 +144,14 @@ pub(super) async fn swap(
         entry.permissions = permissions;
         old
     };
+    // The old instance leaves the table — new business is the replacement's —
+    // but its in-flight streams still speak to it: a callback chain reaches a
+    // draining module, so the packets of a turn the drain waits for keep
+    // arriving until the retirement below is done with it.
+    bus.draining
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push(Arc::clone(&old));
     // The swap has happened. Release the installing mark before spawning
     // retirement: retire takes its own draining mark on the same name.
     drop(busy);
@@ -222,5 +230,9 @@ async fn retire(bus: Bus, name: String, module: Arc<dyn BusModule>) {
         Err(_) => eprintln!("module `{name}` teardown timed out after {TEARDOWN_TIMEOUT:?}"),
         _ => {}
     }
+    bus.draining
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .retain(|draining| !Arc::ptr_eq(draining, &module));
     drop(module);
 }

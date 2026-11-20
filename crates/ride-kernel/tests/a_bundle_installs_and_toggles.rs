@@ -15,6 +15,9 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
 
+#[path = "common/wasm_engine.rs"]
+mod wasm_engine;
+
 use ride_kernel::host::{HostedWasmServer, serve_wasm_daemon};
 use ride_kernel::{DaemonClient, RidePaths};
 use serde_json::{Value, json};
@@ -92,22 +95,6 @@ fn bundle_zip() -> Vec<u8> {
     writer.finish().expect("zip finishes").into_inner()
 }
 
-fn wasm_bytes() -> Vec<u8> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("target/wasm32-wasip2/release/ride_std.wasm");
-    std::fs::read(&path).unwrap_or_else(|err| {
-        panic!(
-            "{}: {err}; build it from THIS checkout first \
-             (cargo build --release -p ride-std --target wasm32-wasip2)",
-            path.display()
-        )
-    })
-}
-
 /// Boot a daemon on `home` from this checkout's fresh wasm.
 async fn start(home: &Path) -> HostedWasmServer {
     let config = json!({
@@ -141,9 +128,13 @@ async fn start(home: &Path) -> HostedWasmServer {
         host_os: std::env::consts::OS.into(),
         host_arch: std::env::consts::ARCH.into(),
     };
-    serve_wasm_daemon(&wasm_bytes(), init, SocketAddr::from(([127, 0, 0, 1], 0)))
-        .await
-        .expect("the daemon boots on this checkout's wasm")
+    serve_wasm_daemon(
+        &wasm_engine::engine_wasm_modules(),
+        init,
+        SocketAddr::from(([127, 0, 0, 1], 0)),
+    )
+    .await
+    .expect("the daemon boots on this checkout's wasm")
 }
 
 /// Wait until `probe` holds, or fail: `disable` and `enable` are lifecycle

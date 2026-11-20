@@ -147,7 +147,16 @@ impl ModuleLoader {
                 return Err(engine_may_not_disappear("switched off"));
             }
             let report = self.report(&manifest, false, Vec::new(), Vec::new());
-            bus.unmount(name).await?;
+            // Every module of the bundle serving this target comes off the
+            // table: a bundle is its modules, not the one module that happens
+            // to share the bundle's name.
+            for module in manifest
+                .modules
+                .iter()
+                .filter(|module| module.target == self.context.target)
+            {
+                bus.unmount(&module.name).await?;
+            }
             state.enabled = false;
             state.save(&dirs.state())?;
             return Ok(report);
@@ -194,10 +203,30 @@ impl ModuleLoader {
             return Err(engine_may_not_disappear("removed"));
         }
         // Distinguish "was not mounted" from "could not unmount": a bundle
-        // that is installed but disabled has nothing on the table.
-        let mounted = bus.mounted_modules().iter().any(|module| module == name);
-        if mounted && name != RIDE_STD_NAME {
-            bus.unmount(name).await?;
+        // that is installed but disabled has nothing on the table. The
+        // mounted check is per declared module: what sits on the table are
+        // the bundle's module names, not the bundle's name. A manifest that
+        // no longer reads leaves only the one name a single-module install
+        // was mounted under.
+        let module_names = match self.installed_manifest(&dirs) {
+            Ok(manifest) => manifest
+                .modules
+                .iter()
+                .filter(|module| module.target == self.context.target)
+                .map(|module| module.name.clone())
+                .collect(),
+            Err(_) => vec![name.to_string()],
+        };
+        if name != RIDE_STD_NAME {
+            let mounted = bus.mounted_modules();
+            for module in &module_names {
+                if mounted
+                    .iter()
+                    .any(|mounted_module| mounted_module == module)
+                {
+                    bus.unmount(module).await?;
+                }
+            }
         }
         let _ = std::fs::remove_file(dirs.state());
         let _ = std::fs::remove_dir_all(dirs.code());
@@ -281,12 +310,15 @@ impl ModuleLoader {
             };
             let path = dirs.code().join(wasm);
             let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
-            // An installed engine is a different engine, and this instance is
-            // about to serve as it: `sys::env` answers off this context, so the
-            // bytes being prepared are the ones it has to name. Read here
-            // rather than looked up later, because the outgoing instance is
-            // still answering while this one is being built.
-            let context = if manifest.name == RIDE_STD_NAME {
+            // The daemon's own engine module is a different engine, and this
+            // instance is about to serve as it: `sys::env` answers off this
+            // context, so the bytes being prepared are the ones it has to
+            // name. Only THAT module carries the identity — a bundle may now
+            // also bring helper modules (machine, provider), which are not
+            // engines and must not claim to be. Read here rather than looked
+            // up later, because the outgoing instance is still answering
+            // while this one is being built.
+            let context = if module.name == crate::bundle::RIDE_STD_MODULE_NAME {
                 context.clone().with_engine(crate::wasm::EngineIdentity {
                     source: "installed".to_string(),
                     path: path.display().to_string(),

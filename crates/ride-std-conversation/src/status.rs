@@ -1,0 +1,360 @@
+//! Pure agent display models and formatting shared by both gateways.
+
+use crate::config::RideConfig;
+use crate::history::Spent;
+use crate::store::model::agents;
+use ride_std_core::engine::Status;
+use ride_std_core::types::Usage;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentInfo {
+    #[serde(flatten)]
+    pub record: agents::Model,
+    pub status: Status,
+    pub seen_at: chrono::DateTime<chrono::Utc>,
+    /// What the requests that wrote the conversation were counted.
+    #[serde(default)]
+    pub spent: Spent,
+    /// The usage the provider last reported for the context, when it did.
+    #[serde(default)]
+    pub context: Option<Usage>,
+    /// The active model's context window, when the settings name one.
+    #[serde(default)]
+    pub window: Option<u32>,
+}
+
+pub fn listing_order(
+    left: (chrono::DateTime<chrono::Utc>, &str, &str),
+    right: (chrono::DateTime<chrono::Utc>, &str, &str),
+) -> std::cmp::Ordering {
+    right
+        .0
+        .cmp(&left.0)
+        .then_with(|| (left.1, left.2).cmp(&(right.1, right.2)))
+}
+
+impl AgentInfo {
+    pub fn listing_order(&self, other: &Self) -> std::cmp::Ordering {
+        listing_order(
+            (self.seen_at, &self.record.name, &self.record.id),
+            (other.seen_at, &other.record.name, &other.record.id),
+        )
+    }
+
+    pub fn description(&self) -> Option<&str> {
+        self.record.description.as_deref().filter(|d| !d.is_empty())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "data", rename_all = "snake_case")]
+pub enum AgentChange {
+    Snapshot(Vec<AgentInfo>),
+    Changed(Box<AgentInfo>),
+    Removed(String),
+}
+
+impl AgentChange {
+    pub fn apply(&self, agents: &mut Vec<AgentInfo>) {
+        match self {
+            Self::Snapshot(all) => apply_list_change(
+                agents,
+                ListChange::Snapshot(all.clone()),
+                |info| &info.record.id,
+                AgentInfo::listing_order,
+            ),
+            Self::Changed(info) => apply_list_change(
+                agents,
+                ListChange::Changed((**info).clone()),
+                |info| &info.record.id,
+                AgentInfo::listing_order,
+            ),
+            Self::Removed(id) => apply_list_change(
+                agents,
+                ListChange::Removed(id.clone()),
+                |info| &info.record.id,
+                AgentInfo::listing_order,
+            ),
+        }
+    }
+}
+
+pub enum ListChange<T> {
+    Snapshot(Vec<T>),
+    Changed(T),
+    Removed(String),
+}
+
+pub fn apply_list_change<T: Clone>(
+    list: &mut Vec<T>,
+    change: ListChange<T>,
+    id: impl Fn(&T) -> &str,
+    order: impl Fn(&T, &T) -> std::cmp::Ordering,
+) {
+    match change {
+        ListChange::Snapshot(all) => {
+            *list = all;
+            list.sort_by(&order);
+        }
+        ListChange::Changed(info) => {
+            let wanted = id(&info).to_string();
+            match list.iter_mut().find(|held| id(held) == wanted) {
+                Some(slot) => *slot = info,
+                None => list.push(info),
+            }
+            list.sort_by(&order);
+        }
+        ListChange::Removed(removed) => list.retain(|held| id(held) != removed),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelEntry {
+    pub name: String,
+    pub provider: String,
+    #[serde(default)]
+    pub default: bool,
+    #[serde(flatten)]
+    pub model: crate::config::Model,
+}
+
+impl ModelEntry {
+    pub fn list(config: &RideConfig) -> Vec<Self> {
+        let default = config.default_model().unwrap_or_default();
+        config
+            .providers
+            .iter()
+            .flat_map(|(provider, entry)| {
+                entry.models.iter().map(|(name, model)| Self {
+                    name: name.clone(),
+                    provider: provider.clone(),
+                    default: name == default,
+                    model: model.clone(),
+                })
+            })
+            .collect()
+    }
+
+    pub fn summary(models: &[Self]) -> String {
+        let mut names: Vec<&str> = models.iter().map(|m| m.name.as_str()).collect();
+        names.sort_unstable();
+        match names.len() {
+            0 => "no models".to_string(),
+            1 => format!("1 model: {}", names[0]),
+            n => format!("{n} models: {}", names.join(", ")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateAgent {
+    pub name: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+}
+
+/// An agent's listing row, computed: everything a screen draws, with nothing
+/// of it left as the caller's own record.
+///
+/// The rows exist because the view records are generated per module — each
+/// wasm module binds `ride:std/view` for itself — so the arithmetic (which
+/// counts make up a context, which state a status is) and the field mapping
+/// are written once here and only *copied* where a module's own record is
+/// built. That last copy is the macro's, not a writer's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentRow {
+    pub id: String,
+    pub name: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub description: Option<String>,
+    pub avatar: Option<String>,
+    pub parent_id: Option<String>,
+    pub state: RunState,
+    pub seen_at: String,
+    pub usage: TokenCounts,
+}
+
+/// The run state a row names, in the conversation's own vocabulary: a module
+/// maps it onto its generated `agent-state` variant, and nothing else.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunState {
+    Idle,
+    Answering,
+    Compacting,
+    Interrupted,
+    Failed(String),
+}
+
+/// The tallies a row shows: the provider's counts, plus the context they add
+/// up to and the window it sits in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TokenCounts {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub context_tokens: u64,
+    pub context_window: Option<u32>,
+}
+
+/// A model's settings row, computed: the endpoint's name, the model's own, and
+/// what it accepts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelRow {
+    pub name: String,
+    pub provider: String,
+    pub id: Option<String>,
+    pub default_model: bool,
+    pub context_length: Option<u32>,
+    pub max_output_tokens: u32,
+    pub input_modalities: Vec<String>,
+    pub efforts: Vec<String>,
+}
+
+/// The row for `info`: the counts it spent, the context they add up to, and
+/// the state it is in.
+pub fn agent_row(info: &AgentInfo) -> AgentRow {
+    AgentRow {
+        id: info.record.id.clone(),
+        name: info.record.name.clone(),
+        model: info.record.model.clone(),
+        effort: info.record.effort.clone(),
+        description: info.description().map(str::to_string),
+        avatar: info.record.avatar.clone(),
+        parent_id: info.record.parent_id.clone(),
+        state: run_state(&info.status),
+        seen_at: info.seen_at.to_rfc3339(),
+        usage: TokenCounts {
+            input_tokens: info.spent.input_tokens.unwrap_or(0),
+            output_tokens: info.spent.output_tokens.unwrap_or(0),
+            cache_read_tokens: info.spent.cache_read_tokens.unwrap_or(0),
+            cache_write_tokens: info.spent.cache_write_tokens.unwrap_or(0),
+            context_tokens: context_tokens(info),
+            context_window: info.window,
+        },
+    }
+}
+
+/// The tokens a conversation's context holds: what was sent, and what was read
+/// from or written to the cache beside it.
+pub fn context_tokens(info: &AgentInfo) -> u64 {
+    let context = info.context.unwrap_or_default();
+    [
+        context.input_tokens,
+        context.cache_read_tokens,
+        context.cache_write_tokens,
+    ]
+    .into_iter()
+    .flatten()
+    .map(u64::from)
+    .sum()
+}
+
+/// The state a run status names, as a row names it.
+pub fn run_state(status: &Status) -> RunState {
+    match status {
+        Status::Idle => RunState::Idle,
+        Status::Answering => RunState::Answering,
+        Status::Compacting => RunState::Compacting,
+        Status::Interrupted => RunState::Interrupted,
+        Status::Failed(message) => RunState::Failed(message.clone()),
+    }
+}
+
+/// The row for `entry`: what the endpoint calls the model, what a screen calls
+/// it, and what it accepts.
+pub fn model_row(entry: &ModelEntry) -> ModelRow {
+    ModelRow {
+        name: entry.name.clone(),
+        provider: entry.provider.clone(),
+        id: entry.model.id.clone(),
+        default_model: entry.default,
+        context_length: entry.model.context_length,
+        max_output_tokens: entry.model.max_output_tokens.unwrap_or(0),
+        input_modalities: entry
+            .model
+            .input
+            .iter()
+            .map(|modality| format!("{modality:?}").to_ascii_lowercase())
+            .collect(),
+        efforts: entry
+            .model
+            .effort
+            .iter()
+            .map(|effort| effort.name().to_string())
+            .collect(),
+    }
+}
+
+/// The projections from a computed row onto a module's own view records.
+///
+/// The records are generated per module — every wasm module binds
+/// `ride:std/view` for itself — so the three functions that build them cannot
+/// be shared by name. What they do can be: the arithmetic is [`agent_row`]'s
+/// and [`model_row`]'s, and all that is left is putting the answers in the
+/// fields this module's binding generated. That is what this writes, once, so
+/// two modules cannot draw one agent two ways.
+///
+/// The one argument is the calling crate's own root, spelled `crate`: the
+/// records this builds (`AgentView`, `AgentState`, `TokenMeter`, `ModelView`)
+/// are the ones its bindings generated there.
+#[macro_export]
+macro_rules! impl_view_projections {
+    ($root:ident) => {
+        /// The listing row a screen reads, from the info the daemon holds.
+        pub fn agent_view(info: &$crate::status::AgentInfo) -> $root::AgentView {
+            let row = $crate::status::agent_row(info);
+            $root::AgentView {
+                id: row.id,
+                name: row.name,
+                model: row.model,
+                effort: row.effort,
+                description: row.description,
+                avatar: row.avatar,
+                parent_id: row.parent_id,
+                state: agent_state(&row.state),
+                seen_at: row.seen_at,
+                usage: $root::TokenMeter {
+                    input_tokens: row.usage.input_tokens,
+                    output_tokens: row.usage.output_tokens,
+                    cache_read_tokens: row.usage.cache_read_tokens,
+                    cache_write_tokens: row.usage.cache_write_tokens,
+                    context_tokens: row.usage.context_tokens,
+                    context_window: row.usage.context_window,
+                },
+            }
+        }
+
+        /// The state an agent view names, from the state a row holds.
+        pub fn agent_state(state: &$crate::status::RunState) -> $root::AgentState {
+            match state {
+                $crate::status::RunState::Idle => $root::AgentState::Idle,
+                $crate::status::RunState::Answering => $root::AgentState::Answering,
+                $crate::status::RunState::Compacting => $root::AgentState::Compacting,
+                $crate::status::RunState::Interrupted => $root::AgentState::Interrupted,
+                $crate::status::RunState::Failed(message) => {
+                    $root::AgentState::Failed(message.clone())
+                }
+            }
+        }
+
+        /// The model row a settings screen reads.
+        pub fn model_view(entry: &$crate::status::ModelEntry) -> $root::ModelView {
+            let row = $crate::status::model_row(entry);
+            $root::ModelView {
+                name: row.name,
+                provider: row.provider,
+                id: row.id,
+                default_model: row.default_model,
+                context_length: row.context_length,
+                max_output_tokens: row.max_output_tokens,
+                input_modalities: row.input_modalities,
+                efforts: row.efforts,
+            }
+        }
+    };
+}

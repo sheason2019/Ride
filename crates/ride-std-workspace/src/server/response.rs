@@ -1,0 +1,118 @@
+//! Serving adapter responses and domain-error status mapping.
+
+pub use crate::platform::wire::Failure;
+pub use crate::platform::wire::header_value;
+
+use serde::Serialize;
+
+#[derive(Debug, Clone)]
+pub struct ServerResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl ServerResponse {
+    pub fn json<T: Serialize>(status: u16, value: &T) -> Self {
+        let body = serde_json::to_vec(value).unwrap_or_default();
+        Self {
+            status,
+            headers: vec![("content-type".into(), "application/json".into())],
+            body,
+        }
+    }
+
+    pub fn bytes(status: u16, content_type: &str, body: Vec<u8>) -> Self {
+        Self {
+            status,
+            headers: vec![("content-type".into(), content_type.into())],
+            body,
+        }
+    }
+
+    pub fn text(status: u16, text: impl Into<String>) -> Self {
+        Self {
+            status,
+            headers: vec![("content-type".into(), "text/plain; charset=utf-8".into())],
+            body: text.into().into_bytes(),
+        }
+    }
+
+    pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.headers.push((name.into(), value.into()));
+        self
+    }
+}
+
+// The serving adapter's error: maps domain errors onto HTTP status codes.
+
+use crate::workspace::{AgentError, RideError};
+
+#[derive(Debug, thiserror::Error)]
+pub enum ServeError {
+    #[error("{0}")]
+    InvalidRequest(String),
+
+    #[error("bad body: {0}")]
+    Body(String),
+
+    #[error(transparent)]
+    Domain(#[from] RideError),
+}
+
+impl From<crate::BusError> for ServeError {
+    fn from(err: crate::BusError) -> Self {
+        Self::InvalidRequest(err.message)
+    }
+}
+
+impl ServeError {
+    pub fn parse_json<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Self> {
+        serde_json::from_slice(body).map_err(|e| Self::Body(e.to_string()))
+    }
+
+    pub(crate) fn status_code(&self) -> u16 {
+        match self {
+            ServeError::InvalidRequest(_) | ServeError::Body(_) => 400,
+            ServeError::Domain(err) => match err {
+                RideError::UnknownAgent { .. } => 404,
+                RideError::AgentNameTaken { .. }
+                | RideError::UnknownModel { .. }
+                | RideError::NoModel { .. }
+                | RideError::UnknownRecord { .. }
+                | RideError::UnknownCommand { .. }
+                | RideError::Usage { .. } => 400,
+                RideError::Agent(AgentError::Busy) => 409,
+                _ => 500,
+            },
+        }
+    }
+
+    pub(crate) fn failure(&self) -> Failure {
+        let status = self.status_code();
+        let mut failure = match self {
+            ServeError::InvalidRequest(message) => Failure::new("invalid_request", message.clone()),
+            ServeError::Body(err) => Failure::new("bad_body", err.clone()),
+            ServeError::Domain(err) => Failure::from(err),
+        };
+        failure.status = Some(status);
+        failure
+    }
+
+    pub(crate) fn into_response(self) -> ServerResponse {
+        let status = self.status_code();
+        let failure = self.failure();
+        ServerResponse::json(status, &serde_json::json!({ "error": failure }))
+    }
+
+    pub(crate) fn into_ws_error(self) -> crate::BusError {
+        let status = self.status_code();
+        crate::BusError::new("ws", self.to_string()).with_status(status)
+    }
+}
+
+impl From<ServeError> for ServerResponse {
+    fn from(err: ServeError) -> Self {
+        err.into_response()
+    }
+}

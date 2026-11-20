@@ -1,0 +1,200 @@
+//! Bash: delegates command execution to the kernel host's `process.spawn` stream
+//! capability, forwarding real-time stdout/stderr increments and exit/cut status.
+
+use crate::ride::kernel::process;
+use futures::StreamExt;
+use ride_std_core::types::ToolOutputDelta;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::time::Duration;
+
+/// Whether a POSIX `sh` is installed on the host: the script the model writes
+/// is sh syntax, so it is the shell of choice wherever it exists. Resolved
+/// once from the PATH and kept.
+fn sh_available() -> bool {
+    // The wasm guest always runs on a host that provides `sh` through its
+    // preopened filesystem; probing the PATH there would touch the guest's
+    // unsupported current_dir. Only the native test runtime needs to look.
+    #[cfg(target_arch = "wasm32")]
+    {
+        true
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        static SH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *SH.get_or_init(|| {
+            let Some(path) = std::env::var_os("PATH") else {
+                return false;
+            };
+            std::env::split_paths(&path).any(|dir| {
+                let dir = ride_std_core::fsmap::host_fs_path(&dir);
+                if !dir.is_absolute() {
+                    return false;
+                }
+                dir.join("sh").is_file() || dir.join("sh.exe").is_file()
+            })
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct BashInput {
+    pub command: String,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+}
+
+const MAX_STREAM_BYTES: usize = 64 * 1024;
+/// The longest a command may name for itself.
+pub const MAX_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// What a command did: its exit code and both streams.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct BashOutcome {
+    /// -1 for a command that was cut.
+    pub exit_code: i32,
+    pub stdout: String,
+    pub stderr: String,
+    /// Cut at its budget.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
+}
+
+fn truncate(text: String) -> String {
+    const MAX_STREAM_CHARS: usize = 16_000;
+    let total = text.chars().count();
+    if total <= MAX_STREAM_CHARS {
+        return text;
+    }
+    let cut = text
+        .char_indices()
+        .nth(MAX_STREAM_CHARS)
+        .map_or(text.len(), |(at, _)| at);
+    format!(
+        "{}\n\n[... {} more characters truncated]",
+        &text[..cut],
+        total - MAX_STREAM_CHARS
+    )
+}
+
+fn shell_for(command: &str) -> (&'static str, Vec<String>) {
+    if sh_available() {
+        ("sh", vec!["-c".to_string(), command.to_string()])
+    } else if ride_std_core::identity::host_os_arch().0 == "windows" {
+        (
+            "powershell",
+            vec![
+                "-NoProfile".to_string(),
+                "-NoLogo".to_string(),
+                "-Command".to_string(),
+                command.to_string(),
+            ],
+        )
+    } else {
+        ("sh", vec!["-c".to_string(), command.to_string()])
+    }
+}
+
+/// One `bash` call: spawn the shell on the host, stream every increment as
+/// it happens, then answer with the whole outcome — read directly off the
+/// host's event stream on this one task, no intermediate handoffs.
+pub(crate) fn execute(
+    cwd: Option<std::path::PathBuf>,
+    input: BashInput,
+) -> futures::stream::BoxStream<'static, crate::tools::ToolEvent> {
+    async_stream::stream! {
+        let fs_cwd = cwd.as_deref().map(ride_std_core::fsmap::host_fs_path);
+        if let Some(fs_cwd) = &fs_cwd
+            && !fs_cwd.is_dir()
+        {
+            let shown = ride_std_core::fsmap::unmap_host_path(fs_cwd.as_path())
+                .display()
+                .to_string();
+            yield crate::tools::ToolEvent::Done(Err(format!(
+                "directory {shown} does not exist"
+            )
+            .into()));
+            return;
+        }
+        let budget = input
+            .timeout_ms
+            .map(Duration::from_millis)
+            .unwrap_or(Duration::from_secs(10))
+            .clamp(Duration::from_millis(1), MAX_TIMEOUT);
+        let (shell, args) = shell_for(&input.command);
+        let mut stream = match crate::rt::spawn_process(
+            process::SpawnRequest {
+                command: shell.to_string(),
+                args,
+                env: Vec::new(),
+                cwd: cwd.as_deref().map(|cwd| {
+                    ride_std_core::fsmap::unmap_host_path(cwd).display().to_string()
+                }),
+            },
+            None,
+        )
+        .await
+        {
+            Ok(stream) => stream,
+            Err(err) => {
+                yield crate::tools::ToolEvent::Done(Err(err.to_string().into()));
+                return;
+            }
+        };
+        let started = std::time::Instant::now();
+        let mut stdout = String::new();
+        let mut stderr = String::new();
+        let mut out_kept = 0usize;
+        let mut err_kept = 0usize;
+        let mut exit_code: Option<i32> = None;
+        loop {
+            let remaining = budget.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                break;
+            }
+            let item = match crate::rt::timeout(remaining, stream.next()).await {
+                Ok(Some(item)) => item,
+                Ok(None) | Err(()) => break,
+            };
+            match item {
+                process::ProcessEvent::Stdout(text) => {
+                    if out_kept < MAX_STREAM_BYTES {
+                        out_kept += text.len();
+                        stdout.push_str(&text);
+                        yield crate::tools::ToolEvent::OutputDelta(
+                            ToolOutputDelta::Stdout(text),
+                        );
+                    }
+                }
+                process::ProcessEvent::Stderr(text) => {
+                    if err_kept < MAX_STREAM_BYTES {
+                        err_kept += text.len();
+                        stderr.push_str(&text);
+                        yield crate::tools::ToolEvent::OutputDelta(
+                            ToolOutputDelta::Stderr(text),
+                        );
+                    }
+                }
+                process::ProcessEvent::Exit(code) => {
+                    exit_code = Some(code);
+                    break;
+                }
+            }
+        }
+        let outcome = BashOutcome {
+            exit_code: exit_code.unwrap_or(-1),
+            cut: exit_code.is_none(),
+            stdout: truncate(stdout),
+            stderr: truncate(stderr),
+        };
+        let envelope = serde_json::to_string(&outcome).unwrap_or_else(|_| "[]".into());
+        if outcome.exit_code == 0 && !outcome.cut {
+            yield crate::tools::ToolEvent::Done(Ok(vec![
+                ride_std_core::types::ContentBlock::Text { text: envelope },
+            ]));
+        } else {
+            yield crate::tools::ToolEvent::Done(Err(envelope.into()));
+        }
+    }
+    .boxed()
+}

@@ -12,9 +12,53 @@
   },
   "modules": [
     {
-      "name": "ride-std",
+      "name": "ride-std-machine",
       "target": "kernel",
-      "wasm": "ride_std.wasm",
+      "wasm": "ride_std_machine.wasm",
+      "phase": "core",
+      "emits": [
+        "ride:kernel/ride-network-host@0.1.0",
+        "ride:std/tool-output@0.1.0",
+        "ride:std/provider-request@0.1.0"
+      ],
+      "accepts": [
+        "ride:std/machine-init@0.1.0",
+        "ride:std/machine-exec@0.1.0",
+        "ride:std/tool-catalog@0.1.0",
+        "ride:std/tool-execute@0.1.0",
+        "ride:kernel/ride-network-guest@0.1.0",
+        "ride:kernel/ride-module-guest@0.1.0"
+      ],
+      "listens": [
+        "ride-std::machine::init",
+        "ride-std::core::tool-catalog",
+        "ride-std::core::tool-execute",
+        "ride-std::machine::exec-http",
+        "dispatch",
+        "link-gone"
+      ]
+    },
+    {
+      "name": "ride-std-machine-client",
+      "target": "client",
+      "wasm": "ride_std_machine.wasm",
+      "phase": "core",
+      "emits": [
+        "ride:kernel/ride-network-host@0.1.0"
+      ],
+      "accepts": [
+        "ride:kernel/ride-network-guest@0.1.0",
+        "ride:kernel/ride-module-guest@0.1.0"
+      ],
+      "listens": [
+        "dispatch",
+        "link-gone"
+      ]
+    },
+    {
+      "name": "ride-std-workspace",
+      "target": "kernel",
+      "wasm": "ride_std_workspace.wasm",
       "phase": "core",
       "emits": [
         "ride:kernel/sys@0.1.0",
@@ -27,7 +71,10 @@
         "ride:std/tool-execute@0.1.0",
         "ride:std/slash@0.1.0",
         "ride:std/chat@0.1.0",
-        "ride:std/agents@0.1.0"
+        "ride:std/agents@0.1.0",
+        "ride:std/machine-init@0.1.0",
+        "ride:std/machine-exec@0.1.0",
+        "ride:std/tool-output@0.1.0"
       ],
       "accepts": [
         "ride:std/workspace-open@0.1.0",
@@ -37,33 +84,69 @@
         "ride:std/tool-catalog@0.1.0",
         "ride:std/tool-execute@0.1.0",
         "ride:kernel/ride-network-guest@0.1.0",
-        "ride:kernel/ride-module-guest@0.1.0"
+        "ride:kernel/ride-module-guest@0.1.0",
+        "ride:std/agent-history@0.1.0",
+        "ride:std/agent-event@0.1.0",
+        "ride:std/agent-config@0.1.0"
       ],
       "listens": [
         "models",
         "agents",
-        "dispatch",
         "agent-events",
         "rpc",
         "link-gone",
         "link-error",
-        "ride-std::client::session",
-        "ride-std::client::slash",
-        "ride-std::client::chat",
-        "ride-std::client::agents",
-        "ride-std::client::settings",
         "ride-std::core::workspace-open",
         "ride-std::core::prompt-ingest",
         "ride-std::core::turn-prepare",
-        "ride-std::core::provider-request",
         "ride-std::core::tool-catalog",
+        "ride-std::workspace::tool-output",
+        "ride-std::agent::history",
+        "ride-std::agent::event",
+        "ride-std::agent::config",
+        "ride-std::agent::image-resolve",
+        "ride-std::agent::image-place",
         "ride-std::core::tool-execute"
+      ]
+    },
+    {
+      "name": "ride-std-agent",
+      "target": "kernel",
+      "wasm": "ride_std_agent.wasm",
+      "phase": "core",
+      "emits": [
+        "ride:kernel/ride-network-host@0.1.0",
+        "ride:std/agent-history@0.1.0",
+        "ride:std/agent-event@0.1.0",
+        "ride:std/provider-stream@0.1.0",
+        "ride:std/provider-cancel@0.1.0",
+        "ride:std/tool-execute@0.1.0"
+      ],
+      "accepts": [
+        "ride:std/agent-boot@0.1.0",
+        "ride:std/agent-send@0.1.0",
+        "ride:std/agent-interrupt@0.1.0",
+        "ride:std/agent-close@0.1.0",
+        "ride:std/agent-retain-inbox@0.1.0",
+        "ride:std/agent-inspect@0.1.0",
+        "ride:std/provider-delta@0.1.0",
+        "ride:kernel/ride-network-guest@0.1.0",
+        "ride:kernel/ride-module-guest@0.1.0"
+      ],
+      "listens": [
+        "ride-std::agent::boot",
+        "ride-std::agent::send",
+        "ride-std::agent::interrupt",
+        "ride-std::agent::close",
+        "ride-std::agent::retain-inbox",
+        "ride-std::agent::inspect",
+        "ride-std::agent::provider-delta"
       ]
     },
     {
       "name": "ride-std-client",
       "target": "client",
-      "wasm": "ride_std.wasm",
+      "wasm": "ride_std_client.wasm",
       "phase": "core",
       "emits": [
         "ride:kernel/sys@0.1.0",
@@ -91,7 +174,6 @@
       "listens": [
         "models",
         "agents",
-        "dispatch",
         "agent-events",
         "rpc",
         "link-gone",
@@ -101,13 +183,26 @@
         "ride-std::client::slash",
         "ride-std::client::chat",
         "ride-std::client::agents",
-        "ride-std::client::settings",
-        "ride-std::core::workspace-open",
-        "ride-std::core::prompt-ingest",
-        "ride-std::core::turn-prepare",
-        "ride-std::core::provider-request",
-        "ride-std::core::tool-catalog",
-        "ride-std::core::tool-execute"
+        "ride-std::client::settings"
+      ]
+    },
+    {
+      "name": "ride-std-provider",
+      "target": "kernel",
+      "wasm": "ride_std_provider.wasm",
+      "phase": "core",
+      "emits": [
+        "ride:kernel/ride-network-host@0.1.0",
+        "ride:std/provider-request@0.1.0",
+        "ride:std/provider-delta@0.1.0"
+      ],
+      "accepts": [
+        "ride:std/provider-request@0.1.0"
+      ],
+      "listens": [
+        "ride-std::provider::stream",
+        "ride-std::provider::cancel",
+        "ride-std::core::provider-request"
       ]
     }
   ]

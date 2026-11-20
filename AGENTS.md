@@ -43,13 +43,19 @@
 - **Commit Message 规范**：使用**全小写、英文祈使句**，一句话说明用户可见的变化或代码简化的事实（例如：`fold waiting state into conversation doc`、`lazily decode and render chat rows by viewport index`）。
 - **Pre-commit 钩子**：仓库启用了 `.githooks/pre-commit`，它跑的不是「能不能编译」，而是「这份代码配不配 commit」：
   1. `cargo clippy --tests -- -D warnings`（native crates）
-  2. `cargo clippy -p ride-std --target wasm32-wasip2 --tests -- -D warnings`
-  3. `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0`（新增逐字重复）
-  4. 文件生产行数 ≤ 1000（超标存量文件冻结，只准缩）
-  5. `flutter analyze --fatal-infos --fatal-warnings`
+  2. 五个 wasm crate 各 `cargo clippy -p <crate> --target wasm32-wasip2 --tests -- -D warnings`
+     （`ride-std-provider` / `ride-std-machine` / `ride-std-agent` / `ride-std-workspace` / `ride-std-client`）
+  3. guest 的 `crates/ride-std*/wit/deps/kernel.wit` 与 `crates/ride-kernel/wit/kernel.wit` 逐字节相同（`cmp -s`）
+  4. `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0`（新增逐字重复；覆盖全部 `crates/ride-std-*/src`，含 core 与 conversation）
+  5. 文件生产行数 ≤ 1000（超标存量文件冻结，只准缩）
+  6. `flutter analyze --fatal-infos --fatal-warnings`
 
   规则从哪来、为什么选这些、阈值多少、豁免了什么，全部写在 **`docs/lint-gate.md`**——改 lint 规则前先读它。
   只有纯文档/脚本改动才允许加 `--no-verify`，代码改动严禁跳过。门禁在本仓库实测过**零误拦**（干净树 exit 0，热缓存约 5 秒），所以「它挡了我」不是跳过它的理由，是修代码的理由。
+- **wasm 是五个模块，不是一个**：`crates/ride-std/bundle.json` 声明它们。构建用
+  `cargo build --release -p ride-std-provider -p ride-std-agent -p ride-std-machine -p ride-std-workspace -p ride-std-client --target wasm32-wasip2`，
+  跑集成测试/构建 host 时导出 `RIDE_STD_WASM_DIR=$PWD/target/wasm32-wasip2/release`。
+  **`RIDE_STD_WASM`（单文件）现在会被拒绝**——它描述不了一个多模块 bundle。
 - **铁律：严禁擅自合入 `main`！**
   - 完成编码与编译检查后，**只允许把 commit 留在 `.worktrees/<task>` 的 `<task>` 分支上**，然后向用户汇报分支名、commit 哈希和修改摘要，**停下来等待用户 Review**。
   - **绝对禁止**在未收到用户本轮明确指示（如“可以合入 main 了”）的情况下自行移动 `main` 分支！

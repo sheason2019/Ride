@@ -121,10 +121,13 @@ async fn handle_version(State(state): State<BundleHttpState>) -> Response {
         return refused(NO_LOADER);
     };
     let engine = state.orchestrator.bus().running_engine();
-    let installed_file = crate::host::installed_ride_std(loader.context().paths.root());
-    let installed = installed_file
-        .is_file()
-        .then(|| json!({ "path": installed_file.display().to_string() }));
+    // `installed` hits only when every declared file is in place: a
+    // half-written engine is not one the next boot could run, and `ride
+    // doctor` should not call it one. The path it names is the primary
+    // artifact, exactly as it named the one file when an engine was one file.
+    let installed = crate::host::installed_ride_std_dir(loader.context().paths.root()).map(
+        |dir| json!({ "path": dir.join(crate::host::primary_wasm_file()).display().to_string() }),
+    );
     let bundles = match loader.list() {
         Ok(states) => json!(states),
         // The listing failing is not a failed request: the engine halves of

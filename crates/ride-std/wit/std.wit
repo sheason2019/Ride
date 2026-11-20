@@ -25,22 +25,6 @@ interface session-stream {
     watch-row: async func(agent-id: string, index: u64) -> result<stream<bool>, bus-error>;
 }
 
-world std-guest {
-    import ride:kernel/types@0.1.0;
-    import ride:kernel/sys@0.1.0;
-    import ride:kernel/process@0.1.0;
-    import ride:kernel/ride-network-host@0.1.0;
-    import wasi:clocks/monotonic-clock@0.3.0;
-    import wasi:http/types@0.3.0;
-    import wasi:http/client@0.3.0;
-    import view;
-    import context;
-
-    export ride:kernel/ride-network-guest@0.1.0;
-    export ride:kernel/ride-module-guest@0.1.0;
-    export session-stream;
-}
-
 world std-host {
     import ride:kernel/types@0.1.0;
     import ride:kernel/sys@0.1.0;

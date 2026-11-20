@@ -3,6 +3,15 @@
 //! native host OS/HTTP/WebSocket capabilities ([`host`]), and the Wasm-backed
 //! [`KernelClient`] / [`DaemonClient`] ([`client`]).
 
+/// The one command that builds every module `crates/ride-std/bundle.json`
+/// declares, so a message that tells a caller to build the engine names
+/// something that exists. `build.rs` says the same sentence at build time;
+/// these two strings are the only place the command is spelled out for a
+/// reader who hit the panic.
+pub const BUILD_EVERY_MODULE: &str = "cargo build --release \
+    -p ride-std-provider -p ride-std-agent -p ride-std-machine \
+    -p ride-std-workspace -p ride-std-client --target wasm32-wasip2";
+
 pub mod auth;
 pub mod bundle;
 pub mod client;

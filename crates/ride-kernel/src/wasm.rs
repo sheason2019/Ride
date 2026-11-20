@@ -649,6 +649,29 @@ pub const CHAIN_PEER: &str = "peer";
 pub const CHAIN_FRAME: &str = "frame";
 pub const CHAIN_CHANNEL: &str = "channel";
 pub const CHAIN_TO: &str = "to";
+/// The mark an emitter writes when its frame is an event for a stream some
+/// instance owns, rather than a request seeking an answer. The one traffic a
+/// draining instance still takes, and the one `network_steps` asks for with
+/// `callback`.
+pub const CHAIN_CALLBACK: &str = "callback";
+/// The mark an emitter writes when its frame is a request that may still
+/// belong to a conversation an instance now draining opened.
+///
+/// It is a third kind of traffic, and neither of the other two covers it: a
+/// callback is a fan-out that nobody answers, while these five channels —
+/// `agent::history`, `agent::config`, `agent::image-resolve`,
+/// `agent::image-place`, and `core::tool-execute` — are request-and-answer,
+/// and the answer has to come back. Across a swap the replacement has not
+/// opened the conversation yet, so the only instance that can answer is the
+/// one on its way out. So this mark asks for the draining instances *and*
+/// keeps the `next` chain: a request, answered wherever it lands, by the one
+/// instance that still holds what it asks about.
+///
+/// Marking every request this way would undo the drain's isolation — a new
+/// business call would keep reviving a retired instance — which is why it is
+/// written only by the caller that knows its frame continues a conversation
+/// rather than starting one.
+pub const CHAIN_CONTINUE: &str = "continue";
 
 /// The channel only the host's own socket transport listens on, so a guest
 /// emit reaches a wire and nothing else.
@@ -830,6 +853,9 @@ pub struct Orchestrator {
     connections: Arc<std::sync::Mutex<Option<crate::host::ConnectionHub>>>,
     network: Arc<NetworkHub>,
     loader: Option<Arc<crate::bundle::ModuleLoader>>,
+    /// Modules swapped out but still draining, shared by every [`Bus`] this
+    /// orchestrator hands out (see `Bus::draining`).
+    draining: Arc<std::sync::Mutex<Vec<Arc<dyn BusModule>>>>,
 }
 
 /// Handle to the [`Orchestrator`]'s message and stream bus.
@@ -841,6 +867,13 @@ pub struct Bus {
     network: Arc<NetworkHub>,
     /// The install surface's driver; absent on a bus nobody may install from.
     loader: Option<Arc<crate::bundle::ModuleLoader>>,
+    /// Modules swapped out but still draining. They are off the table — new
+    /// business goes to the replacement — but a callback chain (one whose
+    /// emitter marked it so, see `open_network`) still reaches them: the
+    /// stream a turn opened before the swap is the drain's own business, and
+    /// its packets name the instance that owns them. Shared with the
+    /// orchestrator, so every bus clone sees the same list.
+    draining: Arc<std::sync::Mutex<Vec<Arc<dyn BusModule>>>>,
 }
 
 impl Orchestrator {
@@ -862,6 +895,7 @@ impl Orchestrator {
             connections: Arc::default(),
             network: Arc::default(),
             loader: None,
+            draining: Arc::default(),
         };
         // The host owns the sockets in either subject, so every orchestrator
         // carries the transport that writes a guest's frames to them.
@@ -946,6 +980,7 @@ impl Orchestrator {
             connections: Arc::clone(&self.connections),
             network: Arc::clone(&self.network),
             loader: self.loader.clone(),
+            draining: Arc::clone(&self.draining),
         }
     }
 
@@ -1073,27 +1108,6 @@ impl Bus {
             .any(|entry| entry.manifest.name == caller && entry.permissions.allows(permission))
     }
 
-    /// The modules that declared `channel` in `listens`, in the onion's own
-    /// phase-then-mount order.
-    fn network_steps(&self, channel: &str) -> Result<Vec<Arc<dyn BusModule>>, BusError> {
-        let table = self.upgrade()?;
-        let table = table.read().expect("orchestrator lock");
-        let mut steps: Vec<(u8, usize, Arc<dyn BusModule>)> = table
-            .modules
-            .iter()
-            .filter(|entry| entry.manifest.listens.iter().any(|name| name == channel))
-            .map(|entry| {
-                (
-                    phase_rank(entry.manifest.phase),
-                    entry.order,
-                    entry.module.clone(),
-                )
-            })
-            .collect();
-        steps.sort_by_key(|(rank, order, _)| (*rank, *order));
-        Ok(steps.into_iter().map(|(_, _, module)| module).collect())
-    }
-
     /// Run one chain from `step`: the listener there runs to completion, and if
     /// it calls `ctx.next()` this recurses into the following one before that
     /// `next` returns, which is what gives each listener its post phase.
@@ -1110,15 +1124,11 @@ impl Bus {
         module.invoke_listener(&bus, invocation).await
     }
 
-    /// Arm `chain_id` to walk `channel`'s listeners from the start.
+    /// Arm `chain_id` to walk `channel`'s listeners from the start. A request
+    /// goes to the instances mounted now; only a callback — an event for a
+    /// stream an instance already owns — also reaches the ones draining.
     pub fn open_network(&self, chain_id: u64, channel: &str) -> Result<(), String> {
-        let steps = self.network_steps(channel).map_err(|err| err.message)?;
-        if steps.is_empty() {
-            return Err(format!("no listener declares channel `{channel}`"));
-        }
-        self.network
-            .begin(chain_id, channel, steps)
-            .map_err(|err| err.message)
+        self.open_network_steps(chain_id, channel, false)
     }
 
     fn modules(&self) -> Result<Vec<Arc<dyn BusModule>>, BusError> {
@@ -1153,6 +1163,10 @@ impl Bus {
             .map_err(|_| BusError::internal("instance result type mismatch"))
     }
 }
+
+#[path = "wasm/routing.rs"]
+mod routing;
+pub use routing::Route;
 
 #[path = "lifecycle.rs"]
 pub(crate) mod lifecycle;
@@ -1589,10 +1603,43 @@ mod host {
         ) -> Result<(), String> {
             let bus = accessor.with(|mut access| access.get().bus.clone());
             let chain_id = u64::from(ctx.rep());
-            bus.open_network(chain_id, &channel)?;
-            let out = bus.run_network(chain_id, 0).await;
-            bus.network.retire(chain_id);
-            out
+            // The context is the chain, so a marker the emitter wrote is a
+            // value on it. One rule reads them, and both this and a test go
+            // through it.
+            let route = bus.route_of(chain_id);
+            match route {
+                Route::Callback => {
+                    // An event, not a request: every listener that declared
+                    // the channel sees it — the mounted ones and the ones still
+                    // draining, each of which may own streams the event
+                    // belongs to. Nobody owns the chain, so there is no `next`
+                    // to walk; the delivery is done when the last listener has
+                    // seen it.
+                    let steps = match bus.network_steps(&channel, true) {
+                        Ok(steps) => steps,
+                        Err(err) => return Err(err.message),
+                    };
+                    for module in steps {
+                        let invocation = ListenerInvocation {
+                            channel: channel.clone(),
+                            chain_id,
+                        };
+                        let _ = module.invoke_listener(&bus, invocation).await;
+                    }
+                    bus.network.retire(chain_id);
+                    Ok(())
+                }
+                Route::Continue | Route::Request => {
+                    // A request walks the chain. `continue` only decides
+                    // whether the instances still draining are among the
+                    // steps, so the answer can come back from the one that
+                    // still holds the conversation.
+                    bus.open_network_steps(chain_id, &channel, route.reaches_draining())?;
+                    let out = bus.run_network(chain_id, 0).await;
+                    bus.network.retire(chain_id);
+                    out
+                }
+            }
         }
     }
 
@@ -2115,7 +2162,7 @@ mod tests {
     /// A listener stand-in that records its visits and can call `next`, short
     /// circuit, fail, or emit a chain of its own.
     #[derive(Clone)]
-    enum NetworkBehavior {
+    pub(super) enum NetworkBehavior {
         WriteThenNext(&'static str, &'static str),
         WriteOnly(&'static str, &'static str),
         Fail(&'static str),
@@ -2132,7 +2179,7 @@ mod tests {
         NestedThenContinue,
     }
 
-    struct TestListenerModule {
+    pub(super) struct TestListenerModule {
         name: &'static str,
         phase: ModulePhase,
         listens: Vec<String>,
@@ -2235,7 +2282,7 @@ mod tests {
         }
     }
 
-    fn listener(
+    pub(super) fn listener(
         name: &'static str,
         phase: ModulePhase,
         listens: &[&str],
@@ -2251,7 +2298,7 @@ mod tests {
         }
     }
 
-    fn network_bus(modules: Vec<TestListenerModule>) -> (Bus, Arc<NetworkHub>) {
+    pub(super) fn network_bus(modules: Vec<TestListenerModule>) -> (Bus, Arc<NetworkHub>) {
         let mut orchestrator = Orchestrator::new();
         for module in modules {
             orchestrator = orchestrator.with_module(module);
@@ -2902,4 +2949,7 @@ mod tests {
         let decoded: SlashCommand = serde_json::from_value(value).unwrap();
         assert_eq!(decoded.scope, CommandScope::Local);
     }
+
+    #[path = "drain_test.rs"]
+    mod drain_test;
 }

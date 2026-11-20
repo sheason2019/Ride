@@ -71,6 +71,11 @@ pub fn valid_bundle_name(name: &str) -> Result<(), String> {
 /// daemon's only core module out of the table and leave nothing to serve the
 /// request that asked: see [`engine_may_not_disappear`].
 pub const RIDE_STD_NAME: &str = "ride-std";
+/// The module inside the bundle that IS the daemon's engine: the only one
+/// that carries an engine identity when the bundle is installed.
+/// The workspace module: the one whose init probes an install, and whose
+/// name the daemon's own routes resolve to.
+pub const RIDE_STD_MODULE_NAME: &str = "ride-std-workspace";
 
 /// Why `ride-std` may be replaced but never removed or switched off.
 ///

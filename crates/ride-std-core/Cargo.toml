@@ -1,0 +1,25 @@
+[package]
+name = "ride-std-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Pure shared DTOs, channel envelopes, wire helpers, and the native task pump behind every ride-std module — no clock trait."
+
+[dependencies]
+base64 = "0.22"
+async-stream = "0.3"
+chrono = { workspace = true }
+futures = "0.3"
+jsonschema = { version = "0.28", default-features = false }
+schemars = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+thiserror = "2"
+tokio = { version = "1", default-features = false, features = ["rt", "sync"] }
+url = "2"
+uuid = { version = "1", features = ["serde", "v4", "v7"] }
+
+[lints]
+workspace = true

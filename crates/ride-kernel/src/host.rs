@@ -3,11 +3,14 @@
 //!
 //! Wasm modules (such as `ride_std.wasm`) run inside Wasmtime without direct
 //! access to TCP sockets or child processes; outbound HTTP is mediated by the
-//! `wasi:http` hooks. The kernel [`Bus`] bridges inbound Axum HTTP onto the
-//! typed `WASI HTTP handler` and keeps WebSocket connections in the
-//! [`ConnectionHub`], whose frames cross `ride-network` channels: a socket
-//! frame the host reads opens a chain on its channel, and a guest that emits on
-//! `egress` names the peer it wants written to.
+//! `wasi:http` hooks. The kernel serves the authenticated routes itself —
+//! `/api/auth/*` and the bundle door's `/api/bundles*` plus `/api/version` —
+//! and hands every other authenticated request to the connection hub's
+//! `accept`, which upgrades it into a WebSocket kept in the [`ConnectionHub`];
+//! requests that never upgrade are answered 404. The hub's frames cross
+//! `ride-network` channels: a socket frame the host reads opens a chain on its
+//! channel, and a guest that emits on `egress` names the peer it wants
+//! written to.
 
 use crate::auth::{AuthGate, AuthReply, ClientCredential};
 /// The hub and its constants live in [`crate::hub`] now; this path stays for
@@ -27,10 +30,9 @@ use fs2::FileExt;
 use futures::stream::{BoxStream, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::ErrorKind;
-#[cfg(not(ride_std_embedded_none))]
-use std::io::Read;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -38,6 +40,14 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
+
+/// The engine lookup: which wasm files this process runs, read from disk or
+/// from what the build embeds. Its own module so the frozen host file keeps
+/// shrinking while the engine grows its multi-module shape.
+#[path = "engine.rs"]
+mod engine;
+pub use engine::{Engine, find_engine, ride_std_engine, ride_std_modules};
+pub(crate) use engine::{installed_ride_std_dir, primary_wasm_file};
 
 static DECLARED_MACHINE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
@@ -337,13 +347,29 @@ pub struct HostedWasmServer {
 impl Drop for HostedWasmServer {
     fn drop(&mut self) {
         self.server.abort();
+        // A graceful close is a retirement, not just an abort: the goodbye a
+        // swap would run — each module's `teardown`, whose retire flushes
+        // what the conversations still owe the disk — runs here too, so a
+        // stopped daemon leaves the document it reached, and the next one
+        // reads it. Spawned because Drop cannot await; the task owns the
+        // orchestrator, so the stores outlive the goodbye instead of the
+        // goodbye being lost with them. Outside a runtime there is nothing
+        // to spawn on, and the store drops exactly as before.
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let orchestrator = self.orchestrator.clone();
+            runtime.spawn(async move {
+                let modules = orchestrator.bus().running_modules();
+                futures::future::join_all(modules.iter().map(|module| module.teardown())).await;
+                drop(orchestrator);
+            });
+        }
     }
 }
 
-/// Boots `wasm_bytes` onto a fresh [`Orchestrator`], calls the typed
+/// Boots the engine's files onto a fresh [`Orchestrator`], calls the typed
 /// `workspace.open` export, and starts serving HTTP + WebSocket on `bind`.
 pub async fn serve_wasm_daemon(
-    wasm_bytes: &[u8],
+    modules: &HashMap<String, Vec<u8>>,
     mut init: crate::std_bindings::WorkspaceOpenContext,
     bind: SocketAddr,
 ) -> Result<HostedWasmServer, String> {
@@ -368,7 +394,7 @@ pub async fn serve_wasm_daemon(
     // boots directly may leave them out, and then the instance simply names no
     // engine — better than naming the wrong one.
     let engine = engine_identity_from_state(&init.state);
-    let orchestrator = boot_wasm_orchestrator(wasm_bytes, &paths, auth.clone(), engine)?;
+    let orchestrator = boot_wasm_orchestrator(modules, &paths, auth.clone(), engine)?;
     orchestrator
         .bus()
         .slice_call::<_, crate::std_bindings::WorkspaceOpenContext>(
@@ -403,37 +429,39 @@ fn ride_std_bundle() -> Result<BundleManifest, String> {
     BundleManifest::parse(RIDE_STD_BUNDLE)
 }
 
-fn bundle_module<'a>(
-    manifest: &'a BundleManifest,
-    target: ModuleTarget,
-    name: &str,
-) -> Result<&'a ModuleManifest, String> {
-    manifest
-        .modules
-        .iter()
-        .find(|module| module.target == target && module.name == name)
-        .ok_or_else(|| {
-            format!(
-                "bundle `{}` has no `{name}` module for {target:?}",
-                manifest.name
-            )
-        })
+/// The bytes of the file `module` names, out of what the boot was handed.
+fn slice_for<'a>(
+    modules: &'a HashMap<String, Vec<u8>>,
+    module: &ModuleManifest,
+) -> Result<&'a [u8], String> {
+    let name = module
+        .wasm
+        .as_deref()
+        .ok_or_else(|| format!("module `{}` names no wasm file", module.name))?;
+    modules
+        .get(name)
+        .map(Vec::as_slice)
+        .ok_or_else(|| format!("this boot carries no `{name}` for module `{}`", module.name))
 }
 
-/// Boots an [`Orchestrator`] hosting `wasm_bytes` with typed host capabilities.
+/// Boots an [`Orchestrator`] hosting the engine's files with typed host
+/// capabilities.
+///
+/// Every module of the bundle that serves the kernel target is prepared from
+/// the file its manifest names and mounted, in declaration order: the boot
+/// is already the multi-file shape a split bundle needs.
 ///
 /// `engine` says which engine those bytes are. It travels on the context rather
 /// than being looked up again when someone asks, because a swap replaces the
 /// engine under a running daemon: the outgoing instance must go on answering
 /// with what it is.
 pub fn boot_wasm_orchestrator(
-    wasm_bytes: &[u8],
+    modules: &HashMap<String, Vec<u8>>,
     paths: &RidePaths,
     auth: AuthGate,
     engine: Option<crate::wasm::EngineIdentity>,
 ) -> Result<Orchestrator, String> {
     let manifest = ride_std_bundle()?;
-    let module = bundle_module(&manifest, ModuleTarget::Kernel, "ride-std")?.clone();
     let mut context = BundleContext::new(
         manifest.name.clone(),
         paths.bundle_sandbox(&manifest.name),
@@ -445,27 +473,35 @@ pub fn boot_wasm_orchestrator(
         context = context.with_engine(engine);
     }
     let wasm = global_wasm_runtime()?;
-    let prepared = wasm.prepare_module(module, context, wasm_bytes)?;
     let loader = Arc::new(crate::bundle::ModuleLoader::new(
         crate::bundle::LoaderContext::new(wasm.clone(), paths.clone(), ModuleTarget::Kernel),
     ));
-    let orchestrator = Orchestrator::new()
-        .with_module(prepared)
-        .with_loader(loader.clone());
+    let orchestrator = Orchestrator::new().with_loader(loader.clone());
+    for module in manifest
+        .modules
+        .iter()
+        .filter(|module| module.target == ModuleTarget::Kernel)
+    {
+        let bytes = slice_for(modules, module)?;
+        let prepared = wasm.prepare_module(module.clone(), context.clone(), bytes)?;
+        orchestrator.mount_module(Arc::new(prepared));
+    }
     loader.mount_installed(&orchestrator)?;
     Ok(orchestrator)
 }
 
-/// Boots a `ModuleTarget::Client` [`Orchestrator`] hosting `wasm_bytes`.
+/// Boots a `ModuleTarget::Client` [`Orchestrator`] from the engine's files.
+///
+/// As on the kernel side, every bundle module serving the client target is
+/// prepared and mounted, in declaration order.
 pub fn boot_client_orchestrator(
-    wasm_bytes: &[u8],
+    modules: &HashMap<String, Vec<u8>>,
     paths: &RidePaths,
     credential: ClientCredential,
     allow_takeover: bool,
     remote_url: Option<String>,
 ) -> Result<Orchestrator, String> {
     let manifest = ride_std_bundle()?;
-    let module = bundle_module(&manifest, ModuleTarget::Client, "ride-std-client")?.clone();
     let context = BundleContext::new(
         manifest.name.clone(),
         paths.bundle_sandbox(&manifest.name),
@@ -479,12 +515,21 @@ pub fn boot_client_orchestrator(
         None => context,
     };
     let wasm = global_wasm_runtime()?;
-    let prepared = wasm.prepare_module(module, context, wasm_bytes)?;
     // No install surface on the client side: P3 installs code bundles into the
     // daemon, and a client reaches them over its socket. That is also why this
     // boot never scans a `bundles/` directory — and why the one synchronous
-    // entry point into the install surface is the kernel boot below.
-    Ok(Orchestrator::for_client().with_module(prepared))
+    // entry point into the install surface is the kernel boot above.
+    let orchestrator = Orchestrator::for_client();
+    for module in manifest
+        .modules
+        .iter()
+        .filter(|module| module.target == ModuleTarget::Client)
+    {
+        let bytes = slice_for(modules, module)?;
+        let prepared = wasm.prepare_module(module.clone(), context.clone(), bytes)?;
+        orchestrator.mount_module(Arc::new(prepared));
+    }
+    Ok(orchestrator)
 }
 
 // ---- Workspace Paths, URL Helpers & Native Wasm Daemon Launcher ----
@@ -759,142 +804,6 @@ impl From<DaemonError> for BusError {
     }
 }
 
-/// The component this build carries inside it, inflated: what a shipped
-/// binary runs, with no file to find beside it. None for a build that had no
-/// component to embed, which reads one off disk instead.
-fn embedded_ride_std_wasm() -> Option<&'static [u8]> {
-    #[cfg(ride_std_embedded_none)]
-    {
-        None
-    }
-    #[cfg(not(ride_std_embedded_none))]
-    {
-        static INFLATED: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-        Some(
-            INFLATED
-                .get_or_init(|| {
-                    let gzipped = include_bytes!(env!("RIDE_STD_WASM_EMBEDDED"));
-                    let mut bytes = Vec::new();
-                    flate2::read::GzDecoder::new(&gzipped[..])
-                        .read_to_end(&mut bytes)
-                        .expect("the embedded component inflates");
-                    bytes
-                })
-                .as_slice(),
-        )
-    }
-}
-
-/// Where an engine someone installed into `home` lives. It is the same
-/// `code/` directory every installed bundle unpacks into — an engine is an
-/// ordinary code bundle — so installing one writes the file this reads.
-/// `pub(crate)` because `/api/version` checks it too: the running source and
-/// this file are the two halves of "did my install take".
-pub(crate) fn installed_ride_std(home: &Path) -> PathBuf {
-    home.join("bundles/ride-std/code/ride_std.wasm")
-}
-
-/// Every place an engine could be, in the order that decides which one runs.
-///
-/// The order is the whole of what makes `ride-std` replaceable. An engine
-/// installed into the home wins over the one this binary carries, because
-/// otherwise "install a new engine" would mean nothing: the binary would go on
-/// running the copy it was built with. The embedded copy is the fallback — a
-/// shipped binary must still start on a machine that never installed one, and
-/// deleting `bundles/ride-std/` is the way back to it. `RIDE_STD_WASM` outranks
-/// both: it names one exact file, which is what a developer measuring a fresh
-/// build means, so it is not a guess to be overruled.
-fn engine_candidates(home: Option<&Path>) -> Vec<(PathBuf, &'static str)> {
-    let mut candidates: Vec<(PathBuf, &'static str)> = Vec::new();
-    // Only the bundle slot is an install somebody asked for. The older layouts
-    // are a tree that predates bundles, and calling those "installed" would
-    // tell a client to look where the install surface does not write.
-    for root in [
-        home.map(Path::to_path_buf),
-        Some(RidePaths::default().root().to_path_buf()),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        candidates.push((installed_ride_std(&root), "installed"));
-    }
-    for root in [
-        home.map(Path::to_path_buf),
-        Some(RidePaths::default().root().to_path_buf()),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        candidates.push((root.join("bundle/kernel/ride_std.wasm"), "override"));
-        candidates.push((root.join("modules/ride_std.wasm"), "override"));
-    }
-    if let Some(workspace_root) = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(Path::parent)
-    {
-        candidates.push((
-            workspace_root.join("target/wasm32-wasip2/release/ride_std.wasm"),
-            "override",
-        ));
-        candidates.push((
-            workspace_root.join("target/wasm32-wasip2/debug/ride_std.wasm"),
-            "override",
-        ));
-    }
-    candidates
-}
-
-/// An engine and where it came from: what a boot has to know to say which one
-/// it is running, not just what bytes it handed the runtime.
-pub struct Engine {
-    pub bytes: Vec<u8>,
-    /// `installed`, `embedded`, or `override` — the same words the report
-    /// spells, so the two cannot drift apart.
-    pub source: &'static str,
-    /// The file it was read from, empty for the embedded copy.
-    pub path: String,
-}
-
-pub fn find_ride_std_wasm(home: Option<&Path>) -> Result<Vec<u8>, String> {
-    find_engine(home).map(|engine| engine.bytes)
-}
-
-/// Which engine to run, and where it came from.
-pub fn find_engine(home: Option<&Path>) -> Result<Engine, String> {
-    // `RIDE_STD_WASM` outranks everything: it names one exact file, which is
-    // what a developer measuring a fresh build means. A name that points at
-    // nothing is a typo, so it fails here rather than quietly running another
-    // engine the caller did not ask for.
-    if let Some(explicit) = std::env::var_os("RIDE_STD_WASM") {
-        let path = PathBuf::from(explicit);
-        return match std::fs::read(&path) {
-            Ok(bytes) => Ok(Engine {
-                bytes,
-                source: "override",
-                path: path.display().to_string(),
-            }),
-            Err(err) => Err(format!("RIDE_STD_WASM names {}: {err}", path.display())),
-        };
-    }
-    for (path, source) in engine_candidates(home) {
-        if let Ok(bytes) = std::fs::read(&path) {
-            return Ok(Engine {
-                bytes,
-                source,
-                path: path.display().to_string(),
-            });
-        }
-    }
-    if let Some(bytes) = embedded_ride_std_wasm() {
-        return Ok(Engine {
-            bytes: bytes.to_vec(),
-            source: "embedded",
-            path: String::new(),
-        });
-    }
-    Err("ride_std.wasm not found on disk and this build carries none; run `cargo build --release -p ride-std --target wasm32-wasip2` first".to_string())
-}
-
 /// Locate the ride-std lib-test harness (a wasm command component) produced by
 /// `cargo test -p ride-std --lib --target wasm32-wasip2 --no-run`, so a native
 /// runner can host it and execute the suite inside wasmtime.
@@ -957,27 +866,6 @@ pub fn find_ride_std_test_harness() -> Result<Vec<u8>, String> {
     ))
 }
 
-/// Cached process-wide engine: the bytes, and which copy they are.
-///
-/// The cache is what keeps several `Daemon` and `KernelClient` instances from
-/// re-reading 12 MiB each. It is also why a daemon cannot be talked into a
-/// different engine while it runs: the first reader decides what this process
-/// executes, and a later install takes effect on the next boot. That is the
-/// intended shape — "install a new engine" means "put it where the next boot
-/// finds it", and a swap of the running one is the install surface's job, not
-/// the loader's.
-pub fn ride_std_engine(home: Option<&Path>) -> Result<&'static Engine, String> {
-    static CACHED: std::sync::OnceLock<Result<Engine, String>> = std::sync::OnceLock::new();
-    CACHED
-        .get_or_init(|| find_engine(home))
-        .as_ref()
-        .map_err(Clone::clone)
-}
-
-pub fn ride_std_wasm_bytes(home: Option<&Path>) -> Result<&'static [u8], String> {
-    ride_std_engine(home).map(|engine| engine.bytes.as_slice())
-}
-
 /// The engine identity carried in an open context's `state` bag, when the
 /// caller put one there.
 fn engine_identity_from_state(state: &[(String, String)]) -> Option<crate::wasm::EngineIdentity> {
@@ -1028,7 +916,7 @@ impl Daemon {
         std::fs::create_dir_all(paths.root())?;
 
         let engine = ride_std_engine(Some(paths.root())).map_err(DaemonError::Wasm)?;
-        let wasm_bytes = engine.bytes.as_slice();
+        let modules = engine.modules();
         let addr = SocketAddr::new(config.bind, config.port);
         let init = crate::std_bindings::WorkspaceOpenContext {
             // Which engine this process runs, told to the guest so it can be
@@ -1043,7 +931,7 @@ impl Daemon {
             host_arch: std::env::consts::ARCH.to_string(),
         };
 
-        let server = serve_wasm_daemon(wasm_bytes, init, addr)
+        let server = serve_wasm_daemon(modules, init, addr)
             .await
             .map_err(|err| {
                 if err.starts_with("bind ") {
@@ -1173,9 +1061,10 @@ struct ServerState {
     auth: AuthGate,
 }
 
-/// Binds an Axum TCP/WebSocket server on `bind` and routes every HTTP request
-/// and WebSocket upgrade through the typed WASI HTTP handler and the
-/// connection hub, authenticating at the socket boundary.
+/// Binds an Axum TCP/WebSocket server on `bind`: the `/api/auth/*` routes and
+/// the bundle door's `/api/bundles*` + `/api/version` routes answer directly,
+/// and everything else goes to the connection hub, which upgrades
+/// authenticated requests to WebSockets and answers the rest with 404.
 pub async fn serve_orchestrator_http(
     orchestrator: Orchestrator,
     bind: impl ToSocketAddrs,

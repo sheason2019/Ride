@@ -13,6 +13,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_stream::stream;
+#[path = "common/wasm_engine.rs"]
+mod wasm_engine;
+
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -30,6 +33,16 @@ struct MockLlm {
     home: std::path::PathBuf,
     seen: Arc<Mutex<Vec<String>>>,
     system_prompts: Arc<Mutex<Vec<String>>>,
+    /// The raw HTTP header lines of every provider request: the proof that
+    /// the real request to the endpoint traveled the bus onion, not a
+    /// guest-local shortcut.
+    request_headers: Arc<Mutex<Vec<String>>>,
+    /// The tool names in each provider request's `tools` array, in order: the
+    /// proof that both halves of the catalog — the workspace's own tools and
+    /// the machine module's dispatch tools — reached the model. A chain that
+    /// answered with only one half still streams a plausible answer, which is
+    /// why the names, not the answer, are what the test reads.
+    tool_names: Arc<Mutex<Vec<Vec<String>>>>,
 }
 
 /// A native network listener that intercepts the four core slice channels,
@@ -158,7 +171,7 @@ fn tool_spec(name: &str, description: &str) -> Value {
     json!({
         "name": name,
         "description": description,
-        "input-schema-json": r#"{"type":"object"}"#,
+        "input_schema_json": r#"{"type":"object"}"#,
     })
 }
 
@@ -171,9 +184,15 @@ fn tool_content(content: &str) -> Value {
 
 async fn chat_completions(
     State(llm): State<MockLlm>,
+    headers: axum::http::HeaderMap,
     body: Bytes,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let req: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let header_lines: Vec<String> = headers
+        .iter()
+        .map(|(name, value)| format!("{}: {}", name.as_str(), value.to_str().unwrap_or_default()))
+        .collect();
+    llm.request_headers.lock().unwrap().extend(header_lines);
     let system_prompts: Vec<String> = req["messages"]
         .as_array()
         .into_iter()
@@ -182,6 +201,13 @@ async fn chat_completions(
         .filter_map(|message| message["content"].as_str().map(str::to_string))
         .collect();
     llm.system_prompts.lock().unwrap().extend(system_prompts);
+    let tool_names: Vec<String> = req["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|tool| tool["function"]["name"].as_str().map(str::to_string))
+        .collect();
+    llm.tool_names.lock().unwrap().push(tool_names);
     let turn = llm.turns.fetch_add(1, Ordering::SeqCst);
     let tool_texts: Vec<String> = req["messages"]
         .as_array()
@@ -297,9 +323,9 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         .unwrap()
         .parent()
         .unwrap()
-        .join("target/wasm32-wasip2/release/ride_std.wasm");
+        .join("target/wasm32-wasip2/release/ride_std_workspace.wasm");
     let wasm_bytes = std::fs::read(&wasm_path)
-        .expect("target/wasm32-wasip2/release/ride_std.wasm must be built");
+        .expect("target/wasm32-wasip2/release/ride_std_workspace.wasm must be built");
 
     // 1. Verify ride-kernel loads the external `bundle.json`, prepares the
     //    module without instantiating it, and exposes its manifest.
@@ -316,9 +342,10 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         .modules
         .iter()
         .find(|module| {
-            module.target == ride_kernel::ModuleTarget::Kernel && module.name == "ride-std"
+            module.target == ride_kernel::ModuleTarget::Kernel
+                && module.name == "ride-std-workspace"
         })
-        .expect("the kernel ride-std module")
+        .expect("the kernel ride-std-workspace module")
         .clone();
     let context = ride_kernel::BundleContext::new(
         bundle.name.clone(),
@@ -330,7 +357,7 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         .prepare_module(module_manifest, context, &wasm_bytes)
         .expect("ride-kernel lifts and compiles ride_std.wasm");
     let manifest = ride_kernel::BusModule::manifest(&module);
-    assert_eq!(manifest.name, "ride-std");
+    assert_eq!(manifest.name, "ride-std-workspace");
     assert_eq!(manifest.phase, ride_kernel::ModulePhase::Core);
     assert!(
         manifest
@@ -356,10 +383,12 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         std::env::set_var("PWD", home.path().display().to_string());
     }
     let llm = MockLlm {
+        request_headers: Arc::new(Mutex::new(Vec::new())),
         turns: Arc::new(AtomicUsize::new(0)),
         home: ride_kernel::RidePaths::new(home.path()).bundle_sandbox("ride-std"),
         seen: Arc::new(Mutex::new(Vec::new())),
         system_prompts: Arc::new(Mutex::new(Vec::new())),
+        tool_names: Arc::new(Mutex::new(Vec::new())),
     };
     let app = Router::new()
         .route("/chat/completions", post(chat_completions))
@@ -399,7 +428,7 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     };
 
     let hosted = ride_kernel::host::serve_wasm_daemon(
-        &wasm_bytes,
+        &wasm_engine::engine_wasm_modules(),
         init,
         SocketAddr::from(([127, 0, 0, 1], 0)),
     )
@@ -477,9 +506,11 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         "the channel plugin answers its tool: {echoed:?}"
     );
 
-    // turn-prepare is also a guest-internal slice; a plugin can only wrap it on
-    // the host->guest channel path, so verify the system-prompt injection with
-    // an explicit slice_call (the same path the checks above use).
+    // turn-prepare travels the bus now, so the patch a plugin writes there is
+    // what the turn itself runs with — and the proof is the model's own
+    // request, not a call the test made on the side. `slice_call` below stays
+    // as the direct check of the channel; the assertion after the loop is the
+    // one that matters, because it reads what the provider was actually sent.
     let prepared: Value = bus
         .slice_call(
             TURN_PREPARE,
@@ -599,20 +630,55 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         seen.iter().any(|text| text.contains("wasm-std-bash-ok")),
         "the bash tool ran in the workspace: {seen:?}"
     );
+    // The real provider request reached the endpoint through the bus onion:
+    // the intercept plugin's header is on the wire request itself, not only
+    // inside a slice_call's reply. Every turn of the loop above streamed
+    // through the provider module, whose request the plugin patched.
+    let wire_headers = llm.request_headers.lock().unwrap();
+    assert!(
+        wire_headers
+            .iter()
+            .any(|line| line == "x-onion: policy-patch"),
+        "the provider request carried the onion plugin's header on the wire: {wire_headers:?}"
+    );
     assert!(
         !seen.iter().any(|text| text.contains("does not exist")),
         "no tool saw the workspace as missing: {seen:?}"
     );
-    // The full agent loop above runs entirely inside the guest (its slices are
-    // guest-local `guest_call`s, which by design do not traverse the host
-    // network). The plugin injection is verified on the channel path via the
-    // explicit `turn-prepare` slice_call below the mount; assert it again here
-    // so this end of the test still proves the listener stayed installed.
+    // The catalog the model was handed is the whole chain's, not one listener's:
+    // the workspace's own tools, the machine module's dispatch tools, and the
+    // tool an intercept plugin spliced in all reach the same `tools` array. A
+    // listener that answered without calling `next` still streams a plausible
+    // reply, so the names are the only place this shows.
+    let catalogues = llm.tool_names.lock().unwrap();
     assert!(
-        prepared["system_prompt"]
-            .as_str()
-            .is_some_and(|prompt| prompt.contains("[PATCHED_BY_WIT_MODULE]")),
-        "the channel plugin patched the system prompt"
+        !catalogues.is_empty(),
+        "the turn reached the provider with a tool catalogue at all"
+    );
+    let catalogue = catalogues.last().expect("a catalogue was recorded above");
+    for (tool, owner) in [
+        ("bash", "the machine module's dispatch tools"),
+        ("reload", "the workspace's own tools"),
+        ("custom_echo", "the intercept plugin's tool"),
+    ] {
+        assert!(
+            catalogue.iter().any(|name| name == tool),
+            "the model was offered `{tool}` ({owner}); it got {catalogue:?}"
+        );
+    }
+    // The turn's own `turn-prepare` went out on the bus, so the plugin's patch
+    // is in the system prompt the provider was handed — the whole point of
+    // routing it that way. A `guest_call` would have left this list empty.
+    let prompts = llm.system_prompts.lock().unwrap();
+    assert!(
+        !prompts.is_empty(),
+        "the turn reached the provider with a system prompt at all"
+    );
+    assert!(
+        prompts
+            .iter()
+            .any(|prompt| prompt.contains("[PATCHED_BY_WIT_MODULE]")),
+        "the turn's system prompt carried the plugin's patch: {prompts:?}"
     );
 
     let _ = Instant::now() + Duration::from_secs(1);

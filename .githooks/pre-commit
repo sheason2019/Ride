@@ -8,21 +8,26 @@
 # a field from one side only passes both checks and fails at the picker's
 # build machine. This is the one place that reads both.
 #
-# The four gates, and what each one is for:
+# The five gates, and what each one is for:
 #
 #   1. `cargo clippy -- -D warnings` on the native crates. `clippy::all` plus
 #      the pedantic rules `Cargo.toml` names: no redundant match arm, no
 #      function too long to hold in the head, no `allow` without a reason, no
 #      `unsafe` without a safety note.
-#   2. The same on `ride-std`, whose target is wasm and which the workspace's
-#      default members therefore exclude. `cargo check` used to miss it; so
-#      would clippy if it were only run workspace-wide.
-#   3. Copy-paste, via `jscpd --baseline --fail-on-new-clones`. The baseline is
+#   2. The same on every wasm crate of the split, whose targets the
+#      workspace's default members therefore exclude. `cargo check` used to
+#      miss them; so would clippy if it were only run workspace-wide.
+#   3. The guest copies of `kernel.wit` are the host's, byte for byte. Every
+#      wasm crate that speaks to the kernel carries its own
+#      `wit/deps/kernel.wit`, and those are plain copies — nothing generates
+#      them. A host that changes the interface without them compiles on both
+#      sides and fails at link time or, worse, at the first call; `cmp -s`
+#      is the whole check and costs nothing.
+#   4. Copy-paste, via `jscpd --baseline --fail-on-new-clones`. The baseline is
 #      the accepted duplicates, committed as `.jscpd-baseline.json`; anything
-#      this tree has that the baseline does not is new copy-paste. A small
-#      tolerance absorbs the one false positive the fingerprint has (a clone
-#      whose file grew after it), which is why the count is 3 rather than 0.
-#   4. File length, in production lines. 1000 is where a file stops being
+#      this tree has that the baseline does not is new copy-paste. The
+#      tolerance is 0 — see the comment above the invocation for why.
+#   5. File length, in production lines. 1000 is where a file stops being
 #      navigable; the files already past it are listed in docs/lint-gate.md
 #      and may only shrink.
 #
@@ -50,13 +55,55 @@ if ! out=$(cargo clippy --tests --message-format short -- -D warnings 2>&1); the
     exit 1
 fi
 
-if ! out=$(cargo clippy -p ride-std --target wasm32-wasip2 --tests \
-        --message-format short -- -D warnings 2>&1); then
-    printf '%s\n' "$out" | grep -E ': (error|warning)' | head -25 >&2
-    echo "" >&2
-    echo "clippy found what this project does not commit in ride-std." >&2
-    exit 1
-fi
+for wasm_crate in ride-std-provider ride-std-machine ride-std-agent ride-std-workspace ride-std-client; do
+    if ! out=$(cargo clippy -p "$wasm_crate" --target wasm32-wasip2 --tests \
+            --message-format short -- -D warnings 2>&1); then
+        printf '%s\n' "$out" | grep -E ': (error|warning)' | head -25 >&2
+        echo "" >&2
+        echo "clippy found what this project does not commit in $wasm_crate." >&2
+        exit 1
+    fi
+done
+
+# ---- WIT: are the guest copies of the kernel interface the host's? ----------
+# Each wasm crate under `crates/ride-std-*/wit/deps/` carries its own copy of
+# `kernel.wit`, and copying is the only thing that puts it there: no build step
+# regenerates it. A host-side edit that lands in `crates/ride-kernel/wit/` only
+# therefore leaves the guests compiling against the previous interface — which
+# links, boots, and fails at the first call the two disagree about. Byte
+# equality is the whole contract, so `cmp -s` is the whole check.
+host_wit=crates/ride-kernel/wit/kernel.wit
+for guest_wit in crates/ride-std*/wit/deps/kernel.wit; do
+    [ -f "$guest_wit" ] || continue
+    if ! cmp -s "$host_wit" "$guest_wit"; then
+        echo "$guest_wit differs from $host_wit" >&2
+        echo "" >&2
+        echo "The guest copies of the kernel interface must be the host's, byte" >&2
+        echo "for byte; nothing regenerates them. Sync every one of them:" >&2
+        echo "  for f in crates/ride-std*/wit/deps/kernel.wit; do cp $host_wit \\\"\\\$f\\\"; done" >&2
+        echo "then rebuild every wasm module and the host." >&2
+        exit 1
+    fi
+done
+
+# ---- WIT: are the shared std-types copies each other's? --------------------
+# `std-types.wit` carries the records both the workspace and the client bind —
+# the `ride:std` package's data, which the two modules must agree on to speak.
+# They each carry a copy because `wit-bindgen` resolves a package per
+# directory, and nothing regenerates the copies: the same hazard `kernel.wit`
+# has above, with the same check.
+std_types=crates/ride-std-client/wit/deps/std-types.wit
+for other in crates/ride-std*/wit/deps/std-types.wit; do
+    [ -f "$other" ] || continue
+    [ "$other" = "$std_types" ] && continue
+    if ! cmp -s "$std_types" "$other"; then
+        echo "$other differs from $std_types" >&2
+        echo "" >&2
+        echo "The copies of the shared std-types interface must be the same file," >&2
+        echo "byte for byte; nothing regenerates them." >&2
+        exit 1
+    fi
+done
 
 # ---- Rust and Dart: is any of it a second copy of something already here? ---
 # `jscpd` fingerprints each clone by the normalised text of the duplicated
@@ -75,6 +122,11 @@ fi
 # duplicate is exactly the smallest thing worth stopping, and a tolerance of 3
 # let it through.
 #
+# Every crate a wasm module compiles from is scanned, `ride-std-core` and
+# `ride-std-conversation` included: they are plain rlibs, but they are where
+# the modules' shared code actually lives, so a duplicate that starts there is
+# the one that spreads to all five.
+#
 # Only when the tool is installed. `npm install -g jscpd` puts it on PATH; a
 # machine without it gates on everything else rather than refusing to commit.
 if command -v jscpd >/dev/null 2>&1; then
@@ -82,8 +134,13 @@ if command -v jscpd >/dev/null 2>&1; then
             --ignore "**/frb_generated.rs,**/l10n/generated/**,**/lib/src/rust/**,**/build/**,**/.dart_tool/**,**/ephemeral/**,**/rust_builder/**" \
             --baseline .jscpd-baseline.json --fail-on-new-clones 0 \
             --reporters console --no-tips \
-            crates/ride-kernel/src crates/ride-std/src crates/ride-ratatui/src \
-            crates/ride-cli/src crates/ride-flutter/lib crates/ride-flutter/rust/src 2>&1); then
+            crates/ride-kernel/src crates/ride-std-core/src \
+            crates/ride-std-conversation/src \
+            crates/ride-std-provider/src crates/ride-std-machine/src \
+            crates/ride-std-agent/src crates/ride-std-workspace/src \
+            crates/ride-std-client/src \
+            crates/ride-ratatui/src crates/ride-cli/src crates/ride-flutter/lib \
+            crates/ride-flutter/rust/src 2>&1); then
         # The new ones first: a reader wants the block this commit added, not
         # the ten the tree already had.
         printf '%s\n' "$out" | sed -e 's/\x1b\[[0-9;]*m//g' \
@@ -119,12 +176,11 @@ fi
 # module is long because the scenarios are, not because the code is tangled.
 limit=1000
 slack=25
-frozen="crates/ride-kernel/src/wasm.rs:2983
-crates/ride-std/src/workspace/conversation/conversation.rs:1948
-crates/ride-kernel/src/host.rs:1297
-crates/ride-kernel/src/client.rs:1511
-crates/ride-ratatui/src/app.rs:1378
-crates/ride-flutter/rust/src/api.rs:1101
+frozen="crates/ride-kernel/src/wasm.rs:2118
+crates/ride-kernel/src/host.rs:1182
+crates/ride-kernel/src/client.rs:1435
+crates/ride-ratatui/src/app.rs:1395
+crates/ride-flutter/rust/src/api.rs:1099
 crates/ride-flutter/lib/settings/settings_page.dart:1090"
 
 production_lines() {

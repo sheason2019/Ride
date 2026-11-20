@@ -228,13 +228,21 @@ async fn ride_std_wasm_runs_full_workspace_ai_agent_and_tools_on_ride_kernel() {
         std::fs::read_to_string(&target_file).unwrap(),
         "written from ride_std.wasm\n"
     );
-    assert!(
-        ride_kernel::RidePaths::new(home.path())
-            .bundle_sandbox("ride-std")
-            .join("agents")
-            .join(&agent_id)
-            .join("conversation/snapshot.loro")
-            .is_file(),
-        "Loro conversation snapshot persisted by ride_std.wasm"
-    );
+    // The keeper writes a change at most a snapshot window behind it, so the
+    // file lands a beat after the document says `idle`: wait for it, rather
+    // than race the window.
+    let snapshot_file = ride_kernel::RidePaths::new(home.path())
+        .bundle_sandbox("ride-std")
+        .join("agents")
+        .join(&agent_id)
+        .join("conversation")
+        .join("snapshot.loro");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !snapshot_file.is_file() {
+        assert!(
+            Instant::now() < deadline,
+            "Loro conversation snapshot persisted by ride_std.wasm"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }

@@ -1,0 +1,488 @@
+package ride:std@0.1.0;
+
+/// Canonical domain and conversation models of `ride:std@0.1.0`.
+interface view {
+    // ---- 1. Conversation Turn & Parts ----
+
+    enum prompt-role {
+        user,
+        assistant,
+        report,
+        compaction,
+        notice,
+        other,
+    }
+
+    enum prompt-status {
+        streaming,
+        complete,
+        interrupted,
+    }
+
+    record sender-view {
+        label: string,
+        sent-at: option<string>,
+    }
+
+    record image-attachment {
+        url: string,
+        width: option<u32>,
+        height: option<u32>,
+    }
+
+    record image-dimension {
+        path: string,
+        width: u32,
+        height: u32,
+    }
+
+    /// Prose content (user/report plain text or assistant markdown) with known
+    /// pixel dimensions of referenced `asset:` images.
+    record content-part {
+        text: string,
+        image-sizes: list<image-dimension>,
+    }
+
+    record thinking-part {
+        text: string,
+        started-at: option<string>,
+        ended-at: option<string>,
+        ended: bool,
+    }
+
+    enum tool-status {
+        running,
+        succeeded,
+        failed,
+        timed-out,
+        unfinished,
+    }
+
+    record tool-part {
+        call-id: string,
+        name: string,
+        verb: option<string>,
+        summary: option<string>,
+        arguments: option<string>,
+        media: list<string>,
+        output: option<string>,
+        stderr: option<string>,
+        exit-code: option<s32>,
+        status: tool-status,
+        started-at: option<string>,
+        elapsed-ms: option<u64>,
+    }
+
+    record video-part {
+        url: string,
+        alt: string,
+        width: option<u32>,
+        height: option<u32>,
+        size: option<u64>,
+    }
+
+    record file-part {
+        url: string,
+        name: string,
+        size: option<u64>,
+    }
+
+    variant notice-part {
+        interrupted,
+        failed(string),
+    }
+
+    variant chat-part {
+        content(content-part),
+        thinking(thinking-part),
+        tool(tool-part),
+        video(video-part),
+        file(file-part),
+        notice(notice-part),
+    }
+
+    /// One projected conversation turn (`None` at a document index means an
+    /// absorbed standalone tool-result record).
+    record prompt-view {
+        id: string,
+        role: prompt-role,
+        status: prompt-status,
+        sender: option<sender-view>,
+        images: list<image-attachment>,
+        parts: list<chat-part>,
+    }
+
+    // ---- 2. URL-Only Message Draft ----
+
+    /// A user message draft or pending inbox item: text + media URLs
+    /// (`asset:...` or `https://...`; local files are staged to URLs first).
+    record message-draft {
+        text: string,
+        media: list<string>,
+    }
+
+    // ---- 3. Slash Commands ----
+
+    enum command-scope {
+        /// Handled locally by the client shell (`help`, `reload`, `exit`, UI pickers).
+        local,
+        /// Executed against the active agent session (`compact`, plugin commands).
+        agent,
+    }
+
+    record slash-command {
+        name: string,
+        usage: string,
+        description: string,
+        scope: command-scope,
+    }
+
+    // ---- 4. Agents, Self State, Bundles & Models ----
+
+    variant agent-state {
+        idle,
+        answering,
+        compacting,
+        interrupted,
+        failed(string),
+    }
+
+    record token-meter {
+        input-tokens: u64,
+        output-tokens: u64,
+        cache-read-tokens: u64,
+        cache-write-tokens: u64,
+        context-tokens: u64,
+        context-window: option<u32>,
+    }
+
+    record agent-view {
+        id: string,
+        name: string,
+        model: option<string>,
+        effort: option<string>,
+        description: option<string>,
+        avatar: option<string>,
+        parent-id: option<string>,
+        state: agent-state,
+        seen-at: string,
+        usage: token-meter,
+    }
+
+    record persona-view {
+        text: string,
+        updated-at: string,
+    }
+
+    record agent-self {
+        agent-id: string,
+        name: string,
+        description: option<string>,
+        avatar: option<string>,
+        persona: option<persona-view>,
+    }
+
+    record imported-agent {
+        id: string,
+        name: string,
+        agents: u32,
+    }
+
+    record import-summary {
+        kind: string,
+        agent: option<imported-agent>,
+        media-files: u32,
+        warnings: list<string>,
+    }
+
+    record model-view {
+        name: string,
+        provider: string,
+        id: option<string>,
+        default-model: bool,
+        context-length: option<u32>,
+        max-output-tokens: u32,
+        input-modalities: list<string>,
+        efforts: list<string>,
+    }
+}
+
+interface context {
+    use view.{
+        agent-self, agent-view, import-summary, message-draft, model-view,
+        prompt-view, slash-command,
+    };
+
+    type state-bag = list<tuple<string, string>>;
+
+    enum init-mode {
+        connect,
+        files,
+        token,
+    }
+
+    record tool-spec {
+        name: string,
+        description: string,
+        input-schema-json: string,
+    }
+
+    // ---- 1. Daemon Core Slices (6 slices) ----
+
+    record workspace-open-context {
+        state: state-bag,
+        config-json: string,
+        bundle-host-dir: string,
+        machine-code: string,
+        host-os: string,
+        host-arch: string,
+    }
+
+    record prompt-ingest-context {
+        state: state-bag,
+        agent-id: string,
+        entry-id: string,
+        content-json: string,
+        sender-json: option<string>,
+        accepted: bool,
+    }
+
+    record turn-prepare-context {
+        state: state-bag,
+        agent-id: string,
+        subagent: bool,
+        model: string,
+        effort: option<string>,
+        system-prompt: string,
+    }
+
+    record provider-request-context {
+        state: state-bag,
+        session-id: string,
+        url: string,
+        headers: list<tuple<string, string>>,
+        body-json: string,
+    }
+
+    record tool-catalog-context {
+        state: state-bag,
+        agent-id: string,
+        vision: bool,
+        subagent: bool,
+        cwd: option<string>,
+        specs: list<tool-spec>,
+    }
+
+    record tool-execute-context {
+        state: state-bag,
+        agent-id: string,
+        call-id: string,
+        tool-name: string,
+        arguments-json: string,
+        content-json: string,
+        is-error: bool,
+    }
+
+    // ---- 2. Client Domain Slices (5 orthogonal `{ state, action, output }` slices) ----
+
+    record client-init {
+        mode: init-mode,
+        url: option<string>,
+    }
+
+    variant session-action {
+        init(client-init),
+        select(string),
+        unselect,
+    }
+
+    variant session-output {
+        initialized(string),
+    }
+
+    record session-context {
+        state: state-bag,
+        action: session-action,
+        output: option<session-output>,
+    }
+
+    record slash-invocation {
+        agent-id: string,
+        line: string,
+    }
+
+    variant slash-action {
+        list-commands,
+        run(slash-invocation),
+    }
+
+    variant slash-output {
+        commands(list<slash-command>),
+    }
+
+    record slash-context {
+        state: state-bag,
+        action: slash-action,
+        output: option<slash-output>,
+    }
+
+    record chat-send {
+        agent-id: string,
+        draft: message-draft,
+    }
+
+    record prompt-query {
+        agent-id: string,
+        index: u64,
+    }
+
+    variant chat-action {
+        send(chat-send),
+        interrupt(string),
+        compact(string),
+        withdraw(string),
+        prompt-at(prompt-query),
+    }
+
+    variant chat-output {
+        withdrawn(option<message-draft>),
+        prompt(option<prompt-view>),
+    }
+
+    record chat-context {
+        state: state-bag,
+        action: chat-action,
+        output: option<chat-output>,
+    }
+
+    record start-agent-request {
+        name: string,
+        model: option<string>,
+        effort: option<string>,
+        draft: message-draft,
+    }
+
+    record create-agent-request {
+        name: string,
+        model: option<string>,
+        effort: option<string>,
+    }
+
+    record model-assignment {
+        agent-id: string,
+        model: string,
+    }
+
+    record effort-assignment {
+        agent-id: string,
+        effort: option<string>,
+    }
+
+    record bundle-export-request {
+        agent-id: string,
+        dest-path: string,
+    }
+
+    variant agents-action {
+        start(start-agent-request),
+        create(create-agent-request),
+        get(string),
+        delete(string),
+        self-state(string),
+        set-model(model-assignment),
+        set-effort(effort-assignment),
+        export-bundle(bundle-export-request),
+        import-bundle(string),
+    }
+
+    variant agents-output {
+        agent(agent-view),
+        deleted(list<string>),
+        self-state(agent-self),
+        exported(string),
+        imported(import-summary),
+    }
+
+    record agents-context {
+        state: state-bag,
+        action: agents-action,
+        output: option<agents-output>,
+    }
+
+    record client-meta {
+        efforts: list<string>,
+        api-types: list<string>,
+        default-api-type: string,
+        commands: list<slash-command>,
+    }
+
+    record reload-outcome {
+        models: list<model-view>,
+        summary: string,
+    }
+
+    record media-ref {
+        scope: string,
+        path: string,
+    }
+
+    record media-upload {
+        scope: string,
+        source-path: string,
+    }
+
+    variant settings-action {
+        meta,
+        config-issues(string),
+        get-config,
+        save-config(string),
+        reload-config,
+        export-all,
+        import-all(string),
+        upload-media(media-upload),
+        media-size(media-ref),
+        media-path(media-ref),
+    }
+
+    variant settings-output {
+        meta(client-meta),
+        issues(list<string>),
+        text(string),
+        models(list<model-view>),
+        reloaded(reload-outcome),
+        uploaded-url(string),
+        size(option<tuple<u32, u32>>),
+        resolved-path(string),
+    }
+
+    record settings-context {
+        state: state-bag,
+        action: settings-action,
+        output: option<settings-output>,
+    }
+}
+
+/// The only move-only realtime subscription interface.
+interface session-stream {
+    use ride:kernel/types@0.1.0.{bus-error};
+    use view.{agent-state, agent-view, message-draft, model-view};
+
+    record conversation-snapshot {
+        agent-id: string,
+        doc-id: u64,
+        row-count: u64,
+        writing-id: option<string>,
+        state: option<agent-state>,
+        inbox: list<message-draft>,
+    }
+
+    variant watch-event {
+        agents(list<agent-view>),
+        models(list<model-view>),
+        errors(option<bus-error>),
+        conversation(option<conversation-snapshot>),
+    }
+
+    watch: async func() -> result<stream<result<watch-event, bus-error>>, bus-error>;
+    watch-row: async func(agent-id: string, index: u64) -> result<stream<bool>, bus-error>;
+}
