@@ -787,7 +787,7 @@ fn handle_input(app: &mut App, input: InputEvent, bus: &BusHandle) -> bool {
         InputEvent::Mouse(mouse) => {
             if matches!(
                 focus::focus_of(app),
-                focus::Focus::ModelSelector | focus::Focus::Editor
+                focus::Focus::ModelSelector | focus::Focus::SubAgents | focus::Focus::Editor
             ) {
                 app.handle_mouse(mouse);
             }
@@ -795,7 +795,7 @@ fn handle_input(app: &mut App, input: InputEvent, bus: &BusHandle) -> bool {
         InputEvent::LogicScroll(delta) => {
             if matches!(
                 focus::focus_of(app),
-                focus::Focus::ModelSelector | focus::Focus::Editor
+                focus::Focus::ModelSelector | focus::Focus::SubAgents | focus::Focus::Editor
             ) {
                 app.scroll_messages_by_lines(delta);
             }
@@ -1867,5 +1867,56 @@ mod tests {
         tx.send_replace(Some(replica));
         assert!(!app.is_agent_busy());
         assert_eq!(app.busy_label(), None);
+    }
+
+    /// An app whose chat holds more lines than its viewport shows, with the
+    /// sub-agent panel focused: the two scrollables share one screen, and the
+    /// wheel must keep serving the conversation behind the panel. One message
+    /// long enough to wrap carries the overflow.
+    fn scrollable_panel_app() -> App {
+        use crate::chat::history_list::fixtures;
+
+        let mut app = test_app();
+        let wrapped = "word ".repeat(60);
+        let history = fixtures::history_of(&[
+            fixtures::user(1, &wrapped),
+            fixtures::user(2, "and a follow-up below it"),
+        ]);
+        let (_, rx) = tokio::sync::watch::channel(Some(history));
+        app.chat = crate::chat::Chat::new(rx);
+        app.chat.set_viewport(3, 80);
+        app.chat.rebuild_buffer();
+        assert!(app.chat.scrollable(), "the wrapped history overflows");
+
+        let mut sub = crate::agent_picker::agent_row::fixtures::agent("s1", "answering");
+        sub.parent_id = Some("a1".into());
+        app.sync_sub_agents(&[sub]);
+        app.panel.focus();
+        assert_eq!(focus::focus_of(&app), focus::Focus::SubAgents);
+        app
+    }
+
+    /// The wheel scrolls the conversation while the panel holds the arrows:
+    /// focus in the panel is not a reason for the chat to go inert, and the
+    /// scroll back puts the viewport where it was.
+    #[tokio::test]
+    async fn the_wheel_scrolls_the_chat_while_the_panel_is_focused() {
+        let mut app = scrollable_panel_app();
+        let before = app.chat.chat_scroll().top_line();
+
+        handle_input(&mut app, InputEvent::LogicScroll(1), &BusHandle::for_test());
+        let scrolled = app.chat.chat_scroll().top_line();
+        assert_ne!(scrolled, before, "the wheel moved the viewport");
+
+        handle_input(
+            &mut app,
+            InputEvent::LogicScroll(-1),
+            &BusHandle::for_test(),
+        );
+        assert_eq!(
+            app.chat.chat_scroll().top_line(),
+            before,
+            "scrolling back restores the viewport"
+        );
     }
 }

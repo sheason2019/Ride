@@ -28,7 +28,7 @@ use crate::composer::Composer;
 use crate::focus::{Outcome, PanelAction};
 use crate::loader;
 use crate::session::SessionInfo;
-use crate::text::{self, lead_span, pad_to_width};
+use crate::text::{self, CONTENT_PAD, lead_span, pad_to_width};
 use crate::theme::{BG, ERROR_FG, MUTED_FG, RIDE_ORANGE, TEXT_FG, THINKING_FG};
 
 /// The rows the panel may take. Past this, the list scrolls under the cursor.
@@ -71,14 +71,28 @@ impl<'a> Tree<'a> {
                 tree.children.entry(parent).or_default().push(agent);
             }
         }
+        // The listing arrives in the server's order, and that order moves:
+        // `seen_at` jumps whenever an agent reports, so siblings interleave
+        // turns and the rows would reshuffle under a reader. Sorting every
+        // level by (name, id) pins the siblings in place — the tree's own
+        // walk order is then stable whatever order the slice came in.
+        for children in tree.children.values_mut() {
+            children.sort_by(|left, right| {
+                left.name
+                    .cmp(&right.name)
+                    .then_with(|| left.id.cmp(&right.id))
+            });
+        }
         tree
     }
 }
 
 /// The rows the tree under `root` draws: the tree's top agent first, then its
-/// children below it — parents before their own children, the live work first
-/// and the idle rows of a parent folded after it. Every row stands in the same
-/// column; the order is what says who spawned whom.
+/// children below it — parents before their own children, and every level's
+/// siblings in (name, id) ascending order. The live work comes first and the
+/// idle rows of a parent fold after it. Every row stands in the same column;
+/// the order is what says who spawned whom, and pinning the siblings to (name,
+/// id) keeps that order steady while the agents report at their own pace.
 ///
 /// `open` is the conversation on screen. Its row and the root's are navigation
 /// anchors — the way in and the way back out — so they are kept even while
@@ -359,6 +373,8 @@ impl SubAgentPanel {
                 self.follow_cursor();
                 Outcome::Continue
             }
+            crossterm::event::KeyCode::PageUp => Outcome::ScrollUp,
+            crossterm::event::KeyCode::PageDown => Outcome::ScrollDown,
             crossterm::event::KeyCode::Enter => self.open_selected(),
             crossterm::event::KeyCode::Char('x') if key.modifiers.is_empty() => {
                 self.interrupt_selected()
@@ -443,9 +459,15 @@ impl SubAgentPanel {
             }
         };
         let used: usize = spans.iter().map(Span::width).sum();
-        let gap = width.saturating_sub(used + right.width()).max(1);
+        // One column of air after the timer — the same pad the status bar's
+        // right text holds — so the panel's edge and the bar's edge read as
+        // one line instead of timer and bar touching the same wall.
+        let gap = width
+            .saturating_sub(used + right.width() + CONTENT_PAD)
+            .max(1);
         spans.push(Span::styled(" ".repeat(gap), muted));
         spans.push(Span::styled(right, muted));
+        spans.push(Span::styled(" ".repeat(CONTENT_PAD), muted));
         pad_to_width(&mut spans, width, muted);
         Line::from(spans)
     }
@@ -794,6 +816,74 @@ mod tests {
         ];
         let rows = rows_of("root", "root", &agents);
         assert_eq!(ids(&rows), ["w1", "g1", "g2", "w2"]);
+    }
+
+    /// The server pushes the listing in its own order — `seen_at` jumps
+    /// whenever an agent reports, so siblings interleave turns and the slice
+    /// arrives shuffled between passes. The rows must not follow it: every
+    /// level's siblings hold a fixed (name, id) order, so the same tree always
+    /// draws the same list.
+    #[test]
+    fn siblings_hold_a_fixed_order_whatever_the_listing_said() {
+        // The tree as one pass of the stream names it.
+        let agents = vec![
+            child("charlie", "root", "answering"),
+            child("alpha", "root", "answering"),
+            child("bravo", "root", "answering"),
+            child("zeta", "bravo", "answering"),
+            child("adam", "bravo", "answering"),
+        ];
+        let rows = rows_of("root", "root", &agents);
+        assert_eq!(
+            ids(&rows),
+            ["alpha", "bravo", "adam", "zeta", "charlie"],
+            "siblings by name, a parent before its own children"
+        );
+
+        // The same tree after the turns interleaved the other way.
+        let mut agents = agents;
+        agents.reverse();
+        let rows = rows_of("root", "root", &agents);
+        assert_eq!(ids(&rows), ["alpha", "bravo", "adam", "zeta", "charlie"]);
+
+        // And the panel is steady too: two syncs fed different orders of the
+        // same tree leave it drawing one list.
+        let shuffled = vec![
+            child("zeta", "bravo", "answering"),
+            child("charlie", "root", "answering"),
+            child("adam", "bravo", "answering"),
+            child("alpha", "root", "answering"),
+            child("bravo", "root", "answering"),
+        ];
+        let mut panel = SubAgentPanel::default();
+        panel.sync("root", "root", &agents);
+        let steady = ids(&panel.visible_rows());
+        panel.sync("root", "root", &shuffled);
+        assert_eq!(ids(&panel.visible_rows()), steady, "two passes, one order");
+        assert_eq!(steady, ["alpha", "bravo", "adam", "zeta", "charlie"]);
+    }
+
+    /// Two siblings carrying the same name are ordered by their ids: the name
+    /// alone cannot say who is first, so the id breaks the tie — and it breaks
+    /// it the same way whichever order the listing named them in.
+    #[test]
+    fn same_named_siblings_line_up_by_id() {
+        let mut one = child("same", "root", "answering");
+        one.id = "aaa".into();
+        let mut two = child("same", "root", "answering");
+        two.id = "zzz".into();
+
+        let mut agents = vec![two.clone(), one.clone()];
+        let rows = rows_of("root", "root", &agents);
+        assert_eq!(ids(&rows), ["aaa", "zzz"], "ids ascending");
+
+        agents.reverse();
+        let rows = rows_of("root", "root", &agents);
+        assert_eq!(
+            ids(&rows),
+            ["aaa", "zzz"],
+            "the reversed listing reads the same"
+        );
     }
 
     /// The anchor is reachable: opening an idle grandchild keeps its idle
@@ -1613,5 +1703,50 @@ mod tests {
         assert_eq!(duration_label(&at(61)), "1m");
         assert_eq!(duration_label(&at(3 * 3600 + 5)), "3h");
         assert_eq!(duration_label("not a time"), "");
+    }
+
+    /// The page keys belong to the conversation behind the panel: focused or
+    /// not, PageUp / PageDown come back as the scroll requests the focus layer
+    /// turns into pages of the chat, not as keys the panel eats.
+    #[test]
+    fn page_keys_ask_for_the_conversation_scroll() {
+        let mut panel = SubAgentPanel::default();
+        panel.sync("main", "main", &tree());
+
+        assert_eq!(
+            panel.handle_key(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::PageUp,
+                crossterm::event::KeyModifiers::NONE,
+            )),
+            Outcome::ScrollUp
+        );
+        assert_eq!(
+            panel.handle_key(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::PageDown,
+                crossterm::event::KeyModifiers::NONE,
+            )),
+            Outcome::ScrollDown
+        );
+    }
+
+    /// The timer keeps one column of air off the right edge — the same pad
+    /// the status bar's right text holds — so the panel's edge and the bar's
+    /// edge read as one line: the row still fills its width, and the clock
+    /// never touches the wall.
+    #[test]
+    fn the_timer_holds_one_column_off_the_right_edge() {
+        let mut running = child("runner", "root", "answering");
+        running.seen_at = (chrono::Utc::now() - chrono::Duration::seconds(3)).to_rfc3339();
+        let mut panel = SubAgentPanel::default();
+        panel.sync("root", "root", &[running]);
+
+        let line = &panel.lines(60)[0];
+        let text = line_text(line);
+        let width: usize = line.spans.iter().map(Span::width).sum();
+        assert_eq!(width, 60, "the row still fills the width: {text:?}");
+        assert!(
+            text.ends_with("3s "),
+            "one column after the timer: {text:?}"
+        );
     }
 }
