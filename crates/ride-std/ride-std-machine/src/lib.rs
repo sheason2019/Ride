@@ -28,8 +28,8 @@ mod rt;
 mod tools;
 
 wit_bindgen::generate!({
-    path: "wit",
-    world: "machine-guest",
+    path: ["../../ride-kernel/wit", "../wit/wasi/clocks.wit", "wit"],
+    world: "ride:std-machine/machine-guest@0.1.0",
     generate_all,
     generate_unused_types: true,
     additional_derives: [

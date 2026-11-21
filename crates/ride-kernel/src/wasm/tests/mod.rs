@@ -28,10 +28,6 @@ fn wit_protocol_is_purely_typed_without_bus_frames() {
     assert!(!WIT_DEFINITION.contains("interface ui"));
     assert!(!WIT_DEFINITION.contains("interface client"));
     assert!(!WIT_DEFINITION.contains("interface workspace"));
-    assert_eq!(
-        WIT_DEFINITION,
-        include_str!("../../../../ride-std/wit/deps/kernel.wit")
-    );
     let ui = include_str!("../../../../ride-std/wit/view.wit");
     assert!(ui.contains("record prompt-view"));
     assert!(!ui.contains("package ride:kernel"));

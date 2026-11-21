@@ -5,7 +5,7 @@ package ride:std-client@0.1.0;
 /// streams it subscribes to.
 ///
 /// The `session-stream` interface lives in the `ride:std` package (see
-/// `deps/std-types.wit`): the wire name the bundle declares and the host
+/// `crates/ride-std/wit/std.wit`): the wire name the bundle declares and the host
 /// binds is `ride:std/session-stream@0.1.0`, not one of this package's own.
 world client-guest {
     import ride:kernel/types@0.1.0;

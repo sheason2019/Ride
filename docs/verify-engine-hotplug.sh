@@ -70,10 +70,7 @@ print("   engine modules: " + " ".join(f"{n} ({os.path.getsize(f'{engine_dir}/{n
                                       for n in names))
 PY
 
-newest_source=$(find "$root/crates/ride-std" "$root/crates/ride-std-core" \
-        "$root/crates/ride-std-conversation" "$root/crates/ride-std-provider" \
-        "$root/crates/ride-std-machine" "$root/crates/ride-std-agent" \
-        "$root/crates/ride-std-workspace" "$root/crates/ride-std-client" \
+newest_source=$(find "$root/crates/ride-std" "$root/crates/ride-kernel/wit" \
         -name '*.rs' -o -name '*.wit' -o -name 'Cargo.toml' 2>/dev/null |
     xargs ls -t 2>/dev/null | head -1)
 for component in "$engine_dir"/*.wasm; do

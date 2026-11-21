@@ -1,13 +1,13 @@
 [workspace]
 members = [
     "crates/ride-kernel",
-    "crates/ride-std-conversation",
-    "crates/ride-std-core",
-    "crates/ride-std-machine",
-    "crates/ride-std-agent",
-    "crates/ride-std-provider",
-    "crates/ride-std-workspace",
-    "crates/ride-std-client",
+    "crates/ride-std/ride-std-conversation",
+    "crates/ride-std/ride-std-core",
+    "crates/ride-std/ride-std-machine",
+    "crates/ride-std/ride-std-agent",
+    "crates/ride-std/ride-std-provider",
+    "crates/ride-std/ride-std-workspace",
+    "crates/ride-std/ride-std-client",
     "crates/ride-ratatui",
     "crates/ride-cli",
     "crates/ride-flutter/rust",
@@ -20,8 +20,8 @@ resolver = "2"
 # module shares, so they stay default members and answer the same gates.
 default-members = [
     "crates/ride-kernel",
-    "crates/ride-std-conversation",
-    "crates/ride-std-core",
+    "crates/ride-std/ride-std-conversation",
+    "crates/ride-std/ride-std-core",
     "crates/ride-ratatui",
     "crates/ride-cli",
     "crates/ride-flutter/rust",

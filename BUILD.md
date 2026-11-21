@@ -42,7 +42,7 @@ agent；可能在 Linux、macOS 或 Windows 上。这里每条命令都是纯 `c
 `no ride_std_workspace.wasm to embed; every build carries its own engine: …`，exit
 **101**。陈旧 wasm 的路径是「构建成功、0 报错」，见 §5 的排查表。
 
-> 推论：改了 `crates/ride-std-*/{src,wit,Cargo.toml}`、`crates/ride-std/bundle.json`
+> 推论：改了 `crates/ride-std/ride-std-*/{src,wit,Cargo.toml}`、`crates/ride-std/bundle.json`
 > 或 `Cargo.lock` 中任何东西，就重建 ①。**不要**为省时间手动指向某个旧文件。
 
 ### `RIDE_STD_WASM_DIR`：引擎从哪儿来
@@ -296,7 +296,6 @@ want ride_std_agent.wasm sha256 9a2b… (1419759 bytes)
 | APK 构建中同样的 panic | cargokit 临时 dir 里没 wasm，本树 `target/` 也没有 | 先在**本树**建全 ① |
 | `declares \`ride:…\` in accepts but does not export it` / 运行时 `no module handles \`ride:std/…\`` | host 的 `bundle.json` 比内嵌 wasm 新（陈旧组件） | 重建 ① → 重建 ② → §4 复验 |
 | `Toolchain installation '/usr/lib/jvm/java-21-openjdk' does not provide the required capabilities: [JAVA_COMPILER]` | `JAVA_HOME`/`javac` 指向 **JRE** | `export JAVA_HOME=<JDK 17+>`，确认 `$JAVA_HOME/bin/javac -version` |
-| 某个 guest 的 `kernel.wit` 与 host 不一致（`.githooks/pre-commit` 报 `DIFFERS:`） | host 改了 `crates/ride-kernel/wit/kernel.wit` 未同步 guest 副本 | `for f in crates/ride-std*/wit/deps/kernel.wit; do cp crates/ride-kernel/wit/kernel.wit "$f"; done`，重建 ①② |
 | `link.exe not found`（Windows） | 缺 MSVC C++ 生成工具 | 装 Visual Studio Build Tools |
 | `flutter: command not found` | 没进 PATH | `export PATH=$HOME/flutter/bin:$PATH`；Windows 把 flutter `bin` 加进 `PATH`（本体是 `flutter.bat`） |
 

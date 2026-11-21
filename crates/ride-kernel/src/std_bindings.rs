@@ -8,8 +8,8 @@ use std::any::Any;
 use wasmtime::component::{Accessor, Instance};
 
 wasmtime::component::bindgen!({
-    path: "../ride-std/wit",
-    world: "std-host",
+    path: ["wit", "../ride-std/wit"],
+    world: "ride:std/std-host@0.1.0",
     exports: { default: async },
     with: {
         "ride:kernel/types@0.1.0": crate::wasm::bindings::ride::kernel::types,

@@ -27,8 +27,8 @@ pub(crate) mod rt;
 mod streams;
 
 wit_bindgen::generate!({
-    path: "wit",
-    world: "provider-guest",
+    path: ["../../ride-kernel/wit", "../wit/wasi/clocks.wit", "../wit/wasi/random.wit", "../wit/wasi/sockets.wit", "../wit/wasi/filesystem.wit", "../wit/wasi/cli.wit", "../wit/wasi/http.wit", "wit"],
+    world: "ride:std-provider/provider-guest@0.1.0",
     generate_all,
     generate_unused_types: true,
     additional_derives: [
