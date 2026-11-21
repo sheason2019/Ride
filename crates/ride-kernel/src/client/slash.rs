@@ -1,0 +1,126 @@
+//! The slash catalog: what a typed line names, which side answers it, and how
+//! the menu that offers one is narrowed.
+//!
+//! The catalog itself comes from `ride_std.wasm` (`settings.meta`); this module
+//! is the pure matching over it, so a shell can offer the menu without a call
+//! per keystroke.
+
+use serde_json::{Value, json};
+
+use super::KernelClient;
+use crate::view::{ModelView, SlashCommand};
+
+#[derive(Debug, Clone)]
+pub struct ClientMeta {
+    pub efforts: Vec<String>,
+    pub api_types: Vec<String>,
+    pub default_api_type: String,
+    pub commands: Vec<SlashCommand>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReloadOutcome {
+    pub models: Vec<ModelView>,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct SlashAnswer {
+    pub name: String,
+    pub args: String,
+    pub line: String,
+    pub scope: Option<crate::view::CommandScope>,
+}
+
+fn answer_json(answer: &SlashAnswer) -> Value {
+    let kind = match answer.name.as_str() {
+        "help" => Some("help"),
+        "reload" => Some("reload"),
+        "exit" => Some("exit"),
+        "new" => Some("new"),
+        "models" => Some("models"),
+        _ => answer.scope.map(|_| "daemon"),
+    };
+    json!({
+        "name": answer.name,
+        "args": answer.args,
+        "line": answer.line,
+        "kind": kind,
+    })
+}
+
+/// The command a line names, and its arguments; `None` when the line is a
+/// message.
+fn parse_slash(line: &str) -> Option<(String, &str)> {
+    let rest = line.trim_start().strip_prefix('/')?;
+    let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    (!name.is_empty()).then(|| (name.to_lowercase(), args.trim()))
+}
+
+fn line_of(name: &str, args: &str) -> String {
+    if args.is_empty() {
+        format!("/{name}")
+    } else {
+        format!("/{name} {args}")
+    }
+}
+
+impl KernelClient {
+    /// The slash catalog, filtered by the name typed so far in `input`.
+    /// Only a single line still naming its command offers a menu: an empty
+    /// box, a message, or a command already taking arguments offers none.
+    pub fn menu_matching(input: &str) -> (String, Vec<SlashCommand>) {
+        let line = input.trim_start();
+        if !line.starts_with('/')
+            || line.contains('\n')
+            || line.trim_start_matches('/').contains(char::is_whitespace)
+        {
+            return ("[]".into(), Vec::new());
+        }
+        let prefix = input
+            .trim()
+            .trim_start_matches('/')
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_lowercase();
+        let items: Vec<SlashCommand> = Self::meta()
+            .commands
+            .iter()
+            .filter(|command| command.name.starts_with(&prefix))
+            .cloned()
+            .collect();
+        let raw = serde_json::to_string(&items).unwrap_or_else(|_| "[]".into());
+        (raw, items)
+    }
+
+    /// The command a submitted line names, its arguments and which side
+    /// answers it. `None` when the line is not a command line.
+    pub fn resolve_slash(line: &str, selected: usize) -> Option<(String, SlashAnswer)> {
+        let (name, args) = parse_slash(line)?;
+        let commands = &Self::meta().commands;
+        let matched = commands
+            .iter()
+            .find(|command| command.name == name)
+            .or_else(|| {
+                commands
+                    .iter()
+                    .filter(|command| command.name.starts_with(&name))
+                    .nth(selected)
+            });
+        let (name, scope) = match matched {
+            Some(command) => (command.name.clone(), Some(command.scope)),
+            None => (name, None),
+        };
+        let answer = SlashAnswer {
+            line: line_of(&name, args),
+            name,
+            args: args.to_string(),
+            scope,
+        };
+        Some((
+            serde_json::to_string(&answer_json(&answer)).unwrap_or_default(),
+            answer,
+        ))
+    }
+}

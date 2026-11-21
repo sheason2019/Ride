@@ -103,6 +103,44 @@ pub(crate) fn fetch_prompt(bus: &Bus, agent_id: &str, index: usize) -> Option<Pr
     block_on_here(fetch_prompt_async(bus, agent_id, index))
 }
 
+/// The row at `index` for `agent_id`, from `cache` when it already holds it
+/// and from the wasm module once otherwise — the one read path both a live
+/// replica and a bare client take.
+///
+/// `doc_id` names the document the caller is drawing: a replica carries its
+/// own, because a swap puts a fresh document in the shared cache while the
+/// old one is still on screen. `None` means "whatever document this cache is
+/// on", which is what a client asking outside a replica knows.
+pub(crate) fn read_prompt(
+    bus: &Bus,
+    cache: &Arc<Mutex<PromptCache>>,
+    doc_id: Option<u64>,
+    agent_id: &str,
+    index: usize,
+) -> Option<PromptView> {
+    // One look at the cache, which answers both questions: which document
+    // this read is drawing, and whether the row is already there.
+    let (document, cached) = {
+        let cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+        let document = doc_id.or(cache.doc_id);
+        (
+            document,
+            document.and_then(|doc_id| cache.get(doc_id, index)),
+        )
+    };
+    if let Some(cached) = cached {
+        return cached;
+    }
+    let view = fetch_prompt(bus, agent_id, index);
+    if let Some(doc_id) = document {
+        cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .put(doc_id, index, view.clone());
+    }
+    view
+}
+
 /// The row at `index`, asked of `ride_std.wasm` asynchronously: what the
 /// watch task awaits, and what a blocking caller wraps in `block_on_here`.
 pub(crate) async fn fetch_prompt_async(

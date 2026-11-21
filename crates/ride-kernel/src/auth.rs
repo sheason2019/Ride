@@ -505,6 +505,25 @@ pub fn header_value<'a>(headers: &'a [(String, String)], name: &str) -> Option<&
         .map(|(_, v)| v.as_str())
 }
 
+/// The header pairs a request carries, as [`AuthGate::authorize`] reads them.
+///
+/// The names and values are stringified once, here, because the gate asks
+/// about two headers only (`cookie`, `origin`) and every caller would
+/// otherwise spell the same lossy conversion out again — the two the kernel
+/// has (the bus gateway and the bundle surface) had already drifted into
+/// two copies of it.
+///
+/// A value that is not visible ASCII is dropped rather than mangled: no
+/// credential this daemon issues is, so a header it cannot read is one it
+/// could not have honoured.
+pub(crate) fn headers_from_map(map: &axum::http::HeaderMap) -> Vec<(String, String)> {
+    map.iter()
+        .filter_map(|(name, value)| {
+            Some((name.as_str().to_string(), value.to_str().ok()?.to_string()))
+        })
+        .collect()
+}
+
 fn session_token_from_headers(headers: &[(String, String)]) -> Option<&str> {
     header_value(headers, "cookie").and_then(|cookies| {
         cookies.split(';').find_map(|cookie| {

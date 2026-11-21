@@ -30,7 +30,6 @@ use axum::Router;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use base64::Engine;
-use ride_kernel::AuthGate;
 use ride_kernel::host::{HostedWasmServer, serve_wasm_daemon};
 use ride_kernel::{
     BundleContext, BundleManifest, DaemonClient, ModuleManifest, ModuleTarget, RidePaths,
@@ -133,7 +132,6 @@ fn replacement(home: &Path) -> Arc<ride_kernel::WasmModule> {
         paths.bundle_sandbox("ride-std"),
         bundle().permissions,
     )
-    .with_auth(AuthGate::open(&paths).expect("the home's auth gate opens"))
     .with_paths(paths);
     Arc::new(
         runtime

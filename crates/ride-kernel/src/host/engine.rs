@@ -143,18 +143,14 @@ pub fn find_engine(home: Option<&Path>) -> Result<Engine, String> {
             return engine_from_dir(&dir, source);
         }
     }
-    let modules = embedded_modules();
-    if !modules.is_empty() {
-        return Ok(Engine {
-            modules,
-            source: "embedded",
-            path: String::new(),
-        });
-    }
-    Err(format!(
-        "no declared wasm file found on disk and this build carries none; run `{}` first",
-        crate::BUILD_EVERY_MODULE
-    ))
+    // `build.rs` embeds every declared file or fails the build, so the copy
+    // this process carries is always complete: there is no empty fallback to
+    // guard against.
+    Ok(Engine {
+        modules: embedded_modules(),
+        source: "embedded",
+        path: String::new(),
+    })
 }
 
 /// Read an engine out of a directory that holds every declared file. The
@@ -182,9 +178,8 @@ fn engine_from_dir(dir: &Path, source: &'static str) -> Result<Engine, String> {
 /// Every place a complete engine could be, in the order that decides which
 /// one runs.
 ///
-/// Only the bundle slot is an install somebody asked for. The older layouts
-/// are a tree that predates bundles, and calling those "installed" would
-/// tell a client to look where the install surface does not write.
+/// Only the bundle slot is an install somebody asked for; the target
+/// directories after it are where a developer's own build lands.
 fn engine_dirs(home: Option<&Path>) -> Vec<(PathBuf, &'static str)> {
     let mut dirs: Vec<(PathBuf, &'static str)> = Vec::new();
     let installed_roots = [
@@ -195,16 +190,6 @@ fn engine_dirs(home: Option<&Path>) -> Vec<(PathBuf, &'static str)> {
     .flatten();
     for root in installed_roots {
         dirs.push((root.join("bundles/ride-std/code"), "installed"));
-    }
-    let override_roots = [
-        home.map(Path::to_path_buf),
-        Some(RidePaths::default().root().to_path_buf()),
-    ]
-    .into_iter()
-    .flatten();
-    for root in override_roots {
-        dirs.push((root.join("bundle/kernel"), "override"));
-        dirs.push((root.join("modules"), "override"));
     }
     if let Some(workspace_root) = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -223,8 +208,7 @@ fn engine_dirs(home: Option<&Path>) -> Vec<(PathBuf, &'static str)> {
 }
 
 /// The components this build carries inside it, inflated: what a shipped
-/// binary runs, with no files to find beside it. Empty for a build that had
-/// nothing to embed, which reads its engine off disk instead.
+/// binary runs, with no files to find beside it.
 fn embedded_modules() -> HashMap<String, Vec<u8>> {
     static INFLATED: std::sync::OnceLock<HashMap<String, Vec<u8>>> = std::sync::OnceLock::new();
     INFLATED

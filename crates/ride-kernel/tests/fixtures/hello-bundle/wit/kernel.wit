@@ -83,7 +83,7 @@ interface ride-module-guest {
     teardown: async func() -> result<_, string>;
 }
 
-world hello-fixture {
+world kernel-module {
     import types;
     import sys;
     import process;

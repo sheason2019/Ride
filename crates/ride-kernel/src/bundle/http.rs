@@ -74,13 +74,7 @@ async fn require_auth(
     next: Next,
 ) -> Response {
     let method = req.method().as_str().to_string();
-    let headers: Vec<(String, String)> = req
-        .headers()
-        .iter()
-        .filter_map(|(name, value)| {
-            Some((name.as_str().to_string(), value.to_str().ok()?.to_string()))
-        })
-        .collect();
+    let headers = crate::auth::headers_from_map(req.headers());
     if let Err((status, reason)) = state.auth.authorize(&method, &headers) {
         let status = StatusCode::from_u16(status).unwrap_or(StatusCode::UNAUTHORIZED);
         return (status, Json(json!({ "error": reason }))).into_response();

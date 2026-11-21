@@ -37,7 +37,7 @@ impl KernelClient {
         let url = format!("{}{}", self.url().trim_end_matches('/'), path);
         let method = reqwest::Method::from_bytes(method.as_bytes())
             .map_err(|err| BusError::invalid(err.to_string()))?;
-        let mut request = reqwest::Client::new()
+        let mut request = crate::client::http_client()
             .request(method, &url)
             .header("cookie", format!("{SESSION_COOKIE}={token}"));
         if let Some(bytes) = body {

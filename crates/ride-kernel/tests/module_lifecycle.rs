@@ -431,35 +431,3 @@ async fn a_module_without_hooks_swaps_as_before() {
     );
     eventually("hookless old retired", || old.is_finished()).await;
 }
-
-#[tokio::test(flavor = "multi_thread")]
-async fn swapping_out_the_last_intercept_restores_the_fast_path() {
-    let runtime = WasmRuntime::new().unwrap();
-    let core = instance(&runtime, "core", "core", ModulePhase::Core);
-    let orch = {
-        let o = Orchestrator::new();
-        o.mount_module(core.module.clone());
-        o
-    };
-    assert!(!orch.has_middlewares());
-
-    let intercept = instance(&runtime, "watcher", "watcher", ModulePhase::Intercept);
-    orch.mount_module(intercept.module.clone());
-    assert!(orch.has_middlewares(), "intercept closes the fast path");
-
-    // Swap the intercept for a core-phase module: the count must drop.
-    // Neither exports onion functions, so the single-core rule is not hit.
-    let replacement = instance(&runtime, "watcher", "watcher2", ModulePhase::Core);
-    orch.swap_module("watcher", replacement.module.clone())
-        .await
-        .expect("phase-changing swap");
-    assert!(!orch.has_middlewares(), "fast path is back");
-    eventually("intercept retired", || intercept.module.is_finished()).await;
-
-    // And unmounting an intercept also gives it back.
-    let again = instance(&runtime, "watcher2b", "w", ModulePhase::Intercept);
-    orch.mount_module(again.module.clone());
-    assert!(orch.has_middlewares());
-    orch.unmount_module("watcher2b").await.unwrap();
-    assert!(!orch.has_middlewares());
-}

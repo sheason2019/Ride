@@ -12,6 +12,7 @@
 //! event (`callback`: fanned out, nobody answers), and a continued request
 //! (`continue`: a request whose answer only a retiring instance can give).
 
+use super::bus::phase_rank;
 use super::*;
 
 /// Which of the three kinds of traffic a chain carries, read off the marks its
@@ -55,8 +56,7 @@ impl Bus {
         channel: &str,
         callback: bool,
     ) -> Result<Vec<Arc<dyn BusModule>>, BusError> {
-        let table = self.upgrade()?;
-        let table = table.read().expect("orchestrator lock");
+        let table = self.table.read().expect("orchestrator lock");
         let mut steps: Vec<(u8, usize, Arc<dyn BusModule>)> = table
             .modules
             .iter()

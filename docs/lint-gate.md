@@ -236,27 +236,27 @@ jscpd --min-tokens 100 --format rust,dart \
 「文件太大」，与这个门禁的目的相反。`wasm.rs` 4232 总行里有 1039 行是测试，
 按总行数会误伤。
 
-超标文件（当前 6 个）进 `.githooks/pre-commit` 的 `frozen` 清单，冻结在
+超标文件（当前 3 个）进 `.githooks/pre-commit` 的 `frozen` 清单，冻结在
 **当前**生产行数 + `slack=25`：可以缩、可以做小改动，但**一个功能不许落进来**。
 清单一目了然，也是**待拆分债务台账**：拆开一个就把它的数字降下来，
 拆到 1000 以下就删掉这一行。
 
-拆分后 `wasm.rs` 从 2983 降到 2118、`host.rs` 1297→1182、`client.rs`
-1511→1435：guest 侧整个搬去了 `crates/ride-std-*`，host 只剩宿主那一半。
-清单里的数字随之调低——这是「拆开就降数字」这条纪律本身的执行，不是放松门禁：
-每个文件的**上限**跟着降，可写空间反而更小。
+`ride-kernel` 的三个大文件已经全部拆完并出表：`wasm.rs`（2118）→ `src/wasm/`
+十三个文件，`host.rs`（1182）+ `engine.rs` → `src/host/` 九个文件，`client.rs`
+（1435）→ `src/client/` 十个文件，最大的一个 530 行。随拆分一起消失的还有七处
+畸形 `#[path]` 拼装——模块现在都靠目录结构自然挂载，`ride-kernel/src` 里
+`grep '#\[path'` 是零命中。清单里这三行因此删除，不是放松门禁：门禁原样在，
+只是没有文件再压线。**新文件一落地超 1000 直接拦**这条对它们同样生效。
 
 | 文件 | 生产行数 | 说明 |
 |---|---|---|
-| `crates/ride-kernel/src/wasm.rs` | 2118 | wasmtime 宿主 + 组件绑定接线（actor 已拆 `wasm/host/actor.rs`，生命周期在 `lifecycle.rs`） |
-| `crates/ride-std-conversation/src/conversation/`（拆分后） | mod 504 / write 435 / rows 462 / draft 143 / inbox 195 / collect 129 | 单个 Loro 文档的全部读写，按读写与流式拆开（**全部 <1000，已出 frozen 名单**） |
-| `crates/ride-kernel/src/client.rs` | 1435 | 客户端代理（`KernelClient`/`DaemonClient`） |
 | `crates/ride-ratatui/src/app.rs` | 1395 | TUI 事件循环与状态机 |
-| `crates/ride-kernel/src/host.rs` | 1182 | daemon 启动、路径（连接管理已拆 `hub.rs`） |
 | `crates/ride-flutter/rust/src/api.rs` | 1099 | FFI 桥接的全部导出（接口面，拆分会打散 funcId） |
 | `crates/ride-flutter/lib/settings/settings_page.dart` | 1090 | 设置页 |
 
 其余全部 ≤ 1000。新文件一落地超 1000 直接拦。
+`crates/ride-std-conversation/src/conversation/` 那组（mod 504 / write 435 /
+rows 462 / draft 143 / inbox 195 / collect 129）早已全部 <1000，不在名单里。
 
 `slack=25` 的理由：真实的小改动（补一段 SAFETY 注释、修一行逻辑）会让行数
 动几下，零容忍会把正当提交也拦下；25 行足够小改，不足以塞进一个功能或一层抽象。
@@ -299,7 +299,9 @@ Dart 没有与 Rust `too_many_lines` 对等的成熟 lint（`cyclomatic_complexi
     `Event::Code(s) | Event::InlineMath(s)` 等）。
   - `type_complexity` ×5 → 提取 `type` 别名（`KeptMediaMap`、`TrailerPair`、
     `TaskQueue`、`Read`、`Unpacked`、`ChainStep`）。
-  - `too_many_arguments` → 引入 `TestProbe` 结构体，把 9 个参数收成 1 个。
+  - `too_many_arguments` → 引入 `TestProbe` 结构体，把 9 个参数收成 1 个。该结构
+    体后来随 `run_command_component` / `invoke_test_export` 这套 test-probe 执行
+    器一起删除了：那条路径没有调用者。
   - `excessive_nesting` → 提取 `HostState::onion_target`，一段 30 行的
     嵌套闭包变成一次调用，两个分支共用（**这是本次唯一的净减抽象，且它去掉
     的是重复**，不是新增包装）。

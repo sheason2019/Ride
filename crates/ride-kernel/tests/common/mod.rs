@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use futures::StreamExt;
-use ride_kernel::host::ClientSocket;
+use ride_kernel::socket::ClientSocket;
 use ride_kernel::{ClientCredential, RidePaths};
 use serde_json::{Value, json};
 

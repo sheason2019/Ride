@@ -533,7 +533,7 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     );
 
     let base_url = format!("http://127.0.0.1:{}", hosted.port);
-    let socket = ride_kernel::host::ClientSocket::new();
+    let socket = ride_kernel::socket::ClientSocket::new();
 
     // 4. Verify unauthenticated requests are rejected with 401 at the host
     //    Axum gateway, and the host alone created `jwt-key`.

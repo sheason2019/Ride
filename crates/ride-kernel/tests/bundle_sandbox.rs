@@ -4,7 +4,8 @@
 use std::path::Path;
 
 use ride_kernel::{
-    BundleManifest, DangerousPermission, ModuleTarget, Orchestrator, RidePaths, WasmRuntime,
+    BundleContext, BundleManifest, BusModule, DangerousPermission, ModuleTarget, Orchestrator,
+    RidePaths, WasmRuntime,
 };
 
 /// The manifest below is deliberately minimal: it names only the interfaces
@@ -43,6 +44,52 @@ fn write_bundle(dir: &Path, name: &str, permissions: &str, modules: &[(&str, &st
     std::fs::write(dir.join("ride_std_workspace.wasm"), wasm).unwrap();
 }
 
+/// The modules a bundle on disk declares for `target`, each prepared against
+/// the one context the bundle's manifest names.
+///
+/// This is the two steps an install takes — parse the declaration, compile
+/// each module its manifest points at — with the sandbox handed in by the
+/// caller instead of derived, so the test can say which directory it expects.
+fn load_bundle(
+    runtime: &WasmRuntime,
+    dir: &Path,
+    sandbox_dir: &Path,
+    target: ModuleTarget,
+) -> (BundleContext, Vec<(String, ride_kernel::WasmModule)>) {
+    let raw = std::fs::read_to_string(dir.join("bundle.json")).expect("bundle.json reads");
+    let manifest = BundleManifest::parse(&raw).expect("the bundle parses");
+    let context = BundleContext::new(
+        manifest.name.clone(),
+        sandbox_dir.to_path_buf(),
+        manifest.permissions.clone(),
+    );
+    let prepared = manifest
+        .modules
+        .iter()
+        .filter(|module| module.target == target)
+        .map(|module| {
+            let wasm = module
+                .wasm
+                .as_deref()
+                .expect("the module names a wasm file");
+            let bytes = std::fs::read(dir.join(wasm)).expect("the module's wasm reads");
+            let prepared = runtime
+                .prepare_module(module.clone(), context.clone(), &bytes)
+                .expect("the module prepares");
+            (module.name.clone(), prepared)
+        })
+        .collect();
+    (context, prepared)
+}
+
+fn mount(prepared: Vec<(String, ride_kernel::WasmModule)>) -> Orchestrator {
+    let orchestrator = Orchestrator::new();
+    for (_, module) in prepared {
+        orchestrator.mount_module(std::sync::Arc::new(module));
+    }
+    orchestrator
+}
+
 #[tokio::test]
 async fn bundle_manifest_shares_one_sandbox_and_grants_only_declared_permissions() {
     let home = tempfile::tempdir().unwrap();
@@ -68,21 +115,31 @@ async fn bundle_manifest_shares_one_sandbox_and_grants_only_declared_permissions
 
     let runtime = WasmRuntime::new().expect("wasmtime 50 runtime initializes");
 
+    // Bundle a declares nothing dangerous, so neither of its modules may use
+    // one — the declaration is the whole grant, not a hint.
     let sandbox_a = paths.bundle_sandbox("sandbox-a");
-    let bundle_a = runtime
-        .load_bundle_dir_for(ModuleTarget::Kernel, &dir_a, &sandbox_a)
-        .await
-        .expect("bundle a loads");
-    assert_eq!(bundle_a.context().sandbox_dir, sandbox_a);
-    assert!(bundle_a.context().permissions.dangerous.is_empty());
-    let orchestrator_a = Orchestrator::new().with_bundle(bundle_a);
-    let bus_a = orchestrator_a.bus();
-    for module in ["alpha", "beta"] {
-        assert!(!bus_a.caller_has_permission(module, DangerousPermission::HostFs));
-        assert!(!bus_a.caller_has_permission(module, DangerousPermission::HostExec));
-        assert!(!bus_a.caller_has_permission(module, DangerousPermission::HostEnv));
-        assert!(!bus_a.caller_has_permission(module, DangerousPermission::HostNet));
+    let (context_a, modules_a) = load_bundle(&runtime, &dir_a, &sandbox_a, ModuleTarget::Kernel);
+    assert_eq!(context_a.sandbox_dir, sandbox_a);
+    assert!(context_a.permissions.dangerous.is_empty());
+    assert_eq!(modules_a.len(), 2);
+    for (name, module) in &modules_a {
+        assert!(
+            module.permissions().dangerous.is_empty(),
+            "module `{name}` was granted a permission its bundle never declared"
+        );
+        for permission in [
+            DangerousPermission::HostFs,
+            DangerousPermission::HostExec,
+            DangerousPermission::HostEnv,
+            DangerousPermission::HostNet,
+        ] {
+            assert!(
+                !module.permissions().allows(permission),
+                "module `{name}` may use {permission:?} its bundle never declared"
+            );
+        }
     }
+    let _orchestrator_a = mount(modules_a);
 
     // The two sibling modules name the same directory: what one writes, the
     // other's `/bundle` sees.
@@ -96,18 +153,31 @@ async fn bundle_manifest_shares_one_sandbox_and_grants_only_declared_permissions
             .exists()
     );
 
+    // Bundle b declares all four, so its one module may use all four — and a
+    // sibling bundle's sandbox is still not its own.
     let sandbox_b = paths.bundle_sandbox("sandbox-b");
-    let bundle_b = runtime
-        .load_bundle_dir_for(ModuleTarget::Kernel, &dir_b, &sandbox_b)
-        .await
-        .expect("bundle b loads");
-    assert_eq!(bundle_b.context().sandbox_dir, sandbox_b);
-    let orchestrator_b = Orchestrator::new().with_bundle(bundle_b);
-    let bus_b = orchestrator_b.bus();
-    assert!(bus_b.caller_has_permission("gamma", DangerousPermission::HostFs));
-    assert!(bus_b.caller_has_permission("gamma", DangerousPermission::HostExec));
-    assert!(bus_b.caller_has_permission("gamma", DangerousPermission::HostEnv));
-    assert!(bus_b.caller_has_permission("gamma", DangerousPermission::HostNet));
+    let (context_b, modules_b) = load_bundle(&runtime, &dir_b, &sandbox_b, ModuleTarget::Kernel);
+    assert_eq!(context_b.sandbox_dir, sandbox_b);
+    assert_eq!(context_b.permissions.dangerous.len(), 4);
+    assert_eq!(modules_b.len(), 1);
+    let (name, module) = &modules_b[0];
+    assert_eq!(name, "gamma");
+    for permission in [
+        DangerousPermission::HostFs,
+        DangerousPermission::HostExec,
+        DangerousPermission::HostEnv,
+        DangerousPermission::HostNet,
+    ] {
+        assert!(
+            module.permissions().allows(permission),
+            "module `{name}` declares {permission:?} but does not carry it"
+        );
+    }
+    let _orchestrator_b = mount(modules_b);
+    assert!(
+        !sandbox_b.join("shared.txt").exists(),
+        "bundle b's sandbox saw what bundle a wrote"
+    );
 }
 
 #[test]

@@ -46,7 +46,7 @@ opt-level = 2
 # The cfgs the build and the bridge generator set on their own: `build.rs` says
 # whether it embedded the component, and flutter_rust_bridge marks its expand
 # pass. They are not features because no build machine has a say in them.
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(ride_std_embedded_none)', 'cfg(frb_expand)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }
 # An `unsafe fn` must say which of its statements are the unsafe ones.
 unsafe_op_in_unsafe_fn = "warn"
 

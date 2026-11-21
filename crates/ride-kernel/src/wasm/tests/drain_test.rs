@@ -14,8 +14,8 @@
 //! instead of paying for a scenario: the length gate counts production lines,
 //! and a long test module is the one thing it does not punish.
 
-use super::super::tests::{NetworkBehavior, listener, network_bus};
 use super::super::*;
+use super::{NetworkBehavior, listener, network_bus};
 use std::sync::{Arc, Mutex};
 
 #[tokio::test]

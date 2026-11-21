@@ -6,14 +6,14 @@
 use super::{ActiveOnionHop, HostState, WasmRuntime};
 use crate::wasm::{
     BundleContext, BundlePermissions, Bus, BusError, BusModule, InstanceTask, ListenerInvocation,
-    ModuleManifest, NETWORK_LISTENER_IFACE, NetworkContext, Val,
+    ModuleManifest, NETWORK_LISTENER_IFACE, NetworkContext,
 };
 use futures::future::BoxFuture;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::sync::mpsc::{self, UnboundedSender};
 use wasmtime::component::{
-    Accessor, Component, ComponentExportIndex, Instance, Resource, ResourceAny, Type,
+    Accessor, Component, ComponentExportIndex, Instance, Resource, ResourceAny, Val,
 };
 
 enum WasmCommand {
@@ -287,56 +287,6 @@ impl WasmModule {
         out.downcast::<()>()
             .map(|_| ())
             .map_err(|_| "lifecycle hook result type mismatch".to_string())
-    }
-}
-
-pub(in crate::wasm) fn placeholder_val(ty: &Type) -> Val {
-    match ty {
-        Type::S8 => Val::S8(0),
-        Type::U8 => Val::U8(0),
-        Type::S16 => Val::S16(0),
-        Type::U16 => Val::U16(0),
-        Type::S32 => Val::S32(0),
-        Type::U32 => Val::U32(0),
-        Type::S64 => Val::S64(0),
-        Type::U64 => Val::U64(0),
-        Type::Float32 => Val::Float32(0.0),
-        Type::Float64 => Val::Float64(0.0),
-        Type::Char => Val::Char('\0'),
-        Type::String => Val::String(String::new()),
-        Type::List(_) => Val::List(Vec::new()),
-        Type::Map(_) => Val::Map(Vec::new()),
-        Type::Record(record) => Val::Record(
-            record
-                .fields()
-                .map(|field| (field.name.to_string(), placeholder_val(&field.ty)))
-                .collect(),
-        ),
-        Type::Tuple(tuple) => Val::Tuple(tuple.types().map(|ty| placeholder_val(&ty)).collect()),
-        Type::Variant(variant) => variant
-            .cases()
-            .next()
-            .map(|case| {
-                Val::Variant(
-                    case.name.to_string(),
-                    case.ty.map(|ty| Box::new(placeholder_val(&ty))),
-                )
-            })
-            .unwrap_or_else(|| Val::Variant(String::new(), None)),
-        Type::Enum(enumeration) => {
-            Val::Enum(enumeration.names().next().unwrap_or_default().to_string())
-        }
-        Type::Option(_) => Val::Option(None),
-        Type::Result(result) => {
-            Val::Result(Ok(result.ok().map(|ty| Box::new(placeholder_val(&ty)))))
-        }
-        Type::Flags(_) => Val::Flags(Vec::new()),
-        Type::FixedLengthList(list) => Val::FixedLengthList(
-            (0..list.len())
-                .map(|_| placeholder_val(&list.ty()))
-                .collect(),
-        ),
-        _ => Val::Bool(false),
     }
 }
 

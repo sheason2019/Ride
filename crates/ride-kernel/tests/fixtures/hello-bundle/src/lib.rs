@@ -18,7 +18,7 @@
 mod bindings {
     wit_bindgen::generate!({
         path: "wit",
-        world: "hello-fixture",
+        world: "kernel-module",
         generate_all,
     });
 }
