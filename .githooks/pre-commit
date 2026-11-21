@@ -176,7 +176,7 @@ fi
 # module is long because the scenarios are, not because the code is tangled.
 limit=1000
 slack=25
-frozen="crates/ride-ratatui/src/app.rs:1395
+frozen="crates/ride-ratatui/src/app.rs:1341
 crates/ride-flutter/rust/src/api.rs:1099
 crates/ride-flutter/lib/settings/settings_page.dart:1090"
 

@@ -250,7 +250,7 @@ jscpd --min-tokens 100 --format rust,dart \
 
 | 文件 | 生产行数 | 说明 |
 |---|---|---|
-| `crates/ride-ratatui/src/app.rs` | 1395 | TUI 事件循环与状态机 |
+| `crates/ride-ratatui/src/app.rs` | 1341 | TUI 事件循环与状态机 |
 | `crates/ride-flutter/rust/src/api.rs` | 1099 | FFI 桥接的全部导出（接口面，拆分会打散 funcId） |
 | `crates/ride-flutter/lib/settings/settings_page.dart` | 1090 | 设置页 |
 
@@ -325,7 +325,7 @@ Dart 没有与 Rust `too_many_lines` 对等的成熟 lint（`cyclomatic_complexi
 | `ride-std-workspace/src/workspace/conversation/mod.rs`（×1） | `unused_imports` | 它与读它的 runtime 放在一起 |
 | `ride-ratatui/src/bus.rs`（×2） | `large_enum_variant` | 事件每次只移动一次、随即丢弃，装箱无收益 |
 | `ride-ratatui/src/app.rs`（`Wake`） | `large_enum_variant` | 同上，Wake 是栈上 token |
-| `ride-ratatui/src/app.rs`（`run_terminal`） | `too_many_lines` | **DEBT**：一个循环串七个唤醒源 |
+| `ride-ratatui/src/app.rs`（`run_terminal`） | `too_many_lines` | **DEBT**：一个循环串八个唤醒源 |
 | `ride-ratatui/src/chat/history_list.rs` | `too_many_lines` | **DEBT**：尾部/锚点/滚动三步共享槽位状态 |
 | `ride-ratatui/src/composer/mod.rs` | `too_many_lines` | **DEBT**：键位表，绑定有多少条就有多长 |
 | `ride-ratatui/src/markdown/renderer.rs` | `too_many_lines` | **DEBT**：markdown 事件表 |

@@ -1,29 +1,19 @@
 use crate::composer::{first_slash_arg, is_slash_line, parse_slash};
-use crossterm::ExecutableCommand;
-use crossterm::event::{
-    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, KeyCode,
-    KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
-};
-use crossterm::terminal::{
-    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
-};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use futures::StreamExt;
-use ratatui::Terminal;
-use ratatui::backend::CrosstermBackend;
-use ratatui::layout::{Alignment, Constraint};
-use ratatui::widgets::Paragraph;
 use ride_kernel::view::{AgentView, ModelView};
 use ride_kernel::{BusError, Daemon, DaemonClient, is_loopback};
 use std::io::Write;
-use std::io::stdout;
 use std::time::Duration;
 
 use super::bus::{ActionResult, BusHandle, ClientBus, ClientEvent, InputEvent, ReconnectOutcome};
 use super::focus::{self, AppMode};
 use super::model_selector::ModelSelector;
+use super::terminal::{
+    SessionTerminal, ShutdownSignal, WriterGate, draw_splash, enter_terminal, leave_terminal,
+};
 use super::ui;
 use crate::agent_picker::AgentPicker;
-use crate::channel_writer::ChannelWriter;
 use crate::chat::Chat;
 use crate::chat::help_card::HelpCard;
 use crate::composer::Composer;
@@ -302,46 +292,75 @@ impl App {
     }
 }
 
-/// The terminal the client session renders into.
-type SessionTerminal = Terminal<CrosstermBackend<ChannelWriter>>;
-
-/// The writer thread's backpressure: how many byte batches still await the
-/// terminal, counted down as each lands, so the frame loop can wait for the
-/// fall to zero and read the count without a gap between the two.
-struct WriterGate(tokio::sync::watch::Sender<usize>);
-
-/// The client's first waits — daemon ensure, agent handshake, history —
-/// render as a splash view instead of a blank screen.
-fn draw_splash(terminal: &mut SessionTerminal) -> Result<(), Box<dyn std::error::Error>> {
-    terminal.draw(|frame| {
-        let [_, mid, _] = ratatui::layout::Layout::vertical([
-            Constraint::Fill(1),
-            Constraint::Length(1),
-            Constraint::Fill(1),
-        ])
-        .areas(frame.area());
-        frame.render_widget(
-            Paragraph::new("starting ride…").alignment(Alignment::Center),
-            mid,
-        );
-    })?;
-    Ok(())
-}
-
 pub async fn run_connect(
     url: Option<String>,
     token: Option<String>,
     agent_ref: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    // Register the signal listeners before taking the terminal: if they fail,
+    // there is no state to hand back yet.
+    let mut shutdown = ShutdownSignal::new()?;
     let (mut terminal, gate, writer) = enter_terminal()?;
+    // One bus and one signal listener for the whole session — the splash
+    // and the event loop read the same keyboard, so no key is lost between
+    // them and no second `EventStream` races the first.
+    let mut bus = ClientBus::new();
     let run = async {
         draw_splash(&mut terminal)?;
-        let mut app = start_session(url, token, agent_ref).await?;
-        run_terminal(&mut app, &mut terminal, &gate).await
+        // The session start compiled inline would block this task while it
+        // builds Wasm and connects, leaving no poll for the quit key. On its
+        // own task the select below can interrupt it at any await point.
+        let start = tokio::spawn(start_session(url, token, agent_ref.map(str::to_string)));
+        let started = wait_for_session(start, &mut bus, &mut shutdown).await?;
+        match started {
+            Some(mut app) => {
+                run_terminal(&mut app, &mut terminal, &gate, &mut bus, &mut shutdown).await
+            }
+            // A quit before the session opened: leave the splash as it is and
+            // hand the terminal back.
+            None => Ok(()),
+        }
     }
     .await;
     let left = leave_terminal(terminal, writer);
     run.and(left)
+}
+
+/// Races an opening session against the ways a person can end it before the
+/// session opens: Ctrl-C, a closed input, or an OS signal. `Ok(None)` means
+/// the session was cancelled — not an error, just a quit that happened while
+/// the splash was up. The start task is aborted on every cancelled path.
+async fn wait_for_session(
+    mut start: tokio::task::JoinHandle<Result<App, String>>,
+    bus: &mut ClientBus,
+    shutdown: &mut ShutdownSignal,
+) -> Result<Option<App>, Box<dyn std::error::Error>> {
+    loop {
+        tokio::select! {
+            done = &mut start => {
+                return match done {
+                    Ok(Ok(app)) => Ok(Some(app)),
+                    Ok(Err(err)) => Err(err.into()),
+                    Err(err) if err.is_panic() => Err(err.into()),
+                    Err(_) => Ok(None),
+                };
+            }
+            ev = bus.next() => {
+                if matches!(ev, Some(ClientEvent::Input(InputEvent::Key(key))) if focus::is_ctrl_c(key))
+                    || ev.is_none()
+                {
+                    start.abort();
+                    return Ok(None);
+                }
+                // Any other key or a resize during the splash is consumed,
+                // not left to pollute the editor once the session opens.
+            }
+            _ = shutdown.wait() => {
+                start.abort();
+                return Ok(None);
+            }
+        }
+    }
 }
 
 /// Connects and picks the agent to open: embedded daemon, agent handshake.
@@ -351,11 +370,11 @@ pub async fn run_connect(
 async fn start_session(
     url: Option<String>,
     token: Option<String>,
-    agent_ref: Option<&str>,
-) -> Result<App, Box<dyn std::error::Error>> {
+    agent_ref: Option<String>,
+) -> Result<App, String> {
     let empty = url.as_deref().is_none_or(str::is_empty);
     let local = if empty {
-        Some(Daemon::embedded().await?)
+        Some(Daemon::embedded().await.map_err(|err| err.to_string())?)
     } else {
         None
     };
@@ -363,7 +382,7 @@ async fn start_session(
         (Some(url), Some(token)) if !url.is_empty() => DaemonClient::with_token(url, token),
         (url, _) => DaemonClient::connect(url.filter(|url| !url.is_empty()).or(local)),
     };
-    let agent = resolve_agent(&client, agent_ref).await?;
+    let agent = resolve_agent(&client, agent_ref.as_deref()).await?;
     Ok(App::new(client, agent))
 }
 
@@ -442,95 +461,20 @@ async fn first_told<T: Clone>(
     }
 }
 
-/// Takes the terminal: raw mode, alternate screen, the writer thread.
-/// Every caller owes the paired `leave_terminal`, on every exit path.
-fn enter_terminal()
--> Result<(SessionTerminal, WriterGate, std::thread::JoinHandle<()>), Box<dyn std::error::Error>> {
-    let mut stdout = stdout();
-
-    stdout.execute(EnableBracketedPaste)?;
-    enable_raw_mode()?;
-
-    stdout.execute(EnterAlternateScreen)?;
-    // Keyboard flags stack per screen (kitty protocol, enforced by Ghostty):
-    // push them on the alternate screen, where `leave_terminal` pops them.
-    stdout.write_all(b"\x1b[>4;0m")?;
-    let push = stdout.execute(crossterm::event::PushKeyboardEnhancementFlags(
-        crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
-            | crossterm::event::KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS
-            | crossterm::event::KeyboardEnhancementFlags::REPORT_EVENT_TYPES,
-    ));
-    if let Err(e) = push
-        && e.kind() != std::io::ErrorKind::Unsupported
-    {
-        return Err(e.into());
-    }
-    stdout.execute(EnableMouseCapture)?;
-
-    stdout.execute(crossterm::cursor::SetCursorStyle::SteadyBlock)?;
-    stdout.flush()?;
-
-    let (draw_tx, draw_rx) = std::sync::mpsc::channel::<Vec<u8>>();
-    let pending = tokio::sync::watch::channel(0usize).0;
-    let writer_handle = std::thread::Builder::new()
-        .name("tui-writer".into())
-        .spawn({
-            let pending = pending.clone();
-            move || {
-                let mut stdout = std::io::stdout();
-                while let Ok(bytes) = draw_rx.recv() {
-                    let _ = stdout.write_all(&bytes);
-                    let _ = stdout.flush();
-                    pending.send_modify(|count| *count = count.saturating_sub(1));
-                }
-            }
-        })?;
-
-    let backend = CrosstermBackend::new(ChannelWriter::new(draw_tx, pending.clone()));
-    let gate = WriterGate(pending);
-    Ok((Terminal::new(backend)?, gate, writer_handle))
-}
-
-/// Hands the terminal back: pops flags, leaves the alternate screen.
-fn leave_terminal(
-    mut terminal: SessionTerminal,
-    writer_handle: std::thread::JoinHandle<()>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    if let Err(e) = terminal
-        .backend_mut()
-        .execute(crossterm::event::PopKeyboardEnhancementFlags)
-        && e.kind() != std::io::ErrorKind::Unsupported
-    {
-        return Err(e.into());
-    }
-    terminal.backend_mut().write_all(b"\x1b[>4;0m")?;
-    terminal.backend_mut().execute(DisableBracketedPaste)?;
-    terminal.backend_mut().execute(DisableMouseCapture)?;
-    terminal
-        .backend_mut()
-        .execute(crossterm::cursor::SetCursorStyle::DefaultUserShape)?;
-    terminal.backend_mut().execute(LeaveAlternateScreen)?;
-    terminal.show_cursor()?;
-    terminal.backend_mut().flush()?;
-    drop(terminal);
-    writer_handle.join().map_err(|_| "writer thread panicked")?;
-    disable_raw_mode()?;
-    Ok(())
-}
-
 // One event loop: select on every wake, draw, repeat. Its length is the number
 // of things that can wake it, and each arm is two lines.
 #[allow(
     clippy::too_many_lines,
-    reason = "DEBT: one loop over seven wake sources"
+    reason = "DEBT: one loop over eight wake sources"
 )]
 async fn run_terminal(
     app: &mut App,
     terminal: &mut SessionTerminal,
     gate: &WriterGate,
+    bus: &mut ClientBus,
+    shutdown: &mut ShutdownSignal,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut pending = gate.0.subscribe();
-    let mut bus = ClientBus::new();
     let bus_handle = bus.handle();
 
     if let Some(session) = &app.session {
@@ -563,6 +507,7 @@ async fn run_terminal(
         Errors,
         FrameReady,
         Animate,
+        Shutdown,
     }
 
     let mut should_quit = false;
@@ -615,6 +560,7 @@ async fn run_terminal(
             Ok(()) = errors.changed() => Wake::Errors,
             _ = pending.wait_for(|count| *count == 0), if dirty && *pending.borrow() > 0 => Wake::FrameReady,
             _ = &mut anim_sleep => Wake::Animate,
+            _ = shutdown.wait() => Wake::Shutdown,
         };
         match wake {
             Wake::Animate => {
@@ -683,7 +629,7 @@ async fn run_terminal(
                 }
                 dirty = true;
             }
-            Wake::Event(None) => break,
+            Wake::Shutdown | Wake::Event(None) => break,
             Wake::Event(Some(ev)) => {
                 // The first event, then whatever landed in its same beat —
                 // a bounded burst; the bus ending its stream is the quit.
@@ -1918,5 +1864,49 @@ mod tests {
             before,
             "scrolling back restores the viewport"
         );
+    }
+
+    /// A session stuck on `starting ride…` (its start future never
+    /// resolves) is cancelled the instant Ctrl-C arrives, without waiting on
+    /// the daemon.
+    #[tokio::test]
+    async fn ctrl_c_cancels_a_session_that_never_opens() {
+        let start = tokio::spawn(std::future::pending::<Result<App, String>>());
+        let ctrl_c = ClientEvent::Input(InputEvent::Key(KeyEvent::new(
+            KeyCode::Char('c'),
+            KeyModifiers::CONTROL,
+        )));
+        let input: std::pin::Pin<Box<dyn futures::Stream<Item = ClientEvent> + Send>> =
+            Box::pin(futures::stream::iter(vec![ctrl_c]));
+        let mut bus = ClientBus::with_input(input);
+        let mut shutdown = ShutdownSignal::new().expect("a signal listener");
+
+        let ended = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            wait_for_session(start, &mut bus, &mut shutdown),
+        )
+        .await
+        .expect("the splash stalled on a quit")
+        .expect("a cancelled session is not an error");
+        assert!(ended.is_none(), "Ctrl-C quits without a session");
+    }
+
+    /// A closed keyboard ends the splash just as Ctrl-C does.
+    #[tokio::test]
+    async fn a_closed_input_cancels_a_session_that_never_opens() {
+        let start = tokio::spawn(std::future::pending::<Result<App, String>>());
+        let empty: std::pin::Pin<Box<dyn futures::Stream<Item = ClientEvent> + Send>> =
+            Box::pin(futures::stream::empty());
+        let mut bus = ClientBus::with_input(empty);
+        let mut shutdown = ShutdownSignal::new().expect("a signal listener");
+
+        let ended = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            wait_for_session(start, &mut bus, &mut shutdown),
+        )
+        .await
+        .expect("the splash stalled on a closed input")
+        .expect("a cancelled session is not an error");
+        assert!(ended.is_none(), "a closed input quits without a session");
     }
 }

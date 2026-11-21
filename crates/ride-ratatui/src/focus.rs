@@ -90,11 +90,18 @@ pub fn focus_of(app: &App) -> Focus {
     Focus::Editor
 }
 
-pub fn route(app: &mut App, key: KeyEvent) -> Outcome {
-    if key.modifiers.contains(KeyModifiers::CONTROL)
+/// The one key that quits from anywhere. `Ctrl+Shift+C` is a copy in the
+/// terminals that send it, so SHIFT disqualifies; the letter is matched
+/// case-insensitively because a terminal speaking the Kitty keyboard
+/// protocol reports `C` with Caps Lock on and no SHIFT modifier.
+pub fn is_ctrl_c(key: KeyEvent) -> bool {
+    key.modifiers.contains(KeyModifiers::CONTROL)
         && !key.modifiers.contains(KeyModifiers::SHIFT)
-        && key.code == KeyCode::Char('c')
-    {
+        && matches!(key.code, KeyCode::Char(c) if c.eq_ignore_ascii_case(&'c'))
+}
+
+pub fn route(app: &mut App, key: KeyEvent) -> Outcome {
+    if is_ctrl_c(key) {
         return Outcome::Quit;
     }
     match focus_of(app) {
@@ -403,7 +410,7 @@ mod tests {
 
     #[tokio::test]
     async fn ctrl_c_quits_globally() {
-        for mode in [AppMode::Chat, AppMode::AgentPicker] {
+        for mode in [AppMode::Chat, AppMode::AgentPicker, AppMode::Disconnected] {
             let mut app = test_app();
             app.mode = mode;
             assert_eq!(
@@ -412,6 +419,28 @@ mod tests {
                 "Ctrl+C must quit from any focus ({mode:?})"
             );
         }
+    }
+
+    /// Caps Lock makes a Kitty-speaking terminal report `C` with CONTROL and
+    /// no SHIFT: the quit must still fire.
+    #[tokio::test]
+    async fn capital_c_with_control_quits() {
+        let mut app = test_app();
+        let caps_ctrl_c = KeyEvent::new(KeyCode::Char('C'), KeyModifiers::CONTROL);
+        assert!(is_ctrl_c(caps_ctrl_c));
+        assert_eq!(route(&mut app, caps_ctrl_c), Outcome::Quit);
+    }
+
+    /// `Ctrl+Shift+C` is a copy, not a quit.
+    #[tokio::test]
+    async fn ctrl_shift_c_does_not_quit() {
+        let mut app = test_app();
+        let ctrl_shift_c = KeyEvent::new(
+            KeyCode::Char('c'),
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        );
+        assert!(!is_ctrl_c(ctrl_shift_c));
+        assert_ne!(route(&mut app, ctrl_shift_c), Outcome::Quit);
     }
     /// ↑ on an empty editor with something waiting in the inbox takes it
     /// back; it must not fall through to history recall.

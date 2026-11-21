@@ -166,12 +166,19 @@ impl Stream for ClientBus {
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<ClientEvent>> {
         let this = &mut *self;
-        if this.input_open {
-            match this.input.as_mut().poll_next(cx) {
-                Poll::Ready(Some(ev)) => return Poll::Ready(Some(ev)),
-                Poll::Ready(None) => this.input_open = false,
-                Poll::Pending => {}
+        // Once the input stream has ended, the bus is ended too: staying
+        // pending forever here is what kept the main loop from ever seeing
+        // `Wake::Event(None)` and quitting.
+        if !this.input_open {
+            return Poll::Ready(None);
+        }
+        match this.input.as_mut().poll_next(cx) {
+            Poll::Ready(Some(ev)) => return Poll::Ready(Some(ev)),
+            Poll::Ready(None) => {
+                this.input_open = false;
+                return Poll::Ready(None);
             }
+            Poll::Pending => {}
         }
         let mut actions = this.handle.actions.lock().expect("actions poisoned");
         if let Poll::Ready(Some(ev)) = Pin::new(&mut *actions).poll_next(cx) {
@@ -182,7 +189,17 @@ impl Stream for ClientBus {
 }
 
 fn input_stream() -> impl Stream<Item = ClientEvent> + Send + 'static {
-    let events = EventStream::new().take_while(|ev| future::ready(ev.is_ok()));
+    // A transient EINTR must not end the keyboard: crossterm's reader can be
+    // interrupted by a signal and resume. Only a real I/O error ends it.
+    let events = EventStream::new().take_while(|ev| {
+        future::ready(
+            ev.is_ok()
+                || ev
+                    .as_ref()
+                    .err()
+                    .is_some_and(|err| err.kind() == std::io::ErrorKind::Interrupted),
+        )
+    });
 
     let mapped = events.filter_map(|ev| async move {
         match ev {
@@ -194,6 +211,8 @@ fn input_stream() -> impl Stream<Item = ClientEvent> + Send + 'static {
             Ok(Event::Paste(text)) => Some(ClientEvent::Input(InputEvent::Paste(text))),
             Ok(Event::Mouse(mouse)) => Some(ClientEvent::Input(InputEvent::Mouse(mouse))),
             Ok(Event::Resize(w, h)) => Some(ClientEvent::Input(InputEvent::Resize(w, h))),
+            // The Interrupted error let through above, and any event this
+            // client does not draw: skipped, not the end of the stream.
             _ => None,
         }
     });
@@ -349,5 +368,30 @@ mod tests {
             }
             _ => panic!("expected the queued key after the scroll"),
         }
+    }
+
+    /// When the keyboard stream ends, the bus ends — the loop's
+    /// `Wake::Event(None) => break` must fire. An action still hanging on a
+    /// daemon answer must not hold the bus open past that.
+    #[tokio::test]
+    async fn an_ended_input_ends_the_bus() {
+        // An input that yields nothing and ends immediately.
+        let empty: Pin<Box<dyn Stream<Item = ClientEvent> + Send>> =
+            Box::pin(futures::stream::empty());
+        let mut bus = ClientBus::with_input(empty);
+        // A pending action: it never resolves, but the bus must not wait on it.
+        let handle = bus.handle();
+        handle.push_call(
+            futures::future::pending::<Result<(), BusError>>(),
+            |result| ActionResult::Interrupt {
+                session_id: "a1".into(),
+                result,
+            },
+        );
+
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(2), bus.next())
+            .await
+            .expect("the bus stalled after its input ended");
+        assert!(ended.is_none(), "an ended input ends the bus");
     }
 }
