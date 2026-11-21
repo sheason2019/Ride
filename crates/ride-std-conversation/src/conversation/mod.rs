@@ -113,6 +113,16 @@ const STATE: &str = "state";
 /// writes here, and the daemon reads it and makes the agent's `agent.json`
 /// say so.
 const CONFIG: &str = "config";
+/// How many times, and since when, a boot has tried to resume the run its
+/// document left busy: the circuit breaker over a run that kills the daemon
+/// it resumes in. They live in the state map beside `run`, so a boot reads
+/// them from the same document it reads the run from.
+const RECOVERY_COUNT: &str = "recovery_count";
+const RECOVERY_WINDOW_AT: &str = "recovery_window_at";
+/// How long a window of recovery attempts lasts, and how many it allows
+/// before the run is read as one that cannot be resumed.
+pub const RECOVERY_WINDOW_SECS: i64 = 300;
+pub const RECOVERY_MAX_ATTEMPTS: u32 = 3;
 
 /// What a client or a source leaves in the inbox: the prompt it wrote, as
 /// the content blocks it made of it.
@@ -476,6 +486,21 @@ impl Conversation {
     pub fn persona(&self) -> Option<crate::persona::PersonaState> {
         persona_of(&self.doc)
     }
+
+    /// Whether the conversation kept under `home` holds a run a dead process
+    /// left busy: a check a boot makes over the snapshot as it stands, to
+    /// find what to reopen without opening it. Nothing is locked, nothing is
+    /// persisted, and a conversation with no snapshot — or one whose state is
+    /// anything but a busy one — is not one to recover.
+    pub fn needs_recovery_on_disk(home: &Path) -> bool {
+        let Ok(doc) = read_doc(&crate::history::History::conversation(home)) else {
+            return false;
+        };
+        matches!(
+            string_at(&doc.get_map(STATE), "run").as_deref(),
+            Some("answering" | "compacting")
+        )
+    }
 }
 
 pub fn read_doc(dir: &Path) -> Result<LoroDoc, RideError> {
@@ -501,4 +526,84 @@ pub fn persona_of(doc: &LoroDoc) -> Option<crate::persona::PersonaState> {
         return None;
     }
     serde_json::from_value(serde_json::Value::from(map.get_deep_value())).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A directory of its own under the system's temp root, taken away with
+    /// the test that used it.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new() -> Self {
+            static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let dir =
+                std::env::temp_dir().join(format!("ride-recovery-{}-{n}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("a scratch directory");
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A conversation kept under `home` whose state says `status`: exactly
+    /// what a boot reads off the snapshot a dead process left.
+    fn kept_saying(home: &Path, status: ride_std_core::engine::Status) {
+        let conversation = Conversation::from_records(&[]).expect("a conversation");
+        conversation
+            .set_state(&status)
+            .expect("the state is written");
+        let snapshot = conversation.snapshot().expect("the snapshot");
+        let dir = crate::history::History::conversation(home);
+        std::fs::create_dir_all(&dir).expect("the directory");
+        std::fs::write(dir.join(SNAPSHOT), snapshot).expect("the file");
+    }
+
+    #[test]
+    fn a_run_a_dead_process_left_busy_is_one_to_recover() {
+        for status in [
+            ride_std_core::engine::Status::Answering,
+            ride_std_core::engine::Status::Compacting,
+        ] {
+            let home = Scratch::new();
+            kept_saying(home.path(), status.clone());
+            assert!(
+                Conversation::needs_recovery_on_disk(home.path()),
+                "{status:?} is a run to recover"
+            );
+        }
+    }
+
+    #[test]
+    fn a_run_that_ended_is_not_one_to_recover() {
+        for status in [
+            ride_std_core::engine::Status::Idle,
+            ride_std_core::engine::Status::Interrupted,
+        ] {
+            let home = Scratch::new();
+            kept_saying(home.path(), status.clone());
+            assert!(
+                !Conversation::needs_recovery_on_disk(home.path()),
+                "{status:?} is no run to recover"
+            );
+        }
+    }
+
+    #[test]
+    fn a_conversation_nothing_was_kept_for_is_not_one_to_recover() {
+        let home = Scratch::new();
+        assert!(!Conversation::needs_recovery_on_disk(home.path()));
+    }
 }

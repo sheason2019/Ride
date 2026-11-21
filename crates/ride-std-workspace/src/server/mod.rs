@@ -57,6 +57,10 @@ fn daemon_state() -> Result<Arc<HostedDaemonState>, BusError> {
         .ok_or_else(|| BusError::new("unavailable", "workspace not opened").with_status(503))
 }
 
+/// The first open of a process: the one open that owns every run the disk
+/// left busy, and so the only one that repairs and resumes them. A rebuild
+/// by a live daemon comes in through [`reopen_workspace`] instead, and
+/// recovers nothing — those runs belong to the instance it replaces.
 pub async fn open_workspace(ctx: &WorkspaceOpenContext) -> Result<(), BusError> {
     let config =
         serde_json::from_str(&ctx.config_json).map_err(|err| BusError::invalid(err.to_string()))?;
@@ -67,7 +71,20 @@ pub async fn open_workspace(ctx: &WorkspaceOpenContext) -> Result<(), BusError> 
         host_os: ctx.host_os.clone(),
         host_arch: ctx.host_arch.clone(),
     })
-    .await
+    .await?;
+    // What a dead process left answering is opened here, and only here: the
+    // recovery repairs the record and schedules the turn, and a replacement
+    // that did the same over a run its predecessor is still answering would
+    // open that agent ahead of it and answer one turn twice.
+    let workspace = STATE
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|state| state.workspace.clone());
+    if let Some(workspace) = workspace {
+        workspace.recover_interrupted_agents().await;
+    }
+    Ok(())
 }
 
 struct HttpRequest {
@@ -251,7 +268,7 @@ pub(crate) async fn retire() {
                 .opened()
                 .await
                 .iter()
-                .any(|agent| agent.status().is_busy()),
+                .any(|agent| agent.is_running()),
             None => false,
         };
         if !busy || std::time::Instant::now() >= deadline {
@@ -673,6 +690,44 @@ fn error_frame(err: BusError) -> Result<String, serde_json::Error> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Recovery belongs to the one open that owns the disk: a cold boot.
+    ///
+    /// A hot swap's replacement opens over runs the retiring instance is
+    /// still answering, and opening any of them ahead of it would take over a
+    /// live turn and hand back the inbox marks that keep one queued message
+    /// from becoming two answers. The open both entries share is
+    /// `open_workspace_inner`, so the call cannot live there: the guard is
+    /// that the first open makes it and the shared one does not.
+    ///
+    /// How the two bodies are read: each is taken from its `fn` line up to
+    /// the first line that is a `}` alone, which is where a top-level
+    /// function of this file ends. A body that grew a closing brace of its
+    /// own at column zero — an inline closure, a `match` written flush left —
+    /// would end this read early, and the check would pass over a body it
+    /// never saw. Whoever adds one to either function re-reads this test.
+    #[test]
+    fn only_the_first_open_recovers_the_runs_on_disk() {
+        let source = include_str!("mod.rs");
+        let cold = source
+            .split("pub async fn open_workspace(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .expect("the first open is spelled here");
+        assert!(
+            cold.contains("recover_interrupted_agents"),
+            "the first open is where a dead process's runs are recovered"
+        );
+        let shared = source
+            .split("async fn open_workspace_inner(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .expect("the shared open is spelled here");
+        assert!(
+            !shared.contains("recover_interrupted_agents"),
+            "a rebuild by a live daemon recovers nothing: those runs are its own"
+        );
+    }
 
     /// The goodbye for a peer takes every stream the peer holds — the
     /// machine's `dispatch`, and each channel a client keeps — and takes them

@@ -92,8 +92,11 @@ impl Conversation {
     pub fn settle(&self, record: &prompts::Model) -> Result<(), RideError> {
         // The record being written, by the handle the draft opened it by: a
         // settle is the last stroke of the same stream, not a second way of
-        // finding the record it streams into.
-        let Some(map) = self.open_map() else {
+        // finding the record it streams into. A document this process just
+        // opened holds no such handle — a boot settling what a dead process
+        // left writing — and the record's own id finds it there, at the end
+        // of the list it is the end of.
+        let Some(map) = self.open_map().or_else(|| self.record_map_of(record.id)) else {
             return Ok(());
         };
         let mut record = record.clone();
@@ -412,4 +415,70 @@ pub fn write_inbox(map: &LoroMap, entry: &InboxEntry) -> Result<(), RideError> {
         }
     };
     put_blocks(map, &entry.content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prompt::Prompt as Row;
+    use crate::store::model::prompts;
+    use chrono::Utc;
+    use ride_std_core::types::{Prompt, Role};
+    use uuid::Uuid;
+
+    /// What a run that died mid-answer left: one assistant row still marked
+    /// as being written, with the text it got out.
+    fn writing_row() -> prompts::Model {
+        prompts::Model {
+            id: Uuid::now_v7(),
+            parent_id: None,
+            created_at: Utc::now(),
+            sender: None,
+            prompt: Row::Provider(Prompt::new(
+                Role::Assistant,
+                vec![ContentBlock::Text {
+                    text: "half an answer".into(),
+                }],
+            )),
+            input_tokens: None,
+            output_tokens: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            state: super::super::State::Writing,
+            thinking_started_at: None,
+            thinking_ended_at: None,
+        }
+    }
+
+    /// The document a boot reads: the same record, with no draft open — the
+    /// handle that opened it went with the process that wrote it.
+    fn reopened(record: &prompts::Model) -> Conversation {
+        let kept =
+            Conversation::from_records(std::slice::from_ref(record)).expect("a conversation");
+        let snapshot = kept.snapshot().expect("the snapshot");
+        Conversation::open_snapshot(&snapshot).expect("the document reads back")
+    }
+
+    #[test]
+    fn a_settle_of_a_record_no_open_handle_holds_still_writes_it() {
+        let record = writing_row();
+        let conversation = reopened(&record);
+        let mut settled = record.clone();
+        settled.state = super::super::State::Cut;
+        conversation.settle(&settled).expect("the settle writes");
+        let kept = conversation.entries();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(kept[0].state, super::super::State::Cut);
+    }
+
+    #[test]
+    fn a_settle_of_a_record_the_document_does_not_hold_writes_nothing() {
+        let record = writing_row();
+        let conversation = reopened(&record);
+        let mut stranger = record;
+        stranger.id = Uuid::now_v7();
+        stranger.state = super::super::State::Cut;
+        conversation.settle(&stranger).expect("nothing to write");
+        assert_eq!(conversation.entries().len(), 1);
+    }
 }

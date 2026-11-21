@@ -7,6 +7,8 @@ mod self_state;
 mod sub_agent;
 mod sub_agents;
 
+pub(crate) use sub_agent::spawn_report_on_finish;
+
 use super::Context;
 use crate::workspace::tools::Tool;
 use schemars::JsonSchema;

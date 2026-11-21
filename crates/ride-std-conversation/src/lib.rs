@@ -30,7 +30,9 @@ pub mod store;
 pub mod vv;
 
 pub use config::{RideConfig, RideConfigPatch};
-pub use conversation::{Conversation, InboxEntry, InboxItem};
+pub use conversation::{
+    Conversation, InboxEntry, InboxItem, RECOVERY_MAX_ATTEMPTS, RECOVERY_WINDOW_SECS,
+};
 pub use error::RideError;
 pub use frame::SyncFrame;
 pub use history::{History, RecordRead, Spent};

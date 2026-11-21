@@ -11,6 +11,7 @@
 use crate::types::{ContentBlock, Prompt, Role, ToolResult, Usage};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fmt;
 use uuid::Uuid;
 
@@ -196,6 +197,10 @@ impl Status {
 pub enum Ask<M> {
     Prompt(Vec<ContentBlock>, Option<M>),
     Compaction,
+    /// Resumes an interrupted turn after a daemon restart, over the history a
+    /// boot repaired: the run the document was cut off in goes on where it
+    /// stopped.
+    Resume,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -223,6 +228,32 @@ pub enum Event {
     },
     Status(Status),
     Context(Option<Usage>),
+    /// The agent module tore down with the process: the live run ended, and
+    /// the document keeps saying whatever it said as it stood.
+    Detached,
+}
+
+/// How a conversation's agent boots over the history on disk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BootMode {
+    /// A reader or hot-swap rebuild: leave any writing record untouched.
+    ReadOnly,
+    /// Cut off without resuming, and why: a document that was not busy says
+    /// nothing, and one the breaker stopped says what stopped it, so a
+    /// person reads the reason where the turn ended.
+    Settle { reason: Option<String> },
+    /// Repair interrupted records and report what action should resume.
+    Recover { was_compacting: bool },
+}
+
+/// What `recover_on_boot` tells the workspace to schedule after repair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryAction {
+    None,
+    ResumeAnswering,
+    ResumeCompacting,
 }
 
 /// A change to the history, as it happens: appended after a row, or a row
@@ -338,8 +369,9 @@ pub fn last_prompt<M>(history: &[Entry<M>]) -> Option<&Prompt> {
     }
 }
 
-/// The result a tool call gets when its run ends before the call returns.
-const UNANSWERED: &str = "tool call did not return: the loop ended before it finished";
+/// The result a tool call gets when its run ends before the call returns: a
+/// stop a person asked for, or one the loop came to on its own.
+pub const UNANSWERED: &str = "tool call did not return: the loop ended before it finished";
 
 /// The result of the call `entry` stands for, as a run that ended before the
 /// call returned leaves it: the place keeps what it was, and says why nothing
@@ -387,6 +419,86 @@ pub fn owed(last: Option<&Prompt>, mut results: Vec<ToolResult>) -> Option<Promp
     }
     ordered.extend(results);
     (!ordered.is_empty()).then(|| Prompt::tool_results(ordered))
+}
+
+/// What a tool the daemon died under is answered with on the next boot: its
+/// side effects may be half done, so the model inspects before retrying.
+pub const RECOVERED_TOOL_NOTE: &str = "[daemon restarted while this tool was running; the tool was terminated mid-execution and its side effects may have partially or fully occurred — inspect current state before retrying]";
+
+/// What a call of the same round that never started is answered with.
+pub const RECOVERED_UNRUN_TOOL_NOTE: &str =
+    "[daemon restarted before this tool ran; the tool did not execute]";
+
+/// What an answer cut off mid-stream is asked to go on from.
+pub const RECOVERED_ANSWER_PROMPT: &str =
+    "[daemon restarted while you were responding; please continue from where you left off]";
+
+/// The result of the call `entry` stands for, as a daemon that died under the
+/// call leaves it: what it printed already stands, and `note` says why
+/// nothing more came.
+pub fn interrupted_preserving_output<M>(entry: &Entry<M>, note: &str) -> ToolResult {
+    let mut result = match &entry.body {
+        Body::Provider(Prompt { content, .. }) => content.iter().find_map(|block| match block {
+            ContentBlock::ToolResult(result) => Some(result.clone()),
+            _ => None,
+        }),
+        _ => None,
+    }
+    .unwrap_or_default();
+    result
+        .content
+        .push(ContentBlock::Text { text: note.into() });
+    result.is_error = true;
+    result.ended_at = Some(Utc::now());
+    result
+}
+
+/// The tool results the round ending at the end of `history` is still owed,
+/// when the round is an answer that made calls: those of its calls nothing
+/// answered yet, each answered with `note`. `None` when nothing is owed.
+///
+/// Why not `owed(last_prompt(..), ..)`: a round answers its calls one record
+/// at a time, so the history can end with part of them done. A `last_prompt`
+/// that lands on such a result sees no assistant turn and answers nothing,
+/// and the calls it leaves out would stay unanswered for good.
+pub fn owed_after_tool_results<M>(history: &[Entry<M>], note: &str) -> Option<Prompt> {
+    let mut answered: HashSet<String> = HashSet::new();
+    let mut asked: Option<&Prompt> = None;
+    // Back from the newest entry the model reads, past the notices and the
+    // half-written rows it never reads, to the answer the rear results answer
+    // — and no further than the summary that ends the chain.
+    for entry in history.iter().rev() {
+        if entry.compacts() {
+            break;
+        }
+        if !entry.read() {
+            continue;
+        }
+        let Body::Provider(prompt) = &entry.body else {
+            continue;
+        };
+        if prompt.role != Role::ToolResult {
+            asked = Some(prompt);
+            break;
+        }
+        answered.extend(prompt.content.iter().filter_map(|block| match block {
+            ContentBlock::ToolResult(result) => Some(result.tool_use_id.clone()),
+            _ => None,
+        }));
+    }
+    let asked = asked.filter(|asked| asked.role == Role::Assistant)?;
+    let missing: Vec<ToolResult> = (asked.tool_calls())
+        .filter(|call| !answered.contains(&call.id))
+        .map(|call| ToolResult {
+            tool_use_id: call.id.clone(),
+            name: call.name.clone(),
+            content: vec![ContentBlock::Text { text: note.into() }],
+            is_error: true,
+            ended_at: Some(Utc::now()),
+            ..Default::default()
+        })
+        .collect();
+    (!missing.is_empty()).then(|| Prompt::tool_results(missing))
 }
 
 // ---- The engine contracts ----

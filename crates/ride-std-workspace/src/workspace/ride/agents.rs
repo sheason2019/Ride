@@ -7,7 +7,7 @@
 //! directories with it.
 
 use super::Ride;
-use crate::workspace::conversation::AgentRuntime;
+use crate::workspace::conversation::{AgentRuntime, Conversation};
 use crate::workspace::error::RideError;
 use crate::workspace::store::{AGENT, Store, model::agents};
 use chrono::Utc;
@@ -15,6 +15,33 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 impl Ride {
+    /// Reopens every agent whose conversation on disk holds a run a dead
+    /// process left busy, so the repair and the turn it resumes are what a
+    /// cold boot comes up over. What it reads first is the snapshot alone —
+    /// no document is opened, no lock taken — so the agents with nothing to
+    /// recover cost one file read each, and an agent that cannot be opened
+    /// is a warning rather than a daemon that never comes up.
+    pub async fn recover_interrupted_agents(&self) {
+        let rows = match self.store.agent_rows().await {
+            Ok(rows) => rows,
+            Err(err) => {
+                eprintln!("warning: the agents could not be listed for recovery: {err}");
+                return;
+            }
+        };
+        for row in rows {
+            let Ok(Some(home)) = self.store.agent_home(&row.id).await else {
+                continue;
+            };
+            if !Conversation::needs_recovery_on_disk(&home) {
+                continue;
+            }
+            if let Err(err) = self.agent(&row.id).await {
+                eprintln!("warning: agent {} was not recovered: {err}", row.id);
+            }
+        }
+    }
+
     /// Agent `id`, made on its first use, going on from the conversation it
     /// keeps.
     pub async fn agent(&self, id: &str) -> Result<Arc<AgentRuntime>, RideError> {

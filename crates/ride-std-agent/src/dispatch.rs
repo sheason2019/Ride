@@ -9,11 +9,11 @@
 //! lifecycle rebuild, a swap) must not start a second loop beside it.
 
 use ride_std_core::channel::{
-    AgentAck, AgentBootRequest, AgentCloseRequest, AgentInspect, AgentInspectRequest,
-    AgentInterruptReply, AgentInterruptRequest, AgentLastEntryAtReply, AgentRetainInboxRequest,
-    AgentSendReply, AgentSendRequest, AgentWritingUsageReply, Envelope,
+    AgentAck, AgentBootReply, AgentBootRequest, AgentCloseRequest, AgentInspect,
+    AgentInspectRequest, AgentInterruptReply, AgentInterruptRequest, AgentLastEntryAtReply,
+    AgentRetainInboxRequest, AgentSendReply, AgentSendRequest, AgentWritingUsageReply, Envelope,
 };
-use ride_std_core::engine::{AgentError, SenderInfo};
+use ride_std_core::engine::{AgentError, RecoveryAction, SenderInfo};
 
 /// The tasks this instance runs: one serve loop per conversation, keyed by
 /// the agent id.
@@ -74,7 +74,7 @@ fn refused(error: AgentError) -> String {
     error.to_string()
 }
 
-async fn boot(request: Vec<u8>) -> Result<AgentAck, String> {
+async fn boot(request: Vec<u8>) -> Result<AgentBootReply, String> {
     let boot: AgentBootRequest = decode(&request)?;
     {
         let tasks = TASKS.lock().unwrap_or_else(|e| e.into_inner());
@@ -82,7 +82,9 @@ async fn boot(request: Vec<u8>) -> Result<AgentAck, String> {
             // The conversation's loop is already running here: the workspace
             // that opened it is a reader or a rebuild, and the run belongs
             // to whoever has been answering it.
-            return Ok(AgentAck {});
+            return Ok(AgentBootReply {
+                recovery: RecoveryAction::None,
+            });
         }
     }
     let mut task = crate::task::Task::new(
@@ -90,7 +92,8 @@ async fn boot(request: Vec<u8>) -> Result<AgentAck, String> {
         Box::new(crate::module::config_module(boot.agent_id.clone())),
         Box::new(crate::module::WireModule::new(boot.agent_id.clone())),
     );
-    task.recover_settled(boot.settle_on_boot)
+    let recovery = task
+        .recover_on_boot(boot.boot_mode)
         .await
         .map_err(refused)?;
     let (status, _) = tokio::sync::watch::channel(ride_std_core::engine::Status::Idle);
@@ -102,7 +105,7 @@ async fn boot(request: Vec<u8>) -> Result<AgentAck, String> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(boot.agent_id, handle);
-    Ok(AgentAck {})
+    Ok(AgentBootReply { recovery })
 }
 
 async fn send(request: Vec<u8>) -> Result<AgentSendReply, String> {

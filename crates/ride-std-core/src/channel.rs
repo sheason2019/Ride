@@ -328,18 +328,26 @@ pub fn parse_machine_url(text: &str) -> Result<(String, String), String> {
 // * `ride-std::agent::image-resolve` / `image-place` (workspace listens) —
 //   the image work a request needs, done where the files are.
 
-use crate::engine::{Ask, ChangeRecord, CompactionConfig, Entry, Event, SenderInfo};
+use crate::engine::{Ask, BootMode, ChangeRecord, CompactionConfig, Entry, Event, SenderInfo};
 use crate::types::ImageSource;
 use uuid::Uuid;
 
 /// What a conversation's open carries to the agent module: the seed the
-/// workspace read from the store, and whether a boot settles a run the
-/// document left writing (an owner's boot does; a reader's does not).
+/// workspace read from the store, and how the boot stands over a run the
+/// document left writing — untouched for a reader, settled or recovered for
+/// the one owner that reads an abandoned run as its own.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentBootRequest {
     pub agent_id: String,
     pub seed: Vec<Entry<SenderInfo>>,
-    pub settle_on_boot: bool,
+    pub boot_mode: BootMode,
+}
+
+/// What a boot answers with: what went on over the run it repaired, for the
+/// workspace to schedule once the repair is on disk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentBootReply {
+    pub recovery: crate::engine::RecoveryAction,
 }
 
 /// One turn asked of an agent, on `ride-std::agent::send`.

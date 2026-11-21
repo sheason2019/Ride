@@ -11,14 +11,18 @@
 //! what it hears instead, and the `audit` tool is how it finds out what the
 //! sub-agent really did.
 
-use crate::workspace::conversation::{Ending, InboxItem, Sender, SenderInfo, wait_for_item};
+use crate::workspace::conversation::{
+    AgentRuntime, AgentRuntimeEvent, Ending, InboxItem, Sender, SenderInfo, wait_for_item,
+};
 use crate::workspace::engine::Answer;
+use crate::workspace::ride::Ride;
 use crate::workspace::tools::{Context, ToolEvent, TypedTool, json, once};
 use futures::stream::BoxStream;
 use ride_std_core::types::ContentBlock;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
+use tokio::sync::broadcast;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -109,15 +113,51 @@ async fn run_sub_agent(context: Arc<Context>, input: SubAgentInput) -> Answer {
         .await?;
 
     let task_id = Uuid::new_v4().to_string();
-    let told = task_id.clone();
+    spawn_report_on_finish(
+        Arc::downgrade(&ride),
+        owner,
+        name,
+        task_id.clone(),
+        updates,
+        item,
+        Some(subagent),
+    );
+
+    json(&serde_json::json!({
+        "task_id": task_id,
+        "sub_agent": requested,
+        "status": "started"
+    }))
+}
+
+/// Tells the caller `owner` how the task `item` came to an end, once it does:
+/// one line saying which task, how it ended, and how to read what it did —
+/// never what it said, since the words are the history's and `audit` reads
+/// them. `hold` is the runtime the wait keeps open, for a task this call
+/// started; a task a boot resumed has none, the runtime being the one the
+/// recovery already opened.
+///
+/// The piece both a sub-agent's `sub_agent` call and a recovered sub-agent's
+/// boot need, spelled once: a report that differed between them would tell a
+/// caller two things about one task.
+pub(crate) fn spawn_report_on_finish(
+    ride: Weak<Ride>,
+    owner: String,
+    name: String,
+    task: String,
+    updates: broadcast::Receiver<AgentRuntimeEvent>,
+    item: String,
+    hold: Option<Arc<AgentRuntime>>,
+) {
     crate::platform::rt::spawn(async move {
-        // The handle keeps the sub-agent open for the wait.
         let ended = wait_for_item(updates, &item).await;
-        drop(subagent);
-        // A caller is told how every task ended, without being told what it
-        // said: the words are the history's, and `audit` reads them.
-        let line = ended_line(&name, &told, &ended);
+        // The handle keeps the sub-agent open for as long as the wait does.
+        drop(hold);
+        let line = ended_line(&name, &task, &ended);
         let sender = SenderInfo::now(Sender::Report { name: name.clone() });
+        let Some(ride) = ride.upgrade() else {
+            return;
+        };
         if let Ok(caller) = ride.agent(&owner).await
             && let Err(err) = caller
                 .notify(
@@ -126,15 +166,9 @@ async fn run_sub_agent(context: Arc<Context>, input: SubAgentInput) -> Answer {
                 )
                 .await
         {
-            eprintln!("warning: sub-agent task `{told}` was not reported to `{owner}`: {err}");
+            eprintln!("warning: sub-agent task `{task}` was not reported to `{owner}`: {err}");
         }
     });
-
-    json(&serde_json::json!({
-        "task_id": task_id,
-        "sub_agent": requested,
-        "status": "started"
-    }))
 }
 
 /// What a caller is told a task ended as: which task, how it ended, and how to

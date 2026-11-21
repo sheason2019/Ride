@@ -5,9 +5,10 @@
 
 use super::prompt::{self, SenderInfo};
 use super::{AgentRuntimeEvent, History};
-use crate::workspace::engine::{Change, Entry, Event, Status};
+use crate::workspace::engine::{Body, Change, Entry, Event, State, Status};
 use crate::workspace::error::RideError;
 use ride_std_core::types::PromptDelta;
+use ride_std_core::types::{Prompt, Role};
 use std::sync::Mutex;
 use tokio::sync::broadcast;
 
@@ -35,6 +36,25 @@ impl RuntimeHost {
     }
 
     pub(crate) async fn apply_change(&self, change: Change<'_, SenderInfo>) -> Result<(), String> {
+        // A call that starts is the one change a dead process would lose: its
+        // record is appended as the call begins, and the loop waits for the
+        // call — which may be minutes — before anything else commits. The
+        // snapshot's window would leave the record unkept, and the next boot
+        // would read a round whose call was never written down.
+        let starting = matches!(
+            change,
+            Change::Appended {
+                entry: Entry {
+                    state: State::Writing,
+                    body: Body::Provider(Prompt {
+                        role: Role::ToolResult,
+                        ..
+                    }),
+                    ..
+                },
+                ..
+            }
+        );
         let kept = match change {
             Change::Appended { entry, after } => {
                 self.history.insert(prompt::record(entry, after)).await
@@ -45,7 +65,11 @@ impl RuntimeHost {
             let agent_id = &self.agent_id;
             eprintln!("warning: agent {agent_id} could not keep a change: {err}");
             err.to_string()
-        })
+        })?;
+        if starting {
+            self.history.persisted().await;
+        }
+        Ok(())
     }
 
     pub(crate) fn apply_event(&self, event: &Event) {
@@ -68,13 +92,30 @@ impl RuntimeHost {
                 if !matches!(status, Status::Compacting) {
                     let _ = self.history.set_state(status);
                 }
+                if matches!(status, Status::Idle) {
+                    // The run came back to rest: whatever stretch of restarts
+                    // it took to get here is over, so the breaker starts
+                    // clean for the next one.
+                    let _ = self.history.reset_recovery_attempts();
+                }
                 Some(AgentRuntimeEvent::Status(status.clone()))
+            }
+            // The agent module tore down with the process: the live run is
+            // over, but the document keeps saying `answering` so the next
+            // boot can tell an abandoned turn from one a person ended. Only
+            // the in-memory status moves, and nothing is broadcast: no record
+            // changed, and nothing here is a status a screen should read.
+            Event::Detached => {
+                *self.status.lock().unwrap_or_else(|e| e.into_inner()) = Status::Idle;
+                None
             }
             _ => None,
         };
         let listed = match event {
             Event::Delta(delta) => matches!(delta, PromptDelta::Usage(_)),
-            Event::Thinking { .. } => false,
+            // Neither a thinking mark nor a module that tore down changed a
+            // record the listing draws, so neither wakes it.
+            Event::Thinking { .. } | Event::Detached => false,
             Event::TookIn(_) | Event::Recorded | Event::Status(_) | Event::Context(_) => true,
         };
         if listed {

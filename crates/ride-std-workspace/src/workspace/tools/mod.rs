@@ -5,7 +5,7 @@
 //! A tool answers with what the model reads, and that is what is written down.
 
 pub(crate) mod attach;
-mod built_in;
+pub(crate) mod built_in;
 pub(crate) mod media;
 pub(crate) mod reload;
 pub(crate) mod sources;

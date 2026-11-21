@@ -75,6 +75,17 @@ impl Conversation {
             _ => None,
         }
     }
+
+    /// The record `id` is kept in, from the end of the list back: a record
+    /// only ever joins at the end, so the one a settle writes over is the one
+    /// or a few places back from it — never a walk of the whole conversation.
+    pub fn record_map_of(&self, id: Uuid) -> Option<LoroMap> {
+        let prompts = self.doc.get_list(PROMPTS);
+        (0..prompts.len()).rev().find_map(|at| {
+            let map = self.record_map_at(at)?;
+            (uuid_at(&map, ID) == Some(id)).then_some(map)
+        })
+    }
 }
 
 pub fn tool_calls_of(entry: &LoroMap) -> Option<Vec<String>> {
