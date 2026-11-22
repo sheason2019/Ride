@@ -9,11 +9,7 @@ use ride_std_core::error::RideError;
 use ride_std_core::types::Role;
 
 impl Conversation {
-    pub fn inbox_entries(&self) -> Vec<InboxEntry> {
-        inbox_of(&self.doc)
-    }
-
-    pub async fn inbox_remove(&self, id: &str) -> Result<bool, RideError> {
+    pub fn inbox_remove(&self, id: &str) -> Result<bool, RideError> {
         let Some(at) = self.inbox_position(id) else {
             return Ok(false);
         };
@@ -36,7 +32,7 @@ impl Conversation {
             .map_err(|err| RideError::Corrupt(format!("inbox update: {err}")))
     }
 
-    pub async fn inbox_mark_taken(&self, id: &str, at: DateTime<Utc>) -> Result<bool, RideError> {
+    pub fn inbox_mark_taken(&self, id: &str, at: DateTime<Utc>) -> Result<bool, RideError> {
         let Some(position) = self.inbox_position(id) else {
             return Ok(false);
         };
@@ -55,16 +51,7 @@ impl Conversation {
         Ok(true)
     }
 
-    pub fn inbox_take_out(&self, id: &str) -> Result<bool, RideError> {
-        let Some(at) = self.inbox_position(id) else {
-            return Ok(false);
-        };
-        self.doc.get_list(INBOX).delete(at, 1).map_err(corrupt)?;
-        self.doc.commit();
-        Ok(true)
-    }
-
-    pub async fn inbox_release_taken(&self) -> Result<(), RideError> {
+    pub fn inbox_release_taken(&self) -> Result<(), RideError> {
         let list = self.doc.get_list(INBOX);
         let mut released = false;
         for at in 0..list.len() {

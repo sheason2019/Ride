@@ -94,7 +94,7 @@ impl Ride {
         // run is doing, and a persona is neither. A subscription on the
         // document is what hears of this one, and the screen that shows a
         // persona is the one holding that document.
-        self.agent(id).await?.history().set_persona(&state).await?;
+        self.agent(id).await?.history().set_persona(&state)?;
         Ok(state)
     }
 

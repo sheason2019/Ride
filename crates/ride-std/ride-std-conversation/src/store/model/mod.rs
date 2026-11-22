@@ -1,5 +1,3 @@
-//! The shapes a workspace's files hold: an agent, a self-state event, and a
-//! conversation record.
+//! The shape a conversation's history is kept as: one record of the document.
 
-pub mod agents;
 pub mod prompts;

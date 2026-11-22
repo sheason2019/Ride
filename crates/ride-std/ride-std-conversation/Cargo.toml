@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "The conversation documents of a ride: the store, the history rows, and the Loro document they live in — the shapes every module of the split reads."
+description = "The in-memory Loro conversation engine shared by the ride-std workspace and client modules — no file IO, no runtime of its own."
 
 [dependencies]
 ride-std-core = { path = "../ride-std-core" }
@@ -13,9 +13,6 @@ loro = "1.17"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-thiserror = "2"
-futures = "0.3"
-tokio = { version = "1", default-features = false, features = ["sync", "macros"] }
 uuid = { version = "1", features = ["serde", "v4", "v7"] }
 
 [lints]

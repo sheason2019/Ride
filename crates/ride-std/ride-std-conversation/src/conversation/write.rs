@@ -10,7 +10,7 @@ use ride_std_core::error::RideError;
 use ride_std_core::types::{ContentBlock, ImageSource, Thinking, ToolCall};
 
 impl Conversation {
-    pub async fn append(&self, record: &prompts::Model) -> Result<(), RideError> {
+    pub fn append(&self, record: &prompts::Model) -> Result<(), RideError> {
         let (at, entry) = self.list(record)?;
         self.bind_result(record, &entry)?;
         self.count_spent(record)?;
@@ -83,7 +83,7 @@ impl Conversation {
         Ok(())
     }
 
-    pub async fn rewrite(&self, record: &prompts::Model) -> Result<(), RideError> {
+    pub fn rewrite(&self, record: &prompts::Model) -> Result<(), RideError> {
         self.settle(record)?;
         Ok(())
     }

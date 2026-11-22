@@ -17,10 +17,11 @@ mod rows;
 mod write;
 
 // The methods' shared ground: the free functions of each file are the rest
-// of the module's vocabulary, so every file sees the whole of it.
-pub use inbox::*;
-pub use rows::*;
-pub use write::*;
+// of the module's vocabulary, so every file sees the whole of it. They stay
+// inside this crate — the outside world reaches the document through
+// `Conversation`, not through the Loro helpers behind it.
+pub(crate) use rows::*;
+pub(crate) use write::*;
 
 use ride_std_core::error::RideError;
 
@@ -289,11 +290,6 @@ impl Conversation {
         Arc::as_ptr(&self.doc) as usize as u64
     }
 
-    pub async fn apply_remote(&self, update: &[u8]) -> Result<(), RideError> {
-        self.doc.import(update).map_err(corrupt)?;
-        Ok(())
-    }
-
     fn open_map(&self) -> Option<LoroMap> {
         self.open
             .lock()
@@ -302,7 +298,7 @@ impl Conversation {
             .map(|open| open.record.clone())
     }
 
-    pub async fn set_persona(
+    pub fn set_persona(
         &self,
         state: &ride_std_core::persona::PersonaState,
     ) -> Result<(), RideError> {

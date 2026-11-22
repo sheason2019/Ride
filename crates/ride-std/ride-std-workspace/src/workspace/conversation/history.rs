@@ -14,7 +14,6 @@ use super::prompt;
 use crate::platform::rt::{sleep, spawn};
 use crate::workspace::error::RideError;
 use chrono::{DateTime, Utc};
-use ride_std_conversation::conversation::string_at;
 use ride_std_conversation::store::model::prompts;
 use ride_std_conversation::{Conversation, SenderInfo, State};
 use serde::{Deserialize, Serialize};
@@ -248,10 +247,11 @@ impl History {
         let Ok(doc) = read_doc(&Self::conversation(home)) else {
             return false;
         };
-        matches!(
-            string_at(&doc.get_map("state"), "run").as_deref(),
-            Some("answering" | "compacting")
-        )
+        let run = match doc.get_map("state").get("run") {
+            Some(loro::ValueOrContainer::Value(loro::LoroValue::String(text))) => text.to_string(),
+            _ => return false,
+        };
+        matches!(run.as_str(), "answering" | "compacting")
     }
 
     /// The whole conversation as a document, history and all: what a client
@@ -263,7 +263,7 @@ impl History {
     /// Takes the message `id` out of the conversation's inbox, without
     /// waiting: what the take-in of it brings.
     pub fn inbox_taken(&self, id: &str) {
-        if let Err(err) = self.conversation.inbox_take_out(id) {
+        if let Err(err) = self.conversation.inbox_remove(id) {
             eprintln!(
                 "warning: agent {} could not take an inbox entry out: {err}",
                 self.agent_id
@@ -340,13 +340,13 @@ impl History {
 
     /// Adds `record` and makes it the conversation's end.
     pub async fn insert(&self, record: prompts::Model) -> Result<(), RideError> {
-        self.conversation.append(&record).await
+        self.conversation.append(&record)
     }
 
     /// Writes `record`'s prompt, counts and state over the record of its id:
     /// the answer being written.
     pub async fn rewrite(&self, record: prompts::Model) -> Result<(), RideError> {
-        self.conversation.rewrite(&record).await
+        self.conversation.rewrite(&record)
     }
 
     /// The record the conversation ends at.

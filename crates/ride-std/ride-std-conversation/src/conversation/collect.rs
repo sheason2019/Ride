@@ -56,11 +56,7 @@ impl Conversation {
         (string_at(&held, "model"), string_at(&held, "effort"))
     }
 
-    pub async fn set_config(
-        &self,
-        model: Option<&str>,
-        effort: Option<&str>,
-    ) -> Result<(), RideError> {
+    pub fn set_config(&self, model: Option<&str>, effort: Option<&str>) -> Result<(), RideError> {
         let held = self.doc.get_map(CONFIG);
         if model.is_some()
             && string_at(&held, "model").as_deref() == model

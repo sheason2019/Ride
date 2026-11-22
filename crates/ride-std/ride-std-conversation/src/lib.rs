@@ -1,17 +1,13 @@
-//! The conversation documents of a ride: the Loro document, the history rows
-//! it keeps, and the workspace files that surround it. Shared DTOs live in
-//! `ride-std-core` and are re-exported here for the modules that already
-//! spell the conversation path.
+//! The in-memory conversation engine of a ride: one Loro document holding the
+//! history, the inbox, the tallies and the persona, plus the sync frames both
+//! ends of a conversation's link speak. No file IO and no runtime of its own —
+//! the workspace owns persistence and the clock, and shared DTOs live in
+//! `ride-std-core`.
 //!
 //! What is here:
 //!
-//! * [`Conversation`] — the in-memory document: the history, the inbox, the
-//!   tallies, the persona, and the snapshot a client's copy opens from.
+//! * [`Conversation`] — the document and the reads and writes over it.
 //! * [`frame`] — the sync frames both ends of a conversation's link speak.
-//!
-//! Shared DTOs (`config`, `status`, `persona`, `media` names, `RideError`) live
-//! in `ride-std-core`; this crate keeps only the Loro document and the
-//! workspace files that surround it.
 
 pub mod conversation;
 pub mod frame;

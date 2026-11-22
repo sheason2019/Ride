@@ -147,9 +147,7 @@ impl AgentRuntime {
                         Ok(())
                     })
                     .await?;
-            } else if let Err(err) = history
-                .set_config(row.model.as_deref(), row.effort.as_deref())
-                .await
+            } else if let Err(err) = history.set_config(row.model.as_deref(), row.effort.as_deref())
             {
                 eprintln!("warning: agent {id} config was not kept: {err}");
             }
@@ -181,7 +179,7 @@ impl AgentRuntime {
             }
             (true, _) => Boot::Settle(None),
         };
-        if let Err(err) = history.inbox_release_taken().await {
+        if let Err(err) = history.inbox_release_taken() {
             eprintln!("warning: agent {id} could not release its taken turns: {err}");
         }
         let events = broadcast::channel(UPDATES).0;
@@ -564,7 +562,6 @@ impl AgentRuntime {
         if let Err(err) = self
             .history
             .set_config(held.model.as_deref(), held.effort.as_deref())
-            .await
         {
             eprintln!("warning: agent {} config was not kept: {err}", self.id);
         }

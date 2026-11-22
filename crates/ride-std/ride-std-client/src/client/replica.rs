@@ -796,7 +796,7 @@ impl Prompts {
         effort: Option<&str>,
     ) -> Result<(), ApiError> {
         let view = self.on_copy(agent_id, |replica| Ok(replica.view.clone()))?;
-        view.set_config(model, effort).await.map_err(settle)?;
+        view.set_config(model, effort).map_err(settle)?;
         self.send_doc_update(agent_id);
         Ok(())
     }

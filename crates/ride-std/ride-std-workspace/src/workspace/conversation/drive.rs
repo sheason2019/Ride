@@ -117,7 +117,7 @@ pub(crate) async fn drive(
             hist.persisted().await;
             // The turn is now a record: the inbox entry it came from can go.
             // Removing it only after the write keeps a crash from losing both.
-            let _ = hist.inbox_remove(&queued.id.to_string()).await;
+            let _ = hist.inbox_remove(&queued.id.to_string());
             hist.persisted().await;
             let _ = events.send(AgentRuntimeEvent::Status(Status::Answering));
         }

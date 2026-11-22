@@ -90,7 +90,7 @@ async fn consume_inbox(
 
     // Every message the inbox holds: each is one turn the agent has not read
     // yet, and the role it carries says what that turn is.
-    for entry in agent.history().inbox_entries() {
+    for entry in agent.history().inbox() {
         let id = entry.id.to_string();
         if entry.taken.is_some() {
             // Taken in already: the entry waits for the take-in whose write
@@ -106,12 +106,11 @@ async fn consume_inbox(
         if !agent
             .history()
             .inbox_mark_taken(&id, Utc::now())
-            .await
             .unwrap_or(false)
         {
             let keep = agent
                 .history()
-                .inbox_entries()
+                .inbox()
                 .into_iter()
                 .map(|entry| entry.id)
                 .collect();
@@ -138,7 +137,7 @@ async fn take_in(
     let id = entry.id.to_string();
     if let Err(err) = check_images(&entry.content) {
         eprintln!("warning: inbox entry {id} of {agent_id} did not read: {err}");
-        let _ = agent.history().inbox_remove(&id).await;
+        let _ = agent.history().inbox_remove(&id);
         return true;
     }
     let item = match entry.role {
@@ -147,7 +146,7 @@ async fn take_in(
         }
         role => {
             eprintln!("warning: inbox entry {id} of {agent_id} asks as {role:?}");
-            let _ = agent.history().inbox_remove(&id).await;
+            let _ = agent.history().inbox_remove(&id);
             return true;
         }
     };
@@ -177,7 +176,7 @@ async fn take_in(
         }
     };
     if !ingest.accepted {
-        let _ = agent.history().inbox_remove(&id).await;
+        let _ = agent.history().inbox_remove(&id);
         return true;
     }
     let content: Vec<ride_std_core::types::ContentBlock> =
@@ -263,10 +262,7 @@ async fn watch_open(workspace: &Arc<Ride>, watching: &mut HashMap<String, loro::
         let reading = agent.history().clone();
         let subscription = agent.history().subscribe(move || {
             let asked = reading.state().is_some_and(|state| state.is_busy());
-            let waiting = reading
-                .inbox_entries()
-                .iter()
-                .any(|entry| entry.taken.is_none());
+            let waiting = reading.inbox().iter().any(|entry| entry.taken.is_none());
             if asked || waiting {
                 let _ = wake.send(());
             }
@@ -483,10 +479,10 @@ pub(crate) async fn ws_stream(
                         continue;
                     };
                     let Ok(bytes) = decode(&update) else { continue };
-                    if history.apply_remote(&bytes).await.is_ok() {
+                    if history.apply(&bytes).is_ok() {
                         let _ = agent.settle_config().await;
                         let keep = history
-                            .inbox_entries()
+                            .inbox()
                             .into_iter()
                             .map(|entry| entry.id)
                             .collect();
