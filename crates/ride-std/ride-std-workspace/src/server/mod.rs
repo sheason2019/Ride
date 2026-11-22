@@ -16,8 +16,6 @@ pub mod tools;
 
 pub use crate::platform::config::{DaemonConfig, WorkspaceOpenInit};
 
-use serde_json::Value;
-
 use crate::BusError;
 
 use crate::ride::std::context::WorkspaceOpenContext;
@@ -104,9 +102,8 @@ async fn handle_http(req: HttpRequest) -> Result<HttpResponse, BusError> {
     if req.method == "POST"
         && let Some(task_id) = req.path.strip_prefix("/api/exec/")
     {
-        // Result lines ride the bus to the machine module, which delivers
-        // them to the tasks its registry holds; the answer carries the HTTP
-        // shape the door always had.
+        // Result lines ride the bus to the machine module as a pure domain
+        // request; the HTTP status is built here, from the domain answer.
         let mut lines: Vec<String> = Vec::new();
         let mut start = 0usize;
         for (at, byte) in req.body.iter().enumerate() {
@@ -116,45 +113,38 @@ async fn handle_http(req: HttpRequest) -> Result<HttpResponse, BusError> {
             }
         }
         let tail = String::from_utf8_lossy(&req.body[start..]).into_owned();
-        let request = ride_std_core::channel::MachineExecHttp {
+        let request = ride_std_core::channel::MachineDeliverRequest {
             task_id: task_id.to_string(),
             lines,
             tail: (!tail.is_empty()).then_some(tail),
         };
         {
-            use crate::ride::kernel::ride_network_host::{self, Context};
-            let frame =
-                serde_json::to_vec(&request).map_err(|e| BusError::internal(e.to_string()))?;
+            use crate::ride::kernel::ride_network_host::Context;
+            use ride_std_core::frame::call_channel;
             let ctx = Context::new();
-            ctx.set_value("frame", frame.as_slice());
-            ride_network_host::emit("ride-std::machine::exec-http".to_string(), &ctx)
-                .await
-                .map_err(BusError::internal)?;
-            let raw = ctx
-                .get_value("response")
-                .ok_or_else(|| BusError::internal("`exec-http` wrote no response"))?;
-            let answered: Value =
-                serde_json::from_slice(&raw).map_err(|e| BusError::internal(e.to_string()))?;
-            let status = answered["status"].as_u64().unwrap_or(200) as u16;
-            let body = answered["body"]
-                .as_str()
-                .unwrap_or_default()
-                .as_bytes()
-                .to_vec();
-            if status == 404 {
-                return exec_error(format!("404:{}", String::from_utf8_lossy(&body)));
-            }
-            if status != 200 {
+            let answer: ride_std_core::channel::MachineDeliverResponse =
+                call_channel::<_, _, crate::BusError>(
+                    "ride-std::machine::deliver-result",
+                    &request,
+                    &ctx,
+                )
+                .await?;
+            if answer.accepted {
                 return Ok(HttpResponse {
-                    status,
+                    status: 200,
                     headers: vec![("content-type".into(), "application/json".into())],
-                    body,
+                    body: serde_json::to_vec(&serde_json::json!({ "accepted": true }))
+                        .unwrap_or_default(),
                 });
             }
+            let message = answer.error.unwrap_or_else(|| "task not found".into());
             return Ok(HttpResponse {
-                status: 200,
+                status: 404,
                 headers: vec![("content-type".into(), "application/json".into())],
-                body,
+                body: serde_json::to_vec(
+                    &serde_json::json!({ "accepted": false, "error": message }),
+                )
+                .unwrap_or_default(),
             });
         }
     }
@@ -164,22 +154,6 @@ async fn handle_http(req: HttpRequest) -> Result<HttpResponse, BusError> {
         headers: resp.headers,
         body: resp.body,
     })
-}
-
-fn exec_error(err: String) -> Result<HttpResponse, BusError> {
-    let status = err
-        .strip_prefix("404:")
-        .map(|body| HttpResponse {
-            status: 404,
-            headers: vec![("content-type".into(), "application/json".into())],
-            body: body.as_bytes().to_vec(),
-        })
-        .unwrap_or(HttpResponse {
-            status: 500,
-            headers: vec![("content-type".into(), "text/plain".into())],
-            body: err.into_bytes(),
-        });
-    Ok(status)
 }
 
 pub async fn serve_ws(

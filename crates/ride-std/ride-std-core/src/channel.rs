@@ -191,10 +191,19 @@ pub struct MachineInitRequest {
 /// One exec HTTP forward: the result lines a remote machine posted, and the
 /// tail that closes its stream when no newline ends it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MachineExecHttp {
+pub struct MachineDeliverRequest {
     pub task_id: String,
     pub lines: Vec<String>,
     pub tail: Option<String>,
+}
+
+/// What delivering a remote machine's result line says: whether the task was
+/// still live to receive it, and why not if it was not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MachineDeliverResponse {
+    pub accepted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// Reads `<machine>@<connect-id>[:<path>]` as the connection to place a call
@@ -237,6 +246,12 @@ pub struct ToolExecuteFrame {
     pub content_json: String,
     #[serde(default)]
     pub is_error: bool,
+    /// Whether the model this tool result feeds back to can see images.
+    #[serde(default)]
+    pub vision: bool,
+    /// Channel to stream this call's output deltas to, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_sink: Option<String>,
 }
 
 // ---- The stateless agent runner protocol ----
@@ -265,6 +280,13 @@ pub struct AgentRunRequest {
     pub context_window: Option<u32>,
     /// The channel this run's events go to, named by the caller.
     pub sink_channel: String,
+    /// Whether the model can see images (the workspace resolves media before
+    /// the run; the agent carries this through to tool results).
+    #[serde(default)]
+    pub vision: bool,
+    /// Channel for streamed tool-output deltas, named by the workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_output_sink: Option<String>,
 }
 
 /// One event of a run, pushed to `AgentRunRequest::sink_channel`, in order.

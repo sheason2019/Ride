@@ -20,19 +20,8 @@ pub(crate) async fn call_bare<T: serde::de::DeserializeOwned>(
     channel: &str,
     request: &impl serde::Serialize,
 ) -> Result<T, BusError> {
-    let bytes = serde_json::to_vec(request).map_err(|err| BusError::internal(err.to_string()))?;
     let ctx = crate::ride::kernel::ride_network_host::Context::new();
-    ctx.set_value("frame", bytes.as_slice());
-    crate::ride::kernel::ride_network_host::emit(channel.to_string(), &ctx)
-        .await
-        .map_err(|err| BusError::new("bus_refused", err))?;
-    if let Some(err) = ctx.get_value("error") {
-        return Err(serde_json::from_slice(&err).map_err(|e| BusError::internal(e.to_string()))?);
-    }
-    let raw = ctx
-        .get_value("response")
-        .ok_or_else(|| BusError::internal(format!("`{channel}` wrote no response")))?;
-    serde_json::from_slice(&raw).map_err(|e| BusError::internal(e.to_string()))
+    ride_std_core::frame::call_channel(channel, request, &ctx).await
 }
 
 /// Drive one queued turn through the stateless agent. The session keeps the
@@ -176,6 +165,8 @@ pub(crate) async fn drive(
         tools: data.tool_specs.clone(),
         context_window: data.compaction.context_window,
         sink_channel: "ride-std::workspace::agent-event".to_string(),
+        vision: !data.places_images,
+        tool_output_sink: Some("ride-std::workspace::tool-output".to_string()),
     };
     let outcome: AgentRunOutcome = match call_bare("ride-std::agent::run", &request).await {
         Ok(outcome) => outcome,

@@ -8,8 +8,8 @@
 //!   through the `ride-std::core::provider-request` onion first, so
 //!   interceptors patch it on the bus where every module sees the patch;
 //!   then the reply streams over WASI HTTP, and every delta leaves on the
-//!   sink channel (`ride-std::agent::provider-delta`) as a
-//!   `ProviderDeltaPacket` envelope. This handler returns only when the
+//!   caller-named sink channel as a bare-JSON `ProviderDeltaPacket`. A request
+//!   with no sink is refused — the caller must say where its stream goes. This handler returns only when the
 //!   stream ends — for the emitter, `emit` returning is the stream's EOF —
 //!   and writes `{"ok":true}` as the chain's reply either way.
 //! * `ride-std::provider::cancel` — set one stream's cancel flag; the
@@ -37,6 +37,12 @@ wit_bindgen::generate!({
         serde::Deserialize,
     ],
 });
+
+// The provider's context speaks the shared frame protocol.
+ride_std_core::impl_frame_chain!(
+    crate::ride::kernel::ride_network_host::Context,
+    crate::ride::kernel::ride_network_host::emit
+);
 
 pub struct ProviderComponent;
 

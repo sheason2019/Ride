@@ -30,6 +30,10 @@ pub const ERROR: &str = "error";
 /// belongs to.
 pub const CALLBACK: &str = "callback";
 
+/// Marks a request that continues a conversation an instance now draining
+/// opened, so the `next` chain also reaches the instance that can answer it.
+pub const CONTINUE: &str = "continue";
+
 /// Who a frame came from, when the host names the link it arrived on.
 pub const PEER: &str = "peer";
 
@@ -47,7 +51,7 @@ pub const EGRESS: &str = "egress";
 /// the same WIT type — so nothing here can name it. This is the bound that
 /// lets one [`decode`], one [`answer`] and one [`call`] answer for all of
 /// them; [`crate::impl_bus_error!`] adds the impl to each crate's binding.
-pub trait Refusal: Sized {
+pub trait Refusal: DeserializeOwned + Sized {
     /// The refusal for a frame that is not the JSON it claims to be.
     fn invalid_request(message: String) -> Self;
 
@@ -148,7 +152,11 @@ pub fn answer<C: DeserializeOwned, E: Refusal>(
     response: Option<Vec<u8>>,
 ) -> Result<C, E> {
     if let Some(err) = error {
-        return decode(&err);
+        // The listener wrote a whole `BusError`; decode it as the refusal it
+        // is, never as a successful `C`. A 401 must stay a 401.
+        let refused: E = serde_json::from_slice(&err)
+            .map_err(|e| E::invalid_request(format!("malformed refusal: {e}")))?;
+        return Err(refused);
     }
     let raw =
         response.ok_or_else(|| E::internal(format!("channel `{channel}` wrote no response")))?;
@@ -171,6 +179,35 @@ where
     chain.set(FRAME, &frame);
     chain.emit(channel.to_string()).await.map_err(E::internal)?;
     answer(channel, chain.get(ERROR), chain.get(RESPONSE))
+}
+
+/// One request of type `Q` answered as a possibly different type `R`, over a
+/// module's chain. The bare-JSON counterpart to [`emit_slice`] for callers
+/// whose reply shape differs from the request's.
+pub async fn call_channel<Q, R, E>(channel: &str, request: &Q, chain: &impl Chain) -> Result<R, E>
+where
+    Q: Serialize,
+    R: DeserializeOwned,
+    E: Refusal,
+{
+    let frame = encode::<Q, E>(request)?;
+    chain.set(FRAME, &frame);
+    chain.emit(channel.to_string()).await.map_err(E::internal)?;
+    answer(channel, chain.get(ERROR), chain.get(RESPONSE))
+}
+
+/// Push one event onto a caller-named sink, marked [`CALLBACK`] so the host
+/// keeps routing it to the instance whose stream it belongs to. A callback is
+/// delivered, never answered.
+pub async fn emit_event<T: Serialize>(
+    channel: &str,
+    event: &T,
+    chain: &impl Chain,
+) -> Result<(), String> {
+    let frame = serde_json::to_vec(event).map_err(|e| e.to_string())?;
+    chain.set(FRAME, &frame);
+    chain.set(CALLBACK, b"1");
+    chain.emit(channel.to_string()).await
 }
 
 /// Why an in-flight run or compaction was told to stop. `Cancelled` is a
@@ -266,4 +303,52 @@ macro_rules! impl_frame_chain {
             }
         }
     };
+}
+
+/// The workspace-side `BusError` is the core type itself, not a WIT binding;
+/// let it speak the same refusal rule the generated bindings do.
+impl Refusal for crate::types::BusError {
+    fn invalid_request(message: String) -> Self {
+        Self::new("invalid_request", message)
+    }
+
+    fn internal(message: String) -> Self {
+        Self::internal(message)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::BusError;
+
+    #[test]
+    fn a_refusal_is_read_as_the_error_it_is_not_a_successful_reply() {
+        // A listener refused with a real 401 BusError. `answer` must hand that
+        // error back intact — not try to decode it as the success type `C`.
+        let refused = BusError {
+            code: "unauthorized".into(),
+            message: "no token".into(),
+            status: Some(401),
+            detail: None,
+        };
+        let bytes = refuse(&refused).unwrap();
+        let outcome: Result<serde_json::Value, BusError> =
+            answer("ride-std::core::whatever", Some(bytes), None);
+        match outcome {
+            Err(err) => {
+                assert_eq!(err.code, "unauthorized");
+                assert_eq!(err.status, Some(401), "the 401 survives the wire");
+            }
+            Ok(_) => panic!("a refusal was read as a successful reply"),
+        }
+    }
+
+    #[test]
+    fn a_valid_reply_is_decoded_as_the_success_type() {
+        let bytes = serde_json::to_vec(&serde_json::json!({"ok": true})).unwrap();
+        let outcome: Result<serde_json::Value, BusError> =
+            answer("ride-std::core::whatever", None, Some(bytes));
+        assert_eq!(outcome.unwrap()["ok"], true);
+    }
 }

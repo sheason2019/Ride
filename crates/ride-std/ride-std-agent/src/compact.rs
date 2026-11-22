@@ -8,65 +8,14 @@ use futures::{FutureExt, StreamExt};
 use ride_std_core::channel::{AgentCompactOutcome, AgentCompactRequest, CompactRecord};
 use ride_std_core::frame::CancelReason;
 use ride_std_core::types::{BusError, ContentBlock, Prompt, PromptDelta, Role, Usage};
-use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
 use tokio::sync::watch;
-
-static COMPACTS: LazyLock<Mutex<HashMap<String, watch::Sender<CancelReason>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-fn begin(run_id: &str) -> watch::Receiver<CancelReason> {
-    let (cancel, rx) = watch::channel(CancelReason::Cancelled);
-    COMPACTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(run_id.to_string(), cancel);
-    rx
-}
-
-fn forget(run_id: &str) {
-    COMPACTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(run_id);
-}
-
-fn stopping(rx: &watch::Receiver<CancelReason>) -> Option<CancelReason> {
-    if rx.has_changed().unwrap_or(false) {
-        Some(*rx.borrow())
-    } else {
-        None
-    }
-}
-
-/// Cancel one compaction. Called from `agent::cancel`.
-pub(crate) fn cancel(run_id: &str) {
-    stop(run_id, CancelReason::Cancelled);
-}
-
-/// Teardown: every compaction hands back `Detached`.
-pub(crate) fn detach_all() {
-    for cancel in COMPACTS.lock().unwrap_or_else(|e| e.into_inner()).values() {
-        let _ = cancel.send(CancelReason::Detached);
-    }
-}
-
-fn stop(run_id: &str, reason: CancelReason) {
-    if let Some(cancel) = COMPACTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(run_id)
-    {
-        let _ = cancel.send(reason);
-    }
-}
 
 /// Fold one history into a summary and answer how it went.
 pub(crate) async fn compact(request: AgentCompactRequest) -> AgentCompactOutcome {
     let run_id = request.run_id.clone();
-    let mut cancel = begin(&run_id);
+    let mut cancel = crate::cancel::begin(&run_id);
     let outcome = compact_inner(request, &mut cancel).await;
-    forget(&run_id);
+    crate::cancel::forget(&run_id);
     outcome
 }
 
@@ -89,7 +38,7 @@ async fn compact_inner(
     let mut summary: Option<Vec<ContentBlock>> = None;
 
     for piece in pieces {
-        if let Some(reason) = stopping(cancel) {
+        if let Some(reason) = crate::cancel::stopping(cancel) {
             return outcome_for(reason);
         }
         let req = fold_request(
@@ -113,7 +62,7 @@ async fn compact_inner(
             futures::pin_mut!(changed);
             futures::select_biased! {
                 _ = changed => {
-                    if let Some(reason) = stopping(&peek) {
+                    if let Some(reason) = crate::cancel::stopping(&peek) {
                         return outcome_for(reason);
                     }
                 }

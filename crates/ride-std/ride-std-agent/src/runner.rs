@@ -5,72 +5,16 @@
 
 use futures::FutureExt;
 use ride_std_core::channel::{AgentRunEvent, AgentRunOutcome, AgentRunRequest};
-use ride_std_core::frame::{CALLBACK, CancelReason};
+use ride_std_core::frame::CancelReason;
 use ride_std_core::types::{BusError, ContentBlock, PromptDelta, ToolCall, Usage};
-use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
 use tokio::sync::watch;
-
-/// Why an in-flight run was told to stop: a person's cancel, or this module
-/// tearing down with the process. The outcome tells the workspace which Loro
-/// transition to make — `Cancelled` settles the run, `Detached` leaves it
-/// `Answering` for a restart to resume.
-static RUNS: LazyLock<Mutex<HashMap<String, watch::Sender<CancelReason>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-/// Register a run id, returning the watch its loop listens on.
-fn begin(run_id: &str) -> watch::Receiver<CancelReason> {
-    let (cancel, rx) = watch::channel(CancelReason::Cancelled);
-    RUNS.lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(run_id.to_string(), cancel);
-    rx
-}
-
-/// Stop one run with `reason`. An id that already ended is a no-op.
-fn stop(run_id: &str, reason: CancelReason) {
-    if let Some(cancel) = RUNS.lock().unwrap_or_else(|e| e.into_inner()).get(run_id) {
-        let _ = cancel.send(reason);
-    }
-}
-
-/// Teardown: every run hands back `Detached` so the workspace leaves the
-/// document saying `Answering` and resumes it after a restart.
-pub(crate) fn detach_all() {
-    for cancel in RUNS.lock().unwrap_or_else(|e| e.into_inner()).values() {
-        let _ = cancel.send(CancelReason::Detached);
-    }
-}
-
-/// Cancel one run by id, for `ride-std::agent::cancel`.
-pub(crate) fn cancel(run_id: &str) {
-    stop(run_id, CancelReason::Cancelled);
-}
-
-/// Whether a flag now says to stop, and with which reason.
-fn stopping(rx: &watch::Receiver<CancelReason>) -> Option<CancelReason> {
-    if rx.has_changed().unwrap_or(false) {
-        Some(*rx.borrow())
-    } else {
-        None
-    }
-}
-
-fn forget(run_id: &str) {
-    RUNS.lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(run_id);
-}
 
 /// One bare JSON event frame onto the caller's sink, marked `CALLBACK`. The
 /// await is the order: the next event leaves only after this one landed.
 async fn emit(sink: &str, event: AgentRunEvent) -> Result<(), String> {
-    use crate::ride::kernel::ride_network_host::{self, Context};
-    let bytes = serde_json::to_vec(&event).map_err(|err| err.to_string())?;
+    use crate::ride::kernel::ride_network_host::Context;
     let ctx = Context::new();
-    ctx.set_value("frame", bytes.as_slice());
-    ctx.set_value(CALLBACK, b"1".as_slice());
-    ride_network_host::emit(sink.to_string(), &ctx).await
+    ride_std_core::frame::emit_event(sink, &event, &ctx).await
 }
 
 /// Run one turn to its end. Returns when the provider stream ends: completed,
@@ -79,9 +23,9 @@ async fn emit(sink: &str, event: AgentRunEvent) -> Result<(), String> {
 pub(crate) async fn run(request: AgentRunRequest) -> AgentRunOutcome {
     let run_id = request.run_id.clone();
     let sink = request.sink_channel.clone();
-    let mut cancel = begin(&run_id);
+    let mut cancel = crate::cancel::begin(&run_id);
     let outcome = run_inner(request, &mut cancel, &sink).await;
-    forget(&run_id);
+    crate::cancel::forget(&run_id);
     outcome
 }
 
@@ -102,7 +46,7 @@ async fn run_inner(
     // One round: a provider stream, then the tools it asked for. Repeat while
     // the model keeps calling tools, so a turn can be several steps long.
     loop {
-        if let Some(reason) = stopping(cancel) {
+        if let Some(reason) = crate::cancel::stopping(cancel) {
             return stopped(reason);
         }
         let stream = provider.stream(
@@ -128,7 +72,7 @@ async fn run_inner(
             futures::pin_mut!(changed);
             futures::select_biased! {
                 _ = changed => {
-                    if let Some(reason) = stopping(&peek) {
+                    if let Some(reason) = crate::cancel::stopping(&peek) {
                         return stopped(reason);
                     }
                     continue;
@@ -251,7 +195,7 @@ async fn run_inner(
         // the call so the workspace persisted the Writing record first.
         let mut results = Vec::new();
         for call in calls {
-            if let Some(reason) = stopping(cancel) {
+            if let Some(reason) = crate::cancel::stopping(cancel) {
                 return stopped(reason);
             }
             let at = chrono::Utc::now();
@@ -271,13 +215,20 @@ async fn run_inner(
             }
             // A stop during a long tool call returns without waiting for it;
             // the tool keeps running under the kernel's own budget.
-            let call_fut = crate::wire::call_tool(&request.session_id, call, at).fuse();
+            let call_fut = crate::wire::call_tool(
+                &request.session_id,
+                call,
+                at,
+                request.vision,
+                request.tool_output_sink.as_deref(),
+            )
+            .fuse();
             futures::pin_mut!(call_fut);
             let changed = cancel.changed().fuse();
             futures::pin_mut!(changed);
             let result = futures::select_biased! {
                 _ = changed => {
-                    if let Some(reason) = stopping(&peek) {
+                    if let Some(reason) = crate::cancel::stopping(&peek) {
                         return stopped(reason);
                     }
                     continue;

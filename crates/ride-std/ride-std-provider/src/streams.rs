@@ -31,19 +31,11 @@ pub(crate) const CANCEL_CHANNEL: &str = "ride-std::provider::cancel";
 /// The request onion's default terminus: the pass-through every interceptor
 /// on the bus wraps.
 pub(crate) const ONION_CHANNEL: &str = "ride-std::core::provider-request";
-/// Where the deltas go, one envelope per packet.
-/// The channel a packet goes to when the request names none: the one a
-/// reader in this workspace's own agent module listens on, kept so a request
-/// from an older producer still lands somewhere.
-const DEFAULT_SINK: &str = "ride-std::agent::provider-delta";
 
 /// The context keys, the host's own, spelled once here.
 const FRAME: &str = "frame";
 const RESPONSE: &str = "response";
 const ERROR: &str = "error";
-/// Marks an emit as an event delivery, so the host keeps routing it to a
-/// draining instance whose stream it belongs to.
-const CALLBACK: &str = "callback";
 
 /// A channel's frame decoded into its typed request: bare JSON, the same
 /// encoding the bus slice channels use.
@@ -136,6 +128,14 @@ pub(crate) fn cancel_all() {
 /// is what makes the emitter's `emit` the stream's EOF.
 async fn stream(ctx: &Context) -> Result<(), String> {
     let request: ProviderStreamRequest = frame_request(ctx)?;
+    if request.sink_channel.is_empty() {
+        let refused = ride_std_core::types::BusError::new(
+            "invalid_request",
+            "a provider stream must name its sink channel",
+        );
+        ctx.set_value(ERROR, ride_std_core::frame::refuse(&refused)?.as_slice());
+        return Ok(());
+    }
     let flag = Arc::new(CancelFlag::new());
     CANCELS
         .lock()
@@ -331,11 +331,7 @@ async fn onion_pass(
 
 /// The channel this request's packets go to.
 fn sink_of(request: &ProviderStreamRequest) -> &str {
-    if request.sink_channel.is_empty() {
-        DEFAULT_SINK
-    } else {
-        request.sink_channel.as_str()
-    }
+    &request.sink_channel
 }
 
 /// One frame's worth of deltas onto the sink as a single event.
@@ -375,13 +371,8 @@ async fn refused(request: &ProviderStreamRequest, error: BusError) {
 /// so the host keeps routing it to the instance whose stream it belongs to —
 /// a draining instance across a swap, not the new one.
 async fn emit_event(event: &ProviderStreamEvent, sink: &str) -> bool {
-    let Ok(bytes) = serde_json::to_vec(event) else {
-        return false;
-    };
     let ctx = Context::new();
-    ctx.set_value(FRAME, bytes.as_slice());
-    ctx.set_value(CALLBACK, b"1".as_slice());
-    ride_network_host::emit(sink.to_string(), &ctx)
+    ride_std_core::frame::emit_event(sink, event, &ctx)
         .await
         .is_ok()
 }

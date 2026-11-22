@@ -97,9 +97,7 @@ pub async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String> {
 /// the network channels `models`/`agents`/`rpc`/... that still route through
 /// `network::handle`).
 pub fn is_slice(name: &str) -> bool {
-    name.starts_with("ride-std::core::")
-        || name.starts_with("ride-std::workspace::")
-        || name.starts_with("ride-std::agent::")
+    name.starts_with("ride-std::core::") || name.starts_with("ride-std::workspace::")
 }
 
 /// Write a refusal onto the chain: the whole `BusError`, so the code, the

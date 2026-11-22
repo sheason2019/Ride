@@ -46,6 +46,8 @@ pub(crate) async fn call_tool(
     session: &str,
     call: ToolCall,
     started_at: chrono::DateTime<chrono::Utc>,
+    vision: bool,
+    output_sink: Option<&str>,
 ) -> ToolResult {
     let frame = ToolExecuteFrame {
         state: Vec::new(),
@@ -55,6 +57,8 @@ pub(crate) async fn call_tool(
         arguments_json: call.input.to_string(),
         content_json: String::new(),
         is_error: false,
+        vision,
+        output_sink: output_sink.map(str::to_string),
     };
     let outcome = tool_execute(&frame)
         .await

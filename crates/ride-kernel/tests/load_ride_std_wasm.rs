@@ -361,9 +361,9 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     assert_eq!(manifest.phase, ride_kernel::ModulePhase::Core);
     assert!(
         manifest
-            .accepts
+            .listens
             .iter()
-            .any(|route| route == "ride:std/workspace-open@0.1.0")
+            .any(|route| route == "ride-std::core::workspace-open")
     );
     assert!(
         manifest

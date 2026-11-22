@@ -39,14 +39,11 @@ pub(crate) const TOOL_CATALOG: &str = "ride-std::core::tool-catalog";
 /// The bus onion that runs one tool call.
 pub(crate) const TOOL_EXECUTE: &str = "ride-std::core::tool-execute";
 /// The exec HTTP forward: result lines a remote machine posts.
-pub(crate) const EXEC_HTTP_CHANNEL: &str = "ride-std::machine::exec-http";
+pub(crate) const DELIVER_RESULT_CHANNEL: &str = "ride-std::machine::deliver-result";
 /// The dispatch feed, on whichever table this instance serves.
 pub(crate) const DISPATCH_CHANNEL: &str = "dispatch";
 /// A dropped link: the peer's feed and its owed calls end.
 pub(crate) const LINK_GONE_CHANNEL: &str = "link-gone";
-/// Where streamed output of a dispatched call goes: the workspace folds it
-/// into the conversation while the call still runs.
-const TOOL_OUTPUT_CHANNEL: &str = "ride-std::workspace::tool-output";
 /// The host socket transport's own channel: a write addressed `to` a peer.
 const EGRESS: &str = "egress";
 
@@ -54,9 +51,6 @@ const EGRESS: &str = "egress";
 const PEER: &str = "peer";
 const FRAME: &str = "frame";
 const RESPONSE: &str = "response";
-/// Marks an emit as an event delivery, so the host keeps routing it to a
-/// draining instance whose stream it belongs to.
-const CALLBACK: &str = "callback";
 
 /// The tools this module claims on the execute onion: everything a machine
 /// runs, and the listing of machines. Anything else belongs to the caller's
@@ -77,11 +71,6 @@ const CLAIMED: [&str; 8] = [
 const DISPATCH_BUDGET: Duration = tools::MAX_TIMEOUT.saturating_add(Duration::from_secs(10));
 
 static MACHINES: LazyLock<Machines> = LazyLock::new(Machines::default);
-/// What each agent's model takes in, and whether it is a sub-agent — read at
-/// catalog time, where the context says, and applied at execute time, where
-/// it does not.
-static CATALOGED: LazyLock<Mutex<HashMap<String, (bool, bool)>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
 /// The feed pumps this instance runs: one per live machine link.
 static FEEDS: LazyLock<Mutex<HashMap<String, rt::AbortGuard>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -134,7 +123,7 @@ pub(crate) async fn handle(channel: &str, ctx: &Context) -> Result<(), String> {
         INIT_CHANNEL => init(ctx),
         TOOL_CATALOG => catalog(ctx).await,
         TOOL_EXECUTE => execute(ctx).await,
-        EXEC_HTTP_CHANNEL => exec_http(ctx),
+        DELIVER_RESULT_CHANNEL => deliver_result(ctx),
         DISPATCH_CHANNEL => dispatch_feed(ctx),
         LINK_GONE_CHANNEL => link_gone(ctx).await,
         other => Err(format!("the machine module does not listen on `{other}`")),
@@ -144,6 +133,15 @@ pub(crate) async fn handle(channel: &str, ctx: &Context) -> Result<(), String> {
 /// The instance is retiring: every feed pump and dispatched task stops.
 pub(crate) fn cancel_all() {
     for (_, guard) in FEEDS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .drain()
+    {
+        guard.abort();
+    }
+    // A direct task the daemon itself dispatched is not on any feed; it lives
+    // only in RUNNING. Leaving it would keep the process alive past teardown.
+    for (_, guard) in RUNNING
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .drain()
@@ -208,11 +206,6 @@ async fn catalog(ctx: &Context) -> Result<(), String> {
     let agent_id = record["agent_id"].as_str().unwrap_or_default().to_string();
     let vision = record["vision"].as_bool().unwrap_or(false);
     let subagent = record["subagent"].as_bool().unwrap_or(false);
-    CATALOGED
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(agent_id.clone(), (vision, subagent));
-
     let caller = Caller {
         agent_id: agent_id.clone(),
         vision,
@@ -251,12 +244,9 @@ async fn execute(ctx: &Context) -> Result<(), String> {
         ctx.next().await?;
         return Ok(());
     }
-    let (vision, subagent) = CATALOGED
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&agent_id)
-        .copied()
-        .unwrap_or((false, false));
+    let vision = record["vision"].as_bool().unwrap_or(false);
+    let subagent = record["subagent"].as_bool().unwrap_or(false);
+    let output_sink = record["output_sink"].as_str().map(str::to_string);
     let mut input: Value = serde_json::from_str(record["arguments_json"].as_str().unwrap_or("{}"))
         .unwrap_or(Value::Null);
     let outcome = match run_claimed(
@@ -266,6 +256,7 @@ async fn execute(ctx: &Context) -> Result<(), String> {
         subagent,
         tool_name.clone(),
         &mut input,
+        output_sink.as_deref(),
     )
     .await
     {
@@ -296,6 +287,7 @@ async fn run_claimed(
     subagent: bool,
     tool_name: String,
     input: &mut Value,
+    output_sink: Option<&str>,
 ) -> Answer {
     if tool_name == "machines" {
         let outcome = MachinesListing {
@@ -335,7 +327,7 @@ async fn run_claimed(
     while let Some(frame) = frames.next().await {
         match frame {
             DispatchFrame::OutputDelta(delta) => {
-                emit_output(agent_id, call_id, delta).await;
+                emit_output(agent_id, call_id, delta, output_sink).await;
             }
             DispatchFrame::Done(blocks) => {
                 answer = Some(Ok(blocks));
@@ -354,78 +346,66 @@ fn text_list(text: String) -> Vec<ride_std_core::types::ContentBlock> {
     vec![ride_std_core::types::ContentBlock::Text { text }]
 }
 
-/// Push one increment of a dispatched call's output to the workspace.
-async fn emit_output(agent_id: &str, call_id: &str, delta: ride_std_core::types::ToolOutputDelta) {
+/// Push one increment of a dispatched call's output to the caller-named sink.
+async fn emit_output(
+    agent_id: &str,
+    call_id: &str,
+    delta: ride_std_core::types::ToolOutputDelta,
+    output_sink: Option<&str>,
+) {
+    let Some(sink) = output_sink else {
+        return;
+    };
     let event = ToolOutputEvent {
         agent_id: agent_id.to_string(),
         call_id: call_id.to_string(),
         delta,
     };
-    let Ok(bytes) = serde_json::to_vec(&event) else {
-        return;
-    };
     let ctx = Context::new();
-    ctx.set_value(FRAME, bytes.as_slice());
-    ctx.set_value(CALLBACK, b"1".as_slice());
-    let _ = ride_network_host::emit(TOOL_OUTPUT_CHANNEL.to_string(), &ctx).await;
+    let _ = ride_std_core::frame::emit_event(sink, &event, &ctx).await;
 }
 
-/// The exec HTTP forward: result lines a remote machine posted, delivered to
-/// the tasks it names. The HTTP shape (`404:` prefixes and all) is the
-/// caller's to reproduce, so the door behaves exactly as it did in-process.
-fn exec_http(ctx: &Context) -> Result<(), String> {
-    let frame: Value = serde_json::from_slice(&ctx.get_value(FRAME).unwrap_or_default())
-        .map_err(|err| err.to_string())?;
-    let task_id = frame["task_id"].as_str().unwrap_or_default().to_string();
-    let lines = frame["lines"].as_array().cloned().unwrap_or_default();
+/// Deliver result lines a remote machine posted to the tasks they name. The
+/// request and reply are pure domain DTOs — the HTTP status and body belong to
+/// the caller, not this module.
+fn deliver_result(ctx: &Context) -> Result<(), String> {
+    use ride_std_core::channel::MachineDeliverRequest;
+    let request: MachineDeliverRequest =
+        serde_json::from_slice(&ctx.get_value(FRAME).unwrap_or_default())
+            .map_err(|err| err.to_string())?;
     let mut accepted = None;
-    for line in &lines {
-        let Some(text) = line.as_str() else {
-            continue;
-        };
-        match deliver_line(text.as_bytes()) {
+    for line in &request.lines {
+        match deliver_line(line.as_bytes()) {
             Ok(true) => {
-                accepted = Some(ok_body());
+                accepted = Some(true);
                 break;
             }
             Ok(false) => {}
             Err(message) => {
-                accepted = Some(not_found_body(&message));
-                break;
+                ctx.set_value(
+                    RESPONSE,
+                    serde_json::to_vec(&serde_json::json!({ "accepted": false, "error": message }))
+                        .map_err(|err| err.to_string())?
+                        .as_slice(),
+                );
+                return Ok(());
             }
         }
     }
-    let accepted = accepted.unwrap_or_else(|| {
-        let tail = frame["tail"].as_str().unwrap_or_default();
-        deliver_eof(&task_id, tail.as_bytes())
-    });
-    let not_found = is_refusal(&accepted);
+    let ok = match accepted {
+        Some(yes) => yes,
+        None => deliver_eof(
+            &request.task_id,
+            request.tail.as_deref().unwrap_or("").as_bytes(),
+        ),
+    };
     ctx.set_value(
         RESPONSE,
-        serde_json::to_vec(&json!({
-            "status": if not_found { 404 } else { 200 },
-            "content_type": "application/json",
-            "body": String::from_utf8_lossy(&accepted),
-        }))
-        .map_err(|err| err.to_string())?
-        .as_slice(),
+        serde_json::to_vec(&serde_json::json!({ "accepted": ok }))
+            .map_err(|err| err.to_string())?
+            .as_slice(),
     );
     Ok(())
-}
-
-fn ok_body() -> Vec<u8> {
-    serde_json::to_vec(&json!({ "accepted": true })).unwrap_or_default()
-}
-
-fn not_found_body(message: &str) -> Vec<u8> {
-    serde_json::to_vec(&json!({ "accepted": false, "error": message })).unwrap_or_default()
-}
-
-fn is_refusal(body: &[u8]) -> bool {
-    serde_json::from_slice::<Value>(body)
-        .ok()
-        .and_then(|value| value["accepted"].as_bool().map(|accepted| !accepted))
-        .unwrap_or(false)
 }
 
 /// One result line: a frame, delivered to the task it names; `Ok(true)` says
@@ -442,17 +422,16 @@ fn deliver_line(line: &[u8]) -> Result<bool, String> {
 }
 
 /// The body's tail, and the end of the remote's stream with it.
-fn deliver_eof(task_id: &str, buffer: &[u8]) -> Vec<u8> {
+fn deliver_eof(task_id: &str, buffer: &[u8]) -> bool {
     match deliver_line(buffer) {
-        Ok(true) => ok_body(),
-        Ok(false) => match MACHINES.deliver(
-            task_id,
-            DispatchFrame::Error("the client's stream ended".into()),
-        ) {
-            Ok(()) => ok_body(),
-            Err(message) => not_found_body(&message.to_string()),
-        },
-        Err(message) => not_found_body(&message),
+        Ok(true) => true,
+        Ok(false) => MACHINES
+            .deliver(
+                task_id,
+                DispatchFrame::Error("the client's stream ended".into()),
+            )
+            .is_ok(),
+        Err(_) => false,
     }
 }
 

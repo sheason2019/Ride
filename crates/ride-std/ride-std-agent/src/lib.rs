@@ -15,6 +15,7 @@
 //! saying `answering` for a restart to resume.
 
 mod ai;
+mod cancel;
 mod compact;
 mod rt;
 mod runner;
@@ -31,6 +32,12 @@ wit_bindgen::generate!({
         serde::Deserialize,
     ],
 });
+
+// The agent's context speaks the shared frame protocol.
+ride_std_core::impl_frame_chain!(
+    crate::ride::kernel::ride_network_host::Context,
+    crate::ride::kernel::ride_network_host::emit
+);
 
 pub struct AgentComponent;
 
@@ -62,8 +69,7 @@ impl exports::ride::kernel::ride_module_guest::Guest for AgentComponent {
     async fn teardown() -> Result<(), String> {
         // Both the turn and compact loops hand back `Detached`, so the
         // workspace leaves the document saying `Answering` for a restart.
-        runner::detach_all();
-        compact::detach_all();
+        cancel::detach_all();
         Ok(())
     }
 }
@@ -91,8 +97,7 @@ async fn stateless(
         "ride-std::agent::cancel" => {
             let request: AgentCancelRequest = serde_json::from_slice(&frame)
                 .map_err(|err| format!("invalid cancel request: {err}"))?;
-            runner::cancel(&request.run_id);
-            compact::cancel(&request.run_id);
+            cancel::cancel(&request.run_id);
             Ok(serde_json::json!({}))
         }
         other => return Err(format!("no agent capability channel `{other}`")),

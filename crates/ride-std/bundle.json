@@ -17,15 +17,9 @@
       "wasm": "ride_std_machine.wasm",
       "phase": "core",
       "emits": [
-        "ride:kernel/ride-network-host@0.1.0",
-        "ride:std/tool-output@0.1.0",
-        "ride:std/provider-request@0.1.0"
+        "ride:kernel/ride-network-host@0.1.0"
       ],
       "accepts": [
-        "ride:std/machine-init@0.1.0",
-        "ride:std/machine-exec@0.1.0",
-        "ride:std/tool-catalog@0.1.0",
-        "ride:std/tool-execute@0.1.0",
         "ride:kernel/ride-network-guest@0.1.0",
         "ride:kernel/ride-module-guest@0.1.0"
       ],
@@ -33,7 +27,7 @@
         "ride-std::machine::init",
         "ride-std::core::tool-catalog",
         "ride-std::core::tool-execute",
-        "ride-std::machine::exec-http",
+        "ride-std::machine::deliver-result",
         "dispatch",
         "link-gone"
       ]
@@ -63,26 +57,9 @@
       "emits": [
         "ride:kernel/sys@0.1.0",
         "ride:kernel/process@0.1.0",
-        "ride:kernel/ride-network-host@0.1.0",
-        "ride:std/prompt-ingest@0.1.0",
-        "ride:std/turn-prepare@0.1.0",
-        "ride:std/provider-request@0.1.0",
-        "ride:std/tool-catalog@0.1.0",
-        "ride:std/tool-execute@0.1.0",
-        "ride:std/slash@0.1.0",
-        "ride:std/chat@0.1.0",
-        "ride:std/agents@0.1.0",
-        "ride:std/machine-init@0.1.0",
-        "ride:std/machine-exec@0.1.0",
-        "ride:std/tool-output@0.1.0"
+        "ride:kernel/ride-network-host@0.1.0"
       ],
       "accepts": [
-        "ride:std/workspace-open@0.1.0",
-        "ride:std/prompt-ingest@0.1.0",
-        "ride:std/turn-prepare@0.1.0",
-        "ride:std/provider-request@0.1.0",
-        "ride:std/tool-catalog@0.1.0",
-        "ride:std/tool-execute@0.1.0",
         "ride:kernel/ride-network-guest@0.1.0",
         "ride:kernel/ride-module-guest@0.1.0"
       ],
@@ -108,13 +85,9 @@
       "wasm": "ride_std_agent.wasm",
       "phase": "core",
       "emits": [
-        "ride:kernel/ride-network-host@0.1.0",
-        "ride:std/provider-stream@0.1.0",
-        "ride:std/provider-cancel@0.1.0",
-        "ride:std/tool-execute@0.1.0"
+        "ride:kernel/ride-network-host@0.1.0"
       ],
       "accepts": [
-        "ride:std/provider-delta@0.1.0",
         "ride:kernel/ride-network-guest@0.1.0",
         "ride:kernel/ride-module-guest@0.1.0"
       ],
@@ -133,22 +106,9 @@
       "emits": [
         "ride:kernel/sys@0.1.0",
         "ride:kernel/process@0.1.0",
-        "ride:kernel/ride-network-host@0.1.0",
-        "ride:std/prompt-ingest@0.1.0",
-        "ride:std/turn-prepare@0.1.0",
-        "ride:std/provider-request@0.1.0",
-        "ride:std/tool-catalog@0.1.0",
-        "ride:std/tool-execute@0.1.0",
-        "ride:std/slash@0.1.0",
-        "ride:std/chat@0.1.0",
-        "ride:std/agents@0.1.0"
+        "ride:kernel/ride-network-host@0.1.0"
       ],
       "accepts": [
-        "ride:std/session@0.1.0",
-        "ride:std/slash@0.1.0",
-        "ride:std/chat@0.1.0",
-        "ride:std/agents@0.1.0",
-        "ride:std/settings@0.1.0",
         "ride:std/session-stream@0.1.0",
         "ride:kernel/ride-network-guest@0.1.0",
         "ride:kernel/ride-module-guest@0.1.0"
@@ -174,13 +134,9 @@
       "wasm": "ride_std_provider.wasm",
       "phase": "core",
       "emits": [
-        "ride:kernel/ride-network-host@0.1.0",
-        "ride:std/provider-request@0.1.0",
-        "ride:std/provider-delta@0.1.0"
+        "ride:kernel/ride-network-host@0.1.0"
       ],
-      "accepts": [
-        "ride:std/provider-request@0.1.0"
-      ],
+      "accepts": [],
       "listens": [
         "ride-std::provider::stream",
         "ride-std::provider::cancel",

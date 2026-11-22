@@ -12,7 +12,7 @@
 //! * `ride-std::core::tool-execute` — a dispatch tool runs where its input
 //!   names, streaming its output to the workspace; the rest belong to the
 //!   caller's side.
-//! * `ride-std::machine::exec-http` — result lines a remote machine posts.
+//! * `ride-std::machine::deliver-result` — result lines a remote machine posts.
 //! * `dispatch` — the feed: identity, tasks, and answers, symmetric on both
 //!   subjects (see `handlers`).
 //! * `link-gone` — a dropped link ends its feed and its owed calls.
@@ -38,6 +38,17 @@ wit_bindgen::generate!({
         serde::Deserialize,
     ],
 });
+
+pub use crate::ride::kernel::types::BusError;
+
+// The machine's own `BusError` binding and the frame chain over its context —
+// the same bindings every wasm module of the split says for itself.
+ride_std_core::impl_bus_error!(BusError);
+ride_std_core::impl_refusal!(BusError);
+ride_std_core::impl_frame_chain!(
+    crate::ride::kernel::ride_network_host::Context,
+    crate::ride::kernel::ride_network_host::emit
+);
 
 pub struct MachineComponent;
 

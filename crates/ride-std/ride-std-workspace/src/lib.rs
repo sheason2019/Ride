@@ -7,8 +7,8 @@
 //!   makes, served off the workspace's own state;
 //! * the core slices (`ride-std::core::workspace-open`, `prompt-ingest`,
 //!   `turn-prepare`) — the daemon's open and the loop's onion;
-//! * the agent module's frames (`ride-std::agent::history/event/config`,
-//!   `image-resolve`, `image-place`) — the run loop's touches of the store;
+//! * `ride-std::workspace::agent-event` — a stateless run's streamed events,
+//!   folded into the conversation as they arrive;
 //! * `ride-std::core::tool-execute` — the workspace's half of the tool
 //!   onion (the machine's listener passes what it does not own along);
 //! * `ride-std::workspace::tool-output` — a dispatched call's streamed
