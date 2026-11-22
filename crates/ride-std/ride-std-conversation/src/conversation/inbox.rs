@@ -3,9 +3,9 @@
 //! the same way the history is.
 
 use super::*;
-use crate::error::RideError;
 use chrono::{DateTime, Utc};
 use loro::{Container, ExportMode, LoroDoc, LoroMap};
+use ride_std_core::error::RideError;
 use ride_std_core::types::Role;
 
 impl Conversation {

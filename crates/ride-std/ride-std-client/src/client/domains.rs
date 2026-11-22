@@ -7,7 +7,7 @@ use crate::client::http::{Session, SseStream};
 use crate::platform::config::SettingsFile;
 use crate::platform::wire::media_route;
 use crate::view::status::{AgentChange, AgentInfo, CreateAgent, ModelEntry};
-use ride_std_conversation::{RideConfig, RideConfigPatch};
+use ride_std_core::config::{RideConfig, RideConfigPatch};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -44,7 +44,7 @@ impl Agents {
     pub async fn self_state(
         &self,
         id: &str,
-    ) -> Result<ride_std_conversation::persona::AgentSelf, ApiError> {
+    ) -> Result<ride_std_core::persona::AgentSelf, ApiError> {
         self.session
             .send("GET", &format!("/api/agents/{id}/self"), &())
             .await
@@ -129,7 +129,7 @@ impl Media {
     pub async fn upload(&self, scope: &str, source: &std::path::Path) -> Result<String, ApiError> {
         let bytes = std::fs::read(source)
             .map_err(|err| ApiError::Other(format!("{}: {err}", source.display())))?;
-        let relative = ride_std_conversation::content_path(&bytes);
+        let relative = ride_std_core::media::content_path(&bytes);
         let route = media_route(scope, &relative);
         self.session
             .post_bytes::<crate::platform::wire::Kept>(&route, bytes)

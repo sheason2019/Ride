@@ -15,7 +15,7 @@ use crate::workspace::conversation::AgentRuntime;
 use crate::workspace::error::RideError;
 use crate::workspace::store::{AGENT, model::agents};
 use chrono::Utc;
-pub use ride_std_conversation::persona::{AgentSelf, PersonaState};
+pub use ride_std_core::persona::{AgentSelf, PersonaState};
 
 /// The longest persona an agent may write; it is counted in Unicode
 /// characters, and what is injected every turn stays bounded.

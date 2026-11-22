@@ -3,8 +3,8 @@
 //! longer assembled here — each module contributes its part on the
 //! `ride-std::core::make-instruction` chain.
 
-use crate::config::RideConfig;
-use crate::error::RideError;
+use ride_std_core::config::RideConfig;
+use ride_std_core::error::RideError;
 use ride_std_core::types::Effort;
 use std::sync::{Arc, RwLock};
 

@@ -14,14 +14,18 @@
 
 pub mod bus_error;
 pub mod channel;
+pub mod config;
 pub mod docs;
 pub mod engine;
 pub mod error;
 pub mod frame;
 pub mod fsmap;
 pub mod identity;
+pub mod media;
 pub mod paths;
+pub mod persona;
 pub mod rt;
+pub mod status;
 pub mod tools;
 pub mod types;
 pub mod wire;

@@ -14,7 +14,7 @@ pub struct WorkspaceOpenInit {
 pub struct DaemonConfig {
     /// The workspace's own config, passed through to the workspace this
     /// daemon serves.
-    pub config: ride_std_conversation::RideConfig,
+    pub config: ride_std_core::config::RideConfig,
     /// The address to listen on; `0.0.0.0` serves every interface.
     pub bind: std::net::IpAddr,
     /// The port to listen on; 0 asks the OS for one.
@@ -27,7 +27,7 @@ pub struct DaemonConfig {
 impl Default for DaemonConfig {
     fn default() -> Self {
         Self {
-            config: ride_std_conversation::RideConfig::default(),
+            config: ride_std_core::config::RideConfig::default(),
             bind: std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
             port: crate::platform::paths::DEFAULT_PORT,
             home: std::path::PathBuf::new(),
@@ -42,14 +42,14 @@ pub struct SettingsFile {
     pub schema: u32,
     pub kind: String,
     pub exported_at: String,
-    pub config: ride_std_conversation::RideConfig,
+    pub config: ride_std_core::config::RideConfig,
 }
 
 pub const SETTINGS_SCHEMA: u32 = 1;
 pub const SETTINGS_KIND: &str = "settings";
 
 impl SettingsFile {
-    pub fn of(config: ride_std_conversation::RideConfig) -> Self {
+    pub fn of(config: ride_std_core::config::RideConfig) -> Self {
         Self {
             schema: SETTINGS_SCHEMA,
             kind: SETTINGS_KIND.into(),
@@ -62,7 +62,7 @@ impl SettingsFile {
         serde_json::to_string_pretty(self).map_err(|err| err.to_string())
     }
 
-    pub fn parse(raw: &str) -> Result<ride_std_conversation::RideConfig, String> {
+    pub fn parse(raw: &str) -> Result<ride_std_core::config::RideConfig, String> {
         let file: Self = serde_json::from_str(raw).map_err(|err| err.to_string())?;
         if file.schema != SETTINGS_SCHEMA || file.kind != SETTINGS_KIND {
             return Err("this is not a Ride settings file".into());

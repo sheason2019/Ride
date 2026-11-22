@@ -9,8 +9,8 @@
 
 pub mod model;
 
-use crate::error::RideError;
 use model::agents;
+use ride_std_core::error::RideError;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::HashMap;

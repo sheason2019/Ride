@@ -3,11 +3,11 @@
 //! answer. The document is the shape; these are the two directions.
 
 use super::*;
-use crate::error::RideError;
 use crate::prompt::{Sender, SenderInfo, State};
 use crate::store::model::prompts;
 use chrono::{DateTime, Utc};
 use loro::{Container, ContainerTrait, LoroDoc, LoroList, LoroMap};
+use ride_std_core::error::RideError;
 use ride_std_core::types::{ContentBlock, ImageSource, Role, Thinking, ToolCall, ToolResult};
 use std::sync::Arc;
 use uuid::Uuid;

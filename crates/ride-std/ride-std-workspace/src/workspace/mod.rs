@@ -19,7 +19,7 @@ pub use conversation::{
 pub use engine::{AgentError, Status};
 pub use error::RideError;
 pub use ride::{AgentSelf, ImportSummary, PersonaState, Ride};
-pub use ride_std_conversation::{
+pub use ride_std_core::media::{
     MAX_MEDIA_BYTES, MAX_VIDEO_BYTES, content_path, image_type, is_safe_relative, media_type,
 };
 pub use tools::ToolOutputDelta;

@@ -2,8 +2,8 @@
 //! answers, one increment at a time, until the record settles whole.
 
 use super::*;
-use crate::error::RideError;
 use chrono::{DateTime, Utc};
+use ride_std_core::error::RideError;
 use ride_std_core::types::{ContentBlock, PromptDelta};
 
 impl Conversation {

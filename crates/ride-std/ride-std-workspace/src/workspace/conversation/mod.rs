@@ -18,8 +18,9 @@ pub(crate) use journal::{LiveContext, LiveStatus, RuntimeHost};
 
 pub use ride_std_conversation::{
     Compaction, Conversation, History, InboxEntry, Notice, Prompt, RECOVERY_MAX_ATTEMPTS,
-    RECOVERY_WINDOW_SECS, RecordRead, Sender, SenderInfo, Spent, State,
+    RECOVERY_WINDOW_SECS, RecordRead, Sender, SenderInfo, State,
 };
+pub use ride_std_core::status::Spent;
 #[allow(unused_imports, reason = "kept beside the runtime that reads it")]
 use settings as settings_mod;
 pub use settings::Settings;

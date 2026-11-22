@@ -22,7 +22,7 @@ pub use inbox::*;
 pub use rows::*;
 pub use write::*;
 
-use crate::error::RideError;
+use ride_std_core::error::RideError;
 
 /// The guest's own clock, set by the module that hosts the document: the
 /// workspace's pump and WIT bindings are its own, and the persist loop's
@@ -477,13 +477,16 @@ impl Conversation {
             .map(|open| open.record.clone())
     }
 
-    pub async fn set_persona(&self, state: &crate::persona::PersonaState) -> Result<(), RideError> {
+    pub async fn set_persona(
+        &self,
+        state: &ride_std_core::persona::PersonaState,
+    ) -> Result<(), RideError> {
         self.put_root(PERSONA_STATE, &serde_json::to_value(state)?)?;
         self.doc.commit();
         Ok(())
     }
 
-    pub fn persona(&self) -> Option<crate::persona::PersonaState> {
+    pub fn persona(&self) -> Option<ride_std_core::persona::PersonaState> {
         persona_of(&self.doc)
     }
 
@@ -520,7 +523,7 @@ pub fn corrupt(err: loro::LoroError) -> RideError {
     RideError::Corrupt(format!("conversation: {err}"))
 }
 
-pub fn persona_of(doc: &LoroDoc) -> Option<crate::persona::PersonaState> {
+pub fn persona_of(doc: &LoroDoc) -> Option<ride_std_core::persona::PersonaState> {
     let map = doc.get_map(PERSONA_STATE);
     if map.is_empty() {
         return None;

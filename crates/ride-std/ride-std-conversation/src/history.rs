@@ -9,40 +9,14 @@
 
 use super::prompt;
 use crate::conversation::Conversation;
-use crate::error::RideError;
 use crate::store::model::prompts;
 use crate::{SenderInfo, State};
 use chrono::{DateTime, Utc};
-use ride_std_core::types::Usage;
+use ride_std_core::error::RideError;
 use serde::{Deserialize, Serialize};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
-
-/// What an agent's requests were counted, added up: each none where no
-/// request reported it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Spent {
-    pub input_tokens: Option<u64>,
-    pub output_tokens: Option<u64>,
-    pub cache_read_tokens: Option<u64>,
-    pub cache_write_tokens: Option<u64>,
-}
-
-impl Spent {
-    /// Adds in what one request was counted.
-    pub fn add(&mut self, usage: Usage) {
-        fn add(total: &mut Option<u64>, count: Option<u32>) {
-            if let Some(count) = count {
-                *total = Some(total.unwrap_or(0) + u64::from(count));
-            }
-        }
-        add(&mut self.input_tokens, usage.input_tokens);
-        add(&mut self.output_tokens, usage.output_tokens);
-        add(&mut self.cache_read_tokens, usage.cache_read_tokens);
-        add(&mut self.cache_write_tokens, usage.cache_write_tokens);
-    }
-}
 
 /// One record as it is read back: the words kept of it, in slices a caller can
 /// page through, and where it stands between its neighbours.

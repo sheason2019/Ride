@@ -4,9 +4,9 @@
 //! record.
 
 use super::*;
-use crate::error::RideError;
 use crate::store::model::prompts;
 use loro::{Container, LoroDoc, LoroList, LoroMap};
+use ride_std_core::error::RideError;
 use ride_std_core::types::{ContentBlock, ImageSource, Thinking, ToolCall};
 use std::path::Path;
 

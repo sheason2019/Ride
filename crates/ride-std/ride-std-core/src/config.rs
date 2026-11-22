@@ -3,7 +3,7 @@
 //! How a daemon serves the workspace is the daemon's own configuration, not
 //! this file's.
 
-use ride_std_core::types::{Effort, ModelConfig, ProviderConfig};
+use crate::types::{Effort, ModelConfig, ProviderConfig};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

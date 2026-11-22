@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 // The caps and the reading of a media file are the conversation crate's: a
 // client reads a file by the same rule this workspace writes it by, and two
 // copies are two answers waiting to disagree.
-pub use ride_std_conversation::media::{MAX_MEDIA_BYTES, MAX_VIDEO_BYTES, read_file};
+pub use ride_std_conversation::media::read_file;
+pub use ride_std_core::media::{MAX_MEDIA_BYTES, MAX_VIDEO_BYTES};
 
 /// The name of the directory an owner keeps its media in.
 const MEDIA: &str = "media";
@@ -258,12 +259,12 @@ fn drop_inline_images(block: ContentBlock) -> Option<ContentBlock> {
     }
 }
 
-pub use ride_std_conversation::media::content_path;
+pub use ride_std_core::media::content_path;
 
 // The kinds a media file can be are the conversation crate's: a client names
 // an image by the same sniffing a write here does, and two sniffs are two
 // answers waiting to disagree.
-pub use ride_std_conversation::media::media_type;
+pub use ride_std_core::media::media_type;
 
 fn safe_owner(owner: &str) -> Result<&str, RideError> {
     let owner = owner.trim();

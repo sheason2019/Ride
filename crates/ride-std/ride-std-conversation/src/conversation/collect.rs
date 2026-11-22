@@ -2,19 +2,19 @@
 //! counted in all, and where a turn stands between takes.
 
 use super::*;
-use crate::error::RideError;
 use crate::store::model::prompts;
 use loro::LoroMap;
 use ride_std_core::engine::Status;
+use ride_std_core::error::RideError;
 
 impl Conversation {
-    pub fn spent(&self) -> crate::history::Spent {
+    pub fn spent(&self) -> ride_std_core::status::Spent {
         let map = self.doc.get_map(SPENT);
         let count = |key: &str| match map.get(key) {
             Some(loro::ValueOrContainer::Value(loro::LoroValue::I64(n))) => u64::try_from(n).ok(),
             _ => None,
         };
-        crate::history::Spent {
+        ride_std_core::status::Spent {
             input_tokens: count("input_tokens"),
             output_tokens: count("output_tokens"),
             cache_read_tokens: count("cache_read_tokens"),

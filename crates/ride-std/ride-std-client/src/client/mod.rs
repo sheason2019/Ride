@@ -37,8 +37,8 @@ use crate::view::slash::catalog;
 use crate::view::slash::parse as slash;
 use crate::view::status::{AgentInfo, ModelEntry, agent_state};
 use crate::{AgentView, BusError, MessageDraft, ModelView, PromptView, wit_stream};
-use ride_std_conversation::status::run_state;
-use ride_std_conversation::{RideConfig, RideConfigPatch};
+use ride_std_core::config::{RideConfig, RideConfigPatch};
+use ride_std_core::status::run_state;
 use ride_std_core::types::{ApiType, ContentBlock, Effort, ImageSource};
 use std::sync::{LazyLock, Mutex, RwLock};
 
@@ -646,7 +646,7 @@ pub async fn core_agents(mut ctx: AgentsContext) -> Result<AgentsContext, BusErr
     Ok(ctx)
 }
 
-fn agent_self(state: ride_std_conversation::persona::AgentSelf) -> crate::AgentSelf {
+fn agent_self(state: ride_std_core::persona::AgentSelf) -> crate::AgentSelf {
     crate::AgentSelf {
         agent_id: state.agent_id,
         name: state.name,

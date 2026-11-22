@@ -4,5 +4,8 @@
 pub use ride_std_conversation::store::{AGENT, SUB_AGENTS, Store};
 
 pub mod model {
-    pub use ride_std_conversation::store::model::{agents, prompts};
+    pub mod agents {
+        pub use ride_std_core::status::AgentRecord as Model;
+    }
+    pub use ride_std_conversation::store::model::prompts;
 }

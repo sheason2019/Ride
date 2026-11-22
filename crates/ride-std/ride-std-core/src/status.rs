@@ -1,16 +1,58 @@
 //! Pure agent display models and formatting shared by both gateways.
 
 use crate::config::RideConfig;
-use crate::history::Spent;
-use crate::store::model::agents;
-use ride_std_core::engine::Status;
-use ride_std_core::types::Usage;
+use crate::engine::Status;
+use crate::types::Usage;
+use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
+
+/// What an agent's requests were counted, added up: each none where no
+/// request reported it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Spent {
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub cache_read_tokens: Option<u64>,
+    pub cache_write_tokens: Option<u64>,
+}
+
+impl Spent {
+    /// Adds in what one request was counted.
+    pub fn add(&mut self, usage: Usage) {
+        fn add(total: &mut Option<u64>, count: Option<u32>) {
+            if let Some(count) = count {
+                *total = Some(total.unwrap_or(0) + u64::from(count));
+            }
+        }
+        add(&mut self.input_tokens, usage.input_tokens);
+        add(&mut self.output_tokens, usage.output_tokens);
+        add(&mut self.cache_read_tokens, usage.cache_read_tokens);
+        add(&mut self.cache_write_tokens, usage.cache_write_tokens);
+    }
+}
+
+/// An agent, kept in `agents/<id>/agent.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentRecord {
+    pub id: String,
+    pub name: String,
+    pub model: Option<String>,
+    /// How hard the agent asks its model to think; none follows the model's
+    /// own default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    pub created_at: DateTime<FixedOffset>,
+    pub parent_id: Option<String>,
+    pub description: Option<String>,
+    /// The portrait in the agent's media directory, as an `asset:` handle.
+    /// A profile field, not branch-scoped.
+    pub avatar: Option<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentInfo {
     #[serde(flatten)]
-    pub record: agents::Model,
+    pub record: AgentRecord,
     pub status: Status,
     pub seen_at: chrono::DateTime<chrono::Utc>,
     /// What the requests that wrote the conversation were counted.

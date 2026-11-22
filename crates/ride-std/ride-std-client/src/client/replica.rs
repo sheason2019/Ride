@@ -11,7 +11,8 @@ use crate::view::row::{MediaStat as AssetStat, PromptView, media_paths};
 use base64::Engine;
 use ride_std_conversation::SyncFrame;
 use ride_std_conversation::store::model::prompts;
-use ride_std_conversation::{Conversation, InboxItem, Prompt as WorkspacePrompt, RideError};
+use ride_std_conversation::{Conversation, InboxItem, Prompt as WorkspacePrompt};
+use ride_std_core::error::RideError;
 use ride_std_core::types::{ContentBlock, Role};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -145,7 +146,7 @@ impl Prompts {
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(data.as_bytes())
             .ok()?;
-        let relative = ride_std_conversation::content_path(&bytes);
+        let relative = ride_std_core::media::content_path(&bytes);
         let route = media_route(agent_id, &relative);
         self.session
             .post_bytes::<crate::platform::wire::Kept>(&route, bytes)
@@ -521,7 +522,7 @@ impl Prompts {
         let kind = std::fs::File::open(&kept).ok().and_then(|mut file| {
             let mut head = [0u8; 256];
             let read = std::io::Read::read(&mut file, &mut head).ok()?;
-            ride_std_conversation::media_type(&head[..read])
+            ride_std_core::media::media_type(&head[..read])
         });
         Some(KeptMedia {
             bytes,
