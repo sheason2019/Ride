@@ -189,7 +189,7 @@ impl Conversation {
     pub fn open_snapshot(snapshot: &[u8]) -> Result<Self, RideError> {
         let doc = LoroDoc::new();
         doc.import(snapshot).map_err(corrupt)?;
-        Self::from_doc(doc)
+        Ok(Self::from_doc(doc))
     }
 
     pub fn from_records(records: &[prompts::Model]) -> Result<Self, RideError> {
@@ -210,19 +210,26 @@ impl Conversation {
         Ok(conversation)
     }
 
-    /// A conversation over a document read from disk. What a process that
-    /// stopped mid-answer was writing is the record it was writing into: the
-    /// document keeps what it holds, and no longer says a write is open — this
-    /// process holds no handle on it, and the next answer opens one of its own.
-    pub fn from_doc(doc: LoroDoc) -> Result<Self, RideError> {
-        let conversation = Self {
+    /// A conversation over an already-open document, with no side effects:
+    /// importing a snapshot and opening a client's copy both use this, and
+    /// neither may write a local op — a client that changed the document just
+    /// by opening it would push that change back over the sync link.
+    pub fn from_doc(doc: LoroDoc) -> Self {
+        Self {
             doc: Arc::new(doc),
             open: Arc::default(),
-        };
-        if !conversation.doc.get_map(WRITING).is_empty() {
-            conversation.stop_draft()?;
         }
-        Ok(conversation)
+    }
+
+    /// Drops the leftover draft a process that stopped mid-answer left in the
+    /// document: this process holds no handle on it, so the next answer opens
+    /// one of its own. Only the workspace's file-backed history calls this,
+    /// after its persistence watch is attached so the cleanup is written out.
+    pub fn clear_writing(&self) -> Result<(), RideError> {
+        if !self.doc.get_map(WRITING).is_empty() {
+            self.stop_draft()?;
+        }
+        Ok(())
     }
 
     pub fn snapshot(&self) -> Result<Vec<u8>, RideError> {

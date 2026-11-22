@@ -1,2 +1,2 @@
-//! The workspace's errors, as the conversation library defines them.
+//! The workspace's errors, as `ride-std-core` defines them.
 pub use ride_std_core::error::RideError;

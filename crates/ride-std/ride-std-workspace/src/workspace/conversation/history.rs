@@ -133,8 +133,11 @@ impl History {
         let dir = Self::conversation(home);
         std::fs::create_dir_all(&dir)?;
         let doc = read_doc(&dir)?;
-        let conversation = Conversation::from_doc(doc)?;
+        let conversation = Conversation::from_doc(doc);
         let persister = Self::start_persisting(conversation.document(), dir);
+        // The watch is attached before this cleanup, so the commit that drops
+        // a dead process's leftover draft is scheduled for the snapshot too.
+        conversation.clear_writing()?;
         Ok(Self {
             agent_id: agent_id.to_string(),
             conversation,
@@ -247,11 +250,9 @@ impl History {
         let Ok(doc) = read_doc(&Self::conversation(home)) else {
             return false;
         };
-        let run = match doc.get_map("state").get("run") {
-            Some(loro::ValueOrContainer::Value(loro::LoroValue::String(text))) => text.to_string(),
-            _ => return false,
-        };
-        matches!(run.as_str(), "answering" | "compacting")
+        Conversation::from_doc(doc)
+            .state()
+            .is_some_and(|status| status.is_busy())
     }
 
     /// The whole conversation as a document, history and all: what a client

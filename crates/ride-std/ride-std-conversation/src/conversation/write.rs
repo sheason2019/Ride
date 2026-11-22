@@ -450,6 +450,29 @@ mod tests {
         Conversation::open_snapshot(&snapshot).expect("the document reads back")
     }
 
+    /// Opening a client's copy of a snapshot must be a pure import: the
+    /// record being streamed keeps its writing mark, and the copy gains no
+    /// local op — a local op would be pushed back over the sync link and wipe
+    /// the daemon's (and every other client's) writing mark mid-answer.
+    #[test]
+    fn opening_a_snapshot_keeps_the_writing_mark_and_adds_no_local_op() {
+        let record = writing_row();
+        let kept =
+            Conversation::from_records(std::slice::from_ref(&record)).expect("a conversation");
+        let original_vv = kept.version_now();
+        let snapshot = kept.snapshot().expect("the snapshot");
+        let opened = Conversation::open_snapshot(&snapshot).expect("the document reads back");
+        assert!(
+            opened.writing().is_some(),
+            "the streaming mark survives opening"
+        );
+        assert_eq!(
+            opened.version_now(),
+            original_vv,
+            "opening wrote no local op"
+        );
+    }
+
     #[test]
     fn a_settle_of_a_record_no_open_handle_holds_still_writes_it() {
         let record = writing_row();
