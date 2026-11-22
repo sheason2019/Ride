@@ -308,7 +308,7 @@ Dart 没有与 Rust `too_many_lines` 对等的成熟 lint（`cyclomatic_complexi
     `single_match`、`empty_line_after_doc_comments`、`format_in_format_args`、
     `items_after_test_module`。
 
-剩余 **15 处 `#[allow]`**（不含三个测试夹具的 `#![allow(warnings)]`，那是夹具
+剩余 **14 处 `#[allow]`**（不含三个测试夹具的 `#![allow(warnings)]`，那是夹具
 自己的最小模块，不参与本仓库的 lint 纪律），全部带 `reason`（由
 `allow_attributes_without_reason` 强制），全部是**判定为不该用代码改掉的**：
 
@@ -319,7 +319,6 @@ Dart 没有与 Rust `too_many_lines` 对等的成熟 lint（`cyclomatic_complexi
 | `ride-std-workspace/src/platform/rt.rs` | `result_unit_err` | 同上 |
 | `ride-std-core/src/engine.rs`（`Busy`） | `dead_code` | 每个变体都带着它，暂时有未被读到的 |
 | `ride-std-workspace/src/workspace/conversation/mod.rs`（`open`） | `too_many_arguments` | 打开一个 runtime 需要的就是这些，收成 struct 只是给同样这些字段起名字 |
-| `ride-std-workspace/src/workspace/conversation/mod.rs`（×1） | `unused_imports` | 它与读它的 runtime 放在一起 |
 | `ride-ratatui/src/bus.rs`（×2） | `large_enum_variant` | 事件每次只移动一次、随即丢弃，装箱无收益 |
 | `ride-ratatui/src/app.rs`（`Wake`） | `large_enum_variant` | 同上，Wake 是栈上 token |
 | `ride-ratatui/src/app.rs`（`run_terminal`） | `too_many_lines` | **DEBT**：一个循环串八个唤醒源 |
