@@ -14,11 +14,8 @@ pub mod prompts;
 pub mod response;
 pub mod tools;
 
-pub use crate::platform::config::{DaemonConfig, WorkspaceOpenInit};
-
 use crate::BusError;
 
-use crate::ride::std::context::WorkspaceOpenContext;
 use crate::server::response::{ServeError, ServerResponse};
 use crate::workspace::Ride;
 use futures::StreamExt;
@@ -34,17 +31,16 @@ struct HostedDaemonState {
 static STATE: LazyLock<RwLock<Option<Arc<HostedDaemonState>>>> =
     LazyLock::new(|| RwLock::new(None));
 
-/// A lifecycle `init` is rebuilding this instance's workspace: it is a
-/// replacement under probe, and the instance it replaces may still be
-/// answering. Opens made during the rebuild keep the busy states the
-/// documents hold — those runs belong to the old instance until it retires.
-/// A daemon that truly died has no rebuild in progress, so its next open
-/// reads an abandoned run as interrupted, exactly as before.
-static REOPENING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Whether this instance is the cold boot that owns the runs the disk left
+/// busy. Set once from the `connect_id` comparison in [`open_workspace`]; a
+/// hot swap leaves it false so its readers do not take over runs the retiring
+/// instance still answers. Opens made while it is false keep the busy states
+/// the documents hold.
+static COLD_BOOT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Whether a lifecycle `init` is rebuilding this instance's workspace.
-pub(crate) fn is_reopening() -> bool {
-    REOPENING.load(std::sync::atomic::Ordering::Acquire)
+/// Whether this instance cold-booted and therefore owns disk recovery.
+pub(crate) fn is_cold_boot() -> bool {
+    COLD_BOOT.load(std::sync::atomic::Ordering::Acquire)
 }
 
 fn daemon_state() -> Result<Arc<HostedDaemonState>, BusError> {
@@ -55,32 +51,38 @@ fn daemon_state() -> Result<Arc<HostedDaemonState>, BusError> {
         .ok_or_else(|| BusError::new("unavailable", "workspace not opened").with_status(503))
 }
 
-/// The first open of a process: the one open that owns every run the disk
-/// left busy, and so the only one that repairs and resumes them. A rebuild
-/// by a live daemon comes in through [`reopen_workspace`] instead, and
-/// recovers nothing — those runs belong to the instance it replaces.
-pub async fn open_workspace(ctx: &WorkspaceOpenContext) -> Result<(), BusError> {
-    let config =
-        serde_json::from_str(&ctx.config_json).map_err(|err| BusError::invalid(err.to_string()))?;
-    open_workspace_inner(WorkspaceOpenInit {
-        config,
-        bundle_host_dir: std::path::PathBuf::from(&ctx.bundle_host_dir),
-        machine_code: ctx.machine_code.clone(),
-        host_os: ctx.host_os.clone(),
-        host_arch: ctx.host_arch.clone(),
-    })
-    .await?;
-    // What a dead process left answering is opened here, and only here: the
-    // recovery repairs the record and schedules the turn, and a replacement
-    // that did the same over a run its predecessor is still answering would
-    // open that agent ahead of it and answer one turn twice.
-    let workspace = STATE
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .map(|state| state.workspace.clone());
-    if let Some(workspace) = workspace {
-        workspace.recover_interrupted_agents().await;
+/// Opens the workspace this instance serves. The kernel injects `RIDE_HOME`
+/// and `RIDE_BUNDLE_HOST_DIR` for a bundle granted `host_fs`, and `sys::env`
+/// carries the machine identity and this orchestrator's `connect_id`; nothing
+/// arrives through a `workspace-open` channel. The `connect_id` decides cold
+/// versus hot: a new process owns the runs the disk left busy, a replacement
+/// over a still-serving predecessor leaves them to it.
+pub async fn open_workspace() -> Result<(), BusError> {
+    let home = std::path::PathBuf::from(
+        std::env::var("RIDE_HOME")
+            .map_err(|err| BusError::internal(format!("RIDE_HOME: {err}")))?,
+    );
+    let bundle_host_dir = std::path::PathBuf::from(
+        std::env::var("RIDE_BUNDLE_HOST_DIR")
+            .map_err(|err| BusError::internal(format!("RIDE_BUNDLE_HOST_DIR: {err}")))?,
+    );
+    let env = crate::ride::kernel::sys::env().await;
+    let cold = crate::platform::config::is_cold_boot(&env.connect_id);
+    COLD_BOOT.store(cold, std::sync::atomic::Ordering::Release);
+
+    open_workspace_inner(home, bundle_host_dir, env).await?;
+    // Only the cold boot repairs and schedules the runs a dead process left
+    // answering. A hot swap's replacement would otherwise take over a turn
+    // its predecessor still answers and answer one queued message twice.
+    if cold {
+        let workspace = STATE
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|state| state.workspace.clone());
+        if let Some(workspace) = workspace {
+            workspace.recover_interrupted_agents().await;
+        }
     }
     Ok(())
 }
@@ -189,15 +191,6 @@ pub async fn serve_ws(
     Ok(text_stream)
 }
 
-/// Rebuild the workspace this instance serves, as the lifecycle's `init`
-/// asks: same open as the first, over the disk the last instance left.
-pub(crate) async fn reopen_workspace(init: WorkspaceOpenInit) -> Result<(), BusError> {
-    REOPENING.store(true, std::sync::atomic::Ordering::Release);
-    let out = open_workspace_inner(init).await;
-    REOPENING.store(false, std::sync::atomic::Ordering::Release);
-    out
-}
-
 /// Let the served state go: wait out the turns this instance is still
 /// answering, flush what every opened conversation still owes the disk, say
 /// goodbye on each stream this daemon holds so its reader reopens on the
@@ -278,27 +271,27 @@ pub(crate) async fn retire() {
     drop(state);
 }
 
-async fn open_workspace_inner(init: WorkspaceOpenInit) -> Result<(), BusError> {
+async fn open_workspace_inner(
+    home: std::path::PathBuf,
+    bundle_host_dir: std::path::PathBuf,
+    env: crate::ride::kernel::sys::SysEnv,
+) -> Result<(), BusError> {
     ride_std_core::identity::set_host_identity(
-        init.machine_code.clone(),
-        init.host_os.clone(),
-        init.host_arch.clone(),
+        env.machine_code.clone(),
+        env.os.clone(),
+        env.arch.clone(),
     );
     // The documents' persistence lives in the workspace and reads this
     // component's clock directly, so no sleeper hook needs setting here.
-    crate::platform::fs::set_bundle_host_dir(init.bundle_host_dir.clone());
-    crate::platform::config::set_config_home(init.config.home.clone());
+    crate::platform::fs::set_bundle_host_dir(bundle_host_dir.clone());
+    crate::platform::config::set_config_home(home.clone());
+    // Read the config the disk holds: a missing file is a first boot and is
+    // created with a default; a broken one refuses this instance's init.
+    let config = crate::platform::config::load_config().await?;
     let root = std::path::PathBuf::from(crate::platform::fs::BUNDLE_ROOT);
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-    // Persist what this open carried, so a hot swap's replacement instance
-    // can reload the same paths from disk in its own `init()`.
-    crate::platform::config::save_host_paths(&crate::platform::config::HostPaths {
-        home: init.config.home.clone(),
-        bundle_host_dir: init.bundle_host_dir.clone(),
-    })
-    .map_err(BusError::internal)?;
 
-    let workspace = Ride::open(&root, init.config.config, |ride| tools::offered(ride))
+    let workspace = Ride::open(&root, config, |ride| tools::offered(ride))
         .await
         .map_err(|e| e.to_string())?;
 
@@ -306,14 +299,14 @@ async fn open_workspace_inner(init: WorkspaceOpenInit) -> Result<(), BusError> {
 
     // The machine module learns what machine this instance landed on, and
     // attaches the daemon's own feed — the same open it hears on a restart.
-    // Fire: the machine module's init writes no response.
+    // Fire and forget: the machine module's init writes no response.
     {
         use crate::ride::kernel::ride_network_host::{self, Context};
         let request = ride_std_core::channel::MachineInitRequest {
-            bundle_host_dir: init.bundle_host_dir.display().to_string(),
-            machine_code: init.machine_code.clone(),
-            host_os: init.host_os.clone(),
-            host_arch: init.host_arch.clone(),
+            bundle_host_dir: bundle_host_dir.display().to_string(),
+            machine_code: env.machine_code.clone(),
+            host_os: env.os.clone(),
+            host_arch: env.arch.clone(),
         };
         let frame = serde_json::to_vec(&request).map_err(|e| BusError::internal(e.to_string()))?;
         let ctx = Context::new();

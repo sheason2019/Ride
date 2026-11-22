@@ -3,7 +3,6 @@
 use crate::BusError;
 use crate::ride::std::context::{
     PromptIngestContext, ToolCatalogContext, ToolExecuteContext, TurnPrepareContext,
-    WorkspaceOpenContext,
 };
 use crate::workspace::conversation::History;
 use crate::workspace::engine::Tool;
@@ -37,13 +36,6 @@ fn active_tools(agent_id: &str) -> Option<Arc<ActiveAgentTools>> {
         .unwrap_or_else(|e| e.into_inner())
         .get(agent_id)
         .cloned()
-}
-
-pub async fn core_workspace_open(
-    ctx: WorkspaceOpenContext,
-) -> Result<WorkspaceOpenContext, BusError> {
-    crate::server::open_workspace(&ctx).await?;
-    Ok(ctx)
 }
 
 pub async fn core_prompt_ingest(ctx: PromptIngestContext) -> Result<PromptIngestContext, BusError> {

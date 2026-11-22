@@ -22,26 +22,14 @@ impl crate::exports::ride::kernel::ride_module_guest::Guest for crate::Workspace
         }
         crate::platform::rt::ensure_pump_started();
         crate::platform::rt::refresh_host_env().await;
-        let paths = crate::platform::config::load_host_paths()?;
-        crate::platform::fs::set_bundle_host_dir(paths.bundle_host_dir.clone());
-        crate::platform::config::set_config_home(paths.home.clone());
-        // Read before opening: a config the disk cannot answer refuses the
-        // swap while nothing has been rebuilt yet.
-        let config = crate::platform::config::load_config().await?;
-        let env = crate::ride::kernel::sys::env().await;
-        crate::server::reopen_workspace(crate::platform::config::WorkspaceOpenInit {
-            config: crate::platform::config::DaemonConfig {
-                config,
-                home: paths.home,
-                ..crate::platform::config::DaemonConfig::default()
-            },
-            bundle_host_dir: paths.bundle_host_dir,
-            machine_code: env.machine_code,
-            host_os: env.os,
-            host_arch: env.arch,
-        })
-        .await
-        .map_err(|err| err.message)?;
+        // The kernel injected the home and sandbox paths into this instance's
+        // environment; the config the disk holds is the health probe — a new
+        // instance that cannot read it refuses the swap while the old one
+        // keeps serving. Whether this is a cold boot is decided inside from
+        // the orchestrator's connect_id, not carried in a channel.
+        crate::server::open_workspace()
+            .await
+            .map_err(|err| err.message)?;
         if std::env::var_os("RIDE_LIFE_LOG").is_some() {
             eprintln!("life: init done {MODULE_NAME}");
         }

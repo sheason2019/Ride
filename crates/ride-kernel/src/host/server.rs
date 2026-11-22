@@ -12,7 +12,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::RidePaths;
-use super::daemon::engine_identity_from_state;
 use super::http::serve_orchestrator_http;
 use crate::auth::{AuthGate, ClientCredential};
 use crate::wasm::{
@@ -58,53 +57,79 @@ impl Drop for HostedWasmServer {
 /// stripped from what the guest is handed. [`Daemon::new`] already knows both
 /// and goes straight to [`serve_daemon_with_auth`], which is why this entry
 /// point (the one every integration test uses) parses them back out.
+/// The engine identity carried in a state bag, when the caller put one
+/// there. A boot through `Daemon::new` names its engine; a test that boots
+/// directly may name one too. Empty means the instance names no engine.
+fn engine_identity_from_state(state: &[(String, String)]) -> Option<crate::wasm::EngineIdentity> {
+    let read = |key: &str| {
+        state
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.clone())
+    };
+    Some(crate::wasm::EngineIdentity {
+        source: read("engine.source")?,
+        path: read("engine.path").unwrap_or_default(),
+    })
+}
+
 pub async fn serve_wasm_daemon(
     modules: &HashMap<String, Vec<u8>>,
-    mut init: crate::std_bindings::WorkspaceOpenContext,
+    init: crate::std_bindings::WorkspaceOpenContext,
     bind: SocketAddr,
 ) -> Result<HostedWasmServer, String> {
-    let mut config: Value = serde_json::from_str(&init.config_json)
-        .map_err(|err| format!("workspace.open init: {err}"))?;
+    let config: Value =
+        serde_json::from_str(&init.config_json).map_err(|err| format!("daemon config: {err}"))?;
     let home = config["home"]
         .as_str()
         .map(PathBuf::from)
         .unwrap_or_else(|| RidePaths::default().root().to_path_buf());
     let remote_secret = config["remote_secret"].as_str().map(str::to_string);
-    if let Some(object) = config.as_object_mut() {
-        object.remove("remote_secret");
+    let engine = engine_identity_from_state(&init.state);
+    // The guest no longer receives its config over a channel: it reads
+    // `<home>/config.json`. A test that boots directly names the config in
+    // this envelope, so write it to the file the guest will open. A daemon
+    // booted through `Daemon::new` already has the file and leaves it alone.
+    let config_file = home.join("config.json");
+    if !config_file.exists() && !config["config"].is_null() {
+        if let Some(parent) = config_file.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+        }
+        let mut body =
+            serde_json::to_string_pretty(&config["config"]).map_err(|err| err.to_string())?;
+        if let Some(secret) = &remote_secret {
+            let mut value = config["config"].clone();
+            if let Some(object) = value.as_object_mut() {
+                object.insert(
+                    "remote_secret".into(),
+                    serde_json::Value::String(secret.clone()),
+                );
+            }
+            body = serde_json::to_string_pretty(&value).map_err(|err| err.to_string())?;
+        }
+        std::fs::write(&config_file, body).map_err(|err| err.to_string())?;
     }
-    init.config_json = serde_json::to_string(&config).map_err(|err| err.to_string())?;
-    serve_daemon_with_auth(modules, init, bind, &RidePaths::new(home), remote_secret).await
+    serve_daemon_with_auth(modules, bind, &RidePaths::new(home), remote_secret, engine).await
 }
 
-/// The boot both entry points end in: the home and the secret are already
-/// settled, and `init.config_json` already holds nothing the guest may not
-/// see, so nothing here parses or rewrites it.
+/// The boot both entry points end in: the home and the secret are settled,
+/// and the modules on disk are mounted. Each mounted module then runs its
+/// `init` hook — the workspace opens itself from the environment the kernel
+/// injected — before the HTTP gateway starts answering.
 pub(crate) async fn serve_daemon_with_auth(
     modules: &HashMap<String, Vec<u8>>,
-    mut init: crate::std_bindings::WorkspaceOpenContext,
     bind: SocketAddr,
     paths: &RidePaths,
     remote_secret: Option<String>,
+    engine: Option<crate::wasm::EngineIdentity>,
 ) -> Result<HostedWasmServer, String> {
-    let bundle = ride_std_bundle()?;
-    init.bundle_host_dir = paths.bundle_sandbox(&bundle.name).display().to_string();
     let auth = AuthGate::open(paths).map_err(|err| err.to_string())?;
     auth.admit(remote_secret).map_err(|err| err.to_string())?;
-    // Which engine these bytes are, from the pairs the caller put in the open
-    // context. `Daemon::new` fills them from the engine it chose; a test that
-    // boots directly may leave them out, and then the instance simply names no
-    // engine — better than naming the wrong one.
-    let engine = engine_identity_from_state(&init.state);
     let orchestrator = boot_wasm_orchestrator(modules, paths, engine)?;
     orchestrator
         .bus()
-        .slice_call::<_, crate::std_bindings::WorkspaceOpenContext>(
-            "ride-std::core::workspace-open",
-            &init,
-        )
+        .init_all()
         .await
-        .map(drop)
         .map_err(|e| e.to_string())?;
     let (bound, server) = serve_orchestrator_http(orchestrator.clone(), bind, auth)
         .await

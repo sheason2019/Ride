@@ -1,42 +1,8 @@
-/// How a daemon runs. Plain data: `Default` is the resident machine daemon;
-/// override what differs with struct-update syntax.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct WorkspaceOpenInit {
-    pub config: DaemonConfig,
-    /// The host directory behind this bundle's `/bundle` mount.
-    pub bundle_host_dir: std::path::PathBuf,
-    pub machine_code: String,
-    pub host_os: String,
-    pub host_arch: String,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct DaemonConfig {
-    /// The workspace's own config, passed through to the workspace this
-    /// daemon serves.
-    pub config: crate::workspace::RideConfig,
-    /// The address to listen on; `0.0.0.0` serves every interface.
-    pub bind: std::net::IpAddr,
-    /// The port to listen on; 0 asks the OS for one.
-    pub port: u16,
-    /// The daemon's home, where `config.json` lives. Carried, not re-derived.
-    #[serde(default)]
-    pub home: std::path::PathBuf,
-}
-
-impl Default for DaemonConfig {
-    fn default() -> Self {
-        Self {
-            config: crate::workspace::RideConfig::default(),
-            bind: std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
-            port: crate::platform::paths::DEFAULT_PORT,
-            home: std::path::PathBuf::new(),
-        }
-    }
-}
-
-/// The daemon home whose `config.json` this workspace reads and writes, as
-/// the host carried it at `workspace.open`.
+/// `<home>/config.json` as the guest sees it, under the `host_fs` mount.
+///
+/// An unparameterised `init()` learns its home from `RIDE_HOME`, which the
+/// kernel injects for a bundle granted `host_fs`. A client grants no such
+/// permission and never reads a config.
 static CONFIG_HOME: std::sync::RwLock<Option<std::path::PathBuf>> = std::sync::RwLock::new(None);
 
 pub(crate) fn set_config_home(home: std::path::PathBuf) {
@@ -44,8 +10,8 @@ pub(crate) fn set_config_home(home: std::path::PathBuf) {
 }
 
 /// The home this instance serves, for a caller that has to look at a path
-/// beside `config.json` — an installed engine, an agent's snapshot. `None`
-/// before `workspace.open` and for a client, which serves no home at all.
+/// beside `config.json` — an agent's snapshot. `None` before `init` and for a
+/// client, which serves no home at all.
 pub fn config_home() -> Option<std::path::PathBuf> {
     CONFIG_HOME
         .read()
@@ -64,10 +30,18 @@ fn config_file() -> Result<std::path::PathBuf, String> {
 }
 
 /// Reads the workspace's config from `<ride_home>/config.json` over `host_fs`.
-/// The file is the config itself plus the daemon's `remote_secret`; the secret
-/// is the kernel's to admit at startup and is left out of what the workspace reads.
+/// A missing file is the first boot: write an empty config and read it back.
+/// A present but broken file is an error — it is the swap's health probe, so
+/// an instance that cannot read the config must not mount.
 pub async fn load_config() -> Result<crate::workspace::RideConfig, String> {
-    let raw = std::fs::read_to_string(config_file()?).map_err(|err| err.to_string())?;
+    let path = config_file()?;
+    if !std::path::Path::new(&path).exists() {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+        }
+        std::fs::write(&path, "{\n  \"providers\": {}\n}\n").map_err(|err| err.to_string())?;
+    }
+    let raw = std::fs::read_to_string(&path).map_err(|err| err.to_string())?;
     let stripped = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
     let mut value: serde_json::Value =
         serde_json::from_str(stripped).map_err(|err| err.to_string())?;
@@ -141,26 +115,19 @@ impl SettingsFile {
     }
 }
 
-/// Where the host paths this instance was opened with are kept, so a hot
-/// swap's replacement instance reads them back instead of guessing them
-/// from its own mount.
-const HOST_PATHS_FILE: &str = "/bundle/.host-paths.json";
+/// The connection id this instance last booted under, persisted in the
+/// private sandbox. The kernel gives every orchestrator a fresh `connect_id`;
+/// a changed one means a new process cold-booted and must recover the runs a
+/// dead daemon left busy, while an unchanged one means a hot swap over a
+/// still-serving predecessor, whose runs must be left alone.
+const BOOT_ID_FILE: &str = "/bundle/.boot-id";
 
-/// The host-side paths a `workspace.open` carried in: persisted at first
-/// open, reloaded on every later `init()`.
-#[derive(serde::Serialize, serde::Deserialize)]
-pub(crate) struct HostPaths {
-    pub home: std::path::PathBuf,
-    pub bundle_host_dir: std::path::PathBuf,
-}
-
-pub(crate) fn save_host_paths(paths: &HostPaths) -> Result<(), String> {
-    let body = serde_json::to_string(paths).map_err(|err| err.to_string())?;
-    std::fs::write(HOST_PATHS_FILE, body).map_err(|err| err.to_string())
-}
-
-pub(crate) fn load_host_paths() -> Result<HostPaths, String> {
-    let raw = std::fs::read_to_string(HOST_PATHS_FILE)
-        .map_err(|err| format!("read {HOST_PATHS_FILE}: {err}"))?;
-    serde_json::from_str(&raw).map_err(|err| format!("parse {HOST_PATHS_FILE}: {err}"))
+/// Whether this `init` is a cold boot: true when the connect id differs from
+/// the one the last instance recorded (or nothing was recorded yet).
+pub(crate) fn is_cold_boot(connect_id: &str) -> bool {
+    let path = std::path::Path::new(BOOT_ID_FILE);
+    let previous = std::fs::read_to_string(path).ok();
+    let cold = previous.as_deref() != Some(connect_id);
+    let _ = std::fs::write(path, connect_id);
+    cold
 }

@@ -5,7 +5,7 @@
 //!
 //! * the client slices (`ride-std::client::*`) — the domain calls a client
 //!   makes, served off the workspace's own state;
-//! * the core slices (`ride-std::core::workspace-open`, `prompt-ingest`,
+//! * the core slices (`prompt-ingest`,
 //!   `turn-prepare`) — the daemon's open and the loop's onion;
 //! * `ride-std::workspace::agent-event` — a stateless run's streamed events,
 //!   folded into the conversation as they arrive;

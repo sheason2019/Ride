@@ -33,9 +33,6 @@ pub async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String> {
         // The client domain slices live in the client module
         // (`ride_std_client.wasm`); a frame on one of their channels never
         // lands here.
-        "ride-std::core::workspace-open" => call(request, crate::onion::core_workspace_open)
-            .await
-            .map(Some),
         "ride-std::core::prompt-ingest" => call(request, crate::onion::core_prompt_ingest)
             .await
             .map(Some),

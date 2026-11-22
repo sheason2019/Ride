@@ -6,8 +6,6 @@
 //!
 //! * the client slices (`ride-std::client::{session,slash,chat,agents,
 //!   settings}`) — the domain calls a screen makes;
-//! * `ride-std::core::workspace-open` — the copy's open, answered by the
-//!   workspace the daemon serves;
 //! * the network channels (`models`, `agents`, `agent-events`, `rpc`,
 //!   `link-up`, `link-gone`, `link-error`) — the streams the session reads.
 //!

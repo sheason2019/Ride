@@ -31,9 +31,9 @@ use tokio::sync::mpsc::UnboundedSender;
 use wasmtime::component::{ComponentExportIndex, Resource};
 
 pub use bindings::ride::kernel::{process, sys};
-pub(crate) use host::ChannelConsumer;
 pub use host::HostState;
 pub use host::bindings::ride::kernel::types::BusError;
+pub use host::pipe_stream;
 pub(crate) use host::wasm_executor;
 pub use host::{WasmModule, WasmRuntime, bindings};
 

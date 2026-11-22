@@ -25,7 +25,7 @@ pub use runtime::WasmRuntime;
 use std::pin::Pin;
 use std::sync::atomic::AtomicBool;
 use std::task::{Context, Poll};
-pub(crate) use stream::ChannelConsumer;
+pub use stream::pipe_stream;
 pub(crate) use stream::{TypedProducer, typed_internal};
 use wasmtime::component::{
     Accessor, Component, Destination, HasSelf, Instance, Linker, ResourceTable, Source,
@@ -279,6 +279,16 @@ impl HostState {
         let guest_tmp = format!("/host{}", host_tmp.display());
         builder.env("TMPDIR", &guest_tmp);
         if bundle_ctx.allows(DangerousPermission::HostFs) {
+            // A bundle with the host filesystem may run the workspace: tell
+            // it where its home and private sandbox are, so an unparameterised
+            // `init()` can open the workspace from disk without a workspace-
+            // open channel carrying those paths in. They are host paths; the
+            // guest maps them through its `/host` mount itself.
+            builder.env("RIDE_HOME", bundle_ctx.paths.root().display().to_string());
+            builder.env(
+                "RIDE_BUNDLE_HOST_DIR",
+                bundle_ctx.sandbox_dir.display().to_string(),
+            );
             #[cfg(unix)]
             {
                 let _ = builder.preopened_dir("/", "/host", FsPerms::ReadWrite);
@@ -396,10 +406,9 @@ impl<T: 'static> bindings::ride::kernel::process::HostWithStore<T> for HasSelf<H
         }
         let stdin = match stdin {
             None => None,
-            Some(reader) => Some(
-                crate::std_bindings::pipe_stream(accessor, reader)
-                    .map_err(|err| typed_internal(err.to_string()))?,
-            ),
+            Some(reader) => {
+                Some(pipe_stream(accessor, reader).map_err(|err| typed_internal(err.to_string()))?)
+            }
         };
         let stream = crate::host::spawn_process(req, stdin)
             .map_err(|err| typed_internal(err.to_string()))?;

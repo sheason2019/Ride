@@ -10,11 +10,10 @@ use std::fs::File;
 use std::net::SocketAddr;
 use std::path::Path;
 
-use super::daemon::{DaemonConfig, DaemonError, engine_state};
+use super::daemon::{DaemonConfig, DaemonError};
 use super::lock::{acquire_exclusive_lock, is_file_locked};
 use super::{
-    DEFAULT_PORT, HostedWasmServer, RidePaths, host_machine_code, local_url, ride_std_engine,
-    serve_daemon_with_auth,
+    DEFAULT_PORT, HostedWasmServer, RidePaths, local_url, ride_std_engine, serve_daemon_with_auth,
 };
 use crate::wasm::Orchestrator;
 
@@ -40,6 +39,10 @@ impl Daemon {
         std::fs::create_dir_all(paths.root())?;
 
         let engine = ride_std_engine(Some(paths.root())).map_err(DaemonError::Wasm)?;
+        let identity = crate::wasm::EngineIdentity {
+            source: engine.source.to_string(),
+            path: engine.path.clone(),
+        };
         let modules = engine.modules();
         let addr = SocketAddr::new(config.bind, config.port);
         // The secret travels beside the context, not inside it: this boot
@@ -48,20 +51,8 @@ impl Daemon {
         // handed a config with nothing to strip. Taken out of the config the
         // caller gave us rather than cloned: nothing below reads it again.
         let remote_secret = config.remote_secret.take();
-        let init = crate::std_bindings::WorkspaceOpenContext {
-            // Which engine this process runs, told to the guest so it can be
-            // asked: the guest cannot read its own component, and "which
-            // version am I" has to be answerable from outside.
-            state: engine_state(engine),
-            config_json: serde_json::to_string(&config)
-                .map_err(|e| DaemonError::Wasm(e.to_string()))?,
-            bundle_host_dir: String::new(),
-            machine_code: host_machine_code(),
-            host_os: std::env::consts::OS.to_string(),
-            host_arch: std::env::consts::ARCH.to_string(),
-        };
 
-        let server = serve_daemon_with_auth(modules, init, addr, &paths, remote_secret)
+        let server = serve_daemon_with_auth(modules, addr, &paths, remote_secret, Some(identity))
             .await
             .map_err(|err| {
                 if err.starts_with("bind ") {

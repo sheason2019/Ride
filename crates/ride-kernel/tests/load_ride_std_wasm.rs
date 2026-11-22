@@ -377,7 +377,7 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         manifest
             .listens
             .iter()
-            .any(|route| route == "ride-std::core::workspace-open")
+            .any(|route| route == "ride-std::core::prompt-ingest")
     );
     assert!(
         manifest

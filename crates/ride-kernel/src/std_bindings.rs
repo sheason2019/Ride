@@ -1,9 +1,9 @@
 //! Host-side bindings for the `ride:std` KOA context slices exported by
 //! `ride_std.wasm`.
 
-use crate::wasm::{Bus, BusError, ChannelConsumer, HostState};
+use crate::wasm::{Bus, BusError, HostState, pipe_stream};
 use futures::future::BoxFuture;
-use futures::stream::{self, BoxStream, StreamExt};
+use futures::stream::{BoxStream, StreamExt};
 use std::any::Any;
 use wasmtime::component::{Accessor, Instance};
 
@@ -88,21 +88,4 @@ fn call_typed<T>(result: wasmtime::Result<Result<T, BusError>>) -> Result<T, Bus
         Ok(Err(err)) => Err(err),
         Err(err) => Err(BusError::trapped("ride-std-client", err.to_string())),
     }
-}
-
-pub(crate) fn pipe_stream<
-    T: wasmtime::component::Lift + Send + Sync + 'static,
-    S: 'static,
-    D: wasmtime::component::HasData + ?Sized,
->(
-    acc: &Accessor<S, D>,
-    reader: wasmtime::component::StreamReader<T>,
-) -> Result<BoxStream<'static, T>, BusError> {
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    acc.with(|mut access| reader.pipe(&mut access, ChannelConsumer { tx }))
-        .map_err(|err| BusError::internal(err.to_string()))?;
-    Ok(stream::unfold(rx, |mut rx| async move {
-        rx.recv().await.map(|item| (item, rx))
-    })
-    .boxed())
 }

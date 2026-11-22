@@ -71,7 +71,6 @@
         "rpc",
         "link-gone",
         "link-error",
-        "ride-std::core::workspace-open",
         "ride-std::core::prompt-ingest",
         "ride-std::core::turn-prepare",
         "ride-std::core::tool-catalog",

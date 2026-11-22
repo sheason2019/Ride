@@ -7,6 +7,7 @@
 //! the item type.
 
 use super::*;
+use futures::StreamExt;
 
 pub(crate) fn typed_internal(message: impl Into<String>) -> TypedBusError {
     TypedBusError {
@@ -56,7 +57,6 @@ impl<D, T: Send + Sync + Unpin + 'static> StreamProducer<D> for TypedProducer<T>
 pub(crate) struct ChannelConsumer<T> {
     pub(crate) tx: UnboundedSender<T>,
 }
-
 impl<T: wasmtime::component::Lift + Send + Sync + 'static, S> StreamConsumer<S>
     for ChannelConsumer<T>
 {
@@ -79,4 +79,25 @@ impl<T: wasmtime::component::Lift + Send + Sync + 'static, S> StreamConsumer<S>
         }
         Poll::Ready(Ok(StreamResult::Completed))
     }
+}
+
+/// Pumps a guest stream into an owned Rust stream. The kernel's own typed
+/// calls and the native bindings that read a client's watch events both need
+/// this, so it lives with the stream plumbing rather than with either world's
+/// bindings.
+pub fn pipe_stream<
+    T: wasmtime::component::Lift + Send + Sync + 'static,
+    S: 'static,
+    D: wasmtime::component::HasData + ?Sized,
+>(
+    acc: &Accessor<S, D>,
+    reader: StreamReader<T>,
+) -> Result<BoxStream<'static, T>, TypedBusError> {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    acc.with(|mut access| reader.pipe(&mut access, ChannelConsumer { tx }))
+        .map_err(|err| typed_internal(err.to_string()))?;
+    Ok(futures::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
+    })
+    .boxed())
 }

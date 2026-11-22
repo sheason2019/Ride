@@ -217,6 +217,22 @@ impl Bus {
             .collect()
     }
 
+    /// Runs every mounted module's `init` hook after a cold boot. The
+    /// synchronous mount does not run hooks, so this is where a freshly booted
+    /// daemon lets each module open what it serves — the same hook a swap
+    /// runs as its health probe. An error refuses the boot.
+    pub async fn init_all(&self) -> Result<(), String> {
+        for module in self.running_modules() {
+            if let Some(Err(err)) = module.init(self).await {
+                return Err(format!(
+                    "module `{}` init failed: {err}",
+                    module.manifest().name
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Put `module` on the table without running its `init` hook, at
     /// `placement`. This is the synchronous mount, and the kernel boot is its
     /// only caller: a boot never ran a guest's `init` before, and the client

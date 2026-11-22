@@ -12,7 +12,6 @@ use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use super::engine::Engine;
 use super::{DEFAULT_PORT, RidePaths};
 use crate::wasm::BusError;
 
@@ -126,34 +125,4 @@ impl From<DaemonError> for BusError {
             DaemonError::Io(source) => BusError::new("daemon_io", source.to_string()),
         }
     }
-}
-
-/// The engine identity carried in an open context's `state` bag, when the
-/// caller put one there.
-pub(super) fn engine_identity_from_state(
-    state: &[(String, String)],
-) -> Option<crate::wasm::EngineIdentity> {
-    let read = |key: &str| {
-        state
-            .iter()
-            .find(|(name, _)| name == key)
-            .map(|(_, value)| value.clone())
-    };
-    // The source is what makes an identity: a kernel too old to name one, or a
-    // caller that filled no state, leaves it out. Path is optional detail.
-    Some(crate::wasm::EngineIdentity {
-        source: read("engine.source")?,
-        path: read("engine.path").unwrap_or_default(),
-    })
-}
-
-/// The `(key, value)` pairs that name the engine in the open context, for
-/// `engine_identity_from_state` to read back on the far side of the guest
-/// boundary. Kept as strings on purpose: the bag is a list of string pairs,
-/// and a typed channel would make every future field a WIT contract change.
-pub(super) fn engine_state(engine: &Engine) -> Vec<(String, String)> {
-    vec![
-        ("engine.source".to_string(), engine.source.to_string()),
-        ("engine.path".to_string(), engine.path.clone()),
-    ]
 }
