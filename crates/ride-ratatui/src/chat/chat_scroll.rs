@@ -109,7 +109,7 @@ mod tests {
     use super::*;
     use crate::chat::history_list::HistoryList;
     use crate::chat::history_list::{Rows, fixtures};
-    use ride_kernel::ReplicaHandle;
+    use ride_std_types::ReplicaHandle;
     use serde_json::Value;
 
     fn msg(id: u128, text: &str) -> Value {

@@ -1,4 +1,4 @@
-use ride_kernel::view::AgentView;
+use ride_std_types::view::AgentView;
 
 /// The current conversation, with its listing metadata kept in its own type.
 #[derive(Debug, Clone, PartialEq)]

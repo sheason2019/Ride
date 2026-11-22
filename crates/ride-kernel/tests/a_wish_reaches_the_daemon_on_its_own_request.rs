@@ -20,7 +20,8 @@ use axum::extract::State;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
-use ride_kernel::{Daemon, DaemonClient, DaemonConfig, RidePaths};
+use ride_kernel::{Daemon, DaemonConfig, RidePaths};
+use ride_std_types::DaemonClient;
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
@@ -187,24 +188,24 @@ fn client_records(client: &DaemonClient, agent_id: &str) -> Value {
         (0..replica.row_len())
             .filter_map(|index| replica.prompt_at(index))
             .map(|row| match row.role {
-                ride_kernel::view::PromptRole::Notice
+                ride_std_types::view::PromptRole::Notice
                     if row.parts.iter().any(|part| {
                         matches!(
                             part,
-                            ride_kernel::view::ChatPart::Notice(
-                                ride_kernel::view::NoticePart::Interrupted
+                            ride_std_types::view::ChatPart::Notice(
+                                ride_std_types::view::NoticePart::Interrupted
                             )
                         )
                     }) =>
                 {
                     json!({ "prompt": { "kind": "notice", "notice": "interrupted" } })
                 }
-                ride_kernel::view::PromptRole::Assistant => {
+                ride_std_types::view::PromptRole::Assistant => {
                     let content: Vec<Value> = row
                         .parts
                         .iter()
                         .filter_map(|part| match part {
-                            ride_kernel::view::ChatPart::Content(c) => {
+                            ride_std_types::view::ChatPart::Content(c) => {
                                 Some(json!({ "type": "text", "text": c.text }))
                             }
                             _ => None,

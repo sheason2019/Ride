@@ -3,7 +3,7 @@ use crossterm::event::{KeyCode, KeyEvent};
 use std::cell::Cell;
 
 use ratatui::text::Line;
-use ride_kernel::view::AgentView;
+use ride_std_types::view::AgentView;
 
 use ratatui::Frame;
 use ratatui::layout::Rect;

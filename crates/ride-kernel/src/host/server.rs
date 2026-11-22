@@ -57,25 +57,22 @@ impl Drop for HostedWasmServer {
 /// stripped from what the guest is handed. [`Daemon::new`] already knows both
 /// and goes straight to [`serve_daemon_with_auth`], which is why this entry
 /// point (the one every integration test uses) parses them back out.
-/// The engine identity carried in a state bag, when the caller put one
-/// there. A boot through `Daemon::new` names its engine; a test that boots
-/// directly may name one too. Empty means the instance names no engine.
-fn engine_identity_from_state(state: &[(String, String)]) -> Option<crate::wasm::EngineIdentity> {
-    let read = |key: &str| {
-        state
-            .iter()
-            .find(|(name, _)| name == key)
-            .map(|(_, value)| value.clone())
-    };
-    Some(crate::wasm::EngineIdentity {
-        source: read("engine.source")?,
-        path: read("engine.path").unwrap_or_default(),
-    })
+/// What a direct boot needs: a state bag naming the engine, the daemon config
+/// JSON (home, bind, secret, workspace config), and the sandbox path. A test
+/// constructs this to boot a daemon without going through `Daemon::new`.
+#[derive(Clone)]
+pub struct DaemonInit {
+    pub state: Vec<(String, String)>,
+    pub config_json: String,
+    pub bundle_host_dir: String,
+    pub machine_code: String,
+    pub host_os: String,
+    pub host_arch: String,
 }
 
 pub async fn serve_wasm_daemon(
     modules: &HashMap<String, Vec<u8>>,
-    init: crate::std_bindings::WorkspaceOpenContext,
+    init: DaemonInit,
     bind: SocketAddr,
 ) -> Result<HostedWasmServer, String> {
     let config: Value =
@@ -85,7 +82,6 @@ pub async fn serve_wasm_daemon(
         .map(PathBuf::from)
         .unwrap_or_else(|| RidePaths::default().root().to_path_buf());
     let remote_secret = config["remote_secret"].as_str().map(str::to_string);
-    let engine = engine_identity_from_state(&init.state);
     // The guest no longer receives its config over a channel: it reads
     // `<home>/config.json`. A test that boots directly names the config in
     // this envelope, so write it to the file the guest will open. A daemon
@@ -109,7 +105,7 @@ pub async fn serve_wasm_daemon(
         }
         std::fs::write(&config_file, body).map_err(|err| err.to_string())?;
     }
-    serve_daemon_with_auth(modules, bind, &RidePaths::new(home), remote_secret, engine).await
+    serve_daemon_with_auth(modules, bind, &RidePaths::new(home), remote_secret).await
 }
 
 /// The boot both entry points end in: the home and the secret are settled,
@@ -121,11 +117,10 @@ pub(crate) async fn serve_daemon_with_auth(
     bind: SocketAddr,
     paths: &RidePaths,
     remote_secret: Option<String>,
-    engine: Option<crate::wasm::EngineIdentity>,
 ) -> Result<HostedWasmServer, String> {
     let auth = AuthGate::open(paths).map_err(|err| err.to_string())?;
     auth.admit(remote_secret).map_err(|err| err.to_string())?;
-    let orchestrator = boot_wasm_orchestrator(modules, paths, engine)?;
+    let orchestrator = boot_wasm_orchestrator(modules, paths)?;
     orchestrator
         .bus()
         .init_all()
@@ -150,10 +145,10 @@ pub(crate) fn global_wasm_runtime() -> Result<&'static WasmRuntime, String> {
         .map_err(Clone::clone)
 }
 
-const RIDE_STD_BUNDLE: &str = include_str!("../../../ride-std/bundle.json");
+const KERNEL_BUNDLE_MANIFEST: &str = include_str!("../../wit/kernel-bundle.json");
 
-pub(crate) fn ride_std_bundle() -> Result<BundleManifest, String> {
-    BundleManifest::parse(RIDE_STD_BUNDLE)
+pub(crate) fn kernel_bundle_manifest() -> Result<BundleManifest, String> {
+    BundleManifest::parse(KERNEL_BUNDLE_MANIFEST)
 }
 
 /// The bytes of the file `module` names, out of what the boot was handed.
@@ -185,18 +180,14 @@ pub(crate) fn slice_for<'a>(
 pub fn boot_wasm_orchestrator(
     modules: &HashMap<String, Vec<u8>>,
     paths: &RidePaths,
-    engine: Option<crate::wasm::EngineIdentity>,
 ) -> Result<Orchestrator, String> {
-    let manifest = ride_std_bundle()?;
-    let mut context = BundleContext::new(
+    let manifest = kernel_bundle_manifest()?;
+    let context = BundleContext::new(
         manifest.name.clone(),
         paths.bundle_sandbox(&manifest.name),
         manifest.permissions.clone(),
     )
     .with_paths((*paths).clone());
-    if let Some(engine) = engine {
-        context = context.with_engine(engine);
-    }
     let wasm = global_wasm_runtime()?;
     let loader = Arc::new(crate::bundle::ModuleLoader::new(
         crate::bundle::LoaderContext::new(wasm.clone(), paths.clone(), ModuleTarget::Kernel),
@@ -226,7 +217,7 @@ pub fn boot_client_orchestrator(
     allow_takeover: bool,
     remote_url: Option<String>,
 ) -> Result<Orchestrator, String> {
-    let manifest = ride_std_bundle()?;
+    let manifest = kernel_bundle_manifest()?;
     let context = BundleContext::new(
         manifest.name.clone(),
         paths.bundle_sandbox(&manifest.name),

@@ -13,7 +13,7 @@ use std::path::Path;
 use super::daemon::{DaemonConfig, DaemonError};
 use super::lock::{acquire_exclusive_lock, is_file_locked};
 use super::{
-    DEFAULT_PORT, HostedWasmServer, RidePaths, local_url, ride_std_engine, serve_daemon_with_auth,
+    DEFAULT_PORT, HostedWasmServer, RidePaths, bundle_engine, local_url, serve_daemon_with_auth,
 };
 use crate::wasm::Orchestrator;
 
@@ -38,21 +38,36 @@ impl Daemon {
         let claim = Self::acquire_claim(&paths)?;
         std::fs::create_dir_all(paths.root())?;
 
-        let engine = ride_std_engine(Some(paths.root())).map_err(DaemonError::Wasm)?;
-        let identity = crate::wasm::EngineIdentity {
-            source: engine.source.to_string(),
-            path: engine.path.clone(),
-        };
+        let engine = bundle_engine(Some(paths.root())).map_err(DaemonError::Wasm)?;
         let modules = engine.modules();
         let addr = SocketAddr::new(config.bind, config.port);
-        // The secret travels beside the context, not inside it: this boot
-        // knows the gate's secret already, so it never has to be written into
-        // `config_json` for the boot to parse back out — and so the guest is
-        // handed a config with nothing to strip. Taken out of the config the
-        // caller gave us rather than cloned: nothing below reads it again.
+        // The guest opens its workspace from `<home>/config.json` in its
+        // unparameterised `init()`. Write the config this boot was given there
+        // first, keeping the kernel's secret out of what the guest reads, and
+        // take the secret for the gate itself.
         let remote_secret = config.remote_secret.take();
+        let config_file = paths.root().join("config.json");
+        if !config_file.exists() || !config.config.is_null() {
+            if let Some(parent) = config_file.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut body = serde_json::to_string_pretty(&config.config)
+                .map_err(|err| DaemonError::Wasm(err.to_string()))?;
+            if let Some(secret) = &remote_secret {
+                let mut value = config.config.clone();
+                if let Some(object) = value.as_object_mut() {
+                    object.insert(
+                        "remote_secret".into(),
+                        serde_json::Value::String(secret.clone()),
+                    );
+                }
+                body = serde_json::to_string_pretty(&value)
+                    .map_err(|err| DaemonError::Wasm(err.to_string()))?;
+            }
+            std::fs::write(&config_file, body)?;
+        }
 
-        let server = serve_daemon_with_auth(modules, addr, &paths, remote_secret, Some(identity))
+        let server = serve_daemon_with_auth(modules, addr, &paths, remote_secret)
             .await
             .map_err(|err| {
                 if err.starts_with("bind ") {

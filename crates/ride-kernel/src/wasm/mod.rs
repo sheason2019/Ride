@@ -34,7 +34,7 @@ pub use bindings::ride::kernel::{process, sys};
 pub use host::HostState;
 pub use host::bindings::ride::kernel::types::BusError;
 pub use host::pipe_stream;
-pub(crate) use host::wasm_executor;
+pub use host::wasm_executor;
 pub use host::{WasmModule, WasmRuntime, bindings};
 
 /// One strongly-typed call executed inside a module's concurrent store.
@@ -131,14 +131,6 @@ pub trait BusModule: Send + Sync + 'static {
     fn manifest(&self) -> ModuleManifest;
 
     /// Which engine this instance is, when the module is the daemon's own
-    /// engine: the identity the host prepared it with, carried per instance
-    /// because a swap replaces the engine while the outgoing one drains.
-    /// `None` for every other module — wasm actors answer through their
-    /// bundle context, plain Rust modules are not an engine at all.
-    fn engine_identity(&self) -> Option<EngineIdentity> {
-        None
-    }
-
     fn permissions(&self) -> BundlePermissions {
         BundlePermissions::default()
     }
@@ -201,8 +193,8 @@ pub(crate) use bus::place;
 pub use bus::{Bus, Orchestrator, Placement};
 pub(crate) use manifest::validate_module_patterns;
 pub use manifest::{
-    BundleContext, BundleManifest, BundlePermissions, DangerousPermission, EngineIdentity,
-    ModuleManifest, ModulePhase, ModuleTarget, wit_interface_matches,
+    BundleContext, BundleManifest, BundlePermissions, DangerousPermission, ModuleManifest,
+    ModulePhase, ModuleTarget, wit_interface_matches,
 };
 pub(crate) use network::NetworkHub;
 pub use network::{

@@ -15,7 +15,8 @@ use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
-use ride_kernel::{KernelClient, RidePaths};
+use ride_kernel::RidePaths;
+use ride_std_types::KernelClient;
 use serde_json::Value;
 
 #[derive(Debug, Args)]

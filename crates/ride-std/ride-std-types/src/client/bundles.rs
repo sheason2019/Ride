@@ -13,10 +13,10 @@
 //! prints `serde_json::Value`, which is exactly what the daemon said, which
 //! is exactly what a user needs when a bundle refuses to start.
 
-use crate::BusError;
-use crate::auth::SESSION_COOKIE;
-use crate::bundle::valid_bundle_name;
 use crate::client::KernelClient;
+use ride_kernel::BusError;
+use ride_kernel::auth::SESSION_COOKIE;
+use ride_kernel::bundle::valid_bundle_name;
 
 impl KernelClient {
     /// One request to the daemon this client is attached to.

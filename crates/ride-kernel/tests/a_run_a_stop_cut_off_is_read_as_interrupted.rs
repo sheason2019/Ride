@@ -21,8 +21,9 @@ use axum::extract::State;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
-use ride_kernel::view::AgentView;
-use ride_kernel::{Daemon, DaemonClient, DaemonConfig, RidePaths};
+use ride_kernel::{Daemon, DaemonConfig, RidePaths};
+use ride_std_types::DaemonClient;
+use ride_std_types::view::AgentView;
 use serde_json::json;
 
 mod common;

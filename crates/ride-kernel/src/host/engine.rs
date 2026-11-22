@@ -12,17 +12,14 @@
 //! would go on running the copy it was built with. The embedded copy is the
 //! fallback — a shipped binary must still start on a machine that never
 //! installed one, and deleting `bundles/ride-std/` is the way back to it.
-//! `RIDE_STD_WASM_DIR` (or, for a one-file bundle, `RIDE_STD_WASM`)
+//! `RIDE_BUNDLE_DIR` (or, for a one-file bundle, `RIDE_BUNDLE_FILE`)
 //! outranks both: it names an exact location, which is what a developer
 //! measuring a fresh build means, so it is not a guess to be overruled.
 
 use std::collections::HashMap;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use super::{RidePaths, ride_std_bundle};
-
-include!(concat!(env!("OUT_DIR"), "/embedded_std.rs"));
+use super::{RidePaths, kernel_bundle_manifest};
 
 /// An engine and where it came from: what a boot has to know to say which
 /// one it is running, not just what bytes it handed the runtime.
@@ -50,7 +47,7 @@ impl Engine {
 /// The wasm files `crates/ride-std/bundle.json` declares, deduplicated, in
 /// declared order.
 pub(crate) fn declared_wasm_files() -> Vec<String> {
-    let manifest = ride_std_bundle().expect("the embedded bundle.json parses");
+    let manifest = kernel_bundle_manifest().expect("the embedded bundle.json parses");
     let mut names: Vec<String> = Vec::new();
     for name in manifest
         .modules
@@ -64,34 +61,7 @@ pub(crate) fn declared_wasm_files() -> Vec<String> {
     names
 }
 
-/// The engine's primary artifact: the wasm of the module that IS the
-/// daemon's engine (`ride-std`), not the first declared file — a bundle may
-/// declare helper modules before it.
-pub(crate) fn primary_wasm_file() -> String {
-    let manifest = ride_std_bundle().expect("the embedded bundle.json parses");
-    manifest
-        .modules
-        .iter()
-        .find(|module| module.name == crate::bundle::RIDE_STD_MODULE_NAME)
-        .and_then(|module| module.wasm.clone())
-        .or_else(|| declared_wasm_files().into_iter().next())
-        .unwrap_or_default()
-}
-
-/// Where an engine someone installed into `home` lives, when it is complete.
-/// It is the same `code/` directory every installed bundle unpacks into — an
-/// engine is an ordinary code bundle — so installing one writes the files
-/// this reads. Every declared file has to be there for `installed` to hit:
-/// a half-written engine is not one this boot can run.
-///
-/// `pub(crate)` because `/api/version` checks it too: the running source and
-/// these files are the two halves of "did my install take".
-pub(crate) fn installed_ride_std_dir(home: &Path) -> Option<PathBuf> {
-    let dir = home.join("bundles/ride-std/code");
-    holds_every_declared_file(&dir).then_some(dir)
-}
-
-/// Whether `dir` holds every declared wasm file.
+/// Whether `dir` holds every wasm file the bundle declares.
 fn holds_every_declared_file(dir: &Path) -> bool {
     declared_wasm_files()
         .iter()
@@ -103,7 +73,7 @@ pub fn find_engine(home: Option<&Path>) -> Result<Engine, String> {
     // An explicit directory is authoritative, like the single file was: a
     // location missing a declared file is a typo or a stale build, and
     // quietly running the next-best engine would hide exactly that.
-    if let Some(dir) = std::env::var_os("RIDE_STD_WASM_DIR") {
+    if let Some(dir) = std::env::var_os("RIDE_BUNDLE_DIR") {
         let dir = PathBuf::from(dir);
         let missing: Vec<String> = declared_wasm_files()
             .into_iter()
@@ -111,7 +81,7 @@ pub fn find_engine(home: Option<&Path>) -> Result<Engine, String> {
             .collect();
         if !missing.is_empty() {
             return Err(format!(
-                "RIDE_STD_WASM_DIR names {}, which is missing the declared {missing:?}",
+                "RIDE_BUNDLE_DIR names {}, which is missing the declared {missing:?}",
                 dir.display()
             ));
         }
@@ -120,16 +90,16 @@ pub fn find_engine(home: Option<&Path>) -> Result<Engine, String> {
     let names = declared_wasm_files();
     // The single-file override only describes a bundle whose modules share
     // one component; with more, the name cannot say which is which.
-    if let Some(explicit) = std::env::var_os("RIDE_STD_WASM") {
+    if let Some(explicit) = std::env::var_os("RIDE_BUNDLE_FILE") {
         if names.len() > 1 {
             return Err(format!(
-                "RIDE_STD_WASM names one file, but bundle.json declares {names:?}: \
-                 set RIDE_STD_WASM_DIR instead"
+                "RIDE_BUNDLE_FILE names one file, but bundle.json declares {names:?}: \
+                 set RIDE_BUNDLE_DIR instead"
             ));
         }
         let path = PathBuf::from(explicit);
         let bytes = std::fs::read(&path)
-            .map_err(|err| format!("RIDE_STD_WASM names {}: {err}", path.display()))?;
+            .map_err(|err| format!("RIDE_BUNDLE_FILE names {}: {err}", path.display()))?;
         let mut modules = HashMap::new();
         modules.insert(names[0].clone(), bytes);
         return Ok(Engine {
@@ -143,14 +113,10 @@ pub fn find_engine(home: Option<&Path>) -> Result<Engine, String> {
             return engine_from_dir(&dir, source);
         }
     }
-    // `build.rs` embeds every declared file or fails the build, so the copy
-    // this process carries is always complete: there is no empty fallback to
-    // guard against.
-    Ok(Engine {
-        modules: embedded_modules(),
-        source: "embedded",
-        path: String::new(),
-    })
+    Err(String::from(
+        "no engine found: install a bundle into <home>/bundles/*/code, \
+         or set RIDE_BUNDLE_DIR to a directory holding every declared wasm"
+    ))
 }
 
 /// Read an engine out of a directory that holds every declared file. The
@@ -164,10 +130,11 @@ fn engine_from_dir(dir: &Path, source: &'static str) -> Result<Engine, String> {
         let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
         modules.insert(name.clone(), bytes);
     }
-    // The primary artifact, exactly as `/api/version` reports the installed
-    // one: `running.path` and `installed.path` name the same file or `ride
-    // doctor` compares two different ones and calls a good install broken.
-    let path = dir.join(primary_wasm_file());
+    // The first declared artifact names the engine's path.
+    let path = names
+        .first()
+        .map(|name| dir.join(name))
+        .unwrap_or_else(|| dir.to_path_buf());
     Ok(Engine {
         modules,
         source,
@@ -189,7 +156,16 @@ fn engine_dirs(home: Option<&Path>) -> Vec<(PathBuf, &'static str)> {
     .into_iter()
     .flatten();
     for root in installed_roots {
-        dirs.push((root.join("bundles/ride-std/code"), "installed"));
+        // Any installed bundle may carry the engine: scan every bundle slot,
+        // not one privileged name.
+        if let Ok(entries) = std::fs::read_dir(root.join("bundles")) {
+            for entry in entries.flatten() {
+                let code = entry.path().join("code");
+                if code.is_dir() {
+                    dirs.push((code, "installed"));
+                }
+            }
+        }
     }
     if let Some(workspace_root) = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -207,28 +183,6 @@ fn engine_dirs(home: Option<&Path>) -> Vec<(PathBuf, &'static str)> {
     dirs
 }
 
-/// The components this build carries inside it, inflated: what a shipped
-/// binary runs, with no files to find beside it.
-fn embedded_modules() -> HashMap<String, Vec<u8>> {
-    static INFLATED: std::sync::OnceLock<HashMap<String, Vec<u8>>> = std::sync::OnceLock::new();
-    INFLATED
-        .get_or_init(|| {
-            embedded_std_modules()
-                .iter()
-                .map(|(name, gzipped)| ((*name).to_string(), inflate(gzipped)))
-                .collect()
-        })
-        .clone()
-}
-
-fn inflate(gzipped: &[u8]) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    flate2::read::GzDecoder::new(gzipped)
-        .read_to_end(&mut bytes)
-        .expect("the embedded component inflates");
-    bytes
-}
-
 /// Cached process-wide engine: the files, and which copy they are.
 ///
 /// The cache is what keeps several `Daemon` and `KernelClient` instances from
@@ -238,7 +192,7 @@ fn inflate(gzipped: &[u8]) -> Vec<u8> {
 /// intended shape — "install a new engine" means "put it where the next boot
 /// finds it", and a swap of the running one is the install surface's job, not
 /// the loader's.
-pub fn ride_std_engine(home: Option<&Path>) -> Result<&'static Engine, String> {
+pub fn bundle_engine(home: Option<&Path>) -> Result<&'static Engine, String> {
     static CACHED: std::sync::OnceLock<Result<Engine, String>> = std::sync::OnceLock::new();
     CACHED
         .get_or_init(|| find_engine(home))
@@ -248,6 +202,6 @@ pub fn ride_std_engine(home: Option<&Path>) -> Result<&'static Engine, String> {
 
 /// The cached engine's whole file map: what every boot on this process
 /// mounts from.
-pub fn ride_std_modules(home: Option<&Path>) -> Result<&'static HashMap<String, Vec<u8>>, String> {
-    ride_std_engine(home).map(Engine::modules)
+pub fn bundle_modules(home: Option<&Path>) -> Result<&'static HashMap<String, Vec<u8>>, String> {
+    bundle_engine(home).map(Engine::modules)
 }

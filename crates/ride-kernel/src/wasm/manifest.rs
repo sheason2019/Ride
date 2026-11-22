@@ -246,21 +246,6 @@ pub struct BundleContext {
     pub paths: crate::host::RidePaths,
     pub allow_embedded_takeover: bool,
     pub remote_url: Option<String>,
-    /// Which engine's bytes this instance was compiled from, when the bundle
-    /// is the daemon's own. Carried per instance rather than looked up again at
-    /// answer time: a swap puts a different engine on the table while the old
-    /// one is still draining, and a fresh disk read would tell both of them the
-    /// same thing. Empty for every other bundle.
-    pub engine: Option<EngineIdentity>,
-}
-
-/// Which engine an instance is, as the host knows it when it prepares one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EngineIdentity {
-    /// `installed`, `embedded`, or `override`.
-    pub source: String,
-    /// The file the bytes were read from, empty for the embedded copy.
-    pub path: String,
 }
 
 impl BundleContext {
@@ -277,13 +262,7 @@ impl BundleContext {
             paths: crate::host::RidePaths::default(),
             allow_embedded_takeover: false,
             remote_url: None,
-            engine: None,
         }
-    }
-
-    pub fn with_engine(mut self, engine: EngineIdentity) -> Self {
-        self.engine = Some(engine);
-        self
     }
 
     pub fn with_paths(mut self, paths: crate::host::RidePaths) -> Self {

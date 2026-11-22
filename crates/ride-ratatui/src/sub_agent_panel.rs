@@ -18,7 +18,7 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use ride_kernel::view::{AgentState, AgentView};
+use ride_std_types::view::{AgentState, AgentView};
 use std::collections::HashMap;
 use unicode_width::UnicodeWidthStr;
 

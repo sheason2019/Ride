@@ -5,10 +5,10 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
-use crate::Bus;
 use crate::client::block_on_here;
 use crate::std_bindings::{ChatAction, ChatContext, ChatOutput, PromptQuery};
 use crate::view::{ChatPart, PromptStatus, PromptView, ToolStatus};
+use ride_kernel::Bus;
 
 /// The per-agent row caches a live replica reads, shared with the watch task.
 pub(crate) type PromptCaches = Arc<Mutex<HashMap<String, Arc<Mutex<PromptCache>>>>>;

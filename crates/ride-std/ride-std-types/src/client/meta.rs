@@ -14,10 +14,10 @@ use super::{
     ClientMeta, KernelClient, RidePaths, SESSION_COOKIE, Stretch, TokenIssuer, active_client,
     block_on_here, http_client, image_type, proof, utility_bus,
 };
-use crate::BusError;
-use crate::auth::ClientCredential;
-use crate::host::Daemon;
 use crate::std_bindings::{SettingsAction, SettingsContext, SettingsOutput};
+use ride_kernel::BusError;
+use ride_kernel::auth::ClientCredential;
+use ride_kernel::host::Daemon;
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -121,7 +121,7 @@ impl KernelClient {
         let credential = match token {
             Some(token) => ClientCredential::Token(token.into()),
             None => {
-                if crate::host::is_loopback(url)
+                if ride_kernel::host::is_loopback(url)
                     && let Ok(resolved) = Daemon::embedded_in(&paths).await
                 {
                     target = resolved;
@@ -195,11 +195,11 @@ impl KernelClient {
     }
 
     pub fn stored_token(home: &Path, url: &str) -> Option<String> {
-        crate::auth::stored_token(home, url)
+        ride_kernel::auth::stored_token(home, url)
     }
 
     pub fn remember_token(home: &Path, url: &str, token: &str) -> Result<(), BusError> {
-        crate::auth::remember_token(home, url, token)
+        ride_kernel::auth::remember_token(home, url, token)
             .map_err(|err| BusError::new("store", err.to_string()))
     }
 

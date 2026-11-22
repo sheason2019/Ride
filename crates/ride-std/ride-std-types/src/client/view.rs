@@ -11,11 +11,11 @@ use std::sync::Arc;
 use futures::stream::{BoxStream, StreamExt};
 
 use super::{KernelClient, PromptView, block_on_here};
-use crate::BusError;
 use crate::client::prompt::{fetch_prompt, read_prompt};
 use crate::std_bindings::{
     MediaRef, MediaUpload, SessionAction, SettingsAction, SettingsOutput, client_watch_row,
 };
+use ride_kernel::BusError;
 
 impl KernelClient {
     // ---- Selection & Synchronous Viewport Queries ----

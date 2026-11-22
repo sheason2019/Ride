@@ -8,7 +8,9 @@
 use std::net::SocketAddr;
 use std::path::Path;
 
-use ride_kernel::{DaemonClient, RidePaths};
+use ride_kernel::RidePaths;
+
+use ride_std_types::DaemonClient;
 
 async fn start_daemon(home: &Path) -> (SocketAddr, ride_kernel::Daemon) {
     let daemon = ride_kernel::Daemon::new(ride_kernel::DaemonConfig {

@@ -123,20 +123,6 @@ impl Bus {
     }
 
     /// Which engine this bus is serving, when one is mounted: the first
-    /// mounted module that names an engine. `/api/version` reads this — the
-    /// one place that can tell a caller what is actually running, because
-    /// the table is where the swap happened. A module names an engine only
-    /// when the host prepared it as one, so any module may answer, and a
-    /// bundle whose modules stop all being the engine needs no rename here.
-    pub fn running_engine(&self) -> Option<EngineIdentity> {
-        self.table
-            .read()
-            .expect("orchestrator lock")
-            .modules
-            .iter()
-            .find_map(|entry| entry.module.engine_identity())
-    }
-
     /// Whether `module` could take `placement` right now, without touching the
     /// table. The async mounts ask this *before* a guest's `init` runs: an
     /// `init` that only leads to "this position is taken" is a probe spent on

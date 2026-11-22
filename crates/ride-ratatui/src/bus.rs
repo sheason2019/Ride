@@ -1,6 +1,7 @@
 use crate::session::SessionInfo;
-use ride_kernel::view::{AgentView, MessageDraft};
-use ride_kernel::{BusError, DaemonClient};
+use ride_kernel::BusError;
+use ride_std_types::DaemonClient;
+use ride_std_types::view::{AgentView, MessageDraft};
 
 use crossterm::event::{Event, EventStream, KeyEvent, KeyEventKind, MouseEvent, MouseEventKind};
 use futures::future::{self, BoxFuture, FutureExt};

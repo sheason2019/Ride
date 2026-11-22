@@ -18,8 +18,9 @@ use std::time::Duration;
 #[path = "common/wasm_engine.rs"]
 mod wasm_engine;
 
+use ride_kernel::RidePaths;
 use ride_kernel::host::{HostedWasmServer, serve_wasm_daemon};
-use ride_kernel::{DaemonClient, RidePaths};
+use ride_std_types::DaemonClient;
 use serde_json::{Value, json};
 
 /// How long a wait may take before it is called stuck. A bundle's `init` runs
@@ -114,7 +115,7 @@ async fn start(home: &Path) -> HostedWasmServer {
         serde_json::to_string_pretty(&config).unwrap(),
     )
     .unwrap();
-    let init = ride_kernel::WorkspaceOpenContext {
+    let init = ride_kernel::DaemonInit {
         state: Vec::new(),
         config_json: json!({
             "home": home,

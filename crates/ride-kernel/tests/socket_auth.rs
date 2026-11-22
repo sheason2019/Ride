@@ -1,7 +1,9 @@
 //! Authentication happens at the host's socket boundary, before any request
 //! can reach a Wasm module.
 
-use ride_kernel::{Daemon, DaemonClient, DaemonConfig};
+use ride_kernel::{Daemon, DaemonConfig};
+
+use ride_std_types::DaemonClient;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 

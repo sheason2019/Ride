@@ -7,12 +7,13 @@ use std::sync::{Arc, Mutex};
 use crate::frb_generated::StreamSink;
 use flutter_rust_bridge::frb;
 use futures::StreamExt;
-use ride_kernel::client::ConversationMove;
-use ride_kernel::view::{
+use ride_kernel::BusError;
+use ride_std_types::ConversationMove;
+use ride_std_types::DaemonClient;
+use ride_std_types::view::{
     ChatPart, ImageAttachment, ModelView, NoticePart, PromptRole, PromptView, SenderView,
     ThinkingPart, ToolPart, ToolStatus, VideoPart,
 };
-use ride_kernel::{BusError, DaemonClient};
 use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
@@ -642,7 +643,7 @@ fn emit_text(inner: &Inner, line: String) {
 
 /// The inbox as a screen reads it: each picture stands as `[image]`, so a
 /// draft of pictures alone is not a blank row.
-fn inbox_json(inbox: &[ride_kernel::view::MessageDraft]) -> Value {
+fn inbox_json(inbox: &[ride_std_types::view::MessageDraft]) -> Value {
     Value::Array(
         inbox
             .iter()
@@ -711,7 +712,7 @@ fn move_json(moved: ConversationMove) -> Value {
 
 /// An agent listing row as a screen reads it: the raw state and meter, and
 /// the labels the screen shows beside them.
-fn agent_json(agent: &ride_kernel::view::AgentView) -> Value {
+fn agent_json(agent: &ride_std_types::view::AgentView) -> Value {
     json!({
         "id": agent.id,
         "name": agent.name,

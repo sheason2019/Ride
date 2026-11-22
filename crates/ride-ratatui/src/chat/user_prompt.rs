@@ -1,6 +1,6 @@
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ride_kernel::view::SenderView;
+use ride_std_types::view::SenderView;
 
 use crate::text::{body_width, lead_span, with_lead, wrapped};
 use crate::theme::{BG, MUTED_FG, RIDE_ORANGE};

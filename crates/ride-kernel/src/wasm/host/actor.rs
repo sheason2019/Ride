@@ -99,7 +99,7 @@ impl Drop for ActiveCall {
     }
 }
 
-pub(crate) fn wasm_executor() -> &'static tokio::runtime::Runtime {
+pub fn wasm_executor() -> &'static tokio::runtime::Runtime {
     static EXEC: std::sync::LazyLock<tokio::runtime::Runtime> = std::sync::LazyLock::new(|| {
         tokio::runtime::Builder::new_multi_thread()
             // A fixed pair of workers lets a local daemon's module and the
@@ -384,14 +384,6 @@ async fn invoke_lifecycle_hook(
 impl BusModule for WasmModule {
     fn manifest(&self) -> ModuleManifest {
         self.manifest.clone()
-    }
-
-    /// Which engine this instance is: the identity the host prepared it with.
-    /// A swap puts a different engine on the table while this one drains, and
-    /// both must answer with what they are, which is why it rides the
-    /// instance instead of being looked up again.
-    fn engine_identity(&self) -> Option<crate::wasm::EngineIdentity> {
-        self.bundle_ctx.engine.clone()
     }
 
     fn permissions(&self) -> BundlePermissions {

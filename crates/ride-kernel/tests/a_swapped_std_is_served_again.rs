@@ -32,9 +32,9 @@ use axum::routing::post;
 use base64::Engine;
 use ride_kernel::host::{HostedWasmServer, serve_wasm_daemon};
 use ride_kernel::{
-    BundleContext, BundleManifest, DaemonClient, ModuleManifest, ModuleTarget, RidePaths,
-    WasmRuntime,
+    BundleContext, BundleManifest, ModuleManifest, ModuleTarget, RidePaths, WasmRuntime,
 };
+use ride_std_types::DaemonClient;
 use serde_json::{Value, json};
 
 mod common;
@@ -88,7 +88,7 @@ async fn start(home: &Path, provider: SocketAddr) -> HostedWasmServer {
         serde_json::to_string_pretty(&config).unwrap(),
     )
     .unwrap();
-    let init = ride_kernel::WorkspaceOpenContext {
+    let init = ride_kernel::DaemonInit {
         state: Vec::new(),
         config_json: json!({
             "home": home,

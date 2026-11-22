@@ -8,13 +8,13 @@
 use std::path::PathBuf;
 
 use super::{KernelClient, MessageDraft};
-use crate::BusError;
 use crate::std_bindings::{
     AgentsAction, AgentsContext, AgentsOutput, ChatAction, ChatContext, ChatOutput, ChatSend,
     CreateAgentRequest, EffortAssignment, ModelAssignment, SlashAction, SlashContext,
     SlashInvocation,
 };
 use crate::view::AgentView;
+use ride_kernel::BusError;
 
 impl KernelClient {
     pub async fn start_agent(

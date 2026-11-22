@@ -3750,6 +3750,7 @@ dependencies = [
  "clap",
  "ride-kernel",
  "ride-ratatui",
+ "ride-std-types",
  "rpassword",
  "serde_json",
  "tokio",
@@ -3764,6 +3765,7 @@ dependencies = [
  "flutter_rust_bridge",
  "futures",
  "ride-kernel",
+ "ride-std-types",
  "serde",
  "serde_json",
  "tokio",
@@ -3780,7 +3782,6 @@ dependencies = [
  "base64",
  "chrono",
  "ed25519-dalek",
- "flate2",
  "fs2",
  "futures",
  "hmac",
@@ -3790,6 +3791,7 @@ dependencies = [
  "loro",
  "rand 0.8.6",
  "reqwest",
+ "ride-std-types",
  "serde",
  "serde_json",
  "sha2",
@@ -3820,6 +3822,7 @@ dependencies = [
  "pulldown-cmark",
  "ratatui",
  "ride-kernel",
+ "ride-std-types",
  "serde",
  "serde_json",
  "tempfile",
@@ -3938,6 +3941,24 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "wit-bindgen 0.63.0",
+]
+
+[[package]]
+name = "ride-std-types"
+version = "0.1.0"
+dependencies = [
+ "async-stream",
+ "base64",
+ "chrono",
+ "futures",
+ "reqwest",
+ "ride-kernel",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "url",
+ "wasmtime",
 ]
 
 [[package]]

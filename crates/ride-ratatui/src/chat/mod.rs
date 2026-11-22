@@ -9,8 +9,8 @@ pub mod user_prompt;
 use crate::chat::help_card::HelpCard;
 use crate::chat::history_list::Rows;
 use crate::chat::{chat_scroll::ChatScroll, history_list::HistoryList};
-use ride_kernel::ReplicaHandle;
-use ride_kernel::view::MessageDraft;
+use ride_std_types::ReplicaHandle;
+use ride_std_types::view::MessageDraft;
 use tokio::sync::watch;
 
 /// One agent's chat, drawn from its history as the client holds it: the

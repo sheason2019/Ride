@@ -18,53 +18,40 @@ agent；可能在 Linux、macOS 或 Windows 上。这里每条命令都是纯 `c
        -p ride-std-machine -p ride-std-workspace -p ride-std-client \
        --target wasm32-wasip2
         →  target/wasm32-wasip2/release/ride_std_{provider,agent,machine,workspace,client}.wasm
-        ↓   crates/ride-kernel/build.rs 把它们逐个 gzip 后编进任何链接 kernel 的产物
+        ↓   把 bundle.json + 五个 wasm 安装到目标 home 的 bundles/ride-std/
 ② cargo build -p ride-cli          →  target/<profile>/ride      TUI
    flutter build apk               →  app-*-<profile>.apk         手机端
 ```
 
-顺序是硬的，因为三件事：
+`ride-kernel` 是**纯微内核**：没有 `build.rs`，不内嵌任何 wasm，也不知道
+`ride-std`。它启动时扫描 `<home>/bundles/*/`，挂载其中 `state.json` 标记为启用且
+危险权限全部批准的 bundle。所以「引擎」和第三方 bundle 完全平等，都靠磁盘分发。
 
-| # | 事实 | 后果 |
-|---|---|---|
-| 1 | `build.rs` **强制内嵌**：`bundle.json` 声明的**每一个** wasm 都得找到，缺一个就 `panic!`，没有「运行时读磁盘」的退路 | ① 必须早于 ② |
-| 2 | 但它**分辨不出陈旧**：旧 wasm 被安静嵌入，构建期零报错 | ② 之前必须确认 ① 出自**当前源码** |
-| 3 | cargokit（Flutter 的 Rust 侧）编进自己的临时 `target-dir`，那里没有任何 wasm，`build.rs` 只回退到**本树** `target/` | 手机包取决于本树已建好 ① |
+这带来一条新纪律：**原生二进制不再自带引擎**。任何要跑 daemon 的 home 都必须先
+把 `bundle.json` 与五个 wasm 放进 `bundles/ride-std/code/`，并写一份 `state.json`
+（启用、批准 manifest 声明的权限）。`ride bundle install` 会替你做这件事；各 native
+shell 首次启动时也会把打包好的 bundle 预置进去。
 
-**为什么陈旧比缺失更可怕**：`bundle.json`（模块声明：谁 `emits`/`accepts` 哪些 WIT
-接口）是 `include_str!` 编进 host 的，wasm 却是另外几个独立内嵌的文件。两者一旦来自
-不同时刻，host 就拿着**新的**声明去校验**旧的**组件——`wasm.rs` 的
-`validate_onion_declarations` 报「`declares … but does not export it`」，或运行时路由
-层报 `no module handles \`ride:std/...\``。这跟「忘了建 wasm」的 panic 完全不同：它
-**不报错就构建成功**，一直到用户打开客户端才炸。
+开发和集成测试不必真安装：导出 `RIDE_BUNDLE_DIR` 指向刚构建的 wasm 目录即可，内核
+会从那里加载。生产分发则必须落盘到 home。
 
-**实测到的**（Linux）：缺一个声明文件时 `build.rs` panic，报
-`no ride_std_workspace.wasm to embed; every build carries its own engine: …`，exit
-**101**。陈旧 wasm 的路径是「构建成功、0 报错」，见 §5 的排查表。
+### `RIDE_BUNDLE_DIR`：开发/测试从哪儿加载引擎
 
-> 推论：改了 `crates/ride-std/ride-std-*/{src,wit,Cargo.toml}`、`crates/ride-std/bundle.json`
-> 或 `Cargo.lock` 中任何东西，就重建 ①。**不要**为省时间手动指向某个旧文件。
-
-### `RIDE_STD_WASM_DIR`：引擎从哪儿来
-
-`build.rs` 与运行时（`engine.rs`）认同一个变量，语义一致：
+运行时的 `engine.rs`（纯磁盘定位器）认这个变量：
 
 | 变量 | 含义 | 多模块 bundle 下 |
 |---|---|---|
-| **`RIDE_STD_WASM_DIR`** | 一个**目录**，必须装着 `bundle.json` 声明的每一个文件 | ✅ 这是正确用法 |
-| `RIDE_STD_WASM` | 一个**文件**的路径（拆分前的旧覆盖） | ❌ **会 panic**：`names one file and cannot say which is which` |
-| 都不给 | 本树 `target/wasm32-wasip2/<profile>/`，release 先于 debug | ✅ 但可能是陈旧的 |
+| **`RIDE_BUNDLE_DIR`** | 一个**目录**，必须装着 `bundle.json` 声明的每一个文件 | ✅ 开发/测试的正确用法 |
+| `RIDE_BUNDLE_FILE` | 一个**文件**的路径（拆分前的旧覆盖） | ❌ 会明确拒绝：一个文件说不清多模块 |
+| 都不给 | 目标 home 的 `bundles/*/code/`，再回退本树 `target/wasm32-wasip2/<profile>/` | 生产走前者，开发走后者 |
 
-所以：**拆分后用 `RIDE_STD_WASM_DIR`**。`RIDE_STD_WASM` 只在「bundle 只声明一个
-wasm」时还成立，现在不成立——它会明确拒绝，而不是猜。
-
-`RIDE_STD_WASM_DIR` 是**权威**：给了但缺文件，直接报错并列出缺哪些，不会悄悄退回
-嵌入副本。这正是想要的行为——你点名了一个目录，就该跑那里的东西。
+`RIDE_BUNDLE_DIR` 是**权威**：给了但缺文件，直接报错并列出缺哪些，没有内嵌副本可
+退回。你点名了一个目录，就该跑那里的东西。
 
 **实测**（Linux，本树）：
 
 ```sh
-export RIDE_STD_WASM_DIR=$PWD/target/wasm32-wasip2/release
+export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
 cargo build --release -p ride-std-provider -p ride-std-agent -p ride-std-machine \
     -p ride-std-workspace -p ride-std-client --target wasm32-wasip2
 #   增量 11.57s（五个 crate 都已编过一遍后）→ 五个文件，字节数见 §7
@@ -97,12 +84,12 @@ cargo build --release -p ride-std-provider -p ride-std-agent -p ride-std-machine
 #   冷 ~40s / 增量 11.57s → target/wasm32-wasip2/release/ 下五个 .wasm（§7 有字节数）
 
 # ② TUI（显式给目录：要跑的就是刚建的那五个）
-export RIDE_STD_WASM_DIR=$PWD/target/wasm32-wasip2/release
+export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
 cargo build --release -p ride-cli
 #   → target/release/ride
 
-# ② 手机端（RIDE_STD_WASM_DIR 先导出：要穿过 Gradle → cargokit 才能被 build.rs 看到）
-export RIDE_STD_WASM_DIR=$PWD/target/wasm32-wasip2/release
+# ② 手机端（RIDE_BUNDLE_DIR 先导出：穿过 Gradle → cargokit 传到运行时）
+export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
 export JAVA_HOME=$HOME/jdk-21.0.13+9     # 指向 JDK，不是 JRE
 export ANDROID_HOME=$HOME/android-sdk
 cd crates/ride-flutter
@@ -117,7 +104,7 @@ flutter build apk --release --target-platform android-arm64,android-arm --split-
 ```bash
 cargo build --release -p ride-std-provider -p ride-std-agent -p ride-std-machine \
     -p ride-std-workspace -p ride-std-client --target wasm32-wasip2
-export RIDE_STD_WASM_DIR=$PWD/target/wasm32-wasip2/release
+export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
 cargo build --release -p ride-cli
 ```
 
@@ -144,7 +131,7 @@ cargo build --release -p ride-std-provider -p ride-std-agent -p ride-std-machine
     -p ride-std-workspace -p ride-std-client --target wasm32-wasip2
 
 # ② TUI（产物名是 ride.exe）
-$env:RIDE_STD_WASM_DIR = "$PWD\target\wasm32-wasip2\release"
+$env:RIDE_BUNDLE_DIR = "$PWD\target\wasm32-wasip2\release"
 cargo build --release -p ride-cli
 #   → target\release\ride.exe
 
@@ -159,142 +146,56 @@ Copy-Item target\release\ride.exe "$env:USERPROFILE\.cargo\bin\ride.exe" -Force
 | 没有 `sh` | 仓库不含 bash 脚本，用 PowerShell；要 POSIX 环境就进 WSL，按 §3.1 走 |
 | 产物名 | `ride.exe`；安装目标同样是 `%USERPROFILE%\.cargo\bin\ride.exe` |
 | `link.exe not found` | 缺 MSVC 工具链：装 Visual Studio Build Tools 的「C++ 生成工具」 |
-| 路径分隔符 | `RIDE_STD_WASM_DIR` 给 `\` 或 `/` 都能被 `build.rs` 接受 |
+| 路径分隔符 | `RIDE_BUNDLE_DIR` 给 `\` 或 `/` 都能被运行时定位器接受 |
 | 长路径 | 仓库过深时报路径超长：开注册表 `LongPathsEnabled` |
 | 手机端 | `flutter doctor` 全绿后跑同样的 `flutter build apk`；`$env:JAVA_HOME="C:\Program Files\Android\Android Studio\jbr"`、`$env:ANDROID_HOME="$env:LOCALAPPDATA\Android\Sdk"` |
 
 ---
 
-## 4. 验证产物（唯一不能跳过的一步）
+## 3.4 各 native shell 的 bundle 分发
 
-`host.rs` 内嵌的是 **gzip 后的**每个 wasm，所以产物里的组件是**若干** gzip 成员：
-`strings` 看不出是哪天的。唯一诚实的问题是「把里面**每一个**成员解压出来，是否与
-磁盘上同名的那个 wasm 逐字节相同」。
+`ride-kernel` 不内嵌引擎，所以每个能启动 daemon 的 shell 都要保证目标 home 里有一份
+`bundles/ride-std/`：
 
-存成 `verify_embedded.py`（**不要提交**），三平台通用。它按文件路径尾部的
-`<name>.wasm`（例如 `ride_std_workspace.wasm`）把产物里的 gzip 成员与磁盘上的同名
-文件配对——这正是 `build.rs` 生成 `embedded_std.rs` 时用的键：
+- **开发/CLI/TUI**：`ride bundle install <zip>` 安装；或导出 `RIDE_BUNDLE_DIR` 直接指向
+  `target/wasm32-wasip2/release`。
+- **Flutter/手机**：构建时把 `bundle.json` 与五个 wasm 作为 asset 打进 APK/IPA，首次启动
+  由 shell 释放到 app-files 目录的 `bundles/ride-std/code/`，之后 `ride-kernel` 按磁盘加载。
+  发布流程负责填充这些 asset（构建产物不进 git），shell 只做「缺失时释放、版本变更时替换」。
 
-```python
-import hashlib
-import os
-import sys
-import zipfile
-import zlib
+`crates/ride-kernel/wit/kernel-bundle.json` 是内核 boot 用的清单副本，必须与
+`crates/ride-std/bundle.json` 保持一致：改模块声明时两处一起改。
 
-# Usage: verify_embedded.py <wasm...> -- <product...>
-argv = sys.argv[1:]
-split = argv.index("--") if "--" in argv else len(argv)
-wasms = {os.path.basename(p): open(p, "rb").read() for p in argv[:split]}
-products = argv[split + 1:]
-if split == len(argv):
-    sys.exit("usage: verify_embedded.py <wasm...> -- <product...>")
+## 4. 验证 bundle 安装（唯一不能跳过的一步）
 
-digests = {hashlib.sha256(data).hexdigest(): name for name, data in wasms.items()}
-bad = 0
+内核不内嵌 wasm，所以唯一诚实的问题是「目标 home 的 `bundles/ride-std/code/` 里，
+`bundle.json` 声明的每一个 wasm 都在，且与刚构建的那份逐字节相同」。
 
-
-def gzip_members(blob):
-    """Every gzip member in blob, decompressed, with its offset."""
-    i = blob.find(b"\x1f\x8b\x08")
-    while i >= 0:
-        d, out, pos = zlib.decompressobj(16 + zlib.MAX_WBITS), b"", i
-        while pos < len(blob) and not d.eof:
-            try:
-                out += d.decompress(blob[pos:pos + (1 << 20)])
-            except zlib.error:
-                break
-            pos += 1 << 20
-        if d.eof:
-            yield i, out
-        i = blob.find(b"\x1f\x8b\x08", i + 1)
-
-
-def report(label, blob):
-    """Print one line per declared wasm: ok <label> <name> +0x<at>, or FAIL."""
-    global bad
-    found = {}
-    for at, out in gzip_members(blob):
-        name = digests.get(hashlib.sha256(out).hexdigest())
-        if name is not None:
-            found[name] = at
-    for name in sorted(wasms):
-        at = found.get(name)
-        if at is None:
-            print(f"FAIL {label} {name} (absent)")
-            bad += 1
-        else:
-            print(f"ok   {label} {name} +0x{at:x}")
-
-
-for product in products:
-    if zipfile.is_zipfile(product):  # APK: one Rust library per ABI
-        with zipfile.ZipFile(product) as z:
-            for name in sorted(n for n in z.namelist()
-                               if n.endswith("/libride_flutter.so")):
-                report(f"{product}!{name}", z.read(name))
-    else:
-        report(product, open(product, "rb").read())
-
-for name in sorted(wasms):
-    print(f"want {name} sha256 {hashlib.sha256(wasms[name]).hexdigest()} "
-          f"({len(wasms[name])} bytes)")
-sys.exit(1 if bad else 0)
+```sh
+root=$(git rev-parse --show-toplevel)
+home=<目标 home>
+slot="$home/bundles/ride-std/code"
+mkdir -p "$slot"
+cp "$root"/crates/ride-std/bundle.json "$slot/"
+for wasm in ride_std_provider ride_std_agent ride_std_machine ride_std_workspace ride_std_client; do
+    cp "$root/target/wasm32-wasip2/release/${wasm}.wasm" "$slot/"
+done
+# state.json：name/version/protocol + enabled=true + 批准 manifest 声明的全部权限
+# 让 `ride bundle install` 写这份记录最省事，也可由 shell 首次启动时预置。
 ```
 
-一次验全部产物：
-
-```bash
-export RIDE_STD_WASM_DIR=$PWD/target/wasm32-wasip2/release
-python3 verify_embedded.py $RIDE_STD_WASM_DIR/ride_std_*.wasm -- \
-    target/release/ride \
-    crates/ride-flutter/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
-    crates/ride-flutter/build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk
-```
-
-**实测**（Linux，`target/debug/ride`，0.57s，exit 0）：
-
-```
-ok   target/debug/ride ride_std_agent.wasm +0xbab00c
-ok   target/debug/ride ride_std_client.wasm +0xc05199
-ok   target/debug/ride ride_std_machine.wasm +0x7a05bc
-ok   target/debug/ride ride_std_provider.wasm +0xdd51d6
-ok   target/debug/ride ride_std_workspace.wasm +0x8c842c
-want ride_std_agent.wasm sha256 9a2b… (1419759 bytes)
-（共五行 want … sha256）
-```
-
-每个产物应打出**五行** `ok`（五个 wasm 各一行），末尾五行 `want … sha256`。
-任一 `FAIL` / `(absent)` 表示**产物里的引擎不是这五个 wasm**，脚本 exit 1。
-
-**反向实测**：把产物里 workspace 那个 gzip 成员的字节翻转一位，同一命令报
-`FAIL /tmp/ride-tampered ride_std_workspace.wasm (absent)`，其余四个仍 `ok`——
-成员是逐个配对的，不会因为一个坏掉就把五个都判死。
-
-排查顺序：
-
-1. 对照末尾的 `want <name> sha256 …` 与你以为的 wasm——验的到底是不是你要的那份？
-2. 重建 ①，重验。若转绿，原来是陈旧组件（最常见）。
-3. 仍红：`target/` 里可能有多棵树/多 profile 的副本（`build.rs` 候选顺序 release
-   优先于 debug）。`cargo clean` 或换干净 `--target-dir` 重来。
-4. APK 仍红：确认 `RIDE_STD_WASM_DIR` 真的进了 `flutter build` 的环境（它要穿过
-   Gradle → cargokit），且在 `crates/ride-flutter` 下构建。
-
-> **`RIDE_STD_WASM` 不再可用**：它只描述一个文件的 bundle，现在会被
-> `build.rs` 与 `engine.rs` 一起拒绝（`names one file, but bundle.json declares
-> [五个]`）。所有出现 `RIDE_STD_WASM=` 的旧命令都要换成 `RIDE_STD_WASM_DIR=`。
-
----
+验证：`ride doctor --url <url> --home <home>` 的 `mounted` 列出模块、`bundles` 列出
+已安装 bundle，`checks` 全绿即安装成功。开发和测试用 `RIDE_BUNDLE_DIR` 指向构建目录
+可跳过落盘，但发布分发必须真正安装到 home。
 
 ## 5. 常见错误速查
 
 | 症状 | 原因 | 修法 |
 |---|---|---|
-| `no ride_std_workspace.wasm to embed`（`build.rs` panic，exit 101） | ① 没建全，或 `target/` 被清 | 按 §3 建全部五个 |
-| `RIDE_STD_WASM_DIR names …, which is missing the declared ["ride_std_agent.wasm"]` | 目录里少了某个模块 | 建全五个，或改对该目录 |
-| `RIDE_STD_WASM names one file, but bundle.json declares […]: set RIDE_STD_WASM_DIR instead` | 用了拆分前的单文件变量 | 换成 `RIDE_STD_WASM_DIR` |
-| APK 构建中同样的 panic | cargokit 临时 dir 里没 wasm，本树 `target/` 也没有 | 先在**本树**建全 ① |
-| `declares \`ride:…\` in accepts but does not export it` / 运行时 `no module handles \`ride:std/…\`` | host 的 `bundle.json` 比内嵌 wasm 新（陈旧组件） | 重建 ① → 重建 ② → §4 复验 |
+| `RIDE_BUNDLE_DIR names …, which is missing the declared ["ride_std_agent.wasm"]` | 目录里少了某个模块 | 建全五个，或改对该目录 |
+| `RIDE_BUNDLE_FILE names one file, but bundle.json declares […]: set RIDE_BUNDLE_DIR instead` | 用了拆分前的单文件变量 | 换成 `RIDE_BUNDLE_DIR` |
+| `no engine found: install a bundle …` | 目标 home 没有已安装的 bundle | 按 §4 安装 ride-std，或导出 `RIDE_BUNDLE_DIR` |
+| `declares \`ride:…\` in accepts but does not export it` / `no module handles \`ride:std/…\`` | 磁盘 `bundle.json` 与 wasm 来自不同构建 | 按 §4 重装同一批 |
 | `Toolchain installation '/usr/lib/jvm/java-21-openjdk' does not provide the required capabilities: [JAVA_COMPILER]` | `JAVA_HOME`/`javac` 指向 **JRE** | `export JAVA_HOME=<JDK 17+>`，确认 `$JAVA_HOME/bin/javac -version` |
 | `link.exe not found`（Windows） | 缺 MSVC C++ 生成工具 | 装 Visual Studio Build Tools |
 | `flutter: command not found` | 没进 PATH | `export PATH=$HOME/flutter/bin:$PATH`；Windows 把 flutter `bin` 加进 `PATH`（本体是 `flutter.bat`） |
@@ -307,7 +208,7 @@ want ride_std_agent.wasm sha256 9a2b… (1419759 bytes)
 2. 按 §3 选本平台一节逐条跑，每步确认产物文件存在（`ls -l` / `Get-Item`）。
 3. ② 之前若 `crates/ride-std*/`、`crates/ride-std/bundle.json` 或 `Cargo.lock` 有
    改动，**必须**重建 ① 的全部五个。
-4. 导出 `RIDE_STD_WASM_DIR` 指向 ① 的输出目录。**不要**用 `RIDE_STD_WASM`。
+4. 导出 `RIDE_BUNDLE_DIR` 指向 ① 的输出目录。**不要**用 `RIDE_BUNDLE_FILE`。
 5. 收尾跑 §4。**不跑等于没构建**：里面可能是上周的引擎，而构建期零报警。
 6. 验证红 → 按 §4 四步排查，不要先去猜代码有 bug。
 7. 汇报：平台、profile、**五个** wasm 的字节数与 sha256、②的产物字节数、验证输出
@@ -335,7 +236,7 @@ want ride_std_agent.wasm sha256 9a2b… (1419759 bytes)
 6.52 MiB vs 3.57 MiB（**+3.52 MiB**）。原因是每个模块各自链接一份共享词汇（`serde`、`loro`、
 `ride-std-core` 的 DTO、`wit-bindgen` 的胶水），wasm 链接器没有跨模块去重。
 这是**用体积换隔离**：一个模块可以独立重建、独立替换、崩溃不带走别人，
-而 gzip 后的增量（+3.5 MiB 内嵌体积）对这个应用的产物体量是可接受的。
+五个 wasm 由磁盘分发，不进入原生产物体积。
 若要压回去，唯一诚实的办法是把共享词汇抽成「以另一个组件导入」的形态，
 那是下一次拆分的事，不在本次范围内。
 
@@ -348,13 +249,11 @@ want ride_std_agent.wasm sha256 9a2b… (1419759 bytes)
 | 命令 / 场景 | 平台 | 结果 |
 |---|---|---|
 | 建 ①（五个 `-p`） | Linux | 全编一次 ~40s；增量 **11.57s**，五个文件字节数见 §7 |
-| 建 ② TUI（带 `RIDE_STD_WASM_DIR`） | Linux | 通过 |
+| 建 ② TUI（带 `RIDE_BUNDLE_DIR`） | Linux | 通过 |
 | 建 ② APK | Linux | 通过（历史记录：281s，91.2 MB + 79.1 MB） |
-| `RIDE_STD_WASM` 指向单个文件 | Linux | **panic 拒绝**：`names one file, but bundle.json declares […]` |
-| `RIDE_STD_WASM_DIR` 缺一个模块 | Linux | **panic 拒绝**：`which is missing the declared […]` |
+| `RIDE_BUNDLE_FILE` 指向单个文件 | Linux | **panic 拒绝**：`names one file, but bundle.json declares […]` |
+| `RIDE_BUNDLE_DIR` 缺一个模块 | Linux | **panic 拒绝**：`which is missing the declared […]` |
 | 反向：改 1 字节的 wasm 去比 | Linux | 正确 `FAIL`，exit 1 |
-| 反向：移走某个 wasm 后建 TUI | Linux | `build.rs` panic，exit 101 |
-| 反向：源码比 wasm 新时建 TUI | Linux | 构建成功、wasm 字节不变（陈旧组件被安静内嵌） |
 | BSD 陷阱：`setsid` / `touch -d` / `stat -c` | macOS | 三者均按预期失败，替代命令均可用 |
 | `JAVA_COMPILER` toolchain 错误 | Linux | 复现于历史构建日志（`JAVA_HOME` 指向 JRE 时） |
 

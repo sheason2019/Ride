@@ -9,7 +9,9 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
 
-use ride_kernel::{ConversationMove, DaemonClient, ReplicaHandle, RidePaths};
+use ride_kernel::RidePaths;
+
+use ride_std_types::{ConversationMove, DaemonClient, ReplicaHandle};
 
 async fn start_daemon(home: &Path) -> (SocketAddr, ride_kernel::Daemon) {
     let daemon = ride_kernel::Daemon::new(ride_kernel::DaemonConfig {

@@ -27,7 +27,7 @@ use serde_json::json;
 
 use crate::auth::AuthGate;
 use crate::bundle::{MAX_BUNDLE_ARTIFACT_BYTES, ModuleLoader};
-use crate::wasm::{DangerousPermission, EngineIdentity, Orchestrator};
+use crate::wasm::{DangerousPermission, Orchestrator};
 
 /// What the handlers read: the table to ask what is running, and the gate
 /// that decides who may ask.
@@ -105,42 +105,24 @@ fn ok_json(value: serde_json::Value) -> Response {
     (StatusCode::OK, Json(value)).into_response()
 }
 
-/// What is running, what is on disk, and what each bundle's record says — the
-/// report `ride doctor` is built from. The running half comes off the table
-/// (a swap changed it under the daemon, and the table knows); the disk half
-/// is the file an install unpacks to, present or not; the listing is the
-/// loader's own, with `enabled` corrected to what is really mounted.
+/// What the kernel serves and what is on disk: the protocol version, the
+/// modules currently mounted, and every installed bundle's record. There is
+/// no special engine — every bundle is equal, so a caller reads `mounted` and
+/// `bundles` to decide whether what it wants is running.
 async fn handle_version(State(state): State<BundleHttpState>) -> Response {
     let Some(loader) = loader_of(&state) else {
         return refused(NO_LOADER);
     };
-    let engine = state.orchestrator.bus().running_engine();
-    // `installed` hits only when every declared file is in place: a
-    // half-written engine is not one the next boot could run, and `ride
-    // doctor` should not call it one. The path it names is the primary
-    // artifact, exactly as it named the one file when an engine was one file.
-    let installed = crate::host::installed_ride_std_dir(loader.context().paths.root()).map(
-        |dir| json!({ "path": dir.join(crate::host::primary_wasm_file()).display().to_string() }),
-    );
+    let mounted = state.orchestrator.bus().mounted_modules();
     let bundles = match loader.list() {
         Ok(states) => json!(states),
-        // The listing failing is not a failed request: the engine halves of
-        // this report still answer, and `ride doctor` reads the error out of
-        // `bundles` as its own finding rather than losing the whole check.
         Err(message) => json!({ "error": message }),
     };
     ok_json(json!({
-        "engine": engine.as_ref().map(engine_json),
-        "installed": installed,
+        "protocol": crate::wasm::PROTOCOL_VERSION,
+        "mounted": mounted,
         "bundles": bundles,
     }))
-}
-
-fn engine_json(engine: &EngineIdentity) -> serde_json::Value {
-    json!({
-        "source": engine.source,
-        "path": engine.path,
-    })
 }
 
 /// Every installed bundle, with its `state.json` fields.

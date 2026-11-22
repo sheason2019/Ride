@@ -5,12 +5,9 @@
 
 pub mod auth;
 pub mod bundle;
-pub mod client;
-pub mod draft;
 pub mod host;
 pub mod hub;
 pub mod socket;
-pub mod std_bindings;
 pub mod transport;
 pub mod wasm;
 
@@ -19,18 +16,10 @@ pub use auth::{
     proof, remember_token, session_cookie, stored_token,
 };
 
-pub use client::{
-    ClientMeta, ConversationMove, DaemonClient, KernelClient, MAX_MEDIA_BYTES, ReplicaHandle,
-    SlashAnswer, image_type,
-};
 pub use host::{
-    DEFAULT_PORT, Daemon, DaemonConfig, DaemonError, RidePaths, daemon_url, declare_machine,
-    is_loopback, local_url,
+    DEFAULT_PORT, Daemon, DaemonConfig, DaemonError, DaemonInit, RidePaths, daemon_url,
+    declare_machine, is_loopback, local_url,
 };
-pub use std_bindings::WorkspaceOpenContext;
-pub mod view {
-    pub use crate::std_bindings::ride::std::view::*;
-}
 
 pub use wasm::{
     BundleContext, BundleManifest, BundlePermissions, Bus, BusError, BusModule,

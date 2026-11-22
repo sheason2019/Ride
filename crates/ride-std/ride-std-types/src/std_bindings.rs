@@ -1,19 +1,19 @@
 //! Host-side bindings for the `ride:std` KOA context slices exported by
 //! `ride_std.wasm`.
 
-use crate::wasm::{Bus, BusError, HostState, pipe_stream};
 use futures::future::BoxFuture;
 use futures::stream::{BoxStream, StreamExt};
+use ride_kernel::wasm::{Bus, BusError, HostState, pipe_stream};
 use std::any::Any;
 use wasmtime::component::{Accessor, Instance};
 
 wasmtime::component::bindgen!({
-    path: ["wit", "../ride-std/wit"],
+    path: ["../../ride-kernel/wit", "../wit"],
     world: "ride:std/std-host@0.1.0",
     exports: { default: async },
     with: {
-        "ride:kernel/types@0.1.0": crate::wasm::bindings::ride::kernel::types,
-        "ride:kernel/sys@0.1.0": crate::wasm::bindings::ride::kernel::sys,
+        "ride:kernel/types@0.1.0": ride_kernel::bindings::ride::kernel::types,
+        "ride:kernel/sys@0.1.0": ride_kernel::bindings::ride::kernel::sys,
     },
     additional_derives: [
         PartialEq,

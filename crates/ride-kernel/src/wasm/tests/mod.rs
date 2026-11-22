@@ -7,7 +7,6 @@
 //! any file-count budget noticing.
 
 use super::*;
-use crate::std_bindings::ride::std::view::{CommandScope, SlashCommand};
 use crate::wasm::network::CHAIN_FINISHED;
 use std::path::Path;
 use std::sync::Mutex;
@@ -28,9 +27,6 @@ fn wit_protocol_is_purely_typed_without_bus_frames() {
     assert!(!WIT_DEFINITION.contains("interface ui"));
     assert!(!WIT_DEFINITION.contains("interface client"));
     assert!(!WIT_DEFINITION.contains("interface workspace"));
-    let ui = include_str!("../../../../ride-std/wit/view.wit");
-    assert!(ui.contains("record prompt-view"));
-    assert!(!ui.contains("package ride:kernel"));
 }
 
 #[test]
@@ -833,19 +829,6 @@ async fn a_real_component_listener_continues_the_chain_and_writes_after_next() {
         bus.network.get(chain, "post").as_deref(),
         Some(&b"after-next"[..])
     );
-}
-
-#[test]
-fn json_slash_command_round_trips() {
-    let command = SlashCommand {
-        name: "help".into(),
-        usage: "/help".into(),
-        description: "Help".into(),
-        scope: CommandScope::Local,
-    };
-    let value = serde_json::to_value(&command).unwrap();
-    let decoded: SlashCommand = serde_json::from_value(value).unwrap();
-    assert_eq!(decoded.scope, CommandScope::Local);
 }
 
 mod drain_test;

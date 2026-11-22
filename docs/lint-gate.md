@@ -56,7 +56,7 @@
 ## 重复代码扫描覆盖哪些目录（第 3 道）
 
 `crates/ride-kernel/src`、`crates/ride-std/ride-std-core/src`、
-`crates/ride-std/ride-std-conversation/src`、五个 wasm crate 的 `src`，加上
+`crates/ride-std/ride-std-conversation/src`、`crates/ride-std/ride-std-types/src`、五个 wasm crate 的 `src`，加上
 `crates/ride-ratatui/src`、`crates/ride-cli/src`、`crates/ride-flutter/{lib,rust/src}`。
 
 `ride-std-core` 和 `ride-std-conversation` 虽然只是普通 rlib，但它们是五个模块
@@ -212,6 +212,7 @@ jscpd --min-tokens 100 --format rust,dart \
   --baseline .jscpd-baseline.json --update-baseline \
   crates/ride-kernel/src \
   crates/ride-std/ride-std-core/src crates/ride-std/ride-std-conversation/src \
+  crates/ride-std/ride-std-types/src \
   crates/ride-std/ride-std-provider/src crates/ride-std/ride-std-machine/src \
   crates/ride-std/ride-std-agent/src crates/ride-std/ride-std-workspace/src \
   crates/ride-std/ride-std-client/src \
@@ -441,18 +442,18 @@ cargo fmt
 缺失时该道跳过并提示，其余照常）、`flutter`（默认 `$HOME/flutter/bin/flutter`，
 可用 `FLUTTER_BIN` 覆盖）。
 
-构建 `ride-kernel` 需要 **bundle 声明的每一个 wasm**，与门禁无关但会让 clippy
-报编译错误。`RIDE_STD_WASM`（单个文件）在多模块 bundle 上会被**拒绝**，必须用
-`RIDE_STD_WASM_DIR`：
+`ride-kernel` 已删除 `build.rs`，运行时零内嵌 wasm：它从 `<home>/bundles/<name>/code/`
+扫描并挂载已启用的 bundle，所以 `cargo check -p ride-kernel --tests` 不依赖任何 wasm
+产物。构建五个 wasm 供集成测试或磁盘安装：
 
 ```sh
 cargo build --release -p ride-std-provider -p ride-std-agent -p ride-std-machine \
     -p ride-std-workspace -p ride-std-client --target wasm32-wasip2
-export RIDE_STD_WASM_DIR=$PWD/target/wasm32-wasip2/release
+export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
 ```
 
-不带变量时 `build.rs` 也从本树 `target/wasm32-wasip2/<profile>/` 找全部声明文件，
-但显式给目录能保证跑的是刚建的那份。
+`RIDE_BUNDLE_DIR` 是一个**目录**，装着 `bundle.json` 声明的每一个 wasm；它让开发/测试
+直接指向某次构建，而生产由各 shell 把 bundle 安装到目标 home 后从磁盘加载。
 
 ## 改规则的流程
 

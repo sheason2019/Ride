@@ -27,10 +27,7 @@ use std::sync::Arc;
 
 use super::archive::{self, Unpacked};
 use super::state::BundleState;
-use super::{
-    BundleDirs, LoaderContext, RIDE_STD_NAME, engine_may_not_disappear, pending_permissions,
-    valid_bundle_name,
-};
+use super::{BundleDirs, LoaderContext, pending_permissions, valid_bundle_name};
 use crate::wasm::{
     BundleContext, BundleManifest, BundlePermissions, DangerousPermission, Placement,
 };
@@ -143,9 +140,6 @@ impl ModuleLoader {
             .ok_or_else(|| format!("bundle `{name}` is not installed"))?;
         let manifest = self.installed_manifest(&dirs)?;
         if !enabled {
-            if name == RIDE_STD_NAME {
-                return Err(engine_may_not_disappear("switched off"));
-            }
             let report = self.report(&manifest, false, Vec::new(), Vec::new());
             // Every module of the bundle serving this target comes off the
             // table: a bundle is its modules, not the one module that happens
@@ -195,13 +189,6 @@ impl ModuleLoader {
         if !dirs.state().is_file() && !dirs.code().is_dir() {
             return Err(format!("bundle `{name}` is not installed"));
         }
-        // Unmounting the engine leaves the daemon with nothing to serve the
-        // `remove` that asked, so the whole call is refused. Purging its data
-        // is still allowed: that is how a user reclaims a broken engine's
-        // workspace without touching the code the running process holds.
-        if name == RIDE_STD_NAME && !purge {
-            return Err(engine_may_not_disappear("removed"));
-        }
         // Distinguish "was not mounted" from "could not unmount": a bundle
         // that is installed but disabled has nothing on the table. The
         // mounted check is per declared module: what sits on the table are
@@ -217,15 +204,13 @@ impl ModuleLoader {
                 .collect(),
             Err(_) => vec![name.to_string()],
         };
-        if name != RIDE_STD_NAME {
-            let mounted = bus.mounted_modules();
-            for module in &module_names {
-                if mounted
-                    .iter()
-                    .any(|mounted_module| mounted_module == module)
-                {
-                    bus.unmount(module).await?;
-                }
+        let mounted = bus.mounted_modules();
+        for module in &module_names {
+            if mounted
+                .iter()
+                .any(|mounted_module| mounted_module == module)
+            {
+                bus.unmount(module).await?;
             }
         }
         let _ = std::fs::remove_file(dirs.state());
@@ -310,25 +295,9 @@ impl ModuleLoader {
             };
             let path = dirs.code().join(wasm);
             let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
-            // The daemon's own engine module is a different engine, and this
-            // instance is about to serve as it: `sys::env` answers off this
-            // context, so the bytes being prepared are the ones it has to
-            // name. Only THAT module carries the identity — a bundle may now
-            // also bring helper modules (machine, provider), which are not
-            // engines and must not claim to be. Read here rather than looked
-            // up later, because the outgoing instance is still answering
-            // while this one is being built.
-            let context = if module.name == crate::bundle::RIDE_STD_MODULE_NAME {
-                context.clone().with_engine(crate::wasm::EngineIdentity {
-                    source: "installed".to_string(),
-                    path: path.display().to_string(),
-                })
-            } else {
-                context.clone()
-            };
             prepared.push(Arc::new(self.context.runtime.prepare_module(
                 module.clone(),
-                context,
+                context.clone(),
                 &bytes,
             )?) as Arc<dyn crate::wasm::BusModule>);
         }

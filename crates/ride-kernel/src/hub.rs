@@ -245,7 +245,7 @@ impl ConnectionHub {
 
     /// End every link and stop every task this hub keeps: the client that
     /// owned them is gone, and nothing reads what they carry any more.
-    pub(crate) fn shutdown(&self) {
+    pub fn shutdown(&self) {
         let mut cancelled = Vec::new();
         {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());

@@ -20,7 +20,8 @@ use std::time::Duration;
 
 use base64::Engine;
 use futures::{SinkExt, StreamExt};
-use ride_kernel::{ClientCredential, Daemon, DaemonClient, DaemonConfig, RidePaths};
+use ride_kernel::{ClientCredential, Daemon, DaemonConfig, RidePaths};
+use ride_std_types::DaemonClient;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;

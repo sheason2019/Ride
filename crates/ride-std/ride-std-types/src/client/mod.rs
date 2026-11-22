@@ -19,20 +19,20 @@
 //! Those files are this module's layout, not its interface: what a caller may
 //! name is what the re-exports here say.
 
-use crate::auth::{ClientCredential, SESSION_COOKIE, Stretch, TokenIssuer, proof};
 use crate::client::prompt::PromptCaches;
-use crate::host::{
-    DEFAULT_PORT, Daemon, RidePaths, boot_client_orchestrator, local_url, ride_std_modules,
-};
 use crate::std_bindings::exports::ride::std::session_stream::WatchEvent;
+use ride_kernel::auth::{ClientCredential, SESSION_COOKIE, Stretch, TokenIssuer, proof};
+use ride_kernel::host::{
+    DEFAULT_PORT, Daemon, RidePaths, boot_client_orchestrator, bundle_modules, local_url,
+};
 
 use crate::std_bindings::{
     ClientInit, InitMode, SessionAction, SessionContext, SessionOutput, client_watch,
 };
 use crate::view::{AgentState, AgentView, MessageDraft, ModelView, PromptView};
-use crate::wasm::wasm_executor;
-use crate::{Bus, BusError, Orchestrator};
 use futures::stream::StreamExt;
+use ride_kernel::wasm::wasm_executor;
+use ride_kernel::{Bus, BusError, Orchestrator};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 use tokio::sync::{mpsc, watch};
@@ -149,7 +149,7 @@ impl BootMode {
 
 fn utility_bus() -> &'static Bus {
     static UTILITY: LazyLock<Orchestrator> = LazyLock::new(|| {
-        let modules = ride_std_modules(None).expect("ride_std.wasm must be present");
+        let modules = bundle_modules(None).expect("ride_std.wasm must be present");
         let paths = RidePaths::default();
         let credential = ClientCredential::key(&paths).expect("this home's signing key opens");
         boot_client_orchestrator(modules, &paths, credential, true, None)
@@ -247,7 +247,7 @@ impl KernelClient {
 
     fn boot(mode: BootMode) -> Self {
         let home_hint = mode.home_hint();
-        let modules = ride_std_modules(home_hint).expect("ride_std.wasm must be built and present");
+        let modules = bundle_modules(home_hint).expect("ride_std.wasm must be built and present");
         let paths = mode.paths();
         let credential = mode.credential(&paths);
         let orchestrator = boot_client_orchestrator(

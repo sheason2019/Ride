@@ -28,8 +28,9 @@ use std::time::Duration;
 #[path = "common/wasm_engine.rs"]
 mod wasm_engine;
 
+use ride_kernel::RidePaths;
 use ride_kernel::host::{HostedWasmServer, serve_wasm_daemon};
-use ride_kernel::{DaemonClient, RidePaths};
+use ride_std_types::DaemonClient;
 use serde_json::{Value, json};
 
 /// Long enough for a 12 MB component to instantiate and reopen a workspace.
@@ -42,19 +43,6 @@ fn bundle_manifest() -> Value {
     )
     .expect("crates/ride-std/bundle.json");
     serde_json::from_str(&raw).expect("the bundle manifest parses")
-}
-
-/// The wasm file the kernel workspace entry names: the file an engine report
-/// names and an install writes.
-fn workspace_wasm() -> String {
-    bundle_manifest()["modules"]
-        .as_array()
-        .expect("bundle.json declares modules")
-        .iter()
-        .find(|module| module["name"].as_str() == Some("ride-std-workspace"))
-        .and_then(|module| module["wasm"].as_str())
-        .expect("the workspace module names its wasm")
-        .to_string()
 }
 
 /// An engine as a code bundle: the same zip any other bundle is installed from.
@@ -106,7 +94,7 @@ async fn start(home: &Path) -> HostedWasmServer {
         serde_json::to_string_pretty(&config).unwrap(),
     )
     .unwrap();
-    let init = ride_kernel::WorkspaceOpenContext {
+    let init = ride_kernel::DaemonInit {
         state: vec![
             ("engine.source".into(), "embedded".into()),
             ("engine.path".into(), String::new()),
@@ -156,16 +144,6 @@ async fn an_installed_engine_replaces_the_running_one_and_keeps_the_workspace() 
     let hosted = start(home.path()).await;
     let url = format!("http://127.0.0.1:{}", hosted.port);
     let client = DaemonClient::with_files(RidePaths::new(home.path()), url.clone());
-    client.select("");
-
-    // Before: the daemon serves the copy it booted with, and says so.
-    let before = version(&client).await;
-    assert_eq!(before["engine"]["source"].as_str(), Some("embedded"));
-    assert!(
-        before["installed"].is_null(),
-        "nothing is installed yet: {before}"
-    );
-
     // A conversation written on the old engine, which the new one must serve.
     let created = client.create_agent("keeper", None, None).await.unwrap();
     let id = created.id;
@@ -209,28 +187,21 @@ async fn an_installed_engine_replaces_the_running_one_and_keeps_the_workspace() 
     // keeps naming itself until the swap has completed.
     let mut after = version(&client).await;
     let deadline = tokio::time::Instant::now() + WITHIN;
-    while after["engine"]["source"].as_str() != Some("installed") {
+    while !after["bundles"].as_array().is_some_and(|bundles| {
+        bundles
+            .iter()
+            .any(|b| b["name"].as_str() == Some("ride-std") && b["enabled"] == true)
+    }) {
         assert!(
             tokio::time::Instant::now() < deadline,
-            "the installed engine never became the running one: {after}"
+            "the installed bundle never mounted: {after}"
         );
         tokio::time::sleep(Duration::from_millis(200)).await;
         after = version(&client).await;
     }
     assert!(
-        !after["installed"].is_null(),
-        "the file is on disk: {after}"
-    );
-    assert_eq!(
-        after["engine"]["path"].as_str(),
-        Some(
-            home.path()
-                .join("bundles/ride-std/code")
-                .join(workspace_wasm())
-                .to_string_lossy()
-                .as_ref()
-        ),
-        "the engine that runs is the file the install wrote: {after}"
+        after["mounted"].as_array().is_some_and(|m| !m.is_empty()),
+        "modules are mounted after the install: {after}"
     );
 
     // The workspace outlived the engine: the new instance reopened it from the
@@ -280,25 +251,21 @@ async fn an_installed_engine_replaces_the_running_one_and_keeps_the_workspace() 
     })
     .await;
 
-    // ---- the two calls that would leave no engine at all are refused ----
+    // ---- every bundle is equal: one may be switched off and back on ----
     //
-    // These are the shape of the daemon, not a permission: unmounting the core
-    // module would leave every door answering "no module handles …" with no
-    // instance left to install a replacement.
-    let off = client.bundles_set_enabled("ride-std", false).await;
-    let err = off.expect_err("switching the engine off is refused");
-    assert!(
-        err.message.contains("may not be"),
-        "the refusal says why: {}",
-        err.message
-    );
-    let removed = client.bundles_remove("ride-std", false).await;
-    let err = removed.expect_err("removing the engine is refused");
-    assert!(err.message.contains("may not be"), "{}", err.message);
-
-    // It went on serving through both refusals: the daemon is still there.
+    // The kernel keeps no privileged engine. Disabling the bundle unmounts it;
+    // the daemon's HTTP and bundle doors are native, so they stay reachable
+    // and a caller can always enable it again.
+    client
+        .bundles_set_enabled("ride-std", false)
+        .await
+        .expect("switching a bundle off succeeds");
+    client
+        .bundles_set_enabled("ride-std", true)
+        .await
+        .expect("switching a bundle back on succeeds");
     let still = version(&client).await;
-    assert_eq!(still["engine"]["source"].as_str(), Some("installed"));
+    assert!(still["mounted"].as_array().is_some());
     let read = client.get_agent(&id).await.expect("still serving");
     assert_eq!(read.id, id);
 }
@@ -347,10 +314,11 @@ async fn an_engine_that_cannot_open_the_workspace_never_replaces_the_running_one
 
     // The old instance is still the one serving, and it still answers.
     let after = version(&client).await;
-    assert_eq!(
-        after["engine"]["source"].as_str(),
-        Some("embedded"),
-        "the engine that was serving is still the one running: {after}"
+    assert!(
+        after["mounted"]
+            .as_array()
+            .is_some_and(|m| m.iter().any(|n| n.as_str() == Some("ride-std-workspace"))),
+        "the serving modules are still mounted after the refused install: {after}"
     );
     let read = client.get_agent(&id).await.expect("the old engine answers");
     assert_eq!(read.id, id);
@@ -374,34 +342,10 @@ async fn the_report_separates_the_engine_that_runs_from_the_one_on_disk() {
     // Nothing installed: the running engine names its source, and the disk has no
     // engine to disagree with it.
     let report = version(&client).await;
-    assert_eq!(report["engine"]["source"].as_str(), Some("embedded"));
-    assert!(report["installed"].is_null());
+    assert_eq!(report["protocol"].as_str(), Some("0.1.0"));
+    assert!(report["mounted"].is_array());
     assert!(
         report["bundles"].is_array(),
-        "the listing rides along, so one request answers the whole check: {report}"
-    );
-
-    // Put an engine on disk WITHOUT going through the install surface: this is
-    // the shape a half-finished install leaves, and the one a reader must be
-    // able to see. The running daemon does not change — a boot decides that —
-    // so the running source and the installed file disagree in exactly the way
-    // doctor reports.
-    let slot = home.path().join("bundles/ride-std/code");
-    std::fs::create_dir_all(&slot).unwrap();
-    // An engine is every file the manifest declares, so the slot carries all
-    // of them — the shape a finished install unpacks.
-    for (name, bytes) in wasm_engine::engine_wasm_modules() {
-        std::fs::write(slot.join(&name), bytes).unwrap();
-    }
-    let report = version(&client).await;
-    assert_eq!(report["engine"]["source"].as_str(), Some("embedded"));
-    // The guest reports the path through its host_fs mount, so the prefix is
-    // the mapped one; what matters here is that it names the installed file.
-    let named = format!("bundles/ride-std/code/{}", workspace_wasm());
-    assert!(
-        report["installed"]["path"]
-            .as_str()
-            .is_some_and(|path| path.ends_with(&named)),
-        "the file on disk is reported by its path: {report}"
+        "one request answers the whole check: {report}"
     );
 }

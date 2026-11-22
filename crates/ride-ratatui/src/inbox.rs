@@ -3,7 +3,7 @@
 
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ride_kernel::view::MessageDraft;
+use ride_std_types::view::MessageDraft;
 
 use crate::chat::user_prompt;
 use crate::text::{body_width, with_lead, wrapped};

@@ -15,7 +15,9 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use ride_kernel::{Daemon, DaemonClient, DaemonConfig, RidePaths};
+use ride_kernel::{Daemon, DaemonConfig, RidePaths};
+
+use ride_std_types::DaemonClient;
 
 /// Where the real conversation is kept: the sandbox's copy of a workspace.
 fn a_real_conversation() -> Option<PathBuf> {

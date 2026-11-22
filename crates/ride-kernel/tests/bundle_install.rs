@@ -598,7 +598,7 @@ async fn a_manifest_that_disagrees_with_its_directory_name_is_refused() {
 /// stays refused are the two calls that would leave no engine at all —
 /// switching it off and removing it — and this is their evidence.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_daemons_own_bundle_is_installed_but_may_not_be_switched_off() {
+async fn any_bundle_may_be_switched_off_and_removed() {
     let harness = Harness::new();
     let zip = zip_of(&[
         (
@@ -629,22 +629,18 @@ async fn the_daemons_own_bundle_is_installed_but_may_not_be_switched_off() {
         .expect("an engine installs like any other bundle");
     assert_eq!(report.name, "ride-std");
 
-    // Switching it off would unmount the only core module, leaving the daemon
-    // with nothing to serve the request that asked. Refused, by shape.
-    let err = harness
+    // No bundle is privileged: one named like the daemon's own is still an
+    // ordinary bundle and may be switched off and removed like any other.
+    harness
         .loader
         .set_enabled(&harness.bus, "ride-std", false)
         .await
-        .expect_err("the engine may not be switched off");
-    assert!(err.contains("may not be"), "{err}");
-    // And removing it likewise — the daemon would have no engine left to ask
-    // for a replacement.
-    let err = harness
+        .expect("any bundle may be switched off");
+    harness
         .loader
         .remove(&harness.bus, "ride-std", false)
         .await
-        .expect_err("the engine may not be removed");
-    assert!(err.contains("may not be"), "{err}");
+        .expect("any bundle may be removed");
 }
 
 #[tokio::test(flavor = "multi_thread")]

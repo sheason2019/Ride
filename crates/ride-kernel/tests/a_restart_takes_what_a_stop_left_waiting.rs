@@ -25,8 +25,9 @@ use axum::extract::State;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
-use ride_kernel::view::AgentView;
-use ride_kernel::{Daemon, DaemonClient, DaemonConfig, RidePaths};
+use ride_kernel::{Daemon, DaemonConfig, RidePaths};
+use ride_std_types::DaemonClient;
+use ride_std_types::view::AgentView;
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
@@ -134,12 +135,12 @@ async fn copy_words(client: &DaemonClient, agent_id: &str) -> Vec<String> {
     };
     (0..replica.row_len())
         .filter_map(|index| replica.prompt_at(index))
-        .filter(|row| row.role == ride_kernel::view::PromptRole::User)
+        .filter(|row| row.role == ride_std_types::view::PromptRole::User)
         .map(|row| {
             row.parts
                 .iter()
                 .filter_map(|part| match part {
-                    ride_kernel::view::ChatPart::Content(content) => Some(content.text.as_str()),
+                    ride_std_types::view::ChatPart::Content(content) => Some(content.text.as_str()),
                     _ => None,
                 })
                 .collect::<Vec<_>>()

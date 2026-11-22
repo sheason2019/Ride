@@ -8,8 +8,8 @@ use crate::chat::tool_card::ToolView;
 use crate::chat::user_prompt;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ride_kernel::ReplicaHandle;
-use ride_kernel::view::{
+use ride_std_types::ReplicaHandle;
+use ride_std_types::view::{
     ChatPart, ContentPart, NoticePart, PromptRole, PromptStatus, PromptView, ToolStatus,
 };
 
@@ -912,7 +912,7 @@ fn markdown_lines(part: &ContentPart, width: usize, lead: bool) -> Vec<Line<'sta
 /// A tool call, as the view shaped it: what it was, what it said, and what
 /// came back — a header that folds, and the account behind it.
 fn tool_lines(
-    part: &ride_kernel::view::ToolPart,
+    part: &ride_std_types::view::ToolPart,
     key: usize,
     index: usize,
     width: usize,
@@ -1070,31 +1070,31 @@ pub(crate) mod fixtures {
         ReplicaHandle::fixture_of(rows, None, Vec::new())
     }
 
-    fn prompt(record: &Value, records: &[Value]) -> ride_kernel::view::PromptView {
+    fn prompt(record: &Value, records: &[Value]) -> ride_std_types::view::PromptView {
         let prompt = &record["prompt"];
         let kind = prompt["kind"].as_str().unwrap_or_default();
         let reported = record["report"].as_str();
         let role = match kind {
-            "notice" => ride_kernel::view::PromptRole::Notice,
-            "compaction" => ride_kernel::view::PromptRole::Compaction,
-            _ if reported.is_some() => ride_kernel::view::PromptRole::Report,
+            "notice" => ride_std_types::view::PromptRole::Notice,
+            "compaction" => ride_std_types::view::PromptRole::Compaction,
+            _ if reported.is_some() => ride_std_types::view::PromptRole::Report,
             _ => match prompt["role"].as_str().unwrap_or_default() {
-                "user" => ride_kernel::view::PromptRole::User,
-                "assistant" => ride_kernel::view::PromptRole::Assistant,
-                _ => ride_kernel::view::PromptRole::Other,
+                "user" => ride_std_types::view::PromptRole::User,
+                "assistant" => ride_std_types::view::PromptRole::Assistant,
+                _ => ride_std_types::view::PromptRole::Other,
             },
         };
         let parts = if kind == "notice" {
-            vec![ride_kernel::view::ChatPart::Notice(
+            vec![ride_std_types::view::ChatPart::Notice(
                 if prompt["notice"].as_str() == Some("interrupted") {
-                    ride_kernel::view::NoticePart::Interrupted
+                    ride_std_types::view::NoticePart::Interrupted
                 } else {
-                    ride_kernel::view::NoticePart::Failed(
+                    ride_std_types::view::NoticePart::Failed(
                         prompt["message"].as_str().unwrap_or_default().into(),
                     )
                 },
             )]
-        } else if role == ride_kernel::view::PromptRole::Assistant {
+        } else if role == ride_std_types::view::PromptRole::Assistant {
             let call_ids: Vec<&str> = prompt["content"]
                 .as_array()
                 .into_iter()
@@ -1114,23 +1114,23 @@ pub(crate) mod fixtures {
             if text.is_empty() {
                 Vec::new()
             } else {
-                vec![ride_kernel::view::ChatPart::Content(
-                    ride_kernel::view::ContentPart {
+                vec![ride_std_types::view::ChatPart::Content(
+                    ride_std_types::view::ContentPart {
                         text,
                         image_sizes: Vec::new(),
                     },
                 )]
             }
         };
-        ride_kernel::view::PromptView {
+        ride_std_types::view::PromptView {
             id: record["id"].as_str().unwrap_or_default().to_string(),
             role,
             status: match record["state"].as_str() {
-                Some("writing") => ride_kernel::view::PromptStatus::Streaming,
-                Some("cut") => ride_kernel::view::PromptStatus::Interrupted,
-                _ => ride_kernel::view::PromptStatus::Complete,
+                Some("writing") => ride_std_types::view::PromptStatus::Streaming,
+                Some("cut") => ride_std_types::view::PromptStatus::Interrupted,
+                _ => ride_std_types::view::PromptStatus::Complete,
             },
-            sender: reported.map(|name| ride_kernel::view::SenderView {
+            sender: reported.map(|name| ride_std_types::view::SenderView {
                 label: name.to_string(),
                 sent_at: None,
             }),
@@ -1141,14 +1141,14 @@ pub(crate) mod fixtures {
 
     /// The pictures a user's prompt carried, as `row.rs` reads them: the
     /// `url` of each image block.
-    fn content_images(prompt: &Value) -> Vec<ride_kernel::view::ImageAttachment> {
+    fn content_images(prompt: &Value) -> Vec<ride_std_types::view::ImageAttachment> {
         prompt["content"]
             .as_array()
             .into_iter()
             .flatten()
             .filter(|block| block["type"].as_str() == Some("image"))
             .filter_map(|block| block["source"]["url"].as_str())
-            .map(|url| ride_kernel::view::ImageAttachment {
+            .map(|url| ride_std_types::view::ImageAttachment {
                 url: url.to_string(),
                 width: None,
                 height: None,
@@ -1166,7 +1166,10 @@ pub(crate) mod fixtures {
             .join("\n")
     }
 
-    fn content_parts(prompt: &Value, answer: Option<&Value>) -> Vec<ride_kernel::view::ChatPart> {
+    fn content_parts(
+        prompt: &Value,
+        answer: Option<&Value>,
+    ) -> Vec<ride_std_types::view::ChatPart> {
         let answer = answer.and_then(|record| {
             let text = content_text(&record["prompt"]);
             let output: Value = serde_json::from_str(&text).ok()?;
@@ -1175,14 +1178,14 @@ pub(crate) mod fixtures {
         let mut parts = Vec::new();
         for block in prompt["content"].as_array().into_iter().flatten() {
             match block["type"].as_str().unwrap_or_default() {
-                "text" => parts.push(ride_kernel::view::ChatPart::Content(
-                    ride_kernel::view::ContentPart {
+                "text" => parts.push(ride_std_types::view::ChatPart::Content(
+                    ride_std_types::view::ContentPart {
                         text: block["text"].as_str().unwrap_or_default().to_string(),
                         image_sizes: Vec::new(),
                     },
                 )),
-                "thinking" => parts.push(ride_kernel::view::ChatPart::Thinking(
-                    ride_kernel::view::ThinkingPart {
+                "thinking" => parts.push(ride_std_types::view::ChatPart::Thinking(
+                    ride_std_types::view::ThinkingPart {
                         text: block["text"].as_str().unwrap_or_default().to_string(),
                         started_at: None,
                         ended_at: None,
@@ -1199,8 +1202,8 @@ pub(crate) mod fixtures {
                             )
                         })
                         .unwrap_or((None, true));
-                    parts.push(ride_kernel::view::ChatPart::Tool(
-                        ride_kernel::view::ToolPart {
+                    parts.push(ride_std_types::view::ChatPart::Tool(
+                        ride_std_types::view::ToolPart {
                             call_id: block["id"].as_str().unwrap_or_default().to_string(),
                             name: block["name"].as_str().unwrap_or_default().to_string(),
                             verb: block["name"].as_str().map(str::to_string),
@@ -1211,9 +1214,9 @@ pub(crate) mod fixtures {
                             stderr: None,
                             exit_code: None,
                             status: if running {
-                                ride_kernel::view::ToolStatus::Running
+                                ride_std_types::view::ToolStatus::Running
                             } else {
-                                ride_kernel::view::ToolStatus::Succeeded
+                                ride_std_types::view::ToolStatus::Succeeded
                             },
                             started_at: None,
                             elapsed_ms: None,
@@ -1869,7 +1872,7 @@ mod tests {
 
 /// What a file part reads as before a client opens it: its name and, when it
 /// knows them, its bytes. The file itself waits for a client that downloads.
-fn file_placeholder(part: &ride_kernel::view::FilePart) -> String {
+fn file_placeholder(part: &ride_std_types::view::FilePart) -> String {
     let name = part.name.as_str();
     match part.size {
         Some(bytes) => format!("[附件] {name} ({})", human_bytes(bytes)),

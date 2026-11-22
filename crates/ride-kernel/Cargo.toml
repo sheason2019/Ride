@@ -12,7 +12,6 @@ axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 chrono = { workspace = true }
 ed25519-dalek = { version = "2", features = ["rand_core", "pkcs8"] }
-flate2 = "1"
 fs2 = "0.4"
 futures = "0.3"
 http = "1"
@@ -37,15 +36,9 @@ wasmtime-wasi-http = { version = "50", default-features = false, features = ["p3
 libc = "0.2"
 
 [dev-dependencies]
+ride-std-types = { path = "../ride-std/ride-std-types" }
 loro = "1.17"
 tempfile = "3"
-
-[build-dependencies]
-# `build.rs` reads `bundle.json` to learn which components it embeds, and
-# gzips each of them, so a shipped binary carries its whole engine without
-# the 12 MB a component weighs uncompressed.
-flate2 = "1"
-serde_json = "1"
 
 [lints]
 workspace = true

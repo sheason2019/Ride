@@ -15,7 +15,8 @@ use axum::extract::State;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
-use ride_kernel::{Daemon, DaemonClient, DaemonConfig};
+use ride_kernel::{Daemon, DaemonConfig};
+use ride_std_types::DaemonClient;
 use serde_json::{Value, json};
 
 #[derive(Clone)]

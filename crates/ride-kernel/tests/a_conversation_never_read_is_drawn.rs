@@ -21,7 +21,8 @@ use axum::Router;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
-use ride_kernel::{ConversationMove, Daemon, DaemonClient, DaemonConfig, ReplicaHandle, RidePaths};
+use ride_kernel::{Daemon, DaemonConfig, RidePaths};
+use ride_std_types::{ConversationMove, DaemonClient, ReplicaHandle};
 use serde_json::{Value, json};
 
 /// How long a first opening may take. Fifteen seconds is the ceiling a reader

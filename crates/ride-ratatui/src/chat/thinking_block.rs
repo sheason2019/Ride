@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use ratatui::text::{Line, Span};
-use ride_kernel::view::ThinkingPart;
+use ride_std_types::view::ThinkingPart;
 
 use crate::component::{TuiTone, compile, thinking_node};
 use crate::text::{CONTENT_PAD, format_elapsed};

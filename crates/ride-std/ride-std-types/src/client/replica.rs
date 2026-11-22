@@ -12,10 +12,10 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 
 use super::format::{is_busy, state_label};
-use crate::Bus;
 use crate::client::prompt::{PromptCache, PromptCaches, fetch_prompt_async, read_prompt};
 use crate::std_bindings::exports::ride::std::session_stream::ConversationSnapshot;
 use crate::view::{AgentState, MessageDraft, PromptView};
+use ride_kernel::Bus;
 
 #[derive(Clone)]
 enum ReplicaSource {

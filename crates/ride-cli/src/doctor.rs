@@ -16,7 +16,8 @@
 //! to make visible.
 
 use clap::Args;
-use ride_kernel::{KernelClient, RidePaths};
+use ride_kernel::RidePaths;
+use ride_std_types::KernelClient;
 use serde_json::{Value, json};
 
 #[derive(Debug, Args)]
@@ -149,7 +150,7 @@ async fn diagnose(client: &KernelClient, paths: &RidePaths) -> Value {
         }
     };
     if let Some(version) = &version {
-        checks.extend(engine_checks(version));
+        checks.extend(protocol_checks(version));
         checks.extend(bundle_checks(version));
     }
     checks.push(config_check(paths));
@@ -157,12 +158,10 @@ async fn diagnose(client: &KernelClient, paths: &RidePaths) -> Value {
     let warned = checks.iter().any(|check| check.level == Level::Warn);
     json!({
         "ok": !failed,
-        // The running engine and the file on disk, at the top level: a caller
-        // that only wants to know whether its install took should not have to
-        // parse prose out of the checks to find them. They are the same values
-        // the `engine` and `engine-install` checks were built from.
-        "engine": version.as_ref().map(|version| version["engine"].clone()),
-        "installed": version.as_ref().map(|version| version["installed"].clone()),
+        // The kernel's protocol and mounted modules, at the top level: a
+        // caller that only wants the shape of the running kernel reads these.
+        "protocol": version.as_ref().map(|version| version["protocol"].clone()),
+        "mounted": version.as_ref().map(|version| version["mounted"].clone()),
         "checks": checks.iter().map(Check::to_json).collect::<Vec<_>>(),
         // The one line a caller can print to a person without reading the rest.
         "next": if !failed && !warned {
@@ -176,50 +175,33 @@ async fn diagnose(client: &KernelClient, paths: &RidePaths) -> Value {
     })
 }
 
-/// Is the daemon running the engine that is installed, or a different one?
-///
-/// The running engine's source and the presence of a file on disk decide it:
-/// the daemon reports where it is *serving* from, and the disk says what was
-/// *written*. An installed file with a running source other than `installed`
-/// means it landed and nothing picked it up — the failure that looks like
-/// success from the outside, so it is a `fail` with the way out named.
-fn engine_checks(version: &Value) -> Vec<Check> {
-    let running = &version["engine"];
-    let installed = &version["installed"];
-    if running.is_null() {
-        return vec![Check::warn(
-            "engine",
-            "the daemon did not say which engine it runs",
-            "this daemon predates engine reporting; restart it on this build",
-        )];
+/// The kernel's protocol version and the modules it currently mounts: the
+/// two halves of a healthy kernel answer, with no special bundle among them.
+fn protocol_checks(version: &Value) -> Vec<Check> {
+    let mut checks = Vec::new();
+    match version["protocol"].as_str() {
+        Some(protocol) => checks.push(Check::ok("protocol", format!("kernel {protocol}"))),
+        None => checks.push(Check::warn(
+            "protocol",
+            "the daemon did not say its protocol version",
+            "restart it on a build that reports /api/version",
+        )),
     }
-    let source = running["source"].as_str().unwrap_or("unknown");
-    let mut checks = vec![Check::ok("engine", format!("running {source}"))];
-    if installed.is_null() {
-        // Nothing installed: the embedded engine is the whole answer, and it
-        // is not a problem — it is the state a fresh machine starts in.
-        if source != "embedded" {
-            checks.push(Check::warn(
-                "engine-install",
-                format!("running {source} but no engine is installed under bundles/ride-std/"),
-                "the copy being served is not the one an install would write",
-            ));
-        }
-        return checks;
-    }
-    if source == "installed" {
-        checks.push(Check::ok(
-            "engine-install",
-            "the installed engine is the one running",
-        ));
-    } else {
-        checks.push(Check::fail(
-            "engine-install",
-            format!(
-                "an engine is installed but the daemon is running {source}; the install did not take effect"
-            ),
-            "install the engine again, or restart the daemon so it picks the installed copy",
-        ));
+    match version["mounted"].as_array() {
+        Some(mounted) if mounted.is_empty() => checks.push(Check::warn(
+            "mounted",
+            "no modules are mounted",
+            "install a bundle so the kernel has something to serve",
+        )),
+        Some(mounted) => checks.push(Check::ok(
+            "mounted",
+            format!("{} module(s) mounted", mounted.len()),
+        )),
+        None => checks.push(Check::warn(
+            "mounted",
+            "the daemon did not say what is mounted",
+            "restart it on a build that reports /api/version",
+        )),
     }
     checks
 }
@@ -350,50 +332,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_installed_engine_that_is_not_running_is_a_failure() {
-        // The whole reason this command exists: the install landed, the daemon
-        // kept serving what it booted with, and nothing errored.
+    fn a_kernel_that_reports_its_protocol_and_modules_is_healthy() {
         let version = json!({
-            "engine": { "source": "embedded", "path": "" },
-            "installed": { "path": "/h/x.wasm" },
-            "bundles": [],
-        });
-        let checks = engine_checks(&version);
-        assert!(
-            checks
-                .iter()
-                .any(|check| check.id == "engine-install" && check.level == Level::Fail),
-            "a daemon serving a different engine than the one installed must fail"
-        );
-    }
-
-    #[test]
-    fn an_installed_engine_that_is_running_passes() {
-        let version = json!({
-            "engine": { "source": "installed", "path": "/h/x.wasm" },
-            "installed": { "path": "/h/x.wasm" },
-            "bundles": [],
-        });
-        let checks = engine_checks(&version);
-        assert!(
-            checks.iter().all(|check| check.level == Level::Ok),
-            "the install took, so nothing is wrong"
-        );
-    }
-
-    #[test]
-    fn nothing_installed_and_the_embedded_engine_running_is_fine() {
-        // A fresh machine: no bundle on disk, the binary's own copy serving.
-        // Reporting that as a problem would make every new install look broken.
-        let version = json!({
-            "engine": { "source": "embedded", "path": "" },
-            "installed": null,
+            "protocol": "0.1.0",
+            "mounted": ["ride-std-workspace", "ride-std-client"],
             "bundles": [],
         });
         assert!(
-            engine_checks(&version)
+            protocol_checks(&version)
                 .iter()
                 .all(|check| check.level == Level::Ok)
+        );
+    }
+
+    #[test]
+    fn a_kernel_with_no_modules_mounted_warns() {
+        let version = json!({ "protocol": "0.1.0", "mounted": [], "bundles": [] });
+        assert!(
+            protocol_checks(&version)
+                .iter()
+                .any(|check| check.id == "mounted" && check.level == Level::Warn)
         );
     }
 

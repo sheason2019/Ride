@@ -1,5 +1,5 @@
-use ride_kernel::view::ToolStatus;
 use ride_ratatui::chat::tool_card::ToolView;
+use ride_std_types::view::ToolStatus;
 
 fn probe<'a>() -> ToolView<'a> {
     ToolView {

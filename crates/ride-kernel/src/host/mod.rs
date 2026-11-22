@@ -30,14 +30,14 @@ mod process;
 mod server;
 
 pub use daemon::{DaemonConfig, DaemonError};
-pub use engine::{Engine, find_engine, ride_std_engine, ride_std_modules};
-pub(crate) use engine::{installed_ride_std_dir, primary_wasm_file};
+pub use engine::{Engine, bundle_engine, bundle_modules, find_engine};
 pub use handle::Daemon;
 pub use process::spawn_process;
 pub use server::{
-    HostedWasmServer, boot_client_orchestrator, boot_wasm_orchestrator, serve_wasm_daemon,
+    DaemonInit, HostedWasmServer, boot_client_orchestrator, boot_wasm_orchestrator,
+    serve_wasm_daemon,
 };
-pub(crate) use server::{ride_std_bundle, serve_daemon_with_auth};
+pub(crate) use server::{kernel_bundle_manifest, serve_daemon_with_auth};
 
 static DECLARED_MACHINE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 

@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ride_kernel::view::{ToolPart, ToolStatus};
+use ride_std_types::view::{ToolPart, ToolStatus};
 
 use unicode_width::UnicodeWidthStr;
 

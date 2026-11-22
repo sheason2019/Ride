@@ -6,11 +6,11 @@
 //! shape each answer is read as.
 
 use super::{KernelClient, ModelView, ReloadOutcome, temp_path};
-use crate::BusError;
 use crate::std_bindings::{
     AgentsAction, AgentsOutput, BundleExportRequest, SettingsAction, SettingsContext,
     SettingsOutput,
 };
+use ride_kernel::BusError;
 
 impl KernelClient {
     pub(crate) async fn settings(

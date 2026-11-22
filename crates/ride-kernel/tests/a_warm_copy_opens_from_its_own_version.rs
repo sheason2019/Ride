@@ -20,7 +20,8 @@ use axum::Router;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
-use ride_kernel::{Daemon, DaemonClient, DaemonConfig, RidePaths};
+use ride_kernel::{Daemon, DaemonConfig, RidePaths};
+use ride_std_types::DaemonClient;
 use serde_json::{Value, json};
 
 const WITHIN: Duration = Duration::from_secs(20);
@@ -79,7 +80,7 @@ async fn start(home: &Path, config: Value) -> (SocketAddr, Daemon) {
 }
 
 async fn wait_rows(
-    history: &mut tokio::sync::watch::Receiver<Option<ride_kernel::ReplicaHandle>>,
+    history: &mut tokio::sync::watch::Receiver<Option<ride_std_types::ReplicaHandle>>,
     want: usize,
 ) -> usize {
     tokio::time::timeout(WITHIN, async {

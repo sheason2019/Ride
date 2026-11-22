@@ -51,10 +51,11 @@
 
   规则从哪来、为什么选这些、阈值多少、豁免了什么，全部写在 **`docs/lint-gate.md`**——改 lint 规则前先读它。
   只有纯文档/脚本改动才允许加 `--no-verify`，代码改动严禁跳过。门禁在本仓库实测过**零误拦**（干净树 exit 0，热缓存约 5 秒），所以「它挡了我」不是跳过它的理由，是修代码的理由。
-- **wasm 是五个模块，不是一个**：`crates/ride-std/bundle.json` 声明它们。构建用
+- **内核不含引擎，bundle 全走磁盘**：`ride-kernel` 已无 `build.rs`、零内嵌 wasm；它启动时从
+  `<home>/bundles/<name>/code/` 扫描并挂载已启用的 bundle。构建五个 wasm 用
   `cargo build --release -p ride-std-provider -p ride-std-agent -p ride-std-machine -p ride-std-workspace -p ride-std-client --target wasm32-wasip2`，
-  跑集成测试/构建 host 时导出 `RIDE_STD_WASM_DIR=$PWD/target/wasm32-wasip2/release`。
-  **`RIDE_STD_WASM`（单文件）现在会被拒绝**——它描述不了一个多模块 bundle。
+  开发和集成测试可用 `RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release` 直接指向一个目录。
+  发布时先把 `bundle.json` + 五个 wasm 安装到目标 home 的 `bundles/ride-std/`，再构建原生程序。
 - **铁律：严禁擅自合入 `main`！**
   - 完成编码与编译检查后，**只允许把 commit 留在 `.worktrees/<task>` 的 `<task>` 分支上**，然后向用户汇报分支名、commit 哈希和修改摘要，**停下来等待用户 Review**。
   - **绝对禁止**在未收到用户本轮明确指示（如“可以合入 main 了”）的情况下自行移动 `main` 分支！

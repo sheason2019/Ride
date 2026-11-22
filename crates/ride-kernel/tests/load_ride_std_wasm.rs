@@ -414,7 +414,7 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
     // 3. Boot `ride_std.wasm` inside `ride-kernel::host::serve_wasm_daemon` without touching ride-std server code natively.
-    let init = ride_kernel::WorkspaceOpenContext {
+    let init = ride_kernel::DaemonInit {
         state: Vec::new(),
         config_json: serde_json::to_string(&json!({
             "home": home.path(),
@@ -606,10 +606,10 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     // 6. The full client round trip: create an agent, send a turn, and let the
     //    scripted model call `machines`, `instructions`, and `bash` with the
     //    workspace as cwd. Both tools must see the directory.
-    let token = ride_kernel::DaemonClient::login(&base_url, "wasm-secret")
+    let token = ride_std_types::DaemonClient::login(&base_url, "wasm-secret")
         .await
         .expect("remote secret login");
-    let client = ride_kernel::DaemonClient::with_token(&base_url, token);
+    let client = ride_std_types::DaemonClient::with_token(&base_url, token);
     let created = client
         .create_agent("wasm-worker", Some("wasm-gpt"), None)
         .await

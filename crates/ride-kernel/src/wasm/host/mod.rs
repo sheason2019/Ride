@@ -18,7 +18,7 @@ mod stream;
 mod sys_env;
 
 pub use actor::WasmModule;
-pub(crate) use actor::wasm_executor;
+pub use actor::wasm_executor;
 use bindings::ride::kernel::types::BusError as TypedBusError;
 use bindings::ride::kernel::{process, sys};
 pub use runtime::WasmRuntime;

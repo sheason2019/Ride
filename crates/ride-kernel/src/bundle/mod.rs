@@ -65,37 +65,6 @@ pub fn valid_bundle_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The name the daemon's own engine answers to. It is an ordinary bundle name
-/// now — an engine is installed, replaced and listed like any other code
-/// bundle — but two operations stay refused on it, because they would take the
-/// daemon's only core module out of the table and leave nothing to serve the
-/// request that asked: see [`engine_may_not_disappear`].
-pub const RIDE_STD_NAME: &str = "ride-std";
-/// The module inside the bundle that IS the daemon's engine: the only one
-/// that carries an engine identity when the bundle is installed.
-/// The workspace module: the one whose init probes an install, and whose
-/// name the daemon's own routes resolve to.
-pub const RIDE_STD_MODULE_NAME: &str = "ride-std-workspace";
-
-/// Why `ride-std` may be replaced but never removed or switched off.
-///
-/// Installing a new engine is recoverable: the old one keeps serving until the
-/// replacement's `init` says it opened the workspace, and installing again — or
-/// deleting `bundles/ride-std/` and restarting — puts a working engine back.
-/// Unmounting is not: the core module leaves the routing table, every door on
-/// the daemon answers `no module handles …` from that moment, and there is no
-/// instance left to ask for a replacement. So the two calls that would do it
-/// are refused by name, which is a statement about the daemon's shape rather
-/// than about who is calling: nothing is being protected from a user here.
-pub fn engine_may_not_disappear(operation: &str) -> String {
-    format!(
-        "`{RIDE_STD_NAME}` is the daemon's own engine and may not be {operation}: \
-         that would leave nothing to serve the next request. Install a new engine to \
-         replace it, or delete `bundles/{RIDE_STD_NAME}/` and restart to fall back to \
-         the one this binary carries"
-    )
-}
-
 /// The dangerous permissions a manifest declares that have not been approved
 /// yet: what `install` reports as `pending`, and what keeps a bundle from
 /// mounting. Order follows the declaration so the report reads like the
@@ -184,17 +153,6 @@ mod tests {
         assert!(valid_bundle_name("-leading").is_err());
         assert!(valid_bundle_name("").is_err());
         assert!(valid_bundle_name(&"x".repeat(65)).is_err());
-    }
-
-    #[test]
-    fn the_daemons_own_engine_is_an_ordinary_bundle_name() {
-        // It is installed, replaced and listed like any other code bundle; what
-        // it may not do is disappear, and that is refused at the two calls that
-        // would unmount it rather than at the name.
-        assert!(valid_bundle_name(RIDE_STD_NAME).is_ok());
-        let refusal = engine_may_not_disappear("removed");
-        assert!(refusal.contains(RIDE_STD_NAME), "{refusal}");
-        assert!(refusal.contains("Install a new engine"), "{refusal}");
     }
 
     #[test]

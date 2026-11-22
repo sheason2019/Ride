@@ -1,8 +1,9 @@
 use crate::composer::{first_slash_arg, is_slash_line, parse_slash};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use futures::StreamExt;
-use ride_kernel::view::{AgentView, ModelView};
-use ride_kernel::{BusError, Daemon, DaemonClient, is_loopback};
+use ride_kernel::{BusError, Daemon, is_loopback};
+use ride_std_types::DaemonClient;
+use ride_std_types::view::{AgentView, ModelView};
 use std::io::Write;
 use std::time::Duration;
 
@@ -1402,7 +1403,7 @@ mod tests {
         let Some(SessionInfo(agent)) = app.session.as_mut() else {
             panic!("expected agent")
         };
-        agent.state = ride_kernel::view::AgentState::Answering;
+        agent.state = ride_std_types::view::AgentState::Answering;
         assert!(app.is_agent_busy());
 
         app.composer.core.input = "follow-up while working".into();
@@ -1801,7 +1802,7 @@ mod tests {
         // The listing row still says idle; the document says a run is on.
         let mut app = test_app();
         let mut replica = fixtures::history_of(&[fixtures::user(1, "one")]);
-        replica.set_fixture_state(Some(ride_kernel::view::AgentState::Answering));
+        replica.set_fixture_state(Some(ride_std_types::view::AgentState::Answering));
         let (tx, rx) = tokio::sync::watch::channel(Some(replica));
         app.chat = crate::chat::Chat::new(rx);
         assert!(app.is_agent_busy());
@@ -1809,7 +1810,7 @@ mod tests {
 
         // The run ends in the document, and the badge follows it there.
         let mut replica = app.chat.replica().clone().expect("a copy");
-        replica.set_fixture_state(Some(ride_kernel::view::AgentState::Idle));
+        replica.set_fixture_state(Some(ride_std_types::view::AgentState::Idle));
         tx.send_replace(Some(replica));
         assert!(!app.is_agent_busy());
         assert_eq!(app.busy_label(), None);
