@@ -5,10 +5,9 @@
 
 use super::*;
 use crate::store::model::prompts;
-use loro::{Container, LoroDoc, LoroList, LoroMap};
+use loro::{Container, LoroList, LoroMap};
 use ride_std_core::error::RideError;
 use ride_std_core::types::{ContentBlock, ImageSource, Thinking, ToolCall};
-use std::path::Path;
 
 impl Conversation {
     pub async fn append(&self, record: &prompts::Model) -> Result<(), RideError> {
@@ -110,14 +109,6 @@ impl Conversation {
         self.count_spent(&record)?;
         self.doc.commit();
         Ok(())
-    }
-
-    pub async fn write_snapshot(dir: impl AsRef<Path>, snapshot: &[u8]) -> Result<(), RideError> {
-        let dir = dir.as_ref();
-        std::fs::create_dir_all(dir)?;
-        let doc = LoroDoc::new();
-        doc.import(snapshot).map_err(corrupt)?;
-        write_snapshot_sync(&doc, dir)
     }
 
     pub fn put_root(&self, key: &str, value: &serde_json::Value) -> Result<(), RideError> {

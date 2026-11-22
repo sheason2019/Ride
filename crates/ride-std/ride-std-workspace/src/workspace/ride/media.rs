@@ -7,14 +7,40 @@ use crate::workspace::error::RideError;
 use crate::workspace::store::{AGENT, Store, model::agents};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+pub use ride_std_core::media::{MAX_MEDIA_BYTES, MAX_VIDEO_BYTES};
 use ride_std_core::types::{ContentBlock, ImageSource};
 use std::path::{Path, PathBuf};
 
-// The caps and the reading of a media file are the conversation crate's: a
-// client reads a file by the same rule this workspace writes it by, and two
-// copies are two answers waiting to disagree.
-pub use ride_std_conversation::media::read_file;
-pub use ride_std_core::media::{MAX_MEDIA_BYTES, MAX_VIDEO_BYTES};
+/// Reads a media file's bytes and type, refusing anything over its cap: a
+/// video streams in ranges, so its file is not held whole.
+pub async fn read_file(path: &Path) -> Result<(Vec<u8>, &'static str), RideError> {
+    let meta = std::fs::metadata(path)?;
+    let head = read_head(path).await?;
+    let media_type = ride_std_core::media::media_type(&head).ok_or_else(|| RideError::Usage {
+        usage: "media must be an image or a video".into(),
+    })?;
+    let limit = if media_type.starts_with("video/") {
+        MAX_VIDEO_BYTES
+    } else {
+        MAX_MEDIA_BYTES
+    };
+    if meta.len() > limit as u64 {
+        return Err(RideError::Usage {
+            usage: format!("a media file is at most {limit} bytes"),
+        });
+    }
+    let bytes = std::fs::read(path)?;
+    Ok((bytes, media_type))
+}
+
+async fn read_head(path: &Path) -> Result<Vec<u8>, RideError> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut head = vec![0u8; 256];
+    let read = file.read(&mut head)?;
+    head.truncate(read);
+    Ok(head)
+}
 
 /// The name of the directory an owner keeps its media in.
 const MEDIA: &str = "media";

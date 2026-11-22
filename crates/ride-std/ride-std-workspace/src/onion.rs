@@ -196,13 +196,13 @@ pub(crate) async fn instruction_listener(
     ride_std_core::frame::unwind_chain(ctx, |frame: &mut MakeInstructionFrame| {
         frame
             .instructions
-            .push(ride_std_conversation::prompts::SYSTEM.to_string());
+            .push(crate::workspace::conversation::prompts::SYSTEM.to_string());
         frame
             .instructions
-            .push(ride_std_conversation::prompts::AUDIT.to_string());
+            .push(crate::workspace::conversation::prompts::AUDIT.to_string());
         frame
             .instructions
-            .push(ride_std_conversation::prompts::WORKSPACE_MEDIA.to_string());
+            .push(crate::workspace::conversation::prompts::WORKSPACE_MEDIA.to_string());
     })
     .await
 }

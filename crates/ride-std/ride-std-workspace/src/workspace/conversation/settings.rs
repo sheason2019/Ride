@@ -1,4 +1,82 @@
-//! What agents run on, as last read: the config. The whole of it lives in
-//! the conversation library; this re-export keeps the path this crate
-//! spells.
-pub use ride_std_conversation::settings::Settings;
+//! What agents run on, as last read: the config. It is replaced whole on
+//! reload; a loop in flight keeps what it started on. System prompts are no
+//! longer assembled here — each module contributes its part on the
+//! `ride-std::core::make-instruction` chain.
+
+use ride_std_core::config::RideConfig;
+use ride_std_core::error::RideError;
+use ride_std_core::types::Effort;
+use std::sync::{Arc, RwLock};
+
+pub struct Settings {
+    config: RwLock<Arc<RideConfig>>,
+}
+
+impl Settings {
+    pub fn load(config: RideConfig) -> Self {
+        Self {
+            config: RwLock::new(Arc::new(config)),
+        }
+    }
+
+    pub fn reload(&self, config: RideConfig) {
+        *self.config.write().expect("config lock poisoned") = Arc::new(config);
+    }
+
+    pub fn config(&self) -> Arc<RideConfig> {
+        self.config.read().expect("config lock poisoned").clone()
+    }
+
+    /// Refuses a model the config does not have.
+    pub fn check_model(&self, model: Option<&str>) -> Result<(), RideError> {
+        match model {
+            Some(model) if self.config().model(model).is_none() => Err(RideError::UnknownModel {
+                model: model.to_string(),
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    /// The effort `effort` names, if the model `model` declares it. None is
+    /// the model's own default and always allowed.
+    pub fn check_effort(
+        &self,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<Option<Effort>, RideError> {
+        let Some(effort) = effort else {
+            return Ok(None);
+        };
+        let effort = Effort::from_name(effort).ok_or_else(|| RideError::Usage {
+            usage: format!("unknown effort `{effort}`; use low, medium, high, xhigh, or max"),
+        })?;
+        let config = self.config();
+        let accepted = model
+            .and_then(|name| config.model(name))
+            .map(|(_, model)| model.effort.as_slice())
+            .unwrap_or(&[]);
+        if accepted.is_empty() {
+            return Err(RideError::Usage {
+                usage: format!(
+                    "model `{}` has no thinking effort to set",
+                    model.unwrap_or("none")
+                ),
+            });
+        }
+        if !accepted.contains(&effort) {
+            let accepted = accepted
+                .iter()
+                .map(|effort| effort.name())
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(RideError::Usage {
+                usage: format!(
+                    "model `{}` accepts effort {accepted}, not `{}`",
+                    model.unwrap_or("none"),
+                    effort.name()
+                ),
+            });
+        }
+        Ok(Some(effort))
+    }
+}

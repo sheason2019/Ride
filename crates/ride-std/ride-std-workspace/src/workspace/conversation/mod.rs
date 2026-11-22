@@ -8,21 +8,22 @@
 //! drives the loop.
 
 mod drive;
+pub(crate) mod history;
 pub(crate) mod journal;
 pub(crate) mod media;
 mod prompt;
+pub(crate) mod prompts;
 mod session;
 mod settings;
 
 pub(crate) use journal::{LiveContext, LiveStatus, RuntimeHost};
 
+pub use history::{History, RecordRead};
 pub use ride_std_conversation::{
-    Compaction, Conversation, History, InboxEntry, Notice, Prompt, RECOVERY_MAX_ATTEMPTS,
-    RECOVERY_WINDOW_SECS, RecordRead, Sender, SenderInfo, State,
+    Compaction, Conversation, InboxEntry, Notice, Prompt, RECOVERY_MAX_ATTEMPTS,
+    RECOVERY_WINDOW_SECS, Sender, SenderInfo, State,
 };
 pub use ride_std_core::status::Spent;
-#[allow(unused_imports, reason = "kept beside the runtime that reads it")]
-use settings as settings_mod;
 pub use settings::Settings;
 
 use crate::workspace::engine::{Ask, BootMode, PlaceImage, RecoveryAction, ResolveImage, Status};
@@ -32,7 +33,6 @@ use crate::workspace::store::model::agents;
 use crate::workspace::store::{AGENT, Store};
 use crate::workspace::tools::{Caller, Offered};
 use chrono::{DateTime, Utc};
-use ride_std_conversation::prompts;
 use ride_std_core::channel::AgentConfigData;
 use ride_std_core::types::{ContentBlock, Effort, Usage};
 use serde::{Deserialize, Serialize};

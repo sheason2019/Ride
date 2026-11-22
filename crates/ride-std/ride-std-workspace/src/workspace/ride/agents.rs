@@ -7,7 +7,7 @@
 //! directories with it.
 
 use super::Ride;
-use crate::workspace::conversation::{AgentRuntime, Conversation};
+use crate::workspace::conversation::{AgentRuntime, History};
 use crate::workspace::error::RideError;
 use crate::workspace::store::{AGENT, Store, model::agents};
 use chrono::Utc;
@@ -33,7 +33,7 @@ impl Ride {
             let Ok(Some(home)) = self.store.agent_home(&row.id).await else {
                 continue;
             };
-            if !Conversation::needs_recovery_on_disk(&home) {
+            if !History::needs_recovery_on_disk(&home) {
                 continue;
             }
             if let Err(err) = self.agent(&row.id).await {

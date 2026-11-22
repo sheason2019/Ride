@@ -284,13 +284,8 @@ async fn open_workspace_inner(init: WorkspaceOpenInit) -> Result<(), BusError> {
         init.host_os.clone(),
         init.host_arch.clone(),
     );
-    // The documents' persistence waits on this component's clock: the
-    // conversation library takes the sleeper as a set-once hook (its default
-    // is a wait that never ends), and this open — the boot's and a hot
-    // swap's alike — is where its keepers start.
-    ride_std_conversation::conversation::set_sleeper(|dur| {
-        Box::pin(crate::platform::rt::sleep(dur))
-    });
+    // The documents' persistence lives in the workspace and reads this
+    // component's clock directly, so no sleeper hook needs setting here.
     crate::platform::fs::set_bundle_host_dir(init.bundle_host_dir.clone());
     crate::platform::config::set_config_home(init.config.home.clone());
     let root = std::path::PathBuf::from(crate::platform::fs::BUNDLE_ROOT);
