@@ -7,8 +7,11 @@
 //! what stays here is the runtime that drives them and the wire proxy that
 //! drives the loop.
 
-mod journal;
+mod drive;
+pub(crate) mod journal;
+pub(crate) mod media;
 mod prompt;
+mod session;
 mod settings;
 
 pub(crate) use journal::{LiveContext, LiveStatus, RuntimeHost};
@@ -30,7 +33,6 @@ use crate::workspace::tools::{Caller, Offered};
 use chrono::{DateTime, Utc};
 use ride_std_conversation::prompts;
 use ride_std_core::channel::AgentConfigData;
-use ride_std_core::types::BusError;
 use ride_std_core::types::{ContentBlock, Effort, Usage};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex, Weak};
@@ -99,9 +101,8 @@ pub struct AgentRuntime {
     history: History,
     configure: Configure,
     changes: broadcast::Sender<String>,
-    /// The conversation's agent, as the wire spells it: a proxy whose every
-    /// method is one frame to the agent module's loop.
-    agent: AgentProxy,
+    /// The local session: queue, recovery, and the history this runtime owns.
+    session: Arc<std::sync::Mutex<session::Session>>,
     events: broadcast::Sender<AgentRuntimeEvent>,
     /// What a run last said its status and its context were: what this
     /// runtime reads while the document says nothing yet.
@@ -185,6 +186,7 @@ impl AgentRuntime {
         let events = broadcast::channel(UPDATES).0;
         let status: LiveStatus = Arc::new(Mutex::new(Status::Idle));
         let context: LiveContext = Arc::new(Mutex::new(None));
+        let writing: LiveContext = Arc::new(Mutex::new(None));
         let host = RuntimeHost {
             agent_id: id.to_string(),
             history: history.clone(),
@@ -192,6 +194,7 @@ impl AgentRuntime {
             changes: changes.clone(),
             status: status.clone(),
             context: context.clone(),
+            writing: writing.clone(),
         };
         let configure = Configure {
             id: id.to_string(),
@@ -202,33 +205,21 @@ impl AgentRuntime {
             history: history.clone(),
             ride: ride.clone(),
         };
-        // The loop runs in the agent module now: read what it goes on from,
-        // hold it out for the frames it will send, and tell it to start.
-        // The boot answers once the run it recovered is settled, so what
-        // this runtime reads of the agent stands whole before anyone drives
-        // it.
-        let seed = host
-            .boot_entries()
+        // Recovery belongs to the one that owns the document. The workspace
+        // repairs a run a dead daemon left writing through its local session;
+        // the agent module only serves the resulting turns.
+        let mut session_local = session::Session::new(history.clone(), status.clone(), writing);
+        let recovery = session_local
+            .recover_on_boot(decision.mode())
             .await
-            .map_err(|err| RideError::Bus(format!("the history could not be read: {err}")))?;
-        crate::onion::register_agent_host(
-            id,
-            crate::onion::AgentHost {
-                host,
-                configure: configure.clone(),
-            },
-        );
-        let (agent, recovery) = match AgentProxy::boot(id, seed, decision.mode()).await {
-            Ok(booted) => booted,
-            Err(err) => {
-                crate::onion::drop_agent_host(id);
-                return Err(err);
-            }
-        };
+            .map_err(|err| RideError::Bus(format!("the history could not be repaired: {err}")))?;
+        let session = Arc::new(std::sync::Mutex::new(session_local));
+        crate::onion::register_agent_host(id, crate::onion::AgentHost { host });
         let cancel_recovery = Arc::new(std::sync::atomic::AtomicBool::new(false));
         if let Boot::Settle(Some(message)) = &decision {
-            // The agent module noted why in the history; the document says a
-            // run is not going on, and the reason is the record's to carry.
+            // The workspace's settle wrote the record's stop; the document
+            // says a run is not going on, and the reason is the record's to
+            // carry.
             let _ = history.set_state(&Status::Failed(message.clone()));
             history.persisted().await;
         }
@@ -252,9 +243,9 @@ impl AgentRuntime {
                 // not find the history back where it started.
                 history.persisted().await;
                 resume(
-                    &agent,
+                    session.clone(),
+                    configure.clone(),
                     &history,
-                    &configure,
                     &events,
                     &cancel_recovery,
                     recovery,
@@ -262,7 +253,14 @@ impl AgentRuntime {
                 );
             }
         }
-        let wanted = wanted(&agent, &history, &status, &cancel_recovery);
+        let wanted = wanted(
+            session.clone(),
+            configure.clone(),
+            events.clone(),
+            &history,
+            &status,
+            &cancel_recovery,
+        );
         Ok(Self {
             id: id.to_string(),
             store,
@@ -270,7 +268,7 @@ impl AgentRuntime {
             history,
             configure,
             changes,
-            agent,
+            session,
             events,
             status,
             context,
@@ -363,11 +361,37 @@ impl AgentRuntime {
                 let _ = self.history.set_state(&Status::Answering);
             }
         }
-        self.agent
-            .send_as(ask, as_id, notification)
-            .await
-            .map_err(|err| self.refused(err))
-            .map(|id| id.to_string())
+        let id = {
+            let mut session = self.session.lock().unwrap_or_else(|e| e.into_inner());
+            session.enqueue(ask, Some(as_id), notification)?
+        };
+        // A notice about work done elsewhere queues behind a turn but does
+        // not wake an agent a person stopped: it waits for the person's next
+        // words. A word addressed to the agent starts a run right away.
+        let stopped = matches!(self.history.state(), Some(Status::Interrupted));
+        if !notification || !stopped {
+            let _ = self.changes.send(self.id.clone());
+            self.kick();
+        }
+        Ok(id.to_string())
+    }
+
+    /// Start driving the queue if no run is in flight.
+    fn kick(&self) {
+        let busy = self
+            .session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .running();
+        if busy {
+            return;
+        }
+        drive::spawn_drive(
+            self.session.clone(),
+            self.configure.clone(),
+            self.events.clone(),
+            self.id.clone(),
+        );
     }
 
     pub async fn interrupt(&self) -> bool {
@@ -376,7 +400,23 @@ impl AgentRuntime {
         // here.
         self.cancel_recovery
             .store(true, std::sync::atomic::Ordering::Release);
-        let running = self.agent.interrupt().await;
+        let running = self
+            .session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .running();
+        let maybe_run = self
+            .session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .run_id();
+        if let Some(run_id) = maybe_run {
+            let _: Result<serde_json::Value, _> = drive::call_bare(
+                "ride-std::agent::cancel",
+                &ride_std_core::channel::AgentCancelRequest { run_id },
+            )
+            .await;
+        }
         if !running && self.history.state().is_some_and(|state| state.is_busy()) {
             let _ = self.history.set_state(&Status::Interrupted);
         }
@@ -384,7 +424,10 @@ impl AgentRuntime {
     }
 
     pub fn retain_inbox(&self, keep: std::collections::HashSet<uuid::Uuid>) {
-        self.agent.retain_inbox(keep);
+        self.session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain_inbox(keep);
     }
 
     pub fn status(&self) -> Status {
@@ -414,10 +457,10 @@ impl AgentRuntime {
 
     pub async fn spent(&self) -> Result<Spent, RideError> {
         let live = self
-            .agent
-            .writing_usage()
-            .await
-            .map_err(|err| self.refused(err))?;
+            .session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .writing_usage();
         let mut spent = self.history.spent();
         if let Some(live) = live {
             spent.add(live);
@@ -426,10 +469,12 @@ impl AgentRuntime {
     }
 
     pub async fn last_active(&self) -> Result<Option<DateTime<Utc>>, RideError> {
-        self.agent
-            .last_entry_at()
+        let context = self
+            .history
+            .context()
             .await
-            .map_err(|err| self.refused(err))
+            .map_err(|e| RideError::Bus(e.to_string()))?;
+        Ok(context.last().map(|m| m.created_at))
     }
 
     pub async fn watch(&self) -> Result<broadcast::Receiver<AgentRuntimeEvent>, RideError> {
@@ -437,21 +482,25 @@ impl AgentRuntime {
     }
 
     pub(super) async fn stop(&self) {
-        self.agent.close().await;
+        let maybe_run = self
+            .session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .run_id();
+        if let Some(run_id) = maybe_run {
+            let _: Result<serde_json::Value, _> = drive::call_bare(
+                "ride-std::agent::cancel",
+                &ride_std_core::channel::AgentCancelRequest { run_id },
+            )
+            .await;
+        }
+        self.session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .close();
         crate::onion::drop_agent_host(&self.id);
         crate::onion::drop_agent_images(&self.id);
         self.history.persisted().await;
-    }
-
-    fn refused(&self, err: BusError) -> RideError {
-        if err.code == "not_found" {
-            // A conversation the agent module is not running: a closed
-            // agent, read as the unknown agent it now is.
-            return RideError::UnknownAgent {
-                id: self.id.clone(),
-            };
-        }
-        RideError::Bus(err.message)
     }
 
     async fn update(&self, change: impl FnOnce(&mut agents::Model)) -> Result<(), RideError> {
@@ -522,18 +571,21 @@ impl AgentRuntime {
 }
 
 fn wanted(
-    agent: &AgentProxy,
+    session: Arc<std::sync::Mutex<session::Session>>,
+    configure: Configure,
+    events: broadcast::Sender<AgentRuntimeEvent>,
     history: &History,
     live: &LiveStatus,
     cancel: &Arc<std::sync::atomic::AtomicBool>,
 ) -> loro::Subscription {
-    let agent = agent.clone();
     let history = history.clone();
     let live = live.clone();
     let cancel = cancel.clone();
     let watching = history.clone();
     watching.subscribe_state(move || {
-        let agent = agent.clone();
+        let session = session.clone();
+        let configure = configure.clone();
+        let events = events.clone();
         let history = history.clone();
         let live = live.clone();
         let cancel = cancel.clone();
@@ -543,172 +595,40 @@ fn wanted(
             };
             match state {
                 Status::Interrupted => {
-                    // A stop is read here too: a turn a boot repaired must
-                    // not be resumed over it.
                     cancel.store(true, std::sync::atomic::Ordering::Release);
                     let running = live.lock().unwrap_or_else(|e| e.into_inner()).clone();
                     if !matches!(running, Status::Interrupted) {
-                        agent.interrupt().await;
+                        let maybe_run = session.lock().unwrap_or_else(|e| e.into_inner()).run_id();
+                        if let Some(run_id) = maybe_run {
+                            let _: Result<serde_json::Value, _> = drive::call_bare(
+                                "ride-std::agent::cancel",
+                                &ride_std_core::channel::AgentCancelRequest { run_id },
+                            )
+                            .await;
+                        }
                     }
                 }
                 Status::Compacting => {
                     let _ = history.set_state(&Status::Answering);
-                    let _ = agent.send(Ask::Compaction).await;
+                    let item = Uuid::now_v7();
+                    let queued = session
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .enqueue(Ask::Compaction, Some(item), true)
+                        .is_ok();
+                    if queued {
+                        drive::spawn_drive(
+                            session.clone(),
+                            configure.clone(),
+                            events.clone(),
+                            configure.id.clone(),
+                        );
+                    }
                 }
                 _ => {}
             }
         });
     })
-}
-
-/// One conversation's agent, as the wire spells it. Every method is one
-/// frame to the agent module's loop: the boot that starts it, the turns and
-/// the stop the conversation drives it by, and the two reads (`spent`'s
-/// live usage, `last_active`'s last entry) that only the run in flight can
-/// answer. A frame the loop refuses comes back as a
-/// [`BusError`](ride_std_core::channel::BusError); one the bus
-/// cannot deliver at all reads as a closed agent.
-#[derive(Clone)]
-pub(crate) struct AgentProxy {
-    id: String,
-}
-
-impl AgentProxy {
-    /// Starts the conversation's loop in the agent module: the seed this
-    /// workspace read from the store, and how this boot stands over a run the
-    /// document left writing. The boot answers once the recovered run stands
-    /// whole.
-    async fn boot(
-        id: &str,
-        seed: Vec<ride_std_core::engine::Entry<SenderInfo>>,
-        boot_mode: BootMode,
-    ) -> Result<(Self, RecoveryAction), RideError> {
-        use ride_std_core::channel::{AgentBootReply, AgentBootRequest};
-        let request = AgentBootRequest {
-            agent_id: id.to_string(),
-            seed,
-            boot_mode,
-        };
-        let reply: Result<AgentBootReply, BusError> =
-            frame("ride-std::agent::boot", &request).await;
-        let reply = reply.map_err(|err| RideError::Bus(err.message))?;
-        Ok((Self { id: id.to_string() }, reply.recovery))
-    }
-
-    async fn send(&self, ask: Ask<SenderInfo>) -> Result<Uuid, BusError> {
-        self.send_as(ask, Uuid::now_v7(), false).await
-    }
-
-    async fn send_as(
-        &self,
-        ask: Ask<SenderInfo>,
-        as_id: Uuid,
-        notification: bool,
-    ) -> Result<Uuid, BusError> {
-        use ride_std_core::channel::{AgentSendReply, AgentSendRequest};
-        let reply: AgentSendReply = frame(
-            "ride-std::agent::send",
-            &AgentSendRequest {
-                agent_id: self.id.clone(),
-                ask,
-                as_id: Some(as_id),
-                notification,
-            },
-        )
-        .await?;
-        Ok(reply.id)
-    }
-
-    async fn interrupt(&self) -> bool {
-        use ride_std_core::channel::{AgentInterruptReply, AgentInterruptRequest};
-        let reply: Result<AgentInterruptReply, BusError> = frame(
-            "ride-std::agent::interrupt",
-            &AgentInterruptRequest {
-                agent_id: self.id.clone(),
-            },
-        )
-        .await;
-        reply.map(|answered| answered.running).unwrap_or(false)
-    }
-
-    fn retain_inbox(&self, keep: std::collections::HashSet<uuid::Uuid>) {
-        use ride_std_core::channel::AgentRetainInboxRequest;
-        let id = self.id.clone();
-        let request = AgentRetainInboxRequest {
-            agent_id: id.clone(),
-            keep: keep.into_iter().collect(),
-        };
-        crate::platform::rt::spawn(async move {
-            let _: Result<ride_std_core::channel::AgentAck, BusError> =
-                frame("ride-std::agent::retain-inbox", &request).await;
-        });
-    }
-
-    /// What the provider last counted of the answer being written: the part
-    /// of `spent` only the run in flight knows.
-    async fn writing_usage(&self) -> Result<Option<Usage>, BusError> {
-        use ride_std_core::channel::{AgentInspect, AgentInspectRequest, AgentWritingUsageReply};
-        let reply: AgentWritingUsageReply = frame(
-            "ride-std::agent::inspect",
-            &AgentInspectRequest {
-                agent_id: self.id.clone(),
-                what: AgentInspect::WritingUsage,
-            },
-        )
-        .await?;
-        Ok(reply.usage)
-    }
-
-    /// When the history's last entry stands: `last_active`'s answer.
-    async fn last_entry_at(&self) -> Result<Option<DateTime<Utc>>, BusError> {
-        use ride_std_core::channel::{AgentInspect, AgentInspectRequest, AgentLastEntryAtReply};
-        let reply: AgentLastEntryAtReply = frame(
-            "ride-std::agent::inspect",
-            &AgentInspectRequest {
-                agent_id: self.id.clone(),
-                what: AgentInspect::LastEntryAt,
-            },
-        )
-        .await?;
-        Ok(reply.at)
-    }
-
-    async fn close(&self) {
-        use ride_std_core::channel::{AgentAck, AgentCloseRequest};
-        let request = AgentCloseRequest {
-            agent_id: self.id.clone(),
-        };
-        let ack: Result<AgentAck, BusError> = frame("ride-std::agent::close", &request).await;
-        let _ = ack;
-    }
-}
-
-/// One frame, out and back: the request encoded in an envelope, the reply
-/// read off the context — its payload, or the refusal the far side wrote.
-async fn frame<T: serde::de::DeserializeOwned>(
-    channel: &str,
-    request: &impl serde::Serialize,
-) -> Result<T, BusError> {
-    use ride_std_core::channel::Envelope;
-    use ride_std_core::types::BusError;
-
-    let envelope = Envelope::carrying(request).map_err(|err| BusError::internal(err.message))?;
-    let bytes = envelope.encode().map_err(BusError::internal)?;
-    let ctx = crate::ride::kernel::ride_network_host::Context::new();
-    ctx.set_value("frame", bytes.as_slice());
-    crate::ride::kernel::ride_network_host::emit(channel.to_string(), &ctx)
-        .await
-        .map_err(|err| BusError::new("bus_refused", err))?;
-    if let Some(err) = ctx.get_value("error") {
-        let refused: BusError =
-            serde_json::from_slice(&err).map_err(|e| BusError::internal(e.to_string()))?;
-        return Err(refused);
-    }
-    let raw = ctx
-        .get_value("response")
-        .ok_or_else(|| BusError::internal(format!("`{channel}` wrote no response")))?;
-    let envelope = Envelope::decode(&raw).map_err(BusError::internal)?;
-    envelope.into_result::<T>()
 }
 
 #[derive(Clone)]
@@ -930,17 +850,16 @@ fn recovery_delay_ms() -> u64 {
 /// the boot left. A sub-agent's own recovery is reported to its owner, the
 /// way the task that started it would have been.
 fn resume(
-    agent: &AgentProxy,
+    session: Arc<std::sync::Mutex<session::Session>>,
+    configure: Configure,
     history: &History,
-    configure: &Configure,
     events: &broadcast::Sender<AgentRuntimeEvent>,
     cancel: &Arc<std::sync::atomic::AtomicBool>,
     recovery: RecoveryAction,
     owner: Option<(Weak<Ride>, String, String)>,
 ) {
-    let agent = agent.clone();
     let history = history.clone();
-    let configure = configure.clone();
+    let events = events.clone();
     let cancel = cancel.clone();
     let updates = events.subscribe();
     crate::platform::rt::spawn(async move {
@@ -948,17 +867,8 @@ fn resume(
         if cancel.load(std::sync::atomic::Ordering::Acquire)
             || matches!(history.state(), Some(Status::Interrupted))
         {
-            // A person took the conversation in hand while the turn waited to
-            // go on, and the document already says what they did: a stop is
-            // written by `interrupt` or by the wish a client leaves, and any
-            // other message starts a turn of their own. Writing anything here
-            // would overwrite that turn — an `interrupted` over a reply in
-            // flight is the wish to stop it, and the run would be cut.
             return;
         }
-        // The model the turn ran on may be gone from the config since: a
-        // resume over it would fail on every retry and count against the
-        // breaker, so the reason is written down instead.
         if let Err(err) = configure.config().await {
             let _ = history.set_state(&Status::Failed(err.to_string()));
             return;
@@ -969,10 +879,20 @@ fn resume(
             RecoveryAction::None => return,
         };
         let item = Uuid::now_v7();
-        let Ok(id) = agent.send_as(ask, item, true).await else {
-            eprintln!("warning: a recovered turn was not resumed");
-            return;
-        };
+        {
+            let mut s = session.lock().unwrap_or_else(|e| e.into_inner());
+            if s.enqueue(ask, Some(item), true).is_err() {
+                return;
+            }
+        }
+        let id = item.to_string();
+        // Drive the recovered turn on this session.
+        drive::spawn_drive(
+            session.clone(),
+            configure.clone(),
+            events.clone(),
+            configure.id.clone(),
+        );
         if let Some((ride, owner, name)) = owner {
             crate::workspace::tools::built_in::spawn_report_on_finish(
                 ride,
@@ -980,7 +900,7 @@ fn resume(
                 name,
                 "recovered".to_string(),
                 updates,
-                id.to_string(),
+                id,
                 None,
             );
         }

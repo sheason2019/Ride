@@ -3,10 +3,10 @@
 //! flag per stream, so a cancel or a teardown reaches the loop between
 //! frames.
 //!
-//! The wire shapes are `ride-std-core`'s: requests and packets ride in an
-//! [`Envelope`], the same encoding the bus slice channels use. The sink
-//! channel frames are envelopes carrying a [`ProviderDeltaPacket`], or the
-//! error that ended the stream early.
+//! The wire shapes are `ride-std-core`'s, spoken as bare JSON on the chain:
+//! requests under `frame`, packets on the sink as bare
+//! [`ProviderStreamEvent`] JSON marked `CALLBACK`. No envelope wraps them —
+//! the frame module's encoding is the only one on the bus.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,8 +14,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use futures::{FutureExt, StreamExt};
 use ride_std_core::channel::{
-    Envelope, ProviderCancelRequest, ProviderDeltaPacket, ProviderStreamEvent,
-    ProviderStreamRequest,
+    ProviderCancelRequest, ProviderDeltaPacket, ProviderStreamEvent, ProviderStreamRequest,
 };
 use ride_std_core::types::{BusError, FinishReason, PromptDelta};
 use serde::de::DeserializeOwned;
@@ -46,13 +45,11 @@ const ERROR: &str = "error";
 /// draining instance whose stream it belongs to.
 const CALLBACK: &str = "callback";
 
-/// The envelope a channel's frame carries, decoded into its typed request.
+/// A channel's frame decoded into its typed request: bare JSON, the same
+/// encoding the bus slice channels use.
 fn frame_request<T: DeserializeOwned>(ctx: &Context) -> Result<T, String> {
     let frame = ctx.get_value(FRAME).unwrap_or_default();
-    match Envelope::decode(&frame) {
-        Ok(envelope) => envelope.into_result().map_err(|err| err.message),
-        Err(err) => Err(err),
-    }
+    serde_json::from_slice(&frame).map_err(|err| err.to_string())
 }
 
 /// Whether a stream was told to stop, and where its loop is waiting to hear
@@ -343,13 +340,7 @@ fn sink_of(request: &ProviderStreamRequest) -> &str {
 
 /// One frame's worth of deltas onto the sink as a single event.
 async fn emit_batch(request: &ProviderStreamRequest, packets: Vec<ProviderDeltaPacket>) -> bool {
-    match Envelope::carrying(&ProviderStreamEvent::Batch(packets)) {
-        Ok(envelope) => emit_envelope(envelope, sink_of(request)).await,
-        Err(err) => {
-            refused(request, err).await;
-            false
-        }
-    }
+    emit_event(&ProviderStreamEvent::Batch(packets), sink_of(request)).await
 }
 
 /// One delta packet onto the sink. `false` back means nobody is reading —
@@ -367,13 +358,7 @@ async fn emit_packet(
         delta,
         done,
     };
-    match Envelope::carrying(&ProviderStreamEvent::Delta(packet)) {
-        Ok(envelope) => emit_envelope(envelope, sink_of(request)).await,
-        Err(err) => {
-            refused(request, err).await;
-            false
-        }
-    }
+    emit_event(&ProviderStreamEvent::Delta(packet), sink_of(request)).await
 }
 
 /// A turn that cannot continue: one failure event on the sink, naming the
@@ -383,21 +368,18 @@ async fn refused(request: &ProviderStreamRequest, error: BusError) {
         stream_id: request.stream_id.clone(),
         error,
     };
-    if let Ok(envelope) = Envelope::carrying(&event) {
-        emit_envelope(envelope, sink_of(request)).await;
-    }
+    emit_event(&event, sink_of(request)).await;
 }
 
-async fn emit_envelope(envelope: Envelope, sink: &str) -> bool {
-    let Ok(bytes) = envelope.encode() else {
+/// Push one stream event onto `sink` as bare JSON, marked [`frame::CALLBACK`]
+/// so the host keeps routing it to the instance whose stream it belongs to —
+/// a draining instance across a swap, not the new one.
+async fn emit_event(event: &ProviderStreamEvent, sink: &str) -> bool {
+    let Ok(bytes) = serde_json::to_vec(event) else {
         return false;
     };
     let ctx = Context::new();
     ctx.set_value(FRAME, bytes.as_slice());
-    // A packet is an event for a stream some instance owns, not a request
-    // seeking a response: the callback marker is what keeps it reachable to
-    // a draining instance across a swap — the instance whose turn the
-    // stream belongs to.
     ctx.set_value(CALLBACK, b"1".as_slice());
     ride_network_host::emit(sink.to_string(), &ctx)
         .await

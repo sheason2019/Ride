@@ -503,27 +503,12 @@ pub fn owed_after_tool_results<M>(history: &[Entry<M>], note: &str) -> Option<Pr
 
 // ---- The engine contracts ----
 //
-// The trait layer a conversation configures an agent's run through: what a
-// provider streams, what a turn is configured with, what the loop tells the
-// workspace as it goes. Both sides of the split compile against these — the
-// conversation implements the modules, the agent crate runs the loop.
+// The shapes a stateless run shares with the workspace: the tool a loop calls
+// and the image callbacks a session resolves before a turn reaches the loop.
 
-use crate::types::{ImageSource, ModelConfig, PromptDelta, ToolSpec};
-use futures::FutureExt;
+use crate::types::{ImageSource, ToolSpec};
 use futures::future::BoxFuture;
-use futures::stream::BoxStream;
-use std::collections::VecDeque;
 use std::sync::Arc;
-use tokio::sync::broadcast;
-
-/// A run the engine reads itself through: its history, the turn it is
-/// writing, the queue behind it, and where it stands.
-pub struct View<'a, M> {
-    pub history: &'a [Entry<M>],
-    pub writing: Option<&'a Entry<M>>,
-    pub queue: &'a VecDeque<Queued<M>>,
-    pub status: &'a Status,
-}
 
 /// One tool as the loop calls it: its spec, and the call that answers.
 pub trait EngineTool: Send + Sync {
@@ -535,17 +520,6 @@ pub trait EngineTool: Send + Sync {
     ) -> BoxFuture<'_, Result<Vec<ContentBlock>, Box<dyn std::error::Error + Send + Sync>>>;
 }
 
-/// The provider, as the loop streams one turn from it.
-pub trait ProviderModule: Send + Sync + 'static {
-    fn stream(
-        &self,
-        model: &ModelConfig,
-        session: &str,
-        prompts: Vec<Prompt>,
-        tools: Vec<ToolSpec>,
-    ) -> BoxStream<'static, Result<PromptDelta, Box<dyn std::error::Error + Send + Sync>>>;
-}
-
 pub type ResolveImage =
     Arc<dyn Fn(String) -> BoxFuture<'static, Option<ImageSource>> + Send + Sync>;
 pub type PlaceImage = Arc<dyn Fn(String) -> BoxFuture<'static, Option<String>> + Send + Sync>;
@@ -554,175 +528,6 @@ pub type PlaceImage = Arc<dyn Fn(String) -> BoxFuture<'static, Option<String>> +
 pub struct CompactionConfig {
     pub instructions: String,
     pub context_window: Option<u32>,
-}
-
-pub struct AgentConfig<M> {
-    pub provider: Arc<dyn ProviderModule>,
-    pub model: ModelConfig,
-    pub session: String,
-    pub system_prompt: Option<String>,
-    pub tool_specs: Vec<ToolSpec>,
-    pub compaction: CompactionConfig,
-    pub render: fn(&Entry<M>) -> Option<Prompt>,
-    pub resolve_image: Option<ResolveImage>,
-    pub place_image: Option<PlaceImage>,
-    pub runtime_guard: Option<Arc<dyn std::any::Any + Send + Sync>>,
-}
-
-impl<M> AgentConfig<M> {
-    pub fn request(&self, history: &[Entry<M>]) -> Vec<Prompt> {
-        let system = self.system_prompt.iter().map(|text| {
-            Prompt::new(
-                Role::System,
-                vec![ContentBlock::Text { text: text.clone() }],
-            )
-        });
-        system
-            .chain(history.iter().filter_map(self.render))
-            .collect()
-    }
-}
-
-pub trait ConfigModule<M>: Send + Sync + 'static {
-    fn configure(&self) -> BoxFuture<'static, Result<Arc<AgentConfig<M>>, String>>;
-}
-
-impl<M, C, F> ConfigModule<M> for C
-where
-    M: 'static,
-    C: Fn() -> F + Send + Sync + 'static,
-    F: Future<Output = Result<Arc<AgentConfig<M>>, String>> + Send + 'static,
-{
-    fn configure(&self) -> BoxFuture<'static, Result<Arc<AgentConfig<M>>, String>> {
-        (self)().boxed()
-    }
-}
-
-/// What the loop tells the workspace it is doing, as it does it: the history
-/// changes, the events, and the seed a boot starts from.
-pub trait Module<M>: Send + 'static {
-    fn on_boot<'a>(&'a mut self, seed: &'a mut Vec<Entry<M>>) -> BoxFuture<'a, Result<(), String>> {
-        let _ = seed;
-        Box::pin(async { Ok(()) })
-    }
-
-    fn on_change<'a>(&'a mut self, change: Change<'a, M>) -> BoxFuture<'a, Result<(), String>> {
-        let _ = change;
-        Box::pin(async { Ok(()) })
-    }
-
-    fn on_event(&mut self, event: &Event) {
-        let _ = event;
-    }
-}
-
-impl<M: Sync> Module<M> for () {}
-
-impl<M: Sync> Module<M> for broadcast::Sender<Event> {
-    fn on_event(&mut self, event: &Event) {
-        let _ = self.send(event.clone());
-    }
-}
-
-impl<M: Send + Sync + 'static> Module<M> for Vec<Box<dyn Module<M>>> {
-    fn on_boot<'a>(&'a mut self, seed: &'a mut Vec<Entry<M>>) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(async move {
-            for module in self.iter_mut() {
-                module.on_boot(seed).await?;
-            }
-            Ok(())
-        })
-    }
-
-    fn on_change<'a>(&'a mut self, change: Change<'a, M>) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(async move {
-            for module in self.iter_mut() {
-                module.on_change(change).await?;
-            }
-            Ok(())
-        })
-    }
-
-    fn on_event(&mut self, event: &Event) {
-        for module in self.iter_mut() {
-            module.on_event(event);
-        }
-    }
-}
-
-/// The engine itself: it boots a run's handle from a seed, a config, and the
-/// modules that hear the run.
-pub trait EngineModule<M>: Send + 'static {
-    type Handle: Clone + Send + Sync + 'static;
-
-    fn boot(
-        self,
-        seed: Vec<Entry<M>>,
-        config: Box<dyn ConfigModule<M>>,
-        module: Box<dyn Module<M>>,
-    ) -> BoxFuture<'static, Result<Self::Handle, AgentError>>;
-}
-
-/// The builder a conversation assembles its agent through.
-pub struct Kernel<M, E = ()> {
-    config: Option<Box<dyn ConfigModule<M>>>,
-    modules: Vec<Box<dyn Module<M>>>,
-    engine: E,
-}
-
-impl<M> Default for Kernel<M, ()> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<M> Kernel<M, ()> {
-    pub fn new() -> Self {
-        Self {
-            config: None,
-            modules: Vec::new(),
-            engine: (),
-        }
-    }
-}
-
-impl<M, E> Kernel<M, E> {
-    pub fn with_config(mut self, config: impl ConfigModule<M>) -> Self {
-        self.config = Some(Box::new(config));
-        self
-    }
-
-    pub fn with_module(mut self, module: impl Module<M>) -> Self {
-        self.modules.push(Box::new(module));
-        self
-    }
-
-    pub fn with_engine<Next: EngineModule<M>>(self, engine: Next) -> Kernel<M, Next> {
-        Kernel {
-            config: self.config,
-            modules: self.modules,
-            engine,
-        }
-    }
-}
-
-impl<M: Send + Sync + 'static, E: EngineModule<M>> Kernel<M, E> {
-    pub async fn start(mut self) -> Result<E::Handle, AgentError> {
-        let config = self
-            .config
-            .ok_or_else(|| AgentError::Unconfigured("missing config module".into()))?;
-        let mut seed = Vec::new();
-        self.modules
-            .on_boot(&mut seed)
-            .await
-            .map_err(AgentError::Unrecorded)?;
-        let module: Box<dyn Module<M>> = match self.modules.len() {
-            0 => Box::new(()),
-            1 => self.modules.pop().expect("one module"),
-            _ => Box::new(self.modules),
-        };
-        self.engine.boot(seed, config, module).await
-    }
 }
 
 /// The line a message is read after: who sent it, and when. The model reads

@@ -1,16 +1,16 @@
-//! Where an agent plugs into ride: its [`RuntimeHost`] stands behind the
-//! `ride-std::agent::history` and `ride-std::agent::event` channels,
-//! loading history for a boot, persisting changes to [`History`], and
-//! streaming live deltas into the Loro conversation document.
+//! Where a stateless run's events land: [`RuntimeHost`] folds
+//! [`AgentRunEvent`]s arriving on `ride-std::workspace::agent-event` into the
+//! Loro document, keeping the live status and usage the run's own frames
+//! report. A run id maps to the agent whose history its events fold into.
 
 use super::prompt::{self, SenderInfo};
 use super::{AgentRuntimeEvent, History};
-use crate::workspace::engine::{Body, Change, Entry, Event, State, Status};
-use crate::workspace::error::RideError;
-use ride_std_core::types::PromptDelta;
-use ride_std_core::types::{Prompt, Role};
+use crate::workspace::engine::{Body, Entry, State, Status};
+use ride_std_core::channel::AgentRunEvent;
+use ride_std_core::types::{Prompt, PromptDelta, Role, ToolResult};
 use std::sync::Mutex;
 use tokio::sync::broadcast;
+use uuid::Uuid;
 
 #[derive(Clone)]
 pub(crate) struct RuntimeHost {
@@ -23,124 +23,147 @@ pub(crate) struct RuntimeHost {
     /// frames a run sends keep them current.
     pub(crate) status: super::LiveStatus,
     pub(crate) context: super::LiveContext,
+    /// Usage of the current in-flight turn, not yet in history.
+    pub(crate) writing: super::LiveContext,
 }
 
 impl RuntimeHost {
-    pub(super) async fn boot_entries(&self) -> Result<Vec<Entry<SenderInfo>>, String> {
-        let context = self
-            .history
-            .context()
-            .await
-            .map_err(|err| err.to_string())?;
-        Ok(prompt::entries(&context))
-    }
-
-    pub(crate) async fn apply_change(&self, change: Change<'_, SenderInfo>) -> Result<(), String> {
-        // A call that starts is the one change a dead process would lose: its
-        // record is appended as the call begins, and the loop waits for the
-        // call — which may be minutes — before anything else commits. The
-        // snapshot's window would leave the record unkept, and the next boot
-        // would read a round whose call was never written down.
-        let starting = matches!(
-            change,
-            Change::Appended {
-                entry: Entry {
-                    state: State::Writing,
-                    body: Body::Provider(Prompt {
-                        role: Role::ToolResult,
-                        ..
-                    }),
-                    ..
-                },
-                ..
-            }
-        );
-        let kept = match change {
-            Change::Appended { entry, after } => {
-                self.history.insert(prompt::record(entry, after)).await
-            }
-            Change::Rewritten(entry) => self.history.rewrite(prompt::record(entry, None)).await,
-        };
-        kept.map_err(|err| {
-            let agent_id = &self.agent_id;
-            eprintln!("warning: agent {agent_id} could not keep a change: {err}");
-            err.to_string()
-        })?;
-        if starting {
-            self.history.persisted().await;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn apply_event(&self, event: &Event) {
-        if let Err(err) = self.stream(event) {
-            eprintln!(
-                "warning: agent {} could not keep what it is writing: {err}",
-                self.agent_id
-            );
-        }
-        if let Event::Context(context) = event {
-            *self.context.lock().unwrap_or_else(|e| e.into_inner()) = *context;
-        }
-        let told = match event {
-            Event::TookIn(id) => {
-                self.history.inbox_taken(&id.to_string());
-                Some(AgentRuntimeEvent::TookIn(id.to_string()))
-            }
-            Event::Status(status) => {
-                *self.status.lock().unwrap_or_else(|e| e.into_inner()) = status.clone();
-                if !matches!(status, Status::Compacting) {
-                    let _ = self.history.set_state(status);
-                }
-                if matches!(status, Status::Idle) {
-                    // The run came back to rest: whatever stretch of restarts
-                    // it took to get here is over, so the breaker starts
-                    // clean for the next one.
-                    let _ = self.history.reset_recovery_attempts();
-                }
-                Some(AgentRuntimeEvent::Status(status.clone()))
-            }
-            // The agent module tore down with the process: the live run is
-            // over, but the document keeps saying `answering` so the next
-            // boot can tell an abandoned turn from one a person ended. Only
-            // the in-memory status moves, and nothing is broadcast: no record
-            // changed, and nothing here is a status a screen should read.
-            Event::Detached => {
-                *self.status.lock().unwrap_or_else(|e| e.into_inner()) = Status::Idle;
-                None
-            }
-            _ => None,
-        };
-        let listed = match event {
-            Event::Delta(delta) => matches!(delta, PromptDelta::Usage(_)),
-            // Neither a thinking mark nor a module that tore down changed a
-            // record the listing draws, so neither wakes it.
-            Event::Thinking { .. } | Event::Detached => false,
-            Event::TookIn(_) | Event::Recorded | Event::Status(_) | Event::Context(_) => true,
-        };
-        if listed {
-            let _ = self.changes.send(self.agent_id.clone());
-        }
-        if let Some(told) = told {
-            let _ = self.events.send(told);
-        }
-    }
-
-    fn stream(&self, event: &Event) -> Result<(), RideError> {
+    /// Fold one streamed run event into the document. `ToolStart` is the
+    /// barrier: its `Writing` record is persisted before the caller is handed
+    /// back to run the tool, so a crash mid-call keeps what the call printed.
+    pub(crate) async fn fold_run_event(&self, event: &AgentRunEvent) {
         match event {
-            Event::Delta(delta) => {
-                self.history.draft_apply(delta)?;
+            AgentRunEvent::AssistantStart { run_id, at } => {
+                let after = self.head_id().await;
+                let mut entry = Entry::new(
+                    Body::Provider(Prompt::new(Role::Assistant, Vec::new())),
+                    None,
+                );
+                // Each round of a multi-round run is its own record. Reusing
+                // the run id would make the second round rewrite the first.
+                entry.id = Uuid::now_v7();
+                set_writing_id(run_id, entry.id);
+                entry.at = *at;
+                entry.state = State::Writing;
+                let _ = self.history.insert(prompt::record(&entry, after)).await;
+                self.history.persisted().await;
+                // A new round starts a fresh usage count for both the live
+                // window display and the not-yet-settled spend.
+                *self.writing.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                *self.context.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                self.set_live_status(Status::Answering);
+                let _ = self.changes.send(self.agent_id.clone());
             }
-            Event::Thinking {
+            AgentRunEvent::Delta { delta, .. } => {
+                if let PromptDelta::Usage(count) = delta {
+                    // Only this round's usage, reset at AssistantStart — never
+                    // merged onto the previous round's number.
+                    let usage = {
+                        let mut u = self
+                            .writing
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .take()
+                            .unwrap_or_default();
+                        u.merge(*count);
+                        u
+                    };
+                    *self.writing.lock().unwrap_or_else(|e| e.into_inner()) = Some(usage);
+                    *self.context.lock().unwrap_or_else(|e| e.into_inner()) = Some(usage);
+                } else {
+                    // Thinking marks carry their own timed `Thinking` event;
+                    // only the text delta streams into the draft here.
+                    let _ = self.history.draft_apply(delta);
+                }
+                let _ = self.changes.send(self.agent_id.clone());
+            }
+            AgentRunEvent::Thinking {
                 started_at,
                 ended_at,
                 ..
             } => {
-                self.history.draft_thinking(*started_at, *ended_at)?;
+                let _ = self.history.draft_thinking(Some(*started_at), *ended_at);
             }
-            _ => {}
+            AgentRunEvent::AssistantDone {
+                run_id,
+                content,
+                usage,
+                thinking_started_at,
+                thinking_ended_at,
+            } => {
+                let Some(id) = writing_id(run_id) else {
+                    return;
+                };
+                let Some(mut head) = self.entry_by_id(id).await else {
+                    return;
+                };
+                if let Body::Provider(prompt) = &mut head.body {
+                    prompt.content = content.clone();
+                }
+                head.state = State::Done;
+                head.usage = (!usage.is_empty()).then_some(*usage);
+                head.thinking_started_at = *thinking_started_at;
+                head.thinking_ended_at = *thinking_ended_at;
+                let _ = self.history.rewrite(prompt::record(&head, None)).await;
+                let _ = self.history.draft_end();
+                self.history.persisted().await;
+                *self.context.lock().unwrap_or_else(|e| e.into_inner()) = Some(*usage);
+                *self.writing.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                let _ = self.changes.send(self.agent_id.clone());
+            }
+            AgentRunEvent::ToolStart { call, at, .. } => {
+                let after = self.head_id().await;
+                let result = ToolResult {
+                    tool_use_id: call.id.clone(),
+                    name: call.name.clone(),
+                    content: Vec::new(),
+                    is_error: false,
+                    started_at: Some(*at),
+                    ended_at: None,
+                };
+                let mut entry =
+                    Entry::new(Body::Provider(Prompt::tool_results(vec![result])), None);
+                entry.state = State::Writing;
+                let _ = self.history.insert(prompt::record(&entry, after)).await;
+                self.history.persisted().await;
+                let _ = self.changes.send(self.agent_id.clone());
+            }
+            AgentRunEvent::ToolDone { result, .. } => {
+                let Some(mut head) = self.head_entry().await else {
+                    return;
+                };
+                head.body = Body::Provider(Prompt::tool_results(vec![result.clone()]));
+                head.state = State::Done;
+                let _ = self.history.rewrite(prompt::record(&head, None)).await;
+                self.history.persisted().await;
+                let _ = self.changes.send(self.agent_id.clone());
+            }
         }
-        Ok(())
+    }
+
+    async fn head_id(&self) -> Option<Uuid> {
+        self.history
+            .context()
+            .await
+            .ok()
+            .and_then(|c| c.last().map(|m| m.id))
+    }
+
+    async fn head_entry(&self) -> Option<Entry<SenderInfo>> {
+        let context = self.history.context().await.ok()?;
+        let entries = prompt::entries(&context);
+        entries.into_iter().last()
+    }
+
+    async fn entry_by_id(&self, id: Uuid) -> Option<Entry<SenderInfo>> {
+        let context = self.history.context().await.ok()?;
+        let entries = prompt::entries(&context);
+        entries.into_iter().find(|entry| entry.id == id)
+    }
+
+    fn set_live_status(&self, status: Status) {
+        *self.status.lock().unwrap_or_else(|e| e.into_inner()) = status.clone();
+        let _ = self.events.send(AgentRuntimeEvent::Status(status));
     }
 }
 
@@ -151,3 +174,94 @@ pub(crate) type LiveStatus = std::sync::Arc<Mutex<crate::workspace::engine::Stat
 
 /// What a run last counted of the history: what `context` reads.
 pub(crate) type LiveContext = std::sync::Arc<Mutex<Option<ride_std_core::types::Usage>>>;
+
+/// Where a streamed event goes: the agent that owns the run. Registered when
+/// a run is sent, removed when its outcome lands.
+struct RunFold {
+    agent_id: String,
+    /// The id of the assistant record this run is currently writing, so each
+    /// round's `AssistantDone` rewrites its own record and not a previous one.
+    writing_id: Option<Uuid>,
+}
+
+static ACTIVE_RUNS: Mutex<Option<std::collections::HashMap<String, RunFold>>> = Mutex::new(None);
+
+/// Bind a run id to the agent whose history its events fold into.
+pub(crate) fn track_run(run_id: &str, agent_id: &str) {
+    ACTIVE_RUNS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(
+            run_id.to_string(),
+            RunFold {
+                agent_id: agent_id.to_string(),
+                writing_id: None,
+            },
+        );
+}
+
+/// Read the agent a run's events fold into.
+fn run_agent(run_id: &str) -> Option<String> {
+    ACTIVE_RUNS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|map| map.get(run_id).map(|fold| fold.agent_id.clone()))
+}
+
+/// Set the assistant record this run is writing this round.
+fn set_writing_id(run_id: &str, id: Uuid) {
+    if let Some(fold) = ACTIVE_RUNS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()
+        .and_then(|map| map.get_mut(run_id))
+    {
+        fold.writing_id = Some(id);
+    }
+}
+
+/// The assistant record this run is writing this round.
+fn writing_id(run_id: &str) -> Option<Uuid> {
+    ACTIVE_RUNS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|map| map.get(run_id).and_then(|fold| fold.writing_id))
+}
+
+/// Stop tracking a run once its outcome has landed.
+pub(crate) fn untrack_run(run_id: &str) {
+    if let Some(map) = ACTIVE_RUNS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()
+    {
+        map.remove(run_id);
+    }
+}
+
+/// The listener behind `ride-std::workspace::agent-event`: fold one streamed
+/// run event into the history of the agent whose run id it carries.
+pub(crate) async fn fold_agent_event(frame: &[u8]) {
+    let event: AgentRunEvent = match serde_json::from_slice(frame) {
+        Ok(event) => event,
+        Err(_) => return,
+    };
+    let run_id = match &event {
+        AgentRunEvent::AssistantStart { run_id, .. }
+        | AgentRunEvent::Delta { run_id, .. }
+        | AgentRunEvent::Thinking { run_id, .. }
+        | AgentRunEvent::AssistantDone { run_id, .. }
+        | AgentRunEvent::ToolStart { run_id, .. }
+        | AgentRunEvent::ToolDone { run_id, .. } => run_id.clone(),
+    };
+    let Some(agent_id) = run_agent(&run_id) else {
+        return;
+    };
+    let host = crate::onion::agent_host_for(&agent_id);
+    if let Some(host) = host {
+        host.host.fold_run_event(&event).await;
+    }
+}

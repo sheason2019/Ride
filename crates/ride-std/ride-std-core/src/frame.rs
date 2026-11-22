@@ -24,6 +24,12 @@ pub const RESPONSE: &str = "response";
 /// detail included, so an auth refusal stays the 401 it was.
 pub const ERROR: &str = "error";
 
+/// Marks an emit as an event delivery rather than a call: a streaming event
+/// pushed to a caller-named sink, never answered on the emitting chain. The
+/// host reads this to keep routing the frame to the instance whose stream it
+/// belongs to.
+pub const CALLBACK: &str = "callback";
+
 /// Who a frame came from, when the host names the link it arrived on.
 pub const PEER: &str = "peer";
 
@@ -165,6 +171,15 @@ where
     chain.set(FRAME, &frame);
     chain.emit(channel.to_string()).await.map_err(E::internal)?;
     answer(channel, chain.get(ERROR), chain.get(RESPONSE))
+}
+
+/// Why an in-flight run or compaction was told to stop. `Cancelled` is a
+/// person's stop, written into the document; `Detached` is this process going
+/// away, which leaves the document saying `answering` for a restart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelReason {
+    Cancelled,
+    Detached,
 }
 
 /// Write a frame out of the process: `channel` and `frame` on the chain,

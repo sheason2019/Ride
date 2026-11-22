@@ -254,7 +254,12 @@ impl Ride {
         };
         let home = self.home_for(&record.id, parent).await?;
         self.store.write(&home.join(AGENT), &record).await?;
-        let _ = self.changes.send(record.id.clone());
+        // A cold sub-agent is not in `open_ids` yet: `change()` drops its row
+        // anyway, and the notification only burns this id's throttle window.
+        // Its first useful listing update comes when its run is sent.
+        if parent.is_none() {
+            let _ = self.changes.send(record.id.clone());
+        }
         Ok(record)
     }
 

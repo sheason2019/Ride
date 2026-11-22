@@ -1,5 +1,5 @@
 //! Provider streaming over the kernel bus: the engine's
-//! [`ProviderModule`] implemented on top of the provider module
+//! The provider client implemented on top of the provider module
 //! (`ride_std_provider.wasm`).
 //!
 //! [`AiProvider::stream`] opens a stream on `ride-std::provider::stream`,
@@ -17,23 +17,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use futures::stream::BoxStream;
-use ride_std_core::channel::{
-    Envelope, ProviderCancelRequest, ProviderStreamEvent, ProviderStreamRequest,
-};
+use ride_std_core::channel::{ProviderCancelRequest, ProviderStreamEvent, ProviderStreamRequest};
 use ride_std_core::types::BusError;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use uuid::Uuid;
 
 use crate::ride::kernel::ride_network_host::{self, Context};
 use crate::rt;
-use ride_std_core::engine::ProviderModule;
 
 // The pure DTOs live in `ride-std-core`; these re-exports keep every
 // `crate::ai::*` name the rest of this crate spells.
-pub use ride_std_core::types::{
-    ContentBlock, ImageSource, ModelConfig, Prompt, PromptDelta, ProviderConfig, Role, ToolCall,
-    ToolResult, ToolSpec, Usage,
-};
+use ride_std_core::types::{ModelConfig, Prompt, PromptDelta, ProviderConfig, ToolSpec};
 
 /// Ask the provider module for one stream.
 const STREAM_CHANNEL: &str = "ride-std::provider::stream";
@@ -67,8 +61,8 @@ impl AiProvider {
     }
 }
 
-impl ProviderModule for AiProvider {
-    fn stream(
+impl AiProvider {
+    pub fn stream(
         &self,
         model: &ModelConfig,
         session: &str,
@@ -98,8 +92,8 @@ impl ProviderModule for AiProvider {
             // here so the provider needs no opinion about who its consumer is.
             sink_channel: "ride-std::agent::provider-delta".to_string(),
         };
-        let frame = match Envelope::carrying(&request) {
-            Ok(envelope) => envelope.encode().unwrap_or_default(),
+        let frame = match serde_json::to_vec(&request) {
+            Ok(frame) => frame,
             Err(err) => {
                 // These DTOs cannot fail to serialize; if one ever does, the
                 // reader learns of it and the stream is over before it began.
@@ -108,7 +102,7 @@ impl ProviderModule for AiProvider {
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .get(&stream_id)
                 {
-                    let _ = sink.tx.send(Err(err));
+                    let _ = sink.tx.send(Err(BusError::internal(err.to_string())));
                 }
                 return Box::pin(async_stream::try_stream! {
                     let _cancel = CancelOnDrop(stream_id);
@@ -179,10 +173,7 @@ impl Drop for CancelOnDrop {
         let request = ProviderCancelRequest {
             stream_id: self.0.clone(),
         };
-        let Ok(envelope) = Envelope::carrying(&request) else {
-            return;
-        };
-        let Ok(frame) = envelope.encode() else {
+        let Ok(frame) = serde_json::to_vec(&request) else {
             return;
         };
         rt::spawn(async move {
@@ -198,11 +189,8 @@ impl Drop for CancelOnDrop {
 /// event ends the stream after its last delta; a failure ends it with the
 /// error.
 pub(crate) async fn provider_delta(frame: &[u8]) {
-    let event: ProviderStreamEvent = match Envelope::decode(frame) {
-        Ok(envelope) => match envelope.into_result() {
-            Ok(event) => event,
-            Err(_) => return,
-        },
+    let event: ProviderStreamEvent = match serde_json::from_slice(frame) {
+        Ok(event) => event,
         Err(_) => return,
     };
     // One frame's deltas folded in the order the frame carried them, so a

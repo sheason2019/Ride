@@ -84,10 +84,7 @@
         "ride:std/tool-catalog@0.1.0",
         "ride:std/tool-execute@0.1.0",
         "ride:kernel/ride-network-guest@0.1.0",
-        "ride:kernel/ride-module-guest@0.1.0",
-        "ride:std/agent-history@0.1.0",
-        "ride:std/agent-event@0.1.0",
-        "ride:std/agent-config@0.1.0"
+        "ride:kernel/ride-module-guest@0.1.0"
       ],
       "listens": [
         "models",
@@ -101,12 +98,8 @@
         "ride-std::core::turn-prepare",
         "ride-std::core::tool-catalog",
         "ride-std::workspace::tool-output",
-        "ride-std::agent::history",
-        "ride-std::agent::event",
-        "ride-std::agent::config",
-        "ride-std::agent::image-resolve",
-        "ride-std::agent::image-place",
-        "ride-std::core::tool-execute"
+        "ride-std::core::tool-execute",
+        "ride-std::workspace::agent-event"
       ]
     },
     {
@@ -116,31 +109,20 @@
       "phase": "core",
       "emits": [
         "ride:kernel/ride-network-host@0.1.0",
-        "ride:std/agent-history@0.1.0",
-        "ride:std/agent-event@0.1.0",
         "ride:std/provider-stream@0.1.0",
         "ride:std/provider-cancel@0.1.0",
         "ride:std/tool-execute@0.1.0"
       ],
       "accepts": [
-        "ride:std/agent-boot@0.1.0",
-        "ride:std/agent-send@0.1.0",
-        "ride:std/agent-interrupt@0.1.0",
-        "ride:std/agent-close@0.1.0",
-        "ride:std/agent-retain-inbox@0.1.0",
-        "ride:std/agent-inspect@0.1.0",
         "ride:std/provider-delta@0.1.0",
         "ride:kernel/ride-network-guest@0.1.0",
         "ride:kernel/ride-module-guest@0.1.0"
       ],
       "listens": [
-        "ride-std::agent::boot",
-        "ride-std::agent::send",
-        "ride-std::agent::interrupt",
-        "ride-std::agent::close",
-        "ride-std::agent::retain-inbox",
-        "ride-std::agent::inspect",
-        "ride-std::agent::provider-delta"
+        "ride-std::agent::provider-delta",
+        "ride-std::agent::run",
+        "ride-std::agent::compact",
+        "ride-std::agent::cancel"
       ]
     },
     {

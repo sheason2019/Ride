@@ -361,10 +361,7 @@ async fn emit_output(agent_id: &str, call_id: &str, delta: ride_std_core::types:
         call_id: call_id.to_string(),
         delta,
     };
-    let Ok(envelope) = ride_std_core::channel::Envelope::carrying(&event) else {
-        return;
-    };
-    let Ok(bytes) = envelope.encode() else {
+    let Ok(bytes) = serde_json::to_vec(&event) else {
         return;
     };
     let ctx = Context::new();

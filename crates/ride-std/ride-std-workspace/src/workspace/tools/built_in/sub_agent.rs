@@ -84,17 +84,13 @@ async fn run_sub_agent(context: Arc<Context>, input: SubAgentInput) -> Answer {
             .id
         }
     };
-    let subagent = ride.agent(&id).await?;
-    // The inbox is a queue, so a sub-agent already at work takes the task
-    // behind the one it is doing: the queue itself waits the busy out, and
-    // only a closed agent refuses, which the send below reports. Watching
-    // starts before the send, and the wait pairs by the id the send gives
-    // back — the id its take-in is told by — so another task's take-in, or
-    // the idle the run before it ended in, does not end this task's watch.
-    let updates = subagent.watch().await?;
     let prompt = input.prompt;
     let content = vec![ContentBlock::Text { text: prompt }];
     let sender = SenderInfo::now(Sender::Agent { name: owner_name });
+    // Run the onion policy before opening the sub-agent. Opening it first
+    // would put an idle row in `open_ids` while this await yields across the
+    // bus; the listing then pushes that idle row and holds this id's throttle
+    // window, so the answering state the send writes arrives too late.
     let ingest = crate::onion::prompt_ingest(crate::ride::std::context::PromptIngestContext {
         state: Vec::new(),
         agent_id: id.clone(),
@@ -108,6 +104,14 @@ async fn run_sub_agent(context: Arc<Context>, input: SubAgentInput) -> Answer {
         return Err("the sub-agent task was refused by an onion policy".into());
     }
     let content: Vec<ContentBlock> = serde_json::from_str(&ingest.content_json).unwrap_or(content);
+    let subagent = ride.agent(&id).await?;
+    // The inbox is a queue, so a sub-agent already at work takes the task
+    // behind the one it is doing: the queue itself waits the busy out, and
+    // only a closed agent refuses, which the send below reports. Watching
+    // starts before the send, and the wait pairs by the id the send gives
+    // back — the id its take-in is told by — so another task's take-in, or
+    // the idle the run before it ended in, does not end this task's watch.
+    let updates = subagent.watch().await?;
     let item = subagent
         .send(InboxItem::Prompt(content), Some(sender))
         .await?;

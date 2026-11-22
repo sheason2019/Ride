@@ -17,9 +17,7 @@ use crate::ride::kernel::ride_network_host::Context;
 /// The frame shapes and the moves on them are `ride-std-core`'s: every module
 /// that speaks a chain reads a request, writes a reply, and treats a refusal
 /// the same way, and one copy of those rules is the one that cannot drift.
-use ride_std_core::frame::{
-    call, call_as, decode, emit_slice as emit_slice_via, refuse as refuse_bytes,
-};
+use ride_std_core::frame::{call, emit_slice as emit_slice_via, refuse as refuse_bytes};
 
 /// Read the `frame`, route to the matching `core_*`, and write `response`.
 /// Called from the single `ride-network-guest::handle` export. `handle` and
@@ -52,34 +50,6 @@ pub async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String> {
             return Ok(());
         }
 
-        // The agent module's loop, against the history this crate keeps: one
-        // change to the history (kept, answered), one live event of the run
-        // (fanned out, unanswered), the turn's configuration (resolved here),
-        // and the image work a request needs (done where the files are). A
-        // frame for a conversation this instance has not opened is not ours:
-        // during a swap it belongs to the instance still draining, and the
-        // chain carries it there.
-        "ride-std::agent::history" => forward_agent(ctx, &request, agent_of, history).await,
-        "ride-std::agent::event" => {
-            // An event mirrors nothing: it is fanned out and left
-            // unanswered, so neither path writes a `response`. Handled here,
-            // `event` produces the empty buffer that says so; passed down the
-            // chain, the listener that took the frame writes its own — and
-            // wrapping that `None` into an empty one would overwrite it. Both
-            // paths therefore end without writing anything.
-            match forward_agent(ctx, &request, agent_of, event).await {
-                Ok(_) => return Ok(()),
-                Err(err) => {
-                    refuse(ctx, err)?;
-                    return Ok(());
-                }
-            }
-        }
-        "ride-std::agent::config" => forward_agent(ctx, &request, agent_of, config).await,
-        "ride-std::agent::image-resolve" => {
-            forward_agent(ctx, &request, agent_of, image_resolve).await
-        }
-        "ride-std::agent::image-place" => forward_agent(ctx, &request, agent_of, image_place).await,
         // The workspace's own half of the tool onion: the loop in the agent
         // module emits every call on `ride-std::core::tool-execute`; the
         // machine module's listener passes what it does not own along, and
@@ -94,6 +64,12 @@ pub async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String> {
         // is written.
         "ride-std::workspace::tool-output" => {
             crate::onion::tool_output(request.as_slice()).await;
+            return Ok(());
+        }
+        // Streamed events of a stateless agent run: folded into the document
+        // that owns the run. No response is written.
+        "ride-std::workspace::agent-event" => {
+            crate::workspace::conversation::journal::fold_agent_event(request.as_slice()).await;
             return Ok(());
         }
         other => {
@@ -133,21 +109,6 @@ fn refuse(ctx: &Context, err: BusError) -> Result<(), String> {
     Ok(())
 }
 
-/// The agent a frame names, when this instance knows the conversation: the
-/// `agent_id` every frame of the agent module's protocol carries.
-fn agent_of(request: &[u8]) -> Option<String> {
-    let agent_id: Option<String> =
-        serde_json::from_slice(request)
-            .ok()
-            .and_then(|value: serde_json::Value| {
-                value
-                    .get("agent_id")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_string)
-            });
-    agent_id.filter(|id| crate::onion::serves_agent(id))
-}
-
 /// The agent a tool call names, when this instance built its tools.
 fn tools_of(request: &[u8]) -> Option<String> {
     let agent_id: Option<String> =
@@ -164,27 +125,6 @@ fn tools_of(request: &[u8]) -> Option<String> {
 
 // The agent channels' answers, each spelling only the work it does: the
 // frame shape and the pass-down rule are `forward_agent`'s.
-async fn history(bytes: Vec<u8>) -> Result<Vec<u8>, BusError> {
-    call_as(bytes, crate::onion::agent_history).await
-}
-
-async fn event(bytes: Vec<u8>) -> Result<Vec<u8>, BusError> {
-    let notice: ride_std_core::channel::AgentEventNotice = decode::<_, BusError>(&bytes)?;
-    crate::onion::agent_event(notice).await?;
-    Ok(Vec::new())
-}
-
-async fn config(bytes: Vec<u8>) -> Result<Vec<u8>, BusError> {
-    call_as(bytes, crate::onion::agent_config).await
-}
-
-async fn image_resolve(bytes: Vec<u8>) -> Result<Vec<u8>, BusError> {
-    call_as(bytes, crate::onion::agent_image_resolve).await
-}
-
-async fn image_place(bytes: Vec<u8>) -> Result<Vec<u8>, BusError> {
-    call_as(bytes, crate::onion::agent_image_place).await
-}
 
 async fn tool_execute(bytes: Vec<u8>) -> Result<Vec<u8>, BusError> {
     call(bytes, crate::onion::core_tool_execute).await

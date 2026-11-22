@@ -1,36 +1,23 @@
-//! The ride agent wasm module: the run loop an agent's conversation drives
-//! — the steps, the provider stream, and the tool calls — against the
-//! history its workspace keeps.
+//! The ride agent wasm module: a stateless turn and compaction runner.
 //!
-//! The loop lands here whole: a boot frame (`ride-std::agent::boot`) spawns
-//! one serve task per conversation, rooted in this module's own pump, and
-//! every touch of the history it runs against is a frame on the wire (the
-//! protocol of `docs/std-split-phase-3.md`). The conversation's commands —
-//! send, interrupt, close, retain-inbox, inspect — are frames too, answered
-//! by the task they drive. The provider stream opens on
-//! `ride-std::provider::stream` and drains `ride-std::agent::provider-delta`;
-//! tool calls go out on `ride-std::core::tool-execute` to whoever owns the
-//! tool.
+//! The workspace owns the conversation history; this module only runs what
+//! it is handed. Three capability channels replace the old per-conversation
+//! private protocol:
 //!
-//! Channels, all declared in this bundle's `listens`:
+//! * `ride-std::agent::run` — one turn, streamed back as [`AgentRunEvent`]s
+//!   on the caller-named sink, ending in an [`AgentRunOutcome`].
+//! * `ride-std::agent::compact` — fold a history into a summary in pieces.
+//! * `ride-std::agent::cancel` — stop a run or compaction by its id.
 //!
-//! * `ride-std::agent::boot` — one conversation's open: the seed, and
-//!   whether a boot settles a run the document left writing.
-//! * `ride-std::agent::send` / `interrupt` / `close` / `retain-inbox` /
-//!   `inspect` — the conversation's commands, each answered.
-//! * `ride-std::agent::provider-delta` — the provider module's packets,
-//!   routed into the open stream their id names.
-//!
-//! `teardown` ends every serve task this instance spawned: the table goes,
-//! the loops read their channels closed, and each run stops as interrupted.
+//! `ride-std::agent::provider-delta` still carries the provider module's
+//! stream packets into the open stream their id names. `teardown` cancels
+//! every in-flight run as `Detached` so the workspace leaves the document
+//! saying `answering` for a restart to resume.
 
-mod agent;
 mod ai;
-mod dispatch;
-mod module;
+mod compact;
 mod rt;
-mod step;
-mod task;
+mod runner;
 mod wire;
 
 wit_bindgen::generate!({
@@ -52,7 +39,17 @@ impl exports::ride::kernel::ride_network_guest::Guest for AgentComponent {
         channel: String,
         ctx: &crate::ride::kernel::ride_network_host::Context,
     ) -> Result<(), String> {
-        dispatch::handle(&channel, ctx).await
+        match channel.as_str() {
+            "ride-std::agent::run" | "ride-std::agent::compact" | "ride-std::agent::cancel" => {
+                stateless(&channel, ctx).await
+            }
+            "ride-std::agent::provider-delta" => {
+                crate::ai::provider_delta(ctx.get_value("frame").unwrap_or_default().as_slice())
+                    .await;
+                Ok(())
+            }
+            other => Err(format!("no agent slice channel `{other}`")),
+        }
     }
 }
 
@@ -63,9 +60,58 @@ impl exports::ride::kernel::ride_module_guest::Guest for AgentComponent {
     }
 
     async fn teardown() -> Result<(), String> {
-        dispatch::stop_all();
+        // Both the turn and compact loops hand back `Detached`, so the
+        // workspace leaves the document saying `Answering` for a restart.
+        runner::detach_all();
+        compact::detach_all();
         Ok(())
     }
+}
+
+/// The stateless capability channels: bare JSON in `frame`, bare JSON reply
+/// in `response`, a serialized `BusError` in `error` on refusal.
+async fn stateless(
+    channel: &str,
+    ctx: &crate::ride::kernel::ride_network_host::Context,
+) -> Result<(), String> {
+    use ride_std_core::channel::{AgentCancelRequest, AgentCompactRequest, AgentRunRequest};
+    crate::rt::ensure_pump_started();
+    let frame = ctx.get_value("frame").unwrap_or_default();
+    let reply: Result<serde_json::Value, String> = match channel {
+        "ride-std::agent::run" => {
+            let request: AgentRunRequest = serde_json::from_slice(&frame)
+                .map_err(|err| format!("invalid run request: {err}"))?;
+            serde_json::to_value(runner::run(request).await).map_err(|err| err.to_string())
+        }
+        "ride-std::agent::compact" => {
+            let request: AgentCompactRequest = serde_json::from_slice(&frame)
+                .map_err(|err| format!("invalid compact request: {err}"))?;
+            serde_json::to_value(compact::compact(request).await).map_err(|err| err.to_string())
+        }
+        "ride-std::agent::cancel" => {
+            let request: AgentCancelRequest = serde_json::from_slice(&frame)
+                .map_err(|err| format!("invalid cancel request: {err}"))?;
+            runner::cancel(&request.run_id);
+            compact::cancel(&request.run_id);
+            Ok(serde_json::json!({}))
+        }
+        other => return Err(format!("no agent capability channel `{other}`")),
+    };
+    match reply {
+        Ok(value) => ctx.set_value(
+            "response",
+            serde_json::to_vec(&value)
+                .map_err(|e| e.to_string())?
+                .as_slice(),
+        ),
+        Err(err) => ctx.set_value(
+            "error",
+            serde_json::to_vec(&ride_std_core::types::BusError::new("agent_refused", err))
+                .map_err(|e| e.to_string())?
+                .as_slice(),
+        ),
+    }
+    Ok(())
 }
 
 export!(AgentComponent);

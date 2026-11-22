@@ -1,98 +1,15 @@
-//! What crosses a module boundary: the envelope every channel carries, and
-//! the protocol DTOs of the provider and tool callbacks that move between
-//! the modules a `ride-std` split produces.
-//!
-//! The envelope is the one shape any two modules agree on, whatever they
-//! carry inside it: a payload, or the [`BusError`](crate::types::BusError)
-//! that replaces it when the far side refused. Everything else here is
-//! protocol data — typed records that ride inside an envelope's payload.
-//! Their consumers arrive with the phases that actually split the provider
-//! and tool surfaces into separate wasm modules; the shapes land now so the
-//! split does not invent two of them.
+//! The protocol DTOs that cross module boundaries: provider streams, tool
+//! output, the stateless agent run/compact/cancel protocol, and the machine
+//! dispatch records. Every channel now speaks bare JSON in the shared
+//! [`frame`](crate::frame) shape — requests and replies as JSON, refusals as a
+//! `BusError` — so the types here are the only agreement modules need.
 
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::types::{
     BusError, ModelConfig, Prompt, PromptDelta, ProviderConfig, ToolOutputDelta, ToolSpec,
 };
-
-/// One cross-module channel message: what was asked or answered, or the
-/// error that replaces it.
-///
-/// A reply is never both: an error carries no payload, the way a `Result`
-/// carries one variant. Serialization is JSON end to end — the same encoding
-/// the guest slice channels already put on the wire — so an envelope round
-/// trips through bytes, a WIT `stream<string>`, or a host call unchanged.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Envelope {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub payload: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<BusError>,
-}
-
-impl Envelope {
-    /// A reply that carries `value`.
-    pub fn ok(value: Value) -> Self {
-        Self {
-            payload: Some(value),
-            error: None,
-        }
-    }
-
-    /// A reply that refuses with `error`.
-    pub fn refused(error: BusError) -> Self {
-        Self {
-            payload: None,
-            error: Some(error),
-        }
-    }
-
-    /// Whichever side of the result the call landed on.
-    pub fn of(result: Result<Value, BusError>) -> Self {
-        match result {
-            Ok(value) => Self::ok(value),
-            Err(error) => Self::refused(error),
-        }
-    }
-
-    /// Serialize a typed request or reply into a fresh envelope. A value that
-    /// cannot serialize is an internal error — the caller's own type is at
-    /// fault, not the far side.
-    pub fn carrying<T: Serialize>(value: &T) -> Result<Self, BusError> {
-        let payload =
-            serde_json::to_value(value).map_err(|err| BusError::internal(err.to_string()))?;
-        Ok(Self::ok(payload))
-    }
-
-    /// The wire bytes of this envelope.
-    pub fn encode(&self) -> Result<Vec<u8>, String> {
-        serde_json::to_vec(self).map_err(|err| err.to_string())
-    }
-
-    /// An envelope read back off the wire.
-    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        serde_json::from_slice(bytes).map_err(|err| err.to_string())
-    }
-
-    /// The typed reply, or the error that replaced it. A payload that does
-    /// not parse into `T` is an invalid reply, not a refused call: the far
-    /// side wrote bytes its own type cannot produce.
-    pub fn into_result<T: DeserializeOwned>(self) -> Result<T, BusError> {
-        let payload = match self.payload {
-            Some(payload) => payload,
-            None => {
-                return Err(self.error.unwrap_or_else(|| {
-                    BusError::internal("envelope carried neither payload nor error")
-                }));
-            }
-        };
-        serde_json::from_value(payload)
-            .map_err(|err| BusError::new("invalid_request", err.to_string()))
-    }
-}
 
 /// What a consumer asks a provider module to stream: one turn of one
 /// session, with the endpoint, the model, the context, and the tools. The
@@ -305,195 +222,6 @@ pub fn parse_machine_url(text: &str) -> Result<(String, String), String> {
     }
     Ok((connection.to_string(), path.to_string()))
 }
-
-// ---- The agent module's protocol (Phase 3) ----
-//
-// The run loop lives in the agent module; the history, its events, and the
-// workspace documents stay with the workspace. Every touch between them is
-// one of the frames below, JSON over the bus, one request per emit — the
-// machine split's wire discipline. Channel names travel beside the types:
-//
-// * `ride-std::agent::boot` (agent listens) — one conversation's open; the
-//   workspace fills the seed and spawns the serve task on the agent side.
-// * `ride-std::agent::send` / `interrupt` / `close` / `retain-inbox` /
-//   `inspect` (agent listens) — the conversation's commands, each answered.
-//   A compaction is a `send` whose ask is `Ask::Compaction`.
-// * `ride-std::agent::config` (workspace listens) — the turn's configuration,
-//   resolved on the workspace side (the model, the tools, the provider
-//   endpoint) and carried back as data.
-// * `ride-std::agent::history` (workspace listens) — one change to the
-//   history; the workspace writes the store and answers.
-// * `ride-std::agent::event` (workspace listens) — one live event of the run
-//   (deltas, thinking marks, status); delivered, never answered.
-// * `ride-std::agent::image-resolve` / `image-place` (workspace listens) —
-//   the image work a request needs, done where the files are.
-
-use crate::engine::{Ask, BootMode, ChangeRecord, CompactionConfig, Entry, Event, SenderInfo};
-use crate::types::ImageSource;
-use uuid::Uuid;
-
-/// What a conversation's open carries to the agent module: the seed the
-/// workspace read from the store, and how the boot stands over a run the
-/// document left writing — untouched for a reader, settled or recovered for
-/// the one owner that reads an abandoned run as its own.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AgentBootRequest {
-    pub agent_id: String,
-    pub seed: Vec<Entry<SenderInfo>>,
-    pub boot_mode: BootMode,
-}
-
-/// What a boot answers with: what went on over the run it repaired, for the
-/// workspace to schedule once the repair is on disk.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentBootReply {
-    pub recovery: crate::engine::RecoveryAction,
-}
-
-/// One turn asked of an agent, on `ride-std::agent::send`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AgentSendRequest {
-    pub agent_id: String,
-    pub ask: Ask<SenderInfo>,
-    /// The id an inbox turn already has; none for a turn asked now.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub as_id: Option<Uuid>,
-    /// A notice about work done elsewhere: it never wakes an agent the user
-    /// stopped.
-    #[serde(default)]
-    pub notification: bool,
-}
-
-/// What a send answers with: the id the turn goes by.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentSendReply {
-    pub id: Uuid,
-}
-
-/// The stop of a run in flight, on `ride-std::agent::interrupt`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentInterruptRequest {
-    pub agent_id: String,
-}
-
-/// What an interrupt answers with: whether a run was in flight.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentInterruptReply {
-    pub running: bool,
-}
-
-/// The end of a conversation's agent, on `ride-std::agent::close`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentCloseRequest {
-    pub agent_id: String,
-}
-
-/// The empty reply a close answers with.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentAck {}
-
-/// Drops the inbox turns `keep` does not name, on
-/// `ride-std::agent::retain-inbox`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentRetainInboxRequest {
-    pub agent_id: String,
-    pub keep: Vec<Uuid>,
-}
-
-/// What an inspect asks of a run in flight.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "what", rename_all = "snake_case")]
-pub enum AgentInspect {
-    /// What the provider last counted of the answer being written.
-    WritingUsage,
-    /// When the history's last entry stands.
-    LastEntryAt,
-}
-
-/// One inspect, on `ride-std::agent::inspect`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentInspectRequest {
-    pub agent_id: String,
-    pub what: AgentInspect,
-}
-
-/// What a writing-usage inspect answers with.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentWritingUsageReply {
-    pub usage: Option<crate::types::Usage>,
-}
-
-/// What a last-entry inspect answers with.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentLastEntryAtReply {
-    pub at: Option<chrono::DateTime<chrono::Utc>>,
-}
-
-/// One change to the history, on `ride-std::agent::history`: the workspace
-/// keeps it in the store and answers — a change the store refused is a
-/// change the run hears of.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AgentHistoryNotice {
-    pub agent_id: String,
-    pub change: ChangeRecord<SenderInfo>,
-}
-
-/// One live event of a run, on `ride-std::agent::event`: delivered to the
-/// workspace, which fans it out to its own watchers. Never answered.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AgentEventNotice {
-    pub agent_id: String,
-    pub event: Event,
-}
-
-/// What the agent module asks of the workspace at a run's configure step.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentConfigRequest {
-    pub agent_id: String,
-}
-
-/// The turn's configuration, as data: what the run needs to stream, and
-/// what it streams with. The provider module stays with the agent crate —
-/// the endpoint travels, the HTTP does not.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AgentConfigData {
-    pub provider: crate::types::ProviderConfig,
-    pub model: crate::types::ModelConfig,
-    pub session: String,
-    pub system_prompt: Option<String>,
-    pub tool_specs: Vec<crate::types::ToolSpec>,
-    pub compaction: CompactionConfig,
-    /// Whether the model cannot see images and a placer should turn each
-    /// into the note naming its file.
-    pub places_images: bool,
-}
-
-/// One image a request carries, named by URL, for the workspace to read.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentImageResolveRequest {
-    pub agent_id: String,
-    pub url: String,
-}
-
-/// What an image resolve answers with: what the URL names, or none.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentImageResolved {
-    pub source: Option<ImageSource>,
-}
-
-/// One image a model that cannot see becomes a note about.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentImagePlaceRequest {
-    pub agent_id: String,
-    pub url: String,
-}
-
-/// What an image place answers with: where the file is kept, or none.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentImagePlaced {
-    pub path: Option<String>,
-}
-
 /// One tool call, on `ride-std::core::tool-execute`, as the agent module
 /// emits it: the same record the workspace's onion has always carried, named
 /// here so the emitter owns one type instead of borrowing the WIT shape.
@@ -509,4 +237,155 @@ pub struct ToolExecuteFrame {
     pub content_json: String,
     #[serde(default)]
     pub is_error: bool,
+}
+
+// ---- The stateless agent runner protocol ----
+//
+// The agent owns no history and no per-conversation task. A caller (the
+// workspace) hands it a fully-rendered turn, the name of a sink channel to
+// receive streamed events on, and the configuration to run with. The runner
+// streams [`AgentRunEvent`]s to that sink and answers once with an
+// [`AgentRunOutcome`]. Three channels replace the eleven private commands:
+// `agent::run`, `agent::compact`, `agent::cancel`.
+
+/// One stateless turn, on `ride-std::agent::run`. Every image is already
+/// resolved and every sender note already rendered into `messages` — the
+/// engine consumes pure prompts and never reaches back into the caller.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentRunRequest {
+    pub run_id: String,
+    pub session_id: String,
+    pub provider: crate::types::ProviderConfig,
+    pub model: crate::types::ModelConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_prompt: Option<String>,
+    pub messages: Vec<crate::types::Prompt>,
+    pub tools: Vec<crate::types::ToolSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u32>,
+    /// The channel this run's events go to, named by the caller.
+    pub sink_channel: String,
+}
+
+/// One event of a run, pushed to `AgentRunRequest::sink_channel`, in order.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AgentRunEvent {
+    AssistantStart {
+        run_id: String,
+        at: chrono::DateTime<chrono::Utc>,
+    },
+    Delta {
+        run_id: String,
+        delta: crate::types::PromptDelta,
+    },
+    Thinking {
+        run_id: String,
+        started_at: chrono::DateTime<chrono::Utc>,
+        /// `None` while the thought is still open; `Some` when it gives way to
+        /// the answer, so the draft's thinking clock closes at that moment.
+        ended_at: Option<chrono::DateTime<chrono::Utc>>,
+    },
+    AssistantDone {
+        run_id: String,
+        content: Vec<crate::types::ContentBlock>,
+        usage: crate::types::Usage,
+        thinking_started_at: Option<chrono::DateTime<chrono::Utc>>,
+        thinking_ended_at: Option<chrono::DateTime<chrono::Utc>>,
+    },
+    ToolStart {
+        run_id: String,
+        call: crate::types::ToolCall,
+        at: chrono::DateTime<chrono::Utc>,
+    },
+    ToolDone {
+        run_id: String,
+        result: crate::types::ToolResult,
+    },
+}
+
+/// How a run ended. `NeedsCompaction` stops a round whose window is full and
+/// leaves the compaction to the caller; `Detached` keeps the caller's document
+/// saying `answering` so a restart can resume it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AgentRunOutcome {
+    Completed {
+        usage: crate::types::Usage,
+    },
+    NeedsCompaction {
+        usage: crate::types::Usage,
+        /// Whether tool results now wait for a reply: after a compaction the
+        /// workspace starts another run over the condensed history.
+        answer_due: bool,
+    },
+    Cancelled,
+    Detached,
+    Failed {
+        error: crate::types::BusError,
+    },
+}
+
+/// One stateless compaction, on `ride-std::agent::compact`. Only the records
+/// a summary needs cross the boundary; the caller owns the history.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentCompactRequest {
+    pub run_id: String,
+    pub session_id: String,
+    pub provider: crate::types::ProviderConfig,
+    pub model: crate::types::ModelConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_prompt: Option<String>,
+    pub tools: Vec<crate::types::ToolSpec>,
+    pub instructions: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u32>,
+    pub records: Vec<CompactRecord>,
+}
+
+/// The slice of one history record a compaction needs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CompactRecord {
+    pub id: String,
+    pub at: chrono::DateTime<chrono::Utc>,
+    pub is_checkpoint: bool,
+    pub prompt: crate::types::Prompt,
+}
+
+/// How a compaction ended.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AgentCompactOutcome {
+    Compacted {
+        summary: Vec<crate::types::ContentBlock>,
+        usage: crate::types::Usage,
+    },
+    Cancelled,
+    Detached,
+    Failed {
+        error: crate::types::BusError,
+    },
+}
+
+/// Stop the `run` or `compact` named by `run_id`, on `ride-std::agent::cancel`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentCancelRequest {
+    pub run_id: String,
+}
+
+/// The turn's configuration, resolved by the workspace and carried to the
+/// runner: what model to stream from, with what tools, and how a compaction
+/// folds. Kept as data so the workspace and the runner agree without either
+/// owning the other's types.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentConfigData {
+    pub provider: crate::types::ProviderConfig,
+    pub model: crate::types::ModelConfig,
+    pub session: String,
+    pub system_prompt: Option<String>,
+    pub tool_specs: Vec<crate::types::ToolSpec>,
+    pub compaction: crate::engine::CompactionConfig,
+    /// Whether the model cannot see images and a placer should turn each into
+    /// the note naming its file.
+    pub places_images: bool,
 }

@@ -78,6 +78,18 @@ impl Deref for History {
 }
 
 impl History {
+    /// A history over in-memory records, for tests and imports that have no
+    /// directory yet.
+    pub fn from_records(
+        agent_id: &str,
+        records: &[crate::store::model::prompts::Model],
+    ) -> Result<Self, RideError> {
+        Ok(Self {
+            agent_id: agent_id.to_string(),
+            conversation: Conversation::from_records(records)?,
+        })
+    }
+
     /// The directory an agent's conversation is kept in, inside its own
     /// directory.
     pub fn conversation(home: &Path) -> PathBuf {

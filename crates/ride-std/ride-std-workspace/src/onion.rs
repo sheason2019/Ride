@@ -81,7 +81,27 @@ pub async fn core_tool_execute(
     mut ctx: ToolExecuteContext,
 ) -> Result<ToolExecuteContext, BusError> {
     let (content_json, is_error) = tool_execute(&ctx).await;
-    ctx.content_json = content_json;
+    // A tool may answer with an image. Resolve it — or replace it with the
+    // note a model that cannot see reads — here, where the files and the
+    // model's vision are known, before the content joins the conversation.
+    let images = AGENT_IMAGES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&ctx.agent_id)
+        .cloned();
+    if let Some(images) = images {
+        let mut content: Vec<ContentBlock> =
+            serde_json::from_str(&content_json).unwrap_or_default();
+        crate::workspace::conversation::media::normalize_content(
+            &mut content,
+            Some(&images.resolve),
+            images.place.as_ref(),
+        )
+        .await;
+        ctx.content_json = serde_json::to_string(&content).unwrap_or_else(|_| "[]".into());
+    } else {
+        ctx.content_json = content_json;
+    }
     ctx.is_error = is_error;
     Ok(ctx)
 }
@@ -201,11 +221,8 @@ pub(crate) fn register_agent_history(agent_id: &str, history: History) {
 /// increment of a dispatched call, folded into its conversation's document
 /// while the call still runs.
 pub(crate) async fn tool_output(frame: &[u8]) {
-    use ride_std_core::channel::{Envelope, ToolOutputEvent};
-    let Ok(envelope) = Envelope::decode(frame) else {
-        return;
-    };
-    let Ok(event) = envelope.into_result::<ToolOutputEvent>() else {
+    use ride_std_core::channel::ToolOutputEvent;
+    let Ok(event) = serde_json::from_slice::<ToolOutputEvent>(frame) else {
         return;
     };
     let history = AGENT_HISTORIES
@@ -231,7 +248,7 @@ pub(crate) async fn tool_output(frame: &[u8]) {
 // configuration, the images — is looked up in the registries below, filled
 // when the conversation's runtime opens and dropped when it stops.
 
-use crate::workspace::conversation::{Configure, RuntimeHost};
+use crate::workspace::conversation::RuntimeHost;
 
 /// What a conversation's runtime hands the frame handlers: the host that
 /// keeps the store and fans the events out, and the configure that resolves
@@ -239,7 +256,6 @@ use crate::workspace::conversation::{Configure, RuntimeHost};
 #[derive(Clone)]
 pub(crate) struct AgentHost {
     pub(crate) host: RuntimeHost,
-    pub(crate) configure: Configure,
 }
 
 static AGENT_HOSTS: LazyLock<Mutex<HashMap<String, AgentHost>>> =
@@ -261,17 +277,6 @@ pub(crate) fn drop_agent_host(agent_id: &str) {
         .remove(agent_id);
 }
 
-/// Whether this instance is the conversation's host: what the dispatcher
-/// reads to answer a frame or pass it down the chain — a frame for a
-/// conversation this instance has not opened belongs to whoever opened it,
-/// which during a swap is the instance still draining.
-pub(crate) fn serves_agent(agent_id: &str) -> bool {
-    AGENT_HOSTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .contains_key(agent_id)
-}
-
 /// Whether this instance built tools for the agent: the workspace half of
 /// the tool onion, read the same way.
 pub(crate) fn serves_agent_tools(agent_id: &str) -> bool {
@@ -281,13 +286,13 @@ pub(crate) fn serves_agent_tools(agent_id: &str) -> bool {
         .contains_key(agent_id)
 }
 
-fn agent_host(agent_id: &str) -> Result<AgentHost, BusError> {
+/// The host for a streamed event whose run belongs to this instance, if any.
+pub(crate) fn agent_host_for(agent_id: &str) -> Option<AgentHost> {
     AGENT_HOSTS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(agent_id)
         .cloned()
-        .ok_or_else(|| BusError::not_found(format!("no conversation is running for `{agent_id}`")))
 }
 
 /// The image work a request may need, done where the files are: the
@@ -313,95 +318,4 @@ pub(crate) fn drop_agent_images(agent_id: &str) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(agent_id);
-}
-
-/// The listener behind `ride-std::agent::history`: one change to the
-/// history, kept in the store, fanned out to the workspace's watchers. What
-/// the store refuses is what the run hears of.
-pub(crate) async fn agent_history(
-    notice: ride_std_core::channel::AgentHistoryNotice,
-) -> Result<ride_std_core::channel::AgentAck, BusError> {
-    use ride_std_core::channel::AgentAck;
-    let host = agent_host(&notice.agent_id)?;
-    host.host
-        .apply_change(notice.change.as_change())
-        .await
-        .map_err(BusError::internal)?;
-    Ok(AgentAck {})
-}
-
-/// The listener behind `ride-std::agent::event`: one live event of the run,
-/// fanned out. Nothing answers; the event has landed when the handler ends.
-pub(crate) async fn agent_event(
-    notice: ride_std_core::channel::AgentEventNotice,
-) -> Result<ride_std_core::channel::AgentAck, BusError> {
-    use ride_std_core::channel::AgentAck;
-    let host = agent_host(&notice.agent_id)?;
-    host.host.apply_event(&notice.event);
-    Ok(AgentAck {})
-}
-
-/// The listener behind `ride-std::agent::config`: what the turn runs with,
-/// resolved here where the model, the tools, and the settings are.
-pub(crate) async fn agent_config(
-    request: ride_std_core::channel::AgentConfigRequest,
-) -> Result<ride_std_core::channel::AgentConfigData, BusError> {
-    let host = agent_host(&request.agent_id)?;
-    // The resolution reads the guest-local slices (`turn-prepare`, the
-    // catalog), which call back into this dispatcher: the work runs in its
-    // own boxed future, so the handler's stack does not fold in on itself.
-    let configure = host.configure;
-    Box::pin(async move {
-        configure
-            .config_data()
-            .await
-            .map_err(|err| BusError::internal(err.to_string()))
-    })
-    .await
-}
-
-/// The listener behind `ride-std::agent::image-resolve`: what the URL
-/// names, read where the files are.
-pub(crate) async fn agent_image_resolve(
-    request: ride_std_core::channel::AgentImageResolveRequest,
-) -> Result<ride_std_core::channel::AgentImageResolved, BusError> {
-    use ride_std_core::channel::AgentImageResolved;
-    let images = AGENT_IMAGES
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&request.agent_id)
-        .cloned()
-        .ok_or_else(|| {
-            BusError::not_found(format!(
-                "no conversation is running for `{}`",
-                request.agent_id
-            ))
-        })?;
-    let read = (images.resolve)(request.url).await;
-    Ok(AgentImageResolved { source: read })
-}
-
-/// The listener behind `ride-std::agent::image-place`: where the image is
-/// kept, for a model that cannot see it. A model that sees none is placed
-/// for; one that sees is resolved, and this answers none.
-pub(crate) async fn agent_image_place(
-    request: ride_std_core::channel::AgentImagePlaceRequest,
-) -> Result<ride_std_core::channel::AgentImagePlaced, BusError> {
-    use ride_std_core::channel::AgentImagePlaced;
-    let images = AGENT_IMAGES
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&request.agent_id)
-        .cloned()
-        .ok_or_else(|| {
-            BusError::not_found(format!(
-                "no conversation is running for `{}`",
-                request.agent_id
-            ))
-        })?;
-    let placed = match images.place {
-        Some(place) => (place)(request.url).await,
-        None => None,
-    };
-    Ok(AgentImagePlaced { path: placed })
 }
