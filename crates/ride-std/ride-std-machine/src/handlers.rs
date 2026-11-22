@@ -12,6 +12,7 @@
 //! runs.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
@@ -44,6 +45,9 @@ pub(crate) const DELIVER_RESULT_CHANNEL: &str = "ride-std::machine::deliver-resu
 pub(crate) const DISPATCH_CHANNEL: &str = "dispatch";
 /// A dropped link: the peer's feed and its owed calls end.
 pub(crate) const LINK_GONE_CHANNEL: &str = "link-gone";
+/// The instruction-recall chain: every module that owns part of the system
+/// prompt appends to it on the way back out.
+pub(crate) const MAKE_INSTRUCTION: &str = "ride-std::core::make-instruction";
 /// The host socket transport's own channel: a write addressed `to` a peer.
 const EGRESS: &str = "egress";
 
@@ -126,6 +130,7 @@ pub(crate) async fn handle(channel: &str, ctx: &Context) -> Result<(), String> {
         DELIVER_RESULT_CHANNEL => deliver_result(ctx),
         DISPATCH_CHANNEL => dispatch_feed(ctx),
         LINK_GONE_CHANNEL => link_gone(ctx).await,
+        MAKE_INSTRUCTION => make_instruction(ctx).await,
         other => Err(format!("the machine module does not listen on `{other}`")),
     }
 }
@@ -731,3 +736,64 @@ pub struct NoInput;
 
 /// The input field that names where a call runs.
 const TARGET_FIELD: &str = "machine";
+
+// ---- The machine's half of the system prompt ----
+//
+// These paragraphs describe the tools this module owns and the rules/skills
+// on the machine it serves. They are appended on the `make-instruction`
+// onion, so their owner is the machine — not the workspace's static settings.
+
+const MACHINES_PROMPT: &str = r##"## 机器
+`bash`、`read`、`write`、`edit`、`grep`、`glob` 和 `instructions` 都要求一个 `machine` 参数，写成一个机器 URL：`<machine-code>@<random-id>:<machine-path>`，例如 `mq7f3a@a1b2:/home/user/work`。没有它，任何工具都跑不起来。
+`machine-code` 是那台机器自己的短码，`random-id` 指定那台机器上的哪个连接（同一台机器开了多个就靠它区分），`machine-path` 是执行的目录。三段都必填，缺一不可；URL 整体在这些工具的 `machine` 参数里不可省略。
+第一次用工具之前，先调 `machines` 拿到可用的 URL：它每条的 `machine` 字段就是可以直接写进调用的完整 URL。运行 daemon 的机器本身也在列表里，同样用 URL 调用。"##;
+
+const INSTRUCTIONS_PROMPT: &str = r##"## 配置与技能
+在第一次任务开始前，先用 `instructions` 读一遍你执行目录的规则：它给出该目录及其上级目录里的 `AGENTS.md` 和 `.agents/skills` 技能列表。越近的文件越说了算，机器级 `~/.agents/AGENTS.md` 排在最前；技能沿目录向上收到仓库根，同名时最近的赢。需要某个技能的正文时，用 `read` 打开列表给出的 path。压缩之后，如果这些配置可能已被压缩掉，视需要重新读取。"##;
+
+/// This machine's own rules and skills, read fresh every turn (never cached,
+/// so a disk change is seen by the next turn) through the host-path mapping
+/// that wasm needs to reach the real `~/.agents`.
+fn machine_section() -> String {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(|home| fsmap::host_fs_path(&PathBuf::from(home)).join(".agents"));
+    let Some(home) = home else {
+        return String::new();
+    };
+    let rules = std::fs::read_to_string(home.join("AGENTS.md"))
+        .ok()
+        .map(|body| body.trim().to_string())
+        .filter(|body| !body.is_empty());
+    let mut skills = ride_std_core::docs::skills_under(&[home.join("skills")]);
+    for skill in &mut skills {
+        skill.path = fsmap::unmap_host_path(&skill.path);
+    }
+    let catalog = ride_std_core::docs::skills_catalog(&skills);
+    let mut parts = Vec::new();
+    if let Some(rules) = rules {
+        parts.push(format!("## 本机规则\n{rules}"));
+    }
+    if !catalog.is_empty() {
+        parts.push(format!("## 本机技能\n{catalog}"));
+    }
+    parts.join("\n\n")
+}
+
+/// Append this machine's paragraphs to the instruction chain. Every listener
+/// uses the same `unwind_chain` shape: `next` first, then add to what the
+/// inner listeners already wrote.
+async fn make_instruction(ctx: &Context) -> Result<(), String> {
+    use ride_std_core::channel::MakeInstructionFrame;
+    ride_std_core::frame::unwind_chain(ctx, |frame: &mut MakeInstructionFrame| {
+        frame.instructions.push(MACHINES_PROMPT.to_string());
+        if !frame.subagent {
+            frame.instructions.push(INSTRUCTIONS_PROMPT.to_string());
+        }
+        let section = machine_section();
+        if !section.is_empty() {
+            frame.instructions.push(section);
+        }
+    })
+    .await
+}

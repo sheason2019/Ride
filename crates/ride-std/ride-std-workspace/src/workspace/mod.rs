@@ -5,7 +5,6 @@
 
 pub mod config;
 pub mod conversation;
-pub mod docs;
 pub mod engine;
 pub mod error;
 pub mod ride;

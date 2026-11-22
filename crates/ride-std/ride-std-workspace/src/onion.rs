@@ -186,6 +186,27 @@ pub(crate) async fn catalog_listener(
     Ok(())
 }
 
+/// Append the workspace's paragraphs to the instruction chain. `SYSTEM`,
+/// `AUDIT` and the media capability belong here; the machine owns its own
+/// dispatch paragraphs and appends them further down the onion.
+pub(crate) async fn instruction_listener(
+    ctx: &crate::ride::kernel::ride_network_host::Context,
+) -> Result<(), String> {
+    use ride_std_core::channel::MakeInstructionFrame;
+    ride_std_core::frame::unwind_chain(ctx, |frame: &mut MakeInstructionFrame| {
+        frame
+            .instructions
+            .push(ride_std_conversation::prompts::SYSTEM.to_string());
+        frame
+            .instructions
+            .push(ride_std_conversation::prompts::AUDIT.to_string());
+        frame
+            .instructions
+            .push(ride_std_conversation::prompts::WORKSPACE_MEDIA.to_string());
+    })
+    .await
+}
+
 /// The frame a listener was handed, as its own type.
 fn payload<C: serde::de::DeserializeOwned>(
     ctx: &crate::ride::kernel::ride_network_host::Context,

@@ -68,30 +68,6 @@ pub fn skills_catalog(skills: &[Doc]) -> String {
     text
 }
 
-/// The machine's own rules, `~/.agents/AGENTS.md`, when they are there and
-/// say something: what every agent this machine runs is asked to hold, as
-/// the prompt reads it — not as a file to remember to open.
-pub fn machine_rules() -> Option<String> {
-    let body = std::fs::read_to_string(home_agents()?.join("AGENTS.md")).ok()?;
-    let body = body.trim();
-    (!body.is_empty()).then(|| body.to_string())
-}
-
-/// The machine's own skills, `~/.agents/skills`: the ones every agent this
-/// machine runs is offered, whatever directory it works in.
-pub fn machine_skills() -> Vec<Doc> {
-    match home_agents() {
-        Some(home) => skills_under(&[home.join("skills")]),
-        None => Vec::new(),
-    }
-}
-
-/// This machine's own `~/.agents`, when the home it lives in is named.
-fn home_agents() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
-    Some(PathBuf::from(home).join(AGENTS_DIR))
-}
-
 /// Skills under `root/.agents/skills`, by name: each folder holding a
 /// `SKILL.md`, then the same under every directory above up to the
 /// repository's root — a monorepo holds skills for the whole tree where the
@@ -126,7 +102,7 @@ fn repo_root(dir: &Path) -> Option<&Path> {
 }
 
 /// The skills under `dirs`, by name: the first directory to name one wins.
-fn skills_under(dirs: &[PathBuf]) -> Vec<Doc> {
+pub fn skills_under(dirs: &[PathBuf]) -> Vec<Doc> {
     docs(dirs, |entry| {
         let file = entry.join("SKILL.md");
         let name = entry.file_name()?.to_string_lossy().into_owned();

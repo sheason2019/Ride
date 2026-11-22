@@ -1,15 +1,12 @@
 //! What agents run on, as last read: the config. It is replaced whole on
-//! reload; a loop in flight keeps what it started on. The system prompts hold
-//! no agent state: everything an agent may change about itself is read
-//! through a tool. The machine's own rules and skills are the one disk state
-//! they carry — a machine's agents are its own, so its `~/.agents` stands in
-//! the prompt every one of them reads, read once as the process starts.
+//! reload; a loop in flight keeps what it started on. System prompts are no
+//! longer assembled here — each module contributes its part on the
+//! `ride-std::core::make-instruction` chain.
 
 use crate::config::RideConfig;
 use crate::error::RideError;
-use crate::prompts::{AUDIT, INSTRUCTIONS, MACHINES, SYSTEM, WORKSPACE_MEDIA};
 use ride_std_core::types::Effort;
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, RwLock};
 
 pub struct Settings {
     config: RwLock<Arc<RideConfig>>,
@@ -28,16 +25,6 @@ impl Settings {
 
     pub fn config(&self) -> Arc<RideConfig> {
         self.config.read().expect("config lock poisoned").clone()
-    }
-
-    /// A top-level Agent: it has a self.
-    pub fn system_prompt(&self) -> String {
-        AGENT_SYSTEM.clone()
-    }
-
-    /// An Agent's sub-agent: no self of its own.
-    pub fn subagent_system_prompt(&self) -> String {
-        SUBAGENT_SYSTEM.clone()
     }
 
     /// Refuses a model the config does not have.
@@ -93,52 +80,3 @@ impl Settings {
         Ok(Some(effort))
     }
 }
-
-fn sections(parts: &[&str]) -> String {
-    parts.join("\n\n")
-}
-
-/// The machine's own rules and skills, as the prompt carries them: the rules
-/// whole, the skills by their name, description and file — the first tier of
-/// the skills spec's progressive disclosure, everything else read on demand.
-/// Empty when this machine keeps neither.
-pub fn machine_section() -> String {
-    machine_section_of(
-        ride_std_core::docs::machine_rules(),
-        ride_std_core::docs::machine_skills(),
-    )
-}
-
-/// The same section over given rules and skills, so its shape is testable
-/// apart from the machine it happens to run on.
-fn machine_section_of(rules: Option<String>, skills: Vec<ride_std_core::docs::Doc>) -> String {
-    if rules.is_none() && skills.is_empty() {
-        return String::new();
-    }
-    let mut parts = Vec::new();
-    if let Some(rules) = rules {
-        parts.push(format!("## 本机规则\n{rules}"));
-    }
-    let catalog = ride_std_core::docs::skills_catalog(&skills);
-    if !catalog.is_empty() {
-        parts.push(format!("## 本机技能\n{catalog}"));
-    }
-    sections(&parts.iter().map(String::as_str).collect::<Vec<_>>())
-}
-
-/// A prompt with the machine's section appended, when it has one.
-fn with_machine(parts: &[&str]) -> String {
-    let base = sections(parts);
-    let machine = machine_section();
-    if machine.is_empty() {
-        base
-    } else {
-        format!("{base}\n\n{machine}")
-    }
-}
-
-static AGENT_SYSTEM: LazyLock<String> =
-    LazyLock::new(|| with_machine(&[SYSTEM, AUDIT, MACHINES, WORKSPACE_MEDIA, INSTRUCTIONS]));
-
-static SUBAGENT_SYSTEM: LazyLock<String> =
-    LazyLock::new(|| with_machine(&[SYSTEM, AUDIT, MACHINES, WORKSPACE_MEDIA]));

@@ -49,6 +49,10 @@ pub async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String> {
             crate::onion::catalog_listener(ctx).await?;
             return Ok(());
         }
+        "ride-std::core::make-instruction" => {
+            crate::onion::instruction_listener(ctx).await?;
+            return Ok(());
+        }
 
         // The workspace's own half of the tool onion: the loop in the agent
         // module emits every call on `ride-std::core::tool-execute`; the

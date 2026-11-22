@@ -6,6 +6,9 @@
 //!
 //! * `ride-std::machine::init` — the daemon's open: identity, sandbox, and
 //!   the daemon's own link attached.
+//! * `ride-std::core::make-instruction` — the system-prompt onion: this
+//!   module appends the machine's dispatch paragraphs, its `instructions`
+//!   tool, and the machine's own `~/.agents` rules and skills.
 //! * `ride-std::core::tool-catalog` — the workspace's tools arrive in the
 //!   frame (resolved before the emit); the dispatch tools and `machines` are
 //!   appended and the merged catalog written back.

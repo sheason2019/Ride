@@ -18,16 +18,6 @@ pub const SYSTEM: &str = r##"你是 Ride 中的一个智能体。Ride 是一个�
 pub const WORKSPACE_MEDIA: &str = r##"## 工作区媒体
 用 `media` 读取全局 `enabled`、`flow` 和这个会话的绝对 `root`。生成文件只写在 root 下，绝不自己拼接路径或用仓库/相对根；只有 `enabled` 为 true 且 `flow` 非空才执行。没有资产导入工具：流程里的导入步骤跳过，文件相对 root 的路径就是句柄。媒体设置通常只读；只有用户明确要求时才写 `enabled`/`flow`。未配置时让用户先启用并写入流程，不要直接编辑 `config.json`，也不要猜测命令、端点或安装生成器。"##;
 
-/// How a call says where it runs. Every dispatch tool needs it, so every
-/// agent that has one reads this.
-pub const MACHINES: &str = r##"## 机器
-`bash`、`read`、`write`、`edit`、`grep`、`glob` 和 `instructions` 都要求一个 `machine` 参数，写成一个机器 URL：`<machine-code>@<random-id>:<machine-path>`，例如 `mq7f3a@a1b2:/home/user/work`。没有它，任何工具都跑不起来。
-`machine-code` 是那台机器自己的短码，`random-id` 指定那台机器上的哪个连接（同一台机器开了多个就靠它区分），`machine-path` 是执行的目录。三段都必填，缺一不可；URL 整体在这些工具的 `machine` 参数里不可省略。
-第一次用工具之前，先调 `machines` 拿到可用的 URL：它每条的 `machine` 字段就是可以直接写进调用的完整 URL。运行 daemon 的机器本身也在列表里，同样用 URL 调用。"##;
-
-pub const INSTRUCTIONS: &str = r##"## 配置与技能
-在第一次任务开始前，先用 `instructions` 读一遍你执行目录的规则：它给出该目录及其上级目录里的 `AGENTS.md` 和 `.agents/skills` 技能列表。越近的文件越说了算，机器级 `~/.agents/AGENTS.md` 排在最前；技能沿目录向上收到仓库根，同名时最近的赢。需要某个技能的正文时，用 `read` 打开列表给出的 path。压缩之后，如果这些配置可能已被压缩掉，视需要重新读取。"##;
-
 pub const AUDIT: &str = r#"## 历史与审计
 你不需要靠摘要记事情：原始会话历史都留着，用 `audit` 直接读。
 - `history`：按时间列出记录（record id、时间、发送者、状态、正文开头），`before` 往更早翻页。

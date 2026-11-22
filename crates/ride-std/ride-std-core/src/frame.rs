@@ -76,6 +76,10 @@ pub trait Chain {
     /// Emit what the context holds on `channel`. The future is `Send` because
     /// a caller may hand a frame out from a spawned task.
     fn emit(&self, channel: String) -> impl Future<Output = Result<(), String>> + Send;
+
+    /// Pass this frame down the onion to the next listener. A listener that
+    /// contributes to a chain (an `unwind_chain`) starts here.
+    fn next(&self) -> impl Future<Output = Result<(), String>> + Send;
 }
 
 /// One frame as its type: what every slice call starts with.
@@ -210,6 +214,31 @@ pub async fn emit_event<T: Serialize>(
     chain.emit(channel.to_string()).await
 }
 
+/// Pass a frame down the onion, then let this listener add its part to what
+/// the inner listeners answered. Every contributing listener uses this same
+/// symmetric shape: `next` first, read the accumulated value from `RESPONSE`
+/// (or the original `FRAME` when nobody inner wrote one), change it, write it
+/// back. That symmetry is what keeps a chain from overwriting its inner half,
+/// the way the old tool-catalog listener could.
+pub async fn unwind_chain<T, F>(chain: &impl Chain, mutate: F) -> Result<(), String>
+where
+    T: serde::Serialize + DeserializeOwned,
+    F: FnOnce(&mut T),
+{
+    chain.next().await?;
+    let raw = chain
+        .get(RESPONSE)
+        .or_else(|| chain.get(FRAME))
+        .ok_or_else(|| "an onion frame carried neither response nor frame".to_string())?;
+    let mut value: T = serde_json::from_slice(&raw)
+        .map_err(|e| format!("an onion frame was not its value: {e}"))?;
+    mutate(&mut value);
+    let bytes = serde_json::to_vec(&value)
+        .map_err(|e| format!("an onion value could not be written back: {e}"))?;
+    chain.set(RESPONSE, &bytes);
+    Ok(())
+}
+
 /// Why an in-flight run or compaction was told to stop. `Cancelled` is a
 /// person's stop, written into the document; `Detached` is this process going
 /// away, which leaves the document saying `answering` for a restart.
@@ -301,6 +330,10 @@ macro_rules! impl_frame_chain {
             async fn emit(&self, channel: String) -> Result<(), String> {
                 $emit(channel, self).await
             }
+
+            async fn next(&self) -> Result<(), String> {
+                <$ctx>::next(self).await
+            }
         }
     };
 }
@@ -350,5 +383,90 @@ mod tests {
         let outcome: Result<serde_json::Value, BusError> =
             answer("ride-std::core::whatever", None, Some(bytes));
         assert_eq!(outcome.unwrap()["ok"], true);
+    }
+
+    #[derive(Default)]
+    struct TestChain {
+        values: std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>,
+    }
+
+    impl Chain for TestChain {
+        fn set(&self, key: &str, value: &[u8]) {
+            self.values
+                .lock()
+                .unwrap()
+                .insert(key.to_string(), value.to_vec());
+        }
+        fn get(&self, key: &str) -> Option<Vec<u8>> {
+            self.values.lock().unwrap().get(key).cloned()
+        }
+        async fn emit(&self, _channel: String) -> Result<(), String> {
+            Ok(())
+        }
+        async fn next(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct Frame {
+        #[serde(default)]
+        instructions: Vec<String>,
+    }
+
+    #[test]
+    fn unwind_starts_from_the_initial_frame_and_each_listener_appends() {
+        let chain = TestChain::default();
+        chain.set(
+            FRAME,
+            serde_json::to_vec(&Frame {
+                instructions: vec![],
+            })
+            .unwrap()
+            .as_slice(),
+        );
+        futures::executor::block_on(unwind_chain(&chain, |f: &mut Frame| {
+            f.instructions.push("workspace".into())
+        }))
+        .unwrap();
+        futures::executor::block_on(unwind_chain(&chain, |f: &mut Frame| {
+            f.instructions.push("machine".into())
+        }))
+        .unwrap();
+        let written = chain.get(RESPONSE).unwrap();
+        let frame: Frame = serde_json::from_slice(&written).unwrap();
+        assert_eq!(frame.instructions, vec!["workspace", "machine"]);
+    }
+
+    #[test]
+    fn unwind_reads_the_inner_response_not_the_original_frame() {
+        let chain = TestChain::default();
+        chain.set(
+            FRAME,
+            serde_json::to_vec(&Frame {
+                instructions: vec!["original".into()],
+            })
+            .unwrap()
+            .as_slice(),
+        );
+        // An inner listener already wrote a response with its own contribution.
+        chain.set(
+            RESPONSE,
+            serde_json::to_vec(&Frame {
+                instructions: vec!["inner".into()],
+            })
+            .unwrap()
+            .as_slice(),
+        );
+        futures::executor::block_on(unwind_chain(&chain, |f: &mut Frame| {
+            f.instructions.push("outer".into())
+        }))
+        .unwrap();
+        let frame: Frame = serde_json::from_slice(&chain.get(RESPONSE).unwrap()).unwrap();
+        assert_eq!(
+            frame.instructions,
+            vec!["inner", "outer"],
+            "the original frame is not used once a response exists"
+        );
     }
 }

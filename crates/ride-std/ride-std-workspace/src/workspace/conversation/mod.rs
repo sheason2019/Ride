@@ -669,14 +669,25 @@ impl Configure {
     ) -> Result<AgentConfigData, crate::workspace::error::RideError> {
         let row = record_at(&self.store, &self.home).await?;
         let subagent = row.parent_id.is_some();
-        let system_prompt = if subagent {
-            self.settings.subagent_system_prompt()
-        } else {
-            self.settings.system_prompt()
-        };
         let model_name = row.model.clone().ok_or_else(|| RideError::NoModel {
             id: self.id.clone(),
         })?;
+        // The system prompt is recalled from every module that owns part of
+        // it, on the make-instruction onion, then joined in chain order.
+        use ride_std_core::channel::MakeInstructionFrame;
+        let recalled = crate::channel_dispatch::emit_slice(
+            "ride-std::core::make-instruction",
+            MakeInstructionFrame {
+                agent_id: self.id.clone(),
+                subagent,
+                model: model_name.clone(),
+                effort: row.effort.clone(),
+                instructions: Vec::new(),
+            },
+        )
+        .await
+        .map_err(|err| crate::workspace::engine::AgentError::Unconfigured(err.message))?;
+        let system_prompt = recalled.instructions.join("\n\n");
         let patched = crate::onion::turn_prepare(crate::ride::std::context::TurnPrepareContext {
             state: Vec::new(),
             agent_id: self.id.clone(),
@@ -689,9 +700,9 @@ impl Configure {
         .map_err(|err| crate::workspace::engine::AgentError::Unconfigured(err.message))?;
         let config = self.settings.config();
         let (_provider_name, provider_cfg, model) = config
-            .model_with_provider_name(&model_name)
+            .model_with_provider_name(&patched.model)
             .ok_or_else(|| RideError::UnknownModel {
-                model: model_name.clone(),
+                model: patched.model.clone(),
             })?;
         let caller = Caller {
             agent_id: self.id.clone(),
@@ -743,7 +754,7 @@ impl Configure {
                     .as_deref()
                     .and_then(Effort::from_name)
                     .filter(|effort| model.effort.contains(effort)),
-                ..model.config(&model_name)
+                ..model.config(&patched.model)
             },
             session: self.id.clone(),
             system_prompt: Some(patched.system_prompt),

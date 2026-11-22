@@ -57,6 +57,7 @@ const TURN_PREPARE: &str = "ride-std::core::turn-prepare";
 const PROVIDER_REQUEST: &str = "ride-std::core::provider-request";
 const TOOL_CATALOG: &str = "ride-std::core::tool-catalog";
 const TOOL_EXECUTE: &str = "ride-std::core::tool-execute";
+const MAKE_INSTRUCTION: &str = "ride-std::core::make-instruction";
 
 impl BusModule for PolicyPatch {
     fn manifest(&self) -> ModuleManifest {
@@ -66,6 +67,7 @@ impl BusModule for PolicyPatch {
             .with_listen(PROVIDER_REQUEST)
             .with_listen(TOOL_CATALOG)
             .with_listen(TOOL_EXECUTE)
+            .with_listen(MAKE_INSTRUCTION)
     }
 
     fn invoke_listener(
@@ -103,6 +105,18 @@ impl BusModule for PolicyPatch {
                             response.get_mut("headers").and_then(Value::as_array_mut)
                         {
                             headers.push(json!(["x-onion", "policy-patch"]));
+                        }
+                        write(&response);
+                    }
+                }
+                MAKE_INSTRUCTION => {
+                    next(&bus, chain).await?;
+                    if let Some(mut response) = read_response(&bus, chain) {
+                        if let Some(instructions) = response
+                            .get_mut("instructions")
+                            .and_then(Value::as_array_mut)
+                        {
+                            instructions.push(json!("[INJECTED_BY_MAKE_INSTRUCTION]"));
                         }
                         write(&response);
                     }
@@ -679,6 +693,25 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
             .iter()
             .any(|prompt| prompt.contains("[PATCHED_BY_WIT_MODULE]")),
         "the turn's system prompt carried the plugin's patch: {prompts:?}"
+    );
+    // The system prompt was recalled on `make-instruction`: the workspace's
+    // and the machine's own paragraphs are in it, and so is a paragraph an
+    // intercept plugin injected on that same chain.
+    assert!(
+        prompts
+            .iter()
+            .any(|p| p.contains("你是 Ride 中的一个智能体")),
+        "the workspace's instruction was recalled: {prompts:?}"
+    );
+    assert!(
+        prompts.iter().any(|p| p.contains("## 机器")),
+        "the machine's instruction was recalled: {prompts:?}"
+    );
+    assert!(
+        prompts
+            .iter()
+            .any(|p| p.contains("[INJECTED_BY_MAKE_INSTRUCTION]")),
+        "a plugin's make-instruction contribution was recalled: {prompts:?}"
     );
 
     let _ = Instant::now() + Duration::from_secs(1);

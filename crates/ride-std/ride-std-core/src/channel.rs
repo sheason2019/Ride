@@ -411,3 +411,17 @@ pub struct AgentConfigData {
     /// the note naming its file.
     pub places_images: bool,
 }
+
+/// One turn's instruction recall on `ride-std::core::make-instruction`. Every
+/// listener that owns part of the system prompt appends to `instructions`; the
+/// caller joins the segments and passes them on to `turn-prepare`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MakeInstructionFrame {
+    pub agent_id: String,
+    pub subagent: bool,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub instructions: Vec<String>,
+}
