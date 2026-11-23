@@ -751,7 +751,7 @@ async fn a_restart_does_not_mount_a_bundle_nobody_approved() {
 
     let (orchestrator, loader) = reboot(harness.home.path());
     loader
-        .mount_installed(&orchestrator)
+        .mount_installed(&orchestrator, &[])
         .expect("skipping an unapproved bundle is not a failure");
     assert!(
         orchestrator.bus().mounted_order("hello-bundle").is_none(),
@@ -775,7 +775,7 @@ async fn a_restart_mounts_what_is_enabled_and_approved() {
         .expect("install succeeds");
     let (orchestrator, loader) = reboot(harness.home.path());
     loader
-        .mount_installed(&orchestrator)
+        .mount_installed(&orchestrator, &[])
         .expect("nothing is broken");
     // A fresh orchestrator starts with its own transport at position 0, so the
     // bundle comes back at the position it was recorded at — which is where the
@@ -803,7 +803,7 @@ async fn a_restart_skips_a_bundle_that_is_switched_off() {
     harness.settled("hello-bundle").await;
     let (orchestrator, loader) = reboot(harness.home.path());
     loader
-        .mount_installed(&orchestrator)
+        .mount_installed(&orchestrator, &[])
         .expect("a disabled bundle is not a failure");
     assert!(orchestrator.bus().mounted_order("hello-bundle").is_none());
     assert_eq!(
@@ -826,7 +826,7 @@ async fn a_restart_survives_a_bundle_whose_code_is_gone() {
     std::fs::remove_dir_all(harness.bundle_dir("hello-bundle").join("code")).expect("break it");
     let (orchestrator, loader) = reboot(harness.home.path());
     loader
-        .mount_installed(&orchestrator)
+        .mount_installed(&orchestrator, &[])
         .expect("a bundle with no code is skipped, not fatal");
     assert!(orchestrator.bus().mounted_order("hello-bundle").is_none());
 }
@@ -851,7 +851,7 @@ async fn a_restart_survives_one_broken_bundle_and_mounts_the_rest() {
 
     let (orchestrator, loader) = reboot(harness.home.path());
     let err = loader
-        .mount_installed(&orchestrator)
+        .mount_installed(&orchestrator, &[])
         .expect_err("the broken bundle is reported");
     assert!(err.contains("broken-one"), "{err}");
     assert!(

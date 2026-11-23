@@ -28,9 +28,7 @@ use std::sync::Arc;
 use super::archive::{self, Unpacked};
 use super::state::BundleState;
 use super::{BundleDirs, LoaderContext, pending_permissions, valid_bundle_name};
-use crate::wasm::{
-    BundleContext, BundleManifest, BundlePermissions, DangerousPermission, Placement,
-};
+use crate::wasm::{BundleManifest, DangerousPermission, Placement};
 
 /// What an install, an enable, or a removal reports back. Serialized as JSON
 /// because the shape grows as later phases add sources, build logs, and
@@ -84,29 +82,16 @@ impl ModuleLoader {
         &self,
         orchestrator: &crate::wasm::Orchestrator,
         dir: &std::path::Path,
-        credential: Option<&crate::auth::ClientCredential>,
-        remote_url: Option<&str>,
-        allow_takeover: bool,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<String>, String> {
         let raw = std::fs::read_to_string(dir.join(archive::MANIFEST))
             .map_err(|err| format!("{}: {err}", dir.join(archive::MANIFEST).display()))?;
         let manifest = BundleManifest::parse(&raw)?;
         let approved: Vec<DangerousPermission> = manifest.permissions.dangerous.to_vec();
-        let mut context = crate::wasm::BundleContext::new(
-            manifest.name.clone(),
+        let context = self.context.bundle_context(
+            &manifest.name,
             self.context.paths.bundle_sandbox(&manifest.name),
-            crate::wasm::BundlePermissions {
-                dangerous: approved,
-            },
-        )
-        .with_paths(self.context.paths.clone())
-        .with_embedded_takeover(allow_takeover);
-        if let Some(credential) = credential {
-            context = context.with_client_auth(credential.clone());
-        }
-        if let Some(url) = remote_url {
-            context = context.with_remote_url(url.to_string());
-        }
+            &approved,
+        );
         let mut ordered = Vec::new();
         for module in manifest
             .modules
@@ -125,10 +110,12 @@ impl ModuleLoader {
             )?) as Arc<dyn crate::wasm::BusModule>);
         }
         let bus = orchestrator.bus();
+        let mut names = Vec::new();
         for module in ordered {
+            names.push(module.manifest().name.clone());
             bus.mount_local(crate::wasm::Placement::Fresh, module)?;
         }
-        Ok(())
+        Ok(names)
     }
 
     /// Install (or upgrade) the code bundle in `zip`, approving `approve`.
@@ -297,9 +284,16 @@ impl ModuleLoader {
     /// Synchronous on purpose: the client orchestrator boots from a lazily
     /// initialised static, and a boot never ran a guest's `init` hook before —
     /// mounting here keeps that shape exactly.
-    pub fn mount_installed(&self, orchestrator: &crate::wasm::Orchestrator) -> Result<(), String> {
+    pub fn mount_installed(
+        &self,
+        orchestrator: &crate::wasm::Orchestrator,
+        skip: &[String],
+    ) -> Result<(), String> {
         let mut broken = Vec::new();
         for state in self.list()? {
+            if skip.contains(&state.name) {
+                continue;
+            }
             match self.mount_recorded(orchestrator, &state) {
                 Ok(()) => {}
                 Err(err) => {
@@ -333,14 +327,9 @@ impl ModuleLoader {
         manifest: &BundleManifest,
         approved: &[DangerousPermission],
     ) -> Result<Vec<Arc<dyn crate::wasm::BusModule>>, String> {
-        let context = BundleContext::new(
-            manifest.name.clone(),
-            dirs.data(),
-            BundlePermissions {
-                dangerous: approved.to_vec(),
-            },
-        )
-        .with_paths(self.context.paths.clone());
+        let context = self
+            .context
+            .bundle_context(&manifest.name, dirs.data(), approved);
         let mut prepared = Vec::new();
         for module in manifest
             .modules
@@ -639,6 +628,7 @@ fn names(permissions: &[DangerousPermission]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wasm::BundlePermissions;
 
     #[test]
     fn a_permission_declared_but_not_approved_stays_pending_across_a_restart() {

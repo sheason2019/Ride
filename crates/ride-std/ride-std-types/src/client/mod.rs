@@ -136,16 +136,9 @@ fn bundle_override_dir() -> Option<PathBuf> {
     }
     let built = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../target/wasm32-wasip2/release");
-    if built.is_dir() {
-        // The build tree holds wasm but not the manifest; stage it so the
-        // disk loader can read the module declarations from one directory.
-        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../bundle.json");
-        if let Ok(raw) = std::fs::read(&manifest) {
-            let tmp = built.join(format!("bundle.json.tmp-{}", std::process::id()));
-            if std::fs::write(&tmp, &raw).is_ok() {
-                let _ = std::fs::rename(&tmp, built.join("bundle.json"));
-            }
-        }
+    // This crate's build script stages bundle.json beside the wasm; at runtime
+    // we only read that directory, never write into it.
+    if built.is_dir() && built.join("bundle.json").is_file() {
         Some(built)
     } else {
         None

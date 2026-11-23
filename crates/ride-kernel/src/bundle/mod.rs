@@ -174,6 +174,14 @@ pub struct LoaderContext {
     pub runtime: WasmRuntime,
     pub paths: RidePaths,
     pub target: ModuleTarget,
+    /// The client context every module prepared through this loader receives.
+    /// Both the disk path (`prepare_bundle`) and the development override
+    /// (`mount_override_dir`) assemble their `BundleContext` from this, so a
+    /// client booting from installed bundles gets its credential, remote URL,
+    /// and takeover flag exactly as one booting from a build directory does.
+    pub client_auth: Option<crate::auth::ClientCredential>,
+    pub remote_url: Option<String>,
+    pub allow_takeover: bool,
 }
 
 impl LoaderContext {
@@ -182,7 +190,48 @@ impl LoaderContext {
             runtime,
             paths,
             target,
+            client_auth: None,
+            remote_url: None,
+            allow_takeover: false,
         }
+    }
+
+    pub fn with_client(
+        mut self,
+        credential: crate::auth::ClientCredential,
+        remote_url: Option<String>,
+        allow_takeover: bool,
+    ) -> Self {
+        self.client_auth = Some(credential);
+        self.remote_url = remote_url;
+        self.allow_takeover = allow_takeover;
+        self
+    }
+
+    /// The `BundleContext` to prepare every module of one bundle with. Kept in
+    /// one place so the disk and override paths cannot drift apart.
+    pub fn bundle_context(
+        &self,
+        name: &str,
+        sandbox: std::path::PathBuf,
+        approved: &[DangerousPermission],
+    ) -> crate::wasm::BundleContext {
+        let mut ctx = crate::wasm::BundleContext::new(
+            name,
+            sandbox,
+            BundlePermissions {
+                dangerous: approved.to_vec(),
+            },
+        )
+        .with_paths(self.paths.clone())
+        .with_embedded_takeover(self.allow_takeover);
+        if let Some(credential) = &self.client_auth {
+            ctx = ctx.with_client_auth(credential.clone());
+        }
+        if let Some(url) = &self.remote_url {
+            ctx = ctx.with_remote_url(url.clone());
+        }
+        ctx
     }
 }
 

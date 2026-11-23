@@ -67,7 +67,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 373421070;
+  int get rustContentHash => 421075442;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -245,6 +245,8 @@ abstract class RustLibApi extends BaseApi {
   String crateApiRememberDaemon({required String url, String? token});
 
   void crateApiSavePref({required String name, required String value});
+
+  void crateApiSeedBundle({required String assetDir});
 
   Future<Gui> crateApiStart({String? url, String? token});
 
@@ -2294,6 +2296,29 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "save_pref", argNames: ["name", "value"]);
 
   @override
+  void crateApiSeedBundle({required String assetDir}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(assetDir, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 74)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_failure,
+        ),
+        constMeta: kCrateApiSeedBundleConstMeta,
+        argValues: [assetDir],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSeedBundleConstMeta =>
+      const TaskConstMeta(debugName: "seed_bundle", argNames: ["assetDir"]);
+
+  @override
   Future<Gui> crateApiStart({String? url, String? token}) {
     return handler.executeNormal(
       NormalTask(
@@ -2304,7 +2329,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 74,
+            funcId: 75,
             port: port_,
           );
         },
@@ -4067,9 +4092,9 @@ class GuiImpl extends RustOpaque implements Gui {
   String menuMatching({required String input}) =>
       RustLib.instance.api.crateApiGuiMenuMatching(that: this, input: input);
 
-  /// Opens a sub-agent's conversation — the one a delegate task names. It
-  /// is not in the top-level listing, so the selection carries it, and
-  /// answers its listing row for the screen's header.
+  /// Opens a sub-agent's conversation — the one a delegate task names. The
+  /// listing carries its row while its runtime is open; a selection is what
+  /// keeps it open, so a row outlives the quiet.
   Future<String> openSubAgent({required String id}) =>
       RustLib.instance.api.crateApiGuiOpenSubAgent(that: this, id: id);
 

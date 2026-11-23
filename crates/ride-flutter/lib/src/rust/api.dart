@@ -49,6 +49,13 @@ bool daemonIsLoopback({required String url}) =>
 String? daemonToken({required String url}) =>
     RustLib.instance.api.crateApiDaemonToken(url: url);
 
+/// Put the app's bundled `ride-std` engine where the kernel loads it. Dart
+/// extracts the packed `bundle.json` + wasm assets to `asset_dir` on first run
+/// (or version change) and calls this before [`start`]. Idempotent: an identical
+/// version already on disk is left alone.
+void seedBundle({required String assetDir}) =>
+    RustLib.instance.api.crateApiSeedBundle(assetDir: assetDir);
+
 /// Starts a GUI on a daemon: one embedded here when no URL is given.
 Future<Gui> start({String? url, String? token}) =>
     RustLib.instance.api.crateApiStart(url: url, token: token);
@@ -105,9 +112,9 @@ abstract class Gui implements RustOpaqueInterface {
   /// screen offers while the name is being typed.
   String menuMatching({required String input});
 
-  /// Opens a sub-agent's conversation — the one a delegate task names. It
-  /// is not in the top-level listing, so the selection carries it, and
-  /// answers its listing row for the screen's header.
+  /// Opens a sub-agent's conversation — the one a delegate task names. The
+  /// listing carries its row while its runtime is open; a selection is what
+  /// keeps it open, so a row outlives the quiet.
   Future<String> openSubAgent({required String id});
 
   /// Redials the daemon and reopens every stream, from the version this

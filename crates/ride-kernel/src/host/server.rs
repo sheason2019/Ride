@@ -140,16 +140,20 @@ pub fn boot_wasm_orchestrator(
         crate::bundle::LoaderContext::new(wasm.clone(), paths.clone(), ModuleTarget::Kernel),
     ));
     let orchestrator = Orchestrator::new().with_loader(loader.clone());
-    match engine_dir {
-        Some(dir) => loader.mount_override_dir(&orchestrator, dir, None, None, false)?,
-        None => loader.mount_installed(&orchestrator)?,
+    let mut overridden = Vec::new();
+    if let Some(dir) = engine_dir {
+        // A development override is one more bundle; installed bundles still
+        // mount, except a same-named one the override already replaced.
+        overridden = loader.mount_override_dir(&orchestrator, dir)?;
     }
+    loader.mount_installed(&orchestrator, &overridden)?;
     Ok(orchestrator)
 }
 
-/// Boots a `ModuleTarget::Client` [`Orchestrator`] from disk the same way: an
-/// override directory or installed bundles. The credential and remote URL ride
-/// on every mounted module's context so the guest can open its client session.
+/// Boots a `ModuleTarget::Client` [`Orchestrator`] from disk the same way. The
+/// credential and remote URL ride on every mounted module's context through
+/// the loader, so a client booting from installed bundles reaches its daemon
+/// exactly as one booting from an override directory does.
 pub fn boot_client_orchestrator(
     paths: &RidePaths,
     credential: ClientCredential,
@@ -159,18 +163,14 @@ pub fn boot_client_orchestrator(
 ) -> Result<Orchestrator, String> {
     let wasm = global_wasm_runtime()?;
     let loader = Arc::new(crate::bundle::ModuleLoader::new(
-        crate::bundle::LoaderContext::new(wasm.clone(), paths.clone(), ModuleTarget::Client),
+        crate::bundle::LoaderContext::new(wasm.clone(), paths.clone(), ModuleTarget::Client)
+            .with_client(credential, remote_url, allow_takeover),
     ));
     let orchestrator = Orchestrator::for_client().with_loader(loader.clone());
-    match engine_dir {
-        Some(dir) => loader.mount_override_dir(
-            &orchestrator,
-            dir,
-            Some(&credential),
-            remote_url.as_deref(),
-            allow_takeover,
-        )?,
-        None => loader.mount_installed(&orchestrator)?,
+    let mut overridden = Vec::new();
+    if let Some(dir) = engine_dir {
+        overridden = loader.mount_override_dir(&orchestrator, dir)?;
     }
+    loader.mount_installed(&orchestrator, &overridden)?;
     Ok(orchestrator)
 }
