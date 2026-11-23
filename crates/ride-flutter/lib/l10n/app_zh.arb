@@ -399,5 +399,90 @@
   },
   "backgroundTasksTitle": "后台任务",
   "backgroundTasksEmpty": "没有正在运行的后台任务。",
-  "backToParentAgent": "返回上级 Agent"
+  "backToParentAgent": "返回上级 Agent",
+  "bundlesTitle": "扩展包",
+  "bundlesDescription": "安装、审批并启停这个守护进程运行的代码扩展包。",
+  "bundlesInstall": "安装扩展包…",
+  "bundlesRefresh": "刷新",
+  "bundlesLoading": "正在加载扩展包…",
+  "bundlesEmpty": "还没有安装任何代码扩展包。",
+  "bundleRunning": "运行中",
+  "bundleDisabled": "已停用",
+  "bundleApprovalNeeded": "待审批",
+  "bundleErrorState": "错误",
+  "bundleApprove": "审批",
+  "bundleRemove": "卸载",
+  "bundleModules": "模块",
+  "bundlePermissions": "已批准权限",
+  "bundleNoPermissions": "无危险权限",
+  "bundlePendingPermissions": "等待你的审批",
+  "bundleApproveAndEnable": "审批并启用",
+  "bundleApprovalRefusal": "拒绝后它仍保留安装，但不会启用。",
+  "bundleCancel": "取消",
+  "bundlePermissionHostFs": "读写宿主机文件系统（以 /host 暴露的真实根目录）",
+  "bundlePermissionHostExec": "运行宿主机进程（bash、stdio）",
+  "bundlePermissionHostEnv": "读取宿主机环境变量",
+  "bundlePermissionHostNet": "访问网络",
+  "bundleRemoveBody": "它的代码会被删除；数据可以保留，供以后重新安装使用。",
+  "bundlePurgeData": "同时删除数据",
+  "bundleCoreWarning": "ride-std 是服务此工作区的引擎。没有它，守护进程将无法响应，直到重新安装或启用。",
+  "bundleDisableCoreTitle": "停用引擎？",
+  "bundleInstalledAt": "安装于 {when}",
+  "@bundleInstalledAt": {
+    "placeholders": {
+      "when": {
+        "type": "String"
+      }
+    }
+  },
+  "bundleSource": "来源：{source}",
+  "@bundleSource": {
+    "placeholders": {}
+  },
+  "bundleApprovalTitle": "审批 {name}",
+  "@bundleApprovalTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "bundleApprovalBody": "「{name} {version}」请求沙箱之外的能力：",
+  "@bundleApprovalBody": {
+    "placeholders": {}
+  },
+  "bundleRemoveTitle": "卸载 {name}",
+  "@bundleRemoveTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "bundleEnabledNotice": "{name} 已运行",
+  "@bundleEnabledNotice": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "bundleDisabledNotice": "{name} 已停用",
+  "@bundleDisabledNotice": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "bundleRemovedNotice": "{name} 已卸载",
+  "@bundleRemovedNotice": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "bundleSourceBinary": "安装包",
+  "bundleDisable": "停用"
 }

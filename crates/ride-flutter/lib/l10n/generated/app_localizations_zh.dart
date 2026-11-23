@@ -1104,4 +1104,132 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get backToParentAgent => '返回上级 Agent';
+
+  @override
+  String get bundlesTitle => '扩展包';
+
+  @override
+  String get bundlesDescription => '安装、审批并启停这个守护进程运行的代码扩展包。';
+
+  @override
+  String get bundlesInstall => '安装扩展包…';
+
+  @override
+  String get bundlesRefresh => '刷新';
+
+  @override
+  String get bundlesLoading => '正在加载扩展包…';
+
+  @override
+  String get bundlesEmpty => '还没有安装任何代码扩展包。';
+
+  @override
+  String get bundleRunning => '运行中';
+
+  @override
+  String get bundleDisabled => '已停用';
+
+  @override
+  String get bundleApprovalNeeded => '待审批';
+
+  @override
+  String get bundleErrorState => '错误';
+
+  @override
+  String get bundleApprove => '审批';
+
+  @override
+  String get bundleRemove => '卸载';
+
+  @override
+  String get bundleModules => '模块';
+
+  @override
+  String get bundlePermissions => '已批准权限';
+
+  @override
+  String get bundleNoPermissions => '无危险权限';
+
+  @override
+  String get bundlePendingPermissions => '等待你的审批';
+
+  @override
+  String get bundleApproveAndEnable => '审批并启用';
+
+  @override
+  String get bundleApprovalRefusal => '拒绝后它仍保留安装，但不会启用。';
+
+  @override
+  String get bundleCancel => '取消';
+
+  @override
+  String get bundlePermissionHostFs => '读写宿主机文件系统（以 /host 暴露的真实根目录）';
+
+  @override
+  String get bundlePermissionHostExec => '运行宿主机进程（bash、stdio）';
+
+  @override
+  String get bundlePermissionHostEnv => '读取宿主机环境变量';
+
+  @override
+  String get bundlePermissionHostNet => '访问网络';
+
+  @override
+  String get bundleRemoveBody => '它的代码会被删除；数据可以保留，供以后重新安装使用。';
+
+  @override
+  String get bundlePurgeData => '同时删除数据';
+
+  @override
+  String get bundleCoreWarning =>
+      'ride-std 是服务此工作区的引擎。没有它，守护进程将无法响应，直到重新安装或启用。';
+
+  @override
+  String get bundleDisableCoreTitle => '停用引擎？';
+
+  @override
+  String bundleInstalledAt(String when) {
+    return '安装于 $when';
+  }
+
+  @override
+  String bundleSource(String source) {
+    return '来源：$source';
+  }
+
+  @override
+  String bundleApprovalTitle(String name) {
+    return '审批 $name';
+  }
+
+  @override
+  String bundleApprovalBody(String name, String version) {
+    return '「$name $version」请求沙箱之外的能力：';
+  }
+
+  @override
+  String bundleRemoveTitle(String name) {
+    return '卸载 $name';
+  }
+
+  @override
+  String bundleEnabledNotice(String name) {
+    return '$name 已运行';
+  }
+
+  @override
+  String bundleDisabledNotice(String name) {
+    return '$name 已停用';
+  }
+
+  @override
+  String bundleRemovedNotice(String name) {
+    return '$name 已卸载';
+  }
+
+  @override
+  String get bundleSourceBinary => '安装包';
+
+  @override
+  String get bundleDisable => '停用';
 }

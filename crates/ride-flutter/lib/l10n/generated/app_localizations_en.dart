@@ -1132,4 +1132,135 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get backToParentAgent => 'Back to parent agent';
+
+  @override
+  String get bundlesTitle => 'Bundles';
+
+  @override
+  String get bundlesDescription =>
+      'Install, approve, and switch the code bundles this daemon runs.';
+
+  @override
+  String get bundlesInstall => 'Install bundle…';
+
+  @override
+  String get bundlesRefresh => 'Refresh';
+
+  @override
+  String get bundlesLoading => 'Loading bundles…';
+
+  @override
+  String get bundlesEmpty => 'No code bundles are installed yet.';
+
+  @override
+  String get bundleRunning => 'running';
+
+  @override
+  String get bundleDisabled => 'disabled';
+
+  @override
+  String get bundleApprovalNeeded => 'approval needed';
+
+  @override
+  String get bundleErrorState => 'error';
+
+  @override
+  String get bundleApprove => 'Approve';
+
+  @override
+  String get bundleRemove => 'Remove';
+
+  @override
+  String get bundleModules => 'Modules';
+
+  @override
+  String get bundlePermissions => 'Approved permissions';
+
+  @override
+  String get bundleNoPermissions => 'No dangerous permissions';
+
+  @override
+  String get bundlePendingPermissions => 'Waiting for your approval';
+
+  @override
+  String get bundleApproveAndEnable => 'Approve and enable';
+
+  @override
+  String get bundleApprovalRefusal => 'Refusing keeps it installed, but off.';
+
+  @override
+  String get bundleCancel => 'Cancel';
+
+  @override
+  String get bundlePermissionHostFs =>
+      'Read and write the host filesystem (the real root, as /host)';
+
+  @override
+  String get bundlePermissionHostExec => 'Run host processes (bash, stdio)';
+
+  @override
+  String get bundlePermissionHostEnv => 'Read host environment variables';
+
+  @override
+  String get bundlePermissionHostNet => 'Reach the network';
+
+  @override
+  String get bundleRemoveBody =>
+      'Its code is deleted. Its data can be kept for a later install.';
+
+  @override
+  String get bundlePurgeData => 'Also delete its data';
+
+  @override
+  String get bundleCoreWarning =>
+      'ride-std is the engine serving this workspace. Without it the daemon answers nothing until it is installed or enabled again.';
+
+  @override
+  String get bundleDisableCoreTitle => 'Switch the engine off?';
+
+  @override
+  String bundleInstalledAt(String when) {
+    return 'Installed $when';
+  }
+
+  @override
+  String bundleSource(String source) {
+    return 'Source: $source';
+  }
+
+  @override
+  String bundleApprovalTitle(String name) {
+    return 'Approve $name';
+  }
+
+  @override
+  String bundleApprovalBody(String name, String version) {
+    return '$name $version asks for capabilities outside its sandbox:';
+  }
+
+  @override
+  String bundleRemoveTitle(String name) {
+    return 'Remove $name';
+  }
+
+  @override
+  String bundleEnabledNotice(String name) {
+    return '$name is now running';
+  }
+
+  @override
+  String bundleDisabledNotice(String name) {
+    return '$name is now off';
+  }
+
+  @override
+  String bundleRemovedNotice(String name) {
+    return '$name was removed';
+  }
+
+  @override
+  String get bundleSourceBinary => 'a zip';
+
+  @override
+  String get bundleDisable => 'Disable';
 }

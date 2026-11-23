@@ -2113,6 +2113,228 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Back to parent agent'**
   String get backToParentAgent;
+
+  /// No description provided for @bundlesTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Bundles'**
+  String get bundlesTitle;
+
+  /// No description provided for @bundlesDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Install, approve, and switch the code bundles this daemon runs.'**
+  String get bundlesDescription;
+
+  /// No description provided for @bundlesInstall.
+  ///
+  /// In en, this message translates to:
+  /// **'Install bundle…'**
+  String get bundlesInstall;
+
+  /// No description provided for @bundlesRefresh.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh'**
+  String get bundlesRefresh;
+
+  /// No description provided for @bundlesLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading bundles…'**
+  String get bundlesLoading;
+
+  /// No description provided for @bundlesEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No code bundles are installed yet.'**
+  String get bundlesEmpty;
+
+  /// No description provided for @bundleRunning.
+  ///
+  /// In en, this message translates to:
+  /// **'running'**
+  String get bundleRunning;
+
+  /// No description provided for @bundleDisabled.
+  ///
+  /// In en, this message translates to:
+  /// **'disabled'**
+  String get bundleDisabled;
+
+  /// No description provided for @bundleApprovalNeeded.
+  ///
+  /// In en, this message translates to:
+  /// **'approval needed'**
+  String get bundleApprovalNeeded;
+
+  /// No description provided for @bundleErrorState.
+  ///
+  /// In en, this message translates to:
+  /// **'error'**
+  String get bundleErrorState;
+
+  /// No description provided for @bundleApprove.
+  ///
+  /// In en, this message translates to:
+  /// **'Approve'**
+  String get bundleApprove;
+
+  /// No description provided for @bundleRemove.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove'**
+  String get bundleRemove;
+
+  /// No description provided for @bundleModules.
+  ///
+  /// In en, this message translates to:
+  /// **'Modules'**
+  String get bundleModules;
+
+  /// No description provided for @bundlePermissions.
+  ///
+  /// In en, this message translates to:
+  /// **'Approved permissions'**
+  String get bundlePermissions;
+
+  /// No description provided for @bundleNoPermissions.
+  ///
+  /// In en, this message translates to:
+  /// **'No dangerous permissions'**
+  String get bundleNoPermissions;
+
+  /// No description provided for @bundlePendingPermissions.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for your approval'**
+  String get bundlePendingPermissions;
+
+  /// No description provided for @bundleApproveAndEnable.
+  ///
+  /// In en, this message translates to:
+  /// **'Approve and enable'**
+  String get bundleApproveAndEnable;
+
+  /// No description provided for @bundleApprovalRefusal.
+  ///
+  /// In en, this message translates to:
+  /// **'Refusing keeps it installed, but off.'**
+  String get bundleApprovalRefusal;
+
+  /// No description provided for @bundleCancel.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel'**
+  String get bundleCancel;
+
+  /// No description provided for @bundlePermissionHostFs.
+  ///
+  /// In en, this message translates to:
+  /// **'Read and write the host filesystem (the real root, as /host)'**
+  String get bundlePermissionHostFs;
+
+  /// No description provided for @bundlePermissionHostExec.
+  ///
+  /// In en, this message translates to:
+  /// **'Run host processes (bash, stdio)'**
+  String get bundlePermissionHostExec;
+
+  /// No description provided for @bundlePermissionHostEnv.
+  ///
+  /// In en, this message translates to:
+  /// **'Read host environment variables'**
+  String get bundlePermissionHostEnv;
+
+  /// No description provided for @bundlePermissionHostNet.
+  ///
+  /// In en, this message translates to:
+  /// **'Reach the network'**
+  String get bundlePermissionHostNet;
+
+  /// No description provided for @bundleRemoveBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Its code is deleted. Its data can be kept for a later install.'**
+  String get bundleRemoveBody;
+
+  /// No description provided for @bundlePurgeData.
+  ///
+  /// In en, this message translates to:
+  /// **'Also delete its data'**
+  String get bundlePurgeData;
+
+  /// No description provided for @bundleCoreWarning.
+  ///
+  /// In en, this message translates to:
+  /// **'ride-std is the engine serving this workspace. Without it the daemon answers nothing until it is installed or enabled again.'**
+  String get bundleCoreWarning;
+
+  /// No description provided for @bundleDisableCoreTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch the engine off?'**
+  String get bundleDisableCoreTitle;
+
+  /// No description provided for @bundleInstalledAt.
+  ///
+  /// In en, this message translates to:
+  /// **'Installed {when}'**
+  String bundleInstalledAt(String when);
+
+  /// No description provided for @bundleSource.
+  ///
+  /// In en, this message translates to:
+  /// **'Source: {source}'**
+  String bundleSource(String source);
+
+  /// No description provided for @bundleApprovalTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Approve {name}'**
+  String bundleApprovalTitle(String name);
+
+  /// No description provided for @bundleApprovalBody.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} {version} asks for capabilities outside its sandbox:'**
+  String bundleApprovalBody(String name, String version);
+
+  /// No description provided for @bundleRemoveTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove {name}'**
+  String bundleRemoveTitle(String name);
+
+  /// No description provided for @bundleEnabledNotice.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} is now running'**
+  String bundleEnabledNotice(String name);
+
+  /// No description provided for @bundleDisabledNotice.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} is now off'**
+  String bundleDisabledNotice(String name);
+
+  /// No description provided for @bundleRemovedNotice.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} was removed'**
+  String bundleRemovedNotice(String name);
+
+  /// No description provided for @bundleSourceBinary.
+  ///
+  /// In en, this message translates to:
+  /// **'a zip'**
+  String get bundleSourceBinary;
+
+  /// No description provided for @bundleDisable.
+  ///
+  /// In en, this message translates to:
+  /// **'Disable'**
+  String get bundleDisable;
 }
 
 class _AppLocalizationsDelegate

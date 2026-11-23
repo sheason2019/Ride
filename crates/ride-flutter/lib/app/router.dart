@@ -59,6 +59,7 @@ GoRouter rideRouter(Ride ride) {
                     builder: (context) => SettingsPage(
                       key: const ValueKey('settings'),
                       ride: ride,
+                      initialSection: state.uri.queryParameters['section'],
                     ),
                   ),
                 ),

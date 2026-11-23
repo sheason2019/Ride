@@ -9,6 +9,7 @@ import '../theme.dart';
 import '../ui/disclosure.dart';
 import '../ui/effort.dart';
 import '../ui/model_summary.dart';
+import 'bundles_section.dart';
 import 'drafts.dart';
 import 'segments.dart';
 import 'settings_files.dart';
@@ -16,9 +17,10 @@ import 'settings_files.dart';
 /// The Dioxus settings page: appearance, then the model providers and the
 /// models they serve, edited as cards instead of raw JSON.
 class SettingsPage extends StatefulWidget {
-  const SettingsPage({super.key, required this.ride});
+  const SettingsPage({super.key, required this.ride, this.initialSection});
 
   final Ride ride;
+  final String? initialSection;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -26,6 +28,7 @@ class SettingsPage extends StatefulWidget {
 
 class _SettingsPageState extends State<SettingsPage> {
   final _providers = <ProviderDraft>[];
+  final _bundlesKey = GlobalKey();
   final _mediaFlow = TextEditingController();
   bool _mediaEnabled = false;
   bool _loading = true;
@@ -40,6 +43,12 @@ class _SettingsPageState extends State<SettingsPage> {
   void initState() {
     super.initState();
     _load();
+    if (widget.initialSection == 'bundles') {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final target = _bundlesKey.currentContext;
+        if (target != null) Scrollable.ensureVisible(target);
+      });
+    }
   }
 
   @override
@@ -302,6 +311,10 @@ class _SettingsPageState extends State<SettingsPage> {
           const SizedBox(height: 24),
           const SizedBox(height: 20),
           _saveBar(context),
+          const SizedBox(height: 20),
+          lineDivider,
+          const SizedBox(height: 20),
+          BundlesSection(key: _bundlesKey, ride: ride),
         ],
       ),
     );

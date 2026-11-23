@@ -637,5 +637,101 @@
   },
   "backgroundTasksTitle": "Background tasks",
   "backgroundTasksEmpty": "No background tasks are running.",
-  "backToParentAgent": "Back to parent agent"
+  "backToParentAgent": "Back to parent agent",
+  "bundlesTitle": "Bundles",
+  "bundlesDescription": "Install, approve, and switch the code bundles this daemon runs.",
+  "bundlesInstall": "Install bundle…",
+  "bundlesRefresh": "Refresh",
+  "bundlesLoading": "Loading bundles…",
+  "bundlesEmpty": "No code bundles are installed yet.",
+  "bundleRunning": "running",
+  "bundleDisabled": "disabled",
+  "bundleApprovalNeeded": "approval needed",
+  "bundleErrorState": "error",
+  "bundleApprove": "Approve",
+  "bundleRemove": "Remove",
+  "bundleModules": "Modules",
+  "bundlePermissions": "Approved permissions",
+  "bundleNoPermissions": "No dangerous permissions",
+  "bundlePendingPermissions": "Waiting for your approval",
+  "bundleApproveAndEnable": "Approve and enable",
+  "bundleApprovalRefusal": "Refusing keeps it installed, but off.",
+  "bundleCancel": "Cancel",
+  "bundlePermissionHostFs": "Read and write the host filesystem (the real root, as /host)",
+  "bundlePermissionHostExec": "Run host processes (bash, stdio)",
+  "bundlePermissionHostEnv": "Read host environment variables",
+  "bundlePermissionHostNet": "Reach the network",
+  "bundleRemoveBody": "Its code is deleted. Its data can be kept for a later install.",
+  "bundlePurgeData": "Also delete its data",
+  "bundleCoreWarning": "ride-std is the engine serving this workspace. Without it the daemon answers nothing until it is installed or enabled again.",
+  "bundleDisableCoreTitle": "Switch the engine off?",
+  "bundleInstalledAt": "Installed {when}",
+  "@bundleInstalledAt": {
+    "placeholders": {
+      "when": {
+        "type": "String"
+      }
+    }
+  },
+  "bundleSource": "Source: {source}",
+  "@bundleSource": {
+    "placeholders": {
+      "source": {
+        "type": "String"
+      }
+    }
+  },
+  "bundleApprovalTitle": "Approve {name}",
+  "@bundleApprovalTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "bundleApprovalBody": "{name} {version} asks for capabilities outside its sandbox:",
+  "@bundleApprovalBody": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "bundleRemoveTitle": "Remove {name}",
+  "@bundleRemoveTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "bundleEnabledNotice": "{name} is now running",
+  "@bundleEnabledNotice": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "bundleDisabledNotice": "{name} is now off",
+  "@bundleDisabledNotice": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "bundleRemovedNotice": "{name} was removed",
+  "@bundleRemovedNotice": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "bundleSourceBinary": "a zip",
+  "bundleDisable": "Disable"
 }
