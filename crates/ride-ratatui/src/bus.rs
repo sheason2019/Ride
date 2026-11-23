@@ -148,12 +148,6 @@ impl ClientBus {
     pub fn handle(&self) -> BusHandle {
         self.handle.clone()
     }
-
-    /// What the bus holds this instant, without waiting: an event, `None` on
-    /// a stalled beat, or `None` again once its input stream has ended.
-    pub fn try_next(&mut self) -> Option<Option<ClientEvent>> {
-        self.next().now_or_never()
-    }
 }
 
 impl Default for ClientBus {
@@ -368,6 +362,63 @@ mod tests {
                 assert_eq!(k.code, crossterm::event::KeyCode::Char('a'))
             }
             _ => panic!("expected the queued key after the scroll"),
+        }
+    }
+
+    /// `crossterm::event::EventStream` remembers only the waker of the first
+    /// `Pending` poll and hands it to its reader thread; polls that come in
+    /// before the next event lands are ignored. So polling the bus without
+    /// waiting — `now_or_never`, a peek, a burst drain — would freeze a no-op
+    /// waker there and strand the next event. Awaited one event at a time,
+    /// every event must still land.
+    #[tokio::test]
+    async fn events_land_one_awaited_poll_at_a_time() {
+        struct OncePerPending {
+            delay: Pin<Box<tokio::time::Sleep>>,
+            captured: Option<std::task::Waker>,
+            next: i32,
+        }
+
+        impl Stream for OncePerPending {
+            type Item = ClientEvent;
+
+            fn poll_next(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+            ) -> Poll<Option<ClientEvent>> {
+                let this = &mut *self;
+                let waker = this.captured.get_or_insert_with(|| cx.waker().clone());
+                let mut reader = Context::from_waker(waker);
+                match this.delay.as_mut().poll(&mut reader) {
+                    Poll::Ready(()) => {
+                        this.captured = None;
+                        this.delay
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + Duration::from_millis(5));
+                        this.next += 1;
+                        Poll::Ready(Some(ClientEvent::Input(InputEvent::LogicScroll(this.next))))
+                    }
+                    Poll::Pending => Poll::Pending,
+                }
+            }
+        }
+
+        let mut bus = ClientBus::with_input(Box::pin(OncePerPending {
+            delay: Box::pin(tokio::time::sleep(Duration::from_millis(5))),
+            captured: None,
+            next: 0,
+        }));
+        for expected in 1..=3 {
+            match tokio::time::timeout(Duration::from_secs(2), bus.next())
+                .await
+                .expect("the bus stranded an event's wakeup")
+                .expect("bus ended")
+            {
+                ClientEvent::Input(InputEvent::LogicScroll(delta)) => {
+                    assert_eq!(delta, expected)
+                }
+                _ => panic!("unexpected event"),
+            }
         }
     }
 

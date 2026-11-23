@@ -542,8 +542,13 @@ async fn run_terminal(
             dirty = false;
         }
 
+        // Snapshot once so the timer and the `FrameReady` guard see the same
+        // writer state: if the writer drains to zero right after this read,
+        // `wait_for(|count| *count == 0)` resolves immediately instead of
+        // both branches skipping the pending redraw.
+        let writer_busy = *pending.borrow() > 0;
         let mut deadline = app.next_animation_at();
-        if dirty && *pending.borrow() == 0 {
+        if dirty && !writer_busy {
             let frame_slot = last_draw + FRAME_MIN;
             deadline = Some(deadline.map_or(frame_slot, |a| a.min(frame_slot)));
         }
@@ -559,7 +564,7 @@ async fn run_terminal(
             Ok(()) = models.changed() => Wake::Models,
             Ok(()) = history.changed() => Wake::History,
             Ok(()) = errors.changed() => Wake::Errors,
-            _ = pending.wait_for(|count| *count == 0), if dirty && *pending.borrow() > 0 => Wake::FrameReady,
+            _ = pending.wait_for(|count| *count == 0), if dirty && writer_busy => Wake::FrameReady,
             _ = &mut anim_sleep => Wake::Animate,
             _ = shutdown.wait() => Wake::Shutdown,
         };
@@ -632,26 +637,13 @@ async fn run_terminal(
             }
             Wake::Shutdown | Wake::Event(None) => break,
             Wake::Event(Some(ev)) => {
-                // The first event, then whatever landed in its same beat —
-                // a bounded burst; the bus ending its stream is the quit.
-                let (mut held, mut burst) = (Some(Some(ev)), 0);
-                while !should_quit
-                    && burst < 32
-                    && let Some(next) = held.take().or_else(|| bus.try_next())
-                {
-                    let Some(ev) = next else {
-                        should_quit = true;
-                        break;
-                    };
-                    if let ClientEvent::Input(InputEvent::Resize(w, h)) = &ev {
-                        cached_size = ratatui::layout::Size::new(*w, *h);
-                        app.release_held_editor(); // a held height is frozen to a size
-                    }
-                    dirty |= !matches!(&ev, ClientEvent::Input(InputEvent::Mouse(m))
-                        if !matches!(m.kind, MouseEventKind::Down(MouseButton::Left)));
-                    should_quit |= handle_client_event(app, ev, &bus_handle);
-                    burst += 1;
+                if let ClientEvent::Input(InputEvent::Resize(w, h)) = &ev {
+                    cached_size = ratatui::layout::Size::new(*w, *h);
+                    app.release_held_editor(); // a held height is frozen to a size
                 }
+                dirty |= !matches!(&ev, ClientEvent::Input(InputEvent::Mouse(m))
+                    if !matches!(m.kind, MouseEventKind::Down(MouseButton::Left)));
+                should_quit |= handle_client_event(app, ev, &bus_handle);
             }
         }
     }
