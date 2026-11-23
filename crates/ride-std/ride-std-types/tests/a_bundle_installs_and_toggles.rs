@@ -18,7 +18,9 @@ use std::time::Duration;
 #[path = "common/wasm_engine.rs"]
 mod wasm_engine;
 
+use ride_kernel::DangerousPermission;
 use ride_kernel::RidePaths;
+use ride_kernel::bundle::BundleView;
 use ride_kernel::host::{HostedWasmServer, serve_wasm_daemon};
 use ride_std_types::DaemonClient;
 use serde_json::{Value, json};
@@ -143,21 +145,10 @@ async fn eventually(what: &str, hosted: &HostedWasmServer, channel: &str) {
     }
 }
 
-fn bundle_status(list: &Value, name: &str) -> Option<(bool, Option<String>)> {
-    let bundles = list.as_array()?;
-    let found = bundles
-        .iter()
-        .find(|bundle| bundle.get("name").and_then(Value::as_str) == Some(name))?;
-    Some((
-        found
-            .get("enabled")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        found
-            .get("last_error")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-    ))
+fn bundle_status(list: &[BundleView], name: &str) -> Option<(bool, Option<String>)> {
+    list.iter()
+        .find(|bundle| bundle.name == name)
+        .map(|bundle| (bundle.enabled, bundle.last_error.clone()))
 }
 
 /// Whether a channel has a listener: the table-level form of "this bundle's
@@ -186,14 +177,10 @@ async fn a_bundle_installs_toggles_and_is_removed_keeping_its_data() {
         .bundles_install(bundle_zip(), &[])
         .await
         .expect("install succeeds");
-    assert_eq!(
-        installed.get("name").and_then(Value::as_str),
-        Some("hello-bundle")
-    );
-    assert_eq!(
-        installed.get("enabled").and_then(Value::as_bool),
-        Some(true),
-        "nothing dangerous was declared, so it mounts: {installed}"
+    assert_eq!(installed.name, "hello-bundle");
+    assert!(
+        installed.enabled,
+        "nothing dangerous was declared, so it mounts: {installed:?}"
     );
 
     // The bundle's own channel answers: its route exists in the table.
@@ -204,7 +191,7 @@ async fn a_bundle_installs_toggles_and_is_removed_keeping_its_data() {
     assert_eq!(
         bundle_status(&listed, "hello-bundle"),
         Some((true, None)),
-        "{listed}"
+        "{listed:?}"
     );
 
     // Data written now must survive the removal at the end.
@@ -213,28 +200,25 @@ async fn a_bundle_installs_toggles_and_is_removed_keeping_its_data() {
 
     // ---- disable ----
     let disabled = client
-        .bundles_set_enabled("hello-bundle", false)
+        .bundles_set_enabled("hello-bundle", false, &[])
         .await
         .expect("disable succeeds");
-    assert_eq!(
-        disabled.get("enabled").and_then(Value::as_bool),
-        Some(false)
-    );
+    assert!(!disabled.enabled);
     // The management endpoint stays reachable, and still lists it: a client
     // that could not see a disabled bundle could never enable it again.
     let listed = client.bundles().await.expect("list still succeeds");
     assert_eq!(
         bundle_status(&listed, "hello-bundle"),
         Some((false, None)),
-        "a disabled bundle is still listed: {listed}"
+        "a disabled bundle is still listed: {listed:?}"
     );
 
     // ---- enable ----
     let enabled = client
-        .bundles_set_enabled("hello-bundle", true)
+        .bundles_set_enabled("hello-bundle", true, &[])
         .await
         .expect("enable succeeds");
-    assert_eq!(enabled.get("enabled").and_then(Value::as_bool), Some(true));
+    assert!(enabled.enabled);
 
     // ---- remove ----
     let removed = client
@@ -255,7 +239,7 @@ async fn a_bundle_installs_toggles_and_is_removed_keeping_its_data() {
     );
     assert_eq!(std::fs::read(&data).expect("the data survived"), b"kept");
     let listed = client.bundles().await.expect("list after removal");
-    assert_eq!(bundle_status(&listed, "hello-bundle"), None, "{listed}");
+    assert_eq!(bundle_status(&listed, "hello-bundle"), None, "{listed:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -301,8 +285,12 @@ async fn a_bundle_that_asks_for_a_dangerous_permission_waits_for_approval() {
         .bundles_install(zip, &[])
         .await
         .expect("install succeeds");
-    assert_eq!(report.get("enabled").and_then(Value::as_bool), Some(false));
-    assert_eq!(report.get("pending"), Some(&json!(["host_fs"])), "{report}");
+    assert!(!report.enabled);
+    assert_eq!(
+        report.pending,
+        vec![DangerousPermission::HostFs],
+        "{report:?}"
+    );
     // It is on disk, listed, and not running.
     let listed = client.bundles().await.expect("list succeeds");
     assert_eq!(bundle_status(&listed, "hello-bundle"), Some((false, None)));
@@ -319,10 +307,20 @@ async fn a_bundle_that_asks_for_a_dangerous_permission_waits_for_approval() {
 
     // Enabling it without approving is refused, with a sentence that says why.
     let err = client
-        .bundles_set_enabled("hello-bundle", true)
+        .bundles_set_enabled("hello-bundle", true, &[])
         .await
         .expect_err("enable is refused");
     assert!(err.reason().contains("host_fs"), "{}", err.reason());
+
+    // Approving it in the same call is the one step a person takes after
+    // reading the request: no zip is uploaded again, and the bundle mounts.
+    let approved = client
+        .bundles_set_enabled("hello-bundle", true, &["host_fs".to_string()])
+        .await
+        .expect("enabling with approval succeeds");
+    assert!(approved.enabled, "{approved:?}");
+    assert!(approved.pending.is_empty());
+    eventually("the approved bundle answers its channel", &hosted, HELLO).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -384,52 +382,27 @@ async fn a_bundle_that_asks_for_a_permission_is_not_mounted_after_a_restart() {
     assert_eq!(
         bundle_status(&listed, "hello-bundle"),
         Some((false, None)),
-        "and it is still listed, so the user can approve it: {listed}"
+        "and it is still listed, so the user can approve it: {listed:?}"
     );
 }
-/// The door is locked: the bundle routes are kernel-native HTTP now, so
-/// anyone on the network can *reach* them, which is exactly why nobody gets
-/// an answer without a session. A raw request with no cookie is refused —
-/// for the read as well as the write, because the listing says what the
-/// daemon runs.
+/// The door is locked: the bundle door is the shared WebSocket now, so anyone
+/// on the network can *reach* it, which is exactly why nobody gets an answer
+/// without a session. A dial with no cookie is refused at the handshake.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_bundle_surface_refuses_a_caller_without_a_session() {
     let home = tempfile::tempdir().unwrap();
     let hosted = start(home.path()).await;
-    let url = format!("http://127.0.0.1:{}", hosted.port);
-    let anonymous = reqwest::Client::new();
-
-    let listed = anonymous
-        .get(format!("{url}/api/bundles"))
-        .send()
-        .await
-        .expect("the request reaches the daemon");
-    assert_eq!(
-        listed.status(),
-        reqwest::StatusCode::UNAUTHORIZED,
-        "a caller with no session gets no listing"
-    );
-
-    let version = anonymous
-        .get(format!("{url}/api/version"))
-        .send()
-        .await
-        .expect("the request reaches the daemon");
-    assert_eq!(
-        version.status(),
-        reqwest::StatusCode::UNAUTHORIZED,
-        "a caller with no session gets no version report"
-    );
-
-    let installed = anonymous
-        .post(format!("{url}/api/bundles/install"))
-        .body(bundle_zip())
-        .send()
-        .await
-        .expect("the request reaches the daemon");
-    assert_eq!(
-        installed.status(),
-        reqwest::StatusCode::UNAUTHORIZED,
-        "a caller with no session installs nothing"
-    );
+    let ws = format!("ws://127.0.0.1:{}/", hosted.port);
+    let headers = vec![(
+        "x-ride-connect-uid".to_string(),
+        "anonymous@test".to_string(),
+    )];
+    let dial = ride_kernel::socket::ClientSocket::new()
+        .connect_ws(&ws, &headers)
+        .await;
+    let (status, message) = match dial {
+        Ok(_) => panic!("a caller with no session got a link"),
+        Err(refused) => refused,
+    };
+    assert_eq!(status, Some(401), "{message}");
 }

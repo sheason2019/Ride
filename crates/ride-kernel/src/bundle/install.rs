@@ -27,13 +27,13 @@ use std::sync::Arc;
 
 use super::archive::{self, Unpacked};
 use super::state::BundleState;
-use super::{BundleDirs, LoaderContext, pending_permissions, valid_bundle_name};
+use super::{BundleDirs, BundleView, LoaderContext, pending_permissions, valid_bundle_name};
 use crate::wasm::{BundleManifest, DangerousPermission, Placement};
 
 /// What an install, an enable, or a removal reports back. Serialized as JSON
 /// because the shape grows as later phases add sources, build logs, and
 /// notices; a WIT record would make each of those a contract change.
-#[derive(Debug, Clone, Default, serde::Serialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct BundleReport {
     pub name: String,
     pub version: String,
@@ -170,12 +170,15 @@ impl ModuleLoader {
 
     /// Turn an installed bundle on or off. Enabling refuses while any declared
     /// permission is unapproved, rather than running it without the host
-    /// capabilities it asked for.
+    /// capabilities it asked for. `approve` names permissions the user has
+    /// just consented to: they are merged into the record first, so enabling
+    /// an installed-but-pending bundle is one call, not an install again.
     pub async fn set_enabled(
         &self,
         bus: &crate::wasm::Bus,
         name: &str,
         enabled: bool,
+        approve: &[DangerousPermission],
     ) -> Result<BundleReport, String> {
         let _serialized = self.lock.lock().await;
         valid_bundle_name(name)?;
@@ -198,6 +201,21 @@ impl ModuleLoader {
             state.enabled = false;
             state.save(&dirs.state())?;
             return Ok(report);
+        }
+        // An approval arrives with the enable that asks for it. Only what the
+        // manifest declares can be approved: a name the artifact did not ask
+        // for grants nothing and is not recorded.
+        let mut approved_now = false;
+        for permission in approve {
+            if manifest.permissions.dangerous.contains(permission)
+                && !state.approved.contains(permission)
+            {
+                state.approved.push(*permission);
+                approved_now = true;
+            }
+        }
+        if approved_now {
+            state.save(&dirs.state())?;
         }
         let pending = pending_permissions(&manifest.permissions, &state.approved);
         if !pending.is_empty() {
@@ -439,6 +457,59 @@ impl ModuleLoader {
         let raw =
             std::fs::read_to_string(&path).map_err(|err| format!("{}: {err}", path.display()))?;
         BundleManifest::parse(&raw)
+    }
+
+    /// Every installed bundle as a client reads it: the record joined with the
+    /// manifest in `code/`. A bundle whose manifest cannot be read is still
+    /// listed — the error lands in its `last_error` — because a listing that
+    /// dropped a broken bundle would hide exactly the one a user has to fix.
+    pub fn list_views(&self) -> Result<Vec<BundleView>, String> {
+        let mut views: Vec<BundleView> = self
+            .list()?
+            .into_iter()
+            .map(|state| self.view_of(state))
+            .collect();
+        views.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(views)
+    }
+
+    fn view_of(&self, state: BundleState) -> BundleView {
+        let dirs = BundleDirs::new(&self.context.paths, &state.name);
+        match self.installed_manifest(&dirs) {
+            Ok(manifest) => {
+                let pending = pending_permissions(&manifest.permissions, &state.approved);
+                BundleView {
+                    name: manifest.name.clone(),
+                    version: manifest.version.clone(),
+                    enabled: state.enabled && pending.is_empty(),
+                    declared: manifest.permissions.dangerous.clone(),
+                    approved: state.approved.clone(),
+                    pending,
+                    modules: manifest
+                        .modules
+                        .iter()
+                        .map(|module| module.name.clone())
+                        .collect(),
+                    order: state.order,
+                    source: state.source.clone(),
+                    installed_at: state.installed_at.clone(),
+                    last_error: state.last_error.clone(),
+                }
+            }
+            Err(err) => BundleView {
+                name: state.name.clone(),
+                version: state.version.clone(),
+                enabled: false,
+                declared: Vec::new(),
+                approved: state.approved.clone(),
+                pending: Vec::new(),
+                modules: Vec::new(),
+                order: state.order,
+                source: state.source.clone(),
+                installed_at: state.installed_at.clone(),
+                last_error: Some(state.last_error.unwrap_or(err)),
+            },
+        }
     }
 
     /// Refuse an artifact whose manifest names files it does not carry, and

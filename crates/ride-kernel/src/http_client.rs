@@ -1,22 +1,43 @@
-//! The kernel's own HTTP client: the business-free doors every shell and
-//! native binding needs to reach a daemon — auth, the bundle surface, version —
-//! without booting a Wasm module. This is what lets `ride bundle install` seed
-//! an engine into a home that has none yet: it talks to the daemon's native
-//! HTTP routes directly, so no `ride_std_client.wasm` has to exist first.
+//! The kernel's own client: the business-free doors every shell and native
+//! binding needs to reach a daemon — auth and the bundle surface — without
+//! booting a Wasm module. This is what lets `ride bundle install` seed an
+//! engine into a home that has none yet: it speaks the daemon's own protocol
+//! directly, so no `ride_std_client.wasm` has to exist first.
+//!
+//! Bundle management rides the one WebSocket, on `kernel::bundles`: a
+//! short-lived authenticated link per CLI call, one [`BundleRequest`] out, one
+//! `Reply` back. There is no HTTP door for it any more — the daemon's only
+//! HTTP routes are the auth ones a caller without a session needs.
 
 use crate::auth::{ClientCredential, SESSION_COOKIE, Stretch, proof};
+use crate::bundle::channel::{BUNDLES_CHANNEL, BundleMessage, BundleOp, BundleRequest};
 use crate::bundle::valid_bundle_name;
+use crate::hub::ConnectionHub;
+use crate::socket::ClientSocket;
 use crate::wasm::BusError;
-use serde::Deserialize;
+use futures::StreamExt;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
+use std::time::Duration;
 
-/// One HTTP door to one daemon, with the credential that opens it. Holds no
-/// runtime, no Wasm, no conversation — just the URL and a reqwest client whose
-/// pool and TLS state are shared process-wide.
+/// How long one CLI request may wait for its answer. An install unpacks,
+/// writes, and runs a module's `init`, so the ceiling is generous.
+const RPC_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// One door to one daemon, with the credential that opens it. Holds no
+/// runtime, no Wasm, no conversation — just the URL and the credential.
 pub struct KernelHttpClient {
     url: String,
     credential: ClientCredential,
+}
+
+/// The envelope every socket frame is: one JSON object, whatever carried it.
+#[derive(Serialize)]
+struct Frame<'a> {
+    channel: &'a str,
+    source: &'a str,
+    value: &'a str,
 }
 
 impl KernelHttpClient {
@@ -36,59 +57,109 @@ impl KernelHttpClient {
         &self.url
     }
 
-    /// One request to a kernel-native HTTP route, with this client's session.
-    pub async fn request(
-        &self,
-        method: &str,
-        path: &str,
-        body: Option<Vec<u8>>,
-    ) -> Result<Value, BusError> {
+    /// One request over a short-lived authenticated WebSocket, answered by the
+    /// frame whose `id` matches. A `Changed` that arrives first is skipped:
+    /// only the reply belongs to this caller.
+    async fn rpc(&self, op: BundleOp) -> Result<Value, BusError> {
         let token = self
             .credential
             .token()
             .map_err(|err| BusError::new("auth", err.to_string()).with_status(401))?;
-        let url = format!("{}{}", self.url.trim_end_matches('/'), path);
-        let method = reqwest::Method::from_bytes(method.as_bytes())
-            .map_err(|err| BusError::invalid(err.to_string()))?;
-        let mut req = Self::http()
-            .request(method, &url)
-            .header("cookie", format!("{SESSION_COOKIE}={token}"));
-        if let Some(bytes) = body {
-            req = req.body(bytes);
-        }
-        let response = req.send().await.map_err(|err| {
+        let uid = format!(
+            "{}@{}",
+            crate::host::host_machine_code(),
+            uuid::Uuid::new_v4()
+                .simple()
+                .to_string()
+                .chars()
+                .take(8)
+                .collect::<String>()
+        );
+        let headers = vec![
+            ("cookie".to_string(), format!("{SESSION_COOKIE}={token}")),
+            ("x-ride-connect-uid".to_string(), uid.clone()),
+        ];
+        let (mut inbound, egress) = ClientSocket::new()
+            .connect_ws(&ws_url(&self.url), &headers)
+            .await
+            .map_err(|(status, message)| match status {
+                Some(code) => BusError::new("http", message).with_status(code),
+                None => BusError::new(
+                    "transport",
+                    format!(
+                        "{message}; no daemon answered on {} — start one with `ride daemon`, or pass the right --url",
+                        self.url
+                    ),
+                ),
+            })?;
+        let id = uuid::Uuid::new_v4().to_string();
+        let request = BundleRequest { id: id.clone(), op };
+        let text =
+            serde_json::to_string(&request).map_err(|err| BusError::internal(err.to_string()))?;
+        let envelope = serde_json::to_string(&Frame {
+            channel: BUNDLES_CHANNEL,
+            source: &uid,
+            value: &text,
+        })
+        .map_err(|err| BusError::internal(err.to_string()))?;
+        egress.send(envelope).await.map_err(|_| {
             BusError::new(
                 "transport",
-                format!("{err}; no daemon answered on {} — start one with `ride daemon`, or pass the right --url", self.url),
+                "the daemon link closed before the request was sent",
             )
         })?;
-        let status = response.status().as_u16();
-        let text = response
-            .text()
-            .await
-            .map_err(|err| BusError::new("transport", err.to_string()))?;
-        let value = serde_json::from_str(&text).unwrap_or(Value::String(text));
-        if (200..300).contains(&status) {
-            Ok(value)
-        } else {
-            Err(BusError::new(
-                "http_refused",
-                value
-                    .get("error")
-                    .and_then(|error| error.as_str())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| value.to_string()),
-            )
-            .with_status(status))
+        let deadline = tokio::time::Instant::now() + RPC_TIMEOUT;
+        loop {
+            let frame = tokio::time::timeout_at(deadline, inbound.next())
+                .await
+                .map_err(|_| {
+                    BusError::new(
+                        "timeout",
+                        format!("the daemon did not answer in {}s", RPC_TIMEOUT.as_secs()),
+                    )
+                })?
+                .ok_or_else(|| {
+                    BusError::new("transport", "the daemon link closed before it answered")
+                })?
+                .map_err(|err| BusError::new("transport", err))?;
+            let Some((channel, _, value)) = ConnectionHub::parse_frame(&frame) else {
+                continue;
+            };
+            if channel != BUNDLES_CHANNEL {
+                continue;
+            }
+            let Ok(message) = serde_json::from_str::<BundleMessage>(&value) else {
+                continue;
+            };
+            match message {
+                BundleMessage::Reply {
+                    id: reply,
+                    ok,
+                    data,
+                    error,
+                } if reply == id => {
+                    return if ok {
+                        Ok(data.unwrap_or(Value::Null))
+                    } else {
+                        Err(BusError::new(
+                            "http_refused",
+                            error.unwrap_or_else(|| "the daemon refused the request".into()),
+                        ))
+                    };
+                }
+                // A `Changed` that arrived first, or another caller's reply,
+                // belongs to nobody here.
+                _ => continue,
+            }
         }
     }
 
     pub async fn version(&self) -> Result<Value, BusError> {
-        self.request("GET", "/api/version", None).await
+        self.rpc(BundleOp::Version).await
     }
 
     pub async fn bundles(&self) -> Result<Value, BusError> {
-        self.request("GET", "/api/bundles", None).await
+        self.rpc(BundleOp::List).await
     }
 
     pub async fn bundles_install(
@@ -96,34 +167,61 @@ impl KernelHttpClient {
         zip: Vec<u8>,
         approve: &[String],
     ) -> Result<Value, BusError> {
-        let path = if approve.is_empty() {
-            "/api/bundles/install".to_string()
-        } else {
-            format!("/api/bundles/install?approve={}", approve.join(","))
-        };
-        self.request("POST", &path, Some(zip)).await
+        use base64::Engine as _;
+        self.rpc(BundleOp::Install {
+            zip_base64: base64::engine::general_purpose::STANDARD.encode(zip),
+            approve: approve.to_vec(),
+        })
+        .await
     }
 
-    pub async fn bundles_set_enabled(&self, name: &str, enabled: bool) -> Result<Value, BusError> {
+    pub async fn bundles_set_enabled(
+        &self,
+        name: &str,
+        enabled: bool,
+        approve: &[String],
+    ) -> Result<Value, BusError> {
         valid_bundle_name(name).map_err(BusError::invalid)?;
-        let action = if enabled { "enable" } else { "disable" };
-        self.request("POST", &format!("/api/bundles/{name}/{action}"), None)
-            .await
+        let op = if enabled {
+            BundleOp::Enable {
+                name: name.to_string(),
+                approve: approve.to_vec(),
+            }
+        } else {
+            BundleOp::Disable {
+                name: name.to_string(),
+            }
+        };
+        self.rpc(op).await
     }
 
     pub async fn bundles_remove(&self, name: &str, purge: bool) -> Result<Value, BusError> {
         valid_bundle_name(name).map_err(BusError::invalid)?;
-        let path = if purge {
-            format!("/api/bundles/{name}?purge=true")
-        } else {
-            format!("/api/bundles/{name}")
-        };
-        self.request("DELETE", &path, None).await
+        self.rpc(BundleOp::Remove {
+            name: name.to_string(),
+            purge,
+        })
+        .await
     }
 }
 
-/// Probe a daemon over plain HTTP: used before any client exists, including
-/// the cold-start path that has no engine installed yet.
+/// The WebSocket URL behind an HTTP one: the same host and port, one scheme
+/// over.
+fn ws_url(url: &str) -> String {
+    let url = url.trim_end_matches('/');
+    if let Some(rest) = url.strip_prefix("https://") {
+        format!("wss://{rest}/")
+    } else if let Some(rest) = url.strip_prefix("http://") {
+        format!("ws://{rest}/")
+    } else if url.starts_with("ws://") || url.starts_with("wss://") {
+        format!("{url}/")
+    } else {
+        format!("ws://{url}/")
+    }
+}
+
+/// Probe a daemon before any client exists, including the cold-start path that
+/// has no engine installed yet: one version report over the socket.
 pub async fn probe(url: &str, token: Option<&str>) -> Result<(), BusError> {
     let paths = crate::host::RidePaths::default();
     let mut target = url.trim_end_matches('/').to_string();
@@ -202,8 +300,8 @@ pub fn remember_token(home: &Path, url: &str, token: &str) -> Result<(), BusErro
 /// Resolve a daemon URL and build a client for `home`: an explicit URL is
 /// normalized, otherwise a running local daemon is discovered, else the
 /// default loopback port. The credential is this home's signing key. This is
-/// the cold-start shape — no Wasm client has to exist to reach the kernel's
-/// native HTTP doors.
+/// the cold-start shape — no Wasm client has to exist to reach the daemon's
+/// own doors.
 pub fn for_home(
     url: Option<String>,
     paths: &crate::host::RidePaths,
@@ -216,4 +314,19 @@ pub fn for_home(
     let credential =
         ClientCredential::key(paths).map_err(|err| BusError::new("auth", err.to_string()))?;
     Ok(KernelHttpClient::new(url, credential))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_http_url_becomes_the_socket_url_on_the_same_host() {
+        assert_eq!(ws_url("http://127.0.0.1:17433"), "ws://127.0.0.1:17433/");
+        assert_eq!(
+            ws_url("https://daemon.example:443/"),
+            "wss://daemon.example:443/"
+        );
+        assert_eq!(ws_url("ws://127.0.0.1:1/"), "ws://127.0.0.1:1/");
+    }
 }

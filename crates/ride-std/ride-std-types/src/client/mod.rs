@@ -176,9 +176,6 @@ struct ClientInner {
     orchestrator: Orchestrator,
     bus: Bus,
     sandbox_dir: PathBuf,
-    /// The credential this client proves itself with: the bundle surface's
-    /// HTTP calls ride it, the same way every other door on the daemon does.
-    credential: ClientCredential,
     agents: watch::Receiver<Option<Vec<AgentView>>>,
     models: watch::Receiver<Option<Vec<ModelView>>>,
     errors: watch::Receiver<Option<BusError>>,
@@ -249,7 +246,7 @@ impl KernelClient {
         let override_dir = bundle_override_dir();
         let orchestrator = boot_client_orchestrator(
             &paths,
-            credential.clone(),
+            credential,
             mode.takes_over_embedded(),
             Some(mode.url().to_string()),
             override_dir.as_deref(),
@@ -329,7 +326,6 @@ impl KernelClient {
             orchestrator,
             bus,
             sandbox_dir: paths.bundle_sandbox("ride-std"),
-            credential,
             agents,
             models,
             errors,
@@ -352,12 +348,6 @@ impl KernelClient {
 
     pub fn orchestrator(&self) -> &Orchestrator {
         &self.inner.orchestrator
-    }
-
-    /// The credential this client proves itself with, for the calls that go
-    /// straight to the daemon's HTTP doors — the bundle surface among them.
-    pub(crate) fn credential(&self) -> &ClientCredential {
-        &self.inner.credential
     }
 
     pub(crate) async fn session(&self, action: SessionAction) -> Result<SessionContext, BusError> {

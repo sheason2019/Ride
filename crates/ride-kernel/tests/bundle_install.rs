@@ -308,7 +308,7 @@ async fn disabling_unmounts_and_keeps_the_data_and_the_position() {
 
     let report = harness
         .loader
-        .set_enabled(&harness.bus, "hello-bundle", false)
+        .set_enabled(&harness.bus, "hello-bundle", false, &[])
         .await
         .expect("disable succeeds");
     assert!(!report.enabled);
@@ -349,7 +349,7 @@ async fn re_enabling_puts_it_back_at_the_position_it_had() {
 
     harness
         .loader
-        .set_enabled(&harness.bus, "hello-bundle", false)
+        .set_enabled(&harness.bus, "hello-bundle", false, &[])
         .await
         .expect("disable succeeds");
     harness.settled("hello-bundle").await;
@@ -362,7 +362,7 @@ async fn re_enabling_puts_it_back_at_the_position_it_had() {
 
     harness
         .loader
-        .set_enabled(&harness.bus, "hello-bundle", true)
+        .set_enabled(&harness.bus, "hello-bundle", true, &[])
         .await
         .expect("enable succeeds");
     assert_eq!(
@@ -633,7 +633,7 @@ async fn any_bundle_may_be_switched_off_and_removed() {
     // ordinary bundle and may be switched off and removed like any other.
     harness
         .loader
-        .set_enabled(&harness.bus, "ride-std", false)
+        .set_enabled(&harness.bus, "ride-std", false, &[])
         .await
         .expect("any bundle may be switched off");
     harness
@@ -652,7 +652,7 @@ async fn enabling_a_bundle_whose_permissions_were_never_approved_is_refused() {
         .expect("install succeeds without approval");
     let err = harness
         .loader
-        .set_enabled(&harness.bus, "hello-bundle", true)
+        .set_enabled(&harness.bus, "hello-bundle", true, &[])
         .await
         .expect_err("enable is refused");
     assert!(err.contains("nobody approved"), "{err}");
@@ -797,7 +797,7 @@ async fn a_restart_skips_a_bundle_that_is_switched_off() {
         .expect("install succeeds");
     harness
         .loader
-        .set_enabled(&harness.bus, "hello-bundle", false)
+        .set_enabled(&harness.bus, "hello-bundle", false, &[])
         .await
         .expect("disable succeeds");
     harness.settled("hello-bundle").await;

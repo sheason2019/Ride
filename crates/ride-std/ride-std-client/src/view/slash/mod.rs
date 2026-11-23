@@ -31,6 +31,7 @@ pub fn catalog() -> Vec<SlashCommand> {
     std::iter::once(SlashCommand::local("help", "List the slash commands"))
         .chain(daemon)
         .chain([
+            SlashCommand::local("bundle", "Manage installed code bundles"),
             SlashCommand::local("reload", "Have the daemon read config.json again"),
             SlashCommand::local(
                 "exit",

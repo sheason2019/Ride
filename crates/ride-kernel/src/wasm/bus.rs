@@ -112,7 +112,18 @@ impl Orchestrator {
     /// then install, enable, and remove code bundles.
     pub fn with_loader(mut self, loader: Arc<crate::bundle::ModuleLoader>) -> Self {
         self.loader = Some(loader);
+        // The far end of the bundle channel needs a loader to do anything, so
+        // it mounts with one. A loader-less orchestrator (a unit test's) has
+        // no disk to answer from, and no channel to answer on.
+        self.mount_module(Arc::new(crate::bundle::KernelBundleModule));
         self
+    }
+
+    /// The client's end of the bundle channel, when this orchestrator has one.
+    pub fn bundle_channel(&self) -> Option<crate::bundle::channel::BundleChannel> {
+        self.bundles
+            .as_ref()
+            .map(|state| crate::bundle::channel::BundleChannel::new(self.bus(), Arc::clone(state)))
     }
 }
 
@@ -270,6 +281,9 @@ pub struct Orchestrator {
     connections: Arc<std::sync::Mutex<Option<crate::hub::ConnectionHub>>>,
     network: Arc<NetworkHub>,
     loader: Option<Arc<crate::bundle::ModuleLoader>>,
+    /// The client's end of the bundle channel, when this orchestrator is a
+    /// client's: the watch a screen draws and the pending RPCs.
+    bundles: Option<Arc<crate::bundle::channel::BundleChannelState>>,
     /// Modules swapped out but still draining, shared by every [`Bus`] this
     /// orchestrator hands out (see `Bus::draining`).
     draining: Arc<std::sync::Mutex<Vec<Arc<dyn BusModule>>>>,
@@ -302,7 +316,7 @@ impl Orchestrator {
     }
 
     pub fn for_target(target: ModuleTarget) -> Self {
-        let orchestrator = Self {
+        let mut orchestrator = Self {
             table: Arc::new(RwLock::new(RoutingTable {
                 target,
                 ..RoutingTable::default()
@@ -310,6 +324,7 @@ impl Orchestrator {
             connections: Arc::default(),
             network: Arc::default(),
             loader: None,
+            bundles: None,
             draining: Arc::default(),
         };
         // The host owns the sockets in either subject, so every orchestrator
@@ -317,6 +332,17 @@ impl Orchestrator {
         orchestrator.mount_module(Arc::new(crate::transport::SocketTransport::for_target(
             target,
         )));
+        // A client owns the near end of the bundle channel: it turns replies
+        // into answers and folds `Changed` into the watch a screen draws. The
+        // daemon's far end is mounted by `with_loader`, where the loader it
+        // needs actually exists.
+        if target == ModuleTarget::Client {
+            let state = Arc::new(crate::bundle::channel::BundleChannelState::new());
+            orchestrator.mount_module(Arc::new(crate::bundle::ClientBundleModule::new(
+                Arc::clone(&state),
+            )));
+            orchestrator.bundles = Some(state);
+        }
         orchestrator
     }
 

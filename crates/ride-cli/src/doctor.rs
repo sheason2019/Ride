@@ -10,7 +10,7 @@
 //!
 //! What it does *not* do is decide anything. It reports; the caller chooses. The
 //! one thing it knows that a caller cannot easily see is where the running
-//! engine came from: `/api/version` says which engine the daemon is serving and
+//! engine came from: the daemon's version report says which engine the daemon is serving and
 //! whether an engine is installed on disk, and a running source other than
 //! `installed` while a file is present is the failure this whole command exists
 //! to make visible.
@@ -179,7 +179,7 @@ fn protocol_checks(version: &Value) -> Vec<Check> {
         None => checks.push(Check::warn(
             "protocol",
             "the daemon did not say its protocol version",
-            "restart it on a build that reports /api/version",
+            "restart it on a build that reports its version",
         )),
     }
     match version["mounted"].as_array() {
@@ -195,7 +195,7 @@ fn protocol_checks(version: &Value) -> Vec<Check> {
         None => checks.push(Check::warn(
             "mounted",
             "the daemon did not say what is mounted",
-            "restart it on a build that reports /api/version",
+            "restart it on a build that reports its version",
         )),
     }
     checks

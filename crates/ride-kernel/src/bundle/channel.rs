@@ -1,0 +1,551 @@
+//! The code-bundle door, as a native `ride-network` channel.
+//!
+//! Both ends are ordinary [`BusModule`]s, so the door exists before any guest
+//! does: a daemon with zero installed bundles answers an install, and a daemon
+//! whose `ride-std` is mid-swap keeps answering too. The wire is the same
+//! `{channel, source, value}` envelope every other frame rides, which means a
+//! CLI, a TUI, and a GUI all knock on the one door over the one socket.
+//!
+//! The shape is request/reply: [`BundleRequest`] carries an `id` and one
+//! [`BundleOp`], and every mutating op is followed by a [`BundleMessage::Changed`]
+//! broadcast so an online screen refreshes without polling. `Reply` is
+//! answerable — the daemon sends it back to the peer that asked; `Changed` is
+//! fanned out to every live link.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use base64::Engine as _;
+use futures::future::BoxFuture;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::{oneshot, watch};
+
+use crate::bundle::{BundleReport, BundleView, MAX_BUNDLE_ARTIFACT_BYTES, parse_permission};
+use crate::hub::ConnectionHub;
+use crate::wasm::{
+    Bus, BusError, BusModule, CHAIN_FRAME, CHAIN_PEER, DangerousPermission, LINK_GONE_CHANNEL,
+    LINK_UP_CHANNEL, ListenerInvocation, ModuleManifest, ModulePhase, ModuleTarget,
+};
+
+/// The channel both ends listen on. One name, one protocol: no HTTP frame
+/// carries a bundle operation any more.
+pub const BUNDLES_CHANNEL: &str = "kernel::bundles";
+
+/// How long one request may wait for its reply. An install unpacks, writes,
+/// and runs a module's `init`, so the ceiling is generous; a daemon that has
+/// not answered by then is not going to.
+const RPC_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// How long a request waits for the daemon link to open on a fresh client.
+const LINK_WAIT: Duration = Duration::from_secs(15);
+
+/// What a daemon answers when its bus has no install surface: a `Bus` built by
+/// hand (a test) has no disk to install onto.
+const NO_LOADER: &str = "this bus cannot install bundles: it was built without a loader";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BundleRequest {
+    pub id: String,
+    #[serde(flatten)]
+    pub op: BundleOp,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum BundleOp {
+    List,
+    /// The protocol version, what is mounted, and every installed bundle.
+    Version,
+    Install {
+        zip_base64: String,
+        #[serde(default)]
+        approve: Vec<String>,
+    },
+    Enable {
+        name: String,
+        #[serde(default)]
+        approve: Vec<String>,
+    },
+    Disable {
+        name: String,
+    },
+    Remove {
+        name: String,
+        #[serde(default)]
+        purge: bool,
+    },
+}
+
+impl BundleOp {
+    /// Whether running it changes what is on disk or on the table, which is
+    /// what decides if every client hears a `Changed` afterwards.
+    fn mutates(&self) -> bool {
+        !matches!(self, Self::List | Self::Version)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BundleMessage {
+    Reply {
+        id: String,
+        ok: bool,
+        #[serde(default)]
+        data: Option<Value>,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    Changed {
+        bundles: Vec<BundleView>,
+    },
+}
+
+/// The daemon's end: parses a request off the chain, runs it against the
+/// [`crate::bundle::ModuleLoader`], replies to the peer, and broadcasts the new
+/// listing when something changed.
+pub struct KernelBundleModule;
+
+impl BusModule for KernelBundleModule {
+    fn manifest(&self) -> ModuleManifest {
+        ModuleManifest::new("kernel-bundles")
+            .with_target(ModuleTarget::Kernel)
+            .with_phase(ModulePhase::Core)
+            .with_listen(BUNDLES_CHANNEL)
+    }
+
+    fn invoke_listener(
+        &self,
+        bus: &Bus,
+        invocation: ListenerInvocation,
+    ) -> BoxFuture<'_, Result<(), String>> {
+        let bus = bus.clone();
+        Box::pin(async move {
+            let Some(frame) = bus.chain_value(invocation.chain_id, CHAIN_FRAME) else {
+                return Err("a bundle chain carries no frame".into());
+            };
+            let BundleRequest { id, op } =
+                serde_json::from_slice(&frame).map_err(|err| format!("bundle request: {err}"))?;
+            let peer = bus
+                .chain_value(invocation.chain_id, CHAIN_PEER)
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .ok_or_else(|| "a bundle request names no peer".to_string())?;
+            let hub = bus
+                .connections()
+                .ok_or_else(|| "no socket hub on this host".to_string())?;
+            let mutates = op.mutates();
+            let reply = match answer(&bus, op).await {
+                Ok(data) => BundleMessage::Reply {
+                    id,
+                    ok: true,
+                    data: Some(data),
+                    error: None,
+                },
+                Err(err) => BundleMessage::Reply {
+                    id,
+                    ok: false,
+                    data: None,
+                    error: Some(err),
+                },
+            };
+            let text = serde_json::to_string(&reply).map_err(|err| err.to_string())?;
+            hub.deliver(Some(&peer), BUNDLES_CHANNEL, text)
+                .map_err(|err| err.message)?;
+            if mutates {
+                broadcast(&bus, &hub);
+            }
+            Ok(())
+        })
+    }
+}
+
+/// One op against the loader. Every failure is a sentence a person can act on;
+/// the wire puts it in `Reply::error`.
+async fn answer(bus: &Bus, op: BundleOp) -> Result<Value, String> {
+    let Some(loader) = bus.loader() else {
+        return Err(NO_LOADER.to_string());
+    };
+    match op {
+        BundleOp::List => Ok(json!(loader.list_views()?)),
+        BundleOp::Version => Ok(json!({
+            "protocol": crate::wasm::PROTOCOL_VERSION,
+            "mounted": bus.mounted_modules(),
+            "bundles": loader.list_views()?,
+        })),
+        BundleOp::Install {
+            zip_base64,
+            approve,
+        } => {
+            let approve = approved(&approve)?;
+            let zip = decode_zip(&zip_base64)?;
+            let report = loader.install(bus, &zip, &approve).await?;
+            Ok(json!(report))
+        }
+        BundleOp::Enable { name, approve } => {
+            let approve = approved(&approve)?;
+            let report = loader.set_enabled(bus, &name, true, &approve).await?;
+            Ok(json!(report))
+        }
+        BundleOp::Disable { name } => {
+            let report = loader.set_enabled(bus, &name, false, &[]).await?;
+            Ok(json!(report))
+        }
+        BundleOp::Remove { name, purge } => {
+            loader.remove(bus, &name, purge).await?;
+            Ok(json!({ "removed": name }))
+        }
+    }
+}
+
+/// Fan the fresh listing out to every live link. No client connected is not an
+/// error: the next one asks for its own copy.
+fn broadcast(bus: &Bus, hub: &ConnectionHub) {
+    let Some(loader) = bus.loader() else {
+        return;
+    };
+    let Ok(bundles) = loader.list_views() else {
+        return;
+    };
+    let Ok(text) = serde_json::to_string(&BundleMessage::Changed { bundles }) else {
+        return;
+    };
+    let _ = hub.deliver(None, BUNDLES_CHANNEL, text);
+}
+
+/// The approvals a request carries, by the spelling a manifest uses. An
+/// unknown name is refused rather than ignored.
+fn approved(names: &[String]) -> Result<Vec<DangerousPermission>, String> {
+    let mut out = Vec::with_capacity(names.len());
+    for name in names {
+        let permission = parse_permission(name)?;
+        if !out.contains(&permission) {
+            out.push(permission);
+        }
+    }
+    Ok(out)
+}
+
+/// The zip an install carries, after the two cheap checks: a size cap and the
+/// `PK` magic every zip starts with. Both run before the loader touches a disk.
+fn decode_zip(encoded: &str) -> Result<Vec<u8>, String> {
+    // base64 is 4 bytes per 3 decoded: refuse a payload whose decoded form
+    // could not fit before allocating it.
+    let most = (MAX_BUNDLE_ARTIFACT_BYTES / 3 + 1) * 4;
+    if encoded.len() > most {
+        return Err(format!(
+            "a bundle artifact may be at most {MAX_BUNDLE_ARTIFACT_BYTES} bytes"
+        ));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|err| format!("the bundle payload is not base64: {err}"))?;
+    if bytes.len() > MAX_BUNDLE_ARTIFACT_BYTES {
+        return Err(format!(
+            "a bundle artifact may be at most {MAX_BUNDLE_ARTIFACT_BYTES} bytes"
+        ));
+    }
+    if !bytes.starts_with(b"PK") {
+        return Err(
+            "an install payload is the bundle's zip bytes, and a zip starts with `PK`".into(),
+        );
+    }
+    Ok(bytes)
+}
+
+/// What both ends keep: the requests waiting for an answer, the latest listing,
+/// and whether the daemon link is open.
+pub(crate) struct BundleChannelState {
+    pending: Mutex<HashMap<String, oneshot::Sender<Result<Value, BusError>>>>,
+    bundles: watch::Sender<Option<Vec<BundleView>>>,
+    linked: watch::Sender<bool>,
+}
+
+impl BundleChannelState {
+    pub(crate) fn new() -> Self {
+        let (bundles, _) = watch::channel(None);
+        let (linked, _) = watch::channel(false);
+        Self {
+            pending: Mutex::new(HashMap::new()),
+            bundles,
+            linked,
+        }
+    }
+}
+
+/// The client's end: turns replies into the answers pending calls wait on,
+/// folds `Changed` into the watch a screen draws, and seeds that watch with one
+/// `List` whenever the link opens.
+pub struct ClientBundleModule {
+    state: Arc<BundleChannelState>,
+}
+
+impl ClientBundleModule {
+    pub(crate) fn new(state: Arc<BundleChannelState>) -> Self {
+        Self { state }
+    }
+}
+
+impl BusModule for ClientBundleModule {
+    fn manifest(&self) -> ModuleManifest {
+        ModuleManifest::new("client-bundles")
+            .with_target(ModuleTarget::Client)
+            .with_phase(ModulePhase::Core)
+            .with_listen(BUNDLES_CHANNEL)
+            .with_listen(LINK_UP_CHANNEL)
+            .with_listen(LINK_GONE_CHANNEL)
+    }
+
+    fn invoke_listener(
+        &self,
+        bus: &Bus,
+        invocation: ListenerInvocation,
+    ) -> BoxFuture<'_, Result<(), String>> {
+        let bus = bus.clone();
+        let state = Arc::clone(&self.state);
+        Box::pin(async move {
+            match invocation.channel.as_str() {
+                LINK_UP_CHANNEL => {
+                    state.linked.send_replace(true);
+                    // The ask runs off this chain: waiting for its reply here
+                    // would hold the very loop that delivers the reply.
+                    crate::wasm::wasm_executor().spawn(async move {
+                        let _ = BundleChannel { bus, state }.list().await;
+                    });
+                }
+                LINK_GONE_CHANNEL => {
+                    state.linked.send_replace(false);
+                }
+                _ => {
+                    let Some(frame) = bus.chain_value(invocation.chain_id, CHAIN_FRAME) else {
+                        return Ok(());
+                    };
+                    let Ok(message) = serde_json::from_slice::<BundleMessage>(&frame) else {
+                        return Ok(());
+                    };
+                    match message {
+                        BundleMessage::Reply {
+                            id,
+                            ok,
+                            data,
+                            error,
+                        } => {
+                            let waiter = state
+                                .pending
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .remove(&id);
+                            let Some(waiter) = waiter else {
+                                return Ok(());
+                            };
+                            let result = if ok {
+                                Ok(data.unwrap_or(Value::Null))
+                            } else {
+                                Err(BusError::new(
+                                    "bundle_refused",
+                                    error.unwrap_or_else(|| {
+                                        "the daemon refused the request".to_string()
+                                    }),
+                                ))
+                            };
+                            let _ = waiter.send(result);
+                        }
+                        BundleMessage::Changed { bundles } => {
+                            state.bundles.send_replace(Some(bundles));
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+/// The handle a client keeps: one type for every shell, so the TUI, the GUI,
+/// and the CLI-shaped client cannot drift apart.
+#[derive(Clone)]
+pub struct BundleChannel {
+    bus: Bus,
+    state: Arc<BundleChannelState>,
+}
+
+impl BundleChannel {
+    pub(crate) fn new(bus: Bus, state: Arc<BundleChannelState>) -> Self {
+        Self { bus, state }
+    }
+
+    /// The latest listing, pushed whenever the daemon broadcasts a change.
+    pub fn watch(&self) -> watch::Receiver<Option<Vec<BundleView>>> {
+        self.state.bundles.subscribe()
+    }
+
+    pub async fn list(&self) -> Result<Vec<BundleView>, BusError> {
+        let value = self.rpc(BundleOp::List).await?;
+        let bundles: Vec<BundleView> =
+            serde_json::from_value(value).map_err(|err| BusError::internal(err.to_string()))?;
+        self.state.bundles.send_replace(Some(bundles.clone()));
+        Ok(bundles)
+    }
+
+    pub async fn version(&self) -> Result<Value, BusError> {
+        self.rpc(BundleOp::Version).await
+    }
+
+    pub async fn install(
+        &self,
+        zip: Vec<u8>,
+        approve: &[String],
+    ) -> Result<BundleReport, BusError> {
+        let zip_base64 = base64::engine::general_purpose::STANDARD.encode(zip);
+        let value = self
+            .rpc(BundleOp::Install {
+                zip_base64,
+                approve: approve.to_vec(),
+            })
+            .await?;
+        report_of(value)
+    }
+
+    pub async fn set_enabled(
+        &self,
+        name: &str,
+        enabled: bool,
+        approve: &[String],
+    ) -> Result<BundleReport, BusError> {
+        let op = if enabled {
+            BundleOp::Enable {
+                name: name.to_string(),
+                approve: approve.to_vec(),
+            }
+        } else {
+            BundleOp::Disable {
+                name: name.to_string(),
+            }
+        };
+        report_of(self.rpc(op).await?)
+    }
+
+    pub async fn remove(&self, name: &str, purge: bool) -> Result<Value, BusError> {
+        self.rpc(BundleOp::Remove {
+            name: name.to_string(),
+            purge,
+        })
+        .await
+    }
+
+    async fn rpc(&self, op: BundleOp) -> Result<Value, BusError> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let request = BundleRequest { id: id.clone(), op };
+        let frame =
+            serde_json::to_string(&request).map_err(|err| BusError::internal(err.to_string()))?;
+        let (tx, rx) = oneshot::channel();
+        self.state
+            .pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(id.clone(), tx);
+        let outcome = self.exchange(&frame, rx).await;
+        self.state
+            .pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&id);
+        outcome
+    }
+
+    async fn exchange(
+        &self,
+        frame: &str,
+        rx: oneshot::Receiver<Result<Value, BusError>>,
+    ) -> Result<Value, BusError> {
+        self.wait_linked().await?;
+        let hub = self
+            .bus
+            .connections()
+            .ok_or_else(|| BusError::new("unavailable", "no socket hub on this client"))?;
+        hub.deliver(None, BUNDLES_CHANNEL, frame.to_string())?;
+        match tokio::time::timeout(RPC_TIMEOUT, rx).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err(BusError::new(
+                "unavailable",
+                "the daemon link closed before it answered",
+            )),
+            Err(_) => Err(BusError::new(
+                "timeout",
+                format!("the daemon did not answer in {}s", RPC_TIMEOUT.as_secs()),
+            )),
+        }
+    }
+
+    async fn wait_linked(&self) -> Result<(), BusError> {
+        let mut linked = self.state.linked.subscribe();
+        if *linked.borrow() {
+            return Ok(());
+        }
+        match tokio::time::timeout(LINK_WAIT, linked.wait_for(|open| *open)).await {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(_)) => Err(BusError::new("unavailable", "the bundle channel closed")),
+            Err(_) => Err(BusError::new(
+                "unavailable",
+                "the daemon link is not open yet",
+            )),
+        }
+    }
+}
+
+fn report_of(value: Value) -> Result<BundleReport, BusError> {
+    serde_json::from_value(value).map_err(|err| BusError::internal(err.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_request_round_trips_through_the_wire_shape() {
+        let request = BundleRequest {
+            id: "1".into(),
+            op: BundleOp::Enable {
+                name: "hello".into(),
+                approve: vec!["host_fs".into()],
+            },
+        };
+        let text = serde_json::to_string(&request).expect("serializes");
+        assert!(text.contains("\"op\":\"enable\""), "{text}");
+        let read: BundleRequest = serde_json::from_str(&text).expect("parses");
+        assert_eq!(read.id, "1");
+        assert!(matches!(read.op, BundleOp::Enable { .. }));
+    }
+
+    #[test]
+    fn an_unknown_permission_is_refused_rather_than_ignored() {
+        let err = approved(&["host_disk".into()]).expect_err("unknown");
+        assert!(err.contains("host_disk"), "{err}");
+        assert_eq!(
+            approved(&["host_fs".into(), "host_fs".into()]).expect("known"),
+            vec![DangerousPermission::HostFs],
+            "a repeated approval is one approval"
+        );
+    }
+
+    #[test]
+    fn an_install_payload_must_be_a_zip() {
+        let not_a_zip = base64::engine::general_purpose::STANDARD.encode(b"not a zip");
+        assert!(decode_zip(&not_a_zip).is_err());
+        let zip = base64::engine::general_purpose::STANDARD.encode(b"PK\x03\x04rest");
+        assert_eq!(decode_zip(&zip).expect("a zip"), b"PK\x03\x04rest");
+    }
+
+    #[test]
+    fn only_a_mutating_op_asks_for_a_broadcast() {
+        assert!(!BundleOp::List.mutates());
+        assert!(!BundleOp::Version.mutates());
+        assert!(
+            BundleOp::Remove {
+                name: "x".into(),
+                purge: false
+            }
+            .mutates()
+        );
+    }
+}

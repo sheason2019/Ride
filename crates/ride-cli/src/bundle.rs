@@ -44,7 +44,7 @@ enum BundleCommand {
         /// The bundle's zip: `bundle.json` plus its wasm
         path: PathBuf,
         /// Approve one dangerous permission; repeatable
-        #[arg(long = "approve", value_parser = parse_permission)]
+        #[arg(long = "approve", value_parser = permission_parser)]
         approve: Vec<String>,
         /// Approve everything the bundle declares. Only with a non-interactive
         /// stdin, so a pipe cannot grant a capability silently
@@ -55,7 +55,12 @@ enum BundleCommand {
         no_mount: bool,
     },
     /// Switch an installed bundle on
-    Enable { name: String },
+    Enable {
+        name: String,
+        /// Approve one dangerous permission while enabling; repeatable
+        #[arg(long = "approve", value_parser = permission_parser)]
+        approve: Vec<String>,
+    },
     /// Switch an installed bundle off, keeping its data
     Disable { name: String },
     /// Remove an installed bundle's code, keeping its data unless `--purge`
@@ -68,27 +73,18 @@ enum BundleCommand {
 }
 
 /// The four permissions a manifest may declare, spelled as the manifest spells
-/// them. A typo is refused here rather than arriving at the daemon as a name it
-/// cannot map.
-fn parse_permission(name: &str) -> Result<String, String> {
-    match name {
-        "host_fs" | "host_exec" | "host_env" | "host_net" => Ok(name.to_string()),
-        other => Err(format!(
-            "`{other}` is not a dangerous permission: host_fs, host_exec, host_env, host_net"
-        )),
-    }
+/// them. The kernel owns the parse so the CLI and the daemon cannot drift.
+fn permission_parser(name: &str) -> Result<String, String> {
+    ride_kernel::bundle::parse_permission(name)
+        .map(|permission| ride_kernel::bundle::permission_name(permission).to_string())
 }
 
-/// One line per dangerous permission, saying what it grants. The cost of these
-/// differs by orders of magnitude, which is why approval is item by item.
+/// One line per dangerous permission, saying what it grants. The kernel owns
+/// the sentence so the CLI, the TUI, and the GUI all say the same thing.
 fn describe(permission: &str) -> &'static str {
-    match permission {
-        "host_fs" => "read and write the host filesystem (the real root, as /host)",
-        "host_exec" => "run host processes (bash, stdio)",
-        "host_env" => "read host environment variables",
-        "host_net" => "reach the network",
-        _ => "unknown permission",
-    }
+    ride_kernel::bundle::parse_permission(permission)
+        .map(ride_kernel::bundle::describe_permission)
+        .unwrap_or("unknown permission")
 }
 
 impl BundleArgs {
@@ -109,12 +105,12 @@ impl BundleArgs {
                 yes,
                 no_mount,
             } => install(&client, &path, approve, yes, no_mount).await,
-            BundleCommand::Enable { name } => {
-                print_report(&client.bundles_set_enabled(&name, true).await?);
+            BundleCommand::Enable { name, approve } => {
+                print_report(&client.bundles_set_enabled(&name, true, &approve).await?);
                 Ok(())
             }
             BundleCommand::Disable { name } => {
-                print_report(&client.bundles_set_enabled(&name, false).await?);
+                print_report(&client.bundles_set_enabled(&name, false, &[]).await?);
                 Ok(())
             }
             BundleCommand::Remove { name, purge } => {
@@ -285,6 +281,7 @@ fn print_bundles(list: &Value) {
                     .join(",")
             })
             .unwrap_or_default();
+        let pending = pending_of(bundle);
         println!(
             "{name:<24} {version:<10} {:<10} approved: {}",
             if enabled { "enabled" } else { "disabled" },
@@ -294,6 +291,12 @@ fn print_bundles(list: &Value) {
                 &approved
             }
         );
+        if !pending.is_empty() {
+            println!("  waiting for approval: {}", pending.join(", "));
+            for permission in &pending {
+                println!("    {permission:<10} {}", describe(permission));
+            }
+        }
         if let Some(error) = bundle.get("last_error").and_then(Value::as_str) {
             println!("  last error: {error}");
         }
@@ -307,9 +310,9 @@ mod tests {
     #[test]
     fn a_permission_a_manifest_could_declare_is_accepted() {
         for name in ["host_fs", "host_exec", "host_env", "host_net"] {
-            assert_eq!(parse_permission(name).expect(name), name);
+            assert_eq!(permission_parser(name).expect(name), name);
         }
-        assert!(parse_permission("host_disk").is_err());
+        assert!(permission_parser("host_disk").is_err());
     }
 
     #[test]

@@ -17,12 +17,14 @@
 //!
 //! The guest-side lifecycle hooks live in `wasm/host/actor.rs` and the
 //! per-instance store wiring in `wasm.rs`'s `host` module that owns
-//! `HostState`. The door a client knocks on — install,
-//! list, toggle, remove, and `/api/version` — is [`http`], the kernel's own
-//! Axum routes; its driver here is the [`ModuleLoader`] the host puts on the
-//! [`Bus`] at boot.
+//! `HostState`. The door a client knocks on — install, list, toggle, remove,
+//! and the version report — is [`channel`], a native `BusModule` on the
+//! `kernel::bundles` channel; its driver here is the [`ModuleLoader`] the host
+//! puts on the [`Bus`] at boot.
 
 use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
 
 use crate::host::RidePaths;
 use crate::wasm::{
@@ -30,13 +32,81 @@ use crate::wasm::{
 };
 
 mod archive;
-pub(crate) mod http;
+pub mod channel;
 mod install;
 mod state;
 
 pub use archive::{MAX_BUNDLE_ARTIFACT_BYTES, MAX_BUNDLE_ENTRIES};
+pub use channel::{BUNDLES_CHANNEL, ClientBundleModule, KernelBundleModule};
 pub use install::{BundleReport, ModuleLoader};
 pub use state::{BundleSource, BundleState};
+
+/// One installed bundle as every client reads it: the record on disk
+/// (`enabled`, `approved`, `order`, `source`, `installed_at`) joined with the
+/// manifest inside `code/` (`version`, `declared`, `modules`).
+///
+/// This is the listing shape the bundle channel sends and every shell draws —
+/// one struct, so the TUI and the GUI cannot disagree about what "running"
+/// means. `enabled` is the intersection the kernel actually honours, not the
+/// intention in `state.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleView {
+    pub name: String,
+    pub version: String,
+    pub enabled: bool,
+    /// The dangerous permissions the manifest declares.
+    pub declared: Vec<DangerousPermission>,
+    /// The dangerous permissions a user approved.
+    pub approved: Vec<DangerousPermission>,
+    /// Declared but not approved: while this is non-empty the bundle is
+    /// installed and not running.
+    pub pending: Vec<DangerousPermission>,
+    /// The module names the manifest declares.
+    pub modules: Vec<String>,
+    pub order: usize,
+    pub source: BundleSource,
+    pub installed_at: String,
+    pub last_error: Option<String>,
+}
+
+/// The one spelling of a dangerous permission, parsed from the name a
+/// manifest, a CLI flag, or a wire request uses.
+pub fn parse_permission(name: &str) -> Result<DangerousPermission, String> {
+    match name {
+        "host_fs" => Ok(DangerousPermission::HostFs),
+        "host_exec" => Ok(DangerousPermission::HostExec),
+        "host_env" => Ok(DangerousPermission::HostEnv),
+        "host_net" => Ok(DangerousPermission::HostNet),
+        other => Err(format!(
+            "`{other}` is not a dangerous permission: expected host_fs, host_exec, host_env, or host_net"
+        )),
+    }
+}
+
+/// The manifest spelling of a dangerous permission: the inverse of
+/// [`parse_permission`].
+pub fn permission_name(permission: DangerousPermission) -> &'static str {
+    match permission {
+        DangerousPermission::HostFs => "host_fs",
+        DangerousPermission::HostExec => "host_exec",
+        DangerousPermission::HostEnv => "host_env",
+        DangerousPermission::HostNet => "host_net",
+    }
+}
+
+/// What one dangerous permission grants, in one sentence. The cost of these
+/// differs by orders of magnitude, which is why approval is item by item and
+/// why the sentence a person reads is written once, here.
+pub fn describe_permission(permission: DangerousPermission) -> &'static str {
+    match permission {
+        DangerousPermission::HostFs => {
+            "read and write the host filesystem (the real root, as /host)"
+        }
+        DangerousPermission::HostExec => "run host processes (bash, stdio)",
+        DangerousPermission::HostEnv => "read host environment variables",
+        DangerousPermission::HostNet => "reach the network",
+    }
+}
 
 /// Seed a bundle into a home from a plain directory holding `bundle.json` and
 /// the wasm files it names. This is how a shell that ships a bundle as an asset

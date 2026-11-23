@@ -118,9 +118,9 @@ async fn eventually(what: &str, mut probe: impl FnMut() -> bool) {
 
 async fn version(client: &DaemonClient) -> Value {
     client
-        .bundle_request("GET", "/api/version", None)
+        .version()
         .await
-        .expect("the daemon answers /api/version")
+        .expect("the daemon answers its version request")
 }
 
 /// The acceptance: an engine installed through the bundle channel is the one
@@ -162,11 +162,10 @@ async fn an_installed_engine_replaces_the_running_one_and_keeps_the_workspace() 
         )
         .await
         .expect("installing an engine succeeds");
-    assert_eq!(report["name"].as_str(), Some("ride-std"));
-    assert_eq!(
-        report["enabled"].as_bool(),
-        Some(true),
-        "the engine is running the moment the install returns: {report}"
+    assert_eq!(report.name, "ride-std");
+    assert!(
+        report.enabled,
+        "the engine is running the moment the install returns: {report:?}"
     );
 
     // The engine is now the installed one, and says so by source. The wait is
@@ -245,11 +244,11 @@ async fn an_installed_engine_replaces_the_running_one_and_keeps_the_workspace() 
     // the daemon's HTTP and bundle doors are native, so they stay reachable
     // and a caller can always enable it again.
     client
-        .bundles_set_enabled("ride-std", false)
+        .bundles_set_enabled("ride-std", false, &[])
         .await
         .expect("switching a bundle off succeeds");
     client
-        .bundles_set_enabled("ride-std", true)
+        .bundles_set_enabled("ride-std", true, &[])
         .await
         .expect("switching a bundle back on succeeds");
     let still = version(&client).await;

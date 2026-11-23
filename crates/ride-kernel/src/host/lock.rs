@@ -35,15 +35,12 @@ pub fn is_file_locked(lock_path: &Path) -> bool {
 }
 
 fn is_locked_error(err: &std::io::Error) -> bool {
-    if err.kind() == ErrorKind::WouldBlock {
-        return true;
-    }
     #[cfg(windows)]
     {
-        err.raw_os_error() == Some(33)
+        err.kind() == ErrorKind::WouldBlock || err.raw_os_error() == Some(33)
     }
     #[cfg(not(windows))]
     {
-        false
+        err.kind() == ErrorKind::WouldBlock
     }
 }

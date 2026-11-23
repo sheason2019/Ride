@@ -25,10 +25,11 @@ struct ServerState {
     auth: AuthGate,
 }
 
-/// Binds an Axum TCP/WebSocket server on `bind`: the `/api/auth/*` routes and
-/// the bundle door's `/api/bundles*` + `/api/version` routes answer directly,
-/// and everything else goes to the connection hub, which upgrades
-/// authenticated requests to WebSockets and answers the rest with 404.
+/// Binds an Axum TCP/WebSocket server on `bind`: the `/api/auth/*` routes
+/// answer directly, and every other authenticated request goes to the
+/// connection hub, which upgrades it into a WebSocket or answers 404. Bundle
+/// management rides that WebSocket on `kernel::bundles`, so there is no HTTP
+/// door for it to knock on any more.
 pub async fn serve_orchestrator_http(
     orchestrator: Orchestrator,
     bind: impl ToSocketAddrs,
@@ -42,9 +43,6 @@ pub async fn serve_orchestrator_http(
     let bound = listener.local_addr()?;
 
     let (alive, stopped) = tokio::sync::watch::channel(());
-    // The bundle door is the kernel's own: its routes ride the same server
-    // and the same auth gate as everything else here.
-    let bundle_routes = crate::bundle::http::routes(orchestrator.clone(), auth.clone());
     let state = ServerState {
         orchestrator,
         stopped: stopped.clone(),
@@ -57,8 +55,7 @@ pub async fn serve_orchestrator_http(
         )
         .route("/api/auth/token", axum::routing::post(handle_auth_token))
         .fallback(handle_bus_request)
-        .with_state(state)
-        .merge(bundle_routes);
+        .with_state(state);
     let app = app.layer(axum::middleware::from_fn(
         move |req, next: axum::middleware::Next| {
             let mut stopped = stopped.clone();

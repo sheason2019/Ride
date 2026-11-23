@@ -35,6 +35,7 @@ pub struct SlashAnswer {
 fn answer_json(answer: &SlashAnswer) -> Value {
     let kind = match answer.name.as_str() {
         "help" => Some("help"),
+        "bundle" => Some("bundle"),
         "reload" => Some("reload"),
         "exit" => Some("exit"),
         "new" => Some("new"),
