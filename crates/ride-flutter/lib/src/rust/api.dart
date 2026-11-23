@@ -92,6 +92,11 @@ abstract class Gui implements RustOpaqueInterface {
   /// Imports a bundle's bytes; what it brought, as JSON.
   Future<String> importBundle({required List<int> bytes});
 
+  Future<String> installCodeBundle({
+    required List<int> zip,
+    required List<String> approve,
+  });
+
   /// The live state beside the selected conversation's rows, as JSON: what
   /// the agent is doing, the inbox, the questions and the running calls.
   String liveState();

@@ -307,6 +307,9 @@ class _ChatViewState extends State<ChatView>
   }
 
   @override
+  void slashBundles() => context.go('/settings?section=bundles');
+
+  @override
   Future<void> slashModels(String args) async {
     if (args.isEmpty) {
       unawaited(_composerKey.currentState?.openModels());

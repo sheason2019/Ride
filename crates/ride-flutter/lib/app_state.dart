@@ -8,6 +8,9 @@ import 'chat/attachment.dart';
 import 'daemon_history.dart';
 import 'src/rust/api.dart' as rust;
 
+part 'app_state_bundles.dart';
+part 'app_state_domain.dart';
+
 /// Everything the screens draw: the daemon's streams folded by Rust, the
 /// listings it reports, the commands sent back, and the handles of the rows
 /// as the client's copy shapes them.
@@ -71,6 +74,13 @@ class Ride extends ChangeNotifier {
   /// Whether the daemon's model list has arrived; an empty list before then
   /// says nothing about what is configured.
   bool modelsReady = false;
+
+  /// Every installed code bundle, as the daemon last pushed the listing.
+  List<Map<String, dynamic>> bundles = [];
+
+  /// Whether the daemon's bundle listing has arrived; an empty list before
+  /// then says nothing about what is installed.
+  bool bundlesReady = false;
   List<Map<String, dynamic>> menu = [];
   List<Map<String, dynamic>> inbox = [];
 
@@ -385,6 +395,8 @@ class Ride extends ChangeNotifier {
     agents = [];
     models = [];
     modelsReady = false;
+    bundles = [];
+    bundlesReady = false;
     menu = [];
     inbox = [];
     started = false;
@@ -404,35 +416,6 @@ class Ride extends ChangeNotifier {
     }
     notifyListeners();
     return saved;
-  }
-
-  /// Every wire protocol a provider may name, in the order a form offers
-  /// them, and the one a new provider starts on.
-  List<String> apiTypes() {
-    final gui = _gui;
-    return gui == null ? const [] : gui.apiTypes();
-  }
-
-  String defaultApiType() {
-    final gui = _gui;
-    return gui == null ? '' : gui.defaultApiType();
-  }
-
-  /// Every thinking effort, lowest first, from the domain.
-  List<String> efforts() {
-    final gui = _gui;
-    if (gui == null) return const [];
-    return gui.efforts();
-  }
-
-  /// What the domain finds wrong with `config`, in its own words.
-  List<String> configIssues(Map<String, dynamic> config) {
-    final gui = _gui;
-    if (gui == null) return const [];
-    final raw = gui.configIssues(config: jsonEncode(config));
-    final list = jsonDecode(raw);
-    if (list is! List) return const [];
-    return list.whereType<String>().toList();
   }
 
   /// Stops the selected agent's run, beside a question or a turn; answers
@@ -523,6 +506,10 @@ class Ride extends ChangeNotifier {
     if (gui == null) throw const rust.Failure(code: 'offline', message: '');
     return gui;
   }
+
+  /// Announces a value a screen set outside a stream event. Parts of this
+  /// class use it; nothing else does.
+  void announce() => notifyListeners();
 
   /// Drops the conversation's rows and what they were built from.
   void _clearChat() {
@@ -868,6 +855,9 @@ class Ride extends ChangeNotifier {
       case 'models':
         models = _list(event['data']);
         modelsReady = true;
+      case 'bundles':
+        bundles = _list(event['data']);
+        bundlesReady = true;
       case 'step':
         _applyStep((event['step'] as Map?) ?? const {});
     }

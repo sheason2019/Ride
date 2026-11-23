@@ -28,6 +28,8 @@ mixin SlashDispatch<T extends StatefulWidget> on State<T> {
         await slashNew(resolved.args, line);
       case 'models':
         await slashModels(resolved.args);
+      case 'bundle':
+        slashBundles();
       default:
         await slashRun(
           resolved.name,
@@ -45,6 +47,9 @@ mixin SlashDispatch<T extends StatefulWidget> on State<T> {
   Future<void> slashNew(String args, String line);
 
   Future<void> slashModels(String args);
+
+  /// Opens the settings page's bundle block.
+  void slashBundles();
 
   /// A command the daemon runs, or one the page cannot run on its own.
   Future<void> slashRun(String name, String line, {required bool known});

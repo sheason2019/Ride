@@ -4,6 +4,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use crate::bundles::BundleReply;
 use crate::frb_generated::StreamSink;
 use flutter_rust_bridge::frb;
 use futures::StreamExt;
@@ -84,7 +85,7 @@ impl From<&str> for Failure {
 }
 
 pub struct Gui {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
 }
 
 impl Drop for Gui {
@@ -94,8 +95,8 @@ impl Drop for Gui {
 }
 
 #[frb(ignore)]
-struct Inner {
-    client: DaemonClient,
+pub(crate) struct Inner {
+    pub(crate) client: DaemonClient,
     handle: Handle,
     sink: Mutex<Option<StreamSink<String>>>,
     /// The agent the chat shows.
@@ -474,6 +475,11 @@ impl Gui {
                 .map(|models| Value::Array(models.iter().map(model_json).collect()))
                 .unwrap_or(Value::Null)
         });
+        crate::bundles::watch_bundles(&handle, &inner);
+    }
+
+    pub async fn install_code_bundle(&self, zip: Vec<u8>, approve: Vec<String>) -> BundleReply {
+        crate::bundles::install(&self.inner.client, zip, approve).await
     }
 
     /// The screen is done with this client: wake its tasks and shut the stream.
@@ -597,6 +603,7 @@ impl Gui {
                 let models: Vec<Value> = models.iter().map(model_json).collect();
                 Ok(json!({ "models": models }).to_string())
             }
+            _ if kind.starts_with("bundle") => crate::bundles::run(client, &kind, &cmd).await,
             other => Err(Failure::invalid(format!("unknown command {other}"))),
         }
     }
@@ -611,7 +618,7 @@ impl Gui {
     }
 }
 
-fn forward<T, F>(
+pub(crate) fn forward<T, F>(
     handle: &Handle,
     inner: &Arc<Inner>,
     mut rx: watch::Receiver<T>,
