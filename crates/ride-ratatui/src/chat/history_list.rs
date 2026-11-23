@@ -1011,7 +1011,8 @@ pub(crate) mod fixtures {
 
     pub fn record(n: u128, prompt: Value) -> Value {
         json!({
-            "id": uid(n),
+            // A string, as the daemon reads it: `uuid` has no `serde` feature here.
+            "id": uid(n).to_string(),
             "created_at": "1970-01-01T00:00:00Z",
             "prompt": prompt,
             "state": "done",
