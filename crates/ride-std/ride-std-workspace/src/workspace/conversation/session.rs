@@ -199,7 +199,7 @@ impl Session {
     /// Append a new record after the current head.
     async fn append(&mut self, body: Body) -> Result<(), AgentError> {
         let entry = Entry::new(body);
-        let after = self.entries().await.last().map(|e| e.id);
+        let after = self.history.last_id();
         self.history
             .insert(super::prompt::record(&entry, after))
             .await

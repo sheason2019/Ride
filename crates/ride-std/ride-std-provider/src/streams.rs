@@ -18,7 +18,6 @@ use ride_std_core::channel::{
 };
 use ride_std_core::types::{BusError, FinishReason, PromptDelta};
 use serde::de::DeserializeOwned;
-use serde_json::Value;
 
 use crate::http::HttpSseRequest;
 use crate::protocol::{Protocol, ToolCalls};
@@ -274,6 +273,21 @@ async fn pump_frames(
     }
 }
 
+/// The `ride-std::core::provider-request` frame: what an interceptor on the
+/// onion reads and may rewrite, with the request body kept as JSON text. It
+/// is a typed record rather than a `serde_json::Value` so the body is built
+/// once, by the protocol, and handed to the transport as the bytes it already
+/// is — never parsed into a DOM here to be written back out again.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ProviderRequestFrame {
+    #[serde(default)]
+    state: Vec<serde_json::Value>,
+    session_id: String,
+    url: String,
+    headers: Vec<(String, String)>,
+    body_json: String,
+}
+
 /// Run the built request through the `provider-request` onion, and read the
 /// (possibly patched) request back. `None` means the turn is over — the
 /// refusal already left on the sink.
@@ -281,15 +295,15 @@ async fn onion_pass(
     request: &ProviderStreamRequest,
     url: String,
     headers: Vec<(String, String)>,
-    body: Value,
-) -> Option<(String, Vec<(String, String)>, Value)> {
-    let frame = serde_json::json!({
-        "state": [],
-        "session_id": request.session_id,
-        "url": url,
-        "headers": headers,
-        "body_json": body.to_string(),
-    });
+    body_json: String,
+) -> Option<(String, Vec<(String, String)>, Vec<u8>)> {
+    let frame = ProviderRequestFrame {
+        state: Vec::new(),
+        session_id: request.session_id.clone(),
+        url,
+        headers,
+        body_json,
+    };
     let ctx = Context::new();
     ctx.set_value(
         FRAME,
@@ -313,21 +327,8 @@ async fn onion_pass(
         return None;
     }
     let patched = ctx.get_value(RESPONSE)?;
-    let patched: Value = serde_json::from_slice(&patched).ok()?;
-    let url = patched["url"].as_str().map(str::to_string)?;
-    let headers = patched["headers"]
-        .as_array()?
-        .iter()
-        .filter_map(|pair| {
-            let pair = pair.as_array()?;
-            Some((
-                pair.first()?.as_str()?.to_string(),
-                pair.get(1)?.as_str()?.to_string(),
-            ))
-        })
-        .collect();
-    let body: Value = serde_json::from_str(patched["body_json"].as_str()?).ok()?;
-    Some((url, headers, body))
+    let patched: ProviderRequestFrame = serde_json::from_slice(&patched).ok()?;
+    Some((patched.url, patched.headers, patched.body_json.into_bytes()))
 }
 
 /// The channel this request's packets go to.

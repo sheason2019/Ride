@@ -107,9 +107,10 @@ pub(crate) async fn drive(
             let after = hist.last_id();
             let _ = hist.insert(super::prompt::record(&entry, after)).await;
             let _ = hist.set_state(&Status::Answering);
-            hist.persisted().await;
             // The turn is now a record: the inbox entry it came from can go.
-            // Removing it only after the write keeps a crash from losing both.
+            // Both writes land in one snapshot — a snapshot replaces the file
+            // atomically, so a crash leaves the record and the removal both
+            // there or both gone, never one without the other.
             let _ = hist.inbox_remove(&queued.id.to_string());
             hist.persisted().await;
             let _ = events.send(AgentRuntimeEvent::Status(Status::Answering));

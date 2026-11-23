@@ -29,8 +29,8 @@ pub(super) fn body(
     prompts: &[Prompt],
     tools: &[Tool],
     disable_tools: bool,
-) -> serde_json::Value {
-    serde_json::to_value(Request::new(model, prompts, tools, disable_tools))
+) -> String {
+    serde_json::to_string(&Request::new(model, prompts, tools, disable_tools))
         .expect("request serializes")
 }
 

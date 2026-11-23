@@ -28,9 +28,10 @@ pub(crate) struct RuntimeHost {
 }
 
 impl RuntimeHost {
-    /// Fold one streamed run event into the document. `ToolStart` is the
-    /// barrier: its `Writing` record is persisted before the caller is handed
-    /// back to run the tool, so a crash mid-call keeps what the call printed.
+    /// Fold one streamed run event into the document. A write commits the
+    /// document and wakes the background writer; the turn's own ends — its
+    /// outcome, a stop — flush the snapshot, so no event on the stream waits
+    /// on a whole-conversation write.
     pub(crate) async fn fold_run_event(&self, event: &AgentRunEvent) {
         match event {
             AgentRunEvent::AssistantStart { run_id, at } => {
@@ -44,7 +45,6 @@ impl RuntimeHost {
                 entry.at = *at;
                 entry.state = State::Writing;
                 let _ = self.history.insert(prompt::record(&entry, after)).await;
-                self.history.persisted().await;
                 // A new round starts a fresh usage count for both the live
                 // window display and the not-yet-settled spend.
                 *self.writing.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -92,7 +92,11 @@ impl RuntimeHost {
                 let Some(id) = writing_id(run_id) else {
                     return;
                 };
-                let Some(mut head) = self.entry_by_id(id).await else {
+                let Some(mut head) = self
+                    .history
+                    .record_by_id(id)
+                    .map(|record| prompt::entry(&record))
+                else {
                     return;
                 };
                 if let Body::Provider(prompt) = &mut head.body {
@@ -104,7 +108,6 @@ impl RuntimeHost {
                 head.thinking_ended_at = *thinking_ended_at;
                 let _ = self.history.rewrite(prompt::record(&head, None)).await;
                 let _ = self.history.draft_end();
-                self.history.persisted().await;
                 *self.context.lock().unwrap_or_else(|e| e.into_inner()) = Some(*usage);
                 *self.writing.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 let _ = self.changes.send(self.agent_id.clone());
@@ -122,7 +125,6 @@ impl RuntimeHost {
                 let mut entry = Entry::new(Body::Provider(Prompt::tool_results(vec![result])));
                 entry.state = State::Writing;
                 let _ = self.history.insert(prompt::record(&entry, after)).await;
-                self.history.persisted().await;
                 let _ = self.changes.send(self.agent_id.clone());
             }
             AgentRunEvent::ToolDone { result, .. } => {
@@ -132,7 +134,6 @@ impl RuntimeHost {
                 head.body = Body::Provider(Prompt::tool_results(vec![result.clone()]));
                 head.state = State::Done;
                 let _ = self.history.rewrite(prompt::record(&head, None)).await;
-                self.history.persisted().await;
                 let _ = self.changes.send(self.agent_id.clone());
             }
         }
@@ -146,12 +147,6 @@ impl RuntimeHost {
         let at = self.history.row_count().checked_sub(1)?;
         let record = self.history.record_at(at)?;
         Some(ride_std_conversation::prompt::entry(&record))
-    }
-
-    async fn entry_by_id(&self, id: Uuid) -> Option<Entry> {
-        let context = self.history.context().await.ok()?;
-        let entries = prompt::entries(&context);
-        entries.into_iter().find(|entry| entry.id == id)
     }
 
     /// Forget the last counted context: after a compaction the conversation

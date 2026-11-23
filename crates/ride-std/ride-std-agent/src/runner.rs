@@ -6,7 +6,7 @@
 use futures::FutureExt;
 use ride_std_core::channel::{AgentRunEvent, AgentRunOutcome, AgentRunRequest};
 use ride_std_core::frame::CancelReason;
-use ride_std_core::types::{BusError, ContentBlock, PromptDelta, ToolCall, Usage};
+use ride_std_core::types::{BusError, ContentBlock, ModelConfig, PromptDelta, ToolCall, Usage};
 use tokio::sync::watch;
 
 /// One bare JSON event frame onto the caller's sink, marked `CALLBACK`. The
@@ -39,8 +39,21 @@ async fn run_inner(
     sink: &str,
 ) -> AgentRunOutcome {
     use ride_std_core::types::{Prompt, Role};
-    let provider = crate::ai::AiProvider::new(request.provider.clone());
-    let mut messages = request.messages.clone();
+    // The request is taken apart here: the messages the turn grows are the
+    // ones it reads, so no round clones the whole conversation to send it.
+    let AgentRunRequest {
+        run_id,
+        session_id,
+        provider,
+        model,
+        mut messages,
+        tools,
+        context_window,
+        vision,
+        tool_output_sink,
+        ..
+    } = request;
+    let ai = crate::ai::AiProvider::new(provider);
     let mut total_usage = Usage::default();
 
     // One round: a provider stream, then the tools it asked for. Repeat while
@@ -49,13 +62,7 @@ async fn run_inner(
         if let Some(reason) = crate::cancel::stopping(cancel) {
             return stopped(reason);
         }
-        let stream = provider.stream(
-            &request.model,
-            &request.session_id,
-            messages.clone(),
-            request.tools.clone(),
-            false,
-        );
+        let stream = ai.stream(&model, &session_id, &messages, &tools, false);
         futures::pin_mut!(stream);
         let peek = cancel.clone();
 
@@ -93,7 +100,7 @@ async fn run_inner(
                 if let Err(err) = emit(
                     sink,
                     AgentRunEvent::AssistantStart {
-                        run_id: request.run_id.clone(),
+                        run_id: run_id.clone(),
                         at: chrono::Utc::now(),
                     },
                 )
@@ -129,7 +136,7 @@ async fn run_inner(
                 if let Err(err) = emit(
                     sink,
                     AgentRunEvent::Thinking {
-                        run_id: request.run_id.clone(),
+                        run_id: run_id.clone(),
                         started_at,
                         ended_at,
                     },
@@ -141,10 +148,20 @@ async fn run_inner(
                     };
                 }
             }
-            if let Err(err) = emit(
+            // The workspace's fold keeps the text, the thinking and the whole
+            // tool call; a start, an argument fragment or the goodbye only
+            // shapes the answer here. Sending one would be a trip across the
+            // bus for a reader that drops it — hundreds of them while a tool
+            // call's arguments stream.
+            if !matches!(
+                &delta,
+                PromptDelta::ToolCallStart(_)
+                    | PromptDelta::ToolCallArgument(_)
+                    | PromptDelta::Finish(_)
+            ) && let Err(err) = emit(
                 sink,
                 AgentRunEvent::Delta {
-                    run_id: request.run_id.clone(),
+                    run_id: run_id.clone(),
                     delta: delta.clone(),
                 },
             )
@@ -154,7 +171,7 @@ async fn run_inner(
                     error: BusError::internal(err),
                 };
             }
-                    delta.fold_into(&mut answer);
+            delta.fold_into(&mut answer);
                 }
             }
         }
@@ -165,7 +182,7 @@ async fn run_inner(
             && let Err(err) = emit(
                 sink,
                 AgentRunEvent::AssistantDone {
-                    run_id: request.run_id.clone(),
+                    run_id: run_id.clone(),
                     content: answer.clone(),
                     usage,
                     thinking_started_at: thinking_started,
@@ -182,7 +199,7 @@ async fn run_inner(
         if calls.is_empty() {
             // A pure answer can also fill the window: hand it back for a
             // compaction before the turn ends, the way a tool round does.
-            if window_full(&request, &round_usage) {
+            if window_full(context_window, &model, &round_usage) {
                 return AgentRunOutcome::NeedsCompaction {
                     usage: total_usage,
                     answer_due: false,
@@ -203,7 +220,7 @@ async fn run_inner(
             if let Err(err) = emit(
                 sink,
                 AgentRunEvent::ToolStart {
-                    run_id: request.run_id.clone(),
+                    run_id: run_id.clone(),
                     call: call.clone(),
                     at,
                 },
@@ -216,14 +233,9 @@ async fn run_inner(
             }
             // A stop during a long tool call returns without waiting for it;
             // the tool keeps running under the kernel's own budget.
-            let call_fut = crate::wire::call_tool(
-                &request.session_id,
-                call,
-                at,
-                request.vision,
-                request.tool_output_sink.as_deref(),
-            )
-            .fuse();
+            let call_fut =
+                crate::wire::call_tool(&session_id, call, at, vision, tool_output_sink.as_deref())
+                    .fuse();
             futures::pin_mut!(call_fut);
             let changed = cancel.changed().fuse();
             futures::pin_mut!(changed);
@@ -239,7 +251,7 @@ async fn run_inner(
             if let Err(err) = emit(
                 sink,
                 AgentRunEvent::ToolDone {
-                    run_id: request.run_id.clone(),
+                    run_id: run_id.clone(),
                     result: result.clone(),
                 },
             )
@@ -254,7 +266,7 @@ async fn run_inner(
 
         // A full window hands the turn back for a compaction before another
         // round the model could not fit into.
-        if window_full(&request, &round_usage) {
+        if window_full(context_window, &model, &round_usage) {
             return AgentRunOutcome::NeedsCompaction {
                 usage: total_usage,
                 answer_due: true,
@@ -268,12 +280,12 @@ async fn run_inner(
 }
 
 /// Whether a round used enough of the window that another would be refused.
-fn window_full(request: &AgentRunRequest, usage: &Usage) -> bool {
-    request.context_window.is_some_and(|window| {
+fn window_full(context_window: Option<u32>, model: &ModelConfig, usage: &Usage) -> bool {
+    context_window.is_some_and(|window| {
         let room = window.saturating_sub(window * 15 / 100);
         usage
             .prompt_tokens()
-            .is_some_and(|tokens| tokens + request.model.max_output_tokens >= room)
+            .is_some_and(|tokens| tokens + model.max_output_tokens >= room)
     })
 }
 

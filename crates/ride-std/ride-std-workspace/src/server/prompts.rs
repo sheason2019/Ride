@@ -224,9 +224,11 @@ pub(crate) fn serve_inboxes(workspace: Arc<Ride>) {
 
 /// Subscribes every opened agent that is not watched yet.
 ///
-/// What wakes the pass is a run asked for — the state a client writes — or a
-/// turn waiting to be taken in. Anything else the document does is not its:
-/// a token arriving, a record being written, a stop settling.
+/// What wakes the pass is a turn waiting to be taken in. Anything else the
+/// document does is not its: a token arriving, a record being written, a stop
+/// settling — and the run being busy is the steady state of every token the
+/// stream writes, so asking it would wake the pass once per token to read an
+/// inbox it has already emptied.
 async fn watch_open(workspace: &Arc<Ride>, watching: &mut HashMap<String, loro::Subscription>) {
     for agent in workspace.opened().await {
         let id = agent.id().to_string();
@@ -240,15 +242,9 @@ async fn watch_open(workspace: &Arc<Ride>, watching: &mut HashMap<String, loro::
         // its write is older than the subscription.
         consume_inbox(workspace, &id, &agent).await;
         let (wake, mut woken) = tokio::sync::mpsc::unbounded_channel::<()>();
-        // What wakes the pass: a run asked for, or a turn waiting to be taken
-        // in. A token arriving, a record being written, a stop settling —
-        // none of them is either, and a pass woken by one reads an inbox it
-        // has already emptied.
         let reading = agent.history().clone();
         let subscription = agent.history().subscribe(move || {
-            let asked = reading.state().is_some_and(|state| state.is_busy());
-            let waiting = reading.inbox().iter().any(|entry| entry.taken.is_none());
-            if asked || waiting {
+            if reading.inbox_has_waiting() {
                 let _ = wake.send(());
             }
         });

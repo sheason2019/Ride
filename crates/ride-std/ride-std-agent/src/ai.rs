@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use futures::stream::BoxStream;
-use ride_std_core::channel::{ProviderCancelRequest, ProviderStreamEvent, ProviderStreamRequest};
+use ride_std_core::channel::{ProviderCancelRequest, ProviderStreamEvent};
 use ride_std_core::types::BusError;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use uuid::Uuid;
@@ -33,6 +33,8 @@ use ride_std_core::types::{ModelConfig, Prompt, PromptDelta, ProviderConfig, Too
 const STREAM_CHANNEL: &str = "ride-std::provider::stream";
 /// Give one back: the drop of a stream is the cancel of a turn.
 const CANCEL_CHANNEL: &str = "ride-std::provider::cancel";
+/// Where a stream's packets come back: this module's own listener.
+const DELTA_CHANNEL: &str = "ride-std::agent::provider-delta";
 
 /// The frame keys, the host's own, spelled once here.
 const FRAME: &str = "frame";
@@ -55,6 +57,22 @@ pub struct AiProvider {
     endpoint: ProviderConfig,
 }
 
+/// The `ride-std::provider::stream` frame as the provider reads it, built
+/// from borrows: the turn's messages and tools travel from the request into
+/// the frame as they stand, so no round clones the conversation to ask for a
+/// stream.
+#[derive(serde::Serialize)]
+struct StreamFrame<'a> {
+    stream_id: &'a str,
+    session_id: &'a str,
+    provider: &'a ProviderConfig,
+    model: &'a ModelConfig,
+    prompts: &'a [Prompt],
+    tools: &'a [ToolSpec],
+    disable_tools: bool,
+    sink_channel: &'a str,
+}
+
 impl AiProvider {
     pub fn new(endpoint: ProviderConfig) -> Self {
         Self { endpoint }
@@ -66,8 +84,8 @@ impl AiProvider {
         &self,
         model: &ModelConfig,
         session: &str,
-        prompts: Vec<Prompt>,
-        tools: Vec<ToolSpec>,
+        prompts: &[Prompt],
+        tools: &[ToolSpec],
         disable_tools: bool,
     ) -> BoxStream<'static, Result<PromptDelta, Box<dyn Error + Send + Sync>>> {
         let stream_id = Uuid::now_v7().to_string();
@@ -82,17 +100,17 @@ impl AiProvider {
                     done: Arc::new(AtomicBool::new(false)),
                 },
             );
-        let request = ProviderStreamRequest {
-            stream_id: stream_id.clone(),
-            session_id: session.to_string(),
-            provider: self.endpoint.clone(),
-            model: model.clone(),
+        let request = StreamFrame {
+            stream_id: &stream_id,
+            session_id: session,
+            provider: &self.endpoint,
+            model,
             prompts,
             tools,
             disable_tools,
             // Where this module reads the stream: its own listener, named
             // here so the provider needs no opinion about who its consumer is.
-            sink_channel: "ride-std::agent::provider-delta".to_string(),
+            sink_channel: DELTA_CHANNEL,
         };
         let frame = match serde_json::to_vec(&request) {
             Ok(frame) => frame,
@@ -157,7 +175,6 @@ impl AiProvider {
 /// boxed under the trait object the turn loop reads.
 #[derive(Debug)]
 struct StreamBusError(BusError);
-
 impl std::fmt::Display for StreamBusError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(formatter, "{}", self.0.message)
@@ -227,5 +244,53 @@ pub(crate) async fn provider_delta(frame: &[u8]) {
         if done {
             streams.remove(&stream_id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ride_std_core::channel::ProviderStreamRequest;
+    use ride_std_core::types::{ApiType, Role};
+
+    /// The borrowed frame is the request the provider reads: a field added to
+    /// one side without the other would otherwise compile on both and be
+    /// dropped on the wire.
+    #[test]
+    fn the_borrowed_frame_reads_back_as_the_provider_request() {
+        let endpoint = ProviderConfig {
+            api_type: ApiType::AnthropicMessages,
+            base_url: "http://example.invalid".into(),
+            api_key: "key".into(),
+            auth_style: ride_std_core::types::AuthStyle::default(),
+        };
+        let model = ModelConfig {
+            id: "m".into(),
+            max_output_tokens: 1024,
+            effort: None,
+        };
+        let prompts = vec![Prompt::new(Role::User, Vec::new())];
+        let tools: Vec<ToolSpec> = Vec::new();
+        let frame = StreamFrame {
+            stream_id: "stream",
+            session_id: "agent",
+            provider: &endpoint,
+            model: &model,
+            prompts: &prompts,
+            tools: &tools,
+            disable_tools: true,
+            sink_channel: DELTA_CHANNEL,
+        };
+        let request: ProviderStreamRequest =
+            serde_json::from_slice(&serde_json::to_vec(&frame).expect("the frame is JSON"))
+                .expect("the provider reads the frame");
+        assert_eq!(request.stream_id, "stream");
+        assert_eq!(request.session_id, "agent");
+        assert_eq!(request.provider, endpoint);
+        assert_eq!(request.model, model);
+        assert_eq!(request.prompts, prompts);
+        assert!(request.tools.is_empty());
+        assert!(request.disable_tools);
+        assert_eq!(request.sink_channel, DELTA_CHANNEL);
     }
 }

@@ -27,7 +27,9 @@ impl Protocol {
         }
     }
 
-    /// Builds the `(url, headers, body)` triple for an HTTP SSE request.
+    /// Builds the `(url, headers, body)` triple for an HTTP SSE request. The
+    /// body is the request's JSON text as it goes on the wire: building it
+    /// once here spares a DOM of every message and tool in the conversation.
     pub fn http_spec(
         &self,
         model: &ModelConfig,
@@ -35,7 +37,7 @@ impl Protocol {
         prompts: &[Prompt],
         tools: &[Tool],
         disable_tools: bool,
-    ) -> (String, Vec<(String, String)>, Value) {
+    ) -> (String, Vec<(String, String)>, String) {
         let endpoint = &self.endpoint;
         match endpoint.api_type {
             ApiType::OpenAiChatComplete => (
@@ -319,11 +321,17 @@ mod tool_choice_tests {
         }]
     }
 
+    /// The request body one protocol builds, parsed back for the assertions:
+    /// the protocol hands the transport JSON text, not a value tree.
+    fn body_of(api_type: ApiType, tools: Vec<ToolSpec>, disable: bool) -> Value {
+        let (_, _, body) = protocol(api_type).http_spec(&model(), "s", &prompts(), &tools, disable);
+        serde_json::from_str(&body).expect("the request body is JSON")
+    }
+
     #[test]
     fn disabling_tools_keeps_the_definitions_and_adds_the_choice() {
         for api_type in ApiType::ALL {
-            let (_, _, body) =
-                protocol(api_type).http_spec(&model(), "s", &prompts(), &tools(), true);
+            let body = body_of(api_type, tools(), true);
             assert!(
                 body.get("tools")
                     .is_some_and(|tools| !tools.as_array().unwrap().is_empty()),
@@ -346,8 +354,7 @@ mod tool_choice_tests {
     fn tools_allowed_or_absent_serialize_no_choice() {
         for api_type in ApiType::ALL {
             for (tools, disable) in [(tools(), false), (Vec::new(), true)] {
-                let (_, _, body) =
-                    protocol(api_type).http_spec(&model(), "s", &prompts(), &tools, disable);
+                let body = body_of(api_type, tools, disable);
                 assert!(
                     body.get("tool_choice").is_none(),
                     "{api_type:?} must not name a choice"

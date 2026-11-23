@@ -6,8 +6,6 @@
 //! authority, path with query — are exactly the pieces a URL is made of, and
 //! one more dependency for `http://host:port/path` buys nothing.
 
-use serde_json::Value;
-
 use futures::stream::BoxStream;
 use std::time::Duration;
 use wit_bindgen::rt::async_support::{FutureReader, FutureWriter, StreamResult};
@@ -56,7 +54,9 @@ const STREAM_TIMEOUT: Duration = Duration::from_secs(120);
 pub struct HttpSseRequest {
     pub url: String,
     pub headers: Vec<(String, String)>,
-    pub body: Value,
+    /// The request body as the protocol serialized it: sent as these bytes,
+    /// not serialized a second time here.
+    pub body: Vec<u8>,
 }
 
 const FORBIDDEN_HEADERS: &[&str] = &[
@@ -197,7 +197,7 @@ pub fn sse_stream(req: HttpSseRequest) -> BoxStream<'static, Result<String, Stri
         {
             headers.push(("content-type".into(), "application/json".into()));
         }
-        let body = serde_json::to_vec(&req.body).map_err(|err| err.to_string())?;
+        let body = req.body;
         set_content_length(&mut headers, Some(body.len()));
         let fields = fields(&headers)?;
         let (mut body_tx, body_rx) = crate::wit_stream::new::<u8>();

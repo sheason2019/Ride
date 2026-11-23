@@ -66,9 +66,12 @@ fn normalize_ingest_extra(extra: &mut Extra, time: String) {
 }
 
 /// Render each prompt's extra as the first content block the model reads, then
-/// clear it so a second pass cannot render it twice. System prompts carry no
-/// conversational metadata, and an empty table renders nothing.
-fn render_info_lines(prompts: &mut [Prompt]) {
+/// clear it so a second pass cannot render it twice. Returns whether any
+/// prompt was rendered — a request whose prompts carry no extra is not
+/// written back at all. System prompts carry no conversational metadata, and
+/// an empty table renders nothing.
+fn render_info_lines(prompts: &mut [Prompt]) -> bool {
+    let mut rendered = false;
     for prompt in prompts.iter_mut() {
         if prompt.role == Role::System || prompt.extra.is_empty() {
             continue;
@@ -81,7 +84,9 @@ fn render_info_lines(prompts: &mut [Prompt]) {
         };
         prompt.content.insert(0, block);
         prompt.extra.clear();
+        rendered = true;
     }
+    rendered
 }
 
 /// Client side: enrich an inbox entry's extra with the machine and time the
@@ -121,13 +126,17 @@ pub(crate) async fn provider_stream(ctx: &Context) -> Result<(), String> {
     let mut request: ride_std_core::channel::ProviderStreamRequest =
         serde_json::from_slice(&ctx.get_value("frame").unwrap_or_default())
             .map_err(|err| err.to_string())?;
-    render_info_lines(&mut request.prompts);
-    ctx.set_value(
-        "frame",
-        serde_json::to_vec(&request)
-            .map_err(|err| err.to_string())?
-            .as_slice(),
-    );
+    // Only a request whose metadata was rendered is written back: a turn
+    // that carries none would otherwise re-serialize the whole conversation
+    // to hand on the frame it was given.
+    if render_info_lines(&mut request.prompts) {
+        ctx.set_value(
+            "frame",
+            serde_json::to_vec(&request)
+                .map_err(|err| err.to_string())?
+                .as_slice(),
+        );
+    }
     ctx.next().await
 }
 
@@ -154,7 +163,7 @@ mod tests {
         .into_iter()
         .collect();
         let mut prompts = vec![prompt(Role::User, extra)];
-        render_info_lines(&mut prompts);
+        assert!(render_info_lines(&mut prompts), "the extra was rendered");
         let first = match &prompts[0].content.first() {
             Some(ContentBlock::Text { text }) => text.clone(),
             other => panic!("expected an info text block, got {other:?}"),
@@ -166,7 +175,7 @@ mod tests {
         );
         assert!(prompts[0].extra.is_empty());
         // Idempotent: a second pass inserts nothing new.
-        render_info_lines(&mut prompts);
+        assert!(!render_info_lines(&mut prompts), "nothing left to render");
         assert_eq!(prompts[0].content.len(), 2);
     }
 
@@ -179,7 +188,10 @@ mod tests {
             ),
             prompt(Role::User, Extra::new()),
         ];
-        render_info_lines(&mut prompts);
+        assert!(
+            !render_info_lines(&mut prompts),
+            "a system prompt and an empty table render nothing"
+        );
         assert_eq!(prompts[0].content.len(), 1);
         assert_eq!(prompts[1].content.len(), 1);
     }

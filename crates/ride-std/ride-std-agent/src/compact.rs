@@ -122,7 +122,7 @@ async fn stream_once(
     cancel: &mut watch::Receiver<CancelReason>,
 ) -> Result<(String, Usage), AgentCompactOutcome> {
     let provider = crate::ai::AiProvider::new(request.provider.clone());
-    let mut stream = provider.stream(&request.model, &request.session_id, prompts, tools, true);
+    let mut stream = provider.stream(&request.model, &request.session_id, &prompts, &tools, true);
     let mut text = String::new();
     let mut usage = Usage::default();
     let mut truncated = false;

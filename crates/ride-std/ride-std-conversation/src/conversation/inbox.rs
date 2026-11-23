@@ -99,6 +99,24 @@ impl Conversation {
         self.doc.get_list(INBOX).len()
     }
 
+    /// Whether an entry waits to be taken in, read without decoding any
+    /// content: a subscriber asks this on every change the document makes,
+    /// and the blocks of the entries already there are the bulk of it.
+    pub fn inbox_has_waiting(&self) -> bool {
+        let list = self.doc.get_list(INBOX);
+        (0..list.len()).any(|at| {
+            let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = list.get(at)
+            else {
+                return false;
+            };
+            // An entry with no id or send time is not one `inbox` reads at
+            // all, so it never counts as waiting.
+            uuid_at(&entry, "id").is_some()
+                && time_at(&entry, "sent_at").is_some()
+                && time_at(&entry, "taken").is_none()
+        })
+    }
+
     pub fn inbox_take(&self) -> Result<Option<(InboxEntry, Vec<u8>)>, RideError> {
         let list = self.doc.get_list(INBOX);
         let mut entry = None;

@@ -10,7 +10,6 @@
 //! clone and awaiting `persisted` waits on the same writer, and the watch and
 //! its task stop when the last clone goes away.
 
-use super::prompt;
 use crate::platform::rt::{sleep, spawn};
 use crate::workspace::error::RideError;
 use chrono::{DateTime, Utc};
@@ -31,6 +30,11 @@ const SNAPSHOT: &str = "snapshot.loro";
 /// write a window, not one a token — and the write that closes the window
 /// takes every change inside it. A crash loses at most the window.
 const SNAPSHOT_WINDOW: Duration = Duration::from_secs(1);
+/// How long a snapshot may be given away to if writing the last one took a
+/// while: the window grows to several times that cost, so a conversation of
+/// tens of megabytes does not spend the single wasm thread writing itself
+/// back out as fast as it changes. An explicit flush never waits on it.
+const SNAPSHOT_WINDOW_CAP: Duration = Duration::from_secs(10);
 
 /// One record as it is read back: the words kept of it, in slices a caller can
 /// page through, and where it stands between its neighbours.
@@ -67,10 +71,15 @@ struct Persister {
 
 /// Writes the document whole to its snapshot file: staged beside the file it
 /// replaces, and renamed over it once complete — a crash leaves either the
-/// old snapshot or the new one, never half of one.
-fn write_snapshot_sync(doc: &loro::LoroDoc, dir: &Path) -> Result<(), RideError> {
+/// old snapshot or the new one, never half of one. `compact` folds the change
+/// store first: a long conversation's pile of small ops is what makes an
+/// export expensive, so the explicit flushes compact and the debounced writes
+/// of a stream do not, since they would only fold what the next token adds.
+fn write_snapshot_sync(doc: &loro::LoroDoc, dir: &Path, compact: bool) -> Result<(), RideError> {
     use loro::ExportMode;
-    doc.compact_change_store();
+    if compact {
+        doc.compact_change_store();
+    }
     let bytes = doc
         .export(ExportMode::Snapshot)
         .map_err(|err| RideError::Corrupt(format!("conversation export: {err}")))?;
@@ -168,10 +177,21 @@ impl History {
             let mut written: Option<Instant> = None;
             let mut immediate: Option<Instant> = None;
             let mut flushes: Vec<tokio::sync::oneshot::Sender<()>> = Vec::new();
+            // How long the last snapshot took to write. Both waits below are
+            // measured in it, so a conversation whose snapshot costs a second
+            // is not rewritten every second on top of the turn writing it.
+            let mut spent = Duration::ZERO;
             loop {
+                let window = SNAPSHOT_WINDOW.max((spent * 4).min(SNAPSHOT_WINDOW_CAP));
+                // A record-shaped change is written soon, but never sooner
+                // than the cost of the write it follows: a conversation of
+                // tens of megabytes breathing for `2 × spent` between snapshots
+                // still spends at most a third of the thread on them.
+                let immediate_wait =
+                    (SNAPSHOT_WINDOW / 4).max((spent * 2).min(SNAPSHOT_WINDOW_CAP));
                 let due = (dirty && flushes.is_empty()).then(|| {
-                    let windowed = written.map_or_else(Instant::now, |at| at + SNAPSHOT_WINDOW);
-                    immediate.map_or(windowed, |at| (at + SNAPSHOT_WINDOW / 4).min(windowed))
+                    let windowed = written.map_or_else(Instant::now, |at| at + window);
+                    immediate.map_or(windowed, |at| (at + immediate_wait).min(windowed))
                 });
                 let write_now = tokio::select! {
                     msg = rx.recv() => match msg {
@@ -200,10 +220,17 @@ impl History {
                 if !write_now {
                     continue;
                 }
+                // A flush is a caller waiting on the file: it compacts and it
+                // lands now. A debounced write of a stream does neither.
+                let flushed = !flushes.is_empty();
                 if dirty {
                     dirty = false;
-                    match write_snapshot_sync(&doc, &dir) {
-                        Ok(()) => written = Some(Instant::now()),
+                    let started = Instant::now();
+                    match write_snapshot_sync(&doc, &dir, flushed) {
+                        Ok(()) => {
+                            spent = started.elapsed();
+                            written = Some(Instant::now());
+                        }
                         Err(RideError::Io(err)) if err.kind() == std::io::ErrorKind::NotFound => {
                             break;
                         }
@@ -230,7 +257,7 @@ impl History {
         let doc = loro::LoroDoc::new();
         doc.import(snapshot)
             .map_err(|err| RideError::Corrupt(format!("conversation snapshot: {err}")))?;
-        write_snapshot_sync(&doc, &dir)
+        write_snapshot_sync(&doc, &dir, false)
     }
 
     /// Waits for every change so far to reach the snapshot file. Shared with
@@ -336,9 +363,11 @@ impl History {
     }
 
     /// What the agent goes on from: its last summary, the tail that summary
-    /// kept, then everything written after it, oldest first.
+    /// kept, then everything written after it, oldest first. The document
+    /// finds that boundary from metadata alone, so the records folded away
+    /// are never decoded.
     pub async fn context(&self) -> Result<Vec<prompts::Model>, RideError> {
-        Ok(prompt::context_slice(&self.conversation.entries()))
+        Ok(self.conversation.context_entries())
     }
 
     /// The record the conversation physically ends at, in one read: the row a

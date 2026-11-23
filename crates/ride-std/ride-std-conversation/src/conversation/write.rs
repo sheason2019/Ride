@@ -192,6 +192,13 @@ pub(crate) fn append_text(
 
 pub fn put_text(entry: &LoroMap, text: &str) -> Result<(), RideError> {
     let held = entry.ensure_mergeable_text(TEXT).map_err(corrupt)?;
+    // A settle writes the record over the content the stream already put
+    // there. When the text is the same, deleting and re-inserting it is a
+    // pollution of the oplog nothing reads: the tombstones stay and every
+    // reader is told the block changed. One comparison is the whole cost.
+    if held.to_string() == text {
+        return Ok(());
+    }
     let len = held.len_unicode();
     if len > 0 {
         held.delete(0, len).map_err(corrupt)?;
@@ -199,60 +206,82 @@ pub fn put_text(entry: &LoroMap, text: &str) -> Result<(), RideError> {
     held.insert(0, text).map_err(corrupt)
 }
 
+/// Writes `value` under `key` only when the map does not already hold it: a
+/// rewrite of a record is mostly the fields its stream already wrote.
+fn put_string(map: &LoroMap, key: &str, value: &str) -> Result<(), RideError> {
+    if string_at(map, key).as_deref() == Some(value) {
+        return Ok(());
+    }
+    map.insert(key, value).map_err(corrupt)?;
+    Ok(())
+}
+
+/// Writes `value` under `key` only when the map does not already hold it.
+fn put_bool(map: &LoroMap, key: &str, value: bool) -> Result<(), RideError> {
+    if matches!(
+        map.get(key),
+        Some(loro::ValueOrContainer::Value(loro::LoroValue::Bool(held))) if held == value
+    ) {
+        return Ok(());
+    }
+    map.insert(key, value).map_err(corrupt)?;
+    Ok(())
+}
+
 pub fn write_block(entry: &LoroMap, block: &ContentBlock) -> Result<(), RideError> {
     match block {
         ContentBlock::Text { text } => {
-            entry.insert("type", "text").map_err(corrupt)?;
+            put_string(entry, "type", "text")?;
             put_text(entry, text)?;
         }
         ContentBlock::Thinking(Thinking { text, signature }) => {
-            entry.insert("type", "thinking").map_err(corrupt)?;
+            put_string(entry, "type", "thinking")?;
             put_text(entry, text)?;
             match signature {
-                Some(signature) => entry.insert("signature", signature.as_str()),
-                None => entry.delete("signature"),
+                Some(signature) => put_string(entry, SIGNATURE, signature)?,
+                None if string_at(entry, SIGNATURE).is_some() => {
+                    entry.delete(SIGNATURE).map_err(corrupt)?;
+                }
+                None => {}
             }
-            .map_err(corrupt)?;
         }
         ContentBlock::Image { source } => {
-            entry.insert("type", "image").map_err(corrupt)?;
+            put_string(entry, "type", "image")?;
             let held = entry.ensure_mergeable_map("source").map_err(corrupt)?;
             match source {
                 ImageSource::Url { url } => {
-                    held.insert("type", "url").map_err(corrupt)?;
-                    held.insert("url", url.as_str()).map_err(corrupt)?;
+                    put_string(&held, "type", "url")?;
+                    put_string(&held, "url", url)?;
                 }
                 ImageSource::Base64 { media_type, data } => {
-                    held.insert("type", "base64").map_err(corrupt)?;
-                    held.insert("media_type", media_type.as_str())
-                        .map_err(corrupt)?;
-                    held.insert("data", data.as_str()).map_err(corrupt)?;
+                    put_string(&held, "type", "base64")?;
+                    put_string(&held, "media_type", media_type)?;
+                    put_string(&held, "data", data)?;
                 }
             }
         }
         ContentBlock::ToolCall(ToolCall { id, name, input }) => {
-            entry.insert("type", "tool_call").map_err(corrupt)?;
-            entry.insert("id", id.as_str()).map_err(corrupt)?;
-            entry.insert("name", name.as_str()).map_err(corrupt)?;
+            put_string(entry, "type", "tool_call")?;
+            put_string(entry, "id", id)?;
+            put_string(entry, "name", name)?;
             put_data(entry, "input", input)?;
         }
         ContentBlock::ToolResult(result) => {
-            entry.insert("type", "tool_result").map_err(corrupt)?;
-            entry
-                .insert("tool_use_id", result.tool_use_id.as_str())
-                .map_err(corrupt)?;
-            entry
-                .insert("name", result.name.as_str())
-                .map_err(corrupt)?;
-            entry.insert("is_error", result.is_error).map_err(corrupt)?;
+            put_string(entry, "type", "tool_result")?;
+            put_string(entry, "tool_use_id", &result.tool_use_id)?;
+            put_string(entry, "name", &result.name)?;
+            put_bool(entry, "is_error", result.is_error)?;
             put_blocks(entry, &result.content)?;
             for (key, at) in [
                 ("started_at", result.started_at),
                 ("ended_at", result.ended_at),
             ] {
                 match at {
-                    Some(at) => entry.insert(key, at.to_rfc3339()).map_err(corrupt)?,
-                    None => entry.delete(key).map_err(corrupt)?,
+                    Some(at) => put_string(entry, key, &at.to_rfc3339())?,
+                    None if string_at(entry, key).is_some() => {
+                        entry.delete(key).map_err(corrupt)?;
+                    }
+                    None => {}
                 }
             }
         }
@@ -492,5 +521,23 @@ mod tests {
         stranger.state = super::super::State::Cut;
         conversation.settle(&stranger).expect("nothing to write");
         assert_eq!(conversation.entries().len(), 1);
+    }
+
+    /// A settle writes the block over the text the stream already put there.
+    /// When nothing changed, that rewrite adds no op at all — no delete of the
+    /// text, no re-insert of the fields beside it.
+    #[test]
+    fn rewriting_a_block_with_the_same_content_adds_no_op() {
+        let doc = loro::LoroDoc::new();
+        let block = doc.get_map("block");
+        let kept = ContentBlock::Text {
+            text: "streamed".into(),
+        };
+        write_block(&block, &kept).expect("the block");
+        doc.commit();
+        let before = doc.oplog_vv();
+        write_block(&block, &kept).expect("the rewrite");
+        doc.commit();
+        assert_eq!(doc.oplog_vv(), before, "the rewrite wrote nothing");
     }
 }

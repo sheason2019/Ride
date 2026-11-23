@@ -76,16 +76,84 @@ impl Conversation {
         }
     }
 
-    /// The record `id` is kept in, from the end of the list back: a record
-    /// only ever joins at the end, so the one a settle writes over is the one
-    /// or a few places back from it — never a walk of the whole conversation.
-    pub fn record_map_of(&self, id: Uuid) -> Option<LoroMap> {
+    /// The place `id` stands at, searched from the end back: a record only
+    /// ever joins at the end, so the one a settle writes over is one or a few
+    /// places back from it — never a walk of the whole conversation.
+    pub fn place_of(&self, id: Uuid) -> Option<usize> {
         let prompts = self.doc.get_list(PROMPTS);
-        (0..prompts.len()).rev().find_map(|at| {
-            let map = self.record_map_at(at)?;
-            (uuid_at(&map, ID) == Some(id)).then_some(map)
+        (0..prompts.len()).rev().find(|at| {
+            self.record_map_at(*at)
+                .is_some_and(|map| uuid_at(&map, ID) == Some(id))
         })
     }
+
+    /// The record `id` is kept in, in the place the id search names.
+    pub fn record_map_of(&self, id: Uuid) -> Option<LoroMap> {
+        self.record_map_at(self.place_of(id)?)
+    }
+
+    /// The record `id` is kept in, decoded: one record, found by the id
+    /// lookup that already walks only metadata from the end.
+    pub fn record_by_id(&self, id: Uuid) -> Option<prompts::Model> {
+        record_of(&self.record_map_of(id)?)
+    }
+
+    /// What the agent goes on from: the last summary, the tail that summary
+    /// chose to keep, then everything written after it, oldest first. Finding
+    /// where the summary and its tail stand walks metadata only — a state, a
+    /// kind and an anchor id per place, never a record's content — and only
+    /// the records past that point are decoded, so a history folded many
+    /// times costs its tail rather than the whole of it.
+    pub fn context_entries(&self) -> Vec<prompts::Model> {
+        let prompts = self.doc.get_list(PROMPTS);
+        let len = prompts.len();
+        let Some(summary_at) = (0..len).rev().find(|at| {
+            self.record_map_at(*at)
+                .is_some_and(|entry| compacts_meta(&entry))
+        }) else {
+            return (0..len)
+                .filter_map(|at| record_of(&self.record_map_at(at)?))
+                .collect();
+        };
+        let Some(summary) = self.record_map_at(summary_at) else {
+            return Vec::new();
+        };
+        let kept_from = map_at(&summary, "prompt")
+            .and_then(|prompt| uuid_at(&prompt, "kept_from"))
+            .and_then(|id| self.place_of(id))
+            .filter(|kept| *kept < summary_at)
+            .unwrap_or(summary_at);
+        let mut context = Vec::new();
+        // The summary is the head the kept tail is read under.
+        context.extend(record_of(&summary));
+        for at in kept_from..summary_at {
+            let Some(entry) = self.record_map_at(at) else {
+                continue;
+            };
+            // A summary inside the kept tail is folded into this one.
+            if is_compaction_meta(&entry) {
+                continue;
+            }
+            context.extend(record_of(&entry));
+        }
+        context.extend((summary_at + 1..len).filter_map(|at| record_of(&self.record_map_at(at)?)));
+        context
+    }
+}
+
+/// Whether `entry` is a summary, read off its metadata without decoding it.
+fn is_compaction_meta(entry: &LoroMap) -> bool {
+    map_at(entry, "prompt")
+        .and_then(|prompt| string_at(&prompt, "kind"))
+        .as_deref()
+        == Some("compaction")
+}
+
+/// Whether `entry` replaces everything before it, read off its metadata: a
+/// summary written whole. A summary cut short replaces nothing, and its
+/// content is never decoded to find that out.
+fn compacts_meta(entry: &LoroMap) -> bool {
+    state_at(entry) == State::Done && is_compaction_meta(entry)
 }
 
 pub fn tool_calls_of(entry: &LoroMap) -> Option<Vec<String>> {
@@ -424,5 +492,136 @@ pub fn role_of(map: &LoroMap) -> Option<Role> {
         "assistant" => Some(Role::Assistant),
         "system" => Some(Role::System),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prompt::Compaction;
+    use ride_std_core::engine::{Body, Entry};
+
+    fn record(body: Body, state: State) -> prompts::Model {
+        let mut entry = Entry::new(body);
+        entry.state = state.into();
+        crate::prompt::record(&entry, None)
+    }
+
+    fn said(role: Role, text: &str) -> Body {
+        Body::Provider(ride_std_core::types::Prompt::new(
+            role,
+            vec![ContentBlock::Text { text: text.into() }],
+        ))
+    }
+
+    fn summary(text: &str, kept_from: Option<Uuid>) -> Body {
+        Body::Compaction(Compaction {
+            content: vec![ContentBlock::Text { text: text.into() }],
+            kept_from,
+        })
+    }
+
+    /// A record is found by its id through the metadata the document keeps
+    /// beside it, not by decoding the records around it.
+    #[test]
+    fn a_record_is_found_by_id_without_decoding_its_neighbours() {
+        let records = [
+            record(said(Role::User, "one"), State::Done),
+            record(said(Role::Assistant, "two"), State::Done),
+        ];
+        let conversation = Conversation::from_records(&records).expect("a conversation");
+        assert_eq!(conversation.place_of(records[0].id), Some(0));
+        assert_eq!(
+            conversation.record_by_id(records[0].id),
+            Some(records[0].clone())
+        );
+        assert_eq!(
+            conversation.record_by_id(records[1].id),
+            Some(records[1].clone())
+        );
+        assert_eq!(conversation.record_by_id(Uuid::now_v7()), None);
+    }
+
+    /// The context starts at the last summary that was written whole: the
+    /// records before it are not decoded at all.
+    #[test]
+    fn context_starts_at_the_last_compaction_that_was_written_whole() {
+        let records = [
+            record(said(Role::User, "old"), State::Done),
+            record(said(Role::Assistant, "old answer"), State::Done),
+            record(summary("folded", None), State::Done),
+            record(said(Role::User, "new"), State::Done),
+        ];
+        let conversation = Conversation::from_records(&records).expect("a conversation");
+        let context: Vec<Uuid> = conversation
+            .context_entries()
+            .iter()
+            .map(|record| record.id)
+            .collect();
+        assert_eq!(context, vec![records[2].id, records[3].id]);
+    }
+
+    /// The tail a summary chose to keep is read under the summary, oldest
+    /// first.
+    #[test]
+    fn a_summary_carries_the_tail_it_chose_to_keep() {
+        let mut records = [
+            record(said(Role::User, "dropped"), State::Done),
+            record(said(Role::Assistant, "kept"), State::Done),
+            record(said(Role::User, "also kept"), State::Done),
+            record(summary("folded", None), State::Done),
+            record(said(Role::Assistant, "after"), State::Done),
+        ];
+        let kept = records[1].id;
+        records[3] = record(summary("folded", Some(kept)), State::Done);
+        let conversation = Conversation::from_records(&records).expect("a conversation");
+        let context: Vec<Uuid> = conversation
+            .context_entries()
+            .iter()
+            .map(|record| record.id)
+            .collect();
+        assert_eq!(
+            context,
+            vec![records[3].id, records[1].id, records[2].id, records[4].id]
+        );
+    }
+
+    /// A later summary that keeps a tail reaching past an earlier summary
+    /// folds that earlier one away: the context is one summary, its kept
+    /// tail and what followed, never a summary inside a summary's tail.
+    #[test]
+    fn a_later_summary_folds_the_summary_inside_its_kept_tail() {
+        let mut records = [
+            record(said(Role::User, "kept from"), State::Done),
+            record(summary("first", None), State::Done),
+            record(said(Role::Assistant, "kept too"), State::Done),
+            record(summary("second", None), State::Done),
+            record(said(Role::User, "after"), State::Done),
+        ];
+        let kept = records[0].id;
+        records[3] = record(summary("second", Some(kept)), State::Done);
+        let conversation = Conversation::from_records(&records).expect("a conversation");
+        let context: Vec<Uuid> = conversation
+            .context_entries()
+            .iter()
+            .map(|record| record.id)
+            .collect();
+        assert_eq!(
+            context,
+            vec![records[3].id, records[0].id, records[2].id, records[4].id]
+        );
+    }
+
+    /// A summary cut short replaces nothing, so the whole history stays the
+    /// agent's context.
+    #[test]
+    fn a_summary_cut_short_replaces_nothing() {
+        let records = [
+            record(said(Role::User, "old"), State::Done),
+            record(summary("half", None), State::Cut),
+            record(said(Role::User, "new"), State::Done),
+        ];
+        let conversation = Conversation::from_records(&records).expect("a conversation");
+        assert_eq!(conversation.context_entries().len(), 3);
     }
 }
