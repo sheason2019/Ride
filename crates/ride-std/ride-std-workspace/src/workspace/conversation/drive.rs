@@ -7,7 +7,7 @@ use super::{journal, media, prompt, session};
 use crate::workspace::engine::{Ask, Body, Compaction, Entry};
 use ride_std_core::channel::AgentConfigData;
 
-use ride_std_core::engine::render_with_sender;
+use ride_std_core::engine::render;
 use ride_std_core::types::{BusError, Prompt as CorePrompt, Role};
 use std::sync::Arc;
 use tokio::sync::broadcast;
@@ -95,19 +95,16 @@ pub(crate) async fn drive(
     // — the repaired history already carries the turn.
     let mut is_compaction = false;
     match &queued.ask {
-        Ask::Prompt(content, sender) => {
+        Ask::Prompt(content, extra) => {
             let hist = session
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .history
                 .clone();
-            let entry = crate::workspace::engine::Entry::new(
-                crate::workspace::engine::Body::Provider(CorePrompt::new(
-                    Role::User,
-                    content.clone(),
-                )),
-                sender.clone(),
-            );
+            let entry =
+                crate::workspace::engine::Entry::new(crate::workspace::engine::Body::Provider(
+                    CorePrompt::with_extra(Role::User, content.clone(), extra.clone()),
+                ));
             let after = {
                 let ctx = hist.context().await.unwrap_or_default();
                 ctx.last().map(|m| m.id)
@@ -291,16 +288,13 @@ async fn settle_cancelled(history: &super::History) {
             let ctx = history.context().await.unwrap_or_default();
             ctx.last().map(|m| m.id)
         };
-        let entry = crate::workspace::engine::Entry::new(
-            crate::workspace::engine::Body::Provider(owed),
-            None,
-        );
+        let entry =
+            crate::workspace::engine::Entry::new(crate::workspace::engine::Body::Provider(owed));
         let _ = history.insert(super::prompt::record(&entry, after)).await;
     }
-    let notice = crate::workspace::engine::Entry::new(
-        crate::workspace::engine::Body::Notice(Notice::Interrupted),
-        None,
-    );
+    let notice = crate::workspace::engine::Entry::new(crate::workspace::engine::Body::Notice(
+        Notice::Interrupted,
+    ));
     let after = {
         let ctx = history.context().await.unwrap_or_default();
         ctx.last().map(|m| m.id)
@@ -354,7 +348,7 @@ async fn compact_and_maybe_continue(
     let records: Vec<CompactRecord> = entries
         .iter()
         .filter_map(|entry| {
-            let prompt = render_with_sender(entry)?;
+            let prompt = render(entry)?;
             Some(CompactRecord {
                 id: entry.id.to_string(),
                 at: entry.at,
@@ -394,7 +388,7 @@ async fn compact_and_maybe_continue(
                 s.set_run(None);
                 s.history.clone()
             };
-            let mut entry = Entry::new(Body::Compaction(Compaction { content: summary }), None);
+            let mut entry = Entry::new(Body::Compaction(Compaction { content: summary }));
             entry.usage = (!usage.is_empty()).then_some(usage);
             let after = {
                 let ctx = hist.context().await.unwrap_or_default();
@@ -468,12 +462,11 @@ async fn settle_failed(
         let ctx = hist.context().await.unwrap_or_default();
         ctx.last().map(|m| m.id)
     };
-    let notice = crate::workspace::engine::Entry::new(
-        crate::workspace::engine::Body::Notice(crate::workspace::engine::Notice::Failed {
+    let notice = crate::workspace::engine::Entry::new(crate::workspace::engine::Body::Notice(
+        crate::workspace::engine::Notice::Failed {
             message: message.clone(),
-        }),
-        None,
-    );
+        },
+    ));
     let _ = hist.insert(super::prompt::record(&notice, after)).await;
     let _ = hist.set_state(&Status::Failed(message.clone()));
     hist.persisted().await;

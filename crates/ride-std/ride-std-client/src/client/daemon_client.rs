@@ -909,12 +909,12 @@ mod tests {
             id: Uuid::now_v7(),
             parent_id: None,
             created_at: chrono::Utc::now(),
-            sender: None,
             prompt: Prompt::Provider(ride_std_core::types::Prompt {
                 role: Role::User,
                 content: vec![ContentBlock::Text {
                     text: "hello".into(),
                 }],
+                extra: Default::default(),
             }),
             input_tokens: None,
             output_tokens: None,

@@ -19,5 +19,6 @@ pub use conversation::{
     Conversation, InboxEntry, InboxItem, RECOVERY_MAX_ATTEMPTS, RECOVERY_WINDOW_SECS,
 };
 pub use frame::SyncFrame;
-pub use prompt::{Compaction, Notice, Prompt, Sender, SenderInfo, State};
+pub use prompt::{Compaction, Notice, Prompt, State};
+pub use ride_std_core::types::Extra;
 pub use vv::{decode_vv, encode_vv};

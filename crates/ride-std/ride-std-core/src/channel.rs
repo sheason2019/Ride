@@ -425,3 +425,14 @@ pub struct MakeInstructionFrame {
     #[serde(default)]
     pub instructions: Vec<String>,
 }
+
+/// The metadata a client attaches to an inbox entry before it is taken in, on
+/// `ride-std::core::prompt-extra`. The machine module fills in the missing
+/// source, machine and time; the daemon later reads them back from the record.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PromptExtraFrame {
+    pub agent_id: String,
+    pub entry_id: String,
+    #[serde(default)]
+    pub extra: crate::types::Extra,
+}

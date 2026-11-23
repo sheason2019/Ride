@@ -5,14 +5,14 @@
 //! The agent runner consumes the resulting pure `Vec<Prompt>` and never
 //! reaches back into a document or a filesystem.
 
-use ride_std_core::engine::{Entry, PlaceImage, ResolveImage, SenderInfo, render_with_sender};
+use ride_std_core::engine::{Entry, PlaceImage, ResolveImage, render};
 use ride_std_core::types::{ContentBlock, ImageSource, Prompt, Role};
 
 /// Render a conversation into the prompts a turn runs on: the system prompt
 /// leads, each history row is rendered the workspace's way, then images are
 /// resolved or replaced for the model's vision.
 pub(crate) async fn prepare_prompts(
-    entries: &[Entry<SenderInfo>],
+    entries: &[Entry],
     system_prompt: Option<&str>,
     resolve: Option<&ResolveImage>,
     place: Option<&PlaceImage>,
@@ -27,7 +27,7 @@ pub(crate) async fn prepare_prompts(
         ));
     }
     for entry in entries {
-        if let Some(prompt) = render_with_sender(entry) {
+        if let Some(prompt) = render(entry) {
             out.push(prompt);
         }
     }

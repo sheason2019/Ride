@@ -178,7 +178,7 @@ async fn latest_images(runtime: &AgentRuntime) -> Result<Vec<String>, String> {
     Ok(page
         .iter()
         .rev()
-        .filter(|row| row.sender.is_some())
+        .filter(|row| !row.extra().is_empty())
         .filter_map(|row| match &row.prompt {
             Prompt::Provider(prompt) if prompt.role == Role::User => Some(&prompt.content),
             _ => None,

@@ -790,41 +790,26 @@ pub(crate) fn record_results(records: &[prompts::Model]) -> Vec<&ToolResult> {
 }
 
 /// Who sent a record: its card, and whether it is a sub-agent's report.
+/// Read from the flat `extra` table the record carries, by convention: a
+/// `user` source is the viewer and shows no card; a `report` kind is a
+/// sub-agent's task answer.
 fn sender(record: &prompts::Model) -> Option<(SenderView, bool)> {
-    let info = record.sender.as_ref()?;
-    let (label, reported) = match &info.from {
-        // A client's own message carries no sender on a screen: who it is
-        // from is the side reading it. The #[info] line the agent reads is
-        // the only place the machine it came from is said.
-        ride_std_conversation::Sender::Client { .. } => return None,
-        ride_std_conversation::Sender::Agent { name } => (format!("agent:{name}"), false),
-        ride_std_conversation::Sender::Report { name } => (name.clone(), true),
-        ride_std_conversation::Sender::Anonymous => ("anonymous".to_string(), false),
-        ride_std_conversation::Sender::Channel {
-            channel,
-            from,
-            display,
-            ..
-        } => {
-            let channel = channel.trim();
-            let id = from.trim();
-            let display = display.as_deref().unwrap_or_default().trim();
-            let who = if id.is_empty() { display } else { id };
-            let label = if who.is_empty() {
-                channel.to_string()
-            } else {
-                format!("{channel}:{who}")
-            };
-            (label, false)
-        }
+    let extra = record.extra();
+    let source = extra.get("source").and_then(Value::as_str)?.trim();
+    if source.is_empty() || source == "user" {
+        return None;
+    }
+    let reported = extra.get("kind").and_then(Value::as_str) == Some("report");
+    let label = if reported {
+        source.strip_prefix("agent:").unwrap_or(source).to_string()
+    } else {
+        source.to_string()
     };
-    Some((
-        SenderView {
-            label,
-            sent_at: Some(info.sent_at.to_rfc3339()),
-        },
-        reported,
-    ))
+    let sent_at = extra
+        .get("time")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    Some((SenderView { label, sent_at }, reported))
 }
 
 /// Every `asset:<path>` a record names, in its text, its images and its tool
@@ -877,5 +862,72 @@ fn collect_media_paths(text: &str, paths: &mut std::collections::HashSet<String>
             paths.insert(tail[..end].trim_start_matches('/').to_string());
         }
         rest = &tail[end..];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ride_std_core::types::{Extra, Role as CoreRole};
+
+    fn record_with(extra: Extra) -> prompts::Model {
+        prompts::Model {
+            id: uuid::Uuid::now_v7(),
+            parent_id: None,
+            created_at: Utc::now(),
+            prompt: WorkspacePrompt::Provider(ride_std_core::types::Prompt::with_extra(
+                CoreRole::User,
+                vec![],
+                extra,
+            )),
+            input_tokens: None,
+            output_tokens: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            state: Default::default(),
+            thinking_started_at: None,
+            thinking_ended_at: None,
+        }
+    }
+
+    fn extra(pairs: &[(&str, &str)]) -> Extra {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), Value::String(v.to_string())))
+            .collect()
+    }
+
+    #[test]
+    fn a_user_source_shows_no_card() {
+        let row = record_with(extra(&[("source", "user"), ("machine", "a@b:c")]));
+        assert!(sender(&row).is_none());
+    }
+
+    #[test]
+    fn an_agent_source_shows_its_name_without_report_flag() {
+        let row = record_with(extra(&[("source", "agent:worker")]));
+        let (card, reported) = sender(&row).expect("a card");
+        assert_eq!(card.label, "agent:worker");
+        assert!(!reported);
+    }
+
+    #[test]
+    fn a_report_kind_strips_the_agent_prefix_and_flags_report() {
+        let row = record_with(extra(&[("source", "agent:worker"), ("kind", "report")]));
+        let (card, reported) = sender(&row).expect("a card");
+        assert_eq!(card.label, "worker");
+        assert!(reported);
+    }
+
+    #[test]
+    fn a_channel_source_keeps_its_label_and_time() {
+        let row = record_with(extra(&[
+            ("source", "lark:Alice"),
+            ("time", "2026-01-01T00:00:00Z"),
+        ]));
+        let (card, reported) = sender(&row).expect("a card");
+        assert_eq!(card.label, "lark:Alice");
+        assert_eq!(card.sent_at.as_deref(), Some("2026-01-01T00:00:00Z"));
+        assert!(!reported);
     }
 }

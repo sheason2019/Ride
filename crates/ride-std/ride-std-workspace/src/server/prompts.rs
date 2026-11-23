@@ -156,43 +156,28 @@ async fn take_in(
         ),
     };
     let crate::workspace::InboxItem::Prompt(content) = content;
-    let ingest = match crate::onion::prompt_ingest(crate::ride::std::context::PromptIngestContext {
-        state: Vec::new(),
-        agent_id: agent_id.to_string(),
-        entry_id: id.clone(),
-        content_json: serde_json::to_string(&content).unwrap_or_else(|_| "[]".into()),
-        sender_json: entry
-            .sender
-            .as_ref()
-            .and_then(|sender| serde_json::to_string(sender).ok()),
-        accepted: true,
-    })
-    .await
-    {
-        Ok(ingest) => ingest,
-        Err(err) => {
-            eprintln!("warning: inbox entry {id} was refused by an onion policy: {err:?}");
-            return false;
-        }
-    };
-    if !ingest.accepted {
-        let _ = agent.history().inbox_remove(&id);
-        return true;
-    }
-    let content: Vec<ride_std_core::types::ContentBlock> =
-        serde_json::from_str(&ingest.content_json).unwrap_or(content);
+    let (content, extra) =
+        match crate::onion::ingest_prompt(agent_id, id.clone(), content, entry.extra.clone()).await
+        {
+            Ok(Some(kept)) => kept,
+            Ok(None) => {
+                let _ = agent.history().inbox_remove(&id);
+                return true;
+            }
+            Err(err) => {
+                eprintln!("warning: inbox entry {id} was refused by an onion policy: {err:?}");
+                return false;
+            }
+        };
     let taken = if entry.notification {
         agent
-            .notify(
-                crate::workspace::InboxItem::Prompt(content),
-                entry.sender.clone(),
-            )
+            .notify(crate::workspace::InboxItem::Prompt(content), extra)
             .await
     } else {
         agent
             .send_as(
                 crate::workspace::InboxItem::Prompt(content),
-                entry.sender.clone(),
+                extra,
                 entry.id,
             )
             .await

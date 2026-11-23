@@ -10,6 +10,7 @@ description = "The ride machine wasm module: the tools any machine runs, the reg
 crate-type = ["cdylib"]
 
 [dependencies]
+chrono = { workspace = true }
 ride-std-core = { path = "../ride-std-core" }
 wit-bindgen = { version = "0.63", features = ["async-spawn", "futures-stream", "inter-task-wakeup"] }
 async-stream = "0.3"

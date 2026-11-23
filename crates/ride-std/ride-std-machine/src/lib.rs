@@ -26,6 +26,7 @@
 mod dispatch;
 mod dispatched;
 mod handlers;
+mod info_line;
 mod machines;
 mod rt;
 mod tools;

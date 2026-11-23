@@ -3,7 +3,7 @@
 //! answer. The document is the shape; these are the two directions.
 
 use super::*;
-use crate::prompt::{Sender, SenderInfo, State};
+use crate::prompt::State;
 use crate::store::model::prompts;
 use chrono::{DateTime, Utc};
 use loro::{Container, ContainerTrait, LoroDoc, LoroList, LoroMap};
@@ -173,47 +173,15 @@ pub fn list_at(map: &LoroMap, key: &str) -> Option<LoroList> {
     }
 }
 
-pub fn sender_info_at(sender: &LoroMap) -> Option<SenderInfo> {
-    let from = map_at(sender, "from")?;
-    Some(SenderInfo {
-        from: sender_from(&from)?,
-        sent_at: time_at(sender, "sent_at")?,
-    })
-}
-
-pub fn sender_of(meta: &LoroMap) -> Option<SenderInfo> {
-    let sender = map_at(meta, "sender")?;
-    // The sender is `from` — a map carrying its own tag — beside when it was
-    // sent: the shape the record's own serialisation has.
-    let from = map_at(&sender, "from")?;
-    Some(SenderInfo {
-        from: sender_from(&from)?,
-        sent_at: time_at(&sender, "sent_at")?,
-    })
-}
-
-pub fn sender_from(sender: &LoroMap) -> Option<Sender> {
-    Some(match string_at(sender, "kind")?.as_str() {
-        "client" => Sender::Client {
-            connect_id: string_at(sender, "connect_id")?,
-            machine: string_at(sender, "machine")?,
-        },
-        "agent" => Sender::Agent {
-            name: string_at(sender, "name")?,
-        },
-        "report" => Sender::Report {
-            name: string_at(sender, "name")?,
-        },
-        "anonymous" => Sender::Anonymous,
-        "channel" => Sender::Channel {
-            channel: string_at(sender, "channel")?,
-            conversation: string_at(sender, "conversation")?,
-            from: string_at(sender, "from")?,
-            display: string_at(sender, "display"),
-            tips: string_at(sender, "tips"),
-        },
-        _ => return None,
-    })
+pub fn extra_of(map: &LoroMap) -> ride_std_core::types::Extra {
+    let Some(extra) = map_at(map, "extra") else {
+        return Default::default();
+    };
+    let mut out = ride_std_core::types::Extra::new();
+    extra.for_each(|key, value| {
+        out.insert(key.to_string(), read_data(value));
+    });
+    out
 }
 
 pub fn state_at(meta: &LoroMap) -> State {
@@ -229,7 +197,6 @@ pub fn record_of(map: &LoroMap) -> Option<prompts::Model> {
         id: uuid_at(map, "id")?,
         parent_id: uuid_at(map, "parent_id"),
         created_at: time_at(map, "created_at")?,
-        sender: sender_of(map),
         prompt: prompt_of(map)?,
         input_tokens: u32_at(map, "input_tokens"),
         output_tokens: u32_at(map, "output_tokens"),
@@ -248,6 +215,7 @@ pub fn prompt_of(map: &LoroMap) -> Option<crate::prompt::Prompt> {
         "provider" => crate::prompt::Prompt::Provider(ride_std_core::types::Prompt {
             role: role_at(&prompt)?,
             content: blocks_of(map),
+            extra: extra_of(&prompt),
         }),
         "compaction" => crate::prompt::Prompt::Compaction(crate::prompt::Compaction {
             content: blocks_of(map),

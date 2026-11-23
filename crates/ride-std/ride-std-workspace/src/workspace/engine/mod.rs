@@ -6,9 +6,9 @@
 
 pub use ride_std_core::engine::{
     AgentError, Ask, Body, BootMode, Change, ChangeRecord, Compaction, CompactionConfig,
-    EngineTool, Entry, Event, Notice, PlaceImage, Queued, RecoveryAction, ResolveImage, Sender,
-    SenderInfo, State, Status, any_read, context, interrupted, interrupted_preserving_output,
-    last_prompt, owed, owed_after_tool_results, render,
+    EngineTool, Entry, Event, Notice, PlaceImage, Queued, RecoveryAction, ResolveImage, State,
+    Status, any_read, context, interrupted, interrupted_preserving_output, last_prompt, owed,
+    owed_after_tool_results, render,
 };
 
 /// The tool contract the workspace's factories spell: the loop calls one by

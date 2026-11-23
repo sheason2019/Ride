@@ -12,7 +12,7 @@
 //! sub-agent really did.
 
 use crate::workspace::conversation::{
-    AgentRuntime, AgentRuntimeEvent, Ending, InboxItem, Sender, SenderInfo, wait_for_item,
+    AgentRuntime, AgentRuntimeEvent, Ending, InboxItem, wait_for_item,
 };
 use crate::workspace::engine::Answer;
 use crate::workspace::ride::Ride;
@@ -86,24 +86,20 @@ async fn run_sub_agent(context: Arc<Context>, input: SubAgentInput) -> Answer {
     };
     let prompt = input.prompt;
     let content = vec![ContentBlock::Text { text: prompt }];
-    let sender = SenderInfo::now(Sender::Agent { name: owner_name });
+    let mut extra = ride_std_core::types::Extra::new();
+    extra.insert(
+        "source".into(),
+        serde_json::Value::String(format!("agent:{owner_name}")),
+    );
     // Run the onion policy before opening the sub-agent. Opening it first
     // would put an idle row in `open_ids` while this await yields across the
     // bus; the listing then pushes that idle row and holds this id's throttle
     // window, so the answering state the send writes arrives too late.
-    let ingest = crate::onion::prompt_ingest(crate::ride::std::context::PromptIngestContext {
-        state: Vec::new(),
-        agent_id: id.clone(),
-        entry_id: Uuid::new_v4().to_string(),
-        content_json: serde_json::to_string(&content).unwrap_or_else(|_| "[]".into()),
-        sender_json: serde_json::to_string(&sender).ok(),
-        accepted: true,
-    })
-    .await?;
-    if !ingest.accepted {
+    let Some((content, extra)) =
+        crate::onion::ingest_prompt(&id, Uuid::new_v4().to_string(), content, extra).await?
+    else {
         return Err("the sub-agent task was refused by an onion policy".into());
-    }
-    let content: Vec<ContentBlock> = serde_json::from_str(&ingest.content_json).unwrap_or(content);
+    };
     let subagent = ride.agent(&id).await?;
     // The inbox is a queue, so a sub-agent already at work takes the task
     // behind the one it is doing: the queue itself waits the busy out, and
@@ -112,9 +108,7 @@ async fn run_sub_agent(context: Arc<Context>, input: SubAgentInput) -> Answer {
     // back — the id its take-in is told by — so another task's take-in, or
     // the idle the run before it ended in, does not end this task's watch.
     let updates = subagent.watch().await?;
-    let item = subagent
-        .send(InboxItem::Prompt(content), Some(sender))
-        .await?;
+    let item = subagent.send(InboxItem::Prompt(content), extra).await?;
 
     let task_id = Uuid::new_v4().to_string();
     spawn_report_on_finish(
@@ -158,17 +152,24 @@ pub(crate) fn spawn_report_on_finish(
         // The handle keeps the sub-agent open for as long as the wait does.
         drop(hold);
         let line = ended_line(&name, &task, &ended);
-        let sender = SenderInfo::now(Sender::Report { name: name.clone() });
+        let mut extra = ride_std_core::types::Extra::new();
+        extra.insert(
+            "source".into(),
+            serde_json::Value::String(format!("agent:{name}")),
+        );
+        extra.insert("kind".into(), serde_json::Value::String("report".into()));
         let Some(ride) = ride.upgrade() else {
             return;
         };
-        if let Ok(caller) = ride.agent(&owner).await
-            && let Err(err) = caller
-                .notify(
-                    InboxItem::Prompt(vec![ContentBlock::Text { text: line }]),
-                    Some(sender),
-                )
-                .await
+        if let Ok(Some((content, extra))) = crate::onion::ingest_prompt(
+            &owner,
+            Uuid::new_v4().to_string(),
+            vec![ContentBlock::Text { text: line }],
+            extra,
+        )
+        .await
+            && let Ok(caller) = ride.agent(&owner).await
+            && let Err(err) = caller.notify(InboxItem::Prompt(content), extra).await
         {
             eprintln!("warning: sub-agent task `{task}` was not reported to `{owner}`: {err}");
         }

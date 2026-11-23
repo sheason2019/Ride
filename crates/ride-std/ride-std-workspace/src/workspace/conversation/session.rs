@@ -4,7 +4,7 @@
 //! `cancel`. Streamed [`AgentRunEvent`]s are folded back into the document by
 //! the journal; nothing here keeps a second history.
 
-use super::{History, LiveContext, LiveStatus, SenderInfo};
+use super::{History, LiveContext, LiveStatus};
 use crate::workspace::engine::{
     AgentError, Ask, Body, BootMode, Entry, Notice, Queued, RecoveryAction,
 };
@@ -18,7 +18,7 @@ use uuid::Uuid;
 /// current.
 pub(crate) struct Session {
     pub(crate) history: History,
-    queue: VecDeque<Queued<SenderInfo>>,
+    queue: VecDeque<Queued>,
     closed: bool,
     run: Option<String>,
     /// The live status the instance retiring on a swap reads to know a turn
@@ -143,7 +143,7 @@ impl Session {
 
     /// The record being written, read off the history. Settling it rewrites
     /// it by id in place — a Loro document has no physical removal.
-    async fn take_writing(&mut self) -> Option<Entry<SenderInfo>> {
+    async fn take_writing(&mut self) -> Option<Entry> {
         self.entries()
             .await
             .into_iter()
@@ -151,7 +151,7 @@ impl Session {
             .find(|e| e.state == ride_std_core::engine::State::Writing)
     }
 
-    fn end_the_call(&self, entry: &mut Entry<SenderInfo>) {
+    fn end_the_call(&self, entry: &mut Entry) {
         if matches!(&entry.body, Body::Provider(prompt) if prompt.role == Role::ToolResult) {
             entry.body = Body::Provider(Prompt::tool_results(vec![
                 engine::interrupted_preserving_output(entry, engine::RECOVERED_TOOL_NOTE),
@@ -159,7 +159,7 @@ impl Session {
         }
     }
 
-    fn close_thinking(&self, entry: &mut Entry<SenderInfo>) {
+    fn close_thinking(&self, entry: &mut Entry) {
         if entry.thinking_started_at.is_some() && entry.thinking_ended_at.is_none() {
             entry.thinking_ended_at = Some(chrono::Utc::now());
         }
@@ -191,14 +191,14 @@ impl Session {
     }
 
     /// Read the history as engine entries; the Loro document is the source.
-    async fn entries(&self) -> Vec<Entry<SenderInfo>> {
+    async fn entries(&self) -> Vec<Entry> {
         let context = self.history.context().await.unwrap_or_default();
         super::prompt::entries(&context)
     }
 
     /// Append a new record after the current head.
     async fn append(&mut self, body: Body) -> Result<(), AgentError> {
-        let entry = Entry::new(body, None);
+        let entry = Entry::new(body);
         let after = self.entries().await.last().map(|e| e.id);
         self.history
             .insert(super::prompt::record(&entry, after))
@@ -209,7 +209,7 @@ impl Session {
     }
 
     /// Rewrite an existing record (the one being written) as it ended.
-    async fn settle(&mut self, entry: Entry<SenderInfo>) -> Result<(), AgentError> {
+    async fn settle(&mut self, entry: Entry) -> Result<(), AgentError> {
         self.history
             .rewrite(super::prompt::record(&entry, None))
             .await
@@ -220,7 +220,7 @@ impl Session {
     /// Queue a turn. `as_id` names an inbox turn a take-back can reach.
     pub(crate) fn enqueue(
         &mut self,
-        ask: Ask<SenderInfo>,
+        ask: Ask,
         as_id: Option<Uuid>,
         notification: bool,
     ) -> Result<Uuid, AgentError> {
@@ -256,7 +256,7 @@ impl Session {
         self.queue.retain(|q| !q.from_inbox || keep.contains(&q.id));
     }
 
-    pub(crate) fn take_next(&mut self) -> Option<Queued<SenderInfo>> {
+    pub(crate) fn take_next(&mut self) -> Option<Queued> {
         self.queue.pop_front()
     }
 
@@ -307,13 +307,13 @@ mod tests {
     use crate::workspace::engine::{BootMode, State};
     use ride_std_core::types::{ContentBlock, Prompt, Role};
 
-    fn entry(body: Body, state: State) -> ride_std_core::engine::Entry<SenderInfo> {
-        let mut e = Entry::new(body, None);
+    fn entry(body: Body, state: State) -> ride_std_core::engine::Entry {
+        let mut e = Entry::new(body);
         e.state = state;
         e
     }
 
-    fn user(text: &str) -> ride_std_core::engine::Entry<SenderInfo> {
+    fn user(text: &str) -> ride_std_core::engine::Entry {
         entry(
             Body::Provider(Prompt::new(
                 Role::User,
@@ -323,7 +323,7 @@ mod tests {
         )
     }
 
-    fn answer(text: &str, state: State) -> ride_std_core::engine::Entry<SenderInfo> {
+    fn answer(text: &str, state: State) -> ride_std_core::engine::Entry {
         entry(
             Body::Provider(Prompt::new(
                 Role::Assistant,
@@ -333,7 +333,7 @@ mod tests {
         )
     }
 
-    fn session(entries: Vec<ride_std_core::engine::Entry<SenderInfo>>) -> Session {
+    fn session(entries: Vec<ride_std_core::engine::Entry>) -> Session {
         let records: Vec<_> = entries
             .iter()
             .map(|e| crate::workspace::conversation::prompt::record(e, None))
@@ -359,11 +359,7 @@ mod tests {
         })
     }
 
-    fn tool_result(
-        call: &str,
-        text: &str,
-        state: State,
-    ) -> ride_std_core::engine::Entry<SenderInfo> {
+    fn tool_result(call: &str, text: &str, state: State) -> ride_std_core::engine::Entry {
         entry(
             Body::Provider(Prompt::tool_results(vec![
                 ride_std_core::types::ToolResult {
@@ -379,7 +375,7 @@ mod tests {
         )
     }
 
-    fn answer_with_calls(calls: &[&str], state: State) -> ride_std_core::engine::Entry<SenderInfo> {
+    fn answer_with_calls(calls: &[&str], state: State) -> ride_std_core::engine::Entry {
         let mut content = vec![ContentBlock::Text {
             text: "running".into(),
         }];
@@ -393,11 +389,11 @@ mod tests {
         entry(Body::Provider(Prompt::new(Role::Assistant, content)), state)
     }
 
-    fn entries(s: &Session) -> Vec<ride_std_core::engine::Entry<SenderInfo>> {
+    fn entries(s: &Session) -> Vec<ride_std_core::engine::Entry> {
         futures::executor::block_on(s.entries())
     }
 
-    fn said(entry: &ride_std_core::engine::Entry<SenderInfo>) -> String {
+    fn said(entry: &ride_std_core::engine::Entry) -> String {
         let Body::Provider(prompt) = &entry.body else {
             return String::new();
         };

@@ -657,23 +657,19 @@ impl Prompts {
         // once because its name is its hash.
         let content = self.keep_images(agent_id, content).await;
         let mut entry = self.entry(ride_std_core::types::Role::User, content);
-        // The message names where it came from: this client's machine, by
-        // the URL its dispatch feed answers to. The agent reads it in the
-        // `#[info]` line; a screen shows none of it.
-        let connect_id = ride_std_core::identity::connect_id();
-        entry.sender = Some(ride_std_conversation::SenderInfo::now(
-            ride_std_conversation::Sender::Client {
-                connect_id: connect_id.to_string(),
-                // The whole URL, path and all: what the agent reads here is
-                // what it can hand to a dispatch call as it stands — the
-                // directory this client works in, the same its feed declares.
-                machine: format!(
-                    "{}@{connect_id}:{}",
-                    ride_std_core::identity::machine_code(),
-                    ride_std_core::identity::host_cwd(),
-                ),
-            },
-        ));
+        // Enrich the entry's metadata on the client bus: the machine module
+        // there fills in `source`, this machine's URL and the time. Going out
+        // through the chain is what lets a listener see and patch the frame.
+        let frame = ride_std_core::channel::PromptExtraFrame {
+            agent_id: agent_id.to_string(),
+            entry_id: entry.id.to_string(),
+            extra: entry.extra.clone(),
+        };
+        if let Ok(enriched) =
+            crate::channel_dispatch::emit_slice("ride-std::core::prompt-extra", frame).await
+        {
+            entry.extra = enriched.extra;
+        }
         self.ask_with_turn(agent_id, entry).await?;
         Ok(())
     }
@@ -745,7 +741,7 @@ impl Prompts {
             content,
             sent_at: chrono::Utc::now(),
             taken: None,
-            sender: None,
+            extra: ride_std_core::types::Extra::new(),
             notification: false,
         }
     }

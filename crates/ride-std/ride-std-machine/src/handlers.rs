@@ -131,6 +131,9 @@ pub(crate) async fn handle(channel: &str, ctx: &Context) -> Result<(), String> {
         DISPATCH_CHANNEL => dispatch_feed(ctx),
         LINK_GONE_CHANNEL => link_gone(ctx).await,
         MAKE_INSTRUCTION => make_instruction(ctx).await,
+        crate::info_line::PROMPT_EXTRA => crate::info_line::prompt_extra(ctx).await,
+        crate::info_line::PROMPT_INGEST => crate::info_line::prompt_ingest(ctx).await,
+        crate::info_line::PROVIDER_STREAM => crate::info_line::provider_stream(ctx).await,
         other => Err(format!("the machine module does not listen on `{other}`")),
     }
 }
@@ -787,6 +790,9 @@ async fn make_instruction(ctx: &Context) -> Result<(), String> {
     use ride_std_core::channel::MakeInstructionFrame;
     ride_std_core::frame::unwind_chain(ctx, |frame: &mut MakeInstructionFrame| {
         frame.instructions.push(MACHINES_PROMPT.to_string());
+        frame
+            .instructions
+            .push(crate::info_line::INFO_LINE_PROMPT.to_string());
         if !frame.subagent {
             frame.instructions.push(INSTRUCTIONS_PROMPT.to_string());
         }

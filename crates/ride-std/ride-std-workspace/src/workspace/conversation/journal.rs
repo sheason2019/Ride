@@ -3,7 +3,7 @@
 //! Loro document, keeping the live status and usage the run's own frames
 //! report. A run id maps to the agent whose history its events fold into.
 
-use super::prompt::{self, SenderInfo};
+use super::prompt;
 use super::{AgentRuntimeEvent, History};
 use crate::workspace::engine::{Body, Entry, State, Status};
 use ride_std_core::channel::AgentRunEvent;
@@ -35,10 +35,8 @@ impl RuntimeHost {
         match event {
             AgentRunEvent::AssistantStart { run_id, at } => {
                 let after = self.head_id().await;
-                let mut entry = Entry::new(
-                    Body::Provider(Prompt::new(Role::Assistant, Vec::new())),
-                    None,
-                );
+                let mut entry =
+                    Entry::new(Body::Provider(Prompt::new(Role::Assistant, Vec::new())));
                 // Each round of a multi-round run is its own record. Reusing
                 // the run id would make the second round rewrite the first.
                 entry.id = Uuid::now_v7();
@@ -121,8 +119,7 @@ impl RuntimeHost {
                     started_at: Some(*at),
                     ended_at: None,
                 };
-                let mut entry =
-                    Entry::new(Body::Provider(Prompt::tool_results(vec![result])), None);
+                let mut entry = Entry::new(Body::Provider(Prompt::tool_results(vec![result])));
                 entry.state = State::Writing;
                 let _ = self.history.insert(prompt::record(&entry, after)).await;
                 self.history.persisted().await;
@@ -149,13 +146,13 @@ impl RuntimeHost {
             .and_then(|c| c.last().map(|m| m.id))
     }
 
-    async fn head_entry(&self) -> Option<Entry<SenderInfo>> {
+    async fn head_entry(&self) -> Option<Entry> {
         let context = self.history.context().await.ok()?;
         let entries = prompt::entries(&context);
         entries.into_iter().last()
     }
 
-    async fn entry_by_id(&self, id: Uuid) -> Option<Entry<SenderInfo>> {
+    async fn entry_by_id(&self, id: Uuid) -> Option<Entry> {
         let context = self.history.context().await.ok()?;
         let entries = prompt::entries(&context);
         entries.into_iter().find(|entry| entry.id == id)

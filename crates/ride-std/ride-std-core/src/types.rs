@@ -119,10 +119,17 @@ pub enum FinishReason {
     Other(String),
 }
 
+/// Flat metadata a prompt carries alongside its content: where it came from,
+/// when it was sent, and any channel-specific context. Kept as ordered JSON so
+/// two ends agree byte-for-byte on what the model is told about a message.
+pub type Extra = std::collections::BTreeMap<String, Value>;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Prompt {
     pub role: Role,
     pub content: Vec<ContentBlock>,
+    #[serde(default, skip_serializing_if = "Extra::is_empty")]
+    pub extra: Extra,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,7 +143,19 @@ pub enum Role {
 
 impl Prompt {
     pub fn new(role: Role, content: Vec<ContentBlock>) -> Self {
-        Self { role, content }
+        Self {
+            role,
+            content,
+            extra: Extra::new(),
+        }
+    }
+
+    pub fn with_extra(role: Role, content: Vec<ContentBlock>, extra: Extra) -> Self {
+        Self {
+            role,
+            content,
+            extra,
+        }
     }
 
     pub fn tool_results(results: Vec<ToolResult>) -> Self {

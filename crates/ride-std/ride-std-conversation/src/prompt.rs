@@ -77,15 +77,12 @@ impl From<State> for ride_std_core::engine::State {
     }
 }
 
-pub use ride_std_core::engine::{Sender, SenderInfo};
-
 /// The entry `record` keeps.
-pub fn entry(record: &model::prompts::Model) -> Entry<SenderInfo> {
+pub fn entry(record: &model::prompts::Model) -> Entry {
     Entry {
         id: record.id,
         at: record.created_at,
         body: record.prompt.clone().into(),
-        meta: record.sender.clone(),
         usage: record.usage(),
         state: record.state.into(),
         thinking_started_at: record.thinking_started_at,
@@ -94,13 +91,12 @@ pub fn entry(record: &model::prompts::Model) -> Entry<SenderInfo> {
 }
 
 /// The record that keeps `entry`, after the record `after`.
-pub fn record(entry: &Entry<SenderInfo>, after: Option<Uuid>) -> model::prompts::Model {
+pub fn record(entry: &Entry, after: Option<Uuid>) -> model::prompts::Model {
     let usage = entry.usage.unwrap_or_default();
     model::prompts::Model {
         id: entry.id,
         parent_id: after,
         created_at: entry.at,
-        sender: entry.meta.clone(),
         prompt: entry.body.clone().into(),
         input_tokens: usage.input_tokens,
         output_tokens: usage.output_tokens,
@@ -113,7 +109,7 @@ pub fn record(entry: &Entry<SenderInfo>, after: Option<Uuid>) -> model::prompts:
 }
 
 /// The history an agent goes on from: the chain from its last compaction on.
-pub fn entries(chain: &[model::prompts::Model]) -> Vec<Entry<SenderInfo>> {
+pub fn entries(chain: &[model::prompts::Model]) -> Vec<Entry> {
     let start = chain.iter().rposition(compacts).unwrap_or(0);
     chain[start..].iter().map(entry).collect()
 }

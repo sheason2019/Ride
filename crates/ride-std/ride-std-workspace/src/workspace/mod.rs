@@ -14,7 +14,7 @@ pub mod tools;
 pub use config::{RideConfig, RideConfigPatch};
 pub use conversation::{
     AgentRuntime, AgentRuntimeEvent, Compaction, Conversation, History, InboxEntry, InboxItem,
-    Notice, Prompt, RecordRead, Sender, SenderInfo, Settings, Spent, State,
+    Notice, Prompt, RecordRead, Settings, Spent, State,
 };
 pub use engine::{AgentError, Status};
 pub use error::RideError;

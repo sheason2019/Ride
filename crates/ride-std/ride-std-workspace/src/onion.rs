@@ -127,6 +127,35 @@ fn outcome_error(message: String) -> (String, bool) {
     )
 }
 
+/// The one inbound path for a prompt entering an agent, from the daemon's
+/// WebSocket, an external source, or a sub-agent. Everything that takes a
+/// turn in goes through this single function so the `content`/`extra` JSON is
+/// deserialized in one place: the machine module on the chain normalises the
+/// metadata (source, time), and the caller writes what comes back onto the
+/// record. `None` means an onion policy refused the turn.
+pub(crate) async fn ingest_prompt(
+    agent_id: &str,
+    entry_id: String,
+    content: Vec<ContentBlock>,
+    extra: ride_std_core::types::Extra,
+) -> Result<Option<(Vec<ContentBlock>, ride_std_core::types::Extra)>, BusError> {
+    let ingest = prompt_ingest(PromptIngestContext {
+        state: Vec::new(),
+        agent_id: agent_id.to_string(),
+        entry_id,
+        content_json: serde_json::to_string(&content).unwrap_or_else(|_| "[]".into()),
+        extra_json: serde_json::to_string(&extra).unwrap_or_else(|_| "{}".into()),
+        accepted: true,
+    })
+    .await?;
+    if !ingest.accepted {
+        return Ok(None);
+    }
+    let content = serde_json::from_str(&ingest.content_json).unwrap_or(content);
+    let extra = serde_json::from_str(&ingest.extra_json).unwrap_or(extra);
+    Ok(Some((content, extra)))
+}
+
 /// One slice this crate both asks and answers, over the bus rather than in
 /// process.
 ///

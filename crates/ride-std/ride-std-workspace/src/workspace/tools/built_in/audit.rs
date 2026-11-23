@@ -207,7 +207,7 @@ fn listed(record: &prompts::Model) -> Value {
     serde_json::json!({
         "record": record.id,
         "at": record.created_at,
-        "sender": record.sender,
+        "extra": record.extra(),
         "state": record.state,
         "total_chars": kept(record).chars().count(),
         "preview": clip(&said(record), PREVIEW_CHARS),
@@ -265,7 +265,7 @@ fn search(history: &History, query: &str, limit: usize) -> (Vec<Value>, usize) {
         hits.push(serde_json::json!({
             "record": record.id,
             "at": record.created_at,
-            "sender": record.sender,
+            "extra": record.extra(),
             "snippet": around(&text, at, query.chars().count()),
         }));
     }
@@ -351,12 +351,12 @@ mod tests {
                     id: Uuid::now_v7(),
                     parent_id: None,
                     created_at: Utc::now(),
-                    sender: None,
                     prompt: Prompt::Provider(AiPrompt {
                         role: Role::User,
                         content: vec![ContentBlock::Text {
                             text: (*text).to_string(),
                         }],
+                        extra: Default::default(),
                     }),
                     input_tokens: None,
                     output_tokens: None,

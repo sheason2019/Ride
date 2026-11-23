@@ -155,11 +155,10 @@ pub struct InboxEntry {
     pub content: Vec<ContentBlock>,
     /// When it left its sender.
     pub sent_at: DateTime<Utc>,
-    /// Who wrote it, as the record it becomes will say: a client names the
-    /// machine it sits at, so a later reader — the agent, mostly — knows
-    /// where the words came from. `None` is an entry no sender was kept for.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sender: Option<super::SenderInfo>,
+    /// The metadata the client attached to this turn — where it came from,
+    /// when and on what machine. The daemon normalises it on the way in.
+    #[serde(default, skip_serializing_if = "ride_std_core::types::Extra::is_empty")]
+    pub extra: ride_std_core::types::Extra,
     /// When the daemon handed the turn to the agent, if it has: an entry
     /// taken waits only for the take-in that turns it into a record, and a
     /// take-back no longer removes it. A rewind that undoes the mark brings

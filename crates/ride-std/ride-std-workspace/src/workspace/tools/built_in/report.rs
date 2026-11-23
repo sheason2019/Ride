@@ -2,7 +2,7 @@
 //! to. Every report wakes it as a message from the sub-agent, and the client
 //! shows the report in the conversation.
 
-use crate::workspace::conversation::{InboxItem, Sender, SenderInfo};
+use crate::workspace::conversation::InboxItem;
 use crate::workspace::tools::{Context, ToolEvent, TypedTool, once};
 use futures::stream::BoxStream;
 use ride_std_core::types::ContentBlock;
@@ -36,15 +36,27 @@ impl TypedTool for Report {
             let ride = self.0.ride()?;
             let me = self.0.me().await?;
             let top = self.0.top_agent().await?;
-            let sender = SenderInfo::now(Sender::Report { name: me.name });
+            let mut extra = ride_std_core::types::Extra::new();
+            extra.insert(
+                "source".into(),
+                serde_json::Value::String(format!("agent:{}", me.name)),
+            );
+            extra.insert("kind".into(), serde_json::Value::String("report".into()));
+            let Some((content, extra)) = crate::onion::ingest_prompt(
+                &top,
+                uuid::Uuid::new_v4().to_string(),
+                vec![ContentBlock::Text {
+                    text: text.to_string(),
+                }],
+                extra,
+            )
+            .await?
+            else {
+                return Err("the report was refused by an onion policy".into());
+            };
             ride.agent(&top)
                 .await?
-                .send(
-                    InboxItem::Prompt(vec![ContentBlock::Text {
-                        text: text.to_string(),
-                    }]),
-                    Some(sender),
-                )
+                .send(InboxItem::Prompt(content), extra)
                 .await?;
             Ok(vec![ContentBlock::Text {
                 text: "已汇报。".into(),

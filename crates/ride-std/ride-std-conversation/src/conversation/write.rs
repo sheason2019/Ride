@@ -395,16 +395,15 @@ pub fn write_inbox(map: &LoroMap, entry: &InboxEntry) -> Result<(), RideError> {
     } else {
         map.delete("notification").map_err(corrupt)?;
     }
-    match &entry.sender {
-        Some(sender) => put_data(
+    if entry.extra.is_empty() {
+        map.delete("extra").map_err(corrupt)?;
+    } else {
+        put_data(
             map,
-            "sender",
-            &serde_json::to_value(sender).unwrap_or(serde_json::Value::Null),
-        )?,
-        None => {
-            map.delete("sender").map_err(corrupt)?;
-        }
-    };
+            "extra",
+            &serde_json::to_value(&entry.extra).unwrap_or(serde_json::Value::Null),
+        )?;
+    }
     put_blocks(map, &entry.content)
 }
 
@@ -424,7 +423,6 @@ mod tests {
             id: Uuid::now_v7(),
             parent_id: None,
             created_at: Utc::now(),
-            sender: None,
             prompt: Row::Provider(Prompt::new(
                 Role::Assistant,
                 vec![ContentBlock::Text {

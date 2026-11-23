@@ -1,7 +1,7 @@
 //! One record of an agent's conversation, as the agent's Loro document keeps
 //! it: the same shape a client reads.
 
-use crate::{Prompt, SenderInfo, State};
+use crate::{Prompt, State};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -12,7 +12,6 @@ pub struct Model {
     /// The record this one follows in its chain.
     pub parent_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
-    pub sender: Option<SenderInfo>,
     pub prompt: Prompt,
     /// What the provider counted of the request that wrote an answer or a
     /// summary: each none where it was not reported, and all none on any
@@ -35,6 +34,17 @@ pub struct Model {
 }
 
 impl Model {
+    /// The metadata attached to a provider prompt, or an empty map for a row
+    /// that carries none.
+    pub fn extra(&self) -> &ride_std_core::types::Extra {
+        static EMPTY: std::sync::LazyLock<ride_std_core::types::Extra> =
+            std::sync::LazyLock::new(ride_std_core::types::Extra::new);
+        match &self.prompt {
+            Prompt::Provider(prompt) => &prompt.extra,
+            _ => &EMPTY,
+        }
+    }
+
     /// What the provider counted of the request that wrote it, if anything.
     pub fn usage(&self) -> Option<ride_std_core::types::Usage> {
         let usage = ride_std_core::types::Usage {

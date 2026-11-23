@@ -20,8 +20,8 @@ pub(crate) use journal::{LiveContext, LiveStatus, RuntimeHost};
 
 pub use history::{History, RecordRead};
 pub use ride_std_conversation::{
-    Compaction, Conversation, InboxEntry, Notice, Prompt, RECOVERY_MAX_ATTEMPTS,
-    RECOVERY_WINDOW_SECS, Sender, SenderInfo, State,
+    Compaction, Conversation, Extra, InboxEntry, Notice, Prompt, RECOVERY_MAX_ATTEMPTS,
+    RECOVERY_WINDOW_SECS, State,
 };
 pub use ride_std_core::status::Spent;
 pub use settings::Settings;
@@ -309,45 +309,37 @@ impl AgentRuntime {
         self.update(|agent| agent.description = value).await
     }
 
-    pub async fn send(
-        &self,
-        item: InboxItem,
-        sender: Option<SenderInfo>,
-    ) -> Result<String, RideError> {
-        self.send_as(item, sender, Uuid::now_v7()).await
+    pub async fn send(&self, item: InboxItem, extra: Extra) -> Result<String, RideError> {
+        self.send_as(item, extra, Uuid::now_v7()).await
     }
 
     pub async fn send_as(
         &self,
         item: InboxItem,
-        sender: Option<SenderInfo>,
+        extra: Extra,
         as_id: Uuid,
     ) -> Result<String, RideError> {
-        self.deliver(item, sender, as_id, false).await
+        self.deliver(item, extra, as_id, false).await
     }
 
     /// A notice about work done elsewhere — a sub-agent's task ending: taken
     /// in like any turn, but it never wakes an agent the user stopped. What
     /// the user stopped stays stopped until the user speaks again; the notice
     /// waits in the inbox for that turn and is read with it.
-    pub async fn notify(
-        &self,
-        item: InboxItem,
-        sender: Option<SenderInfo>,
-    ) -> Result<String, RideError> {
-        self.deliver(item, sender, Uuid::now_v7(), true).await
+    pub async fn notify(&self, item: InboxItem, extra: Extra) -> Result<String, RideError> {
+        self.deliver(item, extra, Uuid::now_v7(), true).await
     }
 
     async fn deliver(
         &self,
         item: InboxItem,
-        sender: Option<SenderInfo>,
+        extra: Extra,
         as_id: Uuid,
         notification: bool,
     ) -> Result<String, RideError> {
         self.configure.config().await?;
         let ask = match item {
-            InboxItem::Prompt(content) => Ask::Prompt(content, sender),
+            InboxItem::Prompt(content) => Ask::Prompt(content, extra),
         };
         if !notification {
             // Words addressed to the agent are a person taking the

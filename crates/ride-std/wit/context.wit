@@ -39,7 +39,7 @@ interface context {
         agent-id: string,
         entry-id: string,
         content-json: string,
-        sender-json: option<string>,
+        extra-json: string,
         accepted: bool,
     }
 

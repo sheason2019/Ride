@@ -15,7 +15,8 @@ use crate::platform::rt::{sleep, spawn};
 use crate::workspace::error::RideError;
 use chrono::{DateTime, Utc};
 use ride_std_conversation::store::model::prompts;
-use ride_std_conversation::{Conversation, SenderInfo, State};
+use ride_std_conversation::{Conversation, State};
+use ride_std_core::types::Extra;
 use serde::{Deserialize, Serialize};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
@@ -37,7 +38,8 @@ const SNAPSHOT_WINDOW: Duration = Duration::from_secs(1);
 pub struct RecordRead {
     pub record: Uuid,
     pub at: DateTime<Utc>,
-    pub sender: Option<SenderInfo>,
+    #[serde(default, skip_serializing_if = "Extra::is_empty")]
+    pub extra: ride_std_core::types::Extra,
     pub state: State,
     pub parent: Option<Uuid>,
     pub next: Option<Uuid>,
@@ -322,7 +324,7 @@ impl History {
         Ok(RecordRead {
             record,
             at: original.created_at,
-            sender: original.sender.clone(),
+            extra: original.extra().clone(),
             state: original.state,
             parent: entries[..at].last().map(|entry| entry.id),
             next: entries.get(at + 1).map(|entry| entry.id),

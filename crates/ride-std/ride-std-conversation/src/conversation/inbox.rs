@@ -138,7 +138,7 @@ pub fn inbox_at(map: &LoroMap) -> Option<InboxEntry> {
             map.get("notification"),
             Some(loro::ValueOrContainer::Value(loro::LoroValue::Bool(true)))
         ),
-        sender: map_at(map, "sender").and_then(|sender| sender_info_at(&sender)),
+        extra: extra_of(map),
     })
 }
 

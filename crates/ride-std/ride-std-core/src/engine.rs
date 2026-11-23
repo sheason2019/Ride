@@ -8,6 +8,7 @@
 //! the module that owns the store keeps the rows, and every other module
 //! names and reads them through here.
 
+pub use crate::types::Extra;
 use crate::types::{ContentBlock, Prompt, Role, ToolResult, Usage};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -29,71 +30,24 @@ pub enum State {
     Cut,
 }
 
-/// Who a prompt is from, and when it was sent. The door a prompt comes in by
-/// decides it; how the model reads it is spelled where the history lives.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SenderInfo {
-    pub from: Sender,
-    pub sent_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Sender {
-    /// A person at the client that declared this `connect_id`, on the
-    /// machine the URL names: where the sender sits, as a call reaches it.
-    Client { connect_id: String, machine: String },
-    /// Another agent, by name.
-    Agent { name: String },
-    /// A sub-agent's report on the task it was given: its name and what it
-    /// has to say.
-    Report { name: String },
-    /// A caller that declared no `connect_id`.
-    Anonymous,
-    /// A message that came in over an external source's channel: the channel
-    /// it arrived by, the conversation to reply into, who sent it, and the
-    /// source's tips on how to reply.
-    Channel {
-        channel: String,
-        conversation: String,
-        from: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        display: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        tips: Option<String>,
-    },
-}
-
-impl SenderInfo {
-    /// A prompt from `from`, sent now.
-    pub fn now(from: Sender) -> Self {
-        Self {
-            from,
-            sent_at: Utc::now(),
-        }
-    }
-}
-
 /// One row of an agent's history.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Entry<M> {
+pub struct Entry {
     pub id: Uuid,
     pub at: DateTime<Utc>,
     pub body: Body,
-    pub meta: Option<M>,
     pub usage: Option<Usage>,
     pub state: State,
     pub thinking_started_at: Option<DateTime<Utc>>,
     pub thinking_ended_at: Option<DateTime<Utc>>,
 }
 
-impl<M> Entry<M> {
-    pub fn new(body: Body, meta: Option<M>) -> Self {
+impl Entry {
+    pub fn new(body: Body) -> Self {
         Self {
             id: Uuid::now_v7(),
             at: Utc::now(),
             body,
-            meta,
             usage: None,
             state: State::Done,
             thinking_started_at: None,
@@ -149,7 +103,7 @@ pub enum Notice {
 
 /// The usage the context window counts from a chain of entries: the last
 /// provider count before a summary.
-pub fn context<M>(entries: &[Entry<M>]) -> Option<Usage> {
+pub fn context(entries: &[Entry]) -> Option<Usage> {
     entries
         .iter()
         .rev()
@@ -159,7 +113,7 @@ pub fn context<M>(entries: &[Entry<M>]) -> Option<Usage> {
 }
 
 /// The prompt the provider is sent for `entry`, when the model reads it.
-pub fn render<M>(entry: &Entry<M>) -> Option<Prompt> {
+pub fn render(entry: &Entry) -> Option<Prompt> {
     if !entry.read() {
         return None;
     }
@@ -194,8 +148,8 @@ impl Status {
 /// A turn asked of an agent, as it queues.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
-pub enum Ask<M> {
-    Prompt(Vec<ContentBlock>, Option<M>),
+pub enum Ask {
+    Prompt(Vec<ContentBlock>, Extra),
     Compaction,
     /// Resumes an interrupted turn after a daemon restart, over the history a
     /// boot repaired: the run the document was cut off in goes on where it
@@ -204,9 +158,9 @@ pub enum Ask<M> {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Queued<M> {
+pub struct Queued {
     pub id: Uuid,
-    pub ask: Ask<M>,
+    pub ask: Ask,
     pub from_inbox: bool,
     /// A notice about work done elsewhere: it queues like any turn but never
     /// wakes an agent the user stopped.
@@ -258,24 +212,24 @@ pub enum RecoveryAction {
 
 /// A change to the history, as it happens: appended after a row, or a row
 /// rewritten in place.
-pub enum Change<'a, M> {
+pub enum Change<'a> {
     Appended {
-        entry: &'a Entry<M>,
+        entry: &'a Entry,
         after: Option<Uuid>,
     },
-    Rewritten(&'a Entry<M>),
+    Rewritten(&'a Entry),
 }
 
-impl<M> Clone for Change<'_, M> {
+impl Clone for Change<'_> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<M> Copy for Change<'_, M> {}
+impl Copy for Change<'_> {}
 
-impl<M: Clone> From<Change<'_, M>> for ChangeRecord<M> {
-    fn from(change: Change<'_, M>) -> Self {
+impl From<Change<'_>> for ChangeRecord {
+    fn from(change: Change<'_>) -> Self {
         match change {
             Change::Appended { entry, after } => Self::Appended {
                 entry: entry.clone(),
@@ -291,18 +245,13 @@ impl<M: Clone> From<Change<'_, M>> for ChangeRecord<M> {
 /// A change to the history, owned: what a store is asked to keep.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ChangeRecord<M> {
-    Appended {
-        entry: Entry<M>,
-        after: Option<Uuid>,
-    },
-    Rewritten {
-        entry: Entry<M>,
-    },
+pub enum ChangeRecord {
+    Appended { entry: Entry, after: Option<Uuid> },
+    Rewritten { entry: Entry },
 }
 
-impl<M> ChangeRecord<M> {
-    pub fn as_change(&self) -> Change<'_, M> {
+impl ChangeRecord {
+    pub fn as_change(&self) -> Change<'_> {
         match self {
             Self::Appended { entry, after } => Change::Appended {
                 entry,
@@ -354,14 +303,14 @@ impl std::error::Error for AgentError {}
 /// summary itself. Counting it as readable would have the next compaction
 /// summarise that summary, forever; only real conversation content is worth
 /// summarising again.
-pub fn any_read<M>(history: &[Entry<M>]) -> bool {
+pub fn any_read(history: &[Entry]) -> bool {
     history
         .iter()
         .any(|entry| !matches!(entry.body, Body::Compaction(_)) && entry.read())
 }
 
 /// The last prompt of `history` the model reads; none past a summary.
-pub fn last_prompt<M>(history: &[Entry<M>]) -> Option<&Prompt> {
+pub fn last_prompt(history: &[Entry]) -> Option<&Prompt> {
     let last = history.iter().rev().find(|entry| entry.read())?;
     match &last.body {
         Body::Provider(prompt) => Some(prompt),
@@ -376,7 +325,7 @@ pub const UNANSWERED: &str = "tool call did not return: the loop ended before it
 /// The result of the call `entry` stands for, as a run that ended before the
 /// call returned leaves it: the place keeps what it was, and says why nothing
 /// more came.
-pub fn interrupted<M>(entry: &Entry<M>) -> ToolResult {
+pub fn interrupted(entry: &Entry) -> ToolResult {
     let mut result = match &entry.body {
         Body::Provider(Prompt { content, .. }) => content.iter().find_map(|block| match block {
             ContentBlock::ToolResult(result) => Some(result.clone()),
@@ -436,7 +385,7 @@ pub const RECOVERED_ANSWER_PROMPT: &str =
 /// The result of the call `entry` stands for, as a daemon that died under the
 /// call leaves it: what it printed already stands, and `note` says why
 /// nothing more came.
-pub fn interrupted_preserving_output<M>(entry: &Entry<M>, note: &str) -> ToolResult {
+pub fn interrupted_preserving_output(entry: &Entry, note: &str) -> ToolResult {
     let mut result = match &entry.body {
         Body::Provider(Prompt { content, .. }) => content.iter().find_map(|block| match block {
             ContentBlock::ToolResult(result) => Some(result.clone()),
@@ -461,7 +410,7 @@ pub fn interrupted_preserving_output<M>(entry: &Entry<M>, note: &str) -> ToolRes
 /// at a time, so the history can end with part of them done. A `last_prompt`
 /// that lands on such a result sees no assistant turn and answers nothing,
 /// and the calls it leaves out would stay unanswered for good.
-pub fn owed_after_tool_results<M>(history: &[Entry<M>], note: &str) -> Option<Prompt> {
+pub fn owed_after_tool_results(history: &[Entry], note: &str) -> Option<Prompt> {
     let mut answered: HashSet<String> = HashSet::new();
     let mut asked: Option<&Prompt> = None;
     // Back from the newest entry the model reads, past the notices and the
@@ -528,69 +477,4 @@ pub type PlaceImage = Arc<dyn Fn(String) -> BoxFuture<'static, Option<String>> +
 pub struct CompactionConfig {
     pub instructions: String,
     pub context_window: Option<u32>,
-}
-
-/// The line a message is read after: who sent it, and when. The model reads
-/// it as the metadata header a message carries before its body, spelled the
-/// way the workspace's own info lines are.
-fn sender_line(sender: &SenderInfo) -> String {
-    let time = sender
-        .sent_at
-        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    let info = match &sender.from {
-        Sender::Client {
-            connect_id: _,
-            machine,
-        } => serde_json::json!({
-            "source": "user",
-            "machine": machine,
-            "time": time,
-        }),
-        Sender::Agent { name } | Sender::Report { name } => serde_json::json!({
-            "source": format!("agent:{name}"),
-            "time": time,
-        }),
-        Sender::Anonymous => serde_json::json!({
-            "source": "unknown",
-            "time": time,
-        }),
-        Sender::Channel {
-            channel,
-            conversation,
-            from,
-            display,
-            tips,
-        } => {
-            let mut info = serde_json::json!({
-                "source": format!("{channel}:{}", display.as_deref().unwrap_or(from.as_str())),
-                "time": time,
-                "extra": { "conversation": conversation },
-            });
-            if let Some(tips) = tips {
-                info["tips"] = serde_json::Value::String(tips.clone());
-            }
-            info
-        }
-    };
-    format!("#[info({info})]")
-}
-
-/// The content a message is read as: its sender's line, then the message.
-fn read_with_sender(sender: Option<&SenderInfo>, content: &[ContentBlock]) -> Vec<ContentBlock> {
-    let line = sender.map(|sender| ContentBlock::Text {
-        text: sender_line(sender),
-    });
-    line.into_iter().chain(content.iter().cloned()).collect()
-}
-
-/// What the model reads of `entry`: a prompt after its sender's line, a
-/// compaction as the checkpoint it is, and a notice never.
-pub fn render_with_sender(entry: &Entry<SenderInfo>) -> Option<Prompt> {
-    match (&entry.body, &entry.meta) {
-        (Body::Provider(prompt), Some(sender)) => Some(Prompt::new(
-            prompt.role,
-            read_with_sender(Some(sender), &prompt.content),
-        )),
-        _ => render(entry),
-    }
 }

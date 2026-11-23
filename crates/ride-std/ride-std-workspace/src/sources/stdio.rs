@@ -5,7 +5,7 @@
 use crate::ride::kernel::process;
 use crate::workspace::config::SourceConfig;
 use crate::workspace::conversation::{
-    Conversation, Ending, InboxItem, Prompt, Sender, SenderInfo, State, wait_for_item,
+    Conversation, Ending, InboxItem, Prompt, State, wait_for_item,
 };
 use crate::workspace::ride::Ride;
 use futures::StreamExt;
@@ -161,13 +161,25 @@ async fn deliver(
         .get("display")
         .and_then(Value::as_str)
         .map(str::to_string);
-    let sender = SenderInfo::now(Sender::Channel {
-        channel: name.to_string(),
-        conversation: conversation.clone(),
-        from: from.clone(),
-        display,
-        tips: tips.map(str::to_string),
-    });
+    // Channel identity and context travel as flat extra keys. The machine
+    // module on the ingest chain fills in `time` and a missing `source`.
+    let who_label = display.as_deref().unwrap_or(from.as_str());
+    let mut extra = ride_std_core::types::Extra::new();
+    extra.insert(
+        "source".into(),
+        Value::String(format!("{name}:{who_label}")),
+    );
+    extra.insert("conversation".into(), Value::String(conversation.clone()));
+    if let Some(tips) = tips {
+        extra.insert("tips".into(), Value::String(tips.to_string()));
+    }
+    if let Some(Value::Object(object)) = params.get("extra") {
+        for (key, value) in object {
+            if key != "source" {
+                extra.insert(key.clone(), value.clone());
+            }
+        }
+    }
     for subscriber in subscribers {
         let Ok(agent) = ride.agent(subscriber).await else {
             continue;
@@ -177,28 +189,17 @@ async fn deliver(
         };
         // Untrusted channel input goes through the same onion slice as every
         // other inbox delivery, so a policy can refuse or rewrite it.
-        let Ok(ingest) =
-            crate::onion::prompt_ingest(crate::ride::std::context::PromptIngestContext {
-                state: Vec::new(),
-                agent_id: subscriber.clone(),
-                entry_id: Uuid::new_v4().to_string(),
-                content_json: serde_json::to_string(&content).unwrap_or_else(|_| "[]".into()),
-                sender_json: serde_json::to_string(&sender).ok(),
-                accepted: true,
-            })
-            .await
+        let Ok(Some((content, extra))) = crate::onion::ingest_prompt(
+            subscriber,
+            Uuid::new_v4().to_string(),
+            content.clone(),
+            extra.clone(),
+        )
+        .await
         else {
             continue;
         };
-        if !ingest.accepted {
-            continue;
-        }
-        let content: Vec<ContentBlock> =
-            serde_json::from_str(&ingest.content_json).unwrap_or_else(|_| content.clone());
-        let Ok(item) = agent
-            .send(InboxItem::Prompt(content), Some(sender.clone()))
-            .await
-        else {
+        let Ok(item) = agent.send(InboxItem::Prompt(content), extra).await else {
             continue;
         };
         let (agent, replies, conversation, from) = (
