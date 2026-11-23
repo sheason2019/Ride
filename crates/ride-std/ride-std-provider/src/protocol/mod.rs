@@ -34,6 +34,7 @@ impl Protocol {
         session: &str,
         prompts: &[Prompt],
         tools: &[Tool],
+        disable_tools: bool,
     ) -> (String, Vec<(String, String)>, Value) {
         let endpoint = &self.endpoint;
         match endpoint.api_type {
@@ -43,7 +44,7 @@ impl Protocol {
                     "authorization".into(),
                     format!("Bearer {}", endpoint.api_key),
                 )],
-                openai::body(model, prompts, tools),
+                openai::body(model, prompts, tools, disable_tools),
             ),
             ApiType::OpenAiResponses => (
                 format!("{}/responses", endpoint.base_url),
@@ -51,12 +52,12 @@ impl Protocol {
                     "authorization".into(),
                     format!("Bearer {}", endpoint.api_key),
                 )],
-                responses::body(model, prompts, tools),
+                responses::body(model, prompts, tools, disable_tools),
             ),
             ApiType::AnthropicMessages => (
                 format!("{}/v1/messages", endpoint.base_url),
                 anthropic::headers(endpoint, session),
-                anthropic::body(model, prompts, tools),
+                anthropic::body(model, prompts, tools, disable_tools),
             ),
         }
     }
@@ -278,5 +279,80 @@ mod tests {
                 .contains(&PromptDelta::Finish(FinishReason::Stop)),
             "the closing frame still yields what it carries"
         );
+    }
+}
+
+#[cfg(test)]
+mod tool_choice_tests {
+    use super::*;
+    use ride_std_core::types::{Role, ToolSpec};
+
+    fn protocol(api_type: ApiType) -> Protocol {
+        Protocol::new(&ProviderConfig {
+            api_type,
+            base_url: String::new(),
+            api_key: String::new(),
+            auth_style: ride_std_core::types::AuthStyle::default(),
+        })
+    }
+
+    fn model() -> ModelConfig {
+        ModelConfig {
+            id: "m".into(),
+            max_output_tokens: 1024,
+            effort: None,
+        }
+    }
+
+    fn prompts() -> Vec<Prompt> {
+        vec![Prompt::new(
+            Role::User,
+            vec![ContentBlock::Text { text: "hi".into() }],
+        )]
+    }
+
+    fn tools() -> Vec<ToolSpec> {
+        vec![ToolSpec {
+            name: "read".into(),
+            description: "reads a file".into(),
+            input_schema: schemars::schema::Schema::Bool(true),
+        }]
+    }
+
+    #[test]
+    fn disabling_tools_keeps_the_definitions_and_adds_the_choice() {
+        for api_type in ApiType::ALL {
+            let (_, _, body) =
+                protocol(api_type).http_spec(&model(), "s", &prompts(), &tools(), true);
+            assert!(
+                body.get("tools")
+                    .is_some_and(|tools| !tools.as_array().unwrap().is_empty()),
+                "{api_type:?} keeps its tools for the cache"
+            );
+            match api_type {
+                ApiType::AnthropicMessages => assert_eq!(
+                    body["tool_choice"],
+                    serde_json::json!({ "type": "none" }),
+                    "{api_type:?}"
+                ),
+                ApiType::OpenAiChatComplete | ApiType::OpenAiResponses => {
+                    assert_eq!(body["tool_choice"], "none", "{api_type:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tools_allowed_or_absent_serialize_no_choice() {
+        for api_type in ApiType::ALL {
+            for (tools, disable) in [(tools(), false), (Vec::new(), true)] {
+                let (_, _, body) =
+                    protocol(api_type).http_spec(&model(), "s", &prompts(), &tools, disable);
+                assert!(
+                    body.get("tool_choice").is_none(),
+                    "{api_type:?} must not name a choice"
+                );
+            }
+        }
     }
 }

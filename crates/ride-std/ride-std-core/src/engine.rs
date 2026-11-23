@@ -83,15 +83,10 @@ pub enum Body {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Compaction {
     pub content: Vec<ContentBlock>,
-}
-
-impl Compaction {
-    pub fn of(mut answer: Vec<ContentBlock>) -> Self {
-        answer.retain(
-            |block| matches!(block, ContentBlock::Text { text } if !text.trim().is_empty()),
-        );
-        Self { content: answer }
-    }
+    /// The record the tail kept after the summary starts at; `None` means the
+    /// summary replaces every record before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_from: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -101,16 +96,10 @@ pub enum Notice {
     Failed { message: String },
 }
 
-/// The usage the context window counts from a chain of entries: the last
-/// provider count before a summary.
-pub fn context(entries: &[Entry]) -> Option<Usage> {
-    entries
-        .iter()
-        .rev()
-        .take_while(|entry| !entry.compacts())
-        .filter(|entry| matches!(entry.body, Body::Provider(_)))
-        .find_map(|entry| entry.usage)
-}
+/// What wraps a summary on its way to the model: the words that say the
+/// summary is the context before this conversation, not a fresh instruction.
+const COMPACTION_WRAP_HEAD: &str = "以下是此前对话的上下文压缩交接记录（并非用户刚刚发出的新指令）。后续消息为紧接其后的原始对话或新输入；请在此基础上无缝延续当前工作，不要重复执行已完成事项。\n\n<compaction_summary>\n";
+const COMPACTION_WRAP_TAIL: &str = "\n</compaction_summary>";
 
 /// The prompt the provider is sent for `entry`, when the model reads it.
 pub fn render(entry: &Entry) -> Option<Prompt> {
@@ -119,7 +108,17 @@ pub fn render(entry: &Entry) -> Option<Prompt> {
     }
     match &entry.body {
         Body::Provider(prompt) => Some(prompt.clone()),
-        Body::Compaction(Compaction { content }) => Some(Prompt::new(Role::User, content.clone())),
+        Body::Compaction(Compaction { content, .. }) => {
+            let mut wrapped = Vec::with_capacity(content.len() + 2);
+            wrapped.push(ContentBlock::Text {
+                text: COMPACTION_WRAP_HEAD.to_string(),
+            });
+            wrapped.extend(content.iter().cloned());
+            wrapped.push(ContentBlock::Text {
+                text: COMPACTION_WRAP_TAIL.to_string(),
+            });
+            Some(Prompt::new(Role::User, wrapped))
+        }
         Body::Notice(_) => None,
     }
 }
@@ -477,4 +476,121 @@ pub type PlaceImage = Arc<dyn Fn(String) -> BoxFuture<'static, Option<String>> +
 pub struct CompactionConfig {
     pub instructions: String,
     pub context_window: Option<u32>,
+    /// The effort a compaction asks for, chosen from what the model supports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<crate::types::Effort>,
+}
+
+// ---- Token estimates ----
+//
+// One heuristic every module shares: the workspace decides what tail to keep
+// and the agent decides whether a compaction fits, and both must weigh a
+// history the same way.
+
+/// What one image costs, whatever it holds: a reference names a file far
+/// heavier than the name of it.
+pub const IMAGE_ESTIMATE_TOKENS: u64 = 1_024;
+
+/// ASCII is about four bytes a token; non-ASCII text (Chinese, emoji) about
+/// two, because a UTF-8 character is several bytes and often one token.
+pub fn estimate_text_tokens(text: &str) -> u64 {
+    let ascii = text.bytes().filter(u8::is_ascii).count() as u64;
+    let non_ascii = text.len() as u64 - ascii;
+    ascii.div_ceil(4) + non_ascii.div_ceil(2)
+}
+
+pub fn estimate_block_tokens(block: &ContentBlock) -> u64 {
+    match block {
+        ContentBlock::Text { text } => estimate_text_tokens(text),
+        ContentBlock::Thinking(thinking) => {
+            estimate_text_tokens(&thinking.text)
+                + thinking
+                    .signature
+                    .as_deref()
+                    .map_or(0, estimate_text_tokens)
+        }
+        ContentBlock::ToolCall(call) => {
+            estimate_text_tokens(&call.id)
+                + estimate_text_tokens(&call.name)
+                + estimate_text_tokens(&call.input.to_string())
+        }
+        ContentBlock::ToolResult(result) => {
+            estimate_text_tokens(&result.tool_use_id)
+                + estimate_text_tokens(&result.name)
+                + estimate_blocks_tokens(&result.content)
+        }
+        ContentBlock::Image { .. } => IMAGE_ESTIMATE_TOKENS,
+    }
+}
+
+pub fn estimate_blocks_tokens(blocks: &[ContentBlock]) -> u64 {
+    blocks.iter().map(estimate_block_tokens).sum()
+}
+
+pub fn estimate_prompt_tokens(prompt: &Prompt) -> u64 {
+    let extra_tokens = if prompt.extra.is_empty() {
+        0
+    } else {
+        serde_json::to_string(&prompt.extra)
+            .map(|text| estimate_text_tokens(&text))
+            .unwrap_or(0)
+    };
+    estimate_blocks_tokens(&prompt.content) + extra_tokens + 4
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::Thinking;
+
+    #[test]
+    fn text_tokens_weigh_ascii_and_chinese() {
+        assert_eq!(estimate_text_tokens("abcd"), 1);
+        assert_eq!(estimate_text_tokens("中文"), 3);
+        assert_eq!(estimate_text_tokens(""), 0);
+        let mixed = estimate_text_tokens("hello 世界");
+        assert!(mixed > 0 && mixed < 10, "{mixed} tokens");
+    }
+
+    #[test]
+    fn rendering_a_compaction_wraps_it_without_touching_the_summary() {
+        let summary = vec![ContentBlock::Text {
+            text: "交接正文".into(),
+        }];
+        let entry = Entry::new(Body::Compaction(Compaction {
+            content: summary.clone(),
+            kept_from: None,
+        }));
+        let prompt = render(&entry).expect("a done summary is read");
+        assert_eq!(prompt.role, Role::User);
+        assert!(matches!(
+            prompt.content.first(),
+            Some(ContentBlock::Text { text }) if text.contains("<compaction_summary>")
+        ));
+        assert!(matches!(
+            prompt.content.last(),
+            Some(ContentBlock::Text { text }) if text.contains("</compaction_summary>")
+        ));
+        assert_eq!(
+            &prompt.content[1..prompt.content.len() - 1],
+            summary.as_slice()
+        );
+        let Body::Compaction(held) = &entry.body else {
+            panic!("still a compaction");
+        };
+        assert_eq!(held.content, summary, "the stored summary is untouched");
+    }
+
+    #[test]
+    fn thinking_tokens_include_the_signature() {
+        let bare = ContentBlock::Thinking(Thinking {
+            text: "想".into(),
+            signature: None,
+        });
+        let signed = ContentBlock::Thinking(Thinking {
+            text: "想".into(),
+            signature: Some("c2ln".into()),
+        });
+        assert!(estimate_block_tokens(&signed) > estimate_block_tokens(&bare));
+    }
 }

@@ -24,8 +24,14 @@ pub(super) fn headers(endpoint: &ProviderConfig, session: &str) -> Vec<(String, 
     headers
 }
 
-pub(super) fn body(model: &ModelConfig, prompts: &[Prompt], tools: &[Tool]) -> serde_json::Value {
-    serde_json::to_value(Request::new(model, prompts, tools)).expect("request serializes")
+pub(super) fn body(
+    model: &ModelConfig,
+    prompts: &[Prompt],
+    tools: &[Tool],
+    disable_tools: bool,
+) -> serde_json::Value {
+    serde_json::to_value(Request::new(model, prompts, tools, disable_tools))
+        .expect("request serializes")
 }
 
 pub(super) fn step(calls: &mut ToolCalls, data: &str) -> Result<super::Step, ProviderError> {

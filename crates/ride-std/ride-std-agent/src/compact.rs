@@ -1,13 +1,17 @@
-//! Stateless history compaction. The workspace hands the runner the records a
-//! summary needs and nothing else; this module folds them in pieces so no
-//! single request carries a history that outgrew the context window. It owns
-//! no history, no sender rendering, and no images — the caller resolved those
-//! before the `ride-std::agent::compact` frame crossed the boundary.
+//! Stateless history compaction. The workspace hands the runner the context a
+//! summary needs; this module asks for one pass when the whole context fits
+//! (so the request reuses the prompt cache), and otherwise folds the history
+//! in pieces small enough for the window. It owns no history, no sender
+//! rendering, and no images — the caller resolved those before the
+//! `ride-std::agent::compact` frame crossed the boundary.
 
 use futures::{FutureExt, StreamExt};
-use ride_std_core::channel::{AgentCompactOutcome, AgentCompactRequest, CompactRecord};
+use ride_std_core::channel::{AgentCompactOutcome, AgentCompactRequest};
+use ride_std_core::engine::{estimate_block_tokens, estimate_prompt_tokens, estimate_text_tokens};
 use ride_std_core::frame::CancelReason;
-use ride_std_core::types::{BusError, ContentBlock, Prompt, PromptDelta, Role, Usage};
+use ride_std_core::types::{
+    BusError, ContentBlock, FinishReason, Prompt, PromptDelta, Role, ToolSpec, Usage,
+};
 use tokio::sync::watch;
 
 /// Fold one history into a summary and answer how it went.
@@ -20,81 +24,496 @@ pub(crate) async fn compact(request: AgentCompactRequest) -> AgentCompactOutcome
 }
 
 async fn compact_inner(
-    request: AgentCompactRequest,
+    mut request: AgentCompactRequest,
     cancel: &mut watch::Receiver<CancelReason>,
 ) -> AgentCompactOutcome {
-    let window = request.context_window.unwrap_or(DEFAULT_WINDOW);
-    let output_room = request.model.max_output_tokens;
-    // What each pass may spend on the history, leaving half the window for the
-    // summary so far, the tools and the count being an estimate.
-    let budget = u64::from(window.saturating_sub(output_room)) / 2;
-    let reserve = request.instructions.len() as u64
-        + request.system_prompt.as_deref().map_or(0, str::len) as u64;
-    let budget = budget
-        .saturating_sub(reserve.div_ceil(BYTES_PER_TOKEN))
-        .max(1);
-    let pieces = pieces(&request.records, budget);
+    let (system, mut history) = split_prompts(std::mem::take(&mut request.prompts));
+    if history.is_empty() {
+        return failed("there was no history to compact");
+    }
+    let budget = Budget {
+        window: u64::from(request.context_window.unwrap_or(DEFAULT_WINDOW)),
+        output_room: u64::from(request.model.max_output_tokens),
+        system_tokens: total_tokens(&system),
+        instr_tokens: estimate_text_tokens(&request.instructions) + 8,
+    };
+    if fits_fast_path(&budget, &request.tools, &history) {
+        return fast_path(&request, system, history, cancel).await;
+    }
+    overflow_path(&request, system, &mut history, &budget, cancel).await
+}
+
+/// One pass over the context exactly as the turn sends it: only the closing
+/// instruction is new, so the provider serves everything before it from cache.
+async fn fast_path(
+    request: &AgentCompactRequest,
+    system: Vec<Prompt>,
+    history: Vec<Prompt>,
+    cancel: &mut watch::Receiver<CancelReason>,
+) -> AgentCompactOutcome {
+    let prompts = fast_messages(system, history, &request.instructions);
+    match stream_once(request, prompts, request.tools.clone(), cancel).await {
+        Ok((text, usage)) => compacted(text, usage),
+        Err(outcome) => outcome,
+    }
+}
+
+/// The context outgrew a single request: keep only the prefix the summary
+/// replaces, strip what no summary needs, prune the largest tool outputs, and
+/// fold the remainder in pieces.
+async fn overflow_path(
+    request: &AgentCompactRequest,
+    system: Vec<Prompt>,
+    history: &mut Vec<Prompt>,
+    budget: &Budget,
+    cancel: &mut watch::Receiver<CancelReason>,
+) -> AgentCompactOutcome {
+    if let Some(count) = request.prefix_message_count
+        && count > 0
+        && count < history.len()
+    {
+        history.truncate(count);
+    }
+    strip_heavy(history);
+    let single_budget = budget.single().max(1024);
+    prune_tool_results(history, single_budget);
+    let pieces = pack(group_prompts(history), single_budget);
+    fold_pieces(request, &system, pieces, cancel).await
+}
+
+async fn fold_pieces(
+    request: &AgentCompactRequest,
+    system: &[Prompt],
+    pieces: Vec<Vec<Prompt>>,
+    cancel: &mut watch::Receiver<CancelReason>,
+) -> AgentCompactOutcome {
     let mut usage = Usage::default();
     let mut summary: Option<Vec<ContentBlock>> = None;
-
     for piece in pieces {
         if let Some(reason) = crate::cancel::stopping(cancel) {
             return outcome_for(reason);
         }
-        let req = fold_request(
-            request.system_prompt.as_deref(),
-            summary.as_deref(),
-            piece,
-            &request.instructions,
-        );
-        let provider = crate::ai::AiProvider::new(request.provider.clone());
-        let mut stream = provider.stream(
-            &request.model,
-            &request.session_id,
-            req,
-            request.tools.clone(),
-        );
-        let mut text = String::new();
-        let mut counted = Usage::default();
-        let peek = cancel.clone();
-        loop {
-            let changed = cancel.changed().fuse();
-            futures::pin_mut!(changed);
-            futures::select_biased! {
-                _ = changed => {
-                    if let Some(reason) = crate::cancel::stopping(&peek) {
-                        return outcome_for(reason);
-                    }
+        let mut prompts = system.to_vec();
+        if let Some(summary) = summary.as_deref() {
+            prompts.push(previous_summary(summary));
+        }
+        prompts.extend(piece);
+        prompts.push(instructions_prompt(&request.instructions));
+        match stream_once(request, prompts, Vec::new(), cancel).await {
+            Ok((text, counted)) => {
+                add_usage(&mut usage, counted);
+                summary = Some(vec![ContentBlock::Text { text }]);
+            }
+            Err(outcome) => return outcome,
+        }
+    }
+    match summary {
+        Some(summary) => AgentCompactOutcome::Compacted { summary, usage },
+        None => failed("there was no history to compact"),
+    }
+}
+
+/// One request, one streamed summary. The empty answer is a failure, and a
+/// summary cut at the output ceiling says so in its own text.
+async fn stream_once(
+    request: &AgentCompactRequest,
+    prompts: Vec<Prompt>,
+    tools: Vec<ToolSpec>,
+    cancel: &mut watch::Receiver<CancelReason>,
+) -> Result<(String, Usage), AgentCompactOutcome> {
+    let provider = crate::ai::AiProvider::new(request.provider.clone());
+    let mut stream = provider.stream(&request.model, &request.session_id, prompts, tools, true);
+    let mut text = String::new();
+    let mut usage = Usage::default();
+    let mut truncated = false;
+    let peek = cancel.clone();
+    loop {
+        let changed = cancel.changed().fuse();
+        futures::pin_mut!(changed);
+        futures::select_biased! {
+            _ = changed => {
+                if let Some(reason) = crate::cancel::stopping(&peek) {
+                    return Err(outcome_for(reason));
                 }
-                next = stream.next().fuse() => {
-                    let Some(delta) = next else { break };
-                    match delta {
-                        Ok(PromptDelta::Text(more)) => text.push_str(&more),
-                        Ok(PromptDelta::Usage(count)) => counted.merge(count),
-                        Ok(_) => {}
-                        Err(err) => {
-                            return AgentCompactOutcome::Failed {
-                                error: BusError::internal(err.to_string()),
-                            };
-                        }
+            }
+            next = stream.next().fuse() => {
+                let Some(delta) = next else { break };
+                match delta {
+                    Ok(PromptDelta::Text(more)) => text.push_str(&more),
+                    Ok(PromptDelta::Usage(count)) => usage.merge(count),
+                    Ok(PromptDelta::Finish(reason)) => {
+                        truncated = finish_truncated(truncated, &reason);
                     }
+                    Ok(_) => {}
+                    Err(err) => return Err(failed(&err.to_string())),
                 }
             }
         }
-        if text.is_empty() {
-            return AgentCompactOutcome::Failed {
-                error: BusError::internal("the compaction produced no summary"),
-            };
-        }
-        usage.merge(counted);
-        summary = Some(vec![ContentBlock::Text { text }]);
     }
+    if text.trim().is_empty() {
+        return Err(failed("the compaction produced no summary"));
+    }
+    if truncated {
+        text.push_str(TRUNCATED_NOTE);
+    }
+    Ok((text, usage))
+}
 
-    match summary {
-        Some(summary) => AgentCompactOutcome::Compacted { summary, usage },
-        None => AgentCompactOutcome::Failed {
-            error: BusError::internal("there was no history to compact"),
-        },
+struct Budget {
+    window: u64,
+    output_room: u64,
+    system_tokens: u64,
+    instr_tokens: u64,
+}
+
+impl Budget {
+    /// What one folded pass may spend on history, leaving the rest for the
+    /// summary, the tools and the estimate being an estimate.
+    fn single(&self) -> u64 {
+        self.window
+            .saturating_sub(self.output_room)
+            .saturating_sub(self.system_tokens + self.instr_tokens)
+            .saturating_mul(FALLBACK_BUDGET_NUM)
+            / FALLBACK_BUDGET_DEN
+    }
+}
+
+const DEFAULT_WINDOW: u32 = 128_000;
+const FAST_PATH_NUM: u64 = 92;
+const FAST_PATH_DEN: u64 = 100;
+const FALLBACK_BUDGET_NUM: u64 = 3;
+const FALLBACK_BUDGET_DEN: u64 = 4;
+/// A tool output shorter than this is left alone: cutting it costs more
+/// context than it saves.
+const TOOL_RESULT_PRUNE_MIN_CHARS: usize = 600;
+const TOOL_RESULT_PRUNE_KEEP_HEAD: usize = 200;
+const TOOL_RESULT_PRUNE_KEEP_TAIL: usize = 200;
+const IMAGE_PLACEHOLDER: &str = "[图片已省略以用于上下文压缩]";
+const CUT_MARKER: &str = "\n[... cut for compaction ...]\n";
+/// What `CUT_MARKER` costs, with room to spare.
+const CUT_MARKER_TOKENS: u64 = 16;
+const TRUNCATED_NOTE: &str =
+    "\n\n[注意：本压缩摘要因达到输出上限而被截断，关键细节请按需通过 audit 工具核对原始历史]";
+
+fn split_prompts(prompts: Vec<Prompt>) -> (Vec<Prompt>, Vec<Prompt>) {
+    let mut system = Vec::new();
+    let mut history = Vec::new();
+    for prompt in prompts {
+        if prompt.role == Role::System {
+            system.push(prompt);
+        } else {
+            history.push(prompt);
+        }
+    }
+    (system, history)
+}
+
+fn total_tokens(prompts: &[Prompt]) -> u64 {
+    prompts.iter().map(estimate_prompt_tokens).sum()
+}
+
+/// Truncation is monotonic: the provider closes every stream with a `Stop`
+/// frame even when a protocol frame already said the answer hit the ceiling,
+/// and that closing frame must not erase what came before it.
+fn finish_truncated(truncated: bool, reason: &FinishReason) -> bool {
+    truncated || matches!(reason, FinishReason::Length)
+}
+
+/// Pieces each report their own usage; a folded compaction spends all of it,
+/// so the counts add instead of overwriting each other.
+fn add_usage(total: &mut Usage, more: Usage) {
+    fn add(kept: &mut Option<u32>, more: Option<u32>) {
+        if let Some(more) = more {
+            *kept = Some(kept.map_or(more, |kept| kept.saturating_add(more)));
+        }
+    }
+    add(&mut total.input_tokens, more.input_tokens);
+    add(&mut total.output_tokens, more.output_tokens);
+    add(&mut total.cache_read_tokens, more.cache_read_tokens);
+    add(&mut total.cache_write_tokens, more.cache_write_tokens);
+}
+
+/// Whether the whole context, the tools and the answer's room all fit one
+/// request with the cache intact.
+fn fits_fast_path(budget: &Budget, tools: &[ToolSpec], history: &[Prompt]) -> bool {
+    let total = budget.system_tokens
+        + estimate_tools_tokens(tools)
+        + total_tokens(history)
+        + budget.instr_tokens
+        + budget.output_room;
+    total <= budget.window * FAST_PATH_NUM / FAST_PATH_DEN
+}
+
+/// The fast path sends the context exactly as the turn does and appends one
+/// instruction: nothing before it changes, so the provider serves it cached.
+fn fast_messages(mut system: Vec<Prompt>, history: Vec<Prompt>, instructions: &str) -> Vec<Prompt> {
+    system.extend(history);
+    system.push(instructions_prompt(instructions));
+    system
+}
+
+fn instructions_prompt(instructions: &str) -> Prompt {
+    Prompt::new(
+        Role::User,
+        vec![ContentBlock::Text {
+            text: instructions.to_string(),
+        }],
+    )
+}
+
+fn previous_summary(summary: &[ContentBlock]) -> Prompt {
+    let mut content = Vec::with_capacity(summary.len() + 2);
+    content.push(ContentBlock::Text {
+        text: "<previous_compaction_summary>".into(),
+    });
+    content.extend(summary.iter().cloned());
+    content.push(ContentBlock::Text {
+        text: "</previous_compaction_summary>".into(),
+    });
+    Prompt::new(Role::User, content)
+}
+
+fn estimate_tools_tokens(tools: &[ToolSpec]) -> u64 {
+    tools
+        .iter()
+        .map(|tool| {
+            estimate_text_tokens(&tool.name)
+                + estimate_text_tokens(&tool.description)
+                + serde_json::to_string(&tool.input_schema)
+                    .map_or(0, |schema| estimate_text_tokens(&schema))
+        })
+        .sum()
+}
+
+/// Drop what a summary never needs — thinking and its signature, image bytes —
+/// and the messages left saying nothing.
+fn strip_heavy(history: &mut Vec<Prompt>) {
+    for prompt in history.iter_mut() {
+        strip_blocks(&mut prompt.content);
+    }
+    history.retain(|prompt| prompt.role == Role::ToolResult || !prompt.content.is_empty());
+}
+
+fn strip_blocks(blocks: &mut Vec<ContentBlock>) {
+    let mut kept = Vec::with_capacity(blocks.len());
+    for block in blocks.drain(..) {
+        match block {
+            ContentBlock::Thinking(_) => {}
+            ContentBlock::Image { .. } => kept.push(ContentBlock::Text {
+                text: IMAGE_PLACEHOLDER.into(),
+            }),
+            ContentBlock::ToolResult(mut result) => {
+                strip_blocks(&mut result.content);
+                kept.push(ContentBlock::ToolResult(result));
+            }
+            other => kept.push(other),
+        }
+    }
+    *blocks = kept;
+}
+
+/// Fold the largest old tool outputs first: they cost the most and say the
+/// least a summary needs, while the user's words and the answers stay whole.
+/// Stop as soon as the history fits.
+fn prune_tool_results(history: &mut [Prompt], budget: u64) {
+    let mut total = total_tokens(history);
+    if total <= budget {
+        return;
+    }
+    let mut candidates = tool_result_candidates(history);
+    candidates.sort_unstable_by_key(|candidate| std::cmp::Reverse(candidate.0));
+    for (tokens, at, block) in candidates {
+        if total <= budget {
+            break;
+        }
+        let kept = shrink_tool_result(&mut history[at].content[block]);
+        total = total.saturating_sub(tokens).saturating_add(kept);
+    }
+}
+
+fn tool_result_candidates(history: &[Prompt]) -> Vec<(u64, usize, usize)> {
+    let mut out = Vec::new();
+    for (at, prompt) in history.iter().enumerate() {
+        for (block, content) in prompt.content.iter().enumerate() {
+            if matches!(content, ContentBlock::ToolResult(_)) {
+                out.push((estimate_block_tokens(content), at, block));
+            }
+        }
+    }
+    out
+}
+
+fn shrink_tool_result(block: &mut ContentBlock) -> u64 {
+    let ContentBlock::ToolResult(result) = block else {
+        return 0;
+    };
+    let text = text_of(&result.content);
+    let chars = text.chars().count();
+    if chars <= TOOL_RESULT_PRUNE_MIN_CHARS {
+        return estimate_block_tokens(block);
+    }
+    let head: String = text.chars().take(TOOL_RESULT_PRUNE_KEEP_HEAD).collect();
+    let tail: String = text
+        .chars()
+        .skip(chars - TOOL_RESULT_PRUNE_KEEP_TAIL)
+        .collect();
+    let omitted = chars - TOOL_RESULT_PRUNE_KEEP_HEAD - TOOL_RESULT_PRUNE_KEEP_TAIL;
+    result.content = vec![ContentBlock::Text {
+        text: format!(
+            "{head}\n[... tool output truncated for compaction ({omitted} chars omitted) ...]\n{tail}"
+        ),
+    }];
+    estimate_block_tokens(block)
+}
+
+fn text_of(blocks: &[ContentBlock]) -> String {
+    let mut text = String::new();
+    for block in blocks {
+        if let ContentBlock::Text { text: more } = block {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(more);
+        }
+    }
+    text
+}
+
+struct Group {
+    prompts: Vec<Prompt>,
+    tokens: u64,
+}
+
+/// Group the history so a tool result never leaves the round that called it.
+fn group_prompts(history: &[Prompt]) -> Vec<Group> {
+    let mut groups: Vec<Group> = Vec::new();
+    for prompt in history {
+        let tokens = estimate_prompt_tokens(prompt);
+        match groups.last_mut() {
+            Some(group) if prompt.role == Role::ToolResult => {
+                group.tokens += tokens;
+                group.prompts.push(prompt.clone());
+            }
+            _ => groups.push(Group {
+                prompts: vec![prompt.clone()],
+                tokens,
+            }),
+        }
+    }
+    groups
+}
+
+fn pack(groups: Vec<Group>, budget: u64) -> Vec<Vec<Prompt>> {
+    if groups.is_empty() {
+        return Vec::new();
+    }
+    // Everything fits one pass: folding it in two would halve the cache hit
+    // and waste the room the history already fits in.
+    if groups.iter().map(|group| group.tokens).sum::<u64>() <= budget {
+        let mut prompts = Vec::new();
+        for group in groups {
+            prompts.extend(group.prompts);
+        }
+        return vec![prompts];
+    }
+    // Only a folded pass leaves a quarter of the budget for the summary the
+    // next piece carries.
+    let piece_budget = (budget * 3 / 4).max(1024);
+    let mut out: Vec<Vec<Prompt>> = Vec::new();
+    let mut piece: Vec<Prompt> = Vec::new();
+    let mut size = 0u64;
+    for mut group in groups {
+        if !piece.is_empty() && size + group.tokens > piece_budget {
+            out.push(std::mem::take(&mut piece));
+            size = 0;
+        }
+        if group.tokens > piece_budget {
+            fit_group(&mut group, piece_budget);
+        }
+        size += group.tokens;
+        piece.extend(group.prompts);
+    }
+    if !piece.is_empty() {
+        out.push(piece);
+    }
+    out
+}
+
+/// One group too large for a piece: prune its tool outputs first, and only
+/// then cut text.
+fn fit_group(group: &mut Group, budget: u64) {
+    prune_tool_results(&mut group.prompts, budget);
+    group.tokens = total_tokens(&group.prompts);
+    if group.tokens <= budget {
+        return;
+    }
+    // Every prompt costs a few tokens before its content, and every cut adds
+    // the marker: hold both back before sharing what is left between blocks.
+    let overhead = (group.prompts.len() as u64).saturating_mul(8);
+    let text_budget = budget.saturating_sub(overhead).max(1);
+    cut_text_blocks(&mut group.prompts, text_budget);
+    group.tokens = total_tokens(&group.prompts);
+}
+
+/// Cut every text block across the prompts, sharing one budget between them:
+/// giving each block the whole budget would multiply the overflow by the
+/// number of blocks.
+fn cut_text_blocks(prompts: &mut [Prompt], budget: u64) {
+    let leaves: usize = prompts
+        .iter()
+        .map(|prompt| text_blocks(&prompt.content))
+        .sum();
+    let each = (budget / leaves.max(1) as u64).max(1);
+    for prompt in prompts {
+        cut_blocks(&mut prompt.content, each);
+    }
+}
+
+fn text_blocks(blocks: &[ContentBlock]) -> usize {
+    blocks
+        .iter()
+        .map(|block| match block {
+            ContentBlock::Text { .. } => 1,
+            ContentBlock::ToolResult(result) => text_blocks(&result.content),
+            _ => 0,
+        })
+        .sum()
+}
+
+fn cut_blocks(blocks: &mut [ContentBlock], each: u64) {
+    for block in blocks {
+        match block {
+            ContentBlock::Text { text } => cut_text(text, each),
+            ContentBlock::ToolResult(result) => cut_blocks(&mut result.content, each),
+            _ => {}
+        }
+    }
+}
+
+/// Cut `text` to at most `tokens`, whatever script it is written in: the
+/// heaviest UTF-8 character weighs about two tokens (four bytes), so keeping
+/// `tokens / 2` characters cannot exceed the budget, marker included.
+fn cut_text(text: &mut String, tokens: u64) {
+    if estimate_text_tokens(text) <= tokens {
+        return;
+    }
+    let keep = (tokens.saturating_sub(CUT_MARKER_TOKENS) / 2).max(1) as usize;
+    let chars = text.chars().count();
+    let head: String = text.chars().take(keep / 2).collect();
+    let tail: String = text.chars().skip(chars - (keep / 4)).collect();
+    *text = format!("{head}{CUT_MARKER}{tail}");
+}
+
+fn compacted(text: String, usage: Usage) -> AgentCompactOutcome {
+    AgentCompactOutcome::Compacted {
+        summary: vec![ContentBlock::Text { text }],
+        usage,
+    }
+}
+
+fn failed(message: &str) -> AgentCompactOutcome {
+    AgentCompactOutcome::Failed {
+        error: BusError::internal(message),
     }
 }
 
@@ -105,180 +524,230 @@ fn outcome_for(reason: CancelReason) -> AgentCompactOutcome {
     }
 }
 
-const DEFAULT_WINDOW: u32 = 128_000;
-const BYTES_PER_TOKEN: u64 = 2;
-/// What one image costs, whatever it holds — a reference names a file far
-/// heavier than the name of it.
-const IMAGE_TOKENS: u64 = 1_024;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ride_std_core::types::{ImageSource, Thinking, ToolCall, ToolResult};
 
-/// A record's folded prompt, with anchors naming where it begins and ends.
-/// A `ToolResult` keeps its markers inside the result block: a bare tool
-/// message is refused by providers that pair calls and results.
-fn marked(record: &CompactRecord) -> Prompt {
-    let mut prompt = record.prompt.clone();
-    let kind = if record.is_checkpoint {
-        "checkpoint"
-    } else {
-        "original"
-    };
-    let begin = ContentBlock::Text {
-        text: format!(
-            "BEGIN PROMPT [record:{}] kind={kind} at={}",
-            record.id,
-            record.at.to_rfc3339()
-        ),
-    };
-    let end = ContentBlock::Text {
-        text: format!("END PROMPT [record:{}]", record.id),
-    };
-    if prompt.role == Role::ToolResult {
-        if let Some(ContentBlock::ToolResult(first)) = prompt.content.first_mut() {
-            first.content.insert(0, begin);
-        }
-        if let Some(ContentBlock::ToolResult(last)) = prompt.content.last_mut() {
-            last.content.push(end);
-        }
-    } else {
-        prompt.content.insert(0, begin);
-        prompt.content.push(end);
+    fn text(role: Role, body: &str) -> Prompt {
+        Prompt::new(role, vec![ContentBlock::Text { text: body.into() }])
     }
-    prompt
-}
 
-/// Split records into pieces that fit a folded-request budget. A tool result
-/// stays in the same piece as the round that called it — a request carrying
-/// one without the other is refused. A single record too large for a piece is
-/// cut to fit rather than dropped.
-fn pieces(records: &[CompactRecord], budget: u64) -> Vec<Vec<Prompt>> {
-    let groups = groups(records);
-    let mut out: Vec<Vec<Prompt>> = Vec::new();
-    let mut piece: Vec<Prompt> = Vec::new();
-    let mut size = 0u64;
-    for (mut group, mut worth) in groups {
-        if !piece.is_empty() && size + worth > budget {
-            out.push(std::mem::take(&mut piece));
-            size = 0;
-        }
-        if worth > budget {
-            let each = (budget / group.len().max(1) as u64).max(1);
-            worth = 0;
-            for prompt in &mut group {
-                worth += fit_within(prompt, each);
-            }
-        }
-        size += worth;
-        piece.extend(group);
+    fn huge_tool_result(chars: usize) -> Prompt {
+        Prompt::new(
+            Role::ToolResult,
+            vec![ContentBlock::ToolResult(ToolResult {
+                tool_use_id: "call-1".into(),
+                name: "bash".into(),
+                content: vec![ContentBlock::Text {
+                    text: "x".repeat(chars),
+                }],
+                is_error: false,
+                ..Default::default()
+            })],
+        )
     }
-    if !piece.is_empty() {
-        out.push(piece);
-    }
-    out
-}
 
-/// Group records so a tool result never leaves the message before it.
-fn groups(records: &[CompactRecord]) -> Vec<(Vec<Prompt>, u64)> {
-    let mut groups: Vec<(Vec<Prompt>, u64)> = Vec::new();
-    for record in records {
-        let prompt = marked(record);
-        let worth = counted_tokens(&prompt);
-        match groups.last_mut() {
-            Some((group, total)) if prompt.role == Role::ToolResult => {
-                group.push(prompt);
-                *total += worth;
-            }
-            _ => groups.push((vec![prompt], worth)),
+    fn budget(window: u64) -> Budget {
+        Budget {
+            window,
+            output_room: 1024,
+            system_tokens: 32,
+            instr_tokens: 16,
         }
     }
-    groups
-}
 
-/// One pass's request: system prompt, the summary so far as a checkpoint, the
-/// piece, and the folding instruction at the end.
-fn fold_request(
-    system: Option<&str>,
-    summary: Option<&[ContentBlock]>,
-    piece: Vec<Prompt>,
-    instructions: &str,
-) -> Vec<Prompt> {
-    let mut request: Vec<Prompt> = Vec::with_capacity(piece.len() + 2);
-    if let Some(system) = system {
-        request.push(Prompt::new(
-            Role::System,
-            vec![ContentBlock::Text {
-                text: system.to_string(),
-            }],
+    #[test]
+    fn a_context_that_fits_takes_the_fast_path() {
+        let small = vec![text(Role::User, "hello")];
+        assert!(fits_fast_path(&budget(128_000), &[], &small));
+        let huge = vec![text(Role::User, &"x".repeat(500_000))];
+        assert!(!fits_fast_path(&budget(128_000), &[], &huge));
+    }
+
+    #[test]
+    fn the_fast_path_changes_nothing_but_appends_the_instruction() {
+        let system = vec![text(Role::System, "system")];
+        let history = vec![
+            Prompt::new(
+                Role::Assistant,
+                vec![
+                    ContentBlock::Thinking(Thinking {
+                        text: "thought".into(),
+                        signature: Some("sig".into()),
+                    }),
+                    ContentBlock::Text {
+                        text: "answer".into(),
+                    },
+                ],
+            ),
+            text(Role::User, "next"),
+        ];
+        let before: Vec<Prompt> = system.iter().chain(history.iter()).cloned().collect();
+        let prompts = fast_messages(system, history, "compact now");
+        assert_eq!(&prompts[..before.len()], before.as_slice());
+        assert_eq!(prompts.len(), before.len() + 1);
+        assert_eq!(prompts.last().map(|prompt| prompt.role), Some(Role::User));
+        assert!(matches!(
+            prompts.last().and_then(|prompt| prompt.content.first()),
+            Some(ContentBlock::Text { text }) if text == "compact now"
         ));
     }
-    if let Some(summary) = summary {
-        let checkpoint = CompactRecord {
-            id: "checkpoint".into(),
-            at: chrono::Utc::now(),
-            is_checkpoint: true,
-            prompt: Prompt::new(Role::User, summary.to_vec()),
+
+    #[test]
+    fn the_overflow_path_drops_thinking_and_images() {
+        let mut history = vec![
+            Prompt::new(
+                Role::Assistant,
+                vec![
+                    ContentBlock::Thinking(Thinking {
+                        text: "thought".into(),
+                        signature: None,
+                    }),
+                    ContentBlock::Text {
+                        text: "answer".into(),
+                    },
+                ],
+            ),
+            Prompt::new(
+                Role::User,
+                vec![ContentBlock::Image {
+                    source: ImageSource::Url {
+                        url: "https://example.test/a.png".into(),
+                    },
+                }],
+            ),
+        ];
+        strip_heavy(&mut history);
+        assert_eq!(history.len(), 2, "the image message keeps its placeholder");
+        assert!(matches!(
+            history[0].content.as_slice(),
+            [ContentBlock::Text { text }] if text == "answer"
+        ));
+        assert!(matches!(
+            history[1].content.as_slice(),
+            [ContentBlock::Text { text }] if text == IMAGE_PLACEHOLDER
+        ));
+    }
+
+    #[test]
+    fn the_overflow_path_prunes_the_largest_tool_output_first() {
+        let user = text(Role::User, "keep me whole");
+        let mut history = vec![
+            user.clone(),
+            Prompt::new(
+                Role::Assistant,
+                vec![ContentBlock::ToolCall(ToolCall {
+                    id: "call-1".into(),
+                    name: "bash".into(),
+                    input: serde_json::json!({}),
+                })],
+            ),
+            huge_tool_result(8000),
+        ];
+        let before = total_tokens(&history);
+        prune_tool_results(&mut history, before / 2);
+        assert_eq!(history[0], user, "the user's words are not cut");
+        let ContentBlock::ToolResult(result) = &history[2].content[0] else {
+            panic!("still a tool result");
         };
-        request.push(marked(&checkpoint));
+        let ContentBlock::Text { text } = &result.content[0] else {
+            panic!("its text is folded");
+        };
+        assert!(text.contains("tool output truncated for compaction"));
+        assert!(total_tokens(&history) < before);
     }
-    request.extend(piece);
-    request.push(Prompt::new(
-        Role::User,
-        vec![ContentBlock::Text {
-            text: instructions.to_string(),
-        }],
-    ));
-    request
-}
 
-/// Cut `prompt` to what `budget` tokens hold.
-fn fit_within(prompt: &mut Prompt, budget: u64) -> u64 {
-    let kept = (budget.saturating_mul(3).saturating_mul(BYTES_PER_TOKEN) / 4) as usize;
-    cut_blocks(&mut prompt.content, kept);
-    counted_tokens(prompt)
-}
-
-fn cut_blocks(blocks: &mut [ContentBlock], kept: usize) {
-    let each = (kept / blocks.len().max(1)).max(1);
-    for block in blocks {
-        match block {
-            ContentBlock::Text { text } => cut(text, each),
-            ContentBlock::Thinking(thinking) => cut(&mut thinking.text, each),
-            ContentBlock::ToolResult(result) => cut_blocks(&mut result.content, each),
-            ContentBlock::ToolCall(_) | ContentBlock::Image { .. } => {}
-        }
+    #[test]
+    fn a_closing_stop_does_not_erase_an_earlier_length() {
+        let truncated = finish_truncated(false, &FinishReason::Length);
+        assert!(truncated);
+        assert!(
+            finish_truncated(truncated, &FinishReason::Stop),
+            "the provider's closing frame must not clear a real truncation"
+        );
+        assert!(!finish_truncated(false, &FinishReason::Stop));
     }
-}
 
-fn cut(text: &mut String, kept: usize) {
-    if text.len() > kept {
-        let head = text.floor_char_boundary(kept / 2);
-        let tail = text.ceil_char_boundary(text.len() - kept / 4);
-        *text = format!(
-            "{}\n[... cut for compaction ...]\n{}",
-            &text[..head],
-            &text[tail..]
+    #[test]
+    fn folded_piece_usage_adds_up() {
+        let mut total = Usage {
+            input_tokens: Some(10),
+            output_tokens: Some(2),
+            cache_read_tokens: None,
+            cache_write_tokens: Some(5),
+        };
+        add_usage(
+            &mut total,
+            Usage {
+                input_tokens: Some(20),
+                output_tokens: None,
+                cache_read_tokens: Some(7),
+                cache_write_tokens: Some(1),
+            },
+        );
+        assert_eq!(
+            total,
+            Usage {
+                input_tokens: Some(30),
+                output_tokens: Some(2),
+                cache_read_tokens: Some(7),
+                cache_write_tokens: Some(6),
+            }
         );
     }
-}
 
-fn counted_tokens(prompt: &Prompt) -> u64 {
-    blocks_bytes(&prompt.content).div_ceil(BYTES_PER_TOKEN)
-}
+    #[test]
+    fn a_history_that_fits_the_budget_stays_one_piece() {
+        let history = vec![
+            text(Role::User, &"u".repeat(16_000)),
+            text(Role::Assistant, &"a".repeat(16_000)),
+        ];
+        let budget = total_tokens(&history);
+        let pieces = pack(group_prompts(&history), budget);
+        assert_eq!(pieces.len(), 1, "no split when the history already fits");
+        assert_eq!(pieces[0].len(), 2);
+    }
 
-fn blocks_bytes(blocks: &[ContentBlock]) -> u64 {
-    blocks.iter().map(block_bytes).sum()
-}
+    #[test]
+    fn fitting_a_group_shares_the_budget_between_blocks() {
+        let long = "中".repeat(20_000);
+        let history = vec![Prompt::new(
+            Role::Assistant,
+            vec![
+                ContentBlock::Text { text: long.clone() },
+                ContentBlock::Text { text: long.clone() },
+                ContentBlock::Text { text: long },
+            ],
+        )];
+        let mut groups = group_prompts(&history);
+        let budget = 2_000;
+        fit_group(&mut groups[0], budget);
+        let tokens = total_tokens(&groups[0].prompts);
+        assert!(tokens <= budget, "{tokens} tokens over a {budget} budget");
+    }
 
-fn block_bytes(block: &ContentBlock) -> u64 {
-    match block {
-        ContentBlock::Text { text } => text.len() as u64,
-        ContentBlock::Thinking(thinking) => {
-            thinking.text.len() as u64 + thinking.signature.as_deref().map_or(0, str::len) as u64
-        }
-        ContentBlock::ToolCall(call) => {
-            (call.id.len() + call.name.len() + call.input.to_string().len()) as u64
-        }
-        ContentBlock::ToolResult(result) => {
-            (result.tool_use_id.len() + result.name.len()) as u64 + blocks_bytes(&result.content)
-        }
-        ContentBlock::Image { .. } => IMAGE_TOKENS * BYTES_PER_TOKEN,
+    #[test]
+    fn a_tool_result_never_leaves_the_call_that_asked_it() {
+        let history = vec![
+            Prompt::new(
+                Role::Assistant,
+                vec![ContentBlock::ToolCall(ToolCall {
+                    id: "call-1".into(),
+                    name: "bash".into(),
+                    input: serde_json::json!({}),
+                })],
+            ),
+            huge_tool_result(8000),
+        ];
+        let pieces = pack(group_prompts(&history), 500);
+        assert_eq!(pieces.len(), 1, "the round stays one piece");
+        assert_eq!(
+            pieces[0]
+                .iter()
+                .map(|prompt| prompt.role)
+                .collect::<Vec<_>>(),
+            vec![Role::Assistant, Role::ToolResult]
+        );
     }
 }

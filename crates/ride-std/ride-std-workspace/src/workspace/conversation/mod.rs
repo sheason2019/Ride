@@ -7,6 +7,7 @@
 //! what stays here is the runtime that drives them and the wire proxy that
 //! drives the loop.
 
+mod compaction;
 mod drive;
 pub(crate) mod history;
 pub(crate) mod journal;
@@ -460,12 +461,7 @@ impl AgentRuntime {
     }
 
     pub async fn last_active(&self) -> Result<Option<DateTime<Utc>>, RideError> {
-        let context = self
-            .history
-            .context()
-            .await
-            .map_err(|e| RideError::Bus(e.to_string()))?;
-        Ok(context.last().map(|m| m.created_at))
+        Ok(self.history.last_created_at())
     }
 
     pub async fn watch(&self) -> Result<broadcast::Receiver<AgentRuntimeEvent>, RideError> {
@@ -752,6 +748,8 @@ impl Configure {
             compaction: ride_std_core::engine::CompactionConfig {
                 instructions: prompts::COMPACTION.to_string(),
                 context_window: model.context_length,
+                // Only ask for an effort this model accepts; never guess.
+                effort: model.effort.contains(&Effort::Low).then_some(Effort::Low),
             },
             places_images: !model.sees_images(),
         })

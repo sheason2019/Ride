@@ -219,6 +219,7 @@ pub fn prompt_of(map: &LoroMap) -> Option<crate::prompt::Prompt> {
         }),
         "compaction" => crate::prompt::Prompt::Compaction(crate::prompt::Compaction {
             content: blocks_of(map),
+            kept_from: uuid_at(&prompt, "kept_from"),
         }),
         "notice" => crate::prompt::Prompt::Notice(notice_of(&prompt)?),
         _ => return None,

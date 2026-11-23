@@ -23,6 +23,11 @@ pub struct ProviderStreamRequest {
     pub model: ModelConfig,
     pub prompts: Vec<Prompt>,
     pub tools: Vec<ToolSpec>,
+    /// When true and `tools` is non-empty, send `tool_choice: none`: keep the
+    /// tool definitions so the request still hits the prompt cache, while the
+    /// protocol forbids the model from calling one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable_tools: bool,
     /// The channel this stream's packets go to: where the module that asked
     /// for the stream reads them. Named by the caller rather than fixed
     /// here, so the provider's sink is a choice each consumer makes and not
@@ -348,30 +353,26 @@ pub enum AgentRunOutcome {
     },
 }
 
-/// One stateless compaction, on `ride-std::agent::compact`. Only the records
-/// a summary needs cross the boundary; the caller owns the history.
+/// One stateless compaction, on `ride-std::agent::compact`. The caller renders
+/// the context a summary needs, byte for byte as the turn sends it, so the
+/// compaction can reuse the prompt cache; it owns the history.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentCompactRequest {
     pub run_id: String,
     pub session_id: String,
     pub provider: crate::types::ProviderConfig,
     pub model: crate::types::ModelConfig,
+    /// The whole current context, system prompt first; images already resolved
+    /// by the workspace's `media::prepare_prompts`.
+    pub prompts: Vec<crate::types::Prompt>,
+    /// How many non-system messages the summary replaces. The fast path sends
+    /// everything to hit the cache; the overflow path keeps just this prefix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub system_prompt: Option<String>,
+    pub prefix_message_count: Option<usize>,
     pub tools: Vec<crate::types::ToolSpec>,
     pub instructions: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u32>,
-    pub records: Vec<CompactRecord>,
-}
-
-/// The slice of one history record a compaction needs.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CompactRecord {
-    pub id: String,
-    pub at: chrono::DateTime<chrono::Utc>,
-    pub is_checkpoint: bool,
-    pub prompt: crate::types::Prompt,
 }
 
 /// How a compaction ended.

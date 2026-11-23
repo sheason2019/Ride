@@ -79,15 +79,7 @@ fn render_info_lines(prompts: &mut [Prompt]) {
         let block = ContentBlock::Text {
             text: format!("#[info({json_text})]"),
         };
-        let at = if matches!(
-            prompt.content.first(),
-            Some(ContentBlock::Text { text }) if text.starts_with("BEGIN PROMPT [record:")
-        ) {
-            1
-        } else {
-            0
-        };
-        prompt.content.insert(at, block);
+        prompt.content.insert(0, block);
         prompt.extra.clear();
     }
 }
@@ -190,28 +182,6 @@ mod tests {
         render_info_lines(&mut prompts);
         assert_eq!(prompts[0].content.len(), 1);
         assert_eq!(prompts[1].content.len(), 1);
-    }
-
-    #[test]
-    fn render_info_lines_inserts_after_compaction_begin_anchor() {
-        let mut p = prompt(
-            Role::User,
-            [("source".into(), json!("user"))].into_iter().collect(),
-        );
-        p.content = vec![
-            ContentBlock::Text {
-                text: "BEGIN PROMPT [record:abc]".into(),
-            },
-            ContentBlock::Text {
-                text: "body".into(),
-            },
-        ];
-        let mut prompts = vec![p];
-        render_info_lines(&mut prompts);
-        assert!(matches!(
-            &prompts[0].content[1],
-            ContentBlock::Text { text } if text.starts_with("#[info(")
-        ));
     }
 
     #[test]

@@ -23,12 +23,19 @@ pub(super) struct Request<'a> {
     messages: Vec<Message<'a>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<FunctionTool<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_choice: Option<&'static str>,
     stream: bool,
     stream_options: StreamOptions,
 }
 
 impl<'a> Request<'a> {
-    pub(super) fn new(model: &'a ModelConfig, prompts: &'a [Prompt], tools: &'a [Tool]) -> Self {
+    pub(super) fn new(
+        model: &'a ModelConfig,
+        prompts: &'a [Prompt],
+        tools: &'a [Tool],
+        disable_tools: bool,
+    ) -> Self {
         Request {
             model: &model.id,
             max_tokens: model.max_output_tokens,
@@ -42,6 +49,7 @@ impl<'a> Request<'a> {
                     .collect(),
             ),
             tools: tools.iter().map(FunctionTool::from).collect(),
+            tool_choice: (disable_tools && !tools.is_empty()).then_some("none"),
             stream: true,
             stream_options: StreamOptions {
                 include_usage: true,

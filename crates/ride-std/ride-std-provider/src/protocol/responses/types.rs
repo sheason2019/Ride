@@ -23,6 +23,8 @@ pub(super) struct Request<'a> {
     input: Vec<Item<'a>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<FunctionTool<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_choice: Option<&'static str>,
     stream: bool,
     /// The conversation is sent whole every time. An item kept server-side
     /// would be named by an id, which a request that keeps nothing refuses.
@@ -32,7 +34,12 @@ pub(super) struct Request<'a> {
 }
 
 impl<'a> Request<'a> {
-    pub(super) fn new(model: &'a ModelConfig, prompts: &'a [Prompt], tools: &'a [Tool]) -> Self {
+    pub(super) fn new(
+        model: &'a ModelConfig,
+        prompts: &'a [Prompt],
+        tools: &'a [Tool],
+        disable_tools: bool,
+    ) -> Self {
         let instructions = prompts
             .iter()
             .filter(|p| p.role == Role::System)
@@ -46,6 +53,7 @@ impl<'a> Request<'a> {
             instructions,
             input: mend_broken_calls(prompts.iter().flat_map(Item::from_prompt).collect()),
             tools: tools.iter().map(FunctionTool::from).collect(),
+            tool_choice: (disable_tools && !tools.is_empty()).then_some("none"),
             stream: true,
             store: false,
             reasoning: ReasoningConfig {

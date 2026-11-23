@@ -25,8 +25,16 @@ pub(super) struct Request<'a> {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<WireTool<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    tool_choice: Option<ToolChoice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     output_config: Option<OutputConfig>,
     stream: bool,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ToolChoice {
+    None,
 }
 
 #[derive(Serialize)]
@@ -35,7 +43,12 @@ struct OutputConfig {
 }
 
 impl<'a> Request<'a> {
-    pub(super) fn new(model: &'a ModelConfig, prompts: &'a [Prompt], tools: &'a [Tool]) -> Self {
+    pub(super) fn new(
+        model: &'a ModelConfig,
+        prompts: &'a [Prompt],
+        tools: &'a [Tool],
+        disable_tools: bool,
+    ) -> Self {
         let system = prompts
             .iter()
             .filter(|p| p.role == Role::System)
@@ -63,6 +76,7 @@ impl<'a> Request<'a> {
             system,
             messages,
             tools: tools.iter().map(WireTool::from).collect(),
+            tool_choice: (disable_tools && !tools.is_empty()).then_some(ToolChoice::None),
             output_config: model.effort.map(|effort| OutputConfig { effort }),
             stream: true,
         };

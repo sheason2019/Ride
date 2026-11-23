@@ -68,6 +68,7 @@ impl AiProvider {
         session: &str,
         prompts: Vec<Prompt>,
         tools: Vec<ToolSpec>,
+        disable_tools: bool,
     ) -> BoxStream<'static, Result<PromptDelta, Box<dyn Error + Send + Sync>>> {
         let stream_id = Uuid::now_v7().to_string();
         let (tx, mut rx) = unbounded_channel();
@@ -88,6 +89,7 @@ impl AiProvider {
             model: model.clone(),
             prompts,
             tools,
+            disable_tools,
             // Where this module reads the stream: its own listener, named
             // here so the provider needs no opinion about who its consumer is.
             sink_channel: "ride-std::agent::provider-delta".to_string(),

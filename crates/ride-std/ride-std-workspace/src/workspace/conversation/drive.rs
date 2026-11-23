@@ -7,8 +7,7 @@ use super::{journal, media, prompt, session};
 use crate::workspace::engine::{Ask, Body, Compaction, Entry};
 use ride_std_core::channel::AgentConfigData;
 
-use ride_std_core::engine::render;
-use ride_std_core::types::{BusError, Prompt as CorePrompt, Role};
+use ride_std_core::types::{BusError, ContentBlock, Prompt as CorePrompt, Role};
 use std::sync::Arc;
 use tokio::sync::broadcast;
 use uuid::Uuid;
@@ -93,7 +92,7 @@ pub(crate) async fn drive(
     // model sees it: the history is the single source, and a crash mid-answer
     // must find the turn it was answering. A resume or compaction adds nothing
     // — the repaired history already carries the turn.
-    let mut is_compaction = false;
+    let is_compaction = matches!(queued.ask, Ask::Compaction);
     match &queued.ask {
         Ask::Prompt(content, extra) => {
             let hist = session
@@ -105,10 +104,7 @@ pub(crate) async fn drive(
                 crate::workspace::engine::Entry::new(crate::workspace::engine::Body::Provider(
                     CorePrompt::with_extra(Role::User, content.clone(), extra.clone()),
                 ));
-            let after = {
-                let ctx = hist.context().await.unwrap_or_default();
-                ctx.last().map(|m| m.id)
-            };
+            let after = hist.last_id();
             let _ = hist.insert(super::prompt::record(&entry, after)).await;
             let _ = hist.set_state(&Status::Answering);
             hist.persisted().await;
@@ -118,8 +114,17 @@ pub(crate) async fn drive(
             hist.persisted().await;
             let _ = events.send(AgentRuntimeEvent::Status(Status::Answering));
         }
-        Ask::Compaction => is_compaction = true,
-        Ask::Resume => {}
+        Ask::Compaction | Ask::Resume => {}
+    }
+
+    // A compaction reads the history itself and resolves images only for the
+    // prompts it sends; preparing a turn here would be thrown away.
+    if is_compaction {
+        compact_and_maybe_continue(
+            &session, &configure, &events, &agent_id, &run_id, &data, false,
+        )
+        .await;
+        return;
     }
 
     let entries = {
@@ -142,14 +147,6 @@ pub(crate) async fn drive(
         place.as_ref(),
     )
     .await;
-
-    if is_compaction {
-        compact_and_maybe_continue(
-            &session, &configure, &events, &agent_id, &run_id, &data, false,
-        )
-        .await;
-        return;
-    }
 
     use ride_std_core::channel::{AgentRunOutcome, AgentRunRequest};
     let request = AgentRunRequest {
@@ -284,30 +281,25 @@ async fn settle_cancelled(history: &super::History) {
         super::prompt::entries(&ctx)
     };
     if let Some(owed) = ride_std_core::engine::owed_after_tool_results(&entries, UNANSWERED) {
-        let after = {
-            let ctx = history.context().await.unwrap_or_default();
-            ctx.last().map(|m| m.id)
-        };
         let entry =
             crate::workspace::engine::Entry::new(crate::workspace::engine::Body::Provider(owed));
-        let _ = history.insert(super::prompt::record(&entry, after)).await;
+        let _ = history
+            .insert(super::prompt::record(&entry, history.last_id()))
+            .await;
     }
     let notice = crate::workspace::engine::Entry::new(crate::workspace::engine::Body::Notice(
         Notice::Interrupted,
     ));
-    let after = {
-        let ctx = history.context().await.unwrap_or_default();
-        ctx.last().map(|m| m.id)
-    };
+    let after = history.last_id();
     let _ = history.insert(super::prompt::record(&notice, after)).await;
     let _ = history.set_state(&Status::Interrupted);
     history.persisted().await;
 }
 
 /// Run a stateless compaction over the current history and record the summary.
-/// The summary is appended as a `Compaction` record; the history library reads
-/// every turn from the last compaction on, so the older rows stay on disk but
-/// are no longer sent to a model.
+/// The summary is appended as a `Compaction` record naming the tail it keeps;
+/// the history library reads from that summary on, so the rows it replaced
+/// stay on disk but are no longer sent to a model.
 async fn compact_and_maybe_continue(
     session: &Arc<std::sync::Mutex<session::Session>>,
     configure: &Configure,
@@ -317,11 +309,11 @@ async fn compact_and_maybe_continue(
     data: &AgentConfigData,
     answer_due: bool,
 ) {
-    use ride_std_core::channel::{AgentCompactOutcome, AgentCompactRequest, CompactRecord};
+    use ride_std_core::channel::AgentCompactOutcome;
     // Say the compaction is underway before the request goes out: a crash
     // mid-fold must be read on boot as a compaction to resume, and the screen
     // must show the spinning state while the model folds.
-    {
+    let hist = {
         let hist = session
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -330,44 +322,24 @@ async fn compact_and_maybe_continue(
         let _ = hist.set_state(&Status::Compacting);
         hist.persisted().await;
         let _ = events.send(AgentRuntimeEvent::Status(Status::Compacting));
-    }
+        hist
+    };
 
     // Re-read the history: this run has already written its answer and tool
     // results since the entries the run started with were captured.
-    let entries = {
-        let hist = session
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .history
-            .clone();
-        match hist.context().await {
-            Ok(c) => prompt::entries(&c),
-            Err(_) => Vec::new(),
-        }
+    let entries = match hist.context().await {
+        Ok(context) => prompt::entries(&context),
+        Err(_) => Vec::new(),
     };
-    let records: Vec<CompactRecord> = entries
-        .iter()
-        .filter_map(|entry| {
-            let prompt = render(entry)?;
-            Some(CompactRecord {
-                id: entry.id.to_string(),
-                at: entry.at,
-                is_checkpoint: matches!(entry.body, Body::Compaction(_)),
-                prompt,
-            })
-        })
-        .collect();
-    let request = AgentCompactRequest {
-        run_id: run_id.to_string(),
-        session_id: agent_id.to_string(),
-        provider: data.provider.clone(),
-        model: data.model.clone(),
-        system_prompt: data.system_prompt.clone(),
-        tools: data.tool_specs.clone(),
-        instructions: data.compaction.instructions.clone(),
-        context_window: data.compaction.context_window,
-        records,
-    };
+    // Nothing new to fold (a summary already ended the conversation): skip
+    // the request instead of paying for a summary of a summary.
+    if !ride_std_core::engine::any_read(&entries) {
+        journal::untrack_run(run_id);
+        settle_nothing_to_compact(session, configure, events, agent_id).await;
+        return;
+    }
+    let split = super::compaction::split_tail(&entries, data.compaction.context_window, answer_due);
+    let request = compact_request(configure, agent_id, run_id, data, &entries, &split).await;
     let outcome: AgentCompactOutcome = match call_bare("ride-std::agent::compact", &request).await {
         Ok(outcome) => outcome,
         Err(_) => {
@@ -383,45 +355,10 @@ async fn compact_and_maybe_continue(
     journal::untrack_run(run_id);
     match outcome {
         AgentCompactOutcome::Compacted { summary, usage } => {
-            let hist = {
-                let mut s = session.lock().unwrap_or_else(|e| e.into_inner());
-                s.set_run(None);
-                s.history.clone()
-            };
-            let mut entry = Entry::new(Body::Compaction(Compaction { content: summary }));
-            entry.usage = (!usage.is_empty()).then_some(usage);
-            let after = {
-                let ctx = hist.context().await.unwrap_or_default();
-                ctx.last().map(|m| m.id)
-            };
-            // Append, never rewrite: the summary is a new head.
-            let _ = hist.insert(prompt::record(&entry, after)).await;
-            let _ = hist.persisted().await;
-            let _ = hist.set_state(&Status::Idle);
-            let _ = hist.reset_recovery_attempts();
-            let _ = events.send(AgentRuntimeEvent::Status(Status::Idle));
-            // A full window that still owes a reply queues a resume turn; a
-            // turn that arrived while folding is already in the queue.
-            if answer_due {
-                let _ = session.lock().unwrap_or_else(|e| e.into_inner()).enqueue(
-                    Ask::Resume,
-                    None,
-                    false,
-                );
-            }
-            let more = answer_due
-                || session
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .has_queued();
-            if more {
-                spawn_drive(
-                    session.clone(),
-                    configure.clone(),
-                    events.clone(),
-                    agent_id.to_string(),
-                );
-            }
+            settle_compacted(
+                session, configure, events, agent_id, answer_due, &entries, &split, summary, usage,
+            )
+            .await;
         }
         AgentCompactOutcome::Cancelled => {
             // A person stopped the compaction: settle the interruption.
@@ -446,6 +383,154 @@ async fn compact_and_maybe_continue(
     }
 }
 
+/// A compaction asked of a conversation that already holds nothing but its
+/// last summary: there is nothing to fold, so it goes back to rest and lets a
+/// queued turn run.
+async fn settle_nothing_to_compact(
+    session: &Arc<std::sync::Mutex<session::Session>>,
+    configure: &Configure,
+    events: &broadcast::Sender<AgentRuntimeEvent>,
+    agent_id: &str,
+) {
+    // The run flag stays set until the document says the compaction is over:
+    // releasing it first would let a new turn start over a dying run.
+    let hist = {
+        session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .history
+            .clone()
+    };
+    let _ = hist.set_state(&Status::Idle);
+    hist.persisted().await;
+    let _ = events.send(AgentRuntimeEvent::Status(Status::Idle));
+    let more = {
+        let mut s = session.lock().unwrap_or_else(|e| e.into_inner());
+        s.set_run(None);
+        s.has_queued()
+    };
+    if more {
+        spawn_drive(
+            session.clone(),
+            configure.clone(),
+            events.clone(),
+            agent_id.to_string(),
+        );
+    }
+}
+
+/// The compaction request: the context exactly as the turn sends it, the model
+/// at the effort this one accepts, and the tail it should keep.
+async fn compact_request(
+    configure: &Configure,
+    agent_id: &str,
+    run_id: &str,
+    data: &AgentConfigData,
+    entries: &[Entry],
+    split: &super::compaction::TailSplit,
+) -> ride_std_core::channel::AgentCompactRequest {
+    let resolve = configure.image_resolver();
+    let place = data.places_images.then(|| configure.image_placer());
+    let prompts = media::prepare_prompts(
+        entries,
+        data.system_prompt.as_deref(),
+        Some(&resolve),
+        place.as_ref(),
+    )
+    .await;
+    let mut model = data.model.clone();
+    model.effort = data.compaction.effort;
+    ride_std_core::channel::AgentCompactRequest {
+        run_id: run_id.to_string(),
+        session_id: agent_id.to_string(),
+        provider: data.provider.clone(),
+        model,
+        prompts,
+        prefix_message_count: split.prefix_message_count,
+        tools: data.tool_specs.clone(),
+        instructions: super::compaction::compaction_instructions(
+            &data.compaction.instructions,
+            split.kept_entry_count,
+        ),
+        context_window: data.compaction.context_window,
+    }
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the settled summary writes several distinct document transitions, each needing what the compaction read"
+)]
+async fn settle_compacted(
+    session: &Arc<std::sync::Mutex<session::Session>>,
+    configure: &Configure,
+    events: &broadcast::Sender<AgentRuntimeEvent>,
+    agent_id: &str,
+    answer_due: bool,
+    entries: &[Entry],
+    split: &super::compaction::TailSplit,
+    mut summary: Vec<ContentBlock>,
+    usage: ride_std_core::types::Usage,
+) {
+    // The facts the model should not have to infer, appended where they read
+    // as part of the hand-off.
+    if let Some(facts) = super::compaction::extract_facts_appendix(entries) {
+        match summary.last_mut() {
+            Some(ContentBlock::Text { text }) => {
+                text.push_str("\n\n");
+                text.push_str(&facts);
+            }
+            _ => summary.push(ContentBlock::Text { text: facts }),
+        }
+    }
+    // The run flag stays set until the summary is on disk: releasing it first
+    // would let a new turn write a message ahead of the summary and lose it
+    // to the compaction that follows.
+    let hist = {
+        session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .history
+            .clone()
+    };
+    let mut entry = Entry::new(Body::Compaction(Compaction {
+        content: summary,
+        kept_from: split.kept_from,
+    }));
+    entry.usage = (!usage.is_empty()).then_some(usage);
+    // Append, never rewrite: the summary is a new head.
+    let _ = hist.insert(prompt::record(&entry, hist.last_id())).await;
+    let _ = hist.persisted().await;
+    let _ = hist.set_state(&Status::Idle);
+    let _ = hist.reset_recovery_attempts();
+    // The window is no longer full: a count from before the fold would say it
+    // still is until the next round starts.
+    if let Some(host) = crate::onion::agent_host_for(agent_id) {
+        host.host.clear_context();
+    }
+    let _ = events.send(AgentRuntimeEvent::Status(Status::Idle));
+    // A full window that still owes a reply queues a resume turn; a turn that
+    // arrived while folding is already in the queue.
+    if answer_due {
+        let _ = session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .enqueue(Ask::Resume, None, false);
+    }
+    let more = {
+        let mut s = session.lock().unwrap_or_else(|e| e.into_inner());
+        s.set_run(None);
+        answer_due || s.has_queued()
+    };
+    if more {
+        spawn_drive(
+            session.clone(),
+            configure.clone(),
+            events.clone(),
+            agent_id.to_string(),
+        );
+    }
+}
+
 async fn settle_failed(
     session: &Arc<std::sync::Mutex<session::Session>>,
     events: &broadcast::Sender<AgentRuntimeEvent>,
@@ -458,10 +543,7 @@ async fn settle_failed(
         s.set_run(None);
         s.history.clone()
     };
-    let after = {
-        let ctx = hist.context().await.unwrap_or_default();
-        ctx.last().map(|m| m.id)
-    };
+    let after = hist.last_id();
     let notice = crate::workspace::engine::Entry::new(crate::workspace::engine::Body::Notice(
         crate::workspace::engine::Notice::Failed {
             message: message.clone(),

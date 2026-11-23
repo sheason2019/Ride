@@ -335,10 +335,25 @@ impl History {
         })
     }
 
-    /// What the agent goes on from: its conversation from the last compaction
-    /// on, or all of it before the first, oldest first.
+    /// What the agent goes on from: its last summary, the tail that summary
+    /// kept, then everything written after it, oldest first.
     pub async fn context(&self) -> Result<Vec<prompts::Model>, RideError> {
-        Ok(context_of(&self.conversation.entries()))
+        Ok(prompt::context_slice(&self.conversation.entries()))
+    }
+
+    /// The record the conversation physically ends at, in one read: the row a
+    /// new record follows, whether or not a summary kept it in context.
+    pub fn last_id(&self) -> Option<Uuid> {
+        let at = self.conversation.row_count().checked_sub(1)?;
+        self.conversation.record_at(at).map(|record| record.id)
+    }
+
+    /// When the conversation physically ends, in one read.
+    pub fn last_created_at(&self) -> Option<DateTime<Utc>> {
+        let at = self.conversation.row_count().checked_sub(1)?;
+        self.conversation
+            .record_at(at)
+            .map(|record| record.created_at)
     }
 
     /// Adds `record` and makes it the conversation's end.
@@ -359,13 +374,6 @@ impl History {
             id: record,
         }
     }
-}
-
-/// What an agent goes on from: from the last compaction on, or all of it
-/// before the first, oldest first.
-fn context_of(entries: &[prompts::Model]) -> Vec<prompts::Model> {
-    let start = entries.iter().rposition(prompt::compacts).unwrap_or(0);
-    entries[start..].to_vec()
 }
 
 #[cfg(test)]

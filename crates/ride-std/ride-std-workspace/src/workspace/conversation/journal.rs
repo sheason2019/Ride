@@ -34,7 +34,7 @@ impl RuntimeHost {
     pub(crate) async fn fold_run_event(&self, event: &AgentRunEvent) {
         match event {
             AgentRunEvent::AssistantStart { run_id, at } => {
-                let after = self.head_id().await;
+                let after = self.head_id();
                 let mut entry =
                     Entry::new(Body::Provider(Prompt::new(Role::Assistant, Vec::new())));
                 // Each round of a multi-round run is its own record. Reusing
@@ -110,7 +110,7 @@ impl RuntimeHost {
                 let _ = self.changes.send(self.agent_id.clone());
             }
             AgentRunEvent::ToolStart { call, at, .. } => {
-                let after = self.head_id().await;
+                let after = self.head_id();
                 let result = ToolResult {
                     tool_use_id: call.id.clone(),
                     name: call.name.clone(),
@@ -126,7 +126,7 @@ impl RuntimeHost {
                 let _ = self.changes.send(self.agent_id.clone());
             }
             AgentRunEvent::ToolDone { result, .. } => {
-                let Some(mut head) = self.head_entry().await else {
+                let Some(mut head) = self.head_entry() else {
                     return;
                 };
                 head.body = Body::Provider(Prompt::tool_results(vec![result.clone()]));
@@ -138,24 +138,26 @@ impl RuntimeHost {
         }
     }
 
-    async fn head_id(&self) -> Option<Uuid> {
-        self.history
-            .context()
-            .await
-            .ok()
-            .and_then(|c| c.last().map(|m| m.id))
+    fn head_id(&self) -> Option<Uuid> {
+        self.history.last_id()
     }
 
-    async fn head_entry(&self) -> Option<Entry> {
-        let context = self.history.context().await.ok()?;
-        let entries = prompt::entries(&context);
-        entries.into_iter().last()
+    fn head_entry(&self) -> Option<Entry> {
+        let at = self.history.row_count().checked_sub(1)?;
+        let record = self.history.record_at(at)?;
+        Some(ride_std_conversation::prompt::entry(&record))
     }
 
     async fn entry_by_id(&self, id: Uuid) -> Option<Entry> {
         let context = self.history.context().await.ok()?;
         let entries = prompt::entries(&context);
         entries.into_iter().find(|entry| entry.id == id)
+    }
+
+    /// Forget the last counted context: after a compaction the conversation
+    /// no longer fills the window, and a stale count would say it still does.
+    pub(crate) fn clear_context(&self) {
+        *self.context.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     fn set_live_status(&self, status: Status) {

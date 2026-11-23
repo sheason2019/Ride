@@ -7,7 +7,7 @@
 pub use ride_std_core::engine::{
     AgentError, Ask, Body, BootMode, Change, ChangeRecord, Compaction, CompactionConfig,
     EngineTool, Entry, Event, Notice, PlaceImage, Queued, RecoveryAction, ResolveImage, State,
-    Status, any_read, context, interrupted, interrupted_preserving_output, last_prompt, owed,
+    Status, any_read, interrupted, interrupted_preserving_output, last_prompt, owed,
     owed_after_tool_results, render,
 };
 

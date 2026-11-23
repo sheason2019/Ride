@@ -170,6 +170,7 @@ async fn run_stream(request: ProviderStreamRequest, flag: Arc<CancelFlag>) {
         &request.session_id,
         &request.prompts,
         &request.tools,
+        request.disable_tools,
     );
     let Some((url, headers, body)) = onion_pass(&request, url, headers, body).await else {
         return;

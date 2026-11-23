@@ -54,6 +54,7 @@ async fn run_inner(
             &request.session_id,
             messages.clone(),
             request.tools.clone(),
+            false,
         );
         futures::pin_mut!(stream);
         let peek = cancel.clone();
@@ -269,7 +270,7 @@ async fn run_inner(
 /// Whether a round used enough of the window that another would be refused.
 fn window_full(request: &AgentRunRequest, usage: &Usage) -> bool {
     request.context_window.is_some_and(|window| {
-        let room = window.saturating_sub(window / 10);
+        let room = window.saturating_sub(window * 15 / 100);
         usage
             .prompt_tokens()
             .is_some_and(|tokens| tokens + request.model.max_output_tokens >= room)
