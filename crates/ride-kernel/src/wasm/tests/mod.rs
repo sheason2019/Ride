@@ -308,6 +308,26 @@ async fn a_broadcast_reaches_every_listener_even_when_one_does_not_call_next() {
     );
 }
 
+/// An optional hook with no listener is a no-op rather than an error, while a
+/// plain call to the same channel still reports that nobody declared it.
+#[tokio::test]
+async fn an_optional_channel_with_no_listener_is_a_no_op() {
+    let (bus, _network) = network_bus(vec![]);
+    let chain = bus.network.open();
+    bus.network
+        .set(chain, CHAIN_OPTIONAL.to_string(), b"1".to_vec());
+    assert!(
+        bus.optional_has_no_listener(chain, "no-such-hook", false)
+            .expect("the optional check itself succeeds")
+    );
+    assert!(
+        bus.open_network_steps(chain, "no-such-hook", false)
+            .is_err()
+    );
+    bus.network.retire(chain);
+    bus.network.close(chain);
+}
+
 #[tokio::test]
 async fn a_listener_keeps_working_after_next_returns() {
     let visits = Arc::new(Mutex::new(Vec::new()));

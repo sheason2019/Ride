@@ -290,7 +290,10 @@ async fn installing_with_approval_mounts_and_answers_its_channel() {
     // The record remembers where the bundle landed, so a later disable/enable
     // can put it back there.
     let state = harness.state("hello-bundle");
-    assert_eq!(Some(state.order), harness.bus.mounted_order("hello-bundle"));
+    assert_eq!(
+        state.module_orders.get("hello-bundle").copied(),
+        harness.bus.mounted_order("hello-bundle")
+    );
     assert!(state.enabled);
 }
 
@@ -299,7 +302,12 @@ async fn disabling_unmounts_and_keeps_the_data_and_the_position() {
     let harness = Harness::new();
     let zip = bundle_zip("0.1.0", &[]);
     harness.install(&zip, &[]).await.expect("install succeeds");
-    let order = harness.state("hello-bundle").order;
+    let order = harness
+        .state("hello-bundle")
+        .module_orders
+        .get("hello-bundle")
+        .copied()
+        .expect("the module's onion position");
     std::fs::write(
         harness.bundle_dir("hello-bundle").join("data/keep.txt"),
         b"kept",
@@ -324,7 +332,8 @@ async fn disabling_unmounts_and_keeps_the_data_and_the_position() {
     let state = harness.state("hello-bundle");
     assert!(!state.enabled);
     assert_eq!(
-        state.order, order,
+        state.module_orders.get("hello-bundle").copied(),
+        Some(order),
         "the onion position is remembered, not reassigned"
     );
     let listed = harness.loader.list().expect("listing reads");
@@ -341,7 +350,12 @@ async fn re_enabling_puts_it_back_at_the_position_it_had() {
         .expect("install succeeds");
     // The harness's observer already holds position 0, so the bundle is not
     // first: re-enabling has a position to restore, not one to invent.
-    let before = harness.state("hello-bundle").order;
+    let before = harness
+        .state("hello-bundle")
+        .module_orders
+        .get("hello-bundle")
+        .copied()
+        .expect("the module's onion position");
     assert!(
         before > 0,
         "the bundle mounted after the observer: {before}"
@@ -780,7 +794,12 @@ async fn a_restart_mounts_what_is_enabled_and_approved() {
     // A fresh orchestrator starts with its own transport at position 0, so the
     // bundle comes back at the position it was recorded at — which is where the
     // gate asks for it, not where `next_order` would put it.
-    let remembered = harness.state("hello-bundle").order;
+    let remembered = harness
+        .state("hello-bundle")
+        .module_orders
+        .get("hello-bundle")
+        .copied()
+        .expect("the module's onion position");
     assert_eq!(
         orchestrator.bus().mounted_order("hello-bundle"),
         Some(remembered),

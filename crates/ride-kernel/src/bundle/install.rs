@@ -133,27 +133,51 @@ impl ModuleLoader {
         )?;
         valid_bundle_name(&manifest.name)?;
         let dirs = BundleDirs::new(&self.context.paths, &manifest.name);
-        self.check_artifact(&manifest, &unpacked)?;
+        check_artifact(&manifest, &unpacked)?;
         let existing = BundleState::load(&dirs.state())?;
-        let previous_order = existing.as_ref().map(|state| state.order);
-        let state = self.commit(&manifest, &dirs, &unpacked, existing.as_ref(), approve)?;
-        // Mount from what was just committed, so a compile or `init` failure
-        // rolls the disk back to the previous artifact instead of leaving a
-        // bundle that cannot start.
+        let previous_orders = existing
+            .as_ref()
+            .map(|state| state.module_orders.clone())
+            .unwrap_or_default();
+        // Stage the artifact first, then compile and run every matching
+        // module's `init` as a health probe. A failure here changes neither the
+        // installed `code/` nor the running instances: only a throwaway staging
+        // directory is touched, and even that is removed on the way out.
+        let staging = self.stage(&manifest, &unpacked)?;
+        let approved = approved_for(&manifest, existing.as_ref(), approve);
+        let probe = match self.prepare_bundle_from(&staging, &dirs, &manifest, &approved) {
+            Ok(probe) => probe,
+            Err(err) => {
+                let _ = std::fs::remove_dir_all(&staging);
+                return Err(err);
+            }
+        };
+        for module in &probe {
+            if let Some(Err(err)) = module.init(bus).await {
+                let _ = std::fs::remove_dir_all(&staging);
+                return Err(format!(
+                    "module `{}` init failed: {err}",
+                    module.manifest().name
+                ));
+            }
+        }
+        // Every probe passed: only now may the artifact replace the installed
+        // code and the new instances take their places on the table.
+        let state = self.commit(&manifest, &dirs, existing.as_ref(), approve)?;
         let pending = pending_permissions(&manifest.permissions, &state.approved);
         if !pending.is_empty() {
             return Ok(self.report(&manifest, false, pending, Vec::new()));
         }
         let mut warnings = Vec::new();
         match self
-            .mount_from(&manifest, &dirs, bus, previous_order, &state.approved)
+            .mount_from(&manifest, &dirs, bus, &previous_orders, &state.approved)
             .await
         {
-            Ok((order, repositioned)) => {
+            Ok((orders, repositioned)) => {
                 warnings.extend(repositioned);
                 let mut state = state;
                 state.enabled = true;
-                state.order = order;
+                state.module_orders = orders;
                 state.last_error = None;
                 state.save(&dirs.state())?;
                 Ok(self.report(&manifest, true, Vec::new(), warnings))
@@ -225,12 +249,12 @@ impl ModuleLoader {
             ));
         }
         let mut warnings = Vec::new();
-        let (order, repositioned) = self
-            .mount_from(&manifest, &dirs, bus, Some(state.order), &state.approved)
+        let (orders, repositioned) = self
+            .mount_from(&manifest, &dirs, bus, &state.module_orders, &state.approved)
             .await?;
         warnings.extend(repositioned);
         state.enabled = true;
-        state.order = order;
+        state.module_orders = orders;
         state.last_error = None;
         state.save(&dirs.state())?;
         Ok(self.report(&manifest, true, Vec::new(), warnings))
@@ -307,13 +331,29 @@ impl ModuleLoader {
         orchestrator: &crate::wasm::Orchestrator,
         skip: &[String],
     ) -> Result<(), String> {
+        let bus = orchestrator.bus();
+        // One bundle can bring several modules. Collect them all with the
+        // position each one recorded, then sort once: mounting bundle by bundle
+        // would scramble their relative onion order on every restart.
+        let mut pending: Vec<(usize, String, usize, Arc<dyn crate::wasm::BusModule>)> = Vec::new();
         let mut broken = Vec::new();
         for state in self.list()? {
             if skip.contains(&state.name) {
                 continue;
             }
-            match self.mount_recorded(orchestrator, &state) {
-                Ok(()) => {}
+            match self.mountable_modules(&state) {
+                Ok(modules) => {
+                    for (index, module) in modules.into_iter().enumerate() {
+                        let name = module.manifest().name;
+                        let saved = state.module_orders.get(&name).copied();
+                        pending.push((
+                            saved.unwrap_or(usize::MAX),
+                            state.name.clone(),
+                            index,
+                            module,
+                        ));
+                    }
+                }
                 Err(err) => {
                     eprintln!("bundle `{}` did not mount: {err}", state.name);
                     let mut stopped = state.clone();
@@ -324,11 +364,34 @@ impl ModuleLoader {
                 }
             }
         }
+        // Recorded positions first, ascending; modules with no record after,
+        // ordered by bundle name and their position in the manifest.
+        pending.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+        for (saved, _bundle, _index, module) in pending {
+            let name = module.manifest().name;
+            let placement = if saved == usize::MAX {
+                Placement::Fresh
+            } else {
+                Placement::At(saved)
+            };
+            let result = bus
+                .mount_local(placement, Arc::clone(&module))
+                .or_else(|err| {
+                    if err.contains("is held by module") {
+                        bus.mount_local(Placement::Fresh, Arc::clone(&module))
+                    } else {
+                        Err(err)
+                    }
+                });
+            if let Err(err) = result {
+                broken.push(format!("{name}: {err}"));
+            }
+        }
         if broken.is_empty() {
             Ok(())
         } else {
             Err(format!(
-                "{} of the installed bundles did not mount: {}",
+                "{} of the installed bundle modules did not mount: {}",
                 broken.len(),
                 broken.join("; ")
             ))
@@ -345,6 +408,19 @@ impl ModuleLoader {
         manifest: &BundleManifest,
         approved: &[DangerousPermission],
     ) -> Result<Vec<Arc<dyn crate::wasm::BusModule>>, String> {
+        self.prepare_bundle_from(&dirs.code(), dirs, manifest, approved)
+    }
+
+    /// The same preparation from an arbitrary code directory, so an artifact
+    /// still in staging can be compiled and health-probed before it is allowed
+    /// to replace the installed one on disk.
+    fn prepare_bundle_from(
+        &self,
+        code: &std::path::Path,
+        dirs: &BundleDirs,
+        manifest: &BundleManifest,
+        approved: &[DangerousPermission],
+    ) -> Result<Vec<Arc<dyn crate::wasm::BusModule>>, String> {
         let context = self
             .context
             .bundle_context(&manifest.name, dirs.data(), approved);
@@ -357,7 +433,7 @@ impl ModuleLoader {
             let Some(wasm) = module.wasm.as_deref() else {
                 continue;
             };
-            let path = dirs.code().join(wasm);
+            let path = code.join(wasm);
             let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
             prepared.push(Arc::new(self.context.runtime.prepare_module(
                 module.clone(),
@@ -368,7 +444,8 @@ impl ModuleLoader {
         Ok(prepared)
     }
 
-    /// Mount one bundle from the record `state` describes.
+    /// The modules of `state` that may mount at boot, with capabilities built
+    /// from the record's approvals and never from what the manifest asked for.
     ///
     /// **Why this check has to be here, once per process start**: approval is
     /// not a property of the artifact, it is a decision the user made inside one
@@ -377,41 +454,22 @@ impl ModuleLoader {
     /// only until the next restart — a user who said no would watch the bundle
     /// come back with the whole filesystem after a crash or an upgrade. So the
     /// gate asks again, from the record, every time it boots: `enabled` **and**
-    /// every declared permission approved, with the instance's capabilities
-    /// built from `approved` and never from what the manifest asked for. A
-    /// hand-edited `enabled: true` therefore grants nothing.
-    ///
-    /// A bundle that is off, or whose permissions are not all approved, is
-    /// skipped silently: the record already says so, and a boot is not the place
-    /// to nag.
-    fn mount_recorded(
+    /// every declared permission approved. A hand-edited `enabled: true`
+    /// therefore grants nothing. A bundle that is off, or whose permissions are
+    /// not all approved, contributes no modules: the record already says so.
+    fn mountable_modules(
         &self,
-        orchestrator: &crate::wasm::Orchestrator,
         state: &BundleState,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<Arc<dyn crate::wasm::BusModule>>, String> {
         let dirs = BundleDirs::new(&self.context.paths, &state.name);
         if !dirs.code().join(archive::MANIFEST).is_file() || !state.enabled {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let manifest = self.installed_manifest(&dirs)?;
         if !pending_permissions(&manifest.permissions, &state.approved).is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
-        let bus = orchestrator.bus();
-        for module in self.prepare_bundle(&dirs, &manifest, &state.approved)? {
-            // The remembered position may name a slot a fresh table has already
-            // given away, so a taken one is not an error: the module lands at
-            // the end and the pool of positions stays consistent.
-            bus.mount_local(Placement::At(state.order), module.clone())
-                .or_else(|err| {
-                    if err.contains("is held by module") {
-                        bus.mount_local(Placement::Fresh, module)
-                    } else {
-                        Err(err)
-                    }
-                })?;
-        }
-        Ok(())
+        self.prepare_bundle(&dirs, &manifest, &state.approved)
     }
 
     /// Every installed bundle, as the daemon would answer "is this running?".
@@ -490,7 +548,8 @@ impl ModuleLoader {
                         .iter()
                         .map(|module| module.name.clone())
                         .collect(),
-                    order: state.order,
+                    essential: manifest.essential,
+                    order: state.module_orders.values().copied().min().unwrap_or(0),
                     source: state.source.clone(),
                     installed_at: state.installed_at.clone(),
                     last_error: state.last_error.clone(),
@@ -504,7 +563,8 @@ impl ModuleLoader {
                 approved: state.approved.clone(),
                 pending: Vec::new(),
                 modules: Vec::new(),
-                order: state.order,
+                essential: false,
+                order: state.module_orders.values().copied().min().unwrap_or(0),
                 source: state.source.clone(),
                 installed_at: state.installed_at.clone(),
                 last_error: Some(state.last_error.unwrap_or(err)),
@@ -512,51 +572,17 @@ impl ModuleLoader {
         }
     }
 
-    /// Refuse an artifact whose manifest names files it does not carry, and
-    /// one with no module for this target: a bundle of client-only modules
-    /// would otherwise install "successfully" and have nothing to mount.
-    fn check_artifact(&self, manifest: &BundleManifest, unpacked: &Unpacked) -> Result<(), String> {
-        if manifest.modules.is_empty() {
-            return Err(format!(
-                "bundle `{}` declares no modules, so there is nothing to mount",
-                manifest.name
-            ));
-        }
-        for module in &manifest.modules {
-            let Some(wasm) = module.wasm.as_deref() else {
-                continue;
-            };
-            if !unpacked.files.contains_key(wasm) {
-                return Err(format!(
-                    "bundle `{}` names `{wasm}` for module `{}`, which the zip does not carry",
-                    manifest.name, module.name
-                ));
-            }
-        }
-        if !manifest
-            .modules
-            .iter()
-            .any(|module| module.target == self.context.target && module.wasm.is_some())
-        {
-            return Err(format!(
-                "bundle `{}` has no wasm module for the {:?} target",
-                manifest.name, self.context.target
-            ));
-        }
-        Ok(())
-    }
-
     /// Write the artifact down and return the record that describes it.
     /// Staging first and renaming once means a failure anywhere above leaves
     /// the previous install exactly as it was.
-    fn commit(
+    /// Lay the artifact out in its staging directory. Nothing here touches the
+    /// installed `code/` or the running instances: the health probe runs
+    /// against this directory before [`Self::commit`] promotes it.
+    fn stage(
         &self,
         manifest: &BundleManifest,
-        dirs: &BundleDirs,
         unpacked: &Unpacked,
-        existing: Option<&BundleState>,
-        approve: &[DangerousPermission],
-    ) -> Result<BundleState, String> {
+    ) -> Result<std::path::PathBuf, String> {
         let staging = BundleDirs::staging_root(&self.context.paths).join(&manifest.name);
         let _ = std::fs::remove_dir_all(&staging);
         for (path, bytes) in &unpacked.files {
@@ -569,8 +595,22 @@ impl ModuleLoader {
         }
         std::fs::write(staging.join(archive::MANIFEST), &unpacked.manifest)
             .map_err(|err| format!("{}: {err}", staging.display()))?;
+        let dirs = BundleDirs::new(&self.context.paths, &manifest.name);
         std::fs::create_dir_all(dirs.data())
             .map_err(|err| format!("{}: {err}", dirs.data().display()))?;
+        Ok(staging)
+    }
+
+    /// Promote the already-staged artifact onto `code/`, then write the record
+    /// last. A failed rename rolls the previous code back into place.
+    fn commit(
+        &self,
+        manifest: &BundleManifest,
+        dirs: &BundleDirs,
+        existing: Option<&BundleState>,
+        approve: &[DangerousPermission],
+    ) -> Result<BundleState, String> {
+        let staging = BundleDirs::staging_root(&self.context.paths).join(&manifest.name);
         if dirs.code().is_dir() {
             let retired = dirs
                 .root
@@ -589,20 +629,8 @@ impl ModuleLoader {
             std::fs::rename(&staging, dirs.code())
                 .map_err(|err| format!("{}: {err}", dirs.code().display()))?;
         }
-        // An upgrade keeps what was approved before and asks only about what
-        // is new: re-approving the same permission every time trains the user
-        // to press yes.
-        let mut approved = existing
-            .map(|state| state.approved.clone())
-            .unwrap_or_default();
-        for permission in &manifest.permissions.dangerous {
-            if approve.contains(permission) && !approved.contains(permission) {
-                approved.push(*permission);
-            }
-        }
-        approved.retain(|permission| manifest.permissions.dangerous.contains(permission));
         let mut state = BundleState::new(&manifest.name, &manifest.version);
-        state.approved = approved;
+        state.approved = approved_for(manifest, existing, approve);
         state.source = existing
             .map(|state| state.source.clone())
             .unwrap_or_default();
@@ -628,20 +656,20 @@ impl ModuleLoader {
         manifest: &BundleManifest,
         dirs: &BundleDirs,
         bus: &crate::wasm::Bus,
-        previous_order: Option<usize>,
+        previous_orders: &std::collections::BTreeMap<String, usize>,
         approved: &[DangerousPermission],
-    ) -> Result<(usize, Vec<String>), String> {
-        let mut order = None;
+    ) -> Result<(std::collections::BTreeMap<String, usize>, Vec<String>), String> {
+        let mut orders = std::collections::BTreeMap::new();
         let mut warnings = Vec::new();
         for module in self.prepare_bundle(dirs, manifest, approved)? {
             let name = module.manifest().name;
             // An upgrade swaps in place: the replacement's `init` is the health
             // probe, and its failure keeps the old version serving. Any other
-            // mount takes its remembered position when it still has one.
+            // mount takes the position remembered for *this* module.
             let mounted_at = if bus.mounted_order(&name).is_some() {
                 bus.swap(&name, Arc::clone(&module)).await?;
                 bus.mounted_order(&name).unwrap_or(0)
-            } else if let Some(previous) = previous_order.filter(|_| order.is_none()) {
+            } else if let Some(previous) = previous_orders.get(&name).copied() {
                 match bus
                     .mount(Placement::At(previous), Arc::clone(&module))
                     .await
@@ -660,10 +688,12 @@ impl ModuleLoader {
             } else {
                 bus.mount(Placement::Fresh, module).await?
             };
-            order.get_or_insert(mounted_at);
+            orders.insert(name, mounted_at);
         }
-        let order = order.ok_or_else(|| format!("bundle `{}` mounted nothing", manifest.name))?;
-        Ok((order, warnings))
+        if orders.is_empty() {
+            return Err(format!("bundle `{}` mounted nothing", manifest.name));
+        }
+        Ok((orders, warnings))
     }
 
     fn report(
@@ -682,6 +712,51 @@ impl ModuleLoader {
             warnings,
         }
     }
+}
+
+/// Refuse an artifact whose manifest names files it does not carry. A bundle
+/// may declare modules for one target only — an optional kernel extension or a
+/// client-only helper is installed on both sides and simply mounts nothing
+/// where it has no matching module.
+fn check_artifact(manifest: &BundleManifest, unpacked: &Unpacked) -> Result<(), String> {
+    if manifest.modules.is_empty() {
+        return Err(format!(
+            "bundle `{}` declares no modules, so there is nothing to mount",
+            manifest.name
+        ));
+    }
+    for module in &manifest.modules {
+        let Some(wasm) = module.wasm.as_deref() else {
+            continue;
+        };
+        if !unpacked.files.contains_key(wasm) {
+            return Err(format!(
+                "bundle `{}` names `{wasm}` for module `{}`, which the zip does not carry",
+                manifest.name, module.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// An upgrade keeps what was approved before and asks only about what is new:
+/// re-approving the same permission every time trains the user to press yes.
+/// A permission the new manifest dropped is forgotten rather than carried.
+fn approved_for(
+    manifest: &BundleManifest,
+    existing: Option<&BundleState>,
+    approve: &[DangerousPermission],
+) -> Vec<DangerousPermission> {
+    let mut approved = existing
+        .map(|state| state.approved.clone())
+        .unwrap_or_default();
+    for permission in &manifest.permissions.dangerous {
+        if approve.contains(permission) && !approved.contains(permission) {
+            approved.push(*permission);
+        }
+    }
+    approved.retain(|permission| manifest.permissions.dangerous.contains(permission));
+    approved
 }
 
 fn names(permissions: &[DangerousPermission]) -> Vec<String> {
@@ -719,6 +794,37 @@ mod tests {
         );
         state.approved = declared.dangerous.clone();
         assert!(pending_permissions(&declared, &state.approved).is_empty());
+    }
+
+    #[test]
+    fn a_single_target_bundle_is_allowed_to_install() {
+        // An optional extension may be kernel-only or client-only. Installing
+        // it on the other side is fine — it simply mounts nothing there.
+        let mut manifest = BundleManifest::new("kernel-only", "0.1.0");
+        let mut module = crate::wasm::ModuleManifest::new("only-kernel");
+        module.wasm = Some("only.wasm".into());
+        manifest.modules.push(module);
+        let mut files = std::collections::BTreeMap::new();
+        files.insert("only.wasm".to_string(), vec![0, 97, 115, 109]);
+        check_artifact(
+            &manifest,
+            &Unpacked {
+                manifest: Vec::new(),
+                files,
+            },
+        )
+        .expect("a single-target bundle installs");
+
+        // The one refusal that remains: the manifest names a file the zip lacks.
+        let missing = Unpacked {
+            manifest: Vec::new(),
+            files: std::collections::BTreeMap::new(),
+        };
+        assert!(
+            check_artifact(&manifest, &missing)
+                .unwrap_err()
+                .contains("which the zip does not carry")
+        );
     }
 
     #[test]

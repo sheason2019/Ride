@@ -423,6 +423,7 @@ mod tests {
             approved: Vec::new(),
             pending,
             modules: vec![name.into()],
+            essential: false,
             order: 1,
             source: BundleSource::Binary,
             installed_at: "now".into(),

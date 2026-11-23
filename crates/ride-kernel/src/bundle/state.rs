@@ -56,11 +56,13 @@ pub struct BundleState {
     /// later without another install.
     #[serde(default)]
     pub approved: Vec<DangerousPermission>,
-    /// The onion position this bundle was mounted at. Kept across
-    /// disable/enable so re-enabling puts it back where it was rather than at
-    /// the end of the chain.
+    /// The onion position of each module this bundle mounted, keyed by module
+    /// name. Kept across disable/enable so re-enabling — and a restart that
+    /// mounts every bundle — puts each module back where it was rather than at
+    /// the end of the chain. One bundle can bring several modules, so a single
+    /// order cannot preserve their relative onion position.
     #[serde(default)]
-    pub order: usize,
+    pub module_orders: std::collections::BTreeMap<String, usize>,
     #[serde(default)]
     pub source: BundleSource,
     #[serde(default)]
@@ -79,7 +81,7 @@ impl BundleState {
             version: version.into(),
             enabled: false,
             approved: Vec::new(),
-            order: 0,
+            module_orders: std::collections::BTreeMap::new(),
             source: BundleSource::default(),
             installed_at: timestamp(),
             last_error: None,
@@ -152,7 +154,7 @@ mod tests {
         let mut state = BundleState::new("hello-bundle", "0.2.0");
         state.enabled = true;
         state.approved = vec![DangerousPermission::HostFs];
-        state.order = 7;
+        state.module_orders.insert("a-module".to_string(), 7);
         state.save(&path).expect("state saves");
         let read = BundleState::load(&path)
             .expect("state loads")
@@ -160,6 +162,25 @@ mod tests {
         assert_eq!(read, state);
         // The temporary file is gone: a rename, not a copy.
         assert!(!path.with_extension("json.tmp").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn module_orders_keep_each_module_position_across_a_restart() {
+        let dir = scratch("module-orders");
+        let path = dir.join("state.json");
+        let mut state = BundleState::new("multi", "0.1.0");
+        state.enabled = true;
+        state.module_orders.insert("first".to_string(), 3);
+        state.module_orders.insert("second".to_string(), 7);
+        state.save(&path).expect("state saves");
+        let read = BundleState::load(&path)
+            .expect("state loads")
+            .expect("state exists");
+        assert_eq!(read.module_orders.get("first"), Some(&3));
+        assert_eq!(read.module_orders.get("second"), Some(&7));
+        // The reported bundle order is the outermost of its modules.
+        assert_eq!(read.module_orders.values().copied().min(), Some(3));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

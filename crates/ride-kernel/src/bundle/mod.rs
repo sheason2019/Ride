@@ -63,6 +63,9 @@ pub struct BundleView {
     pub pending: Vec<DangerousPermission>,
     /// The module names the manifest declares.
     pub modules: Vec<String>,
+    /// Whether this bundle is part of the platform rather than an optional
+    /// add-on: shells use it to disable the stop/remove controls.
+    pub essential: bool,
     pub order: usize,
     pub source: BundleSource,
     pub installed_at: String,

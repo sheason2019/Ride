@@ -427,11 +427,25 @@ impl Bus {
         peer: &str,
         value: String,
     ) -> Result<HashMap<String, Vec<u8>>, String> {
+        self.deliver_with(channel, peer, value, None).await
+    }
+
+    /// `deliver` with an optional raw byte value carried alongside the frame.
+    async fn deliver_with(
+        &self,
+        channel: &str,
+        peer: &str,
+        value: String,
+        bytes: Option<Vec<u8>>,
+    ) -> Result<HashMap<String, Vec<u8>>, String> {
         let chain = self.network.open();
         self.network
             .set(chain, CHAIN_PEER.to_string(), peer.as_bytes().to_vec());
         self.network
             .set(chain, CHAIN_FRAME.to_string(), value.into_bytes());
+        if let Some(bytes) = bytes {
+            self.network.set(chain, CHAIN_BYTES.to_string(), bytes);
+        }
         let out = match self.open_network(chain, channel) {
             Ok(()) => self.run_network(chain, 0).await,
             Err(err) => Err(err),
@@ -492,10 +506,28 @@ impl Bus {
         Req: serde::Serialize,
         Resp: serde::de::DeserializeOwned,
     {
+        self.slice_call_with_bytes(channel, req, None)
+            .await
+            .map(|(response, _)| response)
+    }
+
+    /// `slice_call` with a raw byte channel alongside the JSON frame. Used for
+    /// zip/blobs that must not be written through a temp file in the host's
+    /// filesystem just to cross the guest boundary.
+    pub async fn slice_call_with_bytes<Req, Resp>(
+        &self,
+        channel: &str,
+        req: &Req,
+        bytes: Option<Vec<u8>>,
+    ) -> Result<(Resp, Option<Vec<u8>>), BusError>
+    where
+        Req: serde::Serialize,
+        Resp: serde::de::DeserializeOwned,
+    {
         let frame = serde_json::to_vec(req).map_err(|e| BusError::internal(e.to_string()))?;
         let frame = String::from_utf8(frame).map_err(|e| BusError::internal(e.to_string()))?;
-        let kv = self
-            .deliver(channel, "peer", frame)
+        let mut kv = self
+            .deliver_with(channel, "peer", frame, bytes)
             .await
             .map_err(BusError::internal)?;
         if let Some(err) = kv.get("error") {
@@ -504,15 +536,32 @@ impl Bus {
             return Err(decoded);
         }
         let raw = kv
-            .get("response")
+            .remove("response")
             .ok_or_else(|| BusError::internal(format!("channel `{channel}` wrote no response")))?;
-        serde_json::from_slice(raw).map_err(|e| BusError::internal(e.to_string()))
+        let response =
+            serde_json::from_slice(&raw).map_err(|e| BusError::internal(e.to_string()))?;
+        Ok((response, kv.remove(CHAIN_BYTES)))
     }
 
     /// What a chain holds under `key`: how a native listener reads the bytes a
     /// guest wrote before entering it.
     pub fn chain_value(&self, chain: u64, key: &str) -> Option<Vec<u8>> {
         self.network.get(chain, key)
+    }
+
+    /// Whether an optional emit has nobody listening: the host completes it as
+    /// a no-op instead of reporting "no listener declares channel".
+    pub(crate) fn optional_has_no_listener(
+        &self,
+        chain_id: u64,
+        channel: &str,
+        reaches_draining: bool,
+    ) -> Result<bool, String> {
+        Ok(self.chain_value(chain_id, CHAIN_OPTIONAL).is_some()
+            && self
+                .network_steps(channel, reaches_draining)
+                .map_err(|err| err.message)?
+                .is_empty())
     }
 
     /// Write a value into a live chain. A native listener uses this to hand a

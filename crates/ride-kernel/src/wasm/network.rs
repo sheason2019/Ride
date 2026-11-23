@@ -60,6 +60,13 @@ pub const CHAIN_CALLBACK: &str = "callback";
 /// rather than starting one.
 pub const CHAIN_CONTINUE: &str = "continue";
 
+/// The mark an emitter writes when its channel is an optional hook: with no
+/// listener the emit is a no-op rather than a "no listener" error.
+pub const CHAIN_OPTIONAL: &str = "optional";
+/// The chain value that carries raw bytes alongside a JSON slice frame — the
+/// in-memory replacement for a temp file on the host.
+pub const CHAIN_BYTES: &str = "bytes";
+
 /// The channel only the host's own socket transport listens on, so a guest
 /// emit reaches a wire and nothing else.
 pub const EGRESS_CHANNEL: &str = "egress";

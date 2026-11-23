@@ -466,8 +466,15 @@ impl<T: 'static + Send> bindings::ride::kernel::ride_network_host::HostWithStore
                 // A request walks the chain. `continue` only decides
                 // whether the instances still draining are among the
                 // steps, so the answer can come back from the one that
-                // still holds the conversation.
-                bus.open_network_steps(chain_id, &channel, route.reaches_draining())?;
+                // still holds the conversation. An optional hook with no
+                // listener is a no-op: an extension point nobody subscribed
+                // to must not break its caller.
+                let reaches_draining = route.reaches_draining();
+                if bus.optional_has_no_listener(chain_id, &channel, reaches_draining)? {
+                    bus.network.retire(chain_id);
+                    return Ok(());
+                }
+                bus.open_network_steps(chain_id, &channel, reaches_draining)?;
                 let out = bus.run_network(chain_id, 0).await;
                 bus.network.retire(chain_id);
                 out

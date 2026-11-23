@@ -95,6 +95,7 @@ mod tests {
             approved: Vec::new(),
             pending: Vec::new(),
             modules: vec!["hello-bundle".into()],
+            essential: false,
             order: 1,
             source: BundleSource::Binary,
             installed_at: "now".into(),

@@ -126,6 +126,11 @@ pub struct BundleManifest {
     pub protocol: String,
     #[serde(default)]
     pub permissions: BundlePermissions,
+    /// An essential bundle is part of the platform itself: shells must keep it
+    /// running and cannot disable or remove it. Optional bundles default to
+    /// `false`, so existing manifests need no change.
+    #[serde(default)]
+    pub essential: bool,
     #[serde(default)]
     pub modules: Vec<ModuleManifest>,
 }
@@ -137,6 +142,7 @@ impl BundleManifest {
             version: version.into(),
             protocol: PROTOCOL_VERSION.to_string(),
             permissions: BundlePermissions::default(),
+            essential: false,
             modules: Vec::new(),
         }
     }
