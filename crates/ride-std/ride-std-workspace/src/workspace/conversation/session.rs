@@ -26,6 +26,12 @@ pub(crate) struct Session {
     status: LiveStatus,
     /// Usage of the turn in flight, not yet in history; cleared on settle.
     writing: LiveContext,
+    /// A compaction is under way, either queued or already driving: keeps a
+    /// document's `Compacting` state from re-queuing itself on every write.
+    compacting: bool,
+    /// How many compactions a single overflowing turn has already needed: the
+    /// circuit breaker over a turn that cannot fit even after being folded.
+    overflow_compactions: u8,
 }
 
 impl Session {
@@ -37,6 +43,8 @@ impl Session {
             run: None,
             status,
             writing,
+            compacting: false,
+            overflow_compactions: 0,
         }
     }
 
@@ -232,6 +240,10 @@ impl Session {
         if self.queue.iter().any(|queued| queued.id == id) {
             return Ok(id);
         }
+        // A fresh word starts a fresh budget of overflow compactions.
+        if matches!(ask, Ask::Prompt(..)) {
+            self.overflow_compactions = 0;
+        }
         self.queue.push_back(Queued {
             id,
             ask,
@@ -264,6 +276,37 @@ impl Session {
         !self.queue.is_empty()
     }
 
+    /// A compaction is pending if one is queued or one is already driving.
+    pub(crate) fn has_compaction_pending(&self) -> bool {
+        self.compacting
+            || self
+                .queue
+                .iter()
+                .any(|queued| matches!(queued.ask, Ask::Compaction))
+    }
+
+    pub(crate) fn set_compacting(&mut self, active: bool) {
+        self.compacting = active;
+        if active {
+            *self.status.lock().unwrap_or_else(|e| e.into_inner()) =
+                crate::workspace::engine::Status::Compacting;
+        }
+    }
+
+    pub(crate) fn note_overflow_compaction(&mut self) -> u8 {
+        self.overflow_compactions = self.overflow_compactions.saturating_add(1);
+        self.overflow_compactions
+    }
+
+    pub(crate) fn reset_overflow_compactions(&mut self) {
+        self.overflow_compactions = 0;
+    }
+
+    /// The tail was itself too big on the last fold: fold the whole context.
+    pub(crate) fn overflow_needs_whole_fold(&self) -> bool {
+        self.overflow_compactions >= 2
+    }
+
     pub(crate) fn set_run(&mut self, id: Option<String>) {
         // The retiring instance waits on this live status, not the document:
         // a completed/cancelled/detached turn must release it so a swap can
@@ -275,6 +318,7 @@ impl Session {
         };
         self.run = id;
         if next == crate::workspace::engine::Status::Idle {
+            self.compacting = false;
             *self.writing.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
         *self.status.lock().unwrap_or_else(|e| e.into_inner()) = next;
@@ -295,6 +339,7 @@ impl Session {
     pub(crate) fn close(&mut self) {
         self.closed = true;
         self.run = None;
+        self.compacting = false;
         *self.status.lock().unwrap_or_else(|e| e.into_inner()) =
             crate::workspace::engine::Status::Idle;
         *self.writing.lock().unwrap_or_else(|e| e.into_inner()) = None;

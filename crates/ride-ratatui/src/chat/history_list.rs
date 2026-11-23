@@ -3,20 +3,24 @@ use std::sync::Arc;
 
 use crate::chat::compact_summary;
 use crate::chat::help_card::{self, HelpCard};
+use crate::chat::rendered_row::{HeaderSets, RenderedRow, push_rendered};
 use crate::chat::thinking_block;
 use crate::chat::tool_card::ToolView;
 use crate::chat::user_prompt;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ride_std_types::ReplicaHandle;
 use ride_std_types::view::{
     ChatPart, ContentPart, NoticePart, PromptRole, PromptStatus, PromptView, ToolStatus,
 };
+use ride_std_types::{PromptLoad, ReplicaHandle};
 
 use crate::text::{CONTENT_PAD, LEAD, blank_line, body_width, lead_span, with_lead, wrapped};
 use crate::theme::{BG, ERROR_FG, MD_NORMAL, MUTED_FG, TEXT_FG, TOOL_FG};
 
 const MSG_GAP: usize = 1;
+
+/// Uncached rows a frame may ask for before waiting for `prompt_ready`.
+const MAX_PENDING_PER_FRAME: usize = 24;
 
 /// The row of the help card the client shows on its own.
 /// The help card's key in the row order: a place no record can hold.
@@ -27,28 +31,6 @@ pub(crate) const HELP_ROW: usize = usize::MAX - 1;
 pub struct Rows<'a> {
     pub replica: Option<&'a ReplicaHandle>,
     pub help: Option<&'a HelpCard>,
-}
-
-#[derive(Clone, Default)]
-struct RenderedRow {
-    lines: Arc<[Line<'static>]>,
-    /// Each thinking header's line offset and content block index.
-    thinking_headers: Arc<[(usize, usize)]>,
-    /// Each tool header's line offset and content block index.
-    tool_headers: Arc<[(usize, usize)]>,
-    /// Each report header's line offset and content block index.
-    report_headers: Arc<[(usize, usize)]>,
-}
-
-impl From<Vec<Line<'static>>> for RenderedRow {
-    fn from(lines: Vec<Line<'static>>) -> Self {
-        Self {
-            lines: lines.into(),
-            thinking_headers: Arc::default(),
-            tool_headers: Arc::default(),
-            report_headers: Arc::default(),
-        }
-    }
 }
 
 /// One rendered block of a row, keyed by what it was drawn from: a part
@@ -370,13 +352,14 @@ impl HistoryList {
             let target_tail_lines = viewport_height
                 .saturating_add(16)
                 .saturating_add(self.extra_above);
+            let mut pending = 0usize;
 
             if self.first_loaded == total {
                 let mut gathered = 0usize;
                 let mut idx = total;
-                while idx > 0 && gathered < target_tail_lines {
+                while idx > 0 && gathered < target_tail_lines && pending < MAX_PENDING_PER_FRAME {
                     idx -= 1;
-                    let lines = ensure_slot_rendered(
+                    let (lines, waiting) = ensure_slot_rendered(
                         &mut self.slots,
                         replica,
                         idx,
@@ -385,6 +368,7 @@ impl HistoryList {
                         &folds,
                         clocks_only,
                     );
+                    pending += usize::from(waiting);
                     if lines > 0 {
                         gathered += lines + gap;
                     }
@@ -394,8 +378,10 @@ impl HistoryList {
                 // Refresh any unsettled or newly appended slots in `first_loaded..total`,
                 // and re-render any slot in `first_loaded..total` whose `rendered` was
                 // cleared (e.g. by resize or fold toggle).
-                for idx in self.first_loaded..total {
-                    ensure_slot_rendered(
+                // Nearest the tail first: if the budget runs out, the rows a
+                // reader is looking at are the ones already on screen.
+                for idx in (self.first_loaded..total).rev() {
+                    let (_, waiting) = ensure_slot_rendered(
                         &mut self.slots,
                         replica,
                         idx,
@@ -404,6 +390,10 @@ impl HistoryList {
                         &folds,
                         clocks_only,
                     );
+                    pending += usize::from(waiting);
+                    if pending >= MAX_PENDING_PER_FRAME {
+                        break;
+                    }
                 }
             }
 
@@ -433,10 +423,13 @@ impl HistoryList {
                 extra = extra.max(min_window - current_window_lines);
             }
 
-            while self.first_loaded > 0 && (need_anchor || extra > 0) {
+            while self.first_loaded > 0
+                && (need_anchor || extra > 0)
+                && pending < MAX_PENDING_PER_FRAME
+            {
                 self.first_loaded -= 1;
                 let idx = self.first_loaded;
-                let lines = ensure_slot_rendered(
+                let (lines, waiting) = ensure_slot_rendered(
                     &mut self.slots,
                     replica,
                     idx,
@@ -445,6 +438,7 @@ impl HistoryList {
                     &folds,
                     clocks_only,
                 );
+                pending += usize::from(waiting);
                 if let Some(Some(slot)) = self.slots.get(idx)
                     && slot.is_row()
                 {
@@ -607,7 +601,7 @@ fn ensure_slot_rendered(
     width: usize,
     folds: &Folds<'_>,
     clocks_only: bool,
-) -> usize {
+) -> (usize, bool) {
     let last = index + 1 == total;
     // The row below this one only drags it back to the client when it has
     // not been decoded yet: a decoded neighbour — settled or streaming on
@@ -619,29 +613,34 @@ fn ensure_slot_rendered(
         Some(slot) => !slot.is_settled() || last || slot.was_last != last || next_undecoded,
     };
     if need_decode {
-        let view = replica.prompt_at(index);
-        match &mut slots[index] {
-            Some(held) => {
-                if held.view != view {
-                    held.view = view;
-                    held.rendered = None;
-                }
+        let view = match replica.try_prompt_at(index) {
+            PromptLoad::Ready(view) => view,
+            PromptLoad::Pending => {
+                return (
+                    slots[index]
+                        .as_ref()
+                        .and_then(|slot| slot.rendered.as_ref())
+                        .map_or(0, |rendered| rendered.lines.len()),
+                    true,
+                );
             }
-            None => {
-                slots[index] = Some(PlaceSlot {
-                    view,
-                    was_last: last,
-                    rendered: None,
-                    parts: Vec::new(),
-                });
-            }
+        };
+        let held = slots[index].get_or_insert_with(|| PlaceSlot {
+            view: view.clone(),
+            was_last: last,
+            rendered: None,
+            parts: Vec::new(),
+        });
+        if held.view != view {
+            held.view = view;
+            held.rendered = None;
         }
     }
     let Some(slot) = slots[index].as_mut() else {
-        return 0;
+        return (0, false);
     };
     let Some(row) = slot.view.as_ref() else {
-        return 0;
+        return (0, false);
     };
     if slot.rendered.is_none() || slot.was_last != last {
         let prompt = (row.role == PromptRole::User).then(|| {
@@ -665,44 +664,7 @@ fn ensure_slot_rendered(
         slot.rendered = Some(rendered);
         slot.was_last = last;
     }
-    slot.rendered.as_ref().map_or(0, |r| r.lines.len())
-}
-
-/// The three families of fold headers a rebuild gathers, keyed by absolute
-/// line, row and block. Bundled so `push_rendered` need not thread three
-/// near-identical vectors through its arguments.
-struct HeaderSets<'a> {
-    thinking: &'a mut Vec<(usize, usize, usize)>,
-    tool: &'a mut Vec<(usize, usize, usize)>,
-    report: &'a mut Vec<(usize, usize, usize)>,
-}
-
-fn push_rendered(
-    ordered: &mut Vec<(usize, std::ops::Range<usize>, RenderedRow)>,
-    total_lines: &mut usize,
-    headers: &mut HeaderSets<'_>,
-    key: usize,
-    rendered: RenderedRow,
-    gap: usize,
-) {
-    if rendered.lines.is_empty() {
-        return;
-    }
-    let start = *total_lines;
-    let end = start + rendered.lines.len() + gap;
-    for (out, local) in [
-        (&mut headers.thinking, &rendered.thinking_headers),
-        (&mut headers.tool, &rendered.tool_headers),
-        (&mut headers.report, &rendered.report_headers),
-    ] {
-        out.extend(
-            local
-                .iter()
-                .map(|&(line, block)| (start + line, key, block)),
-        );
-    }
-    ordered.push((key, start..end, rendered));
-    *total_lines = end;
+    (slot.rendered.as_ref().map_or(0, |r| r.lines.len()), false)
 }
 
 /// Which of a row's blocks are unfolded, as this list decided them.

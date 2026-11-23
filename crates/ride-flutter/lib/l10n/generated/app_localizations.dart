@@ -2341,6 +2341,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{name} is installed'**
   String bundleInstalledNotice(String name);
+
+  /// No description provided for @compactingContext.
+  ///
+  /// In en, this message translates to:
+  /// **'Compacting context…'**
+  String get compactingContext;
 }
 
 class _AppLocalizationsDelegate

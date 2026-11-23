@@ -6,7 +6,7 @@
 use futures::FutureExt;
 use ride_std_core::channel::{AgentRunEvent, AgentRunOutcome, AgentRunRequest};
 use ride_std_core::frame::CancelReason;
-use ride_std_core::types::{BusError, ContentBlock, ModelConfig, PromptDelta, ToolCall, Usage};
+use ride_std_core::types::{BusError, ContentBlock, PromptDelta, ToolCall, Usage};
 use tokio::sync::watch;
 
 /// One bare JSON event frame onto the caller's sink, marked `CALLBACK`. The
@@ -48,7 +48,6 @@ async fn run_inner(
         model,
         mut messages,
         tools,
-        context_window,
         vision,
         tool_output_sink,
         ..
@@ -90,8 +89,15 @@ async fn run_inner(
                     let delta = match item {
                 Ok(delta) => delta,
                 Err(err) => {
+                    let msg = err.to_string();
+                    if !started && is_context_overflow(&msg) {
+                        return AgentRunOutcome::NeedsCompaction {
+                            usage: total_usage,
+                            answer_due: true,
+                        };
+                    }
                     return AgentRunOutcome::Failed {
-                        error: BusError::internal(err.to_string()),
+                        error: BusError::internal(msg),
                     };
                 }
             };
@@ -175,8 +181,7 @@ async fn run_inner(
                 }
             }
         }
-        let round_usage = usage;
-        total_usage.merge(round_usage);
+        total_usage.merge(usage);
 
         if started
             && let Err(err) = emit(
@@ -197,14 +202,6 @@ async fn run_inner(
         }
 
         if calls.is_empty() {
-            // A pure answer can also fill the window: hand it back for a
-            // compaction before the turn ends, the way a tool round does.
-            if window_full(context_window, &model, &round_usage) {
-                return AgentRunOutcome::NeedsCompaction {
-                    usage: total_usage,
-                    answer_due: false,
-                };
-            }
             return AgentRunOutcome::Completed { usage: total_usage };
         }
 
@@ -264,29 +261,31 @@ async fn run_inner(
             results.push(ContentBlock::ToolResult(result));
         }
 
-        // A full window hands the turn back for a compaction before another
-        // round the model could not fit into.
-        if window_full(context_window, &model, &round_usage) {
-            return AgentRunOutcome::NeedsCompaction {
-                usage: total_usage,
-                answer_due: true,
-            };
-        }
-
         // The next round reads its own answer and the tool results it owes.
         messages.push(Prompt::new(Role::Assistant, answer));
         messages.push(Prompt::new(Role::ToolResult, results));
     }
 }
 
-/// Whether a round used enough of the window that another would be refused.
-fn window_full(context_window: Option<u32>, model: &ModelConfig, usage: &Usage) -> bool {
-    context_window.is_some_and(|window| {
-        let room = window.saturating_sub(window * 15 / 100);
-        usage
-            .prompt_tokens()
-            .is_some_and(|tokens| tokens + model.max_output_tokens >= room)
-    })
+/// Whether a provider error says the prompt exceeded the model's context
+/// window. Deliberately narrow: rate and throughput limits are not overflows.
+pub(crate) fn is_context_overflow(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    const PATTERNS: &[&str] = &[
+        "context_length_exceeded",
+        "context window",
+        "context length",
+        "maximum context length",
+        "prompt is too long",
+        "input is too long",
+        "input tokens exceed",
+        "token count exceeds",
+        "exceeds the maximum number of tokens",
+        "too many tokens",
+        "request too large",
+        "max_tokens_exceeded",
+    ];
+    PATTERNS.iter().any(|p| lower.contains(p))
 }
 
 /// Map a cancel reason to the outcome the workspace acts on.
@@ -322,5 +321,35 @@ fn fold_times(
         ThinkingChange::Ended
     } else {
         ThinkingChange::None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_context_overflow;
+
+    #[test]
+    fn provider_overflow_errors_are_recognised() {
+        for message in [
+            "This model's maximum context length is 128000 tokens",
+            "context_length_exceeded",
+            "prompt is too long: 210000 tokens > 200000 maximum",
+            "The input token count exceeds the maximum number of tokens allowed",
+            "Range of input length should be [1, 131072], input is too long",
+        ] {
+            assert!(is_context_overflow(message), "overflow: {message}");
+        }
+    }
+
+    #[test]
+    fn other_provider_errors_are_not_overflows() {
+        for message in [
+            "rate_limit_exceeded",
+            "HTTP 429: Too Many Requests",
+            "invalid_api_key",
+            "connection reset",
+        ] {
+            assert!(!is_context_overflow(message), "not overflow: {message}");
+        }
     }
 }

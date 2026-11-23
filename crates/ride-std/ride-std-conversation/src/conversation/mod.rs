@@ -232,6 +232,7 @@ impl Conversation {
     }
 
     pub fn snapshot(&self) -> Result<Vec<u8>, RideError> {
+        self.doc.compact_change_store();
         self.doc
             .export(ExportMode::Snapshot)
             .map_err(|err| RideError::Corrupt(format!("conversation export: {err}")))
@@ -243,7 +244,14 @@ impl Conversation {
 
     pub fn subscribe_state(&self, wake: impl Fn() + Send + Sync + 'static) -> Subscription {
         let state = self.doc.get_map(STATE);
-        self.doc.subscribe(&state.id(), Arc::new(move |_| wake()))
+        self.doc.subscribe(
+            &state.id(),
+            Arc::new(move |event| {
+                if event.triggered_by.is_import() {
+                    wake();
+                }
+            }),
+        )
     }
 
     pub fn version_now(&self) -> loro::VersionVector {
@@ -328,4 +336,46 @@ pub fn persona_of(doc: &LoroDoc) -> Option<ride_std_core::persona::PersonaState>
         return None;
     }
     serde_json::from_value(serde_json::Value::from(map.get_deep_value())).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ride_std_core::engine::Status;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn counted() -> (Arc<AtomicUsize>, Arc<AtomicUsize>) {
+        let counter = Arc::new(AtomicUsize::new(0));
+        (counter.clone(), counter)
+    }
+
+    #[test]
+    fn a_local_state_write_does_not_wake() {
+        let conv = Conversation::from_records(&[]).expect("a conversation");
+        let (seen, count) = counted();
+        let _sub = conv.subscribe_state(move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+        });
+
+        conv.set_state(&Status::Compacting).expect("a local write");
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn an_imported_state_write_wakes() {
+        let conv = Conversation::from_records(&[]).expect("a conversation");
+        let other = Conversation::from_records(&[]).expect("another conversation");
+        let (seen, count) = counted();
+        let _sub = conv.subscribe_state(move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+        });
+
+        other
+            .set_state(&Status::Compacting)
+            .expect("a write on the other side");
+        for update in other.updates_since(&loro::VersionVector::new()) {
+            conv.apply(&update).expect("the update lands");
+        }
+        assert!(count.load(Ordering::SeqCst) >= 1);
+    }
 }

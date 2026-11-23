@@ -9,6 +9,17 @@ use crate::client::block_on_here;
 use crate::std_bindings::{ChatAction, ChatContext, ChatOutput, PromptQuery};
 use crate::view::{ChatPart, PromptStatus, PromptView, ToolStatus};
 use ride_kernel::Bus;
+use ride_kernel::wasm::wasm_executor;
+
+/// Non-blocking result of reading one projected row from a replica.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PromptLoad {
+    /// Cached row (or `None` if the row was absorbed into a previous turn).
+    Ready(Option<PromptView>),
+    /// Cache miss: an asynchronous fetch is in flight and will notify
+    /// `KernelClient::prompt_ready` when cached.
+    Pending,
+}
 
 /// The per-agent row caches a live replica reads, shared with the watch task.
 pub(crate) type PromptCaches = Arc<Mutex<HashMap<String, Arc<Mutex<PromptCache>>>>>;
@@ -22,6 +33,8 @@ pub(crate) struct PromptCache {
     slots: Vec<Option<Option<PromptView>>>,
     /// Rows this cache holds that a running turn can still move.
     live: BTreeSet<usize>,
+    /// Rows whose non-blocking fetch is already in flight.
+    in_flight: BTreeSet<(u64, usize)>,
 }
 
 impl PromptCache {
@@ -46,6 +59,7 @@ impl PromptCache {
             self.doc_id = Some(doc_id);
             self.slots.clear();
             self.live.clear();
+            self.in_flight.clear();
         }
         if self.slots.len() <= index {
             self.slots.resize(index + 1, None);
@@ -68,6 +82,7 @@ impl PromptCache {
             self.doc_id = Some(doc_id);
             self.slots = vec![None; row_count];
             self.live.clear();
+            self.in_flight.clear();
             return;
         }
         // A growing conversation appends at the tail: the old last row may
@@ -139,6 +154,46 @@ pub(crate) fn read_prompt(
             .put(doc_id, index, view.clone());
     }
     view
+}
+
+/// The non-blocking counterpart of `read_prompt`: a cached row comes back at
+/// once, and a miss schedules the fetch on the wasm executor and wakes the
+/// caller through `ready` once the row is cached.
+pub(crate) fn try_read_prompt(
+    bus: &Bus,
+    cache: &Arc<Mutex<PromptCache>>,
+    ready: &tokio::sync::watch::Sender<u64>,
+    doc_id: u64,
+    agent_id: &str,
+    index: usize,
+) -> PromptLoad {
+    let should_spawn = {
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = guard.get(doc_id, index) {
+            return PromptLoad::Ready(hit);
+        }
+        guard.in_flight.insert((doc_id, index))
+    };
+    if should_spawn {
+        let bus = bus.clone();
+        let cache = cache.clone();
+        let ready = ready.clone();
+        let agent_id = agent_id.to_string();
+        drop(wasm_executor().spawn(async move {
+            let view = fetch_prompt_async(&bus, &agent_id, index).await;
+            {
+                let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+                guard.in_flight.remove(&(doc_id, index));
+                // A new document may have taken this cache while the fetch was
+                // away: do not let the old answer land in its slots.
+                if guard.doc_id == Some(doc_id) || guard.doc_id.is_none() {
+                    guard.put(doc_id, index, view);
+                }
+            }
+            ready.send_modify(|n| *n = n.wrapping_add(1));
+        }));
+    }
+    PromptLoad::Pending
 }
 
 /// The row at `index`, asked of `ride_std.wasm` asynchronously: what the

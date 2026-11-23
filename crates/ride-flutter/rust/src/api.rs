@@ -404,14 +404,14 @@ impl Gui {
         match held.as_ref() {
             Some(replica) => json!({
                 "inbox": inbox_json(replica.inbox()),
-                "busy": replica.is_busy(),
+                "busy": replica.is_busy(), "state_label": replica.state_label(),
                 "started": replica.started(),
                 "menu": menu,
             })
             .to_string(),
             None => json!({
                 "inbox": [],
-                "busy": false,
+                "busy": false, "state_label": serde_json::Value::Null,
                 "started": false,
                 "menu": menu,
             })

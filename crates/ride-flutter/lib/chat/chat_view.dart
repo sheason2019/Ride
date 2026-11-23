@@ -349,6 +349,7 @@ class _ChatViewState extends State<ChatView>
     final avatar = '${record['avatar'] ?? ''}'.trim();
     final parent = '${record['parent_id'] ?? ''}'.trim();
     final busy = ride.busyOf(selected);
+    final compacting = ride.compactingOf(selected);
     // A message waiting in the inbox counts as a start: it already left,
     // its row in the chat only a confirmation away.
     final started = ride.started || ride.inbox.isNotEmpty;
@@ -381,12 +382,24 @@ class _ChatViewState extends State<ChatView>
                 ),
                 const SizedBox(width: 6),
               ],
-              if (busy)
+              if (busy) ...[
                 const SizedBox(
                   width: 13,
                   height: 13,
                   child: ProgressRing(strokeWidth: 2),
                 ),
+                if (compacting) ...[
+                  const SizedBox(width: 6),
+                  Text(
+                    context.l10n.compactingContext,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color:
+                          FluentTheme.of(context).resources.textFillColorSecondary,
+                    ),
+                  ),
+                ],
+              ],
               const SizedBox(width: 8),
               Expanded(
                 child: Text(

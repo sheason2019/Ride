@@ -2,6 +2,7 @@ pub mod chat_scroll;
 pub mod compact_summary;
 pub mod help_card;
 pub mod history_list;
+pub mod rendered_row;
 pub mod thinking_block;
 pub mod tool_card;
 pub mod user_prompt;

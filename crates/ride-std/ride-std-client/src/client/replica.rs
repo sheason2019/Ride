@@ -19,6 +19,19 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
+/// The status name a live stamp carries: unlike `is_busy`, it tells an answer
+/// from a compaction of the same conversation.
+fn status_tag(status: &ride_std_core::engine::Status) -> &'static str {
+    use ride_std_core::engine::Status;
+    match status {
+        Status::Idle => "idle",
+        Status::Answering => "answering",
+        Status::Compacting => "compacting",
+        Status::Interrupted => "interrupted",
+        Status::Failed(_) => "failed",
+    }
+}
+
 /// One agent's conversation as the daemon has it, as this process holds it:
 /// the same Loro document, kept up to date by the versions the stream names,
 /// and read for the rows a screen shows.
@@ -77,7 +90,7 @@ impl Replica {
             "{}|{}|{}|",
             self.view.inbox_count(),
             self.row_len(),
-            self.status().is_busy()
+            status_tag(&self.status())
         );
         stamp
     }
@@ -933,4 +946,25 @@ impl Prompts {
 pub fn history_of(records: &[prompts::Model]) -> Replica {
     let view = ride_std_conversation::Conversation::from_records(records).expect("a conversation");
     Replica::from_view(view).expect("a copy")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ride_std_core::engine::Status;
+
+    #[test]
+    fn answering_and_compacting_stamp_differently() {
+        let replica = history_of(&[]);
+        replica
+            .view()
+            .set_state(&Status::Answering)
+            .expect("answering");
+        let answering = replica.live_stamp();
+        replica
+            .view()
+            .set_state(&Status::Compacting)
+            .expect("compacting");
+        assert_ne!(answering, replica.live_stamp());
+    }
 }

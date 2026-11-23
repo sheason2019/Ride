@@ -1237,4 +1237,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String bundleInstalledNotice(String name) {
     return '$name 已安装';
   }
+
+  @override
+  String get compactingContext => '正在压缩上下文…';
 }

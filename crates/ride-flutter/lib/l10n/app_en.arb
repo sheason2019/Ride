@@ -741,5 +741,6 @@
         "type": "String"
       }
     }
-  }
+  },
+  "compactingContext": "Compacting context…"
 }

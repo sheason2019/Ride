@@ -38,7 +38,16 @@ async fn compact_inner(
         instr_tokens: estimate_text_tokens(&request.instructions) + 8,
     };
     if fits_fast_path(&budget, &request.tools, &history) {
-        return fast_path(&request, system, history, cancel).await;
+        let outcome = fast_path(&request, system.clone(), history.clone(), cancel).await;
+        // The configured window can be larger than the model really has: a
+        // one-pass fold that reports an overflow falls back to the folded path
+        // instead of failing the whole turn.
+        if let AgentCompactOutcome::Failed { ref error } = outcome
+            && crate::runner::is_context_overflow(&error.message)
+        {
+            return overflow_path(&request, system, &mut history, &budget, cancel).await;
+        }
+        return outcome;
     }
     overflow_path(&request, system, &mut history, &budget, cancel).await
 }
@@ -75,10 +84,20 @@ async fn overflow_path(
         history.truncate(count);
     }
     strip_heavy(history);
-    let single_budget = budget.single().max(1024);
-    prune_tool_results(history, single_budget);
-    let pieces = pack(group_prompts(history), single_budget);
-    fold_pieces(request, &system, pieces, cancel).await
+    let mut single_budget = budget.single().max(1024);
+    const MAX_OVERFLOW_ATTEMPTS: usize = 3;
+    for attempt in 0..MAX_OVERFLOW_ATTEMPTS {
+        prune_tool_results(history, single_budget);
+        let pieces = pack(group_prompts(history), single_budget);
+        let outcome = fold_pieces(request, &system, pieces, cancel).await;
+        let overflow = matches!(&outcome, AgentCompactOutcome::Failed { error }
+            if crate::runner::is_context_overflow(&error.message));
+        if !overflow || attempt + 1 == MAX_OVERFLOW_ATTEMPTS || single_budget <= 1024 {
+            return outcome;
+        }
+        single_budget = (single_budget / 2).max(1024);
+    }
+    failed("there was no history to compact")
 }
 
 async fn fold_pieces(

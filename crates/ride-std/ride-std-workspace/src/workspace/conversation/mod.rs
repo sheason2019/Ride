@@ -595,14 +595,23 @@ fn wanted(
                     }
                 }
                 Status::Compacting => {
-                    let _ = history.set_state(&Status::Answering);
                     let item = Uuid::now_v7();
-                    let queued = session
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .enqueue(Ask::Compaction, Some(item), true)
-                        .is_ok();
+                    let (queued, already_running) = {
+                        let mut s = session.lock().unwrap_or_else(|e| e.into_inner());
+                        if s.has_compaction_pending() {
+                            return;
+                        }
+                        let running = s.running();
+                        let ok = s.enqueue(Ask::Compaction, Some(item), true).is_ok();
+                        (ok, running)
+                    };
                     if queued {
+                        if already_running {
+                            // A turn is still writing: put the document back
+                            // to Answering and let that turn carry on before
+                            // the compaction takes over.
+                            let _ = history.set_state(&Status::Answering);
+                        }
                         drive::spawn_drive(
                             session.clone(),
                             configure.clone(),

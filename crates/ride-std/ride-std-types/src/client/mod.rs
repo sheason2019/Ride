@@ -51,6 +51,7 @@ mod slash;
 mod view;
 
 pub use format::{MAX_MEDIA_BYTES, image_type, is_busy, state_label, time_label};
+pub use prompt::PromptLoad;
 use replica::conversation_replica;
 pub use replica::{ConversationMove, ReplicaHandle};
 pub use slash::{ClientMeta, ReloadOutcome, SlashAnswer};
@@ -182,6 +183,12 @@ struct ClientInner {
     history: watch::Receiver<Option<ReplicaHandle>>,
     /// One row cache per agent, shared by every handle of its conversation.
     prompt_caches: PromptCaches,
+    /// Bumped whenever a background row fetch lands in a prompt cache.
+    prompt_ready: tokio::sync::watch::Sender<u64>,
+    /// The newest conversation the screens asked for: `None` means no request
+    /// yet, `Some(None)` means unselect. One consumer applies it in order,
+    /// folding the switches queued while the Wasm actor was busy.
+    selection: watch::Sender<Option<Option<String>>>,
     moves: Mutex<Option<mpsc::UnboundedReceiver<ConversationMove>>>,
     _watch_abort: AbortGuard,
 }
@@ -212,6 +219,11 @@ pub struct KernelClient {
 }
 
 impl KernelClient {
+    /// A receiver woken whenever a row fetched in the background is cached.
+    pub fn prompt_ready(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.inner.prompt_ready.subscribe()
+    }
+
     /// Connects to `url`, or discovers this machine's running daemon (falling
     /// back to `http://127.0.0.1:17433`).
     pub fn connect(url: Option<String>) -> Self {
@@ -276,8 +288,11 @@ impl KernelClient {
         let (errors_tx, errors) = watch::channel(None);
         let (history_tx, history) = watch::channel(None);
         let (moves_tx, moves_rx) = mpsc::unbounded_channel();
+        let (prompt_tx, _) = watch::channel(0u64);
+        let (selection_tx, selection_rx) = watch::channel(None);
         let prompt_caches: PromptCaches = Arc::default();
         let watch_caches = Arc::clone(&prompt_caches);
+        let watch_prompt_tx = prompt_tx.clone();
 
         let watch_bus = bus.clone();
         let abort = wasm_executor()
@@ -309,6 +324,7 @@ impl KernelClient {
                                 conversation_replica(
                                     &watch_bus,
                                     &watch_caches,
+                                    &watch_prompt_tx,
                                     &moves_tx,
                                     &mut previous,
                                     snapshot,
@@ -331,10 +347,34 @@ impl KernelClient {
             errors,
             history,
             prompt_caches,
+            prompt_ready: prompt_tx,
+            selection: selection_tx,
             moves: Mutex::new(Some(moves_rx)),
             _watch_abort: AbortGuard(abort),
         });
         *ACTIVE_CLIENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(&inner));
+        // One consumer applies selection wishes in the order they were made.
+        // A watch channel keeps only the newest wish, so switches that piled
+        // up behind a busy Wasm actor collapse into the last one.
+        let weak = Arc::downgrade(&inner);
+        let mut selection = selection_rx;
+        drop(wasm_executor().spawn(async move {
+            while selection.changed().await.is_ok() {
+                let Some(target) = selection.borrow_and_update().clone() else {
+                    continue;
+                };
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                let client = KernelClient { inner };
+                let result = match target {
+                    Some(id) => client.session(SessionAction::Select(id)).await,
+                    None => client.session(SessionAction::Unselect).await,
+                };
+                let _ = result;
+                drop(client);
+            }
+        }));
         Self { inner }
     }
 }

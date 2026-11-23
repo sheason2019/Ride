@@ -740,5 +740,6 @@
         "type": "int"
       }
     }
-  }
+  },
+  "compactingContext": "正在压缩上下文…"
 }

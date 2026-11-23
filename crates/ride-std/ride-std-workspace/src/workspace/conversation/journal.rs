@@ -50,6 +50,9 @@ impl RuntimeHost {
                 *self.writing.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 *self.context.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 self.set_live_status(Status::Answering);
+                let _ = self
+                    .events
+                    .send(AgentRuntimeEvent::Status(Status::Answering));
                 let _ = self.changes.send(self.agent_id.clone());
             }
             AgentRunEvent::Delta { delta, .. } => {
@@ -156,8 +159,15 @@ impl RuntimeHost {
     }
 
     fn set_live_status(&self, status: Status) {
-        *self.status.lock().unwrap_or_else(|e| e.into_inner()) = status.clone();
-        let _ = self.events.send(AgentRuntimeEvent::Status(status));
+        *self.status.lock().unwrap_or_else(|e| e.into_inner()) = status;
+    }
+
+    /// Record a status the driver settled and refresh the agent's row: the
+    /// listing reads its label from this shared status, so a change here has
+    /// to reach the `changes` stream the screens watch.
+    pub(crate) fn notify_status(&self, status: Status) {
+        self.set_live_status(status);
+        let _ = self.changes.send(self.agent_id.clone());
     }
 }
 

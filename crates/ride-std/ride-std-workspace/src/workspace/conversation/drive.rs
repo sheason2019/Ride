@@ -23,6 +23,13 @@ pub(crate) async fn call_bare<T: serde::de::DeserializeOwned>(
     ride_std_core::frame::call_channel(channel, request, &ctx).await
 }
 
+/// Keep the host's live status in step with the status the driver settled.
+fn notify_status(agent_id: &str, status: Status) {
+    if let Some(host) = crate::onion::agent_host_for(agent_id) {
+        host.host.notify_status(status);
+    }
+}
+
 /// Drive one queued turn through the stateless agent. The session keeps the
 /// queue; this function renders the turn, sends `agent::run`, and settles what
 /// the run decides. Streamed events are folded into the document by the
@@ -70,6 +77,7 @@ pub(crate) async fn drive(
         let _ = hist.set_state(&Status::Idle);
         hist.persisted().await;
         let _ = events.send(AgentRuntimeEvent::Status(Status::Idle));
+        notify_status(&agent_id, Status::Idle);
         return;
     };
     // A watcher (notably a parent agent waiting for this sub-agent's report)
@@ -84,7 +92,7 @@ pub(crate) async fn drive(
     let data = match configure.config_data().await {
         Ok(data) => data,
         Err(err) => {
-            settle_failed(&session, &events, &run_id, err.to_string()).await;
+            settle_failed(&session, &events, &run_id, &agent_id, err.to_string()).await;
             return;
         }
     };
@@ -114,6 +122,7 @@ pub(crate) async fn drive(
             let _ = hist.inbox_remove(&queued.id.to_string());
             hist.persisted().await;
             let _ = events.send(AgentRuntimeEvent::Status(Status::Answering));
+            notify_status(&agent_id, Status::Answering);
         }
         Ask::Compaction | Ask::Resume => {}
     }
@@ -121,6 +130,12 @@ pub(crate) async fn drive(
     // A compaction reads the history itself and resolves images only for the
     // prompts it sends; preparing a turn here would be thrown away.
     if is_compaction {
+        // A person asked for this fold: it is a fresh budget, not a retry of
+        // an overflow that may have been cancelled mid-compaction.
+        session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reset_overflow_compactions();
         compact_and_maybe_continue(
             &session, &configure, &events, &agent_id, &run_id, &data, false,
         )
@@ -200,6 +215,21 @@ async fn settle_outcome(
     journal::untrack_run(run_id);
     match outcome {
         ride_std_core::channel::AgentRunOutcome::NeedsCompaction { answer_due, .. } => {
+            let attempt = session
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .note_overflow_compaction();
+            if attempt > 2 {
+                settle_failed(
+                    session,
+                    events,
+                    run_id,
+                    agent_id,
+                    "context still exceeds the model window after compaction".into(),
+                )
+                .await;
+                return;
+            }
             compact_and_maybe_continue(
                 session, configure, events, agent_id, run_id, data, answer_due,
             )
@@ -208,11 +238,13 @@ async fn settle_outcome(
         ride_std_core::channel::AgentRunOutcome::Cancelled => {
             let hist = {
                 let mut s = session.lock().unwrap_or_else(|e| e.into_inner());
+                s.reset_overflow_compactions();
                 s.set_run(None);
                 s.history.clone()
             };
             settle_cancelled(&hist).await;
             let _ = events.send(AgentRuntimeEvent::Status(Status::Interrupted));
+            notify_status(agent_id, Status::Interrupted);
         }
         ride_std_core::channel::AgentRunOutcome::Detached => {
             // A teardown leaves the document saying `answering` for a restart.
@@ -222,11 +254,12 @@ async fn settle_outcome(
                 .set_run(None);
         }
         ride_std_core::channel::AgentRunOutcome::Failed { error } => {
-            settle_failed(session, events, run_id, error.message).await;
+            settle_failed(session, events, run_id, agent_id, error.message).await;
         }
         ride_std_core::channel::AgentRunOutcome::Completed { .. } => {
             let hist = {
                 let mut s = session.lock().unwrap_or_else(|e| e.into_inner());
+                s.reset_overflow_compactions();
                 s.set_run(None);
                 s.history.clone()
             };
@@ -234,6 +267,7 @@ async fn settle_outcome(
             let _ = hist.reset_recovery_attempts();
             hist.persisted().await;
             let _ = events.send(AgentRuntimeEvent::Status(Status::Idle));
+            notify_status(agent_id, Status::Idle);
             // Another turn may have queued behind this one while it ran.
             let more = session
                 .lock()
@@ -311,20 +345,11 @@ async fn compact_and_maybe_continue(
     answer_due: bool,
 ) {
     use ride_std_core::channel::AgentCompactOutcome;
-    // Say the compaction is underway before the request goes out: a crash
-    // mid-fold must be read on boot as a compaction to resume, and the screen
-    // must show the spinning state while the model folds.
-    let hist = {
-        let hist = session
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .history
-            .clone();
-        let _ = hist.set_state(&Status::Compacting);
-        hist.persisted().await;
-        let _ = events.send(AgentRuntimeEvent::Status(Status::Compacting));
-        hist
-    };
+    let hist = session
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .history
+        .clone();
 
     // Re-read the history: this run has already written its answer and tool
     // results since the entries the run started with were captured.
@@ -333,13 +358,38 @@ async fn compact_and_maybe_continue(
         Err(_) => Vec::new(),
     };
     // Nothing new to fold (a summary already ended the conversation): skip
-    // the request instead of paying for a summary of a summary.
+    // the request instead of paying for a summary of a summary. Say nothing
+    // about compacting — a state write here would only re-ask for a fold.
     if !ride_std_core::engine::any_read(&entries) {
         journal::untrack_run(run_id);
         settle_nothing_to_compact(session, configure, events, agent_id).await;
         return;
     }
-    let split = super::compaction::split_tail(&entries, data.compaction.context_window, answer_due);
+    // Only now that a fold is really needed: the document and the live state
+    // say compacting, so the crash story and the screen both read it.
+    session
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .set_compacting(true);
+    let _ = hist.set_state(&Status::Compacting);
+    hist.persisted().await;
+    let _ = events.send(AgentRuntimeEvent::Status(Status::Compacting));
+    notify_status(agent_id, Status::Compacting);
+
+    let force_whole = session
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .overflow_needs_whole_fold();
+    let split = if force_whole {
+        // The tail itself overflowed: fold the whole context, keeping none of it.
+        super::compaction::TailSplit {
+            kept_from: None,
+            prefix_message_count: None,
+            kept_entry_count: 0,
+        }
+    } else {
+        super::compaction::split_tail(&entries, data.compaction.context_window, answer_due)
+    };
     let request = compact_request(configure, agent_id, run_id, data, &entries, &split).await;
     let outcome: AgentCompactOutcome = match call_bare("ride-std::agent::compact", &request).await {
         Ok(outcome) => outcome,
@@ -365,11 +415,13 @@ async fn compact_and_maybe_continue(
             // A person stopped the compaction: settle the interruption.
             let hist = {
                 let mut s = session.lock().unwrap_or_else(|e| e.into_inner());
+                s.reset_overflow_compactions();
                 s.set_run(None);
                 s.history.clone()
             };
             settle_cancelled(&hist).await;
             let _ = events.send(AgentRuntimeEvent::Status(Status::Interrupted));
+            notify_status(agent_id, Status::Interrupted);
         }
         AgentCompactOutcome::Detached => {
             // A teardown leaves the document saying `compacting` for a restart.
@@ -379,7 +431,7 @@ async fn compact_and_maybe_continue(
                 .set_run(None);
         }
         AgentCompactOutcome::Failed { error } => {
-            settle_failed(session, events, run_id, error.message).await;
+            settle_failed(session, events, run_id, agent_id, error.message).await;
         }
     }
 }
@@ -405,6 +457,7 @@ async fn settle_nothing_to_compact(
     let _ = hist.set_state(&Status::Idle);
     hist.persisted().await;
     let _ = events.send(AgentRuntimeEvent::Status(Status::Idle));
+    notify_status(agent_id, Status::Idle);
     let more = {
         let mut s = session.lock().unwrap_or_else(|e| e.into_inner());
         s.set_run(None);
@@ -509,6 +562,7 @@ async fn settle_compacted(
         host.host.clear_context();
     }
     let _ = events.send(AgentRuntimeEvent::Status(Status::Idle));
+    notify_status(agent_id, Status::Idle);
     // A full window that still owes a reply queues a resume turn; a turn that
     // arrived while folding is already in the queue.
     if answer_due {
@@ -536,11 +590,13 @@ async fn settle_failed(
     session: &Arc<std::sync::Mutex<session::Session>>,
     events: &broadcast::Sender<AgentRuntimeEvent>,
     run_id: &str,
+    agent_id: &str,
     message: String,
 ) {
     journal::untrack_run(run_id);
     let hist = {
         let mut s = session.lock().unwrap_or_else(|e| e.into_inner());
+        s.reset_overflow_compactions();
         s.set_run(None);
         s.history.clone()
     };
@@ -553,5 +609,6 @@ async fn settle_failed(
     let _ = hist.insert(super::prompt::record(&notice, after)).await;
     let _ = hist.set_state(&Status::Failed(message.clone()));
     hist.persisted().await;
-    let _ = events.send(AgentRuntimeEvent::Status(Status::Failed(message)));
+    let _ = events.send(AgentRuntimeEvent::Status(Status::Failed(message.clone())));
+    notify_status(agent_id, Status::Failed(message));
 }

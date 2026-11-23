@@ -26,6 +26,14 @@ extension DomainMeta on Ride {
     return gui.efforts();
   }
 
+  /// Whether the agent with `id` is currently compacting its context.
+  bool compactingOf(String id) {
+    if (id == selected && _streamStateLabel != null) {
+      return _streamStateLabel == 'compacting';
+    }
+    return recordOf(id)?['state_label'] == 'compacting';
+  }
+
   /// What the domain finds wrong with `config`, in its own words.
   List<String> configIssues(Map<String, dynamic> config) {
     final gui = _gui;

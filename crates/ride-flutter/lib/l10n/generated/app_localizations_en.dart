@@ -1268,4 +1268,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String bundleInstalledNotice(String name) {
     return '$name is installed';
   }
+
+  @override
+  String get compactingContext => 'Compacting context…';
 }

@@ -487,13 +487,14 @@ async fn run_terminal(
     let bus_handle = bus.handle();
 
     if let Some(session) = &app.session {
-        app.client.select(session.id());
+        app.client.spawn_select(session.id());
     } else {
-        app.client.unselect();
+        app.client.spawn_unselect();
     }
     let mut agent_list = app.client.agent_list();
     let mut models = app.client.models();
     let mut history = app.client.history();
+    let mut prompt_ready = app.client.prompt_ready();
     let mut errors = app.client.errors();
     let mut bundles = app.client.bundles_stream();
     agent_list.mark_changed();
@@ -532,6 +533,7 @@ async fn run_terminal(
             agent_list = app.client.agent_list();
             models = app.client.models();
             history = app.client.history();
+            prompt_ready = app.client.prompt_ready();
             errors = app.client.errors();
             bundles = app.client.bundles_stream();
             agent_list.mark_changed();
@@ -576,6 +578,7 @@ async fn run_terminal(
             Ok(()) = agent_list.changed() => Wake::Agents,
             Ok(()) = models.changed() => Wake::Models,
             Ok(()) = history.changed() => Wake::History,
+            Ok(()) = prompt_ready.changed() => Wake::History,
             Ok(()) = errors.changed() => Wake::Errors,
             Ok(()) = bundles.changed() => Wake::Bundles,
             _ = pending.wait_for(|count| *count == 0), if dirty && writer_busy => Wake::FrameReady,
@@ -635,6 +638,7 @@ async fn run_terminal(
                 // enough to one beat: the collapse lands in this frame
                 // with what arrived, not a jump before it.
                 app.release_held_editor();
+                app.chat.mark_dirty(); // a background row write needs its own mark
                 dirty = true;
             }
             Wake::Bundles => {
@@ -896,12 +900,12 @@ fn handle_action(app: &mut App, act: ActionResult) {
         ActionResult::Reconnected(outcome) => match outcome {
             ReconnectOutcome::Connected { client, session } => {
                 if let Some(ref current) = session {
-                    client.select(current.id());
+                    client.spawn_select(current.id());
                     if let Some(model) = current.model() {
                         app.pending_model = Some(model.to_string());
                     }
                 } else {
-                    client.unselect();
+                    client.spawn_unselect();
                     app.pending_model = None;
                 }
                 app.chat = Chat::new(client.history());
@@ -1344,14 +1348,14 @@ fn enter_new_agent(app: &mut App) {
     if let Some(model) = app.session.as_ref().and_then(SessionInfo::model) {
         app.pending_model = Some(model.to_string());
     }
-    app.client.unselect();
+    app.client.spawn_unselect();
     app.session = None;
     start_view(app);
     show_help_card(app);
 }
 
 pub(crate) fn switch_to_session(app: &mut App, session: SessionInfo) {
-    app.client.select(session.id());
+    app.client.spawn_select(session.id());
     if let Some(model) = session.model() {
         app.pending_model = Some(model.to_string());
     }

@@ -135,6 +135,7 @@ class Ride extends ChangeNotifier {
   /// stays off the listing stream so Finished cannot overtake the text that
   /// precedes it.
   bool? _streamBusy;
+  String? _streamStateLabel;
 
   /// The listing length the last move named: what tells a token (the length
   /// unchanged) from a row joining or a rewind (the length moved).
@@ -518,6 +519,7 @@ class Ride extends ChangeNotifier {
     _idAt.clear();
     inbox = [];
     _streamBusy = null;
+    _streamStateLabel = null;
     _openThinking.clear();
     _openTools.clear();
     _openReports.clear();
@@ -929,6 +931,7 @@ class Ride extends ChangeNotifier {
     started = live['started'] == true;
     menu = _list((live['menu'] as Map?)?['items']);
     _streamBusy = live['busy'] == true;
+    _streamStateLabel = live['state_label'] as String?;
   }
 
   /// Opens or closes the thinking block at [block] of [row].

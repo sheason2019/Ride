@@ -16,8 +16,8 @@ pub mod view {
 mod draft;
 
 pub use client::{
-    ClientMeta, ConversationMove, DaemonClient, KernelClient, MAX_MEDIA_BYTES, ReloadOutcome,
-    ReplicaHandle, SlashAnswer, image_type,
+    ClientMeta, ConversationMove, DaemonClient, KernelClient, MAX_MEDIA_BYTES, PromptLoad,
+    ReloadOutcome, ReplicaHandle, SlashAnswer, image_type,
 };
 
 #[cfg(test)]

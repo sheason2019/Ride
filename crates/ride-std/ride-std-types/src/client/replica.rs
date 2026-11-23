@@ -12,15 +12,24 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 
 use super::format::{is_busy, state_label};
-use crate::client::prompt::{PromptCache, PromptCaches, fetch_prompt_async, read_prompt};
+use crate::client::PromptLoad;
+use crate::client::prompt::{
+    PromptCache, PromptCaches, fetch_prompt_async, read_prompt, try_read_prompt,
+};
 use crate::std_bindings::exports::ride::std::session_stream::ConversationSnapshot;
 use crate::view::{AgentState, MessageDraft, PromptView};
 use ride_kernel::Bus;
 
 #[derive(Clone)]
 enum ReplicaSource {
-    Live { bus: Bus, agent_id: String },
-    Fixture { rows: Vec<PromptView> },
+    Live {
+        bus: Bus,
+        agent_id: String,
+        ready: tokio::sync::watch::Sender<u64>,
+    },
+    Fixture {
+        rows: Vec<PromptView>,
+    },
 }
 
 /// A move in the conversation a screen draws: which rows moved, or the live
@@ -130,9 +139,22 @@ impl ReplicaHandle {
     pub fn prompt_at(&self, index: usize) -> Option<PromptView> {
         match &self.source {
             ReplicaSource::Fixture { rows } => rows.get(index).cloned(),
-            ReplicaSource::Live { bus, agent_id } => {
+            ReplicaSource::Live { bus, agent_id, .. } => {
                 read_prompt(bus, &self.cache, Some(self.doc_id), agent_id, index)
             }
+        }
+    }
+
+    /// The non-blocking read a frame takes: a cache hit is ready at once, a
+    /// miss schedules the row and wakes `prompt_ready` when it lands.
+    pub fn try_prompt_at(&self, index: usize) -> PromptLoad {
+        match &self.source {
+            ReplicaSource::Fixture { rows } => PromptLoad::Ready(rows.get(index).cloned()),
+            ReplicaSource::Live {
+                bus,
+                agent_id,
+                ready,
+            } => try_read_prompt(bus, &self.cache, ready, self.doc_id, agent_id, index),
         }
     }
 }
@@ -143,6 +165,7 @@ impl ReplicaHandle {
 pub(super) async fn conversation_replica(
     bus: &Bus,
     caches: &PromptCaches,
+    ready: &tokio::sync::watch::Sender<u64>,
     moves: &mpsc::UnboundedSender<ConversationMove>,
     previous: &mut Option<(usize, Option<String>, Option<AgentState>)>,
     snapshot: Option<ConversationSnapshot>,
@@ -174,6 +197,7 @@ pub(super) async fn conversation_replica(
         source: ReplicaSource::Live {
             bus: bus.clone(),
             agent_id: s.agent_id.clone(),
+            ready: ready.clone(),
         },
         doc_id: s.doc_id,
         cache,

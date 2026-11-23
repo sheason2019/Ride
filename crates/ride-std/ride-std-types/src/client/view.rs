@@ -28,6 +28,18 @@ impl KernelClient {
         let _ = block_on_here(self.session(SessionAction::Unselect));
     }
 
+    /// Ask for a selection without making the caller wait on the Wasm actor:
+    /// one consumer applies the newest wish, strictly in order.
+    pub fn spawn_select(&self, id: &str) {
+        self.inner
+            .selection
+            .send_replace(Some(Some(id.to_string())));
+    }
+
+    pub fn spawn_unselect(&self) {
+        self.inner.selection.send_replace(Some(None));
+    }
+
     /// Redials the daemon, reopening its streams from the version this client
     /// holds — the ops it missed, not the conversation whole.
     ///
