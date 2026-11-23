@@ -15,6 +15,7 @@ use super::terminal::{
 };
 use super::ui;
 use crate::agent_picker::AgentPicker;
+use crate::bundle_manager::BundleManager;
 use crate::chat::Chat;
 use crate::chat::help_card::HelpCard;
 use crate::composer::Composer;
@@ -77,6 +78,8 @@ pub struct App {
 
     pub disconnected: Disconnected,
 
+    pub bundles: BundleManager,
+
     /// Set when `client` is replaced so the terminal loop re-subscribes its
     /// watch receivers.
     rebind_streams: bool,
@@ -107,6 +110,7 @@ impl App {
             panel: SubAgentPanel::default(),
             model_selector: ModelSelector::default(),
             disconnected: Disconnected::default(),
+            bundles: BundleManager::default(),
             rebind_streams: false,
         };
         if app.session.is_none() {
@@ -286,7 +290,11 @@ impl App {
             // held height go.
             sooner(until);
         }
-        if self.is_agent_busy() || self.panel.is_busy() || self.disconnected.is_connecting() {
+        if self.is_agent_busy()
+            || self.panel.is_busy()
+            || self.disconnected.is_connecting()
+            || self.bundles.is_busy()
+        {
             sooner(std::time::Instant::now() + crate::loader::SPINNER_INTERVAL);
         }
         at
@@ -487,10 +495,12 @@ async fn run_terminal(
     let mut models = app.client.models();
     let mut history = app.client.history();
     let mut errors = app.client.errors();
+    let mut bundles = app.client.bundles_stream();
     agent_list.mark_changed();
     models.mark_changed();
     history.mark_changed();
     errors.mark_changed();
+    bundles.mark_changed();
 
     const FRAME_MIN: Duration = Duration::from_millis(16);
     let mut last_draw = std::time::Instant::now() - FRAME_MIN;
@@ -506,6 +516,7 @@ async fn run_terminal(
         Models,
         History,
         Errors,
+        Bundles,
         FrameReady,
         Animate,
         Shutdown,
@@ -522,10 +533,12 @@ async fn run_terminal(
             models = app.client.models();
             history = app.client.history();
             errors = app.client.errors();
+            bundles = app.client.bundles_stream();
             agent_list.mark_changed();
             models.mark_changed();
             history.mark_changed();
             errors.mark_changed();
+            bundles.mark_changed();
             dirty = true;
         }
 
@@ -564,6 +577,7 @@ async fn run_terminal(
             Ok(()) = models.changed() => Wake::Models,
             Ok(()) = history.changed() => Wake::History,
             Ok(()) = errors.changed() => Wake::Errors,
+            Ok(()) = bundles.changed() => Wake::Bundles,
             _ = pending.wait_for(|count| *count == 0), if dirty && writer_busy => Wake::FrameReady,
             _ = &mut anim_sleep => Wake::Animate,
             _ = shutdown.wait() => Wake::Shutdown,
@@ -621,6 +635,12 @@ async fn run_terminal(
                 // enough to one beat: the collapse lands in this frame
                 // with what arrived, not a jump before it.
                 app.release_held_editor();
+                dirty = true;
+            }
+            Wake::Bundles => {
+                if let Some(list) = bundles.borrow_and_update().clone() {
+                    app.bundles.sync(&list);
+                }
                 dirty = true;
             }
             Wake::FrameReady => dirty = true,
@@ -702,6 +722,9 @@ fn handle_input(app: &mut App, input: InputEvent, bus: &BusHandle) -> bool {
                 focus::Outcome::Reconnect { url, secret } => {
                     request_reconnect(app, url, secret, bus);
                 }
+                focus::Outcome::Bundle(action) => {
+                    crate::bundle_manager::actions::dispatch(app, action, bus);
+                }
                 focus::Outcome::ArmEsc => app.pending_esc = true,
                 focus::Outcome::Failed(e) => app.set_client_error(e),
                 focus::Outcome::Continue => {}
@@ -710,6 +733,7 @@ fn handle_input(app: &mut App, input: InputEvent, bus: &BusHandle) -> bool {
         InputEvent::Paste(text) => match focus::focus_of(app) {
             focus::Focus::Disconnected => app.disconnected.paste(&text),
             focus::Focus::AgentPicker => {}
+            focus::Focus::BundleManager => app.bundles.paste(&text),
             _ => {
                 if text.is_empty() {
                     let _ = app.composer.attach_from_clipboard();
@@ -780,6 +804,7 @@ fn show_agents(app: &mut App, agents: Vec<AgentView>) {
 
 fn handle_action(app: &mut App, act: ActionResult) {
     match act {
+        ActionResult::Bundle(result) => crate::bundle_manager::actions::handle(app, result),
         ActionResult::Chat {
             agent_id,
             created,
@@ -1236,6 +1261,7 @@ fn dispatch_slash(app: &mut App, bus: &BusHandle) -> bool {
     match answer.name.as_str() {
         "exit" => return true,
         "help" => show_help_card(app),
+        "bundle" => crate::bundle_manager::actions::open(app, bus),
         "reload" => {
             let client = app.client.clone();
             bus.push_call(

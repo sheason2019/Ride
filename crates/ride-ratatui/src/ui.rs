@@ -25,6 +25,10 @@ pub fn draw(frame: &mut Frame, app: &App) {
             let area = frame.area();
             app.disconnected.render(frame, area);
         }
+        super::focus::Focus::BundleManager => {
+            let area = frame.area();
+            app.bundles.render(frame, area);
+        }
         super::focus::Focus::AgentPicker => {
             let area = frame.area();
             app.picker.render(frame, area);

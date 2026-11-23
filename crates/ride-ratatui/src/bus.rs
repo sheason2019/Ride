@@ -78,6 +78,9 @@ pub enum ActionResult {
     AgentCreated(Result<AgentView, BusError>),
 
     Reconnected(ReconnectOutcome),
+
+    /// What the bundle manager asked the daemon for.
+    Bundle(crate::bundle_manager::actions::BundleResult),
 }
 
 #[allow(

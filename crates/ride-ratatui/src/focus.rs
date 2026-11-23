@@ -6,16 +6,29 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 pub enum AppMode {
     Chat,
     AgentPicker,
+    BundleManager,
     Disconnected,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
     Disconnected,
+    BundleManager,
     AgentPicker,
     ModelSelector,
     SubAgents,
     Editor,
+}
+
+/// What the bundle manager is asked to do, as the key that asked it. The
+/// component names the operation; `bundle_manager::actions` does the I/O.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BundleAction {
+    Refresh,
+    InstallPath { path: String },
+    Enable { name: String, approve: Vec<String> },
+    Disable(String),
+    Remove { name: String, purge: bool },
 }
 
 /// What the sub-agent panel is asked for, as the key that asked it.
@@ -67,6 +80,9 @@ pub enum Outcome {
         secret: Option<String>,
     },
 
+    /// The bundle manager's own, carrying what it asked for.
+    Bundle(BundleAction),
+
     /// Arm the legacy Esc-prefix merge: the next key may carry Alt.
     ArmEsc,
 
@@ -77,6 +93,9 @@ pub enum Outcome {
 pub fn focus_of(app: &App) -> Focus {
     if app.mode == AppMode::Disconnected {
         return Focus::Disconnected;
+    }
+    if app.mode == AppMode::BundleManager {
+        return Focus::BundleManager;
     }
     if app.mode == AppMode::AgentPicker {
         return Focus::AgentPicker;
@@ -106,6 +125,7 @@ pub fn route(app: &mut App, key: KeyEvent) -> Outcome {
     }
     match focus_of(app) {
         Focus::Disconnected => app.disconnected.handle_key(key),
+        Focus::BundleManager => app.bundles.handle_key(key),
         Focus::AgentPicker => app.picker.handle_key(key),
         Focus::ModelSelector => app.model_selector.handle_key(key),
         // Up on an empty composer takes back what is queued, before it
@@ -164,6 +184,10 @@ mod tests {
         app.model_selector.close();
         app.mode = AppMode::AgentPicker;
         assert_eq!(focus_of(&app), Focus::AgentPicker);
+        app.mode = AppMode::BundleManager;
+        assert_eq!(focus_of(&app), Focus::BundleManager);
+        app.mode = AppMode::Disconnected;
+        assert_eq!(focus_of(&app), Focus::Disconnected);
     }
 
     fn ctrl_c() -> KeyEvent {
@@ -410,7 +434,12 @@ mod tests {
 
     #[tokio::test]
     async fn ctrl_c_quits_globally() {
-        for mode in [AppMode::Chat, AppMode::AgentPicker, AppMode::Disconnected] {
+        for mode in [
+            AppMode::Chat,
+            AppMode::AgentPicker,
+            AppMode::BundleManager,
+            AppMode::Disconnected,
+        ] {
             let mut app = test_app();
             app.mode = mode;
             assert_eq!(

@@ -77,9 +77,9 @@ impl FramedList<'_> {
             let (start, end) = window(self.items, self.top.get(), selected, body_h);
             self.top.set(start);
             let mut body = Vec::new();
-            for i in start..end {
-                let picked = i == selected;
-                for (r, row) in self.items[i].iter().enumerate() {
+            for (offset, item) in self.items[start..end].iter().enumerate() {
+                let picked = start + offset == selected;
+                for (r, row) in item.iter().enumerate() {
                     let mark = if picked && r == 0 { MARK } else { NO_MARK };
                     body.push(row_spans(row, inner, mark, picked));
                 }

@@ -91,10 +91,14 @@ fn read_clipboard_image_raw() -> Option<(Vec<u8>, &'static str)> {
     use objc2_foundation::NSString;
 
     autoreleasepool(|_| {
+        // SAFETY: `generalPasteboard` is a class method with no arguments,
+        // and the returned pasteboard is retained by the returned `Retained`.
         let pasteboard: Option<objc2::rc::Retained<NSPasteboard>> =
             unsafe { objc2::msg_send![NSPasteboard::class(), generalPasteboard] };
         let pb = pasteboard?;
 
+        // SAFETY: `pb` is a live pasteboard from the autorelease pool above;
+        // `dataForType` reads it and hands back an object the pool retains.
         unsafe {
             if let Some(data) = pb.dataForType(NSPasteboardTypePNG) {
                 return Some((data.to_vec(), "image/png"));

@@ -1,5 +1,6 @@
 pub mod agent_picker;
 pub mod app;
+pub mod bundle_manager;
 pub mod bus;
 pub mod channel_writer;
 pub mod chat;
