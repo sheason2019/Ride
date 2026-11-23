@@ -36,8 +36,8 @@ impl Replica {
     /// held here carries no stream frame and answers no row until it returns,
     /// which a screen feels as the conversation freezing. So it runs on a
     /// thread of its own, and the caller waits for it there.
-    async fn open(snapshot: Vec<u8>) -> Result<Self, ApiError> {
-        Self::from_view(Conversation::open_snapshot(&snapshot).map_err(settle)?).map_err(settle)
+    async fn open(snapshot: &[u8]) -> Result<Self, ApiError> {
+        Self::from_view(Conversation::open_snapshot(snapshot).map_err(settle)?).map_err(settle)
     }
 
     /// The document itself, cheap to hold: a copy of it is what the cache
@@ -398,7 +398,7 @@ impl Prompts {
     /// Takes `snapshot` — the document whole, its own bytes — as what this
     /// client holds of `agent_id`, and keeps it as the copy's base.
     pub async fn attach(&self, agent_id: &str, snapshot: &[u8]) -> Result<(), ApiError> {
-        let replica = Replica::open(snapshot.to_vec()).await?;
+        let replica = Replica::open(snapshot).await?;
         self.lock().insert(agent_id.to_string(), replica);
         self.keep_base(agent_id, snapshot).await;
         Ok(())
@@ -420,7 +420,7 @@ impl Prompts {
     /// asking the daemon.
     async fn open_cached(&self, agent_id: &str) -> Option<Replica> {
         let snapshot = self.cache.read(&self.cache.snapshot(agent_id)).await?;
-        Replica::open(snapshot).await.ok()
+        Replica::open(&snapshot).await.ok()
     }
 
     /// Keeps `snapshot` as what this conversation starts from.
@@ -863,6 +863,18 @@ impl Prompts {
         self.session.write(text).await
     }
 
+    /// Confirms receipt of a chunked update up to `offset` bytes so the daemon
+    /// can advance its send window.
+    pub(crate) async fn write_ack(&self, id: &str, offset: usize) -> bool {
+        let Ok(text) = serde_json::to_string(&SyncFrame::UpdateAck {
+            id: id.to_string(),
+            offset,
+        }) else {
+            return false;
+        };
+        self.session.write(text).await
+    }
+
     /// Decodes a `vv` string from a `Ready` frame.
     pub(crate) fn decode_vv(text: &str) -> Option<loro::VersionVector> {
         decode_vv(text)
@@ -892,8 +904,8 @@ impl Prompts {
                 .as_ref()
                 .and_then(encode_vv)
             {
-                Some(vv) => format!("vv={vv}&chunks=1"),
-                None => "chunks=1".to_string(),
+                Some(vv) => format!("vv={vv}&chunks=1&ack=1"),
+                None => "chunks=1&ack=1".to_string(),
             };
             if let Some((update, offset)) = resume_at() {
                 query.push_str(&format!("&update={update}&offset={offset}"));

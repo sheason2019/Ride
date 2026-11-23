@@ -31,6 +31,9 @@ pub enum SyncFrame {
     },
     /// The large update named `id` is complete.
     UpdateEnd { id: String },
+    /// Confirms the reader has assembled `id` up to `offset` bytes, freeing
+    /// the sender's sliding window to emit further chunks.
+    UpdateAck { id: String, offset: usize },
     /// The opening is over: what follows is only what moves. Carries the
     /// version the sender's document stands at, so the other end can send
     /// back what this one lacks.

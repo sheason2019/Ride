@@ -456,11 +456,9 @@ impl State {
                 State::apply_landed(state, agent_id, landed, prompts).await;
             }
             SyncFrame::UpdateStart { id, total } => {
-                *lock(&state.pending) = Some(Pending {
-                    id,
-                    total,
-                    bytes: Vec::new(),
-                });
+                let mut bytes = Vec::new();
+                let _ = bytes.try_reserve_exact(total);
+                *lock(&state.pending) = Some(Pending { id, total, bytes });
             }
             SyncFrame::UpdateChunk { id, offset, update } => {
                 let Ok(bytes) = decode(&update) else {
@@ -475,24 +473,28 @@ impl State {
                     state.request_resync_because("an update chunk would not decode");
                     return;
                 };
-                let mut pending = lock(&state.pending);
-                let Some(held) = pending.as_mut().filter(|held| held.id == id) else {
-                    // A slice of an update this reader is not in: it lost the
-                    // start, or the boundary fell between two reads. Saying so
-                    // is what gets it resumed from where it actually got to,
-                    // instead of a document stitched from two halves.
-                    drop(pending);
-                    state.request_resync_because("an update slice arrived out of its update");
-                    return;
+                let acked = {
+                    let mut pending = lock(&state.pending);
+                    let Some(held) = pending.as_mut().filter(|held| held.id == id) else {
+                        // A slice of an update this reader is not in: it lost the
+                        // start, or the boundary fell between two reads. Saying so
+                        // is what gets it resumed from where it actually got to,
+                        // instead of a document stitched from two halves.
+                        drop(pending);
+                        state.request_resync_because("an update slice arrived out of its update");
+                        return;
+                    };
+                    // A slice that does not begin where the held bytes end is a
+                    // gap: refuse it and ask again from the end of what is here.
+                    if held.bytes.len() != offset {
+                        drop(pending);
+                        state.request_resync_because("an update slice did not meet the bytes held");
+                        return;
+                    }
+                    held.bytes.extend_from_slice(&bytes);
+                    held.bytes.len()
                 };
-                // A slice that does not begin where the held bytes end is a
-                // gap: refuse it and ask again from the end of what is here.
-                if held.bytes.len() != offset {
-                    drop(pending);
-                    state.request_resync_because("an update slice did not meet the bytes held");
-                    return;
-                }
-                held.bytes.extend_from_slice(&bytes);
+                prompts.write_ack(&id, acked).await;
             }
             SyncFrame::UpdateEnd { id } => {
                 // The whole of it arrived: the bytes leave the lock before the
@@ -517,6 +519,7 @@ impl State {
                     None => state.request_resync_because("an update ended before its bytes did"),
                 }
             }
+            SyncFrame::UpdateAck { .. } => {}
             SyncFrame::Ready { vv } => {
                 *lock(&state.pending) = None;
                 if prompts.view_of(agent_id).is_none() {

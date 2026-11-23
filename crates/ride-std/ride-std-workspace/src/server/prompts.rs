@@ -271,6 +271,40 @@ const PUSH_WINDOW: std::time::Duration = std::time::Duration::from_millis(16);
 /// snapshot as one long silent frame.
 const UPDATE_CHUNK_BYTES: usize = 256 * 1024;
 
+/// Maximum unacked bytes kept in flight when a reader asks for ACK-paced
+/// chunks (`ack=1`): 8 chunks (2 MiB raw, ~2.7 MiB base64) bounds memory on
+/// both ends and stays far below the 256-frame egress queue while keeping
+/// high-RTT links saturated.
+const UPDATE_WINDOW_BYTES: usize = UPDATE_CHUNK_BYTES * 8;
+
+/// Sliding byte window for one chunked update: caps how far ahead of the
+/// reader's last `UpdateAck` the sender may emit chunks.
+struct AckWindow {
+    id: String,
+    acked: usize,
+    limit: usize,
+}
+
+impl AckWindow {
+    fn new(id: String, from: usize, limit: usize) -> Self {
+        Self {
+            id,
+            acked: from,
+            limit,
+        }
+    }
+
+    fn can_send(&self, chunk_start: usize) -> bool {
+        chunk_start.saturating_sub(self.acked) < self.limit
+    }
+
+    fn record_ack(&mut self, id: &str, offset: usize) {
+        if id == self.id {
+            self.acked = self.acked.max(offset);
+        }
+    }
+}
+
 /// Names one update's bytes: the document version it was exported at. A reader
 /// resuming mid-update asks for this same name, so a sender that still holds
 /// those bytes resumes them and one that does not says so by naming another.
@@ -333,28 +367,30 @@ impl<'a> UpdateFrames<'a> {
             handed,
         }
     }
-}
+    fn id(&self) -> &str {
+        &self.id
+    }
 
-impl Iterator for UpdateFrames<'_> {
-    type Item = String;
-
-    fn next(&mut self) -> Option<String> {
+    /// Next frame plus the starting byte offset when it is an `UpdateChunk`.
+    fn next_frame(&mut self) -> Option<(String, Option<usize>)> {
         match self.handed {
             Handed::Done => None,
             Handed::Whole => {
                 self.handed = Handed::Done;
-                serde_json::to_string(&SyncFrame::Update {
+                let text = serde_json::to_string(&SyncFrame::Update {
                     update: encode(self.bytes),
                 })
-                .ok()
+                .ok()?;
+                Some((text, None))
             }
             Handed::Start => {
                 self.handed = Handed::Slice(0);
-                serde_json::to_string(&SyncFrame::UpdateStart {
+                let text = serde_json::to_string(&SyncFrame::UpdateStart {
                     id: self.id.clone(),
                     total: self.bytes.len(),
                 })
-                .ok()
+                .ok()?;
+                Some((text, None))
             }
             Handed::Slice(offset) => {
                 let end = (offset + UPDATE_CHUNK_BYTES).min(self.bytes.len());
@@ -363,22 +399,74 @@ impl Iterator for UpdateFrames<'_> {
                 } else {
                     Handed::Slice(end)
                 };
-                serde_json::to_string(&SyncFrame::UpdateChunk {
+                let text = serde_json::to_string(&SyncFrame::UpdateChunk {
                     id: self.id.clone(),
                     offset,
                     update: encode(&self.bytes[offset..end]),
                 })
-                .ok()
+                .ok()?;
+                Some((text, Some(offset)))
             }
             Handed::End => {
                 self.handed = Handed::Done;
-                serde_json::to_string(&SyncFrame::UpdateEnd {
+                let text = serde_json::to_string(&SyncFrame::UpdateEnd {
                     id: self.id.clone(),
                 })
-                .ok()
+                .ok()?;
+                Some((text, None))
             }
         }
     }
+}
+
+impl Iterator for UpdateFrames<'_> {
+    type Item = String;
+
+    fn next(&mut self) -> Option<String> {
+        self.next_frame().map(|(text, _)| text)
+    }
+}
+
+async fn handle_inbound(
+    agent: &Arc<crate::workspace::AgentRuntime>,
+    text: &str,
+    window: Option<&mut AckWindow>,
+) {
+    match serde_json::from_str::<SyncFrame>(text) {
+        Ok(SyncFrame::UpdateAck { id, offset }) => {
+            if let Some(window) = window {
+                window.record_ack(&id, offset);
+            }
+        }
+        Ok(SyncFrame::Update { update }) => {
+            let Ok(bytes) = decode(&update) else { return };
+            let history = agent.history();
+            if history.apply(&bytes).is_ok() {
+                let _ = agent.settle_config().await;
+                let keep = history.inbox().into_iter().map(|entry| entry.id).collect();
+                agent.retain_inbox(keep);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Waits for `UpdateAck` frames until `chunk_start` fits within `window`,
+/// continuing to apply any client `Update` frames that arrive in between.
+/// Returns `false` if the peer closed its inbound channel.
+async fn wait_window(
+    inbound: &mut UnboundedReceiver<String>,
+    agent: &Arc<crate::workspace::AgentRuntime>,
+    chunk_start: usize,
+    window: &mut AckWindow,
+) -> bool {
+    while !window.can_send(chunk_start) {
+        let Some(incoming) = inbound.recv().await else {
+            return false;
+        };
+        handle_inbound(agent, &incoming, Some(window)).await;
+    }
+    true
 }
 
 pub(crate) async fn ws_stream(
@@ -393,6 +481,7 @@ pub(crate) async fn ws_stream(
     workspace.agent_record(&id).await?;
     let mut held = None;
     let mut chunked = false;
+    let mut acked_flow = false;
     let mut resume_id: Option<String> = None;
     let mut resume_from: Option<usize> = None;
     // What a reader that lost the link mid-update already holds: the update it
@@ -403,6 +492,7 @@ pub(crate) async fn ws_stream(
         match key.as_ref() {
             "vv" => held = decode_vv(&value),
             "chunks" => chunked = value == "1",
+            "ack" => acked_flow = value == "1",
             "update" => resume_id = Some(value.into_owned()),
             "offset" => resume_from = value.parse::<usize>().ok(),
             _ => {}
@@ -431,6 +521,7 @@ pub(crate) async fn ws_stream(
         // what makes resuming at a byte meaningful.
         if !chunked {
             resuming = None;
+            acked_flow = false;
         }
         let pieces = match (&resuming, held) {
             (Some(_), _) => history.snapshot().await.ok().map(|bytes| vec![bytes]),
@@ -447,7 +538,15 @@ pub(crate) async fn ws_stream(
                 // held nothing starts at the beginning too.
                 _ => 0,
             };
-            for text in UpdateFrames::new(&piece, chunked, from) {
+            let mut frames = UpdateFrames::new(&piece, chunked, from);
+            let mut window = acked_flow
+                .then(|| AckWindow::new(frames.id().to_string(), from, UPDATE_WINDOW_BYTES));
+            while let Some((text, chunk_start)) = frames.next_frame() {
+                if let (Some(win), Some(start)) = (window.as_mut(), chunk_start)
+                    && !wait_window(&mut inbound, &agent, start, win).await
+                {
+                    return;
+                }
                 yield text;
             }
         }
@@ -460,19 +559,7 @@ pub(crate) async fn ws_stream(
                 biased;
                 incoming = inbound.recv() => {
                     let Some(text) = incoming else { break };
-                    let Ok(SyncFrame::Update { update }) = serde_json::from_str(&text) else {
-                        continue;
-                    };
-                    let Ok(bytes) = decode(&update) else { continue };
-                    if history.apply(&bytes).is_ok() {
-                        let _ = agent.settle_config().await;
-                        let keep = history
-                            .inbox()
-                            .into_iter()
-                            .map(|entry| entry.id)
-                            .collect();
-                        agent.retain_inbox(keep);
-                    }
+                    handle_inbound(&agent, &text, None).await;
                 }
                 Some(()) = writes.recv() => {
                     crate::platform::rt::sleep(PUSH_WINDOW).await;
@@ -489,7 +576,15 @@ pub(crate) async fn ws_stream(
                         continue;
                     };
                     since = now;
-                    for text in UpdateFrames::new(&bytes, chunked, 0) {
+                    let mut frames = UpdateFrames::new(&bytes, chunked, 0);
+                    let mut window = acked_flow
+                        .then(|| AckWindow::new(frames.id().to_string(), 0, UPDATE_WINDOW_BYTES));
+                    while let Some((text, chunk_start)) = frames.next_frame() {
+                        if let (Some(win), Some(start)) = (window.as_mut(), chunk_start)
+                            && !wait_window(&mut inbound, &agent, start, win).await
+                        {
+                            return;
+                        }
                         yield text;
                     }
                 }
@@ -767,5 +862,57 @@ mod tests {
         let other = vec![2u8; UPDATE_CHUNK_BYTES + 1];
         assert_ne!(update_id(&one), update_id(&other));
         assert_eq!(update_id(&one), update_id(&one.clone()));
+    }
+
+    /// A sliding ACK window lets up to `limit` bytes stay in flight, ignores
+    /// ACKs for other updates or older offsets, and paces both fresh reads and
+    /// mid-snapshot resumes without stalling on a partial tail chunk.
+    #[test]
+    fn ack_window_paces_chunks_and_ignores_stale_acks() {
+        let bytes: Vec<u8> = (0..UPDATE_CHUNK_BYTES * 3 + 17)
+            .map(|i| (i % 251) as u8)
+            .collect();
+        let mut frames = UpdateFrames::new(&bytes, true, 0);
+        let id = frames.id().to_string();
+        let mut window = AckWindow::new(id.clone(), 0, UPDATE_CHUNK_BYTES * 2);
+
+        // UpdateStart has no chunk offset.
+        let (_, start_offset) = frames.next_frame().expect("start");
+        assert_eq!(start_offset, None);
+
+        // First two chunks (0 and 256 KiB) fit within the 2-chunk window.
+        let (_, off0) = frames.next_frame().expect("chunk 0");
+        let (_, off1) = frames.next_frame().expect("chunk 1");
+        assert_eq!(off0, Some(0));
+        assert_eq!(off1, Some(UPDATE_CHUNK_BYTES));
+        assert!(window.can_send(off0.unwrap()));
+        assert!(window.can_send(off1.unwrap()));
+
+        // Third chunk (512 KiB) must wait until the first chunk is ACKed.
+        let (_, off2) = frames.next_frame().expect("chunk 2");
+        assert_eq!(off2, Some(UPDATE_CHUNK_BYTES * 2));
+        assert!(!window.can_send(off2.unwrap()));
+
+        // Wrong update id does not open the window.
+        window.record_ack("different-id", UPDATE_CHUNK_BYTES * 2);
+        assert!(!window.can_send(off2.unwrap()));
+
+        // ACKing the first chunk opens one slot, and an older ACK does not regress it.
+        window.record_ack(&id, UPDATE_CHUNK_BYTES);
+        window.record_ack(&id, 128);
+        assert!(window.can_send(off2.unwrap()));
+
+        // Partial tail chunk at 768 KiB still respects the window boundary.
+        let (_, off3) = frames.next_frame().expect("chunk 3 (partial tail)");
+        assert_eq!(off3, Some(UPDATE_CHUNK_BYTES * 3));
+        assert!(!window.can_send(off3.unwrap()));
+        window.record_ack(&id, UPDATE_CHUNK_BYTES * 2);
+        assert!(window.can_send(off3.unwrap()));
+
+        // Resumed window starts from the reader's non-aligned offset.
+        let from = UPDATE_CHUNK_BYTES + 11;
+        let resumed = AckWindow::new(id, from, UPDATE_CHUNK_BYTES);
+        assert!(resumed.can_send(from));
+        assert!(!resumed.can_send(from + UPDATE_CHUNK_BYTES));
     }
 }
