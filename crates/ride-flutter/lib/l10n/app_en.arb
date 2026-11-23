@@ -733,5 +733,13 @@
     }
   },
   "bundleSourceBinary": "a zip",
-  "bundleDisable": "Disable"
+  "bundleDisable": "Disable",
+  "bundleInstalledNotice": "{name} is installed",
+  "@bundleInstalledNotice": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  }
 }

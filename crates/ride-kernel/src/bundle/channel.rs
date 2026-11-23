@@ -315,6 +315,14 @@ impl BusModule for ClientBundleModule {
                 }
                 LINK_GONE_CHANNEL => {
                     state.linked.send_replace(false);
+                    // A request cannot be answered on a link that is gone:
+                    // drop every waiter so each caller wakes with "the link
+                    // closed" instead of waiting out the RPC timeout.
+                    state
+                        .pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .clear();
                 }
                 _ => {
                     let Some(frame) = bus.chain_value(invocation.chain_id, CHAIN_FRAME) else {

@@ -1263,4 +1263,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get bundleDisable => 'Disable';
+
+  @override
+  String bundleInstalledNotice(String name) {
+    return '$name is installed';
+  }
 }

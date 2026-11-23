@@ -1232,4 +1232,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get bundleDisable => '停用';
+
+  @override
+  String bundleInstalledNotice(String name) {
+    return '$name 已安装';
+  }
 }

@@ -43,12 +43,22 @@ class _SettingsPageState extends State<SettingsPage> {
   void initState() {
     super.initState();
     _load();
-    if (widget.initialSection == 'bundles') {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        final target = _bundlesKey.currentContext;
-        if (target != null) Scrollable.ensureVisible(target);
-      });
-    }
+    _scrollToBundles();
+  }
+
+  @override
+  void didUpdateWidget(SettingsPage old) {
+    super.didUpdateWidget(old);
+    if (old.initialSection != 'bundles') _scrollToBundles();
+  }
+
+  /// Scrolls to the bundle block once the page has the height [_load] gives it.
+  void _scrollToBundles() {
+    if (widget.initialSection != 'bundles') return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final target = _bundlesKey.currentContext;
+      if (target != null) Scrollable.ensureVisible(target);
+    });
   }
 
   @override
@@ -121,6 +131,7 @@ class _SettingsPageState extends State<SettingsPage> {
         _error = context.l10n.loadFailed(errorText(context, e));
       });
     }
+    _scrollToBundles();
   }
 
   void _addProvider() {

@@ -64,10 +64,13 @@ impl Subview {
 #[derive(Default)]
 pub struct BundleManager {
     bundles: Vec<BundleView>,
-    loaded: bool,
     /// The row selected: a bundle's index, or `bundles.len()` for the trailing
     /// install row.
     selected: usize,
+    /// A bundle the selection waits for: the reply to an install names it
+    /// before the daemon's `Changed` broadcast carries it, so the listing that
+    /// finally contains it is where the selection lands.
+    pending_select: Option<String>,
     busy: Option<String>,
     /// A success or failure banner: `(is_error, text)`.
     notice: Option<(bool, String)>,
@@ -82,6 +85,7 @@ impl BundleManager {
         self.subview = Subview::None;
         self.notice = None;
         self.busy = None;
+        self.pending_select = None;
     }
 
     pub fn leave(&mut self) {
@@ -89,11 +93,19 @@ impl BundleManager {
     }
 
     /// The daemon's latest listing. The selection stays in range as bundles
-    /// come and go.
+    /// come and go, and lands on a bundle an install just named once the
+    /// broadcast that carries it arrives.
     pub fn sync(&mut self, bundles: &[BundleView]) {
         self.bundles = bundles.to_vec();
-        self.loaded = true;
         self.selected = self.selected.min(self.bundles.len());
+        let landing = self
+            .pending_select
+            .as_ref()
+            .and_then(|name| self.bundles.iter().position(|view| &view.name == name));
+        if let Some(at) = landing {
+            self.selected = at;
+            self.pending_select = None;
+        }
     }
 
     /// A listing came back from a `List` request, not from a broadcast: it is
@@ -125,6 +137,7 @@ impl BundleManager {
     pub fn apply_report(&mut self, report: BundleReport) {
         self.busy = None;
         self.select_name(&report.name);
+        self.pending_select = Some(report.name.clone());
         if let Some(form) = ApproveForm::for_report(&report) {
             self.notice = Some((
                 true,
@@ -158,6 +171,7 @@ impl BundleManager {
         self.subview = Subview::None;
         self.notice = Some((false, format!("{name} was removed")));
         self.selected = self.selected.min(self.bundles.len());
+        self.pending_select = None;
     }
 
     pub fn apply_error(&mut self, err: impl std::fmt::Display) {
@@ -184,7 +198,13 @@ impl BundleManager {
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> Outcome {
+        // A request in flight blocks the screen, but never the door out of it:
+        // waiting for a slow install must not turn the page into a trap.
         if self.busy.is_some() {
+            if key.code == KeyCode::Esc {
+                self.leave();
+                return Outcome::LeavePicker(AppMode::Chat);
+            }
             return Outcome::Continue;
         }
         let mut subview = std::mem::take(&mut self.subview);
@@ -507,12 +527,43 @@ mod tests {
     }
 
     #[test]
-    fn a_busy_request_keeps_every_key_out_until_it_answers() {
+    fn a_busy_request_keeps_every_key_out_but_escape() {
         let mut manager = BundleManager::default();
         manager.set_bundles_for_test(vec![view("hello", true, Vec::new())]);
         manager.begin("installing…");
-        assert_eq!(manager.handle_key(key(KeyCode::Esc)), Outcome::Continue);
+        assert_eq!(
+            manager.handle_key(key(KeyCode::Down)),
+            Outcome::Continue,
+            "the listing does not move under a request"
+        );
+        assert_eq!(
+            manager.handle_key(key(KeyCode::Esc)),
+            Outcome::LeavePicker(AppMode::Chat),
+            "a slow install cannot trap the reader on the page"
+        );
         manager.apply_error("boom");
         assert!(!manager.is_busy());
+    }
+
+    #[test]
+    fn an_install_selects_the_bundle_once_the_broadcast_carries_it() {
+        let mut manager = BundleManager::default();
+        manager.set_bundles_for_test(vec![view("first", true, Vec::new())]);
+        // The reply names a bundle the listing does not have yet: the daemon
+        // broadcasts after the reply, so the selection has to wait for it.
+        manager.apply_report(BundleReport {
+            name: "second".into(),
+            version: "0.1.0".into(),
+            installed: true,
+            enabled: true,
+            pending: Vec::new(),
+            warnings: Vec::new(),
+        });
+        assert_eq!(manager.selected, 0, "nothing to select yet");
+        manager.sync(&[
+            view("first", true, Vec::new()),
+            view("second", true, Vec::new()),
+        ]);
+        assert_eq!(manager.selected, 1, "the listing landed on it");
     }
 }

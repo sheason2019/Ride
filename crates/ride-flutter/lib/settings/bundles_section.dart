@@ -37,6 +37,10 @@ class _BundlesSectionState extends State<BundlesSection> {
   String? _error;
   String? _notice;
 
+  /// Whether a zip is being uploaded and installed; the picker is disabled
+  /// while it is, so one file is never sent twice.
+  bool _installing = false;
+
   Ride get ride => widget.ride;
 
   @override
@@ -127,8 +131,24 @@ class _BundlesSectionState extends State<BundlesSection> {
   }
 
   Future<void> _install() async {
-    await installCodeBundleFlow(context, ride);
-    if (mounted) setState(() => _error = null);
+    if (_installing) return;
+    setState(() {
+      _installing = true;
+      _error = null;
+      _notice = null;
+    });
+    try {
+      final outcome = await installCodeBundleFlow(context, ride);
+      if (!mounted || outcome == null) return;
+      final l10n = context.l10n;
+      setState(() => _notice = outcome.running
+          ? l10n.bundleEnabledNotice(outcome.name)
+          : l10n.bundleInstalledNotice(outcome.name));
+    } catch (error) {
+      if (mounted) setState(() => _error = errorText(context, error));
+    } finally {
+      if (mounted) setState(() => _installing = false);
+    }
   }
 
   @override
@@ -142,13 +162,23 @@ class _BundlesSectionState extends State<BundlesSection> {
           description: l10n.bundlesDescription,
           actions: [
             OutlinedButton(
-              onPressed: _install,
+              onPressed: _installing ? null : _install,
               child: Text(l10n.bundlesInstall),
             ),
-            IconButton(
-              icon: const Icon(FluentIcons.refresh),
-              onPressed: _refresh,
-            ),
+            if (_installing)
+              const SizedBox(
+                width: 16,
+                height: 16,
+                child: ProgressRing(strokeWidth: 2),
+              )
+            else
+              Tooltip(
+                message: l10n.bundlesRefresh,
+                child: IconButton(
+                  icon: const Icon(FluentIcons.refresh),
+                  onPressed: _refresh,
+                ),
+              ),
           ],
         ),
         const SizedBox(height: 16),
@@ -166,7 +196,7 @@ class _BundlesSectionState extends State<BundlesSection> {
           _BundleEmpty(
             text: l10n.bundlesEmpty,
             action: OutlinedButton(
-              onPressed: _install,
+              onPressed: _installing ? null : _install,
               child: Text(l10n.bundlesInstall),
             ),
           )

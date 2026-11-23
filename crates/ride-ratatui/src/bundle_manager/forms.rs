@@ -122,8 +122,10 @@ impl InstallForm {
                 Style::new().fg(ERROR_FG),
             )));
         }
-        // The screen hides the terminal caret; a bar stands in for it.
-        let typed = format!("{}▏", self.editor.input);
+        // The screen hides the terminal caret; a bar stands in for it, where
+        // the editor's cursor is — not always at the end of what was typed.
+        let mut typed = self.editor.input.clone();
+        typed.insert(self.editor.cursor_byte(), '▏');
         lines.push(Line::from(vec![
             Span::styled(" path: ", Style::new().fg(TEXT_FG)),
             Span::styled(
@@ -433,6 +435,21 @@ mod tests {
             InstallKey::Submit(path) => assert_eq!(path, "/tmp/ab.zip"),
             _ => panic!("a quoted paste still submits"),
         }
+    }
+
+    #[test]
+    fn the_install_caret_sits_where_the_cursor_is() {
+        let mut form = InstallForm::new();
+        form.paste("/tmp/a.zip");
+        form.key(key(KeyCode::Home));
+        form.key(key(KeyCode::Right));
+        let text: String = form
+            .lines(60)
+            .iter()
+            .flat_map(|line| line.spans.iter())
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert!(text.contains("path: /▏tmp/a.zip"), "{text}");
     }
 
     #[test]

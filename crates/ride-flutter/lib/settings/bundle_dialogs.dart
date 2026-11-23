@@ -3,7 +3,6 @@ import 'dart:io';
 import 'package:fluent_ui/fluent_ui.dart';
 
 import '../app_state.dart';
-import '../errors.dart';
 import '../forms/form_page.dart';
 import '../l10n/l10n.dart';
 import '../ui/bundle_files.dart' show openBundlePath;
@@ -21,38 +20,42 @@ String bundlePermissionText(AppLocalizations l10n, String permission) {
   };
 }
 
+/// What an install left behind: the bundle's name, and whether it ended up
+/// running — the section's banner says which.
+typedef InstallOutcome = ({String name, bool running});
+
 /// Picks a code bundle's zip, installs it, and — when it landed waiting for
 /// approval — asks for it in one dialog. Approving there enables the bundle
 /// without uploading the zip a second time: the permissions are already on
 /// disk, and the daemon only needs to hear yes.
-Future<void> installCodeBundleFlow(BuildContext context, Ride ride) async {
+///
+/// A failure is thrown to the caller, which keeps the one banner a section
+/// has; a cancelled pick is `null`.
+Future<InstallOutcome?> installCodeBundleFlow(
+  BuildContext context,
+  Ride ride,
+) async {
   final path = await openBundlePath(context);
-  if (path == null || !context.mounted) return;
-  final Map<String, dynamic> report;
-  try {
-    report = await ride.installCodeBundle(await File(path).readAsBytes());
-  } catch (error) {
-    if (context.mounted) await showFailureDialog(context, error);
-    return;
-  }
+  if (path == null || !context.mounted) return null;
+  final report = await ride.installCodeBundle(await File(path).readAsBytes());
+  final name = '${report['name'] ?? ''}';
   final pending = ((report['pending'] as List?) ?? const [])
       .whereType<String>()
       .toList();
-  if (pending.isEmpty || !context.mounted) return;
-  final name = '${report['name'] ?? ''}';
-  final version = '${report['version'] ?? ''}';
+  if (pending.isEmpty || !context.mounted) {
+    return (name: name, running: report['enabled'] == true);
+  }
   final approve = await showBundleApprovalDialog(
     context,
     name: name,
-    version: version,
+    version: '${report['version'] ?? ''}',
     pending: pending,
   );
-  if (approve == null || !context.mounted) return;
-  try {
-    await ride.setBundleEnabled(name, enabled: true, approve: approve);
-  } catch (error) {
-    if (context.mounted) await showFailureDialog(context, error);
+  if (approve == null || !context.mounted) {
+    return (name: name, running: false);
   }
+  await ride.setBundleEnabled(name, enabled: true, approve: approve);
+  return (name: name, running: true);
 }
 
 /// Every pending permission, always shown, never pre-decided: a dialog that

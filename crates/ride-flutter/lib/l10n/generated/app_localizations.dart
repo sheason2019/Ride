@@ -2335,6 +2335,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Disable'**
   String get bundleDisable;
+
+  /// No description provided for @bundleInstalledNotice.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} is installed'**
+  String bundleInstalledNotice(String name);
 }
 
 class _AppLocalizationsDelegate
