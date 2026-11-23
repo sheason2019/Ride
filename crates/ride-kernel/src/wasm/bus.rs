@@ -449,6 +449,42 @@ impl Bus {
         out.map(|()| bytes)
     }
 
+    /// Fan a host-side lifecycle event out to *every* listener that declared
+    /// `channel`, draining instances included. A connection event is an
+    /// announcement, not a request: one listener declining to call `ctx.next()`
+    /// must not keep the others from hearing it. Each listener runs to its own
+    /// completion, so a single failure is ignored rather than propagated.
+    pub async fn broadcast(&self, channel: &str, peer: &str, value: String) {
+        let chain = self.network.open();
+        self.network
+            .set(chain, CHAIN_PEER.to_string(), peer.as_bytes().to_vec());
+        self.network
+            .set(chain, CHAIN_FRAME.to_string(), value.into_bytes());
+        self.network
+            .set(chain, CHAIN_CALLBACK.to_string(), b"1".to_vec());
+        let steps = match self.network_steps(channel, true) {
+            Ok(steps) => steps,
+            Err(_) => {
+                self.network.retire(chain);
+                self.network.close(chain);
+                return;
+            }
+        };
+        for module in steps {
+            let _ = module
+                .invoke_listener(
+                    self,
+                    ListenerInvocation {
+                        channel: channel.to_string(),
+                        chain_id: chain,
+                    },
+                )
+                .await;
+        }
+        self.network.retire(chain);
+        self.network.close(chain);
+    }
+
     /// Call a guest slice by channel: serialize the request into the frame,
     /// deliver it, and decode the listener's `response` write-back.
     pub async fn slice_call<Req, Resp>(&self, channel: &str, req: &Req) -> Result<Resp, BusError>

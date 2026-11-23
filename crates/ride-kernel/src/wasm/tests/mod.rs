@@ -274,6 +274,40 @@ async fn a_delivered_frame_reaches_its_listener_with_the_peer() {
     );
 }
 
+/// A connection event is an announcement, not a request: every listener that
+/// declared the channel must see it even when the first one short-circuits and
+/// never calls `next`. `broadcast` fans out over the listeners instead of
+/// running a single chain that a listener can truncate.
+#[tokio::test]
+async fn a_broadcast_reaches_every_listener_even_when_one_does_not_call_next() {
+    let visits = Arc::new(Mutex::new(Vec::new()));
+    let (bus, _network) = network_bus(vec![
+        listener(
+            "first",
+            ModulePhase::Core,
+            &[LINK_GONE_CHANNEL],
+            NetworkBehavior::WriteOnly("first", "1"),
+            visits.clone(),
+        ),
+        listener(
+            "second",
+            ModulePhase::Core,
+            &[LINK_GONE_CHANNEL],
+            NetworkBehavior::WriteOnly("second", "1"),
+            visits.clone(),
+        ),
+    ]);
+    bus.broadcast(LINK_GONE_CHANNEL, "machine@abc", String::new())
+        .await;
+    assert_eq!(
+        visits.lock().unwrap().as_slice(),
+        &[
+            format!("first:{LINK_GONE_CHANNEL}"),
+            format!("second:{LINK_GONE_CHANNEL}")
+        ]
+    );
+}
+
 #[tokio::test]
 async fn a_listener_keeps_working_after_next_returns() {
     let visits = Arc::new(Mutex::new(Vec::new()));

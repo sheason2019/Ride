@@ -192,10 +192,6 @@ impl WasmModule {
                         return;
                     }
                 };
-                if let Some(url) = bundle_ctx.remote_url.clone() {
-                    let bus = store.data().bus.clone();
-                    store.data().connections.spawn_remote(bus, url);
-                }
                 let instance = Arc::new(instance);
                 // Whether this instance is on its way out. `Drain` sets it,
                 // and from then on the only listener traffic it takes is the

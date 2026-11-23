@@ -374,8 +374,7 @@ impl ConnectionHub {
             // exactly this: subscriptions it dropped when the last one died
             // re-open now, not at the end of a backoff. The daemon hears
             // nothing of it — the frame rides the client's own bus.
-            let _ = bus
-                .deliver(crate::wasm::LINK_UP_CHANNEL, &hub.uid, String::new())
+            bus.broadcast(crate::wasm::LINK_UP_CHANNEL, &hub.uid, String::new())
                 .await;
             let mut cut = std::pin::pin!(cut_rx);
             let mut kick = std::pin::pin!(kick_rx);
@@ -406,8 +405,7 @@ impl ConnectionHub {
             // is gone — a link that suspended itself ends the same way, and
             // the guest's LINK_GONE handling keeps the session-wide `rpc`
             // reader.
-            let _ = bus
-                .deliver(crate::wasm::LINK_GONE_CHANNEL, &hub.uid, String::new())
+            bus.broadcast(crate::wasm::LINK_GONE_CHANNEL, &hub.uid, String::new())
                 .await;
             let _ = drop_tx.send(());
         });
@@ -627,8 +625,8 @@ pub(crate) async fn accept(
                 // newer socket replaced has peers of its own no more, and its
                 // goodbye would land on the newcomer's subscriptions.
                 if hub.unregister(&uid, conn_id) {
-                    let _ = inbound_bus
-                        .deliver(crate::wasm::LINK_GONE_CHANNEL, &uid, String::new())
+                    inbound_bus
+                        .broadcast(crate::wasm::LINK_GONE_CHANNEL, &uid, String::new())
                         .await;
                 }
             }),

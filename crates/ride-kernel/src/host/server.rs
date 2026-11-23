@@ -154,7 +154,7 @@ pub fn boot_wasm_orchestrator(
 /// credential and remote URL ride on every mounted module's context through
 /// the loader, so a client booting from installed bundles reaches its daemon
 /// exactly as one booting from an override directory does.
-pub fn boot_client_orchestrator(
+pub async fn boot_client_orchestrator(
     paths: &RidePaths,
     credential: ClientCredential,
     allow_takeover: bool,
@@ -164,7 +164,7 @@ pub fn boot_client_orchestrator(
     let wasm = global_wasm_runtime()?;
     let loader = Arc::new(crate::bundle::ModuleLoader::new(
         crate::bundle::LoaderContext::new(wasm.clone(), paths.clone(), ModuleTarget::Client)
-            .with_client(credential, remote_url, allow_takeover),
+            .with_client(credential, remote_url.clone(), allow_takeover),
     ));
     let orchestrator = Orchestrator::for_client().with_loader(loader.clone());
     let mut overridden = Vec::new();
@@ -172,5 +172,16 @@ pub fn boot_client_orchestrator(
         overridden.push(loader.mount_override_dir(&orchestrator, dir)?);
     }
     loader.mount_installed(&orchestrator, &overridden)?;
+    // A cold boot runs every module's `init` here, before anyone calls into a
+    // slice. This is also where the shared connection hub first exists, so the
+    // one remote dial belongs here — not in each module's instantiation.
+    orchestrator
+        .bus()
+        .init_all()
+        .await
+        .map_err(|e| e.to_string())?;
+    if let (Some(url), Some(connections)) = (remote_url, orchestrator.connections()) {
+        connections.spawn_remote(orchestrator.bus(), url);
+    }
     Ok(orchestrator)
 }

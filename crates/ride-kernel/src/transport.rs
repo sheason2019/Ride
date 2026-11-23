@@ -64,7 +64,7 @@ impl BusModule for SocketTransport {
         let bus = bus.clone();
         Box::pin(async move {
             if let Some((peer, frame)) = refusal {
-                let _ = bus.deliver(LINK_ERROR_CHANNEL, &peer, frame).await;
+                bus.broadcast(LINK_ERROR_CHANNEL, &peer, frame).await;
             }
             written.map_err(|err| err.message)
         })

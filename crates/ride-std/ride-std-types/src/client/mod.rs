@@ -151,8 +151,14 @@ fn utility_bus() -> &'static Bus {
         let paths = RidePaths::default();
         let credential = ClientCredential::key(&paths).expect("this home's signing key opens");
         let override_dir = bundle_override_dir();
-        boot_client_orchestrator(&paths, credential, true, None, override_dir.as_deref())
-            .expect("utility ride_std.wasm client boots")
+        block_on_here(boot_client_orchestrator(
+            &paths,
+            credential,
+            true,
+            None,
+            override_dir.as_deref(),
+        ))
+        .expect("utility ride_std.wasm client boots")
     });
     static BUS: OnceLock<Bus> = OnceLock::new();
     BUS.get_or_init(|| UTILITY.bus())
@@ -256,13 +262,13 @@ impl KernelClient {
         let paths = mode.paths();
         let credential = mode.credential(&paths);
         let override_dir = bundle_override_dir();
-        let orchestrator = boot_client_orchestrator(
+        let orchestrator = block_on_here(boot_client_orchestrator(
             &paths,
             credential,
             mode.takes_over_embedded(),
             Some(mode.url().to_string()),
             override_dir.as_deref(),
-        )
+        ))
         .expect("ride_std.wasm client orchestrator boots");
         let bus = orchestrator.bus();
 

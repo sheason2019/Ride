@@ -38,6 +38,7 @@ async fn a_client_from_installed_bundles_receives_its_credential() {
         Some("http://127.0.0.1:17433".into()),
         None, // <-- the production, disk-only path
     )
+    .await
     .expect("a client boots from installed bundles");
 
     let bus = orchestrator.bus();
@@ -92,6 +93,7 @@ async fn an_override_does_not_double_mount_an_installed_bundle() {
         None,
         Some(&dir), // <-- override path, with the same bundle also installed
     )
+    .await
     .expect("the override replaces the installed bundle without a double mount");
 
     let mounted = orchestrator.bus().mounted_modules();
