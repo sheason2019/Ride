@@ -399,6 +399,11 @@ impl Orchestrator {
         }
     }
 
+    /// The host sandbox a mounted module's `/bundle` mount resolves to.
+    pub fn bundle_sandbox_for(&self, module_name: &str) -> Option<std::path::PathBuf> {
+        self.bus().bundle_sandbox_for(module_name)
+    }
+
     /// The shared connection hub once the core module has instantiated.
     pub fn connections(&self) -> Option<crate::hub::ConnectionHub> {
         self.connections
@@ -547,6 +552,18 @@ impl Bus {
     /// guest wrote before entering it.
     pub fn chain_value(&self, chain: u64, key: &str) -> Option<Vec<u8>> {
         self.network.get(chain, key)
+    }
+
+    /// The host sandbox a module's `/bundle` mount resolves to, looked up by
+    /// module name instead of a hard-coded bundle name.
+    pub fn bundle_sandbox_for(&self, module_name: &str) -> Option<std::path::PathBuf> {
+        self.table
+            .read()
+            .expect("orchestrator lock")
+            .modules
+            .iter()
+            .find(|entry| entry.manifest.name == module_name)
+            .and_then(|entry| entry.module.sandbox_dir())
     }
 
     /// Whether an optional emit has nobody listening: the host completes it as

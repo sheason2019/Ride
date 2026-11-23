@@ -264,7 +264,10 @@ impl HostState {
         }
         let _ = std::fs::create_dir_all(&bundle_ctx.sandbox_dir);
         let _ = builder.preopened_dir(&bundle_ctx.sandbox_dir, "/bundle", FsPerms::ReadWrite);
-        builder.env("RIDE_BUNDLE_DIR", "/bundle");
+        // The guest sees only its own sandbox here. The host's `RIDE_BUNDLE_DIR`
+        // names the development bundle directory and must not leak into the
+        // guest, where it would mean something entirely different.
+        builder.env("RIDE_SANDBOX_DIR", "/bundle");
         // Temp files must land under /host: the dispatch file tools read
         // host paths, so a guest-local /tmp would be invisible to them.
         // Point TMPDIR at the host's own temp dir through the /host mount.

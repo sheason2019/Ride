@@ -12,10 +12,6 @@
 //!   carry a drive or a backslash. The check is [`safe_relative`], the same
 //!   rules ride-std applies to agent media — repeated rather than shared
 //!   because the two crates do not depend on each other.
-//! * A zip carrying `manifest.json` with `"kind": "agent"` is an agent data
-//!   bundle, which this daemon accepts at a different endpoint. Saying so
-//!   plainly beats answering "no bundle.json" to someone who zipped the wrong
-//!   directory.
 
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read};
@@ -35,10 +31,6 @@ pub const MAX_BUNDLE_ARTIFACT_BYTES: usize = 128 * 1024 * 1024;
 
 /// The manifest every code bundle carries, at its root.
 pub const MANIFEST: &str = "bundle.json";
-
-/// The agent data bundle's manifest: present instead of `bundle.json` is how a
-/// zip announces it went to the wrong endpoint.
-const AGENT_MANIFEST: &str = "manifest.json";
 
 /// One unpacked bundle: its manifest bytes and every other file by path.
 #[derive(Debug)]
@@ -71,12 +63,6 @@ pub fn unpack(bytes: &[u8]) -> Result<Unpacked, String> {
             continue;
         }
         let name = entry.name().to_string();
-        if name == AGENT_MANIFEST {
-            return Err(
-                "this is an agent data bundle, not a code bundle: install it where agents are imported"
-                    .into(),
-            );
-        }
         safe_relative(&name)?;
         if files.contains_key(&name) || (name == MANIFEST && manifest.is_some()) {
             return Err(format!("the bundle repeats `{name}`"));
@@ -99,9 +85,7 @@ pub fn unpack(bytes: &[u8]) -> Result<Unpacked, String> {
             files.insert(name, content);
         }
     }
-    let manifest = manifest.ok_or_else(|| {
-        format!("this zip has no `{MANIFEST}` at its root, so it is not a code bundle")
-    })?;
+    let manifest = manifest.ok_or_else(|| format!("archive is missing {MANIFEST}"))?;
     Ok(Unpacked { manifest, files })
 }
 
@@ -158,20 +142,17 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_data_bundle_is_named_as_such() {
-        let bytes = zip_of(&[
-            ("manifest.json", b"{\"kind\":\"agent\"}"),
-            ("media/a.png", b"png"),
-        ]);
-        let err = unpack(&bytes).expect_err("an agent bundle is refused");
-        assert!(err.contains("agent data bundle"), "{err}");
-    }
-
-    #[test]
     fn a_zip_without_a_manifest_is_refused() {
         let bytes = zip_of(&[("hello.wasm", b"\0asm")]);
         let err = unpack(&bytes).expect_err("no manifest");
-        assert!(err.contains("no `bundle.json`"), "{err}");
+        assert!(err.contains("archive is missing bundle.json"), "{err}");
+        // A `manifest.json` — whatever its contents — is not a bundle manifest.
+        let wrong = zip_of(&[("manifest.json", b"{\"kind\":\"agent\"}")]);
+        assert!(
+            unpack(&wrong)
+                .expect_err("a manifest.json is not a bundle.json")
+                .contains("archive is missing bundle.json")
+        );
     }
 
     #[test]

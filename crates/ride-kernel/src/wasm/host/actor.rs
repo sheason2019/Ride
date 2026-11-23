@@ -386,6 +386,10 @@ impl BusModule for WasmModule {
         self.bundle_ctx.permissions.clone()
     }
 
+    fn sandbox_dir(&self) -> Option<std::path::PathBuf> {
+        Some(self.bundle_ctx.sandbox_dir.clone())
+    }
+
     fn invoke_listener(
         &self,
         bus: &Bus,

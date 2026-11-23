@@ -135,6 +135,12 @@ pub trait BusModule: Send + Sync + 'static {
         BundlePermissions::default()
     }
 
+    /// The host path a guest's `/bundle` mount maps to, when this module came
+    /// from a bundle. Native modules have no sandbox of their own.
+    fn sandbox_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+
     /// Call this module's `handle(channel, ctx)` listener entry point.
     fn invoke_listener(
         &self,

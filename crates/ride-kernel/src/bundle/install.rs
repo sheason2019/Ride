@@ -72,13 +72,38 @@ impl ModuleLoader {
         &self.context
     }
 
-    /// Mount every module of a bundle that sits in a plain directory (no
-    /// `state.json`): the development override. The directory holds `bundle.json`
-    /// and the wasm files it names; all declared permissions are approved, since
-    /// this is a developer pointing the kernel at their own build, not a user
-    /// granting a bundle capabilities. Nothing here assumes the bundle's name
-    /// or which files it declares — that all comes from the manifest on disk.
+    /// Mount development overrides from `dir`. It may be a bundle directory
+    /// itself, or a directory *of* bundle directories — a development build
+    /// points at all of them at once. Children are mounted in name order, and
+    /// the names of every overridden bundle are returned so the disk path can
+    /// skip them.
     pub fn mount_override_dir(
+        &self,
+        orchestrator: &crate::wasm::Orchestrator,
+        dir: &std::path::Path,
+    ) -> Result<Vec<String>, String> {
+        let mut names = Vec::new();
+        if dir.join(archive::MANIFEST).is_file() {
+            names.push(self.mount_one_override(orchestrator, dir)?);
+        }
+        let mut children: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+            .map_err(|err| format!("{}: {err}", dir.display()))?
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir() && path.join(archive::MANIFEST).is_file())
+            .collect();
+        children.sort();
+        for child in children {
+            names.push(self.mount_one_override(orchestrator, &child)?);
+        }
+        Ok(names)
+    }
+
+    /// Mount one bundle that sits in a plain directory (no `state.json`): the
+    /// development override. All declared permissions are approved, since this
+    /// is a developer pointing the kernel at their own build, not a user
+    /// granting a bundle capabilities.
+    fn mount_one_override(
         &self,
         orchestrator: &crate::wasm::Orchestrator,
         dir: &std::path::Path,

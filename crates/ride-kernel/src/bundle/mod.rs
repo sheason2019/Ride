@@ -6,8 +6,7 @@
 //! Installing one is three separate jobs, one per module here:
 //!
 //! * [`archive`] unpacks the zip: entry count, per-file and total byte caps,
-//!   a path whitelist, and the check that separates a code bundle from an
-//!   agent data bundle (which is the other thing this daemon accepts as a zip).
+//!   a path whitelist, and the check that it carries a `bundle.json`.
 //! * [`state`] is the host-side record — `enabled`, `approved`, `order`,
 //!   `sha256` — in `bundles/<name>/state.json`, above the guest's sandbox so
 //!   a bundle can neither read nor rewrite what it was allowed to do.
