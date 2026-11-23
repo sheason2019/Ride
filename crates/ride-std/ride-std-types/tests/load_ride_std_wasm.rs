@@ -337,6 +337,8 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         .unwrap()
         .parent()
         .unwrap()
+        .parent()
+        .unwrap()
         .join("target/wasm32-wasip2/release/ride_std_workspace.wasm");
     let wasm_bytes = std::fs::read(&wasm_path)
         .expect("target/wasm32-wasip2/release/ride_std_workspace.wasm must be built");
@@ -347,7 +349,7 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     let bundle_path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
-        .join("ride-std/bundle.json");
+        .join("bundle.json");
     let bundle = ride_kernel::BundleManifest::parse(
         &std::fs::read_to_string(&bundle_path).expect("crates/ride-std/bundle.json"),
     )
@@ -414,36 +416,29 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
     // 3. Boot `ride_std.wasm` inside `ride-kernel::host::serve_wasm_daemon` without touching ride-std server code natively.
-    let init = ride_kernel::DaemonInit {
-        state: Vec::new(),
-        config_json: serde_json::to_string(&json!({
-            "home": home.path(),
-            "bind": "127.0.0.1",
-            "port": 0,
-            "remote_secret": "wasm-secret",
-            "config": {
-                "providers": {
-                    "mock": {
-                        "apiType": "openai_chat_complete",
-                        "base_url": format!("http://{llm_addr}"),
-                        "api_key": "test-key",
-                        "models": {
-                            "wasm-gpt": {}
-                        }
+    let config_json = serde_json::to_string(&json!({
+        "home": home.path(),
+        "bind": "127.0.0.1",
+        "port": 0,
+        "remote_secret": "wasm-secret",
+        "config": {
+            "providers": {
+                "mock": {
+                    "apiType": "openai_chat_complete",
+                    "base_url": format!("http://{llm_addr}"),
+                    "api_key": "test-key",
+                    "models": {
+                        "wasm-gpt": {}
                     }
                 }
             }
-        }))
-        .unwrap(),
-        bundle_host_dir: String::new(),
-        machine_code: "wasm01".into(),
-        host_os: std::env::consts::OS.into(),
-        host_arch: std::env::consts::ARCH.into(),
-    };
+        }
+    }))
+    .unwrap();
 
     let hosted = ride_kernel::host::serve_wasm_daemon(
-        &wasm_engine::engine_wasm_modules(),
-        init,
+        Some(&wasm_engine::engine_dir()),
+        Some(&config_json),
         SocketAddr::from(([127, 0, 0, 1], 0)),
     )
     .await

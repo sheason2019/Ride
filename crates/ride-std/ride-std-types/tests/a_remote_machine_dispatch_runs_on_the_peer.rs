@@ -289,7 +289,7 @@ async fn a_call_dispatched_to_a_peer_travels_to_it_and_its_answer_completes_the_
     let home = root.path().join("daemon-home");
     let daemon = Daemon::new(DaemonConfig {
         home: home.clone(),
-        config: json!({
+        config: Some(json!({
             "providers": {
                 "stub": {
                     "apiType": "openai_chat_complete",
@@ -299,7 +299,7 @@ async fn a_call_dispatched_to_a_peer_travels_to_it_and_its_answer_completes_the_
                     "models": { "stub-model": {} }
                 }
             }
-        }),
+        })),
         port: 0,
         ..DaemonConfig::default()
     })

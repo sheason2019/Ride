@@ -160,6 +160,23 @@ pub fn daemon_token(url: String) -> Result<Option<String>, Failure> {
     crate::prefs::token_for(&url)
 }
 
+/// Put the app's bundled `ride-std` engine where the kernel loads it. Dart
+/// extracts the packed `bundle.json` + wasm assets to `asset_dir` on first run
+/// (or version change) and calls this before [`start`]. Idempotent: an identical
+/// version already on disk is left alone.
+#[frb(sync)]
+pub fn seed_bundle(asset_dir: String) -> Result<(), Failure> {
+    let paths = ride_kernel::RidePaths::default();
+    ride_kernel::bundle::seed_bundle_from_dir(&paths, std::path::Path::new(&asset_dir)).map_err(
+        |message| Failure {
+            code: "bundle_seed".into(),
+            message,
+            status: None,
+            detail: None,
+        },
+    )
+}
+
 /// Starts a GUI on a daemon: one embedded here when no URL is given.
 pub async fn start(url: Option<String>, token: Option<String>) -> Result<Gui, Failure> {
     let base = match url {

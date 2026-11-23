@@ -22,7 +22,6 @@ use std::path::{Path, PathBuf};
 // caller may name is what the `pub use` lines say. Keeping them private means
 // a later split or merge of these files is a change no caller can observe.
 mod daemon;
-mod engine;
 mod handle;
 mod http;
 mod lock;
@@ -30,14 +29,12 @@ mod process;
 mod server;
 
 pub use daemon::{DaemonConfig, DaemonError};
-pub use engine::{Engine, bundle_engine, bundle_modules, find_engine};
 pub use handle::Daemon;
 pub use process::spawn_process;
+pub(crate) use server::serve_daemon_with_auth;
 pub use server::{
-    DaemonInit, HostedWasmServer, boot_client_orchestrator, boot_wasm_orchestrator,
-    serve_wasm_daemon,
+    HostedWasmServer, boot_client_orchestrator, boot_wasm_orchestrator, serve_wasm_daemon,
 };
-pub(crate) use server::{kernel_bundle_manifest, serve_daemon_with_auth};
 
 static DECLARED_MACHINE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 

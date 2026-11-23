@@ -30,7 +30,8 @@ const WITHIN: Duration = Duration::from_secs(30);
 const HELLO: &str = "hello";
 
 fn fixture_wasm() -> Vec<u8> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello-bundle");
+    let dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ride-kernel/tests/fixtures/hello-bundle");
     let artifact = dir.join("target/wasm32-wasip2/release/hello_bundle.wasm");
     let sources = [
         dir.join("src/lib.rs"),
@@ -115,23 +116,16 @@ async fn start(home: &Path) -> HostedWasmServer {
         serde_json::to_string_pretty(&config).unwrap(),
     )
     .unwrap();
-    let init = ride_kernel::DaemonInit {
-        state: Vec::new(),
-        config_json: json!({
-            "home": home,
-            "bind": "127.0.0.1",
-            "port": 0,
-            "config": config,
-        })
-        .to_string(),
-        bundle_host_dir: String::new(),
-        machine_code: "bundle01".into(),
-        host_os: std::env::consts::OS.into(),
-        host_arch: std::env::consts::ARCH.into(),
-    };
+    let config_json = json!({
+        "home": home,
+        "bind": "127.0.0.1",
+        "port": 0,
+        "config": config,
+    })
+    .to_string();
     serve_wasm_daemon(
-        &wasm_engine::engine_wasm_modules(),
-        init,
+        Some(&wasm_engine::engine_dir()),
+        Some(&config_json),
         SocketAddr::from(([127, 0, 0, 1], 0)),
     )
     .await

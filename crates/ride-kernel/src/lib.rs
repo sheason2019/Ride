@@ -6,6 +6,7 @@
 pub mod auth;
 pub mod bundle;
 pub mod host;
+pub mod http_client;
 pub mod hub;
 pub mod socket;
 pub mod transport;
@@ -17,8 +18,8 @@ pub use auth::{
 };
 
 pub use host::{
-    DEFAULT_PORT, Daemon, DaemonConfig, DaemonError, DaemonInit, RidePaths, daemon_url,
-    declare_machine, is_loopback, local_url,
+    DEFAULT_PORT, Daemon, DaemonConfig, DaemonError, RidePaths, daemon_url, declare_machine,
+    is_loopback, local_url,
 };
 
 pub use wasm::{

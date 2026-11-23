@@ -11,15 +11,11 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use super::{
-    ClientMeta, KernelClient, RidePaths, SESSION_COOKIE, Stretch, TokenIssuer, active_client,
-    block_on_here, http_client, image_type, proof, utility_bus,
+    ClientMeta, KernelClient, RidePaths, TokenIssuer, active_client, block_on_here, image_type,
+    utility_bus,
 };
 use crate::std_bindings::{SettingsAction, SettingsContext, SettingsOutput};
 use ride_kernel::BusError;
-use ride_kernel::auth::ClientCredential;
-use ride_kernel::host::Daemon;
-use serde::Deserialize;
-use serde_json::json;
 use sha2::{Digest, Sha256};
 
 impl KernelClient {
@@ -116,91 +112,19 @@ impl KernelClient {
     }
 
     pub async fn probe(url: &str, token: Option<&str>) -> Result<(), BusError> {
-        let paths = RidePaths::default();
-        let mut target = url.trim_end_matches('/').to_string();
-        let credential = match token {
-            Some(token) => ClientCredential::Token(token.into()),
-            None => {
-                if ride_kernel::host::is_loopback(url)
-                    && let Ok(resolved) = Daemon::embedded_in(&paths).await
-                {
-                    target = resolved;
-                }
-                ClientCredential::key(&paths)
-                    .map_err(|err| BusError::new("auth", err.to_string()))?
-            }
-        };
-        let session = credential
-            .token()
-            .map_err(|err| BusError::new("auth", err.to_string()))?;
-        let resp = http_client()
-            .get(format!("{target}/api/version"))
-            .header("cookie", format!("{SESSION_COOKIE}={session}"))
-            .send()
-            .await
-            .map_err(|err| BusError::new("transport", err.to_string()))?;
-        let status = resp.status();
-        if status.is_success() {
-            Ok(())
-        } else {
-            Err(BusError::new("http", format!("daemon answered {status}"))
-                .with_status(status.as_u16()))
-        }
+        ride_kernel::http_client::probe(url, token).await
     }
 
     pub async fn login(url: &str, secret: &str) -> Result<String, BusError> {
-        #[derive(Deserialize)]
-        struct Challenge {
-            nonce: String,
-            stretch: Stretch,
-        }
-        #[derive(Deserialize)]
-        struct Issued {
-            token: String,
-        }
-        let base = url.trim_end_matches('/');
-        let client = http_client();
-        let challenge: Challenge = client
-            .post(format!("{base}/api/auth/challenge"))
-            .json(&json!({}))
-            .send()
-            .await
-            .map_err(|err| BusError::new("transport", err.to_string()))?
-            .error_for_status()
-            .map_err(|err| BusError::new("http", err.to_string()))?
-            .json()
-            .await
-            .map_err(|err| BusError::new("json", err.to_string()))?;
-        let key = challenge
-            .stretch
-            .key(secret)
-            .map_err(|err| BusError::new("auth", err.to_string()))?;
-        let nonce = challenge.nonce;
-        let answer = json!({
-            "nonce": nonce,
-            "proof": proof(&key, &nonce),
-        });
-        let issued: Issued = client
-            .post(format!("{base}/api/auth/token"))
-            .json(&answer)
-            .send()
-            .await
-            .map_err(|err| BusError::new("transport", err.to_string()))?
-            .error_for_status()
-            .map_err(|err| BusError::new("http", err.to_string()))?
-            .json()
-            .await
-            .map_err(|err| BusError::new("json", err.to_string()))?;
-        Ok(issued.token)
+        ride_kernel::http_client::login(url, secret).await
     }
 
     pub fn stored_token(home: &Path, url: &str) -> Option<String> {
-        ride_kernel::auth::stored_token(home, url)
+        ride_kernel::http_client::stored_token(home, url)
     }
 
     pub fn remember_token(home: &Path, url: &str, token: &str) -> Result<(), BusError> {
-        ride_kernel::auth::remember_token(home, url, token)
-            .map_err(|err| BusError::new("store", err.to_string()))
+        ride_kernel::http_client::remember_token(home, url, token)
     }
 
     pub fn token_new(home: &Path) -> Result<(), BusError> {

@@ -166,7 +166,7 @@ async fn a_message_walked_across_the_timer_pass_is_answered_once() {
     let home = tempfile::tempdir().unwrap();
     let daemon = Daemon::new(DaemonConfig {
         home: home.path().to_path_buf(),
-        config: json!({
+        config: Some(json!({
             "providers": {
                 "stub": {
                     "apiType": "openai_chat_complete",
@@ -176,7 +176,7 @@ async fn a_message_walked_across_the_timer_pass_is_answered_once() {
                     "models": { "stub-model": {} }
                 }
             }
-        }),
+        })),
         port: 0,
         ..DaemonConfig::default()
     })
@@ -288,7 +288,7 @@ async fn a_message_sent_alone_is_answered_once() {
     let home = tempfile::tempdir().unwrap();
     let daemon = Daemon::new(DaemonConfig {
         home: home.path().to_path_buf(),
-        config: json!({
+        config: Some(json!({
             "providers": {
                 "stub": {
                     "apiType": "openai_chat_complete",
@@ -298,7 +298,7 @@ async fn a_message_sent_alone_is_answered_once() {
                     "models": { "stub-model": {} }
                 }
             }
-        }),
+        })),
         port: 0,
         ..DaemonConfig::default()
     })

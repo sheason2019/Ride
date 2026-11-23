@@ -18,8 +18,15 @@ use crate::wasm::BusError;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DaemonConfig {
     pub home: PathBuf,
-    #[serde(default = "default_config_object")]
-    pub config: Value,
+    /// A workspace config a caller supplies for a fresh boot. `None` means
+    /// "leave the file on disk alone" — the normal case, where the guest reads
+    /// `<home>/config.json` itself. The kernel carries no business schema.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<Value>,
+    /// A bundle directory to mount directly instead of the installed bundles:
+    /// the development override. `None` in production, where bundles are on disk.
+    #[serde(skip)]
+    pub bundle_dir: Option<PathBuf>,
     pub bind: std::net::IpAddr,
     pub port: u16,
     /// The secret a remote caller proves itself with. Absent from what a guest
@@ -28,15 +35,12 @@ pub struct DaemonConfig {
     pub remote_secret: Option<String>,
 }
 
-fn default_config_object() -> Value {
-    serde_json::json!({})
-}
-
 impl Default for DaemonConfig {
     fn default() -> Self {
         Self {
             home: RidePaths::default().root().to_path_buf(),
-            config: default_config_object(),
+            config: None,
+            bundle_dir: None,
             bind: std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
             port: DEFAULT_PORT,
             remote_secret: None,
@@ -45,35 +49,31 @@ impl Default for DaemonConfig {
 }
 
 impl DaemonConfig {
+    /// Read only `remote_secret` from `<home>/config.json`, when the file
+    /// exists. The kernel neither writes a default nor carries a workspace
+    /// config schema — the guest reads that file in its own `init`.
     pub fn load(home: PathBuf) -> Result<Self, DaemonError> {
         let paths = RidePaths::new(home.clone());
         let path = paths.config();
-        let (config, remote_secret) = match std::fs::read_to_string(&path) {
-            Err(err) if err.kind() == ErrorKind::NotFound => {
-                let default_body = "{\n  \"providers\": {}\n}\n";
-                std::fs::create_dir_all(&home)?;
-                std::fs::write(&path, default_body)?;
-                (serde_json::json!({ "providers": {} }), None)
-            }
+        let remote_secret = match std::fs::read_to_string(&path) {
+            Err(err) if err.kind() == ErrorKind::NotFound => None,
             Err(err) => return Err(DaemonError::Io(err)),
             Ok(raw) => {
                 let stripped = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
-                let mut val: Value =
+                let val: Value =
                     serde_json::from_str(stripped).map_err(|e| DaemonError::ConfigParse {
                         path: path.clone(),
                         message: e.to_string(),
                     })?;
-                let secret = val
-                    .as_object_mut()
-                    .and_then(|obj| obj.remove("remote_secret"))
-                    .and_then(|v| v.as_str().map(str::to_string))
-                    .filter(|s| !s.is_empty());
-                (val, secret)
+                val.as_object()
+                    .and_then(|obj| obj.get("remote_secret"))
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
             }
         };
         Ok(Self {
             home,
-            config,
             remote_secret,
             ..Self::default()
         })

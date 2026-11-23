@@ -12,9 +12,7 @@ use std::path::Path;
 
 use super::daemon::{DaemonConfig, DaemonError};
 use super::lock::{acquire_exclusive_lock, is_file_locked};
-use super::{
-    DEFAULT_PORT, HostedWasmServer, RidePaths, bundle_engine, local_url, serve_daemon_with_auth,
-};
+use super::{DEFAULT_PORT, HostedWasmServer, RidePaths, local_url, serve_daemon_with_auth};
 use crate::wasm::Orchestrator;
 
 #[derive(Serialize, Deserialize)]
@@ -37,37 +35,37 @@ impl Daemon {
         let paths = RidePaths::new(config.home.clone());
         let claim = Self::acquire_claim(&paths)?;
         std::fs::create_dir_all(paths.root())?;
-
-        let engine = bundle_engine(Some(paths.root())).map_err(DaemonError::Wasm)?;
-        let modules = engine.modules();
         let addr = SocketAddr::new(config.bind, config.port);
-        // The guest opens its workspace from `<home>/config.json` in its
-        // unparameterised `init()`. Write the config this boot was given there
-        // first, keeping the kernel's secret out of what the guest reads, and
-        // take the secret for the gate itself.
         let remote_secret = config.remote_secret.take();
-        let config_file = paths.root().join("config.json");
-        if !config_file.exists() || !config.config.is_null() {
-            if let Some(parent) = config_file.parent() {
-                std::fs::create_dir_all(parent)?;
+        // A caller that supplied a workspace config seeds `<home>/config.json`
+        // on a fresh boot only; an existing file is never overwritten.
+        if let Some(value) = config.config.take() {
+            let config_file = paths.root().join("config.json");
+            if !config_file.exists() {
+                std::fs::write(
+                    &config_file,
+                    serde_json::to_string_pretty(&value)
+                        .map_err(|err| DaemonError::Wasm(err.to_string()))?,
+                )?;
             }
-            let mut body = serde_json::to_string_pretty(&config.config)
-                .map_err(|err| DaemonError::Wasm(err.to_string()))?;
-            if let Some(secret) = &remote_secret {
-                let mut value = config.config.clone();
-                if let Some(object) = value.as_object_mut() {
-                    object.insert(
-                        "remote_secret".into(),
-                        serde_json::Value::String(secret.clone()),
-                    );
-                }
-                body = serde_json::to_string_pretty(&value)
-                    .map_err(|err| DaemonError::Wasm(err.to_string()))?;
-            }
-            std::fs::write(&config_file, body)?;
         }
 
-        let server = serve_daemon_with_auth(modules, addr, &paths, remote_secret)
+        let bundle_dir = config.bundle_dir.take().or_else(|| {
+            // Development fallback: an explicit directory, else this
+            // checkout's build tree when present. A shipped binary has neither
+            // and loads only installed bundles from disk.
+            if let Some(dir) = std::env::var_os("RIDE_BUNDLE_DIR") {
+                return Some(std::path::PathBuf::from(dir));
+            }
+            let built = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/wasm32-wasip2/release");
+            if built.is_dir() && built.join("bundle.json").is_file() {
+                Some(built)
+            } else {
+                None
+            }
+        });
+        let server = serve_daemon_with_auth(addr, &paths, remote_secret, bundle_dir.as_deref())
             .await
             .map_err(|err| {
                 if err.starts_with("bind ") {

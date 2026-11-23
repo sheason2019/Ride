@@ -476,7 +476,7 @@ async fn an_interrupted_agent_leaves_its_sub_agents_dispatched_call_running() {
     // The daemon: a workspace of its own whose only model is the stub.
     let daemon = Daemon::new(DaemonConfig {
         home: home.path().to_path_buf(),
-        config: json!({
+        config: Some(json!({
             "providers": {
                 "stub": {
                     "apiType": "openai_chat_complete",
@@ -486,7 +486,7 @@ async fn an_interrupted_agent_leaves_its_sub_agents_dispatched_call_running() {
                     "models": { "stub-model": {} }
                 }
             }
-        }),
+        })),
         port: 0,
         ..DaemonConfig::default()
     })

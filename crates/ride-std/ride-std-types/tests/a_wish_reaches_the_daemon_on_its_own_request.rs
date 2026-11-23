@@ -113,7 +113,7 @@ async fn a_wish_a_client_writes_stops_the_run() {
     let home = tempfile::tempdir().unwrap();
     let daemon = Daemon::new(DaemonConfig {
         home: home.path().to_path_buf(),
-        config: json!({
+        config: Some(json!({
             "providers": {
                 "stub": {
                     "apiType": "openai_chat_complete",
@@ -123,7 +123,7 @@ async fn a_wish_a_client_writes_stops_the_run() {
                     "models": { "stub-model": {} },
                 }
             }
-        }),
+        })),
         port: 0,
         ..DaemonConfig::default()
     })
@@ -246,7 +246,7 @@ async fn the_message_after_a_stopped_run_is_answered_by_one_run_of_its_own() {
     let home = tempfile::tempdir().unwrap();
     let daemon = Daemon::new(DaemonConfig {
         home: home.path().to_path_buf(),
-        config: json!({
+        config: Some(json!({
             "providers": {
                 "stub": {
                     "apiType": "openai_chat_complete",
@@ -256,7 +256,7 @@ async fn the_message_after_a_stopped_run_is_answered_by_one_run_of_its_own() {
                     "models": { "stub-model": {} },
                 }
             }
-        }),
+        })),
         port: 0,
         ..DaemonConfig::default()
     })

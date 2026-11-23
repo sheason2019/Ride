@@ -62,7 +62,7 @@ async fn a_model_a_client_picks_becomes_the_row() {
     let home = tempfile::tempdir().unwrap();
     let daemon = Daemon::new(DaemonConfig {
         home: home.path().to_path_buf(),
-        config: json!({
+        config: Some(json!({
             "providers": {
                 "stub": {
                     "apiType": "openai_chat_complete",
@@ -75,7 +75,7 @@ async fn a_model_a_client_picks_becomes_the_row() {
                     },
                 }
             }
-        }),
+        })),
         port: 0,
         ..DaemonConfig::default()
     })

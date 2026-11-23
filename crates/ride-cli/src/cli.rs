@@ -80,13 +80,13 @@ impl Cli {
         typed: &str,
     ) -> Result<(Option<String>, Option<String>), Box<dyn std::error::Error>> {
         let url = ride_kernel::daemon_url(typed)?;
-        match ride_std_types::DaemonClient::probe(&url, None).await {
+        match ride_kernel::http_client::probe(&url, None).await {
             Err(e) if e.status() == Some(401) => {}
             _ => return Ok((Some(url), None)),
         }
         let home = ride_kernel::RidePaths::default().root().to_path_buf();
-        if let Some(token) = ride_std_types::DaemonClient::stored_token(&home, &url) {
-            match ride_std_types::DaemonClient::probe(&url, Some(&token)).await {
+        if let Some(token) = ride_kernel::http_client::stored_token(&home, &url) {
+            match ride_kernel::http_client::probe(&url, Some(&token)).await {
                 Err(e) if e.status() == Some(401) => {}
                 _ => return Ok((Some(url), Some(token))),
             }
@@ -95,10 +95,10 @@ impl Cli {
             Ok(secret) if !secret.is_empty() => secret,
             _ => rpassword::prompt_password(format!("Secret for {url}: "))?,
         };
-        let token = ride_std_types::DaemonClient::login(&url, &secret)
+        let token = ride_kernel::http_client::login(&url, &secret)
             .await
             .map_err(|e| e.reason())?;
-        let _ = ride_std_types::DaemonClient::remember_token(&home, &url, &token);
+        let _ = ride_kernel::http_client::remember_token(&home, &url, &token);
         Ok((Some(url), Some(token)))
     }
 

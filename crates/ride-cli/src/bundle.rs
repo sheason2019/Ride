@@ -16,7 +16,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
 use ride_kernel::RidePaths;
-use ride_std_types::KernelClient;
+use ride_kernel::http_client::KernelHttpClient;
 use serde_json::Value;
 
 #[derive(Debug, Args)]
@@ -97,13 +97,7 @@ impl BundleArgs {
         // for, and the daemon verifies it with its own: pointing at a daemon
         // under another `--home` therefore means naming that home too.
         let paths = self.home.clone().map(RidePaths::new).unwrap_or_default();
-        let client = match self.url {
-            Some(typed) => {
-                let url = ride_kernel::daemon_url(&typed)?;
-                KernelClient::with_files(paths, url)
-            }
-            None => KernelClient::connect(None),
-        };
+        let client = ride_kernel::http_client::for_home(self.url, &paths)?;
         match self.command {
             BundleCommand::List => {
                 print_bundles(&client.bundles().await?);
@@ -144,7 +138,7 @@ impl BundleArgs {
 }
 
 async fn install(
-    client: &KernelClient,
+    client: &KernelHttpClient,
     path: &PathBuf,
     mut approve: Vec<String>,
     yes: bool,

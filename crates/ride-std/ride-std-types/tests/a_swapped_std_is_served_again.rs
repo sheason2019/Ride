@@ -47,10 +47,8 @@ mod wasm_engine;
 const WITHIN: Duration = Duration::from_secs(30);
 
 fn bundle() -> BundleManifest {
-    let raw = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../ride-std/bundle.json"),
-    )
-    .expect("crates/ride-std/bundle.json");
+    let raw = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../bundle.json"))
+        .expect("crates/ride-std/bundle.json");
     BundleManifest::parse(&raw).expect("the bundle manifest parses")
 }
 
@@ -88,23 +86,16 @@ async fn start(home: &Path, provider: SocketAddr) -> HostedWasmServer {
         serde_json::to_string_pretty(&config).unwrap(),
     )
     .unwrap();
-    let init = ride_kernel::DaemonInit {
-        state: Vec::new(),
-        config_json: json!({
-            "home": home,
-            "bind": "127.0.0.1",
-            "port": 0,
-            "config": config,
-        })
-        .to_string(),
-        bundle_host_dir: String::new(),
-        machine_code: "swap01".into(),
-        host_os: std::env::consts::OS.into(),
-        host_arch: std::env::consts::ARCH.into(),
-    };
+    let config_json = json!({
+        "home": home,
+        "bind": "127.0.0.1",
+        "port": 0,
+        "config": config,
+    })
+    .to_string();
     serve_wasm_daemon(
-        &wasm_engine::engine_wasm_modules(),
-        init,
+        Some(&wasm_engine::engine_dir()),
+        Some(&config_json),
         SocketAddr::from(([127, 0, 0, 1], 0)),
     )
     .await

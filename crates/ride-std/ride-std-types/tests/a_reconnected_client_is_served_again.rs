@@ -89,7 +89,7 @@ fn config(provider_addr: SocketAddr) -> Value {
 async fn start(home: &Path, config: Value) -> (SocketAddr, Daemon) {
     let daemon = Daemon::new(DaemonConfig {
         home: home.to_path_buf(),
-        config,
+        config: Some(config),
         port: 0,
         ..DaemonConfig::default()
     })

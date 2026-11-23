@@ -21,10 +21,8 @@
 
 use crate::client::prompt::PromptCaches;
 use crate::std_bindings::exports::ride::std::session_stream::WatchEvent;
-use ride_kernel::auth::{ClientCredential, SESSION_COOKIE, Stretch, TokenIssuer, proof};
-use ride_kernel::host::{
-    DEFAULT_PORT, Daemon, RidePaths, boot_client_orchestrator, bundle_modules, local_url,
-};
+use ride_kernel::auth::{ClientCredential, TokenIssuer};
+use ride_kernel::host::{DEFAULT_PORT, Daemon, RidePaths, boot_client_orchestrator, local_url};
 
 use crate::std_bindings::{
     ClientInit, InitMode, SessionAction, SessionContext, SessionOutput, client_watch,
@@ -33,7 +31,7 @@ use crate::view::{AgentState, AgentView, MessageDraft, ModelView, PromptView};
 use futures::stream::StreamExt;
 use ride_kernel::wasm::wasm_executor;
 use ride_kernel::{Bus, BusError, Orchestrator};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 use tokio::sync::{mpsc, watch};
 
@@ -59,15 +57,6 @@ pub use slash::{ClientMeta, ReloadOutcome, SlashAnswer};
 
 /// One HTTP client for every request this crate makes to a daemon.
 ///
-/// Every call would build its own `reqwest::Client` otherwise, and each one
-/// carries a connection pool: a client that probes, logs in, and then lists
-/// bundles opened three pools to reach one daemon. One per process keeps the
-/// pool, the TLS session cache, and the timeouts shared.
-pub(crate) fn http_client() -> &'static reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(reqwest::Client::new)
-}
-
 /// Blocks this thread on a future that reaches into `ride_std.wasm`.
 ///
 /// A screen renders on a tokio worker, so the future it waits on here is
@@ -99,15 +88,6 @@ enum BootMode {
 }
 
 impl BootMode {
-    /// The home the engine file is read from: `None` for a token boot, which
-    /// carries no home of its own and uses the process default.
-    fn home_hint(&self) -> Option<&Path> {
-        match self {
-            Self::Files { paths, .. } => Some(paths.root()),
-            Self::Token { .. } => None,
-        }
-    }
-
     fn paths(&self) -> RidePaths {
         match self {
             Self::Files { paths, .. } => paths.clone(),
@@ -147,12 +127,37 @@ impl BootMode {
     }
 }
 
+/// The development bundle directory: an explicit `RIDE_BUNDLE_DIR`, else the
+/// build tree of this checkout when it exists. A shipped app has the bundle
+/// installed on disk and needs neither.
+fn bundle_override_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("RIDE_BUNDLE_DIR") {
+        return Some(PathBuf::from(dir));
+    }
+    let built = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../target/wasm32-wasip2/release");
+    if built.is_dir() {
+        // The build tree holds wasm but not the manifest; stage it so the
+        // disk loader can read the module declarations from one directory.
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../bundle.json");
+        if let Ok(raw) = std::fs::read(&manifest) {
+            let tmp = built.join(format!("bundle.json.tmp-{}", std::process::id()));
+            if std::fs::write(&tmp, &raw).is_ok() {
+                let _ = std::fs::rename(&tmp, built.join("bundle.json"));
+            }
+        }
+        Some(built)
+    } else {
+        None
+    }
+}
+
 fn utility_bus() -> &'static Bus {
     static UTILITY: LazyLock<Orchestrator> = LazyLock::new(|| {
-        let modules = bundle_modules(None).expect("ride_std.wasm must be present");
         let paths = RidePaths::default();
         let credential = ClientCredential::key(&paths).expect("this home's signing key opens");
-        boot_client_orchestrator(modules, &paths, credential, true, None)
+        let override_dir = bundle_override_dir();
+        boot_client_orchestrator(&paths, credential, true, None, override_dir.as_deref())
             .expect("utility ride_std.wasm client boots")
     });
     static BUS: OnceLock<Bus> = OnceLock::new();
@@ -246,16 +251,15 @@ impl KernelClient {
     }
 
     fn boot(mode: BootMode) -> Self {
-        let home_hint = mode.home_hint();
-        let modules = bundle_modules(home_hint).expect("ride_std.wasm must be built and present");
         let paths = mode.paths();
         let credential = mode.credential(&paths);
+        let override_dir = bundle_override_dir();
         let orchestrator = boot_client_orchestrator(
-            modules,
             &paths,
             credential.clone(),
             mode.takes_over_embedded(),
             Some(mode.url().to_string()),
+            override_dir.as_deref(),
         )
         .expect("ride_std.wasm client orchestrator boots");
         let bus = orchestrator.bus();

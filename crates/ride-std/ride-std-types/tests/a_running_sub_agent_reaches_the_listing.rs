@@ -156,7 +156,7 @@ async fn a_running_sub_agent_reaches_the_listing() {
     let home = tempfile::tempdir().unwrap();
     let daemon = Daemon::new(DaemonConfig {
         home: home.path().to_path_buf(),
-        config: json!({
+        config: Some(json!({
             "providers": {
                 "stub": {
                     "apiType": "openai_chat_complete",
@@ -166,7 +166,7 @@ async fn a_running_sub_agent_reaches_the_listing() {
                     "models": { "stub-model": {} }
                 }
             }
-        }),
+        })),
         port: 0,
         ..DaemonConfig::default()
     })

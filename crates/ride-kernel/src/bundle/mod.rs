@@ -25,7 +25,9 @@
 use std::path::PathBuf;
 
 use crate::host::RidePaths;
-use crate::wasm::{BundlePermissions, DangerousPermission, ModuleTarget, WasmRuntime};
+use crate::wasm::{
+    BundleManifest, BundlePermissions, DangerousPermission, ModuleTarget, WasmRuntime,
+};
 
 mod archive;
 pub(crate) mod http;
@@ -35,6 +37,51 @@ mod state;
 pub use archive::{MAX_BUNDLE_ARTIFACT_BYTES, MAX_BUNDLE_ENTRIES};
 pub use install::{BundleReport, ModuleLoader};
 pub use state::{BundleSource, BundleState};
+
+/// Seed a bundle into a home from a plain directory holding `bundle.json` and
+/// the wasm files it names. This is how a shell that ships a bundle as an asset
+/// (a mobile app, a first-run GUI) puts it where the kernel's disk loader finds
+/// it: no install zip, no session, no running daemon needed. All permissions
+/// the manifest declares are approved — shipping the bytes is the trust act.
+/// Re-seeding an identical version is a no-op; a new version replaces the code.
+pub fn seed_bundle_from_dir(paths: &RidePaths, source_dir: &std::path::Path) -> Result<(), String> {
+    let raw = std::fs::read_to_string(source_dir.join("bundle.json"))
+        .map_err(|err| format!("{}: {err}", source_dir.join("bundle.json").display()))?;
+    let manifest: BundleManifest =
+        serde_json::from_str(&raw).map_err(|err| format!("bundle.json: {err}"))?;
+    valid_bundle_name(&manifest.name)?;
+    let dirs = install_dirs(paths, &manifest.name);
+    // If the same version is already installed, leave it alone.
+    if let Some(existing) = BundleState::load(&dirs.join("state.json"))?
+        && existing.version == manifest.version
+        && dirs.join("code").join("bundle.json").is_file()
+    {
+        return Ok(());
+    }
+    let code = dirs.join("code");
+    if code.exists() {
+        std::fs::remove_dir_all(&code).map_err(|err| err.to_string())?;
+    }
+    std::fs::create_dir_all(&code).map_err(|err| err.to_string())?;
+    std::fs::copy(source_dir.join("bundle.json"), code.join("bundle.json"))
+        .map_err(|err| err.to_string())?;
+    // Copy the wasm files the manifest names — nothing else.
+    let manifest_copy: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|err| err.to_string())?;
+    for module in manifest_copy["modules"].as_array().into_iter().flatten() {
+        if let Some(wasm) = module["wasm"].as_str() {
+            std::fs::copy(source_dir.join(wasm), code.join(wasm)).map_err(|err| err.to_string())?;
+        }
+    }
+    let mut state = BundleState::new(manifest.name.clone(), manifest.version.clone());
+    state.enabled = true;
+    state.approved = manifest.permissions.dangerous.clone();
+    state.save(&dirs.join("state.json"))
+}
+
+fn install_dirs(paths: &RidePaths, name: &str) -> std::path::PathBuf {
+    paths.root().join("bundles").join(name)
+}
 
 /// The rules a bundle name must follow, checked before anything is written
 /// down: it becomes a directory name, and [`RidePaths::bundle_sandbox`]

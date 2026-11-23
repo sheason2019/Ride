@@ -3791,7 +3791,6 @@ dependencies = [
  "loro",
  "rand 0.8.6",
  "reqwest",
- "ride-std-types",
  "serde",
  "serde_json",
  "sha2",
@@ -3948,17 +3947,23 @@ name = "ride-std-types"
 version = "0.1.0"
 dependencies = [
  "async-stream",
+ "axum",
  "base64",
  "chrono",
  "futures",
+ "loro",
  "reqwest",
  "ride-kernel",
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "tokio",
+ "tokio-tungstenite",
  "url",
+ "uuid",
  "wasmtime",
+ "zip",
 ]
 
 [[package]]

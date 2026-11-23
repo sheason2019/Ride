@@ -90,6 +90,10 @@ flutter:
 
   assets:
     - assets/fonts/OFL.txt
+    # ride-std engine: bundle.json + five wasm, packed by the build script.
+    # - assets/bundle/bundle.json
+    # - assets/bundle/ride_std_provider.wasm
+    # ... (the build fills these; they are gitignored build outputs)
 
   # To add assets to your application, add an assets section, like this:
   # assets:

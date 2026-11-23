@@ -183,7 +183,7 @@ async fn a_restart_takes_what_a_stop_left_waiting() {
     let home = tempfile::tempdir().unwrap();
     let daemon_config = || DaemonConfig {
         home: home.path().to_path_buf(),
-        config: json!({
+        config: Some(json!({
             "providers": {
                 "stub": {
                     "apiType": "openai_chat_complete",
@@ -193,7 +193,7 @@ async fn a_restart_takes_what_a_stop_left_waiting() {
                     "models": { "stub-model": {} },
                 }
             }
-        }),
+        })),
         port: 0,
         ..DaemonConfig::default()
     };

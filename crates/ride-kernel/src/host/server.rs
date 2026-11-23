@@ -6,7 +6,6 @@
 //! runs: dropping it aborts the listener and runs each mounted module's
 //! `teardown`, so a stopped daemon leaves the document it reached.
 
-use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -14,9 +13,7 @@ use std::sync::Arc;
 use super::RidePaths;
 use super::http::serve_orchestrator_http;
 use crate::auth::{AuthGate, ClientCredential};
-use crate::wasm::{
-    BundleContext, BundleManifest, ModuleManifest, ModuleTarget, Orchestrator, WasmRuntime,
-};
+use crate::wasm::{ModuleTarget, Orchestrator, WasmRuntime};
 use serde_json::Value;
 
 /// A running Wasm-backed daemon instance hosted by [`Orchestrator`] and Axum.
@@ -48,79 +45,64 @@ impl Drop for HostedWasmServer {
     }
 }
 
-/// Boots the engine's files onto a fresh [`Orchestrator`], calls the typed
-/// `workspace.open` export, and starts serving HTTP + WebSocket on `bind`.
-///
-/// The open context names the home and, in its `config_json`, carries the
-/// daemon's `remote_secret`. That secret is the kernel's — it admits it into
-/// the gate and the guest must never see it — so it is lifted out here and
-/// stripped from what the guest is handed. [`Daemon::new`] already knows both
-/// and goes straight to [`serve_daemon_with_auth`], which is why this entry
-/// point (the one every integration test uses) parses them back out.
-/// What a direct boot needs: a state bag naming the engine, the daemon config
-/// JSON (home, bind, secret, workspace config), and the sandbox path. A test
-/// constructs this to boot a daemon without going through `Daemon::new`.
-#[derive(Clone)]
-pub struct DaemonInit {
-    pub state: Vec<(String, String)>,
-    pub config_json: String,
-    pub bundle_host_dir: String,
-    pub machine_code: String,
-    pub host_os: String,
-    pub host_arch: String,
-}
-
+/// Boots a daemon on `bind` serving `paths`. Every module comes from a bundle
+/// on disk: either the development override directory `engine_dir` (which holds
+/// `bundle.json` + wasm, all permissions approved) or the installed bundles under
+/// `<home>/bundles/`. A home with no bundles boots fine — the native HTTP doors
+/// stay up so a caller can install one.
 pub async fn serve_wasm_daemon(
-    modules: &HashMap<String, Vec<u8>>,
-    init: DaemonInit,
+    engine_dir: Option<&std::path::Path>,
+    config_json: Option<&str>,
     bind: SocketAddr,
 ) -> Result<HostedWasmServer, String> {
-    let config: Value =
-        serde_json::from_str(&init.config_json).map_err(|err| format!("daemon config: {err}"))?;
-    let home = config["home"]
-        .as_str()
-        .map(PathBuf::from)
+    let home = config_json
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .and_then(|value| value["home"].as_str().map(PathBuf::from))
         .unwrap_or_else(|| RidePaths::default().root().to_path_buf());
-    let remote_secret = config["remote_secret"].as_str().map(str::to_string);
-    // The guest no longer receives its config over a channel: it reads
-    // `<home>/config.json`. A test that boots directly names the config in
-    // this envelope, so write it to the file the guest will open. A daemon
-    // booted through `Daemon::new` already has the file and leaves it alone.
-    let config_file = home.join("config.json");
-    if !config_file.exists() && !config["config"].is_null() {
-        if let Some(parent) = config_file.parent() {
-            std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
-        }
-        let mut body =
-            serde_json::to_string_pretty(&config["config"]).map_err(|err| err.to_string())?;
-        if let Some(secret) = &remote_secret {
-            let mut value = config["config"].clone();
-            if let Some(object) = value.as_object_mut() {
-                object.insert(
-                    "remote_secret".into(),
-                    serde_json::Value::String(secret.clone()),
-                );
+    let remote_secret = config_json
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .and_then(|value| value["remote_secret"].as_str().map(str::to_string));
+    // A direct boot names its workspace config in the envelope; write it to
+    // `<home>/config.json`, the file the guest reads in its own `init`.
+    if let Some(raw) = config_json
+        && let Some(value) = serde_json::from_str::<Value>(raw).ok()
+        && !value["config"].is_null()
+    {
+        let config_file = home.join("config.json");
+        if !config_file.exists() {
+            if let Some(parent) = config_file.parent() {
+                std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
             }
-            body = serde_json::to_string_pretty(&value).map_err(|err| err.to_string())?;
+            let mut body =
+                serde_json::to_string_pretty(&value["config"]).map_err(|err| err.to_string())?;
+            if let Some(secret) = &remote_secret {
+                let mut object = value["config"].clone();
+                if let Some(map) = object.as_object_mut() {
+                    map.insert(
+                        "remote_secret".into(),
+                        serde_json::Value::String(secret.clone()),
+                    );
+                }
+                body = serde_json::to_string_pretty(&object).map_err(|err| err.to_string())?;
+            }
+            std::fs::write(&config_file, body).map_err(|err| err.to_string())?;
         }
-        std::fs::write(&config_file, body).map_err(|err| err.to_string())?;
     }
-    serve_daemon_with_auth(modules, bind, &RidePaths::new(home), remote_secret).await
+    serve_daemon_with_auth(bind, &RidePaths::new(home), remote_secret, engine_dir).await
 }
 
 /// The boot both entry points end in: the home and the secret are settled,
 /// and the modules on disk are mounted. Each mounted module then runs its
-/// `init` hook — the workspace opens itself from the environment the kernel
-/// injected — before the HTTP gateway starts answering.
+/// `init` hook before the HTTP gateway starts answering.
 pub(crate) async fn serve_daemon_with_auth(
-    modules: &HashMap<String, Vec<u8>>,
     bind: SocketAddr,
     paths: &RidePaths,
     remote_secret: Option<String>,
+    engine_dir: Option<&std::path::Path>,
 ) -> Result<HostedWasmServer, String> {
     let auth = AuthGate::open(paths).map_err(|err| err.to_string())?;
     auth.admit(remote_secret).map_err(|err| err.to_string())?;
-    let orchestrator = boot_wasm_orchestrator(modules, paths)?;
+    let orchestrator = boot_wasm_orchestrator(paths, engine_dir)?;
     orchestrator
         .bus()
         .init_all()
@@ -145,105 +127,50 @@ pub(crate) fn global_wasm_runtime() -> Result<&'static WasmRuntime, String> {
         .map_err(Clone::clone)
 }
 
-const KERNEL_BUNDLE_MANIFEST: &str = include_str!("../../wit/kernel-bundle.json");
-
-pub(crate) fn kernel_bundle_manifest() -> Result<BundleManifest, String> {
-    BundleManifest::parse(KERNEL_BUNDLE_MANIFEST)
-}
-
-/// The bytes of the file `module` names, out of what the boot was handed.
-pub(crate) fn slice_for<'a>(
-    modules: &'a HashMap<String, Vec<u8>>,
-    module: &ModuleManifest,
-) -> Result<&'a [u8], String> {
-    let name = module
-        .wasm
-        .as_deref()
-        .ok_or_else(|| format!("module `{}` names no wasm file", module.name))?;
-    modules
-        .get(name)
-        .map(Vec::as_slice)
-        .ok_or_else(|| format!("this boot carries no `{name}` for module `{}`", module.name))
-}
-
-/// Boots an [`Orchestrator`] hosting the engine's files with typed host
-/// capabilities.
-///
-/// Every module of the bundle that serves the kernel target is prepared from
-/// the file its manifest names and mounted, in declaration order: the boot
-/// is already the multi-file shape a split bundle needs.
-///
-/// `engine` says which engine those bytes are. It travels on the context rather
-/// than being looked up again when someone asks, because a swap replaces the
-/// engine under a running daemon: the outgoing instance must go on answering
-/// with what it is.
+/// Boots an [`Orchestrator`] whose modules all come from disk: an optional
+/// development override directory, or the installed bundles under `<home>/bundles/`.
+/// No module name or file name is assumed by the kernel — each bundle's own
+/// `bundle.json` declares what it brings.
 pub fn boot_wasm_orchestrator(
-    modules: &HashMap<String, Vec<u8>>,
     paths: &RidePaths,
+    engine_dir: Option<&std::path::Path>,
 ) -> Result<Orchestrator, String> {
-    let manifest = kernel_bundle_manifest()?;
-    let context = BundleContext::new(
-        manifest.name.clone(),
-        paths.bundle_sandbox(&manifest.name),
-        manifest.permissions.clone(),
-    )
-    .with_paths((*paths).clone());
     let wasm = global_wasm_runtime()?;
     let loader = Arc::new(crate::bundle::ModuleLoader::new(
         crate::bundle::LoaderContext::new(wasm.clone(), paths.clone(), ModuleTarget::Kernel),
     ));
     let orchestrator = Orchestrator::new().with_loader(loader.clone());
-    for module in manifest
-        .modules
-        .iter()
-        .filter(|module| module.target == ModuleTarget::Kernel)
-    {
-        let bytes = slice_for(modules, module)?;
-        let prepared = wasm.prepare_module(module.clone(), context.clone(), bytes)?;
-        orchestrator.mount_module(Arc::new(prepared));
+    match engine_dir {
+        Some(dir) => loader.mount_override_dir(&orchestrator, dir, None, None, false)?,
+        None => loader.mount_installed(&orchestrator)?,
     }
-    loader.mount_installed(&orchestrator)?;
     Ok(orchestrator)
 }
 
-/// Boots a `ModuleTarget::Client` [`Orchestrator`] from the engine's files.
-///
-/// As on the kernel side, every bundle module serving the client target is
-/// prepared and mounted, in declaration order.
+/// Boots a `ModuleTarget::Client` [`Orchestrator`] from disk the same way: an
+/// override directory or installed bundles. The credential and remote URL ride
+/// on every mounted module's context so the guest can open its client session.
 pub fn boot_client_orchestrator(
-    modules: &HashMap<String, Vec<u8>>,
     paths: &RidePaths,
     credential: ClientCredential,
     allow_takeover: bool,
     remote_url: Option<String>,
+    engine_dir: Option<&std::path::Path>,
 ) -> Result<Orchestrator, String> {
-    let manifest = kernel_bundle_manifest()?;
-    let context = BundleContext::new(
-        manifest.name.clone(),
-        paths.bundle_sandbox(&manifest.name),
-        manifest.permissions.clone(),
-    )
-    .with_client_auth(credential.clone())
-    .with_paths(paths.clone())
-    .with_embedded_takeover(allow_takeover);
-    let context = match remote_url {
-        Some(url) => context.with_remote_url(url),
-        None => context,
-    };
     let wasm = global_wasm_runtime()?;
-    // No install surface on the client side: P3 installs code bundles into the
-    // daemon, and a client reaches them over its socket. That is also why this
-    // boot never scans a `bundles/` directory — and why the one synchronous
-    // entry point into the install surface is the kernel boot above.
-    let orchestrator = Orchestrator::for_client();
-    for module in manifest
-        .modules
-        .iter()
-        .filter(|module| module.target == ModuleTarget::Client)
-    {
-        let bytes = slice_for(modules, module)?;
-        let prepared = wasm.prepare_module(module.clone(), context.clone(), bytes)?;
-        orchestrator.mount_module(Arc::new(prepared));
+    let loader = Arc::new(crate::bundle::ModuleLoader::new(
+        crate::bundle::LoaderContext::new(wasm.clone(), paths.clone(), ModuleTarget::Client),
+    ));
+    let orchestrator = Orchestrator::for_client().with_loader(loader.clone());
+    match engine_dir {
+        Some(dir) => loader.mount_override_dir(
+            &orchestrator,
+            dir,
+            Some(&credential),
+            remote_url.as_deref(),
+            allow_takeover,
+        )?,
+        None => loader.mount_installed(&orchestrator)?,
     }
     Ok(orchestrator)
 }

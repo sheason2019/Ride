@@ -45,7 +45,7 @@ impl Ride {
     /// Agent `id`, made on its first use, going on from the conversation it
     /// keeps.
     pub async fn agent(&self, id: &str) -> Result<Arc<AgentRuntime>, RideError> {
-        self.agent_open(id, crate::server::is_cold_boot()).await
+        self.agent_open(id, !crate::server::is_reopening()).await
     }
 
     /// Agent `id` for a reader: a stream or a listing reads the
@@ -54,7 +54,7 @@ impl Ride {
     /// instance — but on a fresh boot nobody owns it, so a reader that opens
     /// first says what a writer would: nobody is answering this.
     pub async fn agent_reading(&self, id: &str) -> Result<Arc<AgentRuntime>, RideError> {
-        self.agent_open(id, crate::server::is_cold_boot()).await
+        self.agent_open(id, !crate::server::is_reopening()).await
     }
 
     async fn agent_open(&self, id: &str, settle: bool) -> Result<Arc<AgentRuntime>, RideError> {

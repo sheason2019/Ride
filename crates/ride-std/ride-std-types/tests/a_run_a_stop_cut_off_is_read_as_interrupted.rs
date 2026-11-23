@@ -116,7 +116,7 @@ async fn held_completions(
 fn daemon_config(home: &std::path::Path, provider: &SocketAddr) -> DaemonConfig {
     DaemonConfig {
         home: home.to_path_buf(),
-        config: json!({
+        config: Some(json!({
             "providers": {
                 "stub": {
                     "apiType": "openai_chat_complete",
@@ -126,7 +126,7 @@ fn daemon_config(home: &std::path::Path, provider: &SocketAddr) -> DaemonConfig 
                     "models": { "stub-model": {} },
                 }
             }
-        }),
+        })),
         port: 0,
         ..DaemonConfig::default()
     }

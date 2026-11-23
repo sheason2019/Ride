@@ -34,15 +34,6 @@ interface context {
 
     // ---- 1. Daemon Core Slices (6 slices) ----
 
-    record workspace-open-context {
-        state: state-bag,
-        config-json: string,
-        bundle-host-dir: string,
-        machine-code: string,
-        host-os: string,
-        host-arch: string,
-    }
-
     record prompt-ingest-context {
         state: state-bag,
         agent-id: string,

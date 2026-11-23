@@ -169,7 +169,7 @@ async fn ride_std_wasm_runs_full_workspace_ai_agent_and_tools_on_ride_kernel() {
 
     let daemon = Daemon::new(DaemonConfig {
         home: home.path().to_path_buf(),
-        config,
+        config: Some(config),
         port: 0,
         remote_secret: Some("remote-pass".into()),
         ..DaemonConfig::default()

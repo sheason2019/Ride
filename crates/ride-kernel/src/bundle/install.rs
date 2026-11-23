@@ -74,6 +74,63 @@ impl ModuleLoader {
         &self.context
     }
 
+    /// Mount every module of a bundle that sits in a plain directory (no
+    /// `state.json`): the development override. The directory holds `bundle.json`
+    /// and the wasm files it names; all declared permissions are approved, since
+    /// this is a developer pointing the kernel at their own build, not a user
+    /// granting a bundle capabilities. Nothing here assumes the bundle's name
+    /// or which files it declares — that all comes from the manifest on disk.
+    pub fn mount_override_dir(
+        &self,
+        orchestrator: &crate::wasm::Orchestrator,
+        dir: &std::path::Path,
+        credential: Option<&crate::auth::ClientCredential>,
+        remote_url: Option<&str>,
+        allow_takeover: bool,
+    ) -> Result<(), String> {
+        let raw = std::fs::read_to_string(dir.join(archive::MANIFEST))
+            .map_err(|err| format!("{}: {err}", dir.join(archive::MANIFEST).display()))?;
+        let manifest = BundleManifest::parse(&raw)?;
+        let approved: Vec<DangerousPermission> = manifest.permissions.dangerous.to_vec();
+        let mut context = crate::wasm::BundleContext::new(
+            manifest.name.clone(),
+            self.context.paths.bundle_sandbox(&manifest.name),
+            crate::wasm::BundlePermissions {
+                dangerous: approved,
+            },
+        )
+        .with_paths(self.context.paths.clone())
+        .with_embedded_takeover(allow_takeover);
+        if let Some(credential) = credential {
+            context = context.with_client_auth(credential.clone());
+        }
+        if let Some(url) = remote_url {
+            context = context.with_remote_url(url.to_string());
+        }
+        let mut ordered = Vec::new();
+        for module in manifest
+            .modules
+            .iter()
+            .filter(|module| module.target == self.context.target)
+        {
+            let Some(wasm) = module.wasm.as_deref() else {
+                continue;
+            };
+            let bytes = std::fs::read(dir.join(wasm))
+                .map_err(|err| format!("{}: {err}", dir.join(wasm).display()))?;
+            ordered.push(Arc::new(self.context.runtime.prepare_module(
+                module.clone(),
+                context.clone(),
+                &bytes,
+            )?) as Arc<dyn crate::wasm::BusModule>);
+        }
+        let bus = orchestrator.bus();
+        for module in ordered {
+            bus.mount_local(crate::wasm::Placement::Fresh, module)?;
+        }
+        Ok(())
+    }
+
     /// Install (or upgrade) the code bundle in `zip`, approving `approve`.
     pub async fn install(
         &self,

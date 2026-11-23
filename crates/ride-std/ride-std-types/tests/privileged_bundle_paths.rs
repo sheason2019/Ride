@@ -153,7 +153,7 @@ async fn privileged_bundle_reads_host_cwd_even_when_pwd_matches() {
 
     let daemon = Daemon::new(DaemonConfig {
         home: home.path().to_path_buf(),
-        config: json!({
+        config: Some(json!({
             "providers": {
                 "mock": {
                     "apiType": "openai_chat_complete",
@@ -162,7 +162,7 @@ async fn privileged_bundle_reads_host_cwd_even_when_pwd_matches() {
                     "models": { "pwd-model": {} }
                 }
             }
-        }),
+        })),
         port: 0,
         remote_secret: Some("pwd-secret".into()),
         ..DaemonConfig::default()

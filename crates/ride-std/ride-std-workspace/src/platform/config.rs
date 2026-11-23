@@ -123,11 +123,16 @@ impl SettingsFile {
 const BOOT_ID_FILE: &str = "/bundle/.boot-id";
 
 /// Whether this `init` is a cold boot: true when the connect id differs from
-/// the one the last instance recorded (or nothing was recorded yet).
+/// the one the last instance recorded (or nothing was recorded yet). Read-only;
+/// the id is committed by [`remember_boot`] only after the open succeeds, so a
+/// failed probe does not make the next attempt look like a hot swap.
 pub(crate) fn is_cold_boot(connect_id: &str) -> bool {
-    let path = std::path::Path::new(BOOT_ID_FILE);
-    let previous = std::fs::read_to_string(path).ok();
-    let cold = previous.as_deref() != Some(connect_id);
-    let _ = std::fs::write(path, connect_id);
-    cold
+    let previous = std::fs::read_to_string(std::path::Path::new(BOOT_ID_FILE)).ok();
+    previous.as_deref() != Some(connect_id)
+}
+
+/// Commit the connect id after a successful open. A later `init` under the same
+/// id is a hot swap over this live instance, not a fresh boot.
+pub(crate) fn remember_boot(connect_id: &str) {
+    let _ = std::fs::write(BOOT_ID_FILE, connect_id);
 }

@@ -31,16 +31,17 @@ struct HostedDaemonState {
 static STATE: LazyLock<RwLock<Option<Arc<HostedDaemonState>>>> =
     LazyLock::new(|| RwLock::new(None));
 
-/// Whether this instance is the cold boot that owns the runs the disk left
-/// busy. Set once from the `connect_id` comparison in [`open_workspace`]; a
-/// hot swap leaves it false so its readers do not take over runs the retiring
-/// instance still answers. Opens made while it is false keep the busy states
-/// the documents hold.
-static COLD_BOOT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Whether a lifecycle `init` is rebuilding this instance right now: a
+/// replacement under probe, whose predecessor may still be answering. Opens
+/// made during that window keep the busy states the documents hold — those
+/// runs belong to the retiring instance. It is true only for the duration of
+/// that one `init`, then cleared, so the instance's later lazy opens behave
+/// normally.
+static REOPENING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Whether this instance cold-booted and therefore owns disk recovery.
-pub(crate) fn is_cold_boot() -> bool {
-    COLD_BOOT.load(std::sync::atomic::Ordering::Acquire)
+/// Whether a lifecycle `init` is rebuilding this instance right now.
+pub(crate) fn is_reopening() -> bool {
+    REOPENING.load(std::sync::atomic::Ordering::Acquire)
 }
 
 fn daemon_state() -> Result<Arc<HostedDaemonState>, BusError> {
@@ -67,24 +68,43 @@ pub async fn open_workspace() -> Result<(), BusError> {
             .map_err(|err| BusError::internal(format!("RIDE_BUNDLE_HOST_DIR: {err}")))?,
     );
     let env = crate::ride::kernel::sys::env().await;
-    let cold = crate::platform::config::is_cold_boot(&env.connect_id);
-    COLD_BOOT.store(cold, std::sync::atomic::Ordering::Release);
-
-    open_workspace_inner(home, bundle_host_dir, env).await?;
-    // Only the cold boot repairs and schedules the runs a dead process left
-    // answering. A hot swap's replacement would otherwise take over a turn
-    // its predecessor still answers and answer one queued message twice.
-    if cold {
-        let workspace = STATE
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .map(|state| state.workspace.clone());
-        if let Some(workspace) = workspace {
-            workspace.recover_interrupted_agents().await;
-        }
+    let connect_id = env.connect_id.clone();
+    let cold = crate::platform::config::is_cold_boot(&connect_id);
+    // Mark the rebuild window before touching the document: a lazy open during
+    // `init` must not take over a run the retiring instance still answers.
+    if !cold {
+        REOPENING.store(true, std::sync::atomic::Ordering::Release);
     }
-    Ok(())
+    let opened = open_workspace_inner(home, bundle_host_dir, env).await;
+    // Only commit the boot id after a successful open: a failed probe must not
+    // make the next attempt look like a hot swap over this half-built instance.
+    if opened.is_ok() {
+        crate::platform::config::remember_boot(&connect_id);
+    }
+    let result = match opened {
+        Ok(()) => {
+            // Only the cold boot repairs and schedules the runs a dead process
+            // left answering. A hot swap's replacement would otherwise take
+            // over a turn its predecessor still answers and answer one message
+            // twice.
+            if cold {
+                let workspace = STATE
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    .map(|state| state.workspace.clone());
+                if let Some(workspace) = workspace {
+                    workspace.recover_interrupted_agents().await;
+                }
+            }
+            Ok(())
+        }
+        Err(err) => Err(err),
+    };
+    // The rebuild window ends with this init, whatever its outcome: later lazy
+    // opens by this instance settle abandoned runs as usual.
+    REOPENING.store(false, std::sync::atomic::Ordering::Release);
+    result
 }
 
 struct HttpRequest {

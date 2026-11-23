@@ -88,8 +88,9 @@ export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
 cargo build --release -p ride-cli
 #   → target/release/ride
 
-# ② 手机端（RIDE_BUNDLE_DIR 先导出：穿过 Gradle → cargokit 传到运行时）
-export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
+# ② 手机端（构建机的 RIDE_BUNDLE_DIR 不会进入 APK；bundle 必须作为 asset 打包）
+#    构建脚本把 bundle.json + 五个 wasm 放进 crates/ride-flutter/assets/bundle/，
+#    App 首次启动释放到 app-files/bundles/ride-std/，内核从磁盘加载。
 export JAVA_HOME=$HOME/jdk-21.0.13+9     # 指向 JDK，不是 JRE
 export ANDROID_HOME=$HOME/android-sdk
 cd crates/ride-flutter

@@ -184,7 +184,7 @@ async fn an_interrupt_leaves_no_consumed_message_in_both_segments() {
     let home = tempfile::tempdir().unwrap();
     let daemon = Daemon::new(DaemonConfig {
         home: home.path().to_path_buf(),
-        config: json!({
+        config: Some(json!({
             "providers": {
                 "stub": {
                     "apiType": "openai_chat_complete",
@@ -194,7 +194,7 @@ async fn an_interrupt_leaves_no_consumed_message_in_both_segments() {
                     "models": { "stub-model": {} }
                 }
             }
-        }),
+        })),
         port: 0,
         ..DaemonConfig::default()
     })
