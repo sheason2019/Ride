@@ -82,7 +82,7 @@ impl ModuleLoader {
         &self,
         orchestrator: &crate::wasm::Orchestrator,
         dir: &std::path::Path,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<String, String> {
         let raw = std::fs::read_to_string(dir.join(archive::MANIFEST))
             .map_err(|err| format!("{}: {err}", dir.join(archive::MANIFEST).display()))?;
         let manifest = BundleManifest::parse(&raw)?;
@@ -110,12 +110,12 @@ impl ModuleLoader {
             )?) as Arc<dyn crate::wasm::BusModule>);
         }
         let bus = orchestrator.bus();
-        let mut names = Vec::new();
         for module in ordered {
-            names.push(module.manifest().name.clone());
             bus.mount_local(crate::wasm::Placement::Fresh, module)?;
         }
-        Ok(names)
+        // The bundle name — the one `mount_installed` matches against
+        // `state.name` — so the caller can skip this bundle on the disk path.
+        Ok(manifest.name)
     }
 
     /// Install (or upgrade) the code bundle in `zip`, approving `approve`.

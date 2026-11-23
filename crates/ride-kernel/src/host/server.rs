@@ -144,7 +144,7 @@ pub fn boot_wasm_orchestrator(
     if let Some(dir) = engine_dir {
         // A development override is one more bundle; installed bundles still
         // mount, except a same-named one the override already replaced.
-        overridden = loader.mount_override_dir(&orchestrator, dir)?;
+        overridden.push(loader.mount_override_dir(&orchestrator, dir)?);
     }
     loader.mount_installed(&orchestrator, &overridden)?;
     Ok(orchestrator)
@@ -169,7 +169,7 @@ pub fn boot_client_orchestrator(
     let orchestrator = Orchestrator::for_client().with_loader(loader.clone());
     let mut overridden = Vec::new();
     if let Some(dir) = engine_dir {
-        overridden = loader.mount_override_dir(&orchestrator, dir)?;
+        overridden.push(loader.mount_override_dir(&orchestrator, dir)?);
     }
     loader.mount_installed(&orchestrator, &overridden)?;
     Ok(orchestrator)
