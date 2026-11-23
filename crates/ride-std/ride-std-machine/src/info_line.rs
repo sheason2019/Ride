@@ -28,12 +28,15 @@ fn now_rfc3339() -> String {
 }
 
 fn client_machine_url() -> String {
-    format!(
-        "{}@{}:{}",
-        identity::machine_code(),
-        identity::connect_id(),
-        identity::host_cwd()
-    )
+    let code = identity::machine_code();
+    let cwd = identity::host_cwd();
+    // Before the component's `init` refreshes the host env, either may be
+    // empty; an incomplete URL is worse than none — the caller then skips the
+    // machine key instead of writing a malformed `"@connect:"` value.
+    if code.is_empty() || cwd.is_empty() {
+        return String::new();
+    }
+    format!("{}@{}:{}", code, identity::connect_id(), cwd)
 }
 
 /// Fill only the metadata a client owns and only where the caller left it out.
@@ -102,7 +105,6 @@ pub(crate) async fn prompt_extra(ctx: &Context) -> Result<(), String> {
 /// hand it on. The workspace listener after this one writes the answer.
 pub(crate) async fn prompt_ingest(ctx: &Context) -> Result<(), String> {
     let mut record: Value = serde_json::from_slice(&ctx.get_value("frame").unwrap_or_default())
-        .or_else(|_| serde_json::from_slice(b"{}"))
         .map_err(|err| err.to_string())?;
     let mut extra: Extra = record["extra_json"]
         .as_str()

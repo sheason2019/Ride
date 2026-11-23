@@ -39,7 +39,7 @@ pub struct RecordRead {
     pub record: Uuid,
     pub at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Extra::is_empty")]
-    pub extra: ride_std_core::types::Extra,
+    pub extra: Extra,
     pub state: State,
     pub parent: Option<Uuid>,
     pub next: Option<Uuid>,
