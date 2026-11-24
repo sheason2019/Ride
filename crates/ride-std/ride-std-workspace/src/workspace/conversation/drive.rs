@@ -4,8 +4,10 @@
 
 use super::{AgentRuntimeEvent, Configure, Status};
 use super::{media, prompt, session};
+use crate::workspace::agent::types::{
+    AgentCompactOutcome, AgentCompactRequest, AgentConfigData, AgentRunOutcome, AgentRunRequest,
+};
 use crate::workspace::engine::{Ask, Body, Compaction, Entry};
-use ride_std_core::channel::AgentConfigData;
 
 use ride_std_core::types::{ContentBlock, Prompt as CorePrompt, Role};
 use std::sync::Arc;
@@ -152,19 +154,17 @@ pub(crate) async fn drive(
     )
     .await;
 
-    use ride_std_core::channel::AgentRunRequest;
     let request = AgentRunRequest {
         run_id: run_id.clone(),
         session_id: agent_id.clone(),
         provider: data.provider.clone(),
         model: data.model.clone(),
-        system_prompt: None, // rendered into messages already
         messages,
         tools: data.tool_specs.clone(),
         context_window: data.compaction.context_window,
-        sink_channel: String::new(), // events now go straight to the host
         vision: !data.places_images,
         tool_output_sink: Some(ride_std_core::channels::WORKSPACE_TOOL_OUTPUT.to_string()),
+        subagent: data.subagent,
     };
     // The loop used to live in another wasm, so its host was found by id in a
     // registry on every event. Here the registry is read once, at the start.
@@ -195,10 +195,10 @@ async fn settle_outcome(
     agent_id: &str,
     run_id: &str,
     data: &AgentConfigData,
-    outcome: ride_std_core::channel::AgentRunOutcome,
+    outcome: AgentRunOutcome,
 ) {
     match outcome {
-        ride_std_core::channel::AgentRunOutcome::NeedsCompaction { answer_due, .. } => {
+        AgentRunOutcome::NeedsCompaction { answer_due, .. } => {
             let attempt = session
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -218,7 +218,7 @@ async fn settle_outcome(
             )
             .await;
         }
-        ride_std_core::channel::AgentRunOutcome::Cancelled => {
+        AgentRunOutcome::Cancelled => {
             let hist = {
                 let mut s = session.lock().unwrap_or_else(|e| e.into_inner());
                 s.reset_overflow_compactions();
@@ -229,17 +229,17 @@ async fn settle_outcome(
             let _ = events.send(AgentRuntimeEvent::Status(Status::Interrupted));
             notify_status(agent_id, Status::Interrupted);
         }
-        ride_std_core::channel::AgentRunOutcome::Detached => {
+        AgentRunOutcome::Detached => {
             // A teardown leaves the document saying `answering` for a restart.
             session
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .set_run(None);
         }
-        ride_std_core::channel::AgentRunOutcome::Failed { error } => {
+        AgentRunOutcome::Failed { error } => {
             settle_failed(session, events, agent_id, error.message).await;
         }
-        ride_std_core::channel::AgentRunOutcome::Completed { .. } => {
+        AgentRunOutcome::Completed { .. } => {
             let hist = {
                 let mut s = session.lock().unwrap_or_else(|e| e.into_inner());
                 s.reset_overflow_compactions();
@@ -327,7 +327,6 @@ async fn compact_and_maybe_continue(
     data: &AgentConfigData,
     answer_due: bool,
 ) {
-    use ride_std_core::channel::AgentCompactOutcome;
     let hist = session
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -372,8 +371,8 @@ async fn compact_and_maybe_continue(
     } else {
         super::compaction::split_tail(&entries, data.compaction.context_window, answer_due)
     };
-    let request = compact_request(configure, agent_id, run_id, data, &entries, &split).await;
-    let outcome = crate::workspace::agent::compact::compact(request).await;
+    let request = compact_request(configure, agent_id, data, &entries, &split).await;
+    let outcome = crate::workspace::agent::compact::compact(request, run_id).await;
     match outcome {
         AgentCompactOutcome::Compacted { summary, usage } => {
             settle_compacted(
@@ -448,11 +447,10 @@ async fn settle_nothing_to_compact(
 async fn compact_request(
     configure: &Configure,
     agent_id: &str,
-    run_id: &str,
     data: &AgentConfigData,
     entries: &[Entry],
     split: &super::compaction::TailSplit,
-) -> ride_std_core::channel::AgentCompactRequest {
+) -> AgentCompactRequest {
     let resolve = configure.image_resolver();
     let place = data.places_images.then(|| configure.image_placer());
     let prompts = media::prepare_prompts(
@@ -464,8 +462,7 @@ async fn compact_request(
     .await;
     let mut model = data.model.clone();
     model.effort = data.compaction.effort;
-    ride_std_core::channel::AgentCompactRequest {
-        run_id: run_id.to_string(),
+    AgentCompactRequest {
         session_id: agent_id.to_string(),
         provider: data.provider.clone(),
         model,

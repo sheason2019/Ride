@@ -1,17 +1,8 @@
 package ride:std@0.1.0;
 
-/// JSON data contracts carried on `ride:std` channels.
-///
-/// These records used to be the typed parameters and return values of the
-/// `ride:std` onion slice interfaces. Those interfaces no longer exist: module
-/// calls now travel as JSON inside a channel ctx's byte-bag (`get_value` /
-/// `set_value`). These records are therefore pure data schemas — they describe
-/// the on-wire JSON shape only and are no longer bound to any WIT function.
-///
-/// They remain WIT types so `wit-bindgen` keeps generating the
-/// `Serialize + Deserialize` Rust structs shared by the `core_*` functions and
-/// the channel dispatcher. Do not add functions here: this interface is a data
-/// contract, not an API surface.
+/// JSON data contracts carried on `ride:std` client channels. A data schema
+/// only — no WIT function binds these; `wit-bindgen` generates the serde
+/// structs both ends of a slice read. Do not add functions here.
 interface context {
     use view.{
         agent-self, agent-view, import-summary, message-draft, model-view,
@@ -26,80 +17,7 @@ interface context {
         token,
     }
 
-    enum tool-display-style {
-        code,
-        prose,
-        path,
-    }
-
-    record tool-display-meta {
-        verb: option<string>,
-        style: tool-display-style,
-        tail-preview: bool,
-        summary-key: option<string>,
-        location-key: option<string>,
-    }
-
-    record tool-spec {
-        name: string,
-        description: string,
-        input-schema-json: string,
-        display: option<tool-display-meta>,
-    }
-
-    // ---- 1. Daemon Core Slices (6 slices) ----
-
-    record prompt-ingest-context {
-        state: state-bag,
-        agent-id: string,
-        entry-id: string,
-        content-json: string,
-        extra-json: string,
-        accepted: bool,
-    }
-
-    record turn-prepare-context {
-        state: state-bag,
-        agent-id: string,
-        subagent: bool,
-        model: string,
-        effort: option<string>,
-        system-prompt: string,
-    }
-
-    record provider-request-context {
-        state: state-bag,
-        session-id: string,
-        url: string,
-        headers: list<tuple<string, string>>,
-        body-json: string,
-    }
-
-    record tool-catalog-context {
-        state: state-bag,
-        agent-id: string,
-        vision: bool,
-        subagent: bool,
-        cwd: option<string>,
-        specs: list<tool-spec>,
-    }
-
-    record tool-execute-context {
-        state: state-bag,
-        agent-id: string,
-        call-id: string,
-        tool-name: string,
-        arguments-json: string,
-        content-json: string,
-        is-error: bool,
-        vision: bool,
-        subagent: bool,
-        output-sink: option<string>,
-        handled: bool,
-        display: option<tool-display-meta>,
-    }
-
-    // ---- 2. Client Domain Slices (5 orthogonal `{ state, action, output }` slices) ----
+    // ---- Client Domain Slices (5 orthogonal `{ state, action, output }` slices) ----
 
     record client-init {
         mode: init-mode,

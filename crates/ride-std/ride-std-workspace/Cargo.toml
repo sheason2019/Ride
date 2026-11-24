@@ -14,7 +14,6 @@ wit-bindgen = { version = "0.63", features = ["async-spawn", "futures-stream", "
 ride-std-conversation = { path = "../ride-std-conversation" }
 ride-std-core = { path = "../ride-std-core" }
 chrono = { workspace = true }
-schemars = "0.8"
 async-stream = "0.3"
 futures = "0.3"
 tokio = { version = "1", default-features = false, features = ["sync", "macros"] }

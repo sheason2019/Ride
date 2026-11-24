@@ -11,4 +11,5 @@ pub(crate) mod ai;
 pub(crate) mod cancel;
 pub(crate) mod compact;
 pub(crate) mod runner;
+pub(crate) mod types;
 pub(crate) mod wire;

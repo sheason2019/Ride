@@ -21,7 +21,7 @@ pub(super) struct Request<'a> {
     max_tokens: u32,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     system: Vec<Block<'a>>,
-    messages: Vec<Conversation<'a>>,
+    messages: Vec<Message<'a>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<WireTool<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -59,16 +59,13 @@ impl<'a> Request<'a> {
 
         // Turns alternate, so adjacent turns of one role merge: tool answers and
         // the user's words after them are one user turn.
-        let mut messages: Vec<Conversation> = Vec::with_capacity(prompts.len());
+        let mut messages: Vec<Message> = Vec::with_capacity(prompts.len());
         for message in prompts.iter().filter_map(Message::from_prompt) {
             match messages.last_mut() {
-                Some(Conversation::Carried(last)) if last.role == message.role => {
-                    last.content.extend(message.content)
-                }
-                _ => messages.push(Conversation::Carried(message)),
+                Some(last) if last.role == message.role => last.content.extend(message.content),
+                _ => messages.push(message),
             }
         }
-        let messages = mend_broken_calls(messages);
 
         let mut request = Request {
             model: &model.id,
@@ -91,11 +88,8 @@ impl<'a> Request<'a> {
             self.tools.last_mut().map(|t| &mut t.cache_control),
             self.messages
                 .last_mut()
-                .and_then(|m| match m {
-                    Conversation::Carried(message) => message.content.last_mut(),
-                    Conversation::Note(_) => None,
-                })
-                .map(|b| &mut b.cache_control),
+                .and_then(|message| message.content.last_mut())
+                .map(|block| &mut block.cache_control),
         ];
         for cache_control in breakpoints.into_iter().flatten() {
             *cache_control = Some(CacheControl::Ephemeral);
@@ -103,130 +97,10 @@ impl<'a> Request<'a> {
     }
 }
 
-/// The conversation with its broken calls mended: a tool call whose
-/// arguments read as no JSON — a model that wrapped them in a string, or
-/// left them half-formed — travels as no call at all. It and the result
-/// that answered it become one note, in the model's own words, saying what
-/// was sent, that the tool never ran, and to call again: the model meets
-/// its own failure and can mend its ways, rather than a call whose
-/// arguments were quietly replaced.
-fn mend_broken_calls(messages: Vec<Conversation<'_>>) -> Vec<Conversation<'_>> {
-    let mut broken = std::collections::HashSet::new();
-    for message in &messages {
-        if let Conversation::Carried(Message { content, .. }) = message {
-            for block in content {
-                if let Kind::ToolUse { id, input, .. } = &block.kind
-                    && !input.is_object()
-                {
-                    broken.insert(*id);
-                }
-            }
-        }
-    }
-    if broken.is_empty() {
-        return messages;
-    }
-    let mut mended = Vec::with_capacity(messages.len());
-    for message in messages {
-        let Conversation::Carried(Message { role, content }) = message else {
-            mended.push(message);
-            continue;
-        };
-        let mut notes = Vec::new();
-        let kept: Vec<Block> = content
-            .into_iter()
-            .filter(|block| match &block.kind {
-                Kind::ToolUse { id, name, input } if broken.contains(id) => {
-                    notes.push(mend_note(name, input));
-                    false
-                }
-                Kind::ToolResult { tool_use_id, .. } if broken.contains(tool_use_id) => false,
-                _ => true,
-            })
-            .collect();
-        if !kept.is_empty() {
-            mended.push(Conversation::Carried(Message {
-                role,
-                content: kept,
-            }));
-        }
-        mended.extend(notes.into_iter().map(Conversation::Note));
-    }
-    mended
-}
-
-/// The note a broken call becomes, in words the model can act on.
-fn mend_note(name: &str, input: &Value) -> String {
-    let received = match input {
-        Value::String(text) => format!(
-            "一个 JSON 字符串（{} 字符）：{}",
-            text.chars().count(),
-            truncate(text, 160)
-        ),
-        other => format!("一个{}", json_type_name(other)),
-    };
-    format!(
-        "工具调用未执行：你调用 `{name}` 的参数不是合法 JSON object（收到的是{received}）。请用合法 JSON object 重新调用。"
-    )
-}
-
-/// The JSON value's kind, in the model's own words.
-fn json_type_name(value: &Value) -> &'static str {
-    match value {
-        Value::Null => "null",
-        Value::Bool(_) => "布尔值",
-        Value::Number(_) => "数字",
-        Value::String(_) => "字符串",
-        Value::Array(_) => "数组",
-        Value::Object(_) => "对象",
-    }
-}
-
-/// The start of `text`, cut at a character boundary near `max`.
-fn truncate(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text.into();
-    }
-    format!("{}…", text.chars().take(max).collect::<String>())
-}
-
 #[derive(Serialize)]
 struct Message<'a> {
     role: WireRole,
     content: Vec<Block<'a>>,
-}
-
-/// A message of the conversation: one the prompts carried, or a note this
-/// request writes — what a tool call whose arguments read as no JSON became,
-/// so the model meets its own failure as words, not as a call with its
-/// arguments quietly replaced.
-enum Conversation<'a> {
-    Carried(Message<'a>),
-    Note(String),
-}
-
-impl Serialize for Conversation<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        #[derive(Serialize)]
-        struct NoteWire<'a> {
-            role: &'a str,
-            content: Vec<NoteBlock<'a>>,
-        }
-        #[derive(Serialize)]
-        struct NoteBlock<'a> {
-            #[serde(rename = "type")]
-            kind: &'a str,
-            text: &'a str,
-        }
-        match self {
-            Conversation::Carried(message) => message.serialize(serializer),
-            Conversation::Note(text) => NoteWire {
-                role: "user",
-                content: vec![NoteBlock { kind: "text", text }],
-            }
-            .serialize(serializer),
-        }
-    }
 }
 
 #[derive(Serialize, Clone, Copy, PartialEq, Eq)]

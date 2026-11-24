@@ -10,7 +10,6 @@ use ride_std_core::types::{
 use ride_std_core::types::{Effort, ModelConfig};
 use schemars::schema::Schema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 // ----- request --------------------------------------------------------------
 
@@ -41,13 +40,11 @@ impl<'a> Request<'a> {
             max_tokens: model.max_output_tokens,
             reasoning_effort: model.effort,
             // An empty prompt says nothing, and the API refuses an empty message.
-            messages: mend_broken_calls(
-                prompts
-                    .iter()
-                    .filter(|p| !p.content.is_empty())
-                    .flat_map(Message::from_prompt)
-                    .collect(),
-            ),
+            messages: prompts
+                .iter()
+                .filter(|p| !p.content.is_empty())
+                .flat_map(Message::from_prompt)
+                .collect(),
             tools: tools.iter().map(FunctionTool::from).collect(),
             tool_choice: (disable_tools && !tools.is_empty()).then_some("none"),
             stream: true,
@@ -56,103 +53,6 @@ impl<'a> Request<'a> {
             },
         }
     }
-}
-
-/// The conversation with its broken calls mended: a tool call whose
-/// arguments read as no JSON travels as no call at all. It and the result
-/// that answered it become one note, in the model's own words, saying what
-/// was sent, that the tool never ran, and to call again — the model meets
-/// its own failure as words.
-fn mend_broken_calls(messages: Vec<Message<'_>>) -> Vec<Message<'_>> {
-    let mut broken = std::collections::HashSet::new();
-    for message in &messages {
-        if let Message::Assistant { tool_calls, .. } = message {
-            for call in tool_calls {
-                let reads_as_object = serde_json::from_str::<Value>(&call.function.arguments)
-                    .is_ok_and(|v| v.is_object());
-                if !reads_as_object {
-                    broken.insert(call.id.to_string());
-                }
-            }
-        }
-    }
-    if broken.is_empty() {
-        return messages;
-    }
-    let mut mended = Vec::with_capacity(messages.len());
-    for message in messages {
-        match message {
-            Message::Assistant {
-                content,
-                tool_calls,
-                reasoning,
-            } => {
-                let mut notes = Vec::new();
-                let kept: Vec<ToolCall> = tool_calls
-                    .into_iter()
-                    .filter(|call| {
-                        if broken.contains(call.id) {
-                            notes.push(mend_note(call.function.name, &call.function.arguments));
-                            false
-                        } else {
-                            true
-                        }
-                    })
-                    .collect();
-                if content.is_some() || !kept.is_empty() {
-                    mended.push(Message::Assistant {
-                        content,
-                        tool_calls: kept,
-                        reasoning,
-                    });
-                }
-                mended.extend(
-                    notes
-                        .into_iter()
-                        .map(|note| Message::Note { content: note }),
-                );
-            }
-            Message::Tool {
-                tool_call_id,
-                name,
-                content,
-            } => {
-                if !broken.contains(tool_call_id) {
-                    mended.push(Message::Tool {
-                        tool_call_id,
-                        name,
-                        content,
-                    });
-                }
-            }
-            other => mended.push(other),
-        }
-    }
-    mended
-}
-
-/// The note a broken call becomes, in words the model can act on.
-fn mend_note(name: &str, arguments: &str) -> String {
-    let received = if arguments.trim_start().starts_with('"') {
-        format!(
-            "一个 JSON 字符串（{} 字符）：{}",
-            arguments.chars().count(),
-            truncate(arguments, 160)
-        )
-    } else {
-        format!("一段不是 JSON 的文本：{}", truncate(arguments, 160))
-    };
-    format!(
-        "工具调用未执行：你调用 `{name}` 的参数不是合法 JSON object（收到的是{received}）。请用合法 JSON object 重新调用。"
-    )
-}
-
-/// The start of `text`, cut at a character boundary near `max`.
-fn truncate(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text.into();
-    }
-    format!("{}…", text.chars().take(max).collect::<String>())
 }
 
 #[derive(Serialize)]
@@ -180,12 +80,6 @@ enum Message<'a> {
     Tool {
         tool_call_id: &'a str,
         name: &'a str,
-        content: String,
-    },
-    /// What a tool call whose arguments read as no JSON became: the call
-    /// and the result that answered it, as words the model can act on.
-    #[serde(rename = "user")]
-    Note {
         content: String,
     },
 }

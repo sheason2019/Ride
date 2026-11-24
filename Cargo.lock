@@ -4042,7 +4042,6 @@ dependencies = [
  "loro",
  "ride-std-conversation",
  "ride-std-core",
- "schemars",
  "serde",
  "serde_json",
  "sha2",

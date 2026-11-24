@@ -8,8 +8,8 @@ mod rt;
 
 use crate::ride::kernel::ride_network_host::Context;
 use futures::StreamExt;
+use machines::DispatchStream;
 use machines::{Call, Machines};
-use ride_std_core::channel::DispatchStream;
 use ride_std_core::channels::{
     EXT_HTTP, EXT_INSTRUCTION, EXT_PROMPT_EXTRA, EXT_TOOL_CATALOG, EXT_TOOL_EXECUTE,
 };
@@ -181,7 +181,7 @@ async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
         // No machine named: the call belongs to a local tool.
         return ctx.next().await;
     };
-    let (connection, cwd) = ride_std_core::channel::parse_machine_url(&address)?;
+    let (connection, cwd) = machines::parse_machine_url(&address)?;
     let mut call_input = input;
     if let Some(map) = call_input.as_object_mut() {
         map.remove("machine");
@@ -212,12 +212,12 @@ async fn collect_dispatch(
     let mut content = Vec::new();
     while let Some(item) = stream.next().await {
         match item {
-            ride_std_core::channel::DispatchFrame::Done(blocks) => content = blocks,
-            ride_std_core::channel::DispatchFrame::Error(err) => {
+            machines::DispatchFrame::Done(blocks) => content = blocks,
+            machines::DispatchFrame::Error(err) => {
                 frame.is_error = true;
                 content = vec![ContentBlock::Text { text: err }];
             }
-            ride_std_core::channel::DispatchFrame::OutputDelta(_) => {}
+            machines::DispatchFrame::OutputDelta(_) => {}
         }
     }
     frame.content_json = serde_json::to_string(&content).unwrap_or_else(|_| "[]".into());
@@ -331,7 +331,7 @@ async fn dispatch_frame(
     }
     let frame: Value = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
     if frame.get("kind").and_then(Value::as_str) == Some("dispatch") {
-        let call: ride_std_core::channel::MachineCall =
+        let call: machines::MachineCall =
             serde_json::from_value(frame.get("call").cloned().unwrap_or_default())
                 .map_err(|err| err.to_string())?;
         let task_id = frame
@@ -360,11 +360,11 @@ async fn dispatch_frame(
         && let Some(result) = frame.get("result")
     {
         let outcome = match result.get("kind").and_then(Value::as_str) {
-            Some("done") => ride_std_core::channel::DispatchFrame::Done(
+            Some("done") => machines::DispatchFrame::Done(
                 serde_json::from_value(result.get("content").cloned().unwrap_or_default())
                     .unwrap_or_default(),
             ),
-            _ => ride_std_core::channel::DispatchFrame::Error(
+            _ => machines::DispatchFrame::Error(
                 result
                     .get("error")
                     .and_then(Value::as_str)

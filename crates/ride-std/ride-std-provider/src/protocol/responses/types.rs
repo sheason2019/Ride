@@ -51,7 +51,7 @@ impl<'a> Request<'a> {
             model: &model.id,
             max_output_tokens: model.max_output_tokens,
             instructions,
-            input: mend_broken_calls(prompts.iter().flat_map(Item::from_prompt).collect()),
+            input: prompts.iter().flat_map(Item::from_prompt).collect(),
             tools: tools.iter().map(FunctionTool::from).collect(),
             tool_choice: (disable_tools && !tools.is_empty()).then_some("none"),
             stream: true,
@@ -160,70 +160,6 @@ impl<'a> Item<'a> {
             _ => return None,
         })
     }
-}
-
-/// A function call whose arguments read as no JSON object — with the output
-/// that answered it — becomes one note, in the user's voice, saying what was
-/// sent and that the tool never ran. The model meets its own failure as
-/// words, and the endpoint never sees the call it would reject: an arguments
-/// string that is no object is a request the API answers with an error.
-fn mend_broken_calls(items: Vec<Item<'_>>) -> Vec<Item<'_>> {
-    let mut broken = std::collections::HashSet::new();
-    for item in &items {
-        if let Item::FunctionCall {
-            call_id, arguments, ..
-        } = item
-        {
-            let reads_as_object =
-                serde_json::from_str::<serde_json::Value>(arguments).is_ok_and(|v| v.is_object());
-            if !reads_as_object {
-                broken.insert((*call_id).to_string());
-            }
-        }
-    }
-    if broken.is_empty() {
-        return items;
-    }
-    let mut mended = Vec::with_capacity(items.len());
-    for item in items {
-        match item {
-            Item::FunctionCall {
-                call_id,
-                name,
-                arguments,
-            } if broken.contains(call_id) => mended.push(Item::Message {
-                role: WireRole::User,
-                content: Content::Text(mend_note(name, &arguments)),
-            }),
-            Item::FunctionCallOutput { call_id, .. } if broken.contains(call_id) => {}
-            other => mended.push(other),
-        }
-    }
-    mended
-}
-
-/// The note a broken call becomes, in words the model can act on.
-fn mend_note(name: &str, arguments: &str) -> String {
-    let received = if arguments.trim_start().starts_with('"') {
-        format!(
-            "一个 JSON 字符串（{} 字符）：{}",
-            arguments.chars().count(),
-            truncate(arguments, 160)
-        )
-    } else {
-        format!("一段不是 JSON 的文本：{}", truncate(arguments, 160))
-    };
-    format!(
-        "工具调用未执行：你调用 `{name}` 的参数不是合法 JSON object（收到的是{received}）。请用合法 JSON object 重新调用。"
-    )
-}
-
-/// The start of `text`, cut at a character boundary near `max`.
-fn truncate(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text.into();
-    }
-    format!("{}…", text.chars().take(max).collect::<String>())
 }
 
 #[derive(Serialize)]

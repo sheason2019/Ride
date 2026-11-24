@@ -3,9 +3,9 @@
 //! host, so no run state travels by id over a bus. It still calls tools through
 //! the extension chain, since that is a real component boundary.
 
+use super::types::{AgentRunEvent, AgentRunOutcome, AgentRunRequest};
 use crate::workspace::conversation::RuntimeHost;
 use futures::FutureExt;
-use ride_std_core::channel::{AgentRunEvent, AgentRunOutcome, AgentRunRequest};
 use ride_std_core::frame::CancelReason;
 use ride_std_core::types::{BusError, ContentBlock, PromptDelta, ToolCall, Usage};
 use tokio::sync::watch;
@@ -42,7 +42,6 @@ async fn run_inner(
     // The request is taken apart here: the messages the turn grows are the
     // ones it reads, so no round clones the whole conversation to send it.
     let AgentRunRequest {
-        run_id,
         session_id,
         provider,
         model,
@@ -50,6 +49,7 @@ async fn run_inner(
         tools,
         vision,
         tool_output_sink,
+        subagent,
         ..
     } = request;
     let ai = super::ai::AiProvider::new(provider);
@@ -106,7 +106,6 @@ async fn run_inner(
                 if let Err(err) = emit(
                     host,
                     AgentRunEvent::AssistantStart {
-                        run_id: run_id.clone(),
                         at: chrono::Utc::now(),
                     },
                 )
@@ -151,7 +150,6 @@ async fn run_inner(
                 if let Err(err) = emit(
                     host,
                     AgentRunEvent::Thinking {
-                        run_id: run_id.clone(),
                         started_at,
                         ended_at,
                     },
@@ -176,7 +174,6 @@ async fn run_inner(
             ) && let Err(err) = emit(
                 host,
                 AgentRunEvent::Delta {
-                    run_id: run_id.clone(),
                     delta: delta.clone(),
                 },
             )
@@ -196,7 +193,6 @@ async fn run_inner(
             && let Err(err) = emit(
                 host,
                 AgentRunEvent::AssistantDone {
-                    run_id: run_id.clone(),
                     content: answer.clone(),
                     usage,
                     thinking_started_at: thinking_started,
@@ -227,7 +223,6 @@ async fn run_inner(
             if let Err(err) = emit(
                 host,
                 AgentRunEvent::ToolStart {
-                    run_id: run_id.clone(),
                     call: call.clone(),
                     at,
                 },
@@ -243,7 +238,9 @@ async fn run_inner(
         let calls = starts.into_iter().map(|(at, call)| {
             let session = session_id.clone();
             let sink = tool_output_sink.clone();
-            async move { super::wire::call_tool(&session, call, at, vision, sink.as_deref()).await }
+            async move {
+                super::wire::call_tool(&session, call, at, vision, subagent, sink.as_deref()).await
+            }
         });
         let mut running = Box::pin(futures::future::join_all(calls).fuse());
         let mut changed = Box::pin(cancel.changed().fuse());
@@ -264,7 +261,6 @@ async fn run_inner(
             if let Err(err) = emit(
                 host,
                 AgentRunEvent::ToolDone {
-                    run_id: run_id.clone(),
                     result: result.clone(),
                 },
             )

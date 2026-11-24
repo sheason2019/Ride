@@ -27,12 +27,12 @@ pub use ride_std_conversation::{
 pub use ride_std_core::status::Spent;
 pub use settings::Settings;
 
+use crate::workspace::agent::types::AgentConfigData;
 use crate::workspace::engine::{Ask, BootMode, PlaceImage, RecoveryAction, ResolveImage, Status};
 use crate::workspace::ride::Ride;
 use crate::workspace::store::model::agents;
 use crate::workspace::store::{AGENT, Store};
 use chrono::{DateTime, Utc};
-use ride_std_core::channel::AgentConfigData;
 use ride_std_core::error::RideError;
 use ride_std_core::types::{ContentBlock, Effort, Usage};
 use serde::{Deserialize, Serialize};
@@ -657,8 +657,7 @@ impl Configure {
         .await
         .map_err(|err| crate::workspace::engine::AgentError::Unconfigured(err.message))?;
         let system_prompt = recalled.instructions.join("\n\n");
-        let patched = crate::onion::turn_prepare(crate::ride::std::context::TurnPrepareContext {
-            state: Vec::new(),
+        let patched = crate::onion::turn_prepare(ride_std_core::types::TurnPrepareFrame {
             agent_id: self.id.clone(),
             subagent,
             model: model_name.clone(),
@@ -689,8 +688,7 @@ impl Configure {
         // halves passed out of band.
         let catalog = crate::channel_dispatch::emit_slice(
             ride_std_core::channels::CORE_TOOL_CATALOG,
-            crate::ride::std::context::ToolCatalogContext {
-                state: Vec::new(),
+            ride_std_core::types::ToolCatalogFrame {
                 agent_id: caller.agent_id.clone(),
                 vision: caller.vision,
                 subagent: caller.subagent,
@@ -703,31 +701,7 @@ impl Configure {
         )
         .await
         .map_err(|err| crate::workspace::engine::AgentError::Unconfigured(err.message))?;
-        let tool_specs = catalog
-            .specs
-            .into_iter()
-            .map(|spec| ride_std_core::types::ToolSpec {
-                name: spec.name.into(),
-                description: spec.description.into(),
-                input_schema: serde_json::from_str(&spec.input_schema_json)
-                    .unwrap_or(schemars::schema::Schema::Bool(true)),
-                display: spec.display.map(|meta| {
-                    use crate::ride::std::context::ToolDisplayStyle as WitStyle;
-                    use ride_std_core::types::{ToolDisplayMeta, ToolDisplayStyle};
-                    ToolDisplayMeta {
-                        verb: meta.verb,
-                        style: match meta.style {
-                            WitStyle::Code => ToolDisplayStyle::Code,
-                            WitStyle::Prose => ToolDisplayStyle::Prose,
-                            WitStyle::Path => ToolDisplayStyle::Path,
-                        },
-                        tail_preview: meta.tail_preview,
-                        summary_key: meta.summary_key,
-                        location_key: meta.location_key,
-                    }
-                }),
-            })
-            .collect();
+        let tool_specs = catalog.specs;
         Ok(AgentConfigData {
             provider: provider_cfg.endpoint.clone(),
             model: ride_std_core::types::ModelConfig {
@@ -748,6 +722,7 @@ impl Configure {
                 effort: model.effort.contains(&Effort::Low).then_some(Effort::Low),
             },
             places_images: !model.sees_images(),
+            subagent,
         })
     }
 

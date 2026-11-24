@@ -1,107 +1,35 @@
-//! The six daemon-side KOA slices and the built-in tool registry behind them.
+//! The six daemon-side KOA slices, spoken in the shared serde DTOs.
+//!
+//! These frames used to be WIT records in `context.wit` with JSON shuttled
+//! between the two spellings. The core types are the only contract now, so a
+//! listener, an interceptor and an optional bundle all read the same fields.
 
 use crate::BusError;
-use crate::ride::std::context::{
-    PromptIngestContext, ToolCatalogContext, ToolExecuteContext, TurnPrepareContext,
-};
 use crate::workspace::conversation::History;
-use ride_std_core::types::ContentBlock;
+use ride_std_core::channel::ToolExecuteFrame;
+use ride_std_core::types::{ContentBlock, PromptIngestFrame, ToolCatalogFrame, TurnPrepareFrame};
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
-/// A core tool schema as the WIT record the catalog chain carries. Both
-/// directions of the display metadata live here so no caller guesses a verb.
-fn wit_spec(spec: &ride_std_core::types::ToolSpec) -> crate::ride::std::context::ToolSpec {
-    use crate::ride::std::context::{ToolDisplayMeta, ToolDisplayStyle};
-    use ride_std_core::types::ToolDisplayStyle as CoreStyle;
-    crate::ride::std::context::ToolSpec {
-        name: spec.name.to_string(),
-        description: spec.description.to_string(),
-        input_schema_json: serde_json::to_string(&spec.input_schema)
-            .unwrap_or_else(|_| "{}".into()),
-        display: spec.display.as_ref().map(|meta| ToolDisplayMeta {
-            verb: meta.verb.clone(),
-            style: match meta.style {
-                CoreStyle::Code => ToolDisplayStyle::Code,
-                CoreStyle::Prose => ToolDisplayStyle::Prose,
-                CoreStyle::Path => ToolDisplayStyle::Path,
-            },
-            tail_preview: meta.tail_preview,
-            summary_key: meta.summary_key.clone(),
-            location_key: meta.location_key.clone(),
-        }),
-    }
-}
-
-fn core_spec(spec: &crate::ride::std::context::ToolSpec) -> ride_std_core::types::ToolSpec {
-    use crate::ride::std::context::ToolDisplayStyle as WitStyle;
-    use ride_std_core::types::{ToolDisplayMeta, ToolDisplayStyle};
-    ride_std_core::types::ToolSpec {
-        name: spec.name.clone().into(),
-        description: spec.description.clone().into(),
-        input_schema: serde_json::from_str(&spec.input_schema_json)
-            .unwrap_or(schemars::schema::Schema::Bool(true)),
-        display: spec.display.as_ref().map(|meta| ToolDisplayMeta {
-            verb: meta.verb.clone(),
-            style: match meta.style {
-                WitStyle::Code => ToolDisplayStyle::Code,
-                WitStyle::Prose => ToolDisplayStyle::Prose,
-                WitStyle::Path => ToolDisplayStyle::Path,
-            },
-            tail_preview: meta.tail_preview,
-            summary_key: meta.summary_key.clone(),
-            location_key: meta.location_key.clone(),
-        }),
-    }
-}
-
-pub async fn core_prompt_ingest(ctx: PromptIngestContext) -> Result<PromptIngestContext, BusError> {
+pub async fn core_prompt_ingest(ctx: PromptIngestFrame) -> Result<PromptIngestFrame, BusError> {
     Ok(ctx)
 }
 
-pub async fn core_turn_prepare(ctx: TurnPrepareContext) -> Result<TurnPrepareContext, BusError> {
+pub async fn core_turn_prepare(ctx: TurnPrepareFrame) -> Result<TurnPrepareFrame, BusError> {
     Ok(ctx)
 }
 
-pub async fn core_tool_catalog(
-    mut ctx: ToolCatalogContext,
-) -> Result<ToolCatalogContext, BusError> {
+pub async fn core_tool_catalog(ctx: ToolCatalogFrame) -> Result<ToolCatalogFrame, BusError> {
     // The core offers no tools of its own: every spec on this chain was either
     // written by a listener ahead of us or is added by an optional bundle.
     // What reaches the caller is one catalog, not two passed out of band.
-    let frame = ride_std_core::types::ToolCatalogFrame {
-        agent_id: ctx.agent_id.clone(),
-        vision: ctx.vision,
-        subagent: ctx.subagent,
-        cwd: ctx.cwd.clone(),
-        specs: ctx.specs.iter().map(core_spec).collect(),
-    };
-    let extended = crate::ext_host::extend_catalog(&frame).await;
-    ctx.specs = extended.specs.iter().map(wit_spec).collect();
-    Ok(ctx)
+    Ok(crate::ext_host::extend_catalog(&ctx).await)
 }
 
-pub async fn core_tool_execute(
-    mut ctx: ToolExecuteContext,
-) -> Result<ToolExecuteContext, BusError> {
+pub async fn core_tool_execute(mut ctx: ToolExecuteFrame) -> Result<ToolExecuteFrame, BusError> {
     // Extensions own every tool. One that handles the call writes `handled`;
     // the core has no tool of its own to fall back to.
-    let frame = ride_std_core::channel::ToolExecuteFrame {
-        state: ctx.state.clone(),
-        agent_id: ctx.agent_id.clone(),
-        call_id: ctx.call_id.clone(),
-        tool_name: ctx.tool_name.clone(),
-        arguments_json: ctx.arguments_json.clone(),
-        content_json: ctx.content_json.clone(),
-        is_error: ctx.is_error,
-        vision: ctx.vision,
-        subagent: ctx.subagent,
-        output_sink: ctx.output_sink.clone(),
-        cwd: None,
-        handled: false,
-        display: None,
-    };
-    let extended = crate::ext_host::extend_tool_execute(&frame).await?;
+    let extended = crate::ext_host::extend_tool_execute(&ctx).await?;
     let (content_json, is_error) = if extended.handled {
         (extended.content_json, extended.is_error)
     } else {
@@ -153,8 +81,7 @@ pub(crate) async fn ingest_prompt(
     content: Vec<ContentBlock>,
     extra: ride_std_core::types::Extra,
 ) -> Result<Option<(Vec<ContentBlock>, ride_std_core::types::Extra)>, BusError> {
-    let ingest = prompt_ingest(PromptIngestContext {
-        state: Vec::new(),
+    let ingest = prompt_ingest(PromptIngestFrame {
         agent_id: agent_id.to_string(),
         entry_id,
         content_json: serde_json::to_string(&content).unwrap_or_else(|_| "[]".into()),
@@ -190,12 +117,12 @@ macro_rules! imported_slice {
 imported_slice!(
     prompt_ingest,
     ride_std_core::channels::CORE_PROMPT_INGEST,
-    PromptIngestContext
+    PromptIngestFrame
 );
 imported_slice!(
     turn_prepare,
     ride_std_core::channels::CORE_TURN_PREPARE,
-    TurnPrepareContext
+    TurnPrepareFrame
 );
 
 /// The tool catalog, as one chain rather than two calls.
@@ -210,7 +137,7 @@ imported_slice!(
 pub(crate) async fn catalog_listener(
     ctx: &crate::ride::kernel::ride_network_host::Context,
 ) -> Result<(), String> {
-    let Some(mut request) = payload::<ToolCatalogContext>(ctx) else {
+    let Some(mut request) = payload::<ToolCatalogFrame>(ctx) else {
         return Ok(());
     };
     request = core_tool_catalog(request)

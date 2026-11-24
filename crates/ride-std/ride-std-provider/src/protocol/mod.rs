@@ -6,13 +6,13 @@ mod openai;
 mod responses;
 
 use ride_std_core::error::ProviderError;
-use ride_std_core::types::{ApiType, ModelConfig, ProviderConfig};
+use ride_std_core::types::{ApiType, ModelConfig, ProviderConfig, Role};
 use ride_std_core::types::{
     ContentBlock, ImageSource, Prompt, PromptDelta, Tool, ToolCall, ToolCallArgument, ToolCallStart,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The wire format an endpoint speaks, bound to one [`ProviderConfig`].
 pub struct Protocol {
@@ -39,6 +39,9 @@ impl Protocol {
         disable_tools: bool,
     ) -> (String, Vec<(String, String)>, String) {
         let endpoint = &self.endpoint;
+        // Repair broken calls once, on the canonical prompts, before any
+        // protocol renders them into its own wire shape.
+        let prompts = mend_prompts(prompts.to_vec());
         match endpoint.api_type {
             ApiType::OpenAiChatComplete => (
                 format!("{}/chat/completions", endpoint.base_url),
@@ -46,7 +49,7 @@ impl Protocol {
                     "authorization".into(),
                     format!("Bearer {}", endpoint.api_key),
                 )],
-                openai::body(model, prompts, tools, disable_tools),
+                openai::body(model, &prompts, tools, disable_tools),
             ),
             ApiType::OpenAiResponses => (
                 format!("{}/responses", endpoint.base_url),
@@ -54,12 +57,12 @@ impl Protocol {
                     "authorization".into(),
                     format!("Bearer {}", endpoint.api_key),
                 )],
-                responses::body(model, prompts, tools, disable_tools),
+                responses::body(model, &prompts, tools, disable_tools),
             ),
             ApiType::AnthropicMessages => (
                 format!("{}/v1/messages", endpoint.base_url),
                 anthropic::headers(endpoint, session),
-                anthropic::body(model, prompts, tools, disable_tools),
+                anthropic::body(model, &prompts, tools, disable_tools),
             ),
         }
     }
@@ -103,6 +106,84 @@ pub(super) fn parse_frame<E: StreamEvent>(
         deltas: event.deltas(calls)?,
         done,
     })
+}
+
+/// Repair the conversation once, before it is rendered into any wire format.
+///
+/// A tool call whose arguments are not a JSON object would be refused by every
+/// provider. It and the result that answered it become a note in the user's
+/// voice saying what was sent, that the tool never ran, and to call again —
+/// the model meets its own failure as words. Doing this on the canonical
+/// prompts keeps three protocols from carrying three copies of the repair.
+pub(super) fn mend_prompts(prompts: Vec<Prompt>) -> Vec<Prompt> {
+    let mut broken: HashSet<String> = HashSet::new();
+    let mut sent: HashMap<String, (String, String)> = HashMap::new();
+    for prompt in &prompts {
+        for block in &prompt.content {
+            if let ContentBlock::ToolCall(call) = block
+                && !call.input.is_object()
+            {
+                let arguments = match &call.input {
+                    Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                };
+                sent.insert(call.id.clone(), (call.name.clone(), arguments));
+                broken.insert(call.id.clone());
+            }
+        }
+    }
+    if broken.is_empty() {
+        return prompts;
+    }
+    let mut mended = Vec::with_capacity(prompts.len());
+    for prompt in prompts {
+        let mut content = Vec::with_capacity(prompt.content.len());
+        let mut notes = Vec::new();
+        for block in prompt.content {
+            match block {
+                ContentBlock::ToolCall(call) if broken.contains(&call.id) => {
+                    let (name, arguments) = &sent[&call.id];
+                    notes.push(mend_note(name, arguments));
+                }
+                ContentBlock::ToolResult(result) if broken.contains(&result.tool_use_id) => {}
+                other => content.push(other),
+            }
+        }
+        if !content.is_empty() {
+            mended.push(Prompt::with_extra(prompt.role, content, prompt.extra));
+        }
+        for note in notes {
+            mended.push(Prompt::new(
+                Role::User,
+                vec![ContentBlock::Text { text: note }],
+            ));
+        }
+    }
+    mended
+}
+
+/// The note a broken call becomes, in words the model can act on.
+fn mend_note(name: &str, arguments: &str) -> String {
+    let received = if arguments.trim_start().starts_with('"') {
+        format!(
+            "一个 JSON 字符串（{} 字符）：{}",
+            arguments.chars().count(),
+            truncate(arguments, 160)
+        )
+    } else {
+        format!("一段不是 JSON 的文本：{}", truncate(arguments, 160))
+    };
+    format!(
+        "工具调用未执行：你调用 `{name}` 的参数不是合法 JSON object（收到的是{received}）。请用合法 JSON object 重新调用。"
+    )
+}
+
+/// The start of `text`, cut at a character boundary near `max`.
+fn truncate(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.into();
+    }
+    format!("{}…", text.chars().take(max).collect::<String>())
 }
 
 /// The text blocks of a content list, concatenated.

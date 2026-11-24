@@ -5,8 +5,8 @@
 
 use super::prompt;
 use super::{AgentRuntimeEvent, History};
+use crate::workspace::agent::types::AgentRunEvent;
 use crate::workspace::engine::{Body, Entry, State, Status};
-use ride_std_core::channel::AgentRunEvent;
 use ride_std_core::types::{Prompt, PromptDelta, Role, ToolResult};
 use std::sync::Mutex;
 use tokio::sync::broadcast;

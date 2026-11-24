@@ -22,10 +22,7 @@ use crate::platform::wire::{Failure, decode_bytes as decode};
 use crate::view::status::{AgentChange, AgentInfo, ModelEntry};
 use ride_std_conversation::Conversation;
 use ride_std_conversation::SyncFrame;
-use ride_std_core::channel::DispatchMessage as Message;
 use ride_std_core::types::ContentBlock;
-
-const REOPEN: Duration = Duration::from_millis(500);
 
 /// How long a row's bytes wait before the disk sees them: a burst of listing
 /// changes shares one write, carrying the last word any of them said.
@@ -49,13 +46,11 @@ struct Running {
     state: Arc<State>,
     selects: mpsc::UnboundedSender<Option<String>>,
     screens: Mutex<Option<mpsc::UnboundedReceiver<Part>>>,
-    dispatch: AbortGuard,
     streams: AbortGuard,
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
-        self.dispatch.abort();
         self.streams.abort();
     }
 }
@@ -120,7 +115,6 @@ impl DaemonClient {
             state,
             selects,
             screens: Mutex::new(Some(raw_screens)),
-            dispatch: spawn_abortable(serve_dispatch(Arc::clone(&session))),
             streams: spawn_abortable(follow),
         };
         Self {
@@ -712,57 +706,6 @@ fn listing_len(state: &State) -> usize {
         .as_ref()
         .map(|replica| replica.row_len())
         .unwrap_or(0)
-}
-
-async fn serve_dispatch(session: Arc<Session>) {
-    let query = feed_query();
-    loop {
-        // The dial opens the feed and names this machine; the identity line
-        // is the subscribe, so the daemon attaches a link for it and every
-        // task it dispatches here arrives on this stream. A frame has to be
-        // put back on this table's bus to reach the listener that runs it —
-        // the machine module, mounted for this client's target — which is why
-        // it is emitted rather than merely read. The answer travels out over
-        // the same link as a `DispatchResult` naming the task, so the daemon
-        // can hand each frame to the call that waits on it.
-        if let Ok(mut feed) = session.sse::<Message>("dispatch", query.clone()).await {
-            while let Some(Ok(message)) = feed.next().await {
-                use crate::ride::kernel::ride_network_host::{self, Context};
-                let Ok(frame) = serde_json::to_vec(&message) else {
-                    continue;
-                };
-                let ctx = Context::new();
-                ctx.set_value("frame", frame.as_slice());
-                if ride_network_host::emit("dispatch".to_string(), &ctx)
-                    .await
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        }
-        // The reopen wait hears the link: the dialer announces a fresh one,
-        // and the machine's feed is asked for again at once, not at the end
-        // of the half-second a break the link already paid for is worth.
-        let link = crate::network::link_up();
-        tokio::select! {
-            _ = sleep(REOPEN) => {}
-            _ = link.notified() => {}
-        }
-    }
-}
-
-fn feed_query() -> String {
-    let cwd = ride_std_core::identity::host_cwd();
-    let machine = ride_std_core::identity::machine_code();
-    let (os, arch) = ride_std_core::identity::host_os_arch();
-
-    form_urlencoded::Serializer::new(String::new())
-        .append_pair("cwd", &cwd)
-        .append_pair("os", &os)
-        .append_pair("arch", &arch)
-        .append_pair("machine", &machine)
-        .finish()
 }
 
 struct Followed {

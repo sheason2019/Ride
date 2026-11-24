@@ -6,12 +6,13 @@
 use futures::StreamExt;
 use std::time::Duration;
 
-use ride_std_core::channel::{DispatchFrame, MachineCall, ToolExecuteFrame};
+use crate::machines::{DispatchFrame, DispatchStream, MachineCall};
+use ride_std_core::channel::ToolExecuteFrame;
 use ride_std_core::channels::EXT_TOOL_EXECUTE;
 use uuid::Uuid;
 
 /// One call against this machine's tools, held to its budget.
-pub(crate) fn run(call: MachineCall, _budget: Duration) -> ride_std_core::channel::DispatchStream {
+pub(crate) fn run(call: MachineCall, _budget: Duration) -> DispatchStream {
     async_stream::stream! {
         use crate::ride::kernel::ride_network_host::{self, Context};
         let ctx = Context::new();

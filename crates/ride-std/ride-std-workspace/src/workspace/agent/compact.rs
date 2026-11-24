@@ -4,8 +4,8 @@
 //! the window. It owns no sender rendering and no images — the driver resolved
 //! those before handing it the prompts.
 
+use super::types::{AgentCompactOutcome, AgentCompactRequest};
 use futures::{FutureExt, StreamExt};
-use ride_std_core::channel::{AgentCompactOutcome, AgentCompactRequest};
 use ride_std_core::engine::{estimate_block_tokens, estimate_prompt_tokens, estimate_text_tokens};
 use ride_std_core::frame::CancelReason;
 use ride_std_core::types::{
@@ -13,12 +13,12 @@ use ride_std_core::types::{
 };
 use tokio::sync::watch;
 
-/// Fold one history into a summary and answer how it went.
-pub(crate) async fn compact(request: AgentCompactRequest) -> AgentCompactOutcome {
-    let run_id = request.run_id.clone();
-    let mut cancel = super::cancel::begin(&run_id);
+/// Fold one history into a summary and answer how it went. The run id is the
+/// cancel key: a person stopping the compaction names the run it belongs to.
+pub(crate) async fn compact(request: AgentCompactRequest, run_id: &str) -> AgentCompactOutcome {
+    let mut cancel = super::cancel::begin(run_id);
     let outcome = compact_inner(request, &mut cancel).await;
-    super::cancel::forget(&run_id);
+    super::cancel::forget(run_id);
     outcome
 }
 

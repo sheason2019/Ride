@@ -1,18 +1,108 @@
-//! The server end of machine tool dispatch (`Machines`).
+//! The server end of machine tool dispatch (`Machines`), and the wire types
+//! that belong to it. These used to live in `ride-std-core`, but no other
+//! module ever read them: a dispatch is this bundle's private protocol.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use futures::stream::{self, Stream, StreamExt};
+use futures::stream::{self, BoxStream, Stream, StreamExt};
+use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use uuid::Uuid;
 
-use ride_std_core::channel::{DispatchFrame, DispatchStream};
+use ride_std_core::tools::{Caller, ToolEvent};
+use ride_std_core::types::{ContentBlock, ToolOutputDelta};
 
-pub use ride_std_core::channel::{
-    DispatchMessage as Message, DispatchRequest as Request, MachineCall as Call,
-};
+/// A tool call as it travels to a machine: who runs it, what runs, and what
+/// it takes — the input already stripped of the machine URL that chose it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineCall {
+    pub caller: Caller,
+    pub tool: String,
+    pub input: Value,
+}
+
+/// One dispatch task, with the budget the caller gave it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct DispatchRequest {
+    pub task_id: String,
+    pub call: MachineCall,
+    pub timeout_ms: u64,
+}
+
+/// What flows over a machine's dispatch feed: a task to run, or its cancel.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DispatchMessage {
+    Dispatch(DispatchRequest),
+    Cancel { task_id: String },
+}
+
+/// A stream of dispatch frames, as the relay carries them.
+pub type DispatchStream = BoxStream<'static, DispatchFrame>;
+
+/// One frame of a dispatched call: an output increment, its answer, or the
+/// failure that ended it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DispatchFrame {
+    OutputDelta(ToolOutputDelta),
+    Done(Vec<ContentBlock>),
+    Error(String),
+}
+
+impl DispatchFrame {
+    pub fn is_terminal(&self) -> bool {
+        !matches!(self, DispatchFrame::OutputDelta(_))
+    }
+}
+
+impl From<ToolEvent> for DispatchFrame {
+    fn from(event: ToolEvent) -> Self {
+        match event {
+            ToolEvent::OutputDelta(delta) => DispatchFrame::OutputDelta(delta),
+            ToolEvent::Done(Ok(blocks)) => DispatchFrame::Done(blocks),
+            ToolEvent::Done(Err(err)) => DispatchFrame::Error(err.to_string()),
+        }
+    }
+}
+
+impl From<DispatchFrame> for ToolEvent {
+    fn from(frame: DispatchFrame) -> Self {
+        match frame {
+            DispatchFrame::OutputDelta(delta) => ToolEvent::OutputDelta(delta),
+            DispatchFrame::Done(blocks) => ToolEvent::Done(Ok(blocks)),
+            DispatchFrame::Error(message) => ToolEvent::Done(Err(message.into())),
+        }
+    }
+}
+
+/// Reads `<machine>@<connect-id>[:<path>]` as the connection to place a call
+/// on and the directory it works in. Everything after the first `:` is the
+/// path, so a drive letter or a colon inside one is not a separator.
+pub fn parse_machine_url(text: &str) -> Result<(String, String), String> {
+    let text = text.trim();
+    let (_, rest) = text
+        .split_once('@')
+        .ok_or_else(|| format!("`{text}` names no connection: `<machine-code>@<random-id>`"))?;
+    let (connection, path) = rest.split_once(':').ok_or_else(|| {
+        format!("`{text}` names no directory: `<machine-code>@<random-id>:<path>`")
+    })?;
+    let connection = connection.trim();
+    if connection.is_empty() {
+        return Err(format!("`{text}` names no connection after `@`"));
+    }
+    let path = path.trim();
+    if path.is_empty() {
+        return Err(format!("`{text}` names no directory after `:`"));
+    }
+    Ok((connection.to_string(), path.to_string()))
+}
+
+pub use DispatchMessage as Message;
+pub use DispatchRequest as Request;
+pub use MachineCall as Call;
 
 #[derive(Debug, thiserror::Error)]
 #[error("no live call with that task id")]

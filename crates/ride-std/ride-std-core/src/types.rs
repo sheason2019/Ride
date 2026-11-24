@@ -440,6 +440,20 @@ pub struct ToolCatalogFrame {
     pub specs: Vec<ToolSpec>,
 }
 
+/// One turn's model choice, as the turn-prepare chain carries it. Listeners
+/// patch the model, effort or system prompt before the turn asks for a stream.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TurnPrepareFrame {
+    pub agent_id: String,
+    #[serde(default)]
+    pub subagent: bool,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub system_prompt: String,
+}
+
 /// Extra facts a compaction should keep, gathered from extensions.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CompactionFactsFrame {
