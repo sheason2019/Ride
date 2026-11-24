@@ -1,13 +1,9 @@
 //! The tools any machine runs: bash and the file tools. A tool whose answer
 //! can grow without bound cuts it itself.
 
-mod bash;
-mod files;
+mod tools_bash;
+mod tools_files;
 
-use bash::BashInput;
-use files::{
-    EditInput, FileError, GlobInput, GrepInput, ImagePayload, ReadInput, ReadOutcome, WriteInput,
-};
 use futures::stream::{self, BoxStream, StreamExt};
 use ride_std_core::fsmap::host_fs_path;
 use ride_std_core::tools::Answer;
@@ -15,10 +11,10 @@ use ride_std_core::tools::{Caller, Tool, ToolEvent, TypedTool};
 use ride_std_core::types::{ContentBlock, ImageSource};
 use serde::{Deserialize, Serialize};
 use std::future::Future;
-use std::time::Duration;
-
-/// The longest a command may name for itself.
-pub const MAX_TIMEOUT: Duration = Duration::from_secs(300);
+use tools_bash::BashInput;
+use tools_files::{
+    EditInput, FileError, GlobInput, GrepInput, ImagePayload, ReadInput, ReadOutcome, WriteInput,
+};
 
 /// What `read` tells a model without image input in place of the image.
 const TEXT_ONLY_IMAGE_NOTE: &str =
@@ -95,11 +91,11 @@ impl TypedTool for Bash {
     /// Streams the command's output, then answers with the whole outcome. A
     /// command that failed answers with it as its failure.
     fn execute(&self, input: BashInput) -> BoxStream<'_, ToolEvent> {
-        bash::execute(self.cwd.clone(), input)
+        tools_bash::execute(self.cwd.clone(), input)
     }
 }
 
-/// `read`: a page of a text file, cut by [`files::read`] at whole lines, so it
+/// `read`: a page of a text file, cut by [`tools_files::read`] at whole lines, so it
 /// is not cut again here; or an image, answered with where it is and how
 /// big — never its pixels. The model's input stays text: a picture is for
 /// the answer to show, not for the model to hold.
@@ -117,13 +113,13 @@ impl TypedTool for Read {
         let cwd = self.cwd.as_deref().map(host_fs_path);
         once(async move {
             let mut input = input;
-            let resolved = files::resolve(cwd.as_deref(), &input.path)?;
+            let resolved = tools_files::resolve(cwd.as_deref(), &input.path)?;
             let path = ride_std_core::fsmap::unmap_host_path(&resolved)
                 .display()
                 .to_string();
             input.path = host_fs_path(&resolved).display().to_string();
             let ImagePayload { media_type, data } =
-                match blocking(move || files::read(&input)).await? {
+                match blocking(move || tools_files::read(&input)).await? {
                     ReadOutcome::Text(page) => return Ok(text(page.to_string())),
                     ReadOutcome::Image(image) => image,
                 };
@@ -158,10 +154,10 @@ impl TypedTool for Write {
         let cwd = self.cwd.as_deref().map(host_fs_path);
         once(async move {
             let mut input = input;
-            input.path = host_fs_path(&files::resolve(cwd.as_deref(), &input.path)?)
+            input.path = host_fs_path(&tools_files::resolve(cwd.as_deref(), &input.path)?)
                 .display()
                 .to_string();
-            json_answer(blocking(move || files::write(&input)).await?)
+            json_answer(blocking(move || tools_files::write(&input)).await?)
         })
     }
 }
@@ -179,10 +175,10 @@ impl TypedTool for Edit {
         let cwd = self.cwd.as_deref().map(host_fs_path);
         once(async move {
             let mut input = input;
-            input.path = host_fs_path(&files::resolve(cwd.as_deref(), &input.path)?)
+            input.path = host_fs_path(&tools_files::resolve(cwd.as_deref(), &input.path)?)
                 .display()
                 .to_string();
-            json_answer(blocking(move || files::edit(&input)).await?)
+            json_answer(blocking(move || tools_files::edit(&input)).await?)
         })
     }
 }
@@ -202,11 +198,11 @@ impl TypedTool for Grep {
             let mut input = input;
             let root = input.path.as_deref().unwrap_or(".");
             input.path = Some(
-                host_fs_path(&files::resolve(cwd.as_deref(), root)?)
+                host_fs_path(&tools_files::resolve(cwd.as_deref(), root)?)
                     .display()
                     .to_string(),
             );
-            json_answer(blocking(move || files::grep(&input)).await?)
+            json_answer(blocking(move || tools_files::grep(&input)).await?)
         })
     }
 }
@@ -227,11 +223,11 @@ impl TypedTool for Glob {
             let mut input = input;
             let root = input.path.as_deref().unwrap_or(".");
             input.path = Some(
-                host_fs_path(&files::resolve(cwd.as_deref(), root)?)
+                host_fs_path(&tools_files::resolve(cwd.as_deref(), root)?)
                     .display()
                     .to_string(),
             );
-            json_answer(blocking(move || files::glob(&input)).await?)
+            json_answer(blocking(move || tools_files::glob(&input)).await?)
         })
     }
 }

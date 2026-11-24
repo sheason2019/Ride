@@ -1,0 +1,36 @@
+{
+  "name": "ride-mod-machines",
+  "version": "0.1.0",
+  "protocol": "0.1.0",
+  "essential": false,
+  "permissions": {
+    "dangerous": ["host_env"]
+  },
+  "modules": [
+    {
+      "name": "ride-mod-machines",
+      "target": "kernel",
+      "wasm": "ride_mod_machines.wasm",
+      "phase": "intercept",
+      "accepts": [],
+      "emits": ["ride:kernel/ride-network-host@0.1.0"],
+      "listens": [
+        "dispatch",
+        "link-gone",
+        "ride-std::ext::tool-catalog",
+        "ride-std::ext::tool-execute",
+        "ride-std::ext::instruction",
+        "ride-std::ext::http"
+      ]
+    },
+    {
+      "name": "ride-mod-machines-client",
+      "target": "client",
+      "wasm": "ride_mod_machines.wasm",
+      "phase": "extension",
+      "accepts": [],
+      "emits": ["ride:kernel/ride-network-host@0.1.0"],
+      "listens": ["dispatch", "link-gone", "ride-std::ext::prompt-extra"]
+    }
+  ]
+}

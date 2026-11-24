@@ -8,7 +8,6 @@
 //! Serving gateway: `ride:std/workspace` with the kernel HTTP/WebSocket gateways.
 
 pub mod agents;
-pub mod bundles;
 pub mod media;
 pub mod prompts;
 pub mod response;
@@ -349,6 +348,32 @@ async fn open_workspace_inner(
     Ok(())
 }
 
+/// Portable-bundle and export routes now belong to `ride-mod-media`.
+async fn media_route(
+    method: &str,
+    path: &str,
+    body: Vec<u8>,
+) -> Result<ServerResponse, ServeError> {
+    let response = crate::ext_host::ext_http(&ride_std_core::types::ExtHttpRequest {
+        module: "media".into(),
+        method: method.to_string(),
+        path: path.to_string(),
+        query: std::collections::BTreeMap::new(),
+        body,
+    })
+    .await;
+    let content_type = if response.content_type.is_empty() {
+        "application/octet-stream"
+    } else {
+        response.content_type.as_str()
+    };
+    Ok(ServerResponse::bytes(
+        response.status,
+        content_type,
+        response.body,
+    ))
+}
+
 async fn dispatch_http(req: &HttpRequest) -> ServerResponse {
     let body = req.body.clone();
     let state = match daemon_state() {
@@ -395,7 +420,7 @@ async fn dispatch_http(req: &HttpRequest) -> ServerResponse {
         ("PATCH", "/api/config") => agents::handle_patch_config(ws, &body).await,
         ("POST", "/api/config/reload") => agents::handle_reload(ws).await,
         ("POST", "/api/agents") => agents::handle_create(ws, &body).await,
-        ("POST", "/api/bundles/import") => bundles::handle_import_bundle(ws, body).await,
+        ("POST", "/api/bundles/import") => media_route("POST", "/bundles/import", body).await,
         _ => {
             if let Some(rest) = path.strip_prefix("/api/agents/") {
                 if let Some(id) = rest.strip_suffix("/self")
@@ -405,7 +430,12 @@ async fn dispatch_http(req: &HttpRequest) -> ServerResponse {
                 } else if let Some(id) = rest.strip_suffix("/export")
                     && method == "GET"
                 {
-                    bundles::handle_export_agent(ws, &percent_decode(id)).await
+                    media_route(
+                        "GET",
+                        &format!("/agents/{}/export", percent_decode(id)),
+                        Vec::new(),
+                    )
+                    .await
                 } else if !rest.contains('/') {
                     let id = percent_decode(rest);
                     match method {

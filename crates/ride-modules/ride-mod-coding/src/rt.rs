@@ -3,8 +3,6 @@
 //! guest exposes are [`ride_std_core`]'s; what this module adds is its clock —
 //! the WIT-backed time and process calls, which are its own bindings.
 
-pub use ride_std_core::rt::{AbortGuard, spawn_abortable};
-
 use crate::ride::kernel::process;
 
 ride_std_core::impl_guest_rt!(crate::wasi::clocks::monotonic_clock::wait_for);

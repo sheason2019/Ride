@@ -1,0 +1,24 @@
+{
+  "name": "ride-mod-media",
+  "version": "0.1.0",
+  "protocol": "0.1.0",
+  "essential": false,
+  "permissions": { "dangerous": ["host_fs"] },
+  "modules": [
+    {
+      "name": "ride-mod-media",
+      "target": "kernel",
+      "wasm": "ride_mod_media.wasm",
+      "phase": "extension",
+      "accepts": [],
+      "emits": ["ride:kernel/ride-network-host@0.1.0"],
+      "listens": [
+        "ride-std::ext::tool-catalog",
+        "ride-std::ext::tool-execute",
+        "ride-std::ext::instruction",
+        "ride-std::ext::config-validate",
+        "ride-std::ext::http"
+      ]
+    }
+  ]
+}

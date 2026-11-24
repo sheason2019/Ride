@@ -13,7 +13,6 @@ const DEFAULT_WINDOW: u32 = 128_000;
 /// keeps half the window has little to summarise and much to re-read.
 const TAIL_BUDGET_CAP: u64 = 20_000;
 const MACHINE_URLS_MAX: usize = 5;
-const FILES_MAX: usize = 20;
 const SUB_AGENTS_MAX: usize = 10;
 
 /// How much of the tail a compaction keeps verbatim.
@@ -199,32 +198,9 @@ fn collect_call(
     if let Some(machine) = call.input.get("machine").and_then(Value::as_str) {
         push_recent(machines, machine, MACHINE_URLS_MAX);
     }
-    match call.name.as_str() {
-        "write" | "edit" => {
-            if let Some(path) = path_of(call) {
-                push_recent(written, &path, FILES_MAX);
-            }
-        }
-        "read" => {
-            if let Some(path) = path_of(call) {
-                push_recent(read, &path, FILES_MAX);
-            }
-        }
-        "sub_agent" => {
-            if let Some(name) = call.input.get("name").and_then(Value::as_str) {
-                push_recent(agents, name, SUB_AGENTS_MAX);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn path_of(call: &ride_std_core::types::ToolCall) -> Option<String> {
-    call.input
-        .get("path")
-        .or_else(|| call.input.get("file_path"))
-        .and_then(Value::as_str)
-        .map(str::to_string)
+    // Tool-specific facts now come from `ride-mod-coding` and
+    // `ride-mod-subagents` through EXT_COMPACTION_FACTS.
+    let _ = (call, written, read, agents);
 }
 
 /// Deduplicate keeping the newest occurrence, then keep the newest `max`.

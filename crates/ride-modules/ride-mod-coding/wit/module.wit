@@ -1,9 +1,8 @@
-package ride:std-machine@0.1.0;
+package ride:mod-coding@0.1.0;
 
-/// The machine module: the tools any machine runs (bash, the file tools,
-/// instructions), the registry of live machine links, and the dispatch feed
-/// — on the daemon's table and, with the same code, on a client's.
-world machine-guest {
+/// The six local coding tools, mounted on both the kernel and the client side.
+/// They run where they are mounted: get/set env, host_fs and host_exec.
+world coding-guest {
     import ride:kernel/types@0.1.0;
     import ride:kernel/sys@0.1.0;
     import ride:kernel/process@0.1.0;

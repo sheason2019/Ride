@@ -1,0 +1,33 @@
+{
+  "name": "ride-mod-coding",
+  "version": "0.1.0",
+  "protocol": "0.1.0",
+  "essential": false,
+  "permissions": {
+    "dangerous": ["host_fs", "host_exec", "host_env"]
+  },
+  "modules": [
+    {
+      "name": "ride-mod-coding",
+      "target": "kernel",
+      "wasm": "ride_mod_coding.wasm",
+      "phase": "extension",
+      "accepts": [],
+      "emits": ["ride:kernel/ride-network-host@0.1.0"],
+      "listens": [
+        "ride-std::ext::tool-catalog",
+        "ride-std::ext::tool-execute",
+        "ride-std::ext::compaction-facts"
+      ]
+    },
+    {
+      "name": "ride-mod-coding-client",
+      "target": "client",
+      "wasm": "ride_mod_coding.wasm",
+      "phase": "extension",
+      "accepts": [],
+      "emits": ["ride:kernel/ride-network-host@0.1.0"],
+      "listens": ["ride-std::ext::tool-execute"]
+    }
+  ]
+}

@@ -1,0 +1,304 @@
+//! Machine routing on both tables. The kernel side owns the live registry and
+//! dispatches calls addressed to a peer; the client side records its identity
+//! and enriches prompts. Tools are executed only by `ride-mod-coding`.
+
+mod dispatch;
+mod machines;
+mod rt;
+
+use futures::StreamExt;
+use machines::{Call, Machines};
+use ride_std_core::channel::DispatchStream;
+use ride_std_core::channels::{
+    EXT_HTTP, EXT_INSTRUCTION, EXT_PROMPT_EXTRA, EXT_TOOL_CATALOG, EXT_TOOL_EXECUTE,
+};
+use ride_std_core::frame::unwind_chain;
+use ride_std_core::types::{
+    ContentBlock, InstructionFrame, InstructionSection, ToolCatalogFrame, ToolDisplayMeta,
+    ToolDisplayStyle, ToolSpec,
+};
+use serde_json::{Value, json};
+use std::sync::LazyLock;
+use std::time::Duration;
+
+wit_bindgen::generate!({
+    path: ["../../ride-kernel/wit", "../../ride-std/wit/wasi/clocks.wit", "wit"],
+    world: "ride:mod-machines/machines-guest@0.1.0",
+    generate_all,
+    generate_unused_types: true,
+    additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],
+});
+
+pub use crate::ride::kernel::types::BusError;
+ride_std_core::impl_bus_error!(BusError);
+ride_std_core::impl_refusal!(BusError);
+ride_std_core::impl_frame_chain!(
+    crate::ride::kernel::ride_network_host::Context,
+    crate::ride::kernel::ride_network_host::emit
+);
+
+pub struct MachinesComponent;
+
+static MACHINES: LazyLock<Machines> = LazyLock::new(Machines::default);
+const DISPATCH_TIMEOUT: Duration = Duration::from_secs(300);
+
+impl exports::ride::kernel::ride_network_guest::Guest for MachinesComponent {
+    async fn handle(
+        channel: String,
+        ctx: &crate::ride::kernel::ride_network_host::Context,
+    ) -> Result<(), String> {
+        match channel.as_str() {
+            EXT_TOOL_CATALOG => catalog(ctx).await,
+            EXT_TOOL_EXECUTE => execute(ctx).await,
+            EXT_INSTRUCTION => instruction(ctx).await,
+            EXT_HTTP => http(ctx).await,
+            EXT_PROMPT_EXTRA => prompt_extra(ctx).await,
+            "dispatch" => dispatch_frame(ctx).await,
+            "link-gone" => Ok(()),
+            other => Err(format!("ride-mod-machines does not listen on `{other}`")),
+        }
+    }
+}
+
+impl exports::ride::kernel::ride_module_guest::Guest for MachinesComponent {
+    async fn init() -> Result<(), String> {
+        let env = crate::ride::kernel::sys::env().await;
+        ride_std_core::identity::set_host_env(
+            env.machine_code.clone(),
+            env.cwd.clone(),
+            env.os.clone(),
+            env.arch.clone(),
+            env.connect_id.clone(),
+        );
+        // Register this instance so `list()` and `dispatch()` have a real link.
+        let (_attachment, _rx) = MACHINES.attach(
+            &env.connect_id,
+            Some(&env.machine_code),
+            &env.cwd,
+            &env.os,
+            &env.arch,
+        );
+        Ok(())
+    }
+    async fn teardown() -> Result<(), String> {
+        Ok(())
+    }
+}
+
+export!(MachinesComponent);
+
+fn machines_spec() -> ToolSpec {
+    ToolSpec {
+        name: "machines".into(),
+        description: "列出当前已连接的机器及其目录。".into(),
+        input_schema: schemars::schema::Schema::Bool(true),
+        display: Some(ToolDisplayMeta {
+            verb: Some("machines".into()),
+            style: ToolDisplayStyle::Code,
+            ..ToolDisplayMeta::default()
+        }),
+    }
+}
+
+async fn catalog(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
+    // Let coding add its tools first, then make each addressable by machine.
+    ctx.next().await?;
+    let raw = ctx
+        .get_value("response")
+        .or_else(|| ctx.get_value("frame"))
+        .unwrap_or_default();
+    let mut frame: ToolCatalogFrame =
+        serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+    for spec in &mut frame.specs {
+        if let schemars::schema::Schema::Object(object) = &mut spec.input_schema
+            && let Some(properties) = object.object.as_mut().map(|object| &mut object.properties)
+        {
+            properties.insert("machine".into(), schemars::schema::Schema::Bool(true));
+        }
+    }
+    if !frame.specs.iter().any(|spec| spec.name == "machines") {
+        frame.specs.push(machines_spec());
+    }
+    let bytes = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;
+    ctx.set_value("response", bytes.as_slice());
+    Ok(())
+}
+
+async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
+    use ride_std_core::channel::ToolExecuteFrame;
+    let raw = ctx.get_value("frame").unwrap_or_default();
+    let frame: ToolExecuteFrame = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+    let input: Value = serde_json::from_str(&frame.arguments_json).unwrap_or(Value::Null);
+    if frame.tool_name == "machines" {
+        let mut answer = frame;
+        answer.content_json = serde_json::to_string(&vec![ContentBlock::Text {
+            text: serde_json::to_string_pretty(&MACHINES.list()).unwrap_or_default(),
+        }])
+        .map_err(|err| err.to_string())?;
+        answer.handled = true;
+        let bytes = serde_json::to_vec(&answer).map_err(|err| err.to_string())?;
+        ctx.set_value("response", bytes.as_slice());
+        return Ok(());
+    }
+    let Some(address) = input
+        .get("machine")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+    else {
+        // No machine named: the call belongs to a local tool.
+        return ctx.next().await;
+    };
+    let (connection, cwd) = ride_std_core::channel::parse_machine_url(&address)?;
+    let mut call_input = input;
+    if let Some(map) = call_input.as_object_mut() {
+        map.remove("machine");
+    }
+    let call = Call {
+        caller: ride_std_core::tools::Caller {
+            agent_id: frame.agent_id.clone(),
+            vision: frame.vision,
+            subagent: frame.subagent,
+            cwd: Some(std::path::PathBuf::from(cwd)),
+        },
+        tool: frame.tool_name.clone(),
+        input: call_input,
+    };
+    let stream: DispatchStream = MACHINES.dispatch(&connection, call, DISPATCH_TIMEOUT);
+    let mut answer = frame;
+    collect_dispatch(stream, &mut answer).await;
+    answer.handled = true;
+    let bytes = serde_json::to_vec(&answer).map_err(|err| err.to_string())?;
+    ctx.set_value("response", bytes.as_slice());
+    Ok(())
+}
+
+async fn collect_dispatch(
+    mut stream: DispatchStream,
+    frame: &mut ride_std_core::channel::ToolExecuteFrame,
+) {
+    let mut content = Vec::new();
+    while let Some(item) = stream.next().await {
+        match item {
+            ride_std_core::channel::DispatchFrame::Done(blocks) => content = blocks,
+            ride_std_core::channel::DispatchFrame::Error(err) => {
+                frame.is_error = true;
+                content = vec![ContentBlock::Text { text: err }];
+            }
+            ride_std_core::channel::DispatchFrame::OutputDelta(_) => {}
+        }
+    }
+    frame.content_json = serde_json::to_string(&content).unwrap_or_else(|_| "[]".into());
+}
+
+async fn instruction(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
+    unwind_chain::<InstructionFrame, _>(ctx, |frame| {
+        frame.sections.push(InstructionSection {
+            id: "machines".into(),
+            priority: 20,
+            content: "多机环境下，用 `machines` 查看可用机器；工具参数中的 `machine` 可指定在哪台机器上执行。".into(),
+        });
+    })
+    .await
+}
+
+async fn http(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
+    use ride_std_core::types::{ExtHttpRequest, ExtHttpResponse};
+    let raw = ctx.get_value("frame").unwrap_or_default();
+    let request: ExtHttpRequest = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+    if request.module != "machines" {
+        return ctx.next().await;
+    }
+    let response = ExtHttpResponse {
+        status: 200,
+        handled: true,
+        content_type: "application/json".into(),
+        body: serde_json::to_vec(&json!({ "machines": MACHINES.list() }))
+            .map_err(|err| err.to_string())?,
+    };
+    let bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
+    ctx.set_value("response", bytes.as_slice());
+    Ok(())
+}
+
+async fn prompt_extra(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
+    use ride_std_core::types::Extra;
+    unwind_chain::<ride_std_core::channel::PromptExtraFrame, _>(ctx, |frame| {
+        let mut extra: Extra = frame.extra.clone();
+        extra
+            .entry("source".into())
+            .or_insert_with(|| Value::String("user".into()));
+        let code = ride_std_core::identity::machine_code();
+        if !code.is_empty() {
+            let machine = format!(
+                "{}@{}:{}",
+                code,
+                ride_std_core::identity::connect_id(),
+                ride_std_core::identity::host_cwd()
+            );
+            extra
+                .entry("machine".into())
+                .or_insert_with(|| Value::String(machine));
+        }
+        extra.entry("time".into()).or_insert_with(|| {
+            Value::String(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        });
+        frame.extra = extra;
+    })
+    .await
+}
+
+async fn dispatch_frame(
+    ctx: &crate::ride::kernel::ride_network_host::Context,
+) -> Result<(), String> {
+    // A frame on the feed carries a dispatch request or a result. Results are
+    // delivered to the call waiting in the registry; requests are answered by
+    // this side's coding bundle on its own bus (client half).
+    let raw = ctx.get_value("frame").unwrap_or_default();
+    let frame: Value = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+    if frame.get("kind").and_then(Value::as_str) == Some("dispatch") {
+        let call: ride_std_core::channel::MachineCall =
+            serde_json::from_value(frame.get("call").cloned().unwrap_or_default())
+                .map_err(|err| err.to_string())?;
+        let task_id = frame
+            .get("task_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let budget = Duration::from_millis(
+            frame
+                .get("timeout_ms")
+                .and_then(Value::as_u64)
+                .unwrap_or(300_000),
+        );
+        let mut results = dispatch::run(call, budget);
+        while let Some(outcome) = results.next().await {
+            let payload = json!({
+                "task_id": task_id,
+                "result": serde_json::to_value(&outcome).unwrap_or_default(),
+            });
+            let text = serde_json::to_string(&payload).map_err(|err| err.to_string())?;
+            ride_std_core::frame::emit_via("dispatch", None, &text, ctx).await;
+        }
+        return Ok(());
+    }
+    if let Some(task_id) = frame.get("task_id").and_then(Value::as_str)
+        && let Some(result) = frame.get("result")
+    {
+        let outcome = match result.get("kind").and_then(Value::as_str) {
+            Some("done") => ride_std_core::channel::DispatchFrame::Done(
+                serde_json::from_value(result.get("content").cloned().unwrap_or_default())
+                    .unwrap_or_default(),
+            ),
+            _ => ride_std_core::channel::DispatchFrame::Error(
+                result
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("failed")
+                    .to_string(),
+            ),
+        };
+        let _ = MACHINES.deliver(task_id, outcome);
+        return Ok(());
+    }
+    Ok(())
+}

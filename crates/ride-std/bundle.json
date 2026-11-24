@@ -12,46 +12,6 @@
   },
   "modules": [
     {
-      "name": "ride-std-machine",
-      "target": "kernel",
-      "wasm": "ride_std_machine.wasm",
-      "phase": "core",
-      "emits": [
-        "ride:kernel/ride-network-host@0.1.0"
-      ],
-      "accepts": [
-        "ride:kernel/ride-network-guest@0.1.0",
-        "ride:kernel/ride-module-guest@0.1.0"
-      ],
-      "listens": [
-        "ride-std::machine::init",
-        "ride-std::core::tool-catalog",
-        "ride-std::core::tool-execute",
-        "ride-std::machine::deliver-result",
-        "dispatch",
-        "link-gone",
-        "ride-std::core::make-instruction"
-      ]
-    },
-    {
-      "name": "ride-std-machine-client",
-      "target": "client",
-      "wasm": "ride_std_machine.wasm",
-      "phase": "core",
-      "emits": [
-        "ride:kernel/ride-network-host@0.1.0"
-      ],
-      "accepts": [
-        "ride:kernel/ride-network-guest@0.1.0",
-        "ride:kernel/ride-module-guest@0.1.0"
-      ],
-      "listens": [
-        "dispatch",
-        "link-gone",
-        "ride-std::core::prompt-extra"
-      ]
-    },
-    {
       "name": "ride-std-workspace",
       "target": "kernel",
       "wasm": "ride_std_workspace.wasm",
