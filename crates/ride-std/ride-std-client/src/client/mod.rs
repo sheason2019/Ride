@@ -153,6 +153,26 @@ pub async fn media_path(context: String, path: String) -> Result<String, BusErro
     Ok(kept.to_string_lossy().into_owned())
 }
 
+/// The bundle bytes, handed to the chain instead of a host file path.
+pub async fn export_bundle_bytes(agent_id: &str) -> Result<Vec<u8>, BusError> {
+    current_client()?
+        .agents
+        .export(agent_id)
+        .await
+        .map_err(from_api_err)
+}
+
+/// Import bytes handed over the chain and answer the typed summary.
+pub async fn import_bundle_bytes(
+    bytes: Vec<u8>,
+) -> Result<crate::ride::std::context::ImportSummary, BusError> {
+    current_client()?
+        .bundles
+        .import(bytes)
+        .await
+        .map_err(from_api_err)
+}
+
 /// Writes agent `agent_id`'s bundle to `dest_path` on the host and answers
 /// the path the caller named: the bytes never cross the WIT boundary.
 pub async fn export_agent(agent_id: String, dest_path: String) -> Result<String, BusError> {

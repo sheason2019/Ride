@@ -5,10 +5,10 @@
 //! `settings` / `agents` slices; what is here is the hand-off and the error
 //! shape each answer is read as.
 
-use super::{KernelClient, ModelView, ReloadOutcome, temp_path};
+use super::{KernelClient, ModelView, ReloadOutcome};
 use crate::std_bindings::{
-    AgentsAction, AgentsOutput, BundleExportRequest, SettingsAction, SettingsContext,
-    SettingsOutput,
+    AgentsAction, AgentsContext, AgentsOutput, BundleExportRequest, SettingsAction,
+    SettingsContext, SettingsOutput,
 };
 use ride_kernel::BusError;
 
@@ -83,36 +83,49 @@ impl KernelClient {
     /// Exports agent `id`'s bundle: the slice writes it to a host path this
     /// client chose, and the bytes are read back here after the slice returns.
     pub async fn export_agent(&self, id: &str) -> Result<Vec<u8>, BusError> {
-        let path = temp_path("ride-agent", "zip");
-        let dest = path.to_string_lossy().into_owned();
-        let context = self
-            .agents(AgentsAction::ExportBundle(BundleExportRequest {
+        let request = AgentsContext {
+            state: Vec::new(),
+            action: AgentsAction::ExportBundle(BundleExportRequest {
                 agent_id: id.to_string(),
-                dest_path: dest,
-            }))
+                dest_path: "in-memory".into(),
+            }),
+            output: None,
+        };
+        let (context, bytes) = self
+            .inner
+            .bus
+            .slice_call_with_bytes::<_, AgentsContext>(
+                ride_std_core::channels::CLIENT_AGENTS,
+                &request,
+                None,
+            )
             .await?;
-        let bytes = std::fs::read(&path)
-            .map_err(|err| BusError::internal(format!("{}: {err}", path.display())));
-        let _ = std::fs::remove_file(&path);
         match context.output {
-            Some(AgentsOutput::Exported(_)) => bytes,
+            Some(AgentsOutput::Exported(_)) => {
+                bytes.ok_or_else(|| BusError::internal("client.export_agent returned no bytes"))
+            }
             _ => Err(BusError::internal("client.export_agent returned no bundle")),
         }
     }
 
-    /// Imports a bundle: the bytes go to a host path the slice reads, and the
-    /// typed summary comes back over the wire.
+    /// Imports a bundle: the bytes ride the chain's `bytes` value and the typed
+    /// summary comes back over the wire. No host temp file is involved.
     pub async fn import_bundle(&self, bytes: Vec<u8>) -> Result<String, BusError> {
-        let path = temp_path("ride-bundle", "zip");
-        std::fs::write(&path, &bytes)
-            .map_err(|err| BusError::internal(format!("{}: {err}", path.display())))?;
-        let context = self
-            .agents(AgentsAction::ImportBundle(
-                path.to_string_lossy().into_owned(),
-            ))
-            .await;
-        let _ = std::fs::remove_file(&path);
-        match context?.output {
+        let request = AgentsContext {
+            state: Vec::new(),
+            action: AgentsAction::ImportBundle("in-memory".into()),
+            output: None,
+        };
+        let (context, _) = self
+            .inner
+            .bus
+            .slice_call_with_bytes::<_, AgentsContext>(
+                ride_std_core::channels::CLIENT_AGENTS,
+                &request,
+                Some(bytes),
+            )
+            .await?;
+        match context.output {
             Some(AgentsOutput::Imported(summary)) => {
                 serde_json::to_string(&summary).map_err(|err| BusError::internal(err.to_string()))
             }

@@ -21,7 +21,49 @@ pub async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String> {
         ride_std_core::channels::CLIENT_SESSION => call(request, crate::client::core_session).await,
         ride_std_core::channels::CLIENT_SLASH => call(request, crate::client::core_slash).await,
         ride_std_core::channels::CLIENT_CHAT => call(request, crate::client::core_chat).await,
-        ride_std_core::channels::CLIENT_AGENTS => call(request, crate::client::core_agents).await,
+        ride_std_core::channels::CLIENT_AGENTS => {
+            // Zip bytes travel in the chain's `bytes` value, never through a
+            // host temp file named by the caller.
+            let typed: crate::ride::std::context::AgentsContext =
+                serde_json::from_slice(&request).map_err(|err| err.to_string())?;
+            let answer = |action, state, output| {
+                let reply = crate::ride::std::context::AgentsContext {
+                    state,
+                    action,
+                    output: Some(output),
+                };
+                serde_json::to_vec(&reply).map_err(|err| err.to_string())
+            };
+            match typed.action {
+                crate::ride::std::context::AgentsAction::ExportBundle(ref export) => {
+                    let bytes = crate::client::export_bundle_bytes(&export.agent_id)
+                        .await
+                        .map_err(|err| err.message)?;
+                    ctx.set_value(ride_std_core::frame::BYTES, &bytes);
+                    answer(
+                        typed.action,
+                        typed.state,
+                        crate::ride::std::context::AgentsOutput::Exported("in-memory".into()),
+                    )
+                    .map_err(BusError::internal)
+                }
+                crate::ride::std::context::AgentsAction::ImportBundle(_) => {
+                    let bytes = ctx
+                        .get_value(ride_std_core::frame::BYTES)
+                        .unwrap_or_default();
+                    let summary = crate::client::import_bundle_bytes(bytes)
+                        .await
+                        .map_err(|err| err.message)?;
+                    answer(
+                        typed.action,
+                        typed.state,
+                        crate::ride::std::context::AgentsOutput::Imported(summary),
+                    )
+                    .map_err(BusError::internal)
+                }
+                _ => call(request, crate::client::core_agents).await,
+            }
+        }
         ride_std_core::channels::CLIENT_SETTINGS => {
             call(request, crate::client::core_settings).await
         }

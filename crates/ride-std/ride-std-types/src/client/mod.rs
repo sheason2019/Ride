@@ -409,14 +409,6 @@ impl KernelClient {
     }
 }
 
-fn temp_path(prefix: &str, extension: &str) -> PathBuf {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or_default();
-    std::env::temp_dir().join(format!("{prefix}-{stamp}.{extension}"))
-}
-
 #[cfg(test)]
 mod tests {
     use crate::client::slash::menu_matching_in;
