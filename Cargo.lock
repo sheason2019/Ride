@@ -3935,22 +3935,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ride-std-agent"
-version = "0.1.0"
-dependencies = [
- "async-stream",
- "chrono",
- "futures",
- "ride-std-core",
- "serde",
- "serde_json",
- "thiserror 2.0.18",
- "tokio",
- "uuid",
- "wit-bindgen 0.63.0",
-]
-
-[[package]]
 name = "ride-std-client"
 version = "0.1.0"
 dependencies = [

@@ -8,9 +8,9 @@
 
 use super::Ride;
 use crate::workspace::conversation::{AgentRuntime, History};
-use crate::workspace::error::RideError;
 use crate::workspace::store::{AGENT, Store, model::agents};
 use chrono::Utc;
+use ride_std_core::error::RideError;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -53,10 +53,6 @@ impl Ride {
     /// busy state stays exactly as it is — the run belongs to the retiring
     /// instance — but on a fresh boot nobody owns it, so a reader that opens
     /// first says what a writer would: nobody is answering this.
-    pub async fn agent_reading(&self, id: &str) -> Result<Arc<AgentRuntime>, RideError> {
-        self.agent_open(id, !crate::server::is_reopening()).await
-    }
-
     async fn agent_open(&self, id: &str, settle: bool) -> Result<Arc<AgentRuntime>, RideError> {
         if let Some(runtime) = self.runtimes.lock().await.get(id) {
             return Ok(runtime.clone());
@@ -75,7 +71,6 @@ impl Ride {
             id,
             self.store.clone(),
             self.settings.clone(),
-            self.tools.clone(),
             self.changes.clone(),
             self.me.clone(),
             settle,

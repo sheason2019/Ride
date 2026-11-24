@@ -2,7 +2,7 @@
 
 use crate::platform::wire::{heard, json_stream};
 use crate::server::response::{ServeError, ServerResponse};
-use crate::view::{AgentChange, AgentInfo, CreateAgent, ModelEntry};
+use crate::server::{AgentChange, AgentInfo, CreateAgent, ModelEntry};
 use crate::workspace::store::model::agents;
 use crate::workspace::{Ride, RideConfig, RideConfigPatch, RideError};
 use futures::Stream;
@@ -68,7 +68,7 @@ pub(crate) async fn handle_get_agent(
     workspace: &Ride,
     id: &str,
 ) -> Result<ServerResponse, ServeError> {
-    let record = workspace.agent_reading(id).await?.record().await?;
+    let record = workspace.agent(id).await?.record().await?;
     Ok(ServerResponse::json(
         200,
         &read_agent_info(workspace, record).await?,

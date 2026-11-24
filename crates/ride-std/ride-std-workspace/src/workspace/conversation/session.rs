@@ -1,6 +1,6 @@
 //! The workspace's local session: the one owner of a conversation's
 //! [`History`]. It keeps the queue of turns, repairs a run a dead daemon left
-//! writing, and drives the stateless agent over `agent::run` / `compact` /
+//! writing, and drives the in-process agent loop: run, compact,
 //! `cancel`. Streamed [`AgentRunEvent`]s are folded back into the document by
 //! the journal; nothing here keeps a second history.
 
@@ -381,7 +381,7 @@ mod tests {
     fn session(entries: Vec<ride_std_core::engine::Entry>) -> Session {
         let records: Vec<_> = entries
             .iter()
-            .map(|e| crate::workspace::conversation::prompt::record(e, None))
+            .map(|e| ride_std_conversation::prompt::record(e, None))
             .collect();
         Session::new(
             History::from_records("a1", &records).expect("a history from records"),

@@ -1,7 +1,7 @@
-//! Where a stateless run's events land: [`RuntimeHost`] folds
-//! [`AgentRunEvent`]s arriving on `ride-std::workspace::agent-event` into the
-//! Loro document, keeping the live status and usage the run's own frames
-//! report. A run id maps to the agent whose history its events fold into.
+//! Where a turn's events land: [`RuntimeHost`] folds [`AgentRunEvent`]s into
+//! the Loro document, keeping the live status and usage the run's own frames
+//! report. The loop calls the host in process, so no run id has to be routed
+//! back to the agent that owns it.
 
 use super::prompt;
 use super::{AgentRuntimeEvent, History};
@@ -25,6 +25,9 @@ pub(crate) struct RuntimeHost {
     pub(crate) context: super::LiveContext,
     /// Usage of the current in-flight turn, not yet in history.
     pub(crate) writing: super::LiveContext,
+    /// The assistant record the current round writes. Each round opens a new
+    /// one; `AssistantDone` rewrites the record its own `AssistantStart` made.
+    pub(crate) writing_id: std::sync::Arc<Mutex<Option<Uuid>>>,
     /// call id -> the history record a tool's `ToolStart` opened. A `ToolDone`
     /// rewrites that exact record rather than whatever happens to be last:
     /// several tools can be in flight at once now that a model's calls run
@@ -39,14 +42,14 @@ impl RuntimeHost {
     /// on a whole-conversation write.
     pub(crate) async fn fold_run_event(&self, event: &AgentRunEvent) {
         match event {
-            AgentRunEvent::AssistantStart { run_id, at } => {
+            AgentRunEvent::AssistantStart { at, .. } => {
                 let after = self.head_id();
                 let mut entry =
                     Entry::new(Body::Provider(Prompt::new(Role::Assistant, Vec::new())));
                 // Each round of a multi-round run is its own record. Reusing
-                // the run id would make the second round rewrite the first.
+                // the previous one would make the second round rewrite the first.
                 entry.id = Uuid::now_v7();
-                set_writing_id(run_id, entry.id);
+                *self.writing_id.lock().unwrap_or_else(|e| e.into_inner()) = Some(entry.id);
                 entry.at = *at;
                 entry.state = State::Writing;
                 let _ = self.history.insert(prompt::record(&entry, after)).await;
@@ -91,13 +94,13 @@ impl RuntimeHost {
                 let _ = self.history.draft_thinking(Some(*started_at), *ended_at);
             }
             AgentRunEvent::AssistantDone {
-                run_id,
                 content,
                 usage,
                 thinking_started_at,
                 thinking_ended_at,
+                ..
             } => {
-                let Some(id) = writing_id(run_id) else {
+                let Some(id) = *self.writing_id.lock().unwrap_or_else(|e| e.into_inner()) else {
                     return;
                 };
                 let Some(mut head) = self
@@ -231,94 +234,3 @@ pub(crate) type LiveStatus = std::sync::Arc<Mutex<crate::workspace::engine::Stat
 
 /// What a run last counted of the history: what `context` reads.
 pub(crate) type LiveContext = std::sync::Arc<Mutex<Option<ride_std_core::types::Usage>>>;
-
-/// Where a streamed event goes: the agent that owns the run. Registered when
-/// a run is sent, removed when its outcome lands.
-struct RunFold {
-    agent_id: String,
-    /// The id of the assistant record this run is currently writing, so each
-    /// round's `AssistantDone` rewrites its own record and not a previous one.
-    writing_id: Option<Uuid>,
-}
-
-static ACTIVE_RUNS: Mutex<Option<std::collections::HashMap<String, RunFold>>> = Mutex::new(None);
-
-/// Bind a run id to the agent whose history its events fold into.
-pub(crate) fn track_run(run_id: &str, agent_id: &str) {
-    ACTIVE_RUNS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get_or_insert_with(std::collections::HashMap::new)
-        .insert(
-            run_id.to_string(),
-            RunFold {
-                agent_id: agent_id.to_string(),
-                writing_id: None,
-            },
-        );
-}
-
-/// Read the agent a run's events fold into.
-fn run_agent(run_id: &str) -> Option<String> {
-    ACTIVE_RUNS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .and_then(|map| map.get(run_id).map(|fold| fold.agent_id.clone()))
-}
-
-/// Set the assistant record this run is writing this round.
-fn set_writing_id(run_id: &str, id: Uuid) {
-    if let Some(fold) = ACTIVE_RUNS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_mut()
-        .and_then(|map| map.get_mut(run_id))
-    {
-        fold.writing_id = Some(id);
-    }
-}
-
-/// The assistant record this run is writing this round.
-fn writing_id(run_id: &str) -> Option<Uuid> {
-    ACTIVE_RUNS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .and_then(|map| map.get(run_id).and_then(|fold| fold.writing_id))
-}
-
-/// Stop tracking a run once its outcome has landed.
-pub(crate) fn untrack_run(run_id: &str) {
-    if let Some(map) = ACTIVE_RUNS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_mut()
-    {
-        map.remove(run_id);
-    }
-}
-
-/// The listener behind `ride-std::workspace::agent-event`: fold one streamed
-/// run event into the history of the agent whose run id it carries.
-pub(crate) async fn fold_agent_event(frame: &[u8]) {
-    let event: AgentRunEvent = match serde_json::from_slice(frame) {
-        Ok(event) => event,
-        Err(_) => return,
-    };
-    let run_id = match &event {
-        AgentRunEvent::AssistantStart { run_id, .. }
-        | AgentRunEvent::Delta { run_id, .. }
-        | AgentRunEvent::Thinking { run_id, .. }
-        | AgentRunEvent::AssistantDone { run_id, .. }
-        | AgentRunEvent::ToolStart { run_id, .. }
-        | AgentRunEvent::ToolDone { run_id, .. } => run_id.clone(),
-    };
-    let Some(agent_id) = run_agent(&run_id) else {
-        return;
-    };
-    let host = crate::onion::agent_host_for(&agent_id);
-    if let Some(host) = host {
-        host.host.fold_run_event(&event).await;
-    }
-}

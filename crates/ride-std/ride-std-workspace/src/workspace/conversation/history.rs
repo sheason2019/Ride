@@ -11,12 +11,10 @@
 //! its task stop when the last clone goes away.
 
 use crate::platform::rt::{sleep, spawn};
-use crate::workspace::error::RideError;
 use chrono::{DateTime, Utc};
+use ride_std_conversation::Conversation;
 use ride_std_conversation::store::model::prompts;
-use ride_std_conversation::{Conversation, State};
-use ride_std_core::types::Extra;
-use serde::{Deserialize, Serialize};
+use ride_std_core::error::RideError;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -35,25 +33,6 @@ const SNAPSHOT_WINDOW: Duration = Duration::from_secs(1);
 /// tens of megabytes does not spend the single wasm thread writing itself
 /// back out as fast as it changes. An explicit flush never waits on it.
 const SNAPSHOT_WINDOW_CAP: Duration = Duration::from_secs(10);
-
-/// One record as it is read back: the words kept of it, in slices a caller can
-/// page through, and where it stands between its neighbours.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RecordRead {
-    pub record: Uuid,
-    pub at: DateTime<Utc>,
-    #[serde(default, skip_serializing_if = "Extra::is_empty")]
-    pub extra: Extra,
-    pub state: State,
-    pub parent: Option<Uuid>,
-    pub next: Option<Uuid>,
-    /// Unicode character slice of the stored prompt's JSON. A partial slice
-    /// may not itself be valid JSON; follow next_offset to continue.
-    pub content: String,
-    pub offset: usize,
-    pub total_chars: usize,
-    pub next_offset: Option<usize>,
-}
 
 enum PersistMsg {
     Immediate,
@@ -290,17 +269,6 @@ impl History {
         self.conversation.snapshot()
     }
 
-    /// Takes the message `id` out of the conversation's inbox, without
-    /// waiting: what the take-in of it brings.
-    pub fn inbox_taken(&self, id: &str) {
-        if let Err(err) = self.conversation.inbox_remove(id) {
-            eprintln!(
-                "warning: agent {} could not take an inbox entry out: {err}",
-                self.agent_id
-            );
-        }
-    }
-
     /// At most `limit` records of the conversation, oldest first: those just
     /// before `before`, or the last ones without it.
     pub async fn page(
@@ -318,48 +286,6 @@ impl History {
         };
         let start = end.saturating_sub(limit as usize);
         Ok(entries[start..end].to_vec())
-    }
-
-    /// The record `record` as it is kept, characters `offset..` of it up to
-    /// `max_chars`: the whole of what was said, compaction included, rather
-    /// than what a summary of it claims.
-    pub async fn read_record(
-        &self,
-        record: Uuid,
-        offset: usize,
-        max_chars: usize,
-    ) -> Result<RecordRead, RideError> {
-        let entries = self.entries();
-        let at = entries
-            .iter()
-            .position(|entry| entry.id == record)
-            .ok_or_else(|| self.unknown(record))?;
-        let original = &entries[at];
-        let text = serde_json::to_string(&original.prompt)?;
-        let total_chars = text.chars().count();
-        if offset > total_chars {
-            return Err(RideError::Usage {
-                usage: "audit: offset must not exceed total_chars".into(),
-            });
-        }
-        let content: String = text
-            .chars()
-            .skip(offset)
-            .take(max_chars.clamp(1, 8000))
-            .collect();
-        let end = offset + content.chars().count();
-        Ok(RecordRead {
-            record,
-            at: original.created_at,
-            extra: original.extra().clone(),
-            state: original.state,
-            parent: entries[..at].last().map(|entry| entry.id),
-            next: entries.get(at + 1).map(|entry| entry.id),
-            content,
-            offset,
-            total_chars,
-            next_offset: (end < total_chars).then_some(end),
-        })
     }
 
     /// What the agent goes on from: its last summary, the tail that summary

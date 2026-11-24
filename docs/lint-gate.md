@@ -16,13 +16,13 @@
 | # | 拦什么 | 用什么 | 失败时 |
 |---|---|---|---|
 | 1 | Rust 存量与新增的一切 clippy 违规 | `cargo clippy --tests -- -D warnings` | 打印违规行，拒 commit |
-| 2 | 同上，但目标是 wasm 的五个模块 | 每个 `cargo clippy -p <crate> --target wasm32-wasip2 --tests -- -D warnings` | 同上 |
+| 2 | 同上，但目标是 wasm 的四个模块 | 每个 `cargo clippy -p <crate> --target wasm32-wasip2 --tests -- -D warnings` | 同上 |
 | 3 | 新增的**逐字重复代码**（Rust + Dart） | `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0` | 打印新 clone 的位置，拒 commit |
 | 4 | 超过 1000 生产行的文件 | pre-commit 内的行数检查 + 冻结清单 | 列出超限文件与上限，拒 commit |
 | 5 | Dart 的 lint | `flutter analyze --fatal-infos --fatal-warnings` | 打印诊断，拒 commit |
 
-第 2 道覆盖的是**五个** wasm crate，不是一个：`ride-std-provider`、
-`ride-mod-machines`、`ride-std-agent`、`ride-std-workspace`、`ride-std-client`。
+第 2 道覆盖的是**四个** wasm crate，不是一个：`ride-std-provider`、
+`ride-mod-machines`、`ride-std-workspace`、`ride-std-client`。
 它们是 `crates/ride-std/bundle.json` 声明的全部模块，且都被 `default-members`
 排除（只对 wasm32-wasip2 编译），所以 workspace 级的 `cargo clippy` 看不到它们。
 
@@ -44,7 +44,7 @@
 
 每个 `bindgen!` / `wit_bindgen::generate!` 用 `path: [...]` 相对路径数组
 直接点名它要的那几份源，`world` 写全限定名（如
-`ride:std-agent/agent-guest@0.1.0`）。WASI 放在 `wit/wasi/` 而不是
+`ride:std-workspace/workspace-guest@0.1.0`）。WASI 放在 `wit/wasi/` 而不是
 `deps/`，是为了不让 `Resolve::push_dir` 把它当依赖目录递归自动加载、
 造成同一接口被声明两遍。`crates/ride-kernel/tests/fixtures/*/wit/` 下
 各夹具自己的最小接口与此无关，原样保留。
@@ -56,11 +56,11 @@
 ## 重复代码扫描覆盖哪些目录（第 3 道）
 
 `crates/ride-kernel/src`、`crates/ride-std/ride-std-core/src`、
-`crates/ride-std/ride-std-conversation/src`、`crates/ride-std/ride-std-types/src`、十一个 wasm crate 的 `src`，加上
+`crates/ride-std/ride-std-conversation/src`、`crates/ride-std/ride-std-types/src`、十个 wasm crate 的 `src`，加上
 `crates/ride-ratatui/src`、`crates/ride-cli/src`、`crates/ride-flutter/{lib,rust/src}`。
 
-`ride-std-core` 和 `ride-std-conversation` 虽然只是普通 rlib，但它们是五个模块
-**共享代码真正住的地方**：从那里开始的重复会同时扩散到五个模块，所以最值得扫。
+`ride-std-core` 和 `ride-std-conversation` 虽然只是普通 rlib，但它们是四个模块
+**共享代码真正住的地方**：从那里开始的重复会同时扩散到四个模块，所以最值得扫。
 把 `ride-std-core/src` 补进扫描范围时就抓到一处真实重复，说明「只扫 wasm crate
 的 src」是漏的：
 
@@ -214,7 +214,7 @@ jscpd --min-tokens 100 --format rust,dart \
   crates/ride-std/ride-std-core/src crates/ride-std/ride-std-conversation/src \
   crates/ride-std/ride-std-types/src \
   crates/ride-std/ride-std-provider/src crates/ride-std/ride-mod-machines/src \
-  crates/ride-std/ride-std-agent/src crates/ride-std/ride-std-workspace/src \
+  crates/ride-std/ride-std-workspace/src \
   crates/ride-std/ride-std-client/src \
   crates/ride-ratatui/src crates/ride-cli/src crates/ride-flutter/lib \
   crates/ride-flutter/rust/src
@@ -249,7 +249,7 @@ jscpd --min-tokens 100 --format rust,dart \
 | 文件 | 生产行数 | 说明 |
 |---|---|---|
 | `crates/ride-ratatui/src/app.rs` | 1341 | TUI 事件循环与状态机 |
-| `crates/ride-flutter/rust/src/api.rs` | 1099 | FFI 桥接的全部导出（接口面，拆分会打散 funcId） |
+| `crates/ride-flutter/rust/src/api.rs` | 1145 | FFI 桥接的全部导出（接口面，拆分会打散 funcId）；e18b4dbf 重新生成绑定后账本据实更新，不是放松 |
 | `crates/ride-flutter/lib/settings/settings_page.dart` | 1090 | 设置页 |
 
 其余全部 ≤ 1000。新文件一落地超 1000 直接拦。
@@ -426,7 +426,7 @@ sh .githooks/pre-commit
 
 # 单独跑某一道
 cargo clippy --tests -- -D warnings
-for c in ride-std-provider ride-mod-machines ride-std-agent \
+for c in ride-std-provider ride-mod-machines \
          ride-std-workspace ride-std-client; do
   cargo clippy -p "$c" --target wasm32-wasip2 --tests -- -D warnings
 done
@@ -444,10 +444,10 @@ cargo fmt
 
 `ride-kernel` 已删除 `build.rs`，运行时零内嵌 wasm：它从 `<home>/bundles/<name>/code/`
 扫描并挂载已启用的 bundle，所以 `cargo check -p ride-kernel --tests` 不依赖任何 wasm
-产物。构建11 个 wasm 供集成测试或磁盘安装：
+产物。构建10 个 wasm 供集成测试或磁盘安装：
 
 ```sh
-cargo build --release -p ride-std-provider -p ride-std-agent -p ride-mod-machines \
+cargo build --release -p ride-std-provider -p ride-mod-machines \
     -p ride-std-workspace -p ride-std-client --target wasm32-wasip2
 export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
 ```

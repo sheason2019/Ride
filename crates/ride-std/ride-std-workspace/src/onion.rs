@@ -5,38 +5,9 @@ use crate::ride::std::context::{
     PromptIngestContext, ToolCatalogContext, ToolExecuteContext, TurnPrepareContext,
 };
 use crate::workspace::conversation::History;
-use crate::workspace::engine::Tool;
 use ride_std_core::types::ContentBlock;
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex};
-use tokio::sync::Mutex as AsyncMutex;
-
-struct ActiveAgentTools {
-    tools: AsyncMutex<Vec<Box<dyn Tool>>>,
-}
-
-static ACTIVE_AGENT_TOOLS: LazyLock<Mutex<HashMap<String, Arc<ActiveAgentTools>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-pub fn register_agent_tools(agent_id: &str, tools: Vec<Box<dyn Tool>>) {
-    ACTIVE_AGENT_TOOLS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(
-            agent_id.to_string(),
-            Arc::new(ActiveAgentTools {
-                tools: AsyncMutex::new(tools),
-            }),
-        );
-}
-
-fn active_tools(agent_id: &str) -> Option<Arc<ActiveAgentTools>> {
-    ACTIVE_AGENT_TOOLS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(agent_id)
-        .cloned()
-}
+use std::sync::{LazyLock, Mutex};
 
 /// A core tool schema as the WIT record the catalog chain carries. Both
 /// directions of the display metadata live here so no caller guesses a verb.
@@ -95,20 +66,9 @@ pub async fn core_turn_prepare(ctx: TurnPrepareContext) -> Result<TurnPrepareCon
 pub async fn core_tool_catalog(
     mut ctx: ToolCatalogContext,
 ) -> Result<ToolCatalogContext, BusError> {
-    let Some(active) = active_tools(&ctx.agent_id) else {
-        return Ok(ctx);
-    };
-    let tools = active.tools.lock().await;
-    // Appended, not assigned: this listener is the first on the chain, and a
-    // listener ahead of it — an intercept plugin, a test's own — may already
-    // have written specs into the context. Overwriting would delete them, and
-    // the deletion would be indistinguishable from a tool that never existed.
-    ctx.specs
-        .extend(tools.iter().map(|tool| wit_spec(&tool.spec())));
-    drop(tools);
-    // Every optional bundle gets to add or refine a tool before the catalog
-    // leaves this listener. The seed is the tools just collected, so an
-    // extension enriches the catalog rather than replacing it.
+    // The core offers no tools of its own: every spec on this chain was either
+    // written by a listener ahead of us or is added by an optional bundle.
+    // What reaches the caller is one catalog, not two passed out of band.
     let frame = ride_std_core::types::ToolCatalogFrame {
         agent_id: ctx.agent_id.clone(),
         vision: ctx.vision,
@@ -124,9 +84,8 @@ pub async fn core_tool_catalog(
 pub async fn core_tool_execute(
     mut ctx: ToolExecuteContext,
 ) -> Result<ToolExecuteContext, BusError> {
-    // Extensions see the call before this instance's own tools do. One that
-    // handles it writes `handled`, and the chain tail must not then run a tool
-    // it does not own just to overwrite the extension's result.
+    // Extensions own every tool. One that handles the call writes `handled`;
+    // the core has no tool of its own to fall back to.
     let frame = ride_std_core::channel::ToolExecuteFrame {
         state: ctx.state.clone(),
         agent_id: ctx.agent_id.clone(),
@@ -146,7 +105,7 @@ pub async fn core_tool_execute(
     let (content_json, is_error) = if extended.handled {
         (extended.content_json, extended.is_error)
     } else {
-        tool_execute(&ctx).await
+        outcome_error(format!("unknown tool: {}", ctx.tool_name))
     };
     ctx.handled = extended.handled;
     // A tool may answer with an image. Resolve it — or replace it with the
@@ -172,27 +131,6 @@ pub async fn core_tool_execute(
     }
     ctx.is_error = is_error;
     Ok(ctx)
-}
-
-async fn tool_execute(ctx: &ToolExecuteContext) -> (String, bool) {
-    let Some(active) = active_tools(&ctx.agent_id) else {
-        return outcome_error(format!("unknown tool: {}", ctx.tool_name));
-    };
-    let tools = active.tools.lock().await;
-    let Some(tool) = tools
-        .iter()
-        .find(|tool| tool.spec().name.as_ref() == ctx.tool_name)
-    else {
-        return outcome_error(format!("unknown tool: {}", ctx.tool_name));
-    };
-    let input = serde_json::from_str(&ctx.arguments_json).unwrap_or(serde_json::Value::Null);
-    match tool.call(&ctx.call_id, input).await {
-        Ok(content) => (
-            serde_json::to_string(&content).unwrap_or_else(|_| "[]".into()),
-            false,
-        ),
-        Err(err) => outcome_error(err.to_string()),
-    }
 }
 
 fn outcome_error(message: String) -> (String, bool) {
@@ -366,14 +304,13 @@ pub(crate) async fn tool_output(frame: &[u8]) {
     }
 }
 
-// ---- The agent module's host side: the frames a run's loop sends ----
+// ---- The turn loop's host side ----
 //
-// The loop lives in the agent module (`ride_std_agent.wasm`); the history,
-// its events, and the workspace documents stay here. What crosses is JSON
-// over the bus, one frame per touch, and what a frame needs of the
-// workspace — the store, the conversation document, the turn's
-// configuration, the images — is looked up in the registries below, filled
-// when the conversation's runtime opens and dropped when it stops.
+// The loop now lives in this crate; the history, its events and the documents
+// are all local. What remains in these registries is the small part a turn
+// needs during its life: the host that owns the document, and the images an
+// extension's tool result may carry. Both are filled when the conversation's
+// runtime opens and dropped when it stops.
 
 use crate::workspace::conversation::RuntimeHost;
 
@@ -388,8 +325,8 @@ pub(crate) struct AgentHost {
 static AGENT_HOSTS: LazyLock<Mutex<HashMap<String, AgentHost>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Registers the host of a conversation whose loop is about to start in the
-/// agent module: every frame the loop sends lands here.
+/// Registers the host of a conversation whose turn loop is running here: the
+/// driver fetches it once when it starts a run.
 pub(crate) fn register_agent_host(agent_id: &str, host: AgentHost) {
     AGENT_HOSTS
         .lock()
@@ -402,15 +339,6 @@ pub(crate) fn drop_agent_host(agent_id: &str) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(agent_id);
-}
-
-/// Whether this instance built tools for the agent: the workspace half of
-/// the tool onion, read the same way.
-pub(crate) fn serves_agent_tools(agent_id: &str) -> bool {
-    ACTIVE_AGENT_TOOLS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .contains_key(agent_id)
 }
 
 /// The host for a streamed event whose run belongs to this instance, if any.

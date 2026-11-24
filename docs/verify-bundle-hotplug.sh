@@ -44,7 +44,7 @@ fail() { printf '\nFAILED: %s\n' "$1" >&2; exit 1; }
 # needs a directory holding all of them — one file is not an engine any more.
 engine_dir="$root/target/wasm32-wasip2/release"
 build_engine() {
-    printf 'cargo build --release -p ride-std-provider -p ride-std-agent \n'
+    printf 'cargo build --release -p ride-std-provider \n'
     printf '    -p ride-std-workspace -p ride-std-client -p ride-mod-coding -p ride-mod-machines \n'
     printf '    --target wasm32-wasip2\n'
 }

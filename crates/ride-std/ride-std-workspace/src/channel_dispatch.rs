@@ -55,14 +55,13 @@ pub async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String> {
             return Ok(());
         }
 
-        // The workspace's own half of the tool onion: the loop in the agent
-        // module emits every call on `ride-std::core::tool-execute`; the
-        // machine module's listener passes what it does not own along, and
-        // what lands here runs on the workspace's tools — unless this
-        // instance never built that agent's tools, and the call belongs to
-        // the instance that did (the one still draining, across a swap).
+        // The turn loop emits every call on `ride-std::core::tool-execute`.
+        // The core owns no tools; optional bundles answer on the extension
+        // chain this listener opens, so one answer serves every call.
         ride_std_core::channels::CORE_TOOL_EXECUTE => {
-            forward_agent(ctx, &request, tools_of, tool_execute).await
+            call(request, crate::onion::core_tool_execute)
+                .await
+                .map(Some)
         }
         // Increments of a dispatched call's output, from the machine module:
         // folded into the conversation while the call still runs. No response
@@ -71,10 +70,10 @@ pub async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String> {
             crate::onion::tool_output(request.as_slice()).await;
             return Ok(());
         }
-        // Streamed events of a stateless agent run: folded into the document
-        // that owns the run. No response is written.
-        ride_std_core::channels::WORKSPACE_AGENT_EVENT => {
-            crate::workspace::conversation::journal::fold_agent_event(request.as_slice()).await;
+        // The provider's stream packets, routed by stream id into the turn
+        // loop that opened them. The loop itself now lives here, in process.
+        ride_std_core::channels::PROVIDER_DELTA => {
+            crate::workspace::agent::ai::provider_delta(request.as_slice()).await;
             return Ok(());
         }
         // Controlled host APIs for optional bundles. The core stays the only
@@ -124,72 +123,6 @@ pub fn is_slice(name: &str) -> bool {
 fn refuse(ctx: &Context, err: BusError) -> Result<(), String> {
     ctx.set_value("error", refuse_bytes(&err)?.as_slice());
     Ok(())
-}
-
-/// The agent a tool call names, when this instance built its tools.
-fn tools_of(request: &[u8]) -> Option<String> {
-    let agent_id: Option<String> =
-        serde_json::from_slice(request)
-            .ok()
-            .and_then(|value: serde_json::Value| {
-                value
-                    .get("agent_id")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_string)
-            });
-    agent_id.filter(|id| crate::onion::serves_agent_tools(id))
-}
-
-// The agent channels' answers, each spelling only the work it does: the
-// frame shape and the pass-down rule are `forward_agent`'s.
-
-async fn tool_execute(bytes: Vec<u8>) -> Result<Vec<u8>, BusError> {
-    call(bytes, crate::onion::core_tool_execute).await
-}
-
-/// One agent frame, answered here when this instance owns the conversation and
-/// handed down the chain when it does not. `owns` is the question the channel
-/// asks — the agent's history, or its tools — so the five channels that need
-/// it spell it once.
-async fn forward_agent<F, Fut>(
-    ctx: &crate::ride::kernel::ride_network_host::Context,
-    request: &[u8],
-    owns: fn(&[u8]) -> Option<String>,
-    answer: F,
-) -> Result<Option<Vec<u8>>, BusError>
-where
-    F: FnOnce(Vec<u8>) -> Fut,
-    Fut: std::future::Future<Output = Result<Vec<u8>, BusError>>,
-{
-    forward_or(ctx, request, owns(request), answer).await
-}
-
-/// Answer a frame here, or pass it down the chain. A frame this instance
-/// cannot serve — a conversation it has not opened — belongs to whoever
-/// did; the chain's next listener is that one during a swap, and nothing
-/// beyond, so the pass-on ends the chain either way.
-async fn forward_or<F, Fut>(
-    ctx: &Context,
-    request: &[u8],
-    ours: Option<String>,
-    answer: F,
-) -> Result<Option<Vec<u8>>, BusError>
-where
-    F: FnOnce(Vec<u8>) -> Fut,
-    Fut: std::future::Future<Output = Result<Vec<u8>, BusError>>,
-{
-    match ours {
-        Some(_) => answer(request.to_vec()).await.map(Some),
-        None => {
-            // Not ours: the chain's next listener is whoever opened the
-            // conversation (the instance still draining, across a swap). It
-            // answers by writing the chain's `response` itself, so there is
-            // nothing for this listener to answer with — and answering with
-            // an empty buffer would overwrite the frame that did.
-            ctx.next().await?;
-            Ok(None)
-        }
-    }
 }
 
 /// Ask one of this crate's own slices, over the bus.

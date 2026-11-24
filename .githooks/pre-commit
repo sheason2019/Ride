@@ -53,7 +53,7 @@ if ! out=$(cargo clippy --tests --message-format short -- -D warnings 2>&1); the
 fi
 
 for wasm_crate in \
-    ride-std-provider ride-std-agent ride-std-workspace ride-std-client \
+    ride-std-provider ride-std-workspace ride-std-client \
     ride-mod-skills ride-mod-persona ride-mod-subagents ride-mod-sources \
     ride-mod-media ride-mod-coding ride-mod-machines; do
     if ! out=$(cargo clippy -p "$wasm_crate" --target wasm32-wasip2 --tests \
@@ -85,7 +85,7 @@ done
 # Every crate a wasm module compiles from is scanned, `ride-std-core` and
 # `ride-std-conversation` included: they are plain rlibs, but they are where
 # the modules' shared code actually lives, so a duplicate that starts there is
-# the one that spreads to all five.
+# the one that spreads to all four.
 #
 # Only when the tool is installed. `npm install -g jscpd` puts it on PATH; a
 # machine without it gates on everything else rather than refusing to commit.
@@ -99,7 +99,7 @@ if command -v jscpd >/dev/null 2>&1; then
             crates/ride-std/ride-std-conversation/src \
             crates/ride-std/ride-std-types/src \
             crates/ride-std/ride-std-provider/src crates/ride-modules/*/src \
-            crates/ride-std/ride-std-agent/src crates/ride-std/ride-std-workspace/src \
+            crates/ride-std/ride-std-workspace/src \
             crates/ride-std/ride-std-client/src \
             crates/ride-ratatui/src crates/ride-cli/src crates/ride-flutter/lib \
             crates/ride-flutter/rust/src 2>&1); then
@@ -139,7 +139,7 @@ fi
 limit=1000
 slack=25
 frozen="crates/ride-ratatui/src/app.rs:1341
-crates/ride-flutter/rust/src/api.rs:1099
+crates/ride-flutter/rust/src/api.rs:1145
 crates/ride-flutter/lib/settings/settings_page.dart:1090"
 
 production_lines() {

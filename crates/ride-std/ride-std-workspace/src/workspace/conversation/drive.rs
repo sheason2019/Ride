@@ -1,27 +1,16 @@
-//! Driving a turn through the stateless agent: render, send `agent::run`,
-//! fold the outcome, and compact when the window is full. The streamed events
-//! themselves are folded into the document by the journal's event listener.
+//! Driving a turn through the in-process agent loop: render, run, fold the
+//! outcome, and compact when the window is full. The streamed events are
+//! folded into the document by the journal as the loop emits them.
 
 use super::{AgentRuntimeEvent, Configure, Status};
-use super::{journal, media, prompt, session};
+use super::{media, prompt, session};
 use crate::workspace::engine::{Ask, Body, Compaction, Entry};
 use ride_std_core::channel::AgentConfigData;
 
-use ride_std_core::types::{BusError, ContentBlock, Prompt as CorePrompt, Role};
+use ride_std_core::types::{ContentBlock, Prompt as CorePrompt, Role};
 use std::sync::Arc;
 use tokio::sync::broadcast;
 use uuid::Uuid;
-
-/// One request/response frame in the shared bare-JSON protocol: the request
-/// as JSON under `frame`, the reply under `response`, a `BusError` under
-/// `error`. This is the shape every module now speaks.
-pub(crate) async fn call_bare<T: serde::de::DeserializeOwned>(
-    channel: &str,
-    request: &impl serde::Serialize,
-) -> Result<T, BusError> {
-    let ctx = crate::ride::kernel::ride_network_host::Context::new();
-    ride_std_core::frame::call_channel(channel, request, &ctx).await
-}
 
 /// Keep the host's live status in step with the status the driver settled.
 fn notify_status(agent_id: &str, status: Status) {
@@ -30,7 +19,7 @@ fn notify_status(agent_id: &str, status: Status) {
     }
 }
 
-/// Drive one queued turn through the stateless agent. The session keeps the
+/// Drive one queued turn through the in-process agent loop. The session keeps the
 /// queue; this function renders the turn, sends `agent::run`, and settles what
 /// the run decides. Streamed events are folded into the document by the
 /// journal's `agent-event` listener; this function only handles the outcome.
@@ -86,13 +75,12 @@ pub(crate) async fn drive(
     {
         let mut s = session.lock().unwrap_or_else(|e| e.into_inner());
         s.set_run(Some(run_id.clone()));
-        journal::track_run(&run_id, &agent_id);
     }
 
     let data = match configure.config_data().await {
         Ok(data) => data,
         Err(err) => {
-            settle_failed(&session, &events, &run_id, &agent_id, err.to_string()).await;
+            settle_failed(&session, &events, &agent_id, err.to_string()).await;
             return;
         }
     };
@@ -164,7 +152,7 @@ pub(crate) async fn drive(
     )
     .await;
 
-    use ride_std_core::channel::{AgentRunOutcome, AgentRunRequest};
+    use ride_std_core::channel::AgentRunRequest;
     let request = AgentRunRequest {
         run_id: run_id.clone(),
         session_id: agent_id.clone(),
@@ -174,26 +162,22 @@ pub(crate) async fn drive(
         messages,
         tools: data.tool_specs.clone(),
         context_window: data.compaction.context_window,
-        sink_channel: ride_std_core::channels::WORKSPACE_AGENT_EVENT.to_string(),
+        sink_channel: String::new(), // events now go straight to the host
         vision: !data.places_images,
         tool_output_sink: Some(ride_std_core::channels::WORKSPACE_TOOL_OUTPUT.to_string()),
     };
-    let outcome: AgentRunOutcome =
-        match call_bare(ride_std_core::channels::AGENT_RUN, &request).await {
-            Ok(outcome) => outcome,
-            Err(_) => {
-                // The agent did not answer — a teardown took it with the process.
-                // Leave the document saying `answering` so a restart resumes this
-                // turn; a stop is not ours to write.
-                journal::untrack_run(&run_id);
-                session
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .set_run(None);
-                return;
-            }
-        };
-    journal::untrack_run(&run_id);
+    // The loop used to live in another wasm, so its host was found by id in a
+    // registry on every event. Here the registry is read once, at the start.
+    let Some(host) = crate::onion::agent_host_for(&agent_id).map(|held| held.host) else {
+        // No host means this instance was torn down mid-turn. Leave the
+        // document saying `answering` so a restart resumes it.
+        session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_run(None);
+        return;
+    };
+    let outcome = crate::workspace::agent::runner::run(request, host).await;
     settle_outcome(
         &session, &configure, &events, &agent_id, &run_id, &data, outcome,
     )
@@ -213,7 +197,6 @@ async fn settle_outcome(
     data: &AgentConfigData,
     outcome: ride_std_core::channel::AgentRunOutcome,
 ) {
-    journal::untrack_run(run_id);
     match outcome {
         ride_std_core::channel::AgentRunOutcome::NeedsCompaction { answer_due, .. } => {
             let attempt = session
@@ -224,7 +207,6 @@ async fn settle_outcome(
                 settle_failed(
                     session,
                     events,
-                    run_id,
                     agent_id,
                     "context still exceeds the model window after compaction".into(),
                 )
@@ -255,7 +237,7 @@ async fn settle_outcome(
                 .set_run(None);
         }
         ride_std_core::channel::AgentRunOutcome::Failed { error } => {
-            settle_failed(session, events, run_id, agent_id, error.message).await;
+            settle_failed(session, events, agent_id, error.message).await;
         }
         ride_std_core::channel::AgentRunOutcome::Completed { .. } => {
             let hist = {
@@ -362,7 +344,6 @@ async fn compact_and_maybe_continue(
     // the request instead of paying for a summary of a summary. Say nothing
     // about compacting — a state write here would only re-ask for a fold.
     if !ride_std_core::engine::any_read(&entries) {
-        journal::untrack_run(run_id);
         settle_nothing_to_compact(session, configure, events, agent_id).await;
         return;
     }
@@ -392,20 +373,7 @@ async fn compact_and_maybe_continue(
         super::compaction::split_tail(&entries, data.compaction.context_window, answer_due)
     };
     let request = compact_request(configure, agent_id, run_id, data, &entries, &split).await;
-    let outcome: AgentCompactOutcome =
-        match call_bare(ride_std_core::channels::AGENT_COMPACT, &request).await {
-            Ok(outcome) => outcome,
-            Err(_) => {
-                // A teardown mid-compaction: leave the document for a restart.
-                journal::untrack_run(run_id);
-                session
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .set_run(None);
-                return;
-            }
-        };
-    journal::untrack_run(run_id);
+    let outcome = crate::workspace::agent::compact::compact(request).await;
     match outcome {
         AgentCompactOutcome::Compacted { summary, usage } => {
             settle_compacted(
@@ -433,7 +401,7 @@ async fn compact_and_maybe_continue(
                 .set_run(None);
         }
         AgentCompactOutcome::Failed { error } => {
-            settle_failed(session, events, run_id, agent_id, error.message).await;
+            settle_failed(session, events, agent_id, error.message).await;
         }
     }
 }
@@ -613,11 +581,9 @@ async fn settle_compacted(
 async fn settle_failed(
     session: &Arc<std::sync::Mutex<session::Session>>,
     events: &broadcast::Sender<AgentRuntimeEvent>,
-    run_id: &str,
     agent_id: &str,
     message: String,
 ) {
-    journal::untrack_run(run_id);
     let hist = {
         let mut s = session.lock().unwrap_or_else(|e| e.into_inner());
         s.reset_overflow_compactions();

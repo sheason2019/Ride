@@ -1,4 +1,4 @@
-//! The agent module's tool-call wire: the one frame it still sends as a
+//! The turn loop.s tool-call wire: the one frame it still sends as a
 //! caller. A tool call goes out on `ride-std::core::tool-execute` with the
 //! `CONTINUE` mark, so a swap routes it back to the instance that built the
 //! tools; whoever owns the tool answers with the call's outcome. Everything

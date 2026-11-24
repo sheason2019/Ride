@@ -3,10 +3,10 @@
 //! under that owner; nothing stores the bytes a second time.
 
 use super::Ride;
-use crate::workspace::error::RideError;
 use crate::workspace::store::{AGENT, Store, model::agents};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use ride_std_core::error::RideError;
 pub use ride_std_core::media::{MAX_MEDIA_BYTES, MAX_VIDEO_BYTES};
 use ride_std_core::types::{ContentBlock, ImageSource};
 use std::path::{Path, PathBuf};

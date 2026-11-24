@@ -2,13 +2,13 @@
 //! after the summary, and the workspace facts a summary should never have to
 //! guess. Pure functions over the entries, so the boundaries are easy to test.
 
+use crate::workspace::agent::compact::DEFAULT_WINDOW;
 use crate::workspace::engine::{Body, Entry, render};
 use ride_std_core::engine::estimate_prompt_tokens;
 use ride_std_core::types::{ContentBlock, Role};
 use serde_json::Value;
 use uuid::Uuid;
 
-const DEFAULT_WINDOW: u32 = 128_000;
 /// No tail keeps more than this, however large the window is: a summary that
 /// keeps half the window has little to summarise and much to re-read.
 const TAIL_BUDGET_CAP: u64 = 20_000;

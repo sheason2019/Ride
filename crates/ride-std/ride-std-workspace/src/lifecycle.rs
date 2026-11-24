@@ -44,6 +44,9 @@ impl crate::exports::ride::kernel::ride_module_guest::Guest for crate::Workspace
         if std::env::var_os("RIDE_LIFE_LOG").is_some() {
             eprintln!("life: teardown begin {MODULE_NAME}");
         }
+        // A retiring instance leaves its turns saying `answering` so the
+        // successor resumes them; tell every in-flight loop why it stopped.
+        crate::workspace::agent::cancel::detach_all();
         // Every instance retires through the same path: one that never
         // opened a workspace has nothing to flush, and `retire` reads that
         // from the state it holds rather than being asked first.

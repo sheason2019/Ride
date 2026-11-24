@@ -1,31 +1,31 @@
-//! The stateless turn runner. A `run` frame carries a fully-rendered turn and
-//! a sink channel; this module streams [`AgentRunEvent`]s to that sink, calls
-//! tools, and answers once with an [`AgentRunOutcome`]. It owns no history and
-//! no per-conversation task — the workspace keeps both.
+//! The turn runner. The workspace hands it a fully-rendered turn and the host
+//! that owns the document; every streamed event is folded straight into that
+//! host, so no run state travels by id over a bus. It still calls tools through
+//! the extension chain, since that is a real component boundary.
 
+use crate::workspace::conversation::RuntimeHost;
 use futures::FutureExt;
 use ride_std_core::channel::{AgentRunEvent, AgentRunOutcome, AgentRunRequest};
 use ride_std_core::frame::CancelReason;
 use ride_std_core::types::{BusError, ContentBlock, PromptDelta, ToolCall, Usage};
 use tokio::sync::watch;
 
-/// One bare JSON event frame onto the caller's sink, marked `CALLBACK`. The
-/// await is the order: the next event leaves only after this one landed.
-async fn emit(sink: &str, event: AgentRunEvent) -> Result<(), String> {
-    use crate::ride::kernel::ride_network_host::Context;
-    let ctx = Context::new();
-    ride_std_core::frame::emit_event(sink, &event, &ctx).await
+/// Fold one event into the document. The await is the order: the next event
+/// lands only after this one was written, which is what keeps a streamed draft
+/// readable from the first token.
+async fn emit(host: &RuntimeHost, event: AgentRunEvent) -> Result<(), String> {
+    host.fold_run_event(&event).await;
+    Ok(())
 }
 
 /// Run one turn to its end. Returns when the provider stream ends: completed,
 /// or `NeedsCompaction` when the window is full, `Cancelled`/`Detached` if
 /// stopped, `Failed` if the stream or a tool refused.
-pub(crate) async fn run(request: AgentRunRequest) -> AgentRunOutcome {
+pub(crate) async fn run(request: AgentRunRequest, host: RuntimeHost) -> AgentRunOutcome {
     let run_id = request.run_id.clone();
-    let sink = request.sink_channel.clone();
-    let mut cancel = crate::cancel::begin(&run_id);
-    let outcome = run_inner(request, &mut cancel, &sink).await;
-    crate::cancel::forget(&run_id);
+    let mut cancel = super::cancel::begin(&run_id);
+    let outcome = run_inner(request, &mut cancel, &host).await;
+    super::cancel::forget(&run_id);
     outcome
 }
 
@@ -36,7 +36,7 @@ pub(crate) async fn run(request: AgentRunRequest) -> AgentRunOutcome {
 async fn run_inner(
     request: AgentRunRequest,
     cancel: &mut watch::Receiver<CancelReason>,
-    sink: &str,
+    host: &RuntimeHost,
 ) -> AgentRunOutcome {
     use ride_std_core::types::{Prompt, Role};
     // The request is taken apart here: the messages the turn grows are the
@@ -52,13 +52,13 @@ async fn run_inner(
         tool_output_sink,
         ..
     } = request;
-    let ai = crate::ai::AiProvider::new(provider);
+    let ai = super::ai::AiProvider::new(provider);
     let mut total_usage = Usage::default();
 
     // One round: a provider stream, then the tools it asked for. Repeat while
     // the model keeps calling tools, so a turn can be several steps long.
     loop {
-        if let Some(reason) = crate::cancel::stopping(cancel) {
+        if let Some(reason) = super::cancel::stopping(cancel) {
             return stopped(reason);
         }
         let stream = ai.stream(&model, &session_id, &messages, &tools, false);
@@ -79,7 +79,7 @@ async fn run_inner(
             futures::pin_mut!(changed);
             futures::select_biased! {
                 _ = changed => {
-                    if let Some(reason) = crate::cancel::stopping(&peek) {
+                    if let Some(reason) = super::cancel::stopping(&peek) {
                         return stopped(reason);
                     }
                     continue;
@@ -104,7 +104,7 @@ async fn run_inner(
             if !started {
                 started = true;
                 if let Err(err) = emit(
-                    sink,
+                    host,
                     AgentRunEvent::AssistantStart {
                         run_id: run_id.clone(),
                         at: chrono::Utc::now(),
@@ -149,7 +149,7 @@ async fn run_inner(
                     None
                 };
                 if let Err(err) = emit(
-                    sink,
+                    host,
                     AgentRunEvent::Thinking {
                         run_id: run_id.clone(),
                         started_at,
@@ -174,7 +174,7 @@ async fn run_inner(
                     | PromptDelta::ToolCallArgument(_)
                     | PromptDelta::Finish(_)
             ) && let Err(err) = emit(
-                sink,
+                host,
                 AgentRunEvent::Delta {
                     run_id: run_id.clone(),
                     delta: delta.clone(),
@@ -194,7 +194,7 @@ async fn run_inner(
 
         if started
             && let Err(err) = emit(
-                sink,
+                host,
                 AgentRunEvent::AssistantDone {
                     run_id: run_id.clone(),
                     content: answer.clone(),
@@ -214,17 +214,18 @@ async fn run_inner(
             return AgentRunOutcome::Completed { usage: total_usage };
         }
 
-        // Run the tools one by one, each result its own event, and collect the
-        // results for the next round's request. ToolStart is awaited before
-        // the call so the workspace persisted the Writing record first.
-        let mut results = Vec::new();
+        // Persist every Writing record before any call starts. A `ToolDone`
+        // rewrites the record its call id opened, so the calls can run in
+        // parallel without one overwriting another's slot; `join_all` still
+        // hands the results back in the order the model asked for them.
+        let mut starts = Vec::with_capacity(calls.len());
         for call in calls {
-            if let Some(reason) = crate::cancel::stopping(cancel) {
+            if let Some(reason) = super::cancel::stopping(cancel) {
                 return stopped(reason);
             }
             let at = chrono::Utc::now();
             if let Err(err) = emit(
-                sink,
+                host,
                 AgentRunEvent::ToolStart {
                     run_id: run_id.clone(),
                     call: call.clone(),
@@ -237,25 +238,31 @@ async fn run_inner(
                     error: BusError::internal(err),
                 };
             }
-            // A stop during a long tool call returns without waiting for it;
-            // the tool keeps running under the kernel's own budget.
-            let call_fut =
-                crate::wire::call_tool(&session_id, call, at, vision, tool_output_sink.as_deref())
-                    .fuse();
-            futures::pin_mut!(call_fut);
-            let changed = cancel.changed().fuse();
-            futures::pin_mut!(changed);
-            let result = futures::select_biased! {
-                _ = changed => {
-                    if let Some(reason) = crate::cancel::stopping(&peek) {
-                        return stopped(reason);
-                    }
-                    continue;
+            starts.push((at, call));
+        }
+        let calls = starts.into_iter().map(|(at, call)| {
+            let session = session_id.clone();
+            let sink = tool_output_sink.clone();
+            async move { super::wire::call_tool(&session, call, at, vision, sink.as_deref()).await }
+        });
+        let mut running = Box::pin(futures::future::join_all(calls).fuse());
+        let mut changed = Box::pin(cancel.changed().fuse());
+        // A stop during long calls returns without waiting for them; the tools
+        // keep running under the kernel's own budget.
+        let completed = futures::select_biased! {
+            _ = changed => {
+                if let Some(reason) = super::cancel::stopping(&peek) {
+                    return stopped(reason);
                 }
-                result = call_fut => result,
-            };
+                running.await
+            }
+            done = running => done,
+        };
+
+        let mut results = Vec::with_capacity(completed.len());
+        for result in completed {
             if let Err(err) = emit(
-                sink,
+                host,
                 AgentRunEvent::ToolDone {
                     run_id: run_id.clone(),
                     result: result.clone(),

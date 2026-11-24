@@ -19,7 +19,7 @@ mod settings;
 
 pub(crate) use journal::{LiveContext, LiveStatus, RuntimeHost};
 
-pub use history::{History, RecordRead};
+pub use history::History;
 pub use ride_std_conversation::{
     Compaction, Conversation, Extra, InboxEntry, Notice, Prompt, RECOVERY_MAX_ATTEMPTS,
     RECOVERY_WINDOW_SECS, State,
@@ -28,13 +28,12 @@ pub use ride_std_core::status::Spent;
 pub use settings::Settings;
 
 use crate::workspace::engine::{Ask, BootMode, PlaceImage, RecoveryAction, ResolveImage, Status};
-use crate::workspace::error::RideError;
 use crate::workspace::ride::Ride;
 use crate::workspace::store::model::agents;
 use crate::workspace::store::{AGENT, Store};
-use crate::workspace::tools::{Caller, Offered};
 use chrono::{DateTime, Utc};
 use ride_std_core::channel::AgentConfigData;
+use ride_std_core::error::RideError;
 use ride_std_core::types::{ContentBlock, Effort, Usage};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex, Weak};
@@ -117,15 +116,10 @@ pub struct AgentRuntime {
 }
 
 impl AgentRuntime {
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the open carries what a runtime is made of; a struct would name the same fields"
-    )]
     pub(crate) async fn open(
         id: &str,
         store: Store,
         settings: Arc<Settings>,
-        tools: Offered,
         changes: broadcast::Sender<String>,
         ride: Weak<Ride>,
         settle: bool,
@@ -195,6 +189,7 @@ impl AgentRuntime {
             status: status.clone(),
             context: context.clone(),
             writing: writing.clone(),
+            writing_id: std::sync::Arc::new(Mutex::new(None)),
             tool_entries: std::sync::Arc::new(Mutex::new(std::collections::HashMap::new())),
         };
         let configure = Configure {
@@ -202,13 +197,12 @@ impl AgentRuntime {
             store: store.clone(),
             home: home.clone(),
             settings,
-            tools,
             history: history.clone(),
             ride: ride.clone(),
         };
         // Recovery belongs to the one that owns the document. The workspace
         // repairs a run a dead daemon left writing through its local session;
-        // the agent module only serves the resulting turns.
+        // the turn loop only serves the resulting turns.
         let mut session_local = session::Session::new(history.clone(), status.clone(), writing);
         let recovery = session_local
             .recover_on_boot(decision.mode())
@@ -301,13 +295,6 @@ impl AgentRuntime {
             }
         }
         self.update(|agent| agent.name = name.to_string()).await
-    }
-
-    pub async fn set_description(&self, description: &str) -> Result<(), RideError> {
-        let value = Some(description.trim())
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        self.update(|agent| agent.description = value).await
     }
 
     pub async fn send(&self, item: InboxItem, extra: Extra) -> Result<String, RideError> {
@@ -403,11 +390,7 @@ impl AgentRuntime {
             .unwrap_or_else(|e| e.into_inner())
             .run_id();
         if let Some(run_id) = maybe_run {
-            let _: Result<serde_json::Value, _> = drive::call_bare(
-                ride_std_core::channels::AGENT_CANCEL,
-                &ride_std_core::channel::AgentCancelRequest { run_id },
-            )
-            .await;
+            crate::workspace::agent::cancel::cancel(&run_id);
         }
         if !running && self.history.state().is_some_and(|state| state.is_busy()) {
             let _ = self.history.set_state(&Status::Interrupted);
@@ -475,11 +458,7 @@ impl AgentRuntime {
             .unwrap_or_else(|e| e.into_inner())
             .run_id();
         if let Some(run_id) = maybe_run {
-            let _: Result<serde_json::Value, _> = drive::call_bare(
-                ride_std_core::channels::AGENT_CANCEL,
-                &ride_std_core::channel::AgentCancelRequest { run_id },
-            )
-            .await;
+            crate::workspace::agent::cancel::cancel(&run_id);
         }
         self.session
             .lock()
@@ -586,11 +565,7 @@ fn wanted(
                     if !matches!(running, Status::Interrupted) {
                         let maybe_run = session.lock().unwrap_or_else(|e| e.into_inner()).run_id();
                         if let Some(run_id) = maybe_run {
-                            let _: Result<serde_json::Value, _> = drive::call_bare(
-                                ride_std_core::channels::AGENT_CANCEL,
-                                &ride_std_core::channel::AgentCancelRequest { run_id },
-                            )
-                            .await;
+                            crate::workspace::agent::cancel::cancel(&run_id);
                         }
                     }
                 }
@@ -632,7 +607,6 @@ pub(crate) struct Configure {
     store: Store,
     home: std::path::PathBuf,
     settings: Arc<Settings>,
-    tools: Offered,
     history: History,
     ride: Weak<Ride>,
 }
@@ -653,7 +627,7 @@ impl Configure {
         Ok(())
     }
 
-    /// What a turn in this conversation runs with, as the agent module's
+    /// What a turn in this conversation runs with, as the turn loop.s
     /// config frame answers: the model and the endpoint it streams from, the
     /// tools it may call, the compaction it folds by. The tool catalog is
     /// resolved here (the onion's rings both seen); the images a request
@@ -661,7 +635,7 @@ impl Configure {
     /// them.
     pub(crate) async fn config_data(
         &self,
-    ) -> Result<AgentConfigData, crate::workspace::error::RideError> {
+    ) -> Result<AgentConfigData, ride_std_core::error::RideError> {
         let row = record_at(&self.store, &self.home).await?;
         let subagent = row.parent_id.is_some();
         let model_name = row.model.clone().ok_or_else(|| RideError::NoModel {
@@ -699,14 +673,12 @@ impl Configure {
             .ok_or_else(|| RideError::UnknownModel {
                 model: patched.model.clone(),
             })?;
-        let caller = Caller {
+        let caller = ride_std_core::tools::Caller {
             agent_id: self.id.clone(),
             vision: model.sees_images(),
             subagent,
             cwd: None,
         };
-        let tools = (self.tools)(caller.clone(), self.history.clone());
-        crate::onion::register_agent_tools(&self.id, tools);
         crate::onion::register_agent_history(&self.id, self.history.clone());
         let resolve = self.image_resolver();
         let place = (!model.sees_images()).then(|| self.image_placer());

@@ -9,11 +9,10 @@ pub(crate) mod media;
 pub use bundle::ImportSummary;
 pub use ride_std_core::status::{AgentSelf, PersonaState};
 
-use crate::workspace::config::RideConfig;
 use crate::workspace::conversation::{AgentRuntime, Settings};
-use crate::workspace::error::RideError;
 use crate::workspace::store::Store;
-use crate::workspace::tools::{self, Offered};
+use ride_std_core::config::RideConfig;
+use ride_std_core::error::RideError;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
@@ -27,41 +26,28 @@ pub struct Ride {
     pub changes: broadcast::Sender<String>,
     pub reloads: broadcast::Sender<()>,
     pub(crate) store: Store,
-    tools: Offered,
     runtimes: Mutex<HashMap<String, Arc<AgentRuntime>>>,
     openings: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     me: Weak<Ride>,
 }
 
 impl Ride {
-    pub async fn open(
-        root: impl AsRef<Path>,
-        config: RideConfig,
-        offered: impl FnOnce(Weak<Ride>) -> Offered,
-    ) -> Result<Arc<Self>, RideError> {
+    pub async fn open(root: impl AsRef<Path>, config: RideConfig) -> Result<Arc<Self>, RideError> {
         let root = root.as_ref().to_path_buf();
-        Self::open_at(root, config, offered).await
+        Self::open_at(root, config).await
     }
 
-    async fn open_at(
-        root: PathBuf,
-        config: RideConfig,
-        offered: impl FnOnce(Weak<Ride>) -> Offered,
-    ) -> Result<Arc<Self>, RideError> {
+    async fn open_at(root: PathBuf, config: RideConfig) -> Result<Arc<Self>, RideError> {
         let store = Store::new(&root);
-        let ride = Arc::new_cyclic(|me| {
-            let host = offered(me.clone());
-            Self {
-                settings: Arc::new(Settings::load(config)),
-                changes: broadcast::channel(CHANGES).0,
-                reloads: broadcast::channel(1).0,
-                store,
-                tools: tools::offered(me.clone(), host),
-                runtimes: Mutex::new(HashMap::new()),
-                openings: Mutex::new(HashMap::new()),
-                root,
-                me: me.clone(),
-            }
+        let ride = Arc::new_cyclic(|me| Self {
+            settings: Arc::new(Settings::load(config)),
+            changes: broadcast::channel(CHANGES).0,
+            reloads: broadcast::channel(1).0,
+            store,
+            runtimes: Mutex::new(HashMap::new()),
+            openings: Mutex::new(HashMap::new()),
+            root,
+            me: me.clone(),
         });
         Ok(ride)
     }

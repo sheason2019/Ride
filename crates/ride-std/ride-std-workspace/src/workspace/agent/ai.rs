@@ -1,15 +1,14 @@
-//! Provider streaming over the kernel bus: the engine's
-//! The provider client implemented on top of the provider module
-//! (`ride_std_provider.wasm`).
+//! Provider streaming over the kernel bus: the provider client the turn loop
+//! runs on, implemented on top of `ride_std_provider.wasm`.
 //!
 //! [`AiProvider::stream`] opens a stream on `ride-std::provider::stream`,
 //! registers a local reader under the stream id, and hands the caller a
 //! channel-fed stream. The packets travel the other way: the provider
 //! module pushes `ProviderStreamEvent` envelopes onto
-//! `ride-std::agent::provider-delta`, the listener here routes them into
-//! the reader by stream id, and the engine folds deltas exactly as it did
-//! when the HTTP was in this crate. Dropping the stream cancels the turn:
-//! the guard spawns a fire-and-forget `ride-std::provider::cancel`.
+//! `ride-std::workspace::provider-delta`, the listener here routes them into
+//! the reader by stream id, and the loop folds deltas exactly as it did when
+//! the HTTP was in this crate. Dropping the stream cancels the turn: the guard
+//! spawns a fire-and-forget `ride-std::provider::cancel`.
 
 use std::collections::HashMap;
 use std::error::Error;
@@ -23,7 +22,6 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use uuid::Uuid;
 
 use crate::ride::kernel::ride_network_host::{self, Context};
-use crate::rt;
 
 // The pure DTOs live in `ride-std-core`; these re-exports keep every
 // `crate::ai::*` name the rest of this crate spells.
@@ -34,7 +32,7 @@ const STREAM_CHANNEL: &str = ride_std_core::channels::PROVIDER_STREAM;
 /// Give one back: the drop of a stream is the cancel of a turn.
 const CANCEL_CHANNEL: &str = ride_std_core::channels::PROVIDER_CANCEL;
 /// Where a stream's packets come back: this module's own listener.
-const DELTA_CHANNEL: &str = ride_std_core::channels::AGENT_PROVIDER_DELTA;
+const DELTA_CHANNEL: &str = ride_std_core::channels::PROVIDER_DELTA;
 
 /// The frame keys, the host's own, spelled once here.
 const FRAME: &str = "frame";
@@ -90,6 +88,7 @@ impl AiProvider {
     ) -> BoxStream<'static, Result<PromptDelta, Box<dyn Error + Send + Sync>>> {
         let stream_id = Uuid::now_v7().to_string();
         let (tx, mut rx) = unbounded_channel();
+        let done = Arc::new(AtomicBool::new(false));
         STREAMS
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -97,7 +96,7 @@ impl AiProvider {
                 stream_id.clone(),
                 StreamSink {
                     tx,
-                    done: Arc::new(AtomicBool::new(false)),
+                    done: done.clone(),
                 },
             );
         let request = StreamFrame {
@@ -125,7 +124,7 @@ impl AiProvider {
                     let _ = sink.tx.send(Err(BusError::internal(err.to_string())));
                 }
                 return Box::pin(async_stream::try_stream! {
-                    let _cancel = CancelOnDrop(stream_id);
+                    let _cancel = CancelOnDrop(stream_id, done);
                     while let Some(item) = rx.recv().await {
                         match item {
                             Ok(delta) => yield delta,
@@ -136,7 +135,7 @@ impl AiProvider {
             }
         };
         let opened = stream_id.clone();
-        rt::spawn(async move {
+        crate::platform::rt::spawn(async move {
             let ctx = Context::new();
             ctx.set_value(FRAME, frame.as_slice());
             // The emit returns when the provider's stream handler does —
@@ -160,7 +159,7 @@ impl AiProvider {
             }
         });
         Box::pin(async_stream::try_stream! {
-            let _cancel = CancelOnDrop(stream_id);
+            let _cancel = CancelOnDrop(stream_id, done);
             while let Some(item) = rx.recv().await {
                 match item {
                     Ok(delta) => yield delta,
@@ -183,19 +182,24 @@ impl std::fmt::Display for StreamBusError {
 
 impl std::error::Error for StreamBusError {}
 
-/// Cancels the stream when the engine drops it mid-turn — the interrupt
-/// path — by telling the provider module to stop between frames.
-struct CancelOnDrop(String);
+/// Cancels the stream when the loop drops it mid-turn — the interrupt path —
+/// by telling the provider module to stop between frames. A stream that said
+/// its goodbye (`done`) needs no cancel: sending one after the provider has
+/// already closed would only disturb the next turn's work.
+struct CancelOnDrop(String, Arc<AtomicBool>);
 
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
+        if self.1.load(Ordering::Acquire) {
+            return;
+        }
         let request = ProviderCancelRequest {
             stream_id: self.0.clone(),
         };
         let Ok(frame) = serde_json::to_vec(&request) else {
             return;
         };
-        rt::spawn(async move {
+        crate::platform::rt::spawn(async move {
             let ctx = Context::new();
             ctx.set_value(FRAME, frame.as_slice());
             let _ = ride_network_host::emit(CANCEL_CHANNEL.to_string(), &ctx).await;
@@ -203,7 +207,7 @@ impl Drop for CancelOnDrop {
     }
 }
 
-/// The listener half, behind the `ride-std::agent::provider-delta` channel:
+/// The listener half, behind the `ride-std::workspace::provider-delta` channel:
 /// route one event envelope into the reader its stream id names. A `done`
 /// event ends the stream after its last delta; a failure ends it with the
 /// error.

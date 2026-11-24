@@ -11,9 +11,15 @@ pub mod agents;
 pub mod media;
 pub mod prompts;
 pub mod response;
-pub mod tools;
 
 use crate::BusError;
+
+// What a listing or a profile draws, and the sync frames both ends of a
+// conversation's link speak. The data models are core's; the projections only
+// place them into this module's generated view records.
+pub use ride_std_conversation::frame::SyncFrame;
+pub use ride_std_core::status::{AgentChange, AgentInfo, CreateAgent, ModelEntry};
+ride_std_core::impl_view_projections!(crate);
 
 use crate::server::response::{ServeError, ServerResponse};
 pub mod bundles;
@@ -318,9 +324,7 @@ async fn open_workspace_inner(
     let root = std::path::PathBuf::from(crate::platform::fs::BUNDLE_ROOT);
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
 
-    let workspace = Ride::open(&root, config, |ride| tools::offered(ride))
-        .await
-        .map_err(|e| e.to_string())?;
+    let workspace = Ride::open(&root, config).await.map_err(|e| e.to_string())?;
 
     prompts::serve_inboxes(workspace.clone());
 

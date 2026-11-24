@@ -287,7 +287,7 @@ async fn watch_open(workspace: &Arc<Ride>, watching: &mut HashMap<String, loro::
         let workspace = workspace.clone();
         crate::platform::rt::spawn(async move {
             while woken.recv().await.is_some() {
-                if let Ok(found) = workspace.agent_reading(&id).await {
+                if let Ok(found) = workspace.agent(&id).await {
                     consume_inbox(&workspace, &id, &found).await;
                 }
             }
@@ -534,7 +534,7 @@ pub(crate) async fn ws_stream(
     }
     let out_stream = async_stream::stream! {
         // A stream reads the conversation; it does not own the agent's run.
-        let Ok(agent) = workspace.agent_reading(&id).await else {
+        let Ok(agent) = workspace.agent(&id).await else {
             eprintln!("warning: stream of {id} did not open");
             return;
         };

@@ -1,9 +1,8 @@
-//! Stateless history compaction. The workspace hands the runner the context a
-//! summary needs; this module asks for one pass when the whole context fits
-//! (so the request reuses the prompt cache), and otherwise folds the history
-//! in pieces small enough for the window. It owns no history, no sender
-//! rendering, and no images — the caller resolved those before the
-//! `ride-std::agent::compact` frame crossed the boundary.
+//! History compaction, run in process by the workspace that owns the history.
+//! It asks for one pass when the whole context fits (so the request reuses the
+//! prompt cache), and otherwise folds the history in pieces small enough for
+//! the window. It owns no sender rendering and no images — the driver resolved
+//! those before handing it the prompts.
 
 use futures::{FutureExt, StreamExt};
 use ride_std_core::channel::{AgentCompactOutcome, AgentCompactRequest};
@@ -17,9 +16,9 @@ use tokio::sync::watch;
 /// Fold one history into a summary and answer how it went.
 pub(crate) async fn compact(request: AgentCompactRequest) -> AgentCompactOutcome {
     let run_id = request.run_id.clone();
-    let mut cancel = crate::cancel::begin(&run_id);
+    let mut cancel = super::cancel::begin(&run_id);
     let outcome = compact_inner(request, &mut cancel).await;
-    crate::cancel::forget(&run_id);
+    super::cancel::forget(&run_id);
     outcome
 }
 
@@ -43,7 +42,7 @@ async fn compact_inner(
         // one-pass fold that reports an overflow falls back to the folded path
         // instead of failing the whole turn.
         if let AgentCompactOutcome::Failed { ref error } = outcome
-            && crate::runner::is_context_overflow(&error.message)
+            && super::runner::is_context_overflow(&error.message)
         {
             return overflow_path(&request, system, &mut history, &budget, cancel).await;
         }
@@ -91,7 +90,7 @@ async fn overflow_path(
         let pieces = pack(group_prompts(history), single_budget);
         let outcome = fold_pieces(request, &system, pieces, cancel).await;
         let overflow = matches!(&outcome, AgentCompactOutcome::Failed { error }
-            if crate::runner::is_context_overflow(&error.message));
+            if super::runner::is_context_overflow(&error.message));
         if !overflow || attempt + 1 == MAX_OVERFLOW_ATTEMPTS || single_budget <= 1024 {
             return outcome;
         }
@@ -109,7 +108,7 @@ async fn fold_pieces(
     let mut usage = Usage::default();
     let mut summary: Option<Vec<ContentBlock>> = None;
     for piece in pieces {
-        if let Some(reason) = crate::cancel::stopping(cancel) {
+        if let Some(reason) = super::cancel::stopping(cancel) {
             return outcome_for(reason);
         }
         let mut prompts = system.to_vec();
@@ -140,7 +139,7 @@ async fn stream_once(
     tools: Vec<ToolSpec>,
     cancel: &mut watch::Receiver<CancelReason>,
 ) -> Result<(String, Usage), AgentCompactOutcome> {
-    let provider = crate::ai::AiProvider::new(request.provider.clone());
+    let provider = super::ai::AiProvider::new(request.provider.clone());
     let mut stream = provider.stream(&request.model, &request.session_id, &prompts, &tools, true);
     let mut text = String::new();
     let mut usage = Usage::default();
@@ -151,7 +150,7 @@ async fn stream_once(
         futures::pin_mut!(changed);
         futures::select_biased! {
             _ = changed => {
-                if let Some(reason) = crate::cancel::stopping(&peek) {
+                if let Some(reason) = super::cancel::stopping(&peek) {
                     return Err(outcome_for(reason));
                 }
             }
@@ -197,7 +196,9 @@ impl Budget {
     }
 }
 
-const DEFAULT_WINDOW: u32 = 128_000;
+/// The window both the summariser and the tail splitter assume when the
+/// configuration does not name one. One spelling, so they cannot disagree.
+pub(crate) const DEFAULT_WINDOW: u32 = 128_000;
 const FAST_PATH_NUM: u64 = 92;
 const FAST_PATH_DEN: u64 = 100;
 const FALLBACK_BUDGET_NUM: u64 = 3;

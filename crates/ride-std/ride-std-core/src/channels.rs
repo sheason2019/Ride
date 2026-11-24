@@ -21,14 +21,11 @@ pub const CORE_TURN_PREPARE: &str = "ride-std::core::turn-prepare";
 pub const CORE_MAKE_INSTRUCTION: &str = "ride-std::core::make-instruction";
 pub const CORE_PROVIDER_REQUEST: &str = "ride-std::core::provider-request";
 
-// Core internal channels.
-pub const AGENT_RUN: &str = "ride-std::agent::run";
-pub const AGENT_COMPACT: &str = "ride-std::agent::compact";
-pub const AGENT_CANCEL: &str = "ride-std::agent::cancel";
-pub const AGENT_PROVIDER_DELTA: &str = "ride-std::agent::provider-delta";
+// Core internal channels. The turn loop now lives in the workspace, so the
+// only agent-boundary channels left are the provider's stream and its cancel.
+pub const PROVIDER_DELTA: &str = "ride-std::workspace::provider-delta";
 pub const PROVIDER_STREAM: &str = "ride-std::provider::stream";
 pub const PROVIDER_CANCEL: &str = "ride-std::provider::cancel";
-pub const WORKSPACE_AGENT_EVENT: &str = "ride-std::workspace::agent-event";
 pub const WORKSPACE_TOOL_OUTPUT: &str = "ride-std::workspace::tool-output";
 
 // Controlled host APIs for zero-permission optional bundles.

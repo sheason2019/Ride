@@ -7,8 +7,8 @@
 //!   makes, served off the workspace's own state;
 //! * the core slices (`prompt-ingest`,
 //!   `turn-prepare`) — the daemon's open and the loop's onion;
-//! * `ride-std::workspace::agent-event` — a stateless run's streamed events,
-//!   folded into the conversation as they arrive;
+//! * `ride-std::workspace::provider-delta` — the provider's stream packets,
+//!   routed into the turn loop that opened each stream;
 //! * `ride-std::core::make-instruction` — the system-prompt onion: this
 //!   module contributes the workspace's own paragraphs;
 //! * `ride-std::core::tool-execute` — the workspace's half of the tool
@@ -25,7 +25,6 @@ pub mod network;
 pub mod onion;
 pub mod platform;
 pub mod server;
-pub mod view;
 pub mod workspace;
 
 wit_bindgen::generate!({
