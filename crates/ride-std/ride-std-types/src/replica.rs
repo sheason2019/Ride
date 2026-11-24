@@ -32,6 +32,12 @@ impl PromptCache {
             .then(|| self.slots.get(index).cloned().flatten())
             .flatten()
     }
+    pub(crate) fn evict(&mut self, index: usize) {
+        if let Some(slot) = self.slots.get_mut(index) {
+            *slot = None;
+        }
+        self.live.remove(&index);
+    }
     fn put(&mut self, doc_id: u64, index: usize, view: Option<PromptView>) {
         if self.doc_id != Some(doc_id) {
             *self = Self::default();

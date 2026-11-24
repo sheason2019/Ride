@@ -105,6 +105,7 @@ struct ClientInner {
     models: watch::Receiver<Option<Vec<view::ModelView>>>,
     errors: watch::Receiver<Option<BusError>>,
     history: watch::Receiver<Option<ReplicaHandle>>,
+    prompt_caches: replica::PromptCaches,
     prompt_ready: watch::Sender<u64>,
     selection: watch::Sender<Option<Option<String>>>,
     moves: Mutex<Option<mpsc::UnboundedReceiver<ConversationMove>>>,
@@ -171,6 +172,7 @@ impl Client {
         let (prompt_tx, _) = watch::channel(0u64);
         let (selection_tx, selection_rx) = watch::channel(None);
         let caches: replica::PromptCaches = Arc::default();
+        let inner_caches = Arc::clone(&caches);
         let watch_bus = bus.clone();
         let watch_prompt = prompt_tx.clone();
         let abort = wasm_executor()
@@ -226,6 +228,7 @@ impl Client {
             models,
             errors,
             history,
+            prompt_caches: inner_caches,
             prompt_ready: prompt_tx,
             selection: selection_tx,
             moves: Mutex::new(Some(moves_rx)),
@@ -303,26 +306,40 @@ impl Client {
         self.inner.selection.send_replace(Some(None));
     }
     pub fn prompt_at(&self, agent_id: &str, index: usize) -> Option<view::PromptView> {
-        self.history()
-            .borrow()
-            .as_ref()
-            .and_then(|h| h.prompt_at(index))
-            .or_else(|| {
-                block_on_here(bindings::prompt_at(
-                    self.bus(),
-                    agent_id.to_string(),
-                    index as u64,
-                ))
-                .ok()
-                .flatten()
-            })
+        let cache = self
+            .inner
+            .prompt_caches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(agent_id)
+            .cloned();
+        let Some(cache) = cache else {
+            return replica::fetch_prompt(self.bus(), agent_id, index);
+        };
+        replica::read_prompt(self.bus(), &cache, None, agent_id, index)
     }
     pub fn watch_row(&self, agent_id: &str, index: usize) -> BoxStream<'static, ()> {
         let bus = self.bus().clone();
+        let caches = Arc::clone(&self.inner.prompt_caches);
         let id = agent_id.to_string();
+        let watched = id.clone();
         Box::pin(async_stream::stream! {
             let Ok(mut stream) = bindings::watch_row(&bus, id, index as u64).await else { return };
-            while let Some(()) = stream.next().await { yield (); }
+            // The first tick only says the feed is open; the row was read when
+            // the handle was made, so it is not stale yet.
+            let mut started = false;
+            while let Some(()) = stream.next().await {
+                if started && let Some(cache) = caches
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&watched)
+                    .cloned()
+                {
+                    cache.lock().unwrap_or_else(|e| e.into_inner()).evict(index);
+                }
+                started = true;
+                yield ();
+            }
         })
     }
     pub async fn start_agent(
@@ -389,22 +406,38 @@ impl Client {
         let mut urls = Vec::new();
         for file in media {
             let name = file.to_string_lossy();
-            if name.starts_with("asset:") || name.starts_with("http") {
+            if name.starts_with("asset:")
+                || name.starts_with("http://")
+                || name.starts_with("https://")
+            {
                 urls.push(name.into_owned());
             } else {
                 urls.push(self.upload_media(agent_id, file).await?);
             }
         }
-        bindings::send_chat(
-            self.bus(),
-            agent_id.to_string(),
-            view::MessageDraft {
-                text: text.to_string(),
-                media: urls,
-                display_text: text.to_string(),
-            },
-        )
-        .await
+        let draft = view::MessageDraft {
+            text: text.to_string(),
+            media: urls,
+            display_text: text.to_string(),
+        };
+        bindings::send_chat(self.bus(), agent_id.to_string(), draft.clone()).await?;
+        // The send returns once the write is in this client's copy; the
+        // optimistic entry arrives on the watch stream. Wait for it to reach
+        // the replica a screen reads so a following inbox read cannot race it.
+        let mut history = self.history();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let landed = history.borrow().as_ref().is_some_and(|replica| {
+                replica.agent_id() == Some(agent_id)
+                    && replica.inbox().iter().any(|entry| entry.text == draft.text)
+            });
+            if landed || tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            let _ =
+                tokio::time::timeout(std::time::Duration::from_millis(50), history.changed()).await;
+        }
+        Ok(())
     }
     pub async fn run_slash(&self, agent_id: &str, line: &str) -> Result<(), BusError> {
         bindings::run_slash(self.bus(), agent_id.to_string(), line.to_string()).await
@@ -595,17 +628,6 @@ impl Client {
             format!("/{name}")
         } else {
             format!("/{name} {args}")
-        }
-    }
-    pub fn token_count(n: u64) -> String {
-        let (unit, suffix) = match n {
-            1_000_000.. => (1_000_000, "M"),
-            1000.. => (1000, "k"),
-            _ => return n.to_string(),
-        };
-        match (n % unit) / (unit / 10) {
-            0 => format!("{}{suffix}", n / unit),
-            frac => format!("{}.{frac}{suffix}", n / unit),
         }
     }
     pub fn is_safe_relative(path: &str) -> bool {

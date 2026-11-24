@@ -6,7 +6,6 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::Span;
 use ratatui::widgets::Paragraph;
-use ride_std_types::DaemonClient;
 use ride_std_types::view::ModelView;
 
 use crate::focus::Outcome;
@@ -103,9 +102,7 @@ impl ModelSelector {
                 if Some(entry.name.as_str()) == self.current_model.as_deref() {
                     name.push(Span::styled(" ✓", text));
                 }
-                let ctx = entry
-                    .context_length
-                    .map_or_else(|| "-".into(), |n| DaemonClient::token_count(n.into()));
+                let ctx = entry.context_label.as_deref().unwrap_or("-");
                 let note = format!("{} · {ctx} ctx", entry.provider);
                 vec![Row::new(name).right(vec![Span::styled(note, muted)])]
             })
