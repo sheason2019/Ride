@@ -15,7 +15,7 @@ use ride_std_core::types::{
     AgentOpsRequest, AgentOpsResponse, CompactionFactsFrame, ContentBlock, InstructionFrame,
     InstructionSection, ToolCatalogFrame,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 
 wit_bindgen::generate!({
     path: ["../../ride-kernel/wit", "../../ride-std/wit/wasi/clocks.wit", "wit"],
@@ -193,6 +193,5 @@ async fn finish(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result
     let answer = event.get("answer").and_then(Value::as_str);
     let error = event.get("error").and_then(Value::as_str);
     report::post_finish(child, status, answer, error).await?;
-    let _ = json!({});
     Ok(())
 }

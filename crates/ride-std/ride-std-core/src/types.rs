@@ -492,6 +492,9 @@ pub enum AgentOpsRequest {
     CreateSubAgent {
         parent_id: String,
         name: Option<String>,
+        /// Model id for a newly created child; `None` inherits the parent's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
     },
     ListDescendants {
         agent_id: String,

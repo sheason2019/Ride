@@ -1,7 +1,6 @@
 //! `report`: a sub-agent tells the top-level agent what its task came to.
 //! Moved from `workspace/tools/built_in/report.rs`.
 
-use ride_std_core::channels::CORE_AGENT_OPS;
 use ride_std_core::types::{
     AgentOpsRequest, ContentBlock, Extra, ToolDisplayMeta, ToolDisplayStyle, ToolSpec,
 };
@@ -60,7 +59,8 @@ pub(crate) async fn run(agent_id: &str, input: ReportInput) -> Result<Value, Str
     Ok(json!({ "text": "已汇报。" }))
 }
 
-/// The ending line posted to the owner when a watched task finishes.
+/// The ending line posted to the parent that assigned the task when a watched
+/// task finishes — not to the top-level agent unless that parent is top-level.
 pub(crate) fn ended_line(
     name: &str,
     status: &str,
@@ -113,6 +113,5 @@ pub(crate) async fn post_finish(
         notification: true,
     })
     .await?;
-    let _ = CORE_AGENT_OPS;
     Ok(())
 }

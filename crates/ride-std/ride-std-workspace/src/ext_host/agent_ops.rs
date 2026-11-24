@@ -201,19 +201,40 @@ async fn agents(
     request: AgentOpsRequest,
 ) -> Result<Option<Value>, BusError> {
     match request {
-        AgentOpsRequest::CreateSubAgent { parent_id, name } => {
+        AgentOpsRequest::CreateSubAgent {
+            parent_id,
+            name,
+            model,
+        } => {
+            let inherited;
+            let model = match model {
+                Some(model) => Some(model),
+                None => {
+                    inherited = workspace
+                        .agent_record(&parent_id)
+                        .await
+                        .map_err(fail)?
+                        .model;
+                    inherited
+                }
+            };
             let record = workspace
-                .create_agent(&name.unwrap_or_default(), None, None, Some(&parent_id))
+                .create_agent(
+                    &name.unwrap_or_default(),
+                    model.as_deref(),
+                    None,
+                    Some(&parent_id),
+                )
                 .await
                 .map_err(fail)?;
             Ok(Some(json!({ "agent_id": record.id, "name": record.name })))
         }
         AgentOpsRequest::ListDescendants { agent_id } => {
-            let rows = workspace.agents().await.map_err(fail)?;
+            let all = workspace.agents().await.map_err(fail)?;
             let mut descendants = vec![agent_id.clone()];
             loop {
                 let before = descendants.len();
-                for row in &rows {
+                for row in &all {
                     if let Some(parent) = &row.parent_id
                         && descendants.contains(parent)
                         && !descendants.contains(&row.id)
@@ -226,18 +247,28 @@ async fn agents(
                 }
             }
             descendants.retain(|id| id != &agent_id);
+            // Only resident agents have live status; waking every sleeping
+            // child would load its whole snapshot just to answer a listing.
+            let opened = workspace.opened().await;
             let mut rows = Vec::new();
             for id in descendants {
-                if let Ok(agent) = workspace.agent(&id).await {
-                    let record = agent.record().await.ok();
-                    rows.push(json!({
-                        "agent_id": id,
-                        "name": record.as_ref().map(|row| row.name.clone()).unwrap_or_default(),
-                        "description": record.as_ref().and_then(|row| row.description.clone()),
-                        "status": agent.status(),
-                        "seen_at": agent.last_active().await.ok().flatten(),
-                    }));
-                }
+                let record = all.iter().find(|row| row.id == id);
+                let live = opened.iter().find(|agent| agent.id() == id);
+                rows.push(json!({
+                    "agent_id": id,
+                    "name": record.map(|row| row.name.clone()).unwrap_or_default(),
+                    "description": record.and_then(|row| row.description.clone()),
+                    "status": live
+                        .map(|agent| agent.status())
+                        .unwrap_or(ride_std_core::engine::Status::Idle),
+                    "seen_at": match live {
+                        Some(agent) => agent.last_active().await.ok().flatten(),
+                        None => record
+                            .and_then(|row| row.last_active_at.as_deref())
+                            .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
+                            .map(|at| at.with_timezone(&chrono::Utc)),
+                    },
+                }));
             }
             Ok(Some(serde_json::to_value(rows).map_err(fail)?))
         }
@@ -300,10 +331,9 @@ async fn history(
                     continue;
                 };
                 let entry = ride_std_conversation::prompt::entry(&record);
-                if serde_json::to_string(&entry)
-                    .unwrap_or_default()
-                    .contains(&query)
-                {
+                let text = serde_json::to_string(&entry).unwrap_or_default();
+                let needle = query.to_lowercase();
+                if text.to_lowercase().contains(&needle) {
                     hits.push(entry);
                     if hits.len() >= limit {
                         break;

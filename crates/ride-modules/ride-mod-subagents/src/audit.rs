@@ -11,7 +11,6 @@ use serde_json::{Value, json};
 pub(crate) const NAME: &str = "audit";
 
 const PREVIEW_CHARS: usize = 240;
-const AROUND_CHARS: usize = 80;
 const SEARCH_HITS: u32 = 50;
 
 pub(crate) const DESCRIPTION: &str = "直接审计原始会话历史：不读摘要，读记录本身。\
@@ -142,30 +141,17 @@ pub(crate) async fn run(agent_id: &str, input: AuditInput) -> Result<Value, Stri
                 .filter(|q| !q.is_empty())
                 .ok_or("search needs a query")?;
             let limit = input.limit.unwrap_or(SEARCH_HITS).clamp(1, 100) as usize;
-            let raw = crate::ops(AgentOpsRequest::ReadHistoryPage {
+            // The core scans the whole history, not just a page, and reports
+            // case-insensitive hits as record entries.
+            let raw = crate::ops(AgentOpsRequest::SearchHistory {
                 agent_id: target,
-                before: None,
-                limit: 1000,
+                query: query.to_string(),
+                limit,
             })
             .await?
             .unwrap_or(json!([]));
-            let rows: Vec<Value> = serde_json::from_value(raw).unwrap_or_default();
-            let mut hits = Vec::new();
-            let mut total = 0usize;
-            for entry in rows.iter().rev() {
-                let text = kept(entry);
-                let Some(at) = find_ignore_case(&text, query) else {
-                    continue;
-                };
-                total += 1;
-                if hits.len() < limit {
-                    hits.push(json!({
-                        "record": entry.get("id"),
-                        "at": entry.get("at"),
-                        "snippet": around(&text, at, query.chars().count()),
-                    }));
-                }
-            }
+            let hits: Vec<Value> = serde_json::from_value(raw).unwrap_or_default();
+            let total = hits.len();
             Ok(json!({ "query": query, "total": total, "hits": hits }))
         }
     }
@@ -211,25 +197,4 @@ fn clip(text: &str, max: usize) -> String {
         clipped.push('…');
     }
     clipped
-}
-
-fn find_ignore_case(text: &str, needle: &str) -> Option<usize> {
-    let hay: Vec<char> = text.chars().collect();
-    let needle: Vec<char> = needle.chars().collect();
-    if needle.is_empty() || needle.len() > hay.len() {
-        return None;
-    }
-    (0..=hay.len() - needle.len()).find(|&at| {
-        hay[at..at + needle.len()]
-            .iter()
-            .zip(&needle)
-            .all(|(left, right)| left.to_lowercase().eq(right.to_lowercase()))
-    })
-}
-
-fn around(text: &str, at: usize, len: usize) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    let start = at.saturating_sub(AROUND_CHARS);
-    let end = (at + len + AROUND_CHARS).min(chars.len());
-    chars[start..end].iter().collect()
 }

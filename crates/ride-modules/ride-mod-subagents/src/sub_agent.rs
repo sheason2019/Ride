@@ -78,6 +78,7 @@ pub(crate) async fn run(agent_id: &str, input: SubAgentInput) -> Result<Value, S
             let created = ops(AgentOpsRequest::CreateSubAgent {
                 parent_id: owner.clone(),
                 name: Some(requested.clone()),
+                model: input.model.clone(),
             })
             .await?
             .ok_or("the sub-agent was not created")?;

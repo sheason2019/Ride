@@ -6,7 +6,7 @@
 
 use crate::config::SourceConfig;
 use crate::ride::kernel::process::{self, ProcessEvent, SpawnRequest};
-use futures::{FutureExt, future::BoxFuture};
+use futures::{FutureExt, StreamExt, future::BoxFuture, stream::BoxStream};
 use ride_std_core::rt::{AbortGuard, spawn_abortable};
 use ride_std_core::types::{AgentOpsRequest, ContentBlock, Extra};
 use serde_json::{Value, json};
@@ -23,6 +23,7 @@ const BACKOFF_BASE: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
 const DEDUP: usize = 2048;
 const REPLY_BUFFER: usize = 64;
+const MAX_LINE: usize = 16 * 1024 * 1024;
 
 /// Source name -> the stdin writer for its process. The reply callback uses it
 /// to write `inbox/reply` back once a delivered turn settles.
@@ -32,6 +33,19 @@ static REPLIES: LazyLock<Mutex<HashMap<String, mpsc::Sender<String>>>> =
 /// Source name -> its supervisor task and the config fingerprint it runs.
 static RUNNING: LazyLock<Mutex<HashMap<String, (String, AbortGuard)>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// item id -> exactly which source and sender this reply belongs to. Without
+/// it, two sources subscribing the same agent would cross their replies.
+struct PendingReply {
+    source: String,
+    conversation: String,
+    from: String,
+}
+
+static PENDING: LazyLock<Mutex<HashMap<String, PendingReply>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+const PENDING_MAX: usize = 8192;
 
 pub(crate) fn reconcile(sources: BTreeMap<String, SourceConfig>) {
     let desired: HashMap<String, String> = sources
@@ -134,7 +148,7 @@ async fn start(name: &str, source: &SourceConfig) -> Result<BoxFuture<'static, (
             }
         }
     });
-    let mut events = process::spawn(
+    let mut process_reader = process::spawn(
         SpawnRequest {
             command: source.command.clone(),
             args: source.args.clone(),
@@ -145,6 +159,12 @@ async fn start(name: &str, source: &SourceConfig) -> Result<BoxFuture<'static, (
     )
     .await
     .map_err(|err| err.message)?;
+    let raw_events: BoxStream<'static, ProcessEvent> = Box::pin(async_stream::stream! {
+        while let Some(event) = process_reader.next().await {
+            yield event;
+        }
+    });
+    let mut events = line_framed(raw_events);
     let init = json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -255,8 +275,6 @@ async fn deliver(
             }
         }
     }
-    let content_json = serde_json::to_string(&content).unwrap_or_else(|_| "[]".into());
-    let extra_json = serde_json::to_string(&extra).unwrap_or_else(|_| "{}".into());
     for subscriber in subscribers {
         let posted = crate::ops(AgentOpsRequest::PostToAgent {
             agent_id: subscriber.clone(),
@@ -273,6 +291,23 @@ async fn deliver(
         let Some(item) = posted.get("item_id").and_then(Value::as_str) else {
             continue;
         };
+        {
+            let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+            if pending.len() >= PENDING_MAX {
+                let oldest = pending.keys().next().cloned();
+                if let Some(key) = oldest {
+                    pending.remove(&key);
+                }
+            }
+            pending.insert(
+                item.to_string(),
+                PendingReply {
+                    source: name.to_string(),
+                    conversation: conversation.clone(),
+                    from: from.to_string(),
+                },
+            );
+        }
         let _ = crate::ops(AgentOpsRequest::WatchSubAgentFinish {
             agent_id: subscriber.clone(),
             item_id: item.to_string(),
@@ -280,24 +315,24 @@ async fn deliver(
         })
         .await;
     }
-    let _ = (content_json, extra_json);
 }
 
-/// Called when a `WatchSubAgentFinish` event lands: find the source that owns
-/// this subscriber and write the JSON-RPC reply back into its stdin.
+/// Called when a `WatchSubAgentFinish` event lands: look up the exact source,
+/// conversation and sender this item came from and write the complete
+/// `inbox/reply` back into that source's stdin.
 pub(crate) async fn on_reply(event: &Value) -> Result<(), String> {
-    let agent_id = event.get("agent_id").and_then(Value::as_str).unwrap_or("");
-    let status = event
-        .get("status")
+    let item_id = event
+        .get("item_id")
         .and_then(Value::as_str)
-        .unwrap_or("failed");
-    let sources = crate::config::load().await?;
-    let name = sources
-        .iter()
-        .find(|(_, source)| source.subscribers.iter().any(|id| id == agent_id))
-        .map(|(name, _)| name.clone())
-        .ok_or("no source owns this subscriber")?;
-    if status != "idle" {
+        .ok_or("a finish event without an item id")?;
+    let Some(pending) = PENDING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(item_id)
+    else {
+        return Ok(());
+    };
+    if event.get("status").and_then(Value::as_str) != Some("idle") {
         return Ok(());
     }
     let answer = event.get("answer").and_then(Value::as_str).unwrap_or("");
@@ -305,15 +340,16 @@ pub(crate) async fn on_reply(event: &Value) -> Result<(), String> {
         "jsonrpc": "2.0",
         "method": "inbox/reply",
         "params": {
-            "item": event.get("item_id"),
-            "agent": agent_id,
+            "item": item_id,
+            "conversation": pending.conversation,
+            "from": pending.from,
             "content": [{ "type": "text", "text": answer }],
         }
     });
     let sender = REPLIES
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .get(&name)
+        .get(&pending.source)
         .cloned()
         .ok_or("the source is no longer running")?;
     sender
@@ -338,4 +374,60 @@ impl Backoff {
         let shift = self.attempt.saturating_sub(1).min(6);
         BACKOFF_BASE.saturating_mul(1u32 << shift).min(BACKOFF_MAX)
     }
+}
+
+#[derive(Default)]
+struct LineBuffer {
+    pending: String,
+}
+
+impl LineBuffer {
+    fn push(&mut self, chunk: &str) -> Vec<String> {
+        self.pending.push_str(chunk);
+        let mut lines = Vec::new();
+        let mut start = 0;
+        while let Some(pos) = self.pending[start..].find('\n') {
+            let end = start + pos;
+            let line = self.pending[start..end].trim_end_matches('\r');
+            if !line.trim().is_empty() {
+                lines.push(line.to_string());
+            }
+            start = end + 1;
+        }
+        if start > 0 {
+            self.pending.drain(..start);
+        }
+        if self.pending.len() > MAX_LINE {
+            self.pending.clear();
+        }
+        lines
+    }
+
+    fn finish(&mut self) -> Option<String> {
+        let trimmed = self.pending.trim_end_matches('\r');
+        let result = (!trimmed.trim().is_empty()).then(|| trimmed.to_string());
+        self.pending.clear();
+        result
+    }
+}
+
+/// Frames a raw process-event stream into lines on stdout, passing other
+/// events through. Moved whole from the original `sources/stdio.rs`.
+fn line_framed(mut events: BoxStream<'static, ProcessEvent>) -> BoxStream<'static, ProcessEvent> {
+    Box::pin(async_stream::stream! {
+        let mut buffer = LineBuffer::default();
+        while let Some(event) = events.next().await {
+            match event {
+                ProcessEvent::Stdout(chunk) => {
+                    for line in buffer.push(&chunk) {
+                        yield ProcessEvent::Stdout(line);
+                    }
+                }
+                other => yield other,
+            }
+        }
+        if let Some(line) = buffer.finish() {
+            yield ProcessEvent::Stdout(line);
+        }
+    })
 }
