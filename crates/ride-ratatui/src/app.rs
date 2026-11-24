@@ -1,4 +1,4 @@
-use crate::composer::{first_slash_arg, is_slash_line, parse_slash};
+use crate::composer::{first_slash_arg, is_slash_line};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use futures::StreamExt;
 use ride_kernel::{BusError, Daemon, is_loopback};
@@ -234,9 +234,9 @@ impl App {
                 self.session
                     .as_ref()
                     .filter(|s| s.busy())
-                    .and_then(|s| match s.state_label() {
-                        "answering" => Some("answering"),
-                        "compacting" => Some("compacting"),
+                    .and_then(|s| match s.0.state {
+                        ride_std_types::view::AgentState::Answering => Some("answering"),
+                        ride_std_types::view::AgentState::Compacting => Some("compacting"),
                         _ => None,
                     })
             })
@@ -1150,39 +1150,13 @@ fn send_slash(app: &App, line: String, bus: &BusHandle) {
     };
     let client = app.client.clone();
     let agent_id = session.id().to_string();
-    let Some((name, args)) = parse_slash(&line) else {
+    let Some((_, answer)) = client.resolve_slash(&line, 0) else {
         return;
     };
-    let args = args.to_string();
-    let model = session.model().map(str::to_string);
     bus.push_action(async move {
-        let result = match name.as_str() {
-            // A summary is a turn the agent takes in, so it waits in the
-            // inbox the way a message does.
-            "compact" => client.compact(&agent_id).await,
-            "models" => match first_slash_arg(&args) {
-                Some(model) => client.set_model(&agent_id, model).await,
-                None => Ok(()),
-            },
-            "effort" => {
-                let effort = first_slash_arg(&args);
-                let effort = match effort {
-                    Some("default") | None => None,
-                    other => other,
-                };
-                client.set_effort(&agent_id, effort).await
-            }
-            // A new agent is a request of its own, and the listing changes
-            // as the daemon writes it down.
-            "new" => {
-                let name = first_slash_arg(&args);
-                client
-                    .create_agent(name.unwrap_or("agent"), model.as_deref(), None)
-                    .await
-                    .map(|_| ())
-            }
-            _ => client.run_slash(&agent_id, &line).await,
-        };
+        // The catalog's action decides who answers; the shell never matches
+        // on a command's display name.
+        let result = client.run_slash(&agent_id, &answer.line).await;
         ActionResult::Slashed {
             session_id: agent_id,
             result,
@@ -1262,27 +1236,30 @@ fn dispatch_slash(app: &mut App, bus: &BusHandle) -> bool {
     // does; its height holds the same beat.
     app.hold_editor_height(std::time::Instant::now());
 
-    match answer.name.as_str() {
-        "exit" => return true,
-        "help" => show_help_card(app),
-        "bundle" => crate::bundle_manager::actions::open(app, bus),
-        "reload" => {
+    use ride_std_types::view::CommandAction;
+    match answer.action {
+        CommandAction::Exit => return true,
+        CommandAction::Help => show_help_card(app),
+        CommandAction::Bundles => crate::bundle_manager::actions::open(app, bus),
+        CommandAction::Reload => {
             let client = app.client.clone();
             bus.push_call(
                 async move { client.reload_config().await.map(|outcome| outcome.summary) },
                 ActionResult::Reloaded,
             );
         }
-        "new" if answer.args.is_empty() => enter_new_agent(app),
-        "models" if answer.args.is_empty() => match app.client.models().borrow().clone() {
-            Some(models) => {
-                app.last_error = None;
-                let current = app.current_model();
-                app.model_selector.open(models, current.as_deref());
+        CommandAction::NewAgent if answer.args.is_empty() => enter_new_agent(app),
+        CommandAction::Models if answer.args.is_empty() => {
+            match app.client.models().borrow().clone() {
+                Some(models) => {
+                    app.last_error = None;
+                    let current = app.current_model();
+                    app.model_selector.open(models, current.as_deref());
+                }
+                None => app.set_client_error("The models are not read yet."),
             }
-            None => app.set_client_error("The models are not read yet."),
-        },
-        "models" if app.session.is_none() => {
+        }
+        CommandAction::Models if app.session.is_none() => {
             if let Some(model) = first_slash_arg(&answer.args) {
                 app.pending_model = Some(model.to_string());
                 if app.chat.row_len() == 0 {

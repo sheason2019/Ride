@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ride_std_types::view::{ToolPart, ToolStatus};
+use ride_std_types::view::{ToolDisplayStyle, ToolPart, ToolStatus};
 
 use unicode_width::UnicodeWidthStr;
 
@@ -45,6 +45,10 @@ pub struct ToolView<'a> {
     pub started_at: Option<chrono::DateTime<chrono::Utc>>,
     pub elapsed_ms: Option<i64>,
     pub status: ToolStatus,
+    /// Presentation hints from the tool, never inferred from its name.
+    pub display_style: ToolDisplayStyle,
+    pub tail_preview: bool,
+    pub location: Option<&'a str>,
 }
 
 impl<'a> From<&'a ToolPart> for ToolView<'a> {
@@ -64,6 +68,9 @@ impl<'a> From<&'a ToolPart> for ToolView<'a> {
                 .map(|at| at.with_timezone(&chrono::Utc)),
             elapsed_ms: part.elapsed_ms.map(|ms| ms as i64),
             status: part.status,
+            display_style: part.display_style,
+            tail_preview: part.tail_preview,
+            location: part.location.as_deref(),
         }
     }
 }
@@ -168,9 +175,7 @@ impl ToolView<'_> {
             Span::styled(headline, head),
         ];
         if let Some(target) = self.summary.filter(|text| !text.is_empty()) {
-            let shown = if self.verb == Some("run") {
-                target.to_string()
-            } else if matches!(self.verb, Some("read") | Some("write") | Some("edit")) {
+            let shown = if self.display_style == ToolDisplayStyle::Path {
                 tildify(target)
             } else {
                 target.to_string()
@@ -282,7 +287,7 @@ fn answer_lines(call: &ToolView, width: usize) -> Vec<Line<'static>> {
     let warn = Style::new().fg(TOOL_WARN_FG).bg(BG);
     let body = Style::new().fg(TOOL_FG).bg(BG);
     let err_body = Style::new().fg(TOOL_STDERR_FG).bg(BG);
-    let newest = call.verb == Some("run");
+    let newest = call.tail_preview;
     let mut out = Vec::new();
     let stdout = call.output.unwrap_or_default().trim_end();
     let stderr = call.stderr.unwrap_or_default().trim_end();
@@ -397,6 +402,9 @@ mod tests {
 
     fn view<'a>(name: &'a str, verb: &'a str) -> ToolView<'a> {
         ToolView {
+            display_style: ToolDisplayStyle::Code,
+            tail_preview: false,
+            location: None,
             name,
             verb: Some(verb),
             summary: None,

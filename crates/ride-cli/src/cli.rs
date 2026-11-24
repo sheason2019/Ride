@@ -103,10 +103,10 @@ impl Cli {
     }
 
     async fn reload() -> Result<(), Box<dyn std::error::Error>> {
-        let outcome = ride_std_types::DaemonClient::connect(None)
-            .reload_config()
-            .await?;
-        println!("reloaded config.json: {}", outcome.summary);
+        let paths = ride_kernel::host::RidePaths::default();
+        let client = ride_kernel::http_client::for_home(None, &paths)?;
+        let outcome = client.reload_config().await?;
+        println!("reloaded config.json: {outcome}");
         Ok(())
     }
 

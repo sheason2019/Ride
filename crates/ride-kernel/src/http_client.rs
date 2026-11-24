@@ -316,6 +316,32 @@ pub fn for_home(
     Ok(KernelHttpClient::new(url, credential))
 }
 
+impl KernelHttpClient {
+    /// Ask the daemon to re-read `config.json`. The shell needs no Wasm engine
+    /// for this one call, so it goes straight over the authenticated REST API.
+    pub async fn reload_config(&self) -> Result<Value, BusError> {
+        let token = self
+            .credential
+            .token()
+            .map_err(|err| BusError::new("auth", err.to_string()).with_status(401))?;
+        let response = Self::http()
+            .post(format!("{}/api/config/reload", self.url))
+            .header("cookie", format!("{SESSION_COOKIE}={token}"))
+            .send()
+            .await
+            .map_err(|err| BusError::internal(err.to_string()))?;
+        let status = response.status();
+        let body = response
+            .text()
+            .await
+            .map_err(|err| BusError::internal(err.to_string()))?;
+        if !status.is_success() {
+            return Err(BusError::new("http", body).with_status(status.as_u16()));
+        }
+        serde_json::from_str(&body).map_err(|err| BusError::internal(err.to_string()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

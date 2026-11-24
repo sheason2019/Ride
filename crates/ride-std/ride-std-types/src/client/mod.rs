@@ -54,7 +54,7 @@ pub use format::{MAX_MEDIA_BYTES, image_type, is_busy, state_label, time_label};
 pub use prompt::PromptLoad;
 use replica::conversation_replica;
 pub use replica::{ConversationMove, ReplicaHandle};
-pub use slash::{ClientMeta, ReloadOutcome, SlashAnswer};
+pub use slash::{ClientMeta, ReloadOutcome, SlashAnswer, line_of, parse_slash};
 
 /// One HTTP client for every request this crate makes to a daemon.
 ///

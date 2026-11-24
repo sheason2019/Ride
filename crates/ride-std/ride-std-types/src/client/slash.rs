@@ -30,17 +30,21 @@ pub struct SlashAnswer {
     pub args: String,
     pub line: String,
     pub scope: Option<crate::view::CommandScope>,
+    /// The catalog's own action, so shells dispatch on it instead of matching
+    /// display names.
+    pub action: crate::view::CommandAction,
 }
 
 fn answer_json(answer: &SlashAnswer) -> Value {
-    let kind = match answer.name.as_str() {
-        "help" => Some("help"),
-        "bundle" => Some("bundle"),
-        "reload" => Some("reload"),
-        "exit" => Some("exit"),
-        "new" => Some("new"),
-        "models" => Some("models"),
-        _ => answer.scope.map(|_| "daemon"),
+    use crate::view::CommandAction;
+    let kind = match answer.action {
+        CommandAction::Help => "help",
+        CommandAction::Reload => "reload",
+        CommandAction::Exit => "exit",
+        CommandAction::Bundles => "bundle",
+        CommandAction::NewAgent => "new",
+        CommandAction::Models => "models",
+        CommandAction::Agent => "daemon",
     };
     json!({
         "name": answer.name,
@@ -52,13 +56,13 @@ fn answer_json(answer: &SlashAnswer) -> Value {
 
 /// The command a line names, and its arguments; `None` when the line is a
 /// message.
-fn parse_slash(line: &str) -> Option<(String, &str)> {
+pub fn parse_slash(line: &str) -> Option<(String, &str)> {
     let rest = line.trim_start().strip_prefix('/')?;
     let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
     (!name.is_empty()).then(|| (name.to_lowercase(), args.trim()))
 }
 
-fn line_of(name: &str, args: &str) -> String {
+pub fn line_of(name: &str, args: &str) -> String {
     if args.is_empty() {
         format!("/{name}")
     } else {
@@ -117,15 +121,16 @@ impl KernelClient {
                     .filter(|command| command.name.starts_with(&name))
                     .nth(selected)
             });
-        let (name, scope) = match matched {
-            Some(command) => (command.name.clone(), Some(command.scope)),
-            None => (name, None),
+        let (name, scope, action) = match matched {
+            Some(command) => (command.name.clone(), Some(command.scope), command.action),
+            None => (name, None, crate::view::CommandAction::Agent),
         };
         let answer = SlashAnswer {
             line: line_of(&name, args),
             name,
             args: args.to_string(),
             scope,
+            action,
         };
         Some((
             serde_json::to_string(&answer_json(&answer)).unwrap_or_default(),

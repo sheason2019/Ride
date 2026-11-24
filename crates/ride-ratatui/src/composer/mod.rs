@@ -11,8 +11,8 @@ use crate::paste_burst::CharDecision;
 use crate::theme::*;
 use crate::ui;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ride_std_types::SlashAnswer;
 use ride_std_types::view::{MessageDraft, SlashCommand};
+use ride_std_types::{SlashAnswer, parse_slash};
 use std::time::Instant;
 use unicode_width::UnicodeWidthStr;
 
@@ -78,12 +78,14 @@ impl Menu {
                 args: args.to_string(),
                 line: line_of(&item.name, args),
                 scope: Some(item.scope),
+                action: item.action,
             },
             None => SlashAnswer {
                 line: line_of(&name, args),
                 name,
                 args: args.to_string(),
                 scope: None,
+                action: ride_std_types::view::CommandAction::Agent,
             },
         })
     }
@@ -101,21 +103,6 @@ pub fn naming_command(input: &str) -> bool {
             .trim_start_matches('/')
             .chars()
             .any(char::is_whitespace)
-}
-
-pub fn parse_slash(line: &str) -> Option<(String, &str)> {
-    if !is_slash_line(line) {
-        return None;
-    }
-    let rest = line.trim_start().strip_prefix('/')?;
-    let (name, args) = match rest.split_once(char::is_whitespace) {
-        Some((n, a)) => (n, a.trim()),
-        None => (rest, ""),
-    };
-    if name.is_empty() {
-        return None;
-    }
-    Some((name.to_lowercase(), args))
 }
 
 pub fn first_slash_arg(args: &str) -> Option<&str> {

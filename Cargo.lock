@@ -3750,7 +3750,6 @@ dependencies = [
  "clap",
  "ride-kernel",
  "ride-ratatui",
- "ride-std-types",
  "rpassword",
  "serde_json",
  "tokio",

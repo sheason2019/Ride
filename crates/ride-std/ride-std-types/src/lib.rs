@@ -17,7 +17,7 @@ mod draft;
 
 pub use client::{
     ClientMeta, ConversationMove, DaemonClient, KernelClient, MAX_MEDIA_BYTES, PromptLoad,
-    ReloadOutcome, ReplicaHandle, SlashAnswer, image_type,
+    ReloadOutcome, ReplicaHandle, SlashAnswer, image_type, line_of, parse_slash,
 };
 
 #[cfg(test)]
