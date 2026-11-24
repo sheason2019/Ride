@@ -28,7 +28,7 @@ impl SessionInfo {
     }
 
     pub fn status_label(&self) -> String {
-        self.0.status_label()
+        self.0.status_label().to_string()
     }
 }
 

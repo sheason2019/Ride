@@ -5,13 +5,6 @@
 //! contracts waiting to disagree, so every core module and every optional
 //! bundle names these channels from here — never from a string literal.
 
-// Client domain slices.
-pub const CLIENT_SESSION: &str = "ride-std::client::session";
-pub const CLIENT_SLASH: &str = "ride-std::client::slash";
-pub const CLIENT_CHAT: &str = "ride-std::client::chat";
-pub const CLIENT_AGENTS: &str = "ride-std::client::agents";
-pub const CLIENT_SETTINGS: &str = "ride-std::client::settings";
-
 // The core's own onion channels, kept under their historical names.
 pub const CORE_TOOL_CATALOG: &str = "ride-std::core::tool-catalog";
 pub const CORE_TOOL_EXECUTE: &str = "ride-std::core::tool-execute";

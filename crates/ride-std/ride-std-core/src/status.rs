@@ -361,6 +361,101 @@ pub fn model_row(entry: &ModelEntry) -> ModelRow {
     }
 }
 
+/// The one spelling of a run state, shared by every screen that draws one.
+pub fn state_label(state: &RunState) -> &'static str {
+    match state {
+        RunState::Idle => "idle",
+        RunState::Answering => "answering",
+        RunState::Compacting => "compacting",
+        RunState::Interrupted => "interrupted",
+        RunState::Failed(_) => "failed",
+    }
+}
+
+/// Whether a run is still in flight.
+pub fn is_busy(state: &RunState) -> bool {
+    matches!(state, RunState::Answering | RunState::Compacting)
+}
+
+/// The one spelling of a token count: thousands and millions, one decimal.
+pub fn token_count(n: u64) -> String {
+    let (unit, suffix) = match n {
+        1_000_000.. => (1_000_000, "M"),
+        1000.. => (1000, "k"),
+        _ => return n.to_string(),
+    };
+    match (n % unit) / (unit / 10) {
+        0 => format!("{}{suffix}", n / unit),
+        frac => format!("{}.{frac}{suffix}", n / unit),
+    }
+}
+
+/// How a moment reads: the hour for today, the date and hour otherwise.
+pub fn time_label(at: &str) -> String {
+    let Ok(at) = chrono::DateTime::parse_from_rfc3339(at) else {
+        return String::new();
+    };
+    let at = at.with_timezone(&chrono::Utc);
+    if at.date_naive() == chrono::Utc::now().date_naive() {
+        at.format("%H:%M").to_string()
+    } else {
+        at.format("%m-%d %H:%M").to_string()
+    }
+}
+
+fn count(sign: &str, n: u64) -> Option<String> {
+    (n > 0).then(|| format!("{sign}{}", token_count(n)))
+}
+
+/// The meter parts a status line shows.
+pub fn usage_parts(usage: &TokenCounts) -> Vec<String> {
+    let mut parts: Vec<String> = [
+        count("↑", usage.input_tokens),
+        count("↓", usage.output_tokens),
+        count("R", usage.cache_read_tokens),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let prompt = usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens;
+    if usage.cache_read_tokens > 0 && prompt > 0 {
+        parts.push(format!(
+            "CH{:.1}%",
+            usage.cache_read_tokens as f64 * 100.0 / prompt as f64
+        ));
+    }
+    parts
+}
+
+/// Where the context sits in its window, already spelled out.
+pub fn context_label(usage: &TokenCounts) -> Option<String> {
+    (usage.context_tokens > 0).then(|| match usage.context_window.filter(|&w| w > 0) {
+        Some(window) => format!(
+            "{}/{}",
+            token_count(usage.context_tokens),
+            token_count(window.into())
+        ),
+        None => token_count(usage.context_tokens),
+    })
+}
+
+/// The full status line: what was spent, then where the context sits.
+pub fn status_label(usage: &TokenCounts) -> String {
+    let spent = usage_parts(usage).join(" ");
+    match context_label(usage) {
+        Some(context) if spent.is_empty() => context,
+        Some(context) => format!("{spent} · {context}"),
+        None => spent,
+    }
+}
+
+/// The context a model holds, spelled out for a settings screen.
+pub fn model_context_label(context_length: Option<u32>) -> Option<String> {
+    context_length
+        .filter(|&n| n > 0)
+        .map(|n| token_count(n.into()))
+}
+
 /// The projections from a computed row onto a module's own view records.
 ///
 /// The records are generated per module — every wasm module binds
@@ -379,6 +474,13 @@ macro_rules! impl_view_projections {
         /// The listing row a screen reads, from the info the daemon holds.
         pub fn agent_view(info: &$crate::status::AgentInfo) -> $root::AgentView {
             let row = $crate::status::agent_row(info);
+            // Every display string is computed here, once, from the same row
+            // the state and the meter came from — no shell re-derives one.
+            let state_label = $crate::status::state_label(&row.state).to_string();
+            let time_label = $crate::status::time_label(&row.seen_at);
+            let usage_parts = $crate::status::usage_parts(&row.usage);
+            let context_label = $crate::status::context_label(&row.usage);
+            let status_label = $crate::status::status_label(&row.usage);
             $root::AgentView {
                 id: row.id,
                 name: row.name,
@@ -397,6 +499,11 @@ macro_rules! impl_view_projections {
                     context_tokens: row.usage.context_tokens,
                     context_window: row.usage.context_window,
                 },
+                state_label,
+                time_label,
+                usage_parts,
+                context_label,
+                status_label,
             }
         }
 
@@ -416,6 +523,7 @@ macro_rules! impl_view_projections {
         /// The model row a settings screen reads.
         pub fn model_view(entry: &$crate::status::ModelEntry) -> $root::ModelView {
             let row = $crate::status::model_row(entry);
+            let context_label = $crate::status::model_context_label(row.context_length);
             $root::ModelView {
                 name: row.name,
                 provider: row.provider,
@@ -425,6 +533,7 @@ macro_rules! impl_view_projections {
                 max_output_tokens: row.max_output_tokens,
                 input_modalities: row.input_modalities,
                 efforts: row.efforts,
+                context_label,
             }
         }
     };

@@ -678,9 +678,13 @@ impl Prompts {
             entry_id: entry.id.to_string(),
             extra: entry.extra.clone(),
         };
-        if let Ok(enriched) =
-            crate::channel_dispatch::emit_slice(ride_std_core::channels::CORE_PROMPT_EXTRA, frame)
-                .await
+        let chain = crate::ride::kernel::ride_network_host::Context::new();
+        if let Ok(enriched) = ride_std_core::frame::emit_optional_slice::<_, crate::BusError>(
+            ride_std_core::channels::EXT_PROMPT_EXTRA,
+            &frame,
+            &chain,
+        )
+        .await
         {
             entry.extra = enriched.extra;
         }

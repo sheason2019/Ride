@@ -14,12 +14,10 @@ pub mod response;
 
 use crate::BusError;
 
-// What a listing or a profile draws, and the sync frames both ends of a
-// conversation's link speak. The data models are core's; the projections only
-// place them into this module's generated view records.
+// The sync frames both ends of a conversation's link speak. View projections
+// belong to the client's native contract; the workspace only serves the data.
 pub use ride_std_conversation::frame::SyncFrame;
 pub use ride_std_core::status::{AgentChange, AgentInfo, CreateAgent, ModelEntry};
-ride_std_core::impl_view_projections!(crate);
 
 use crate::server::response::{ServeError, ServerResponse};
 pub mod bundles;

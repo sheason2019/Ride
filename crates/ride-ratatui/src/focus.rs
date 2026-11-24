@@ -498,6 +498,7 @@ mod tests {
             vec![MessageDraft {
                 text: "waiting".into(),
                 media: Vec::new(),
+                display_text: "waiting".into(),
             }],
         );
         let (_, rx) = tokio::sync::watch::channel(Some(replica));

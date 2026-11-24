@@ -7,8 +7,6 @@ world workspace-guest {
     import ride:kernel/sys@0.1.0;
     import ride:kernel/ride-network-host@0.1.0;
     import wasi:clocks/monotonic-clock@0.3.0;
-    import ride:std/view@0.1.0;
-    import ride:std/context@0.1.0;
 
     export ride:kernel/ride-network-guest@0.1.0;
     export ride:kernel/ride-module-guest@0.1.0;

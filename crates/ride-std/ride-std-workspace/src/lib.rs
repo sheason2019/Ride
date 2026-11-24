@@ -28,7 +28,7 @@ pub mod server;
 pub mod workspace;
 
 wit_bindgen::generate!({
-    path: ["../../ride-kernel/wit", "../wit", "../wit/wasi/clocks.wit", "wit"],
+    path: ["../../ride-kernel/wit", "../wit/wasi/clocks.wit", "wit"],
     world: "ride:std-workspace/workspace-guest@0.1.0",
     generate_all,
     generate_unused_types: true,

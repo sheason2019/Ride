@@ -11,8 +11,9 @@ use crate::paste_burst::CharDecision;
 use crate::theme::*;
 use crate::ui;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ride_std_types::parse_slash;
+use ride_std_types::view::SlashAnswer;
 use ride_std_types::view::{MessageDraft, SlashCommand};
-use ride_std_types::{SlashAnswer, parse_slash};
 use std::time::Instant;
 use unicode_width::UnicodeWidthStr;
 
@@ -1019,6 +1020,7 @@ mod regression_tests {
         let prompt = MessageDraft {
             text: "[image #1] look".into(),
             media: vec!["asset:images/a.png".into()],
+            display_text: "[image #1] look".into(),
         };
         e.take_back(prompt).unwrap();
         assert_eq!(e.core.input, "[image #1] look");

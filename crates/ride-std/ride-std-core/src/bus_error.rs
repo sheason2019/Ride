@@ -94,8 +94,8 @@ macro_rules! impl_bus_error {
 /// re-exporting one would compile while its callers stopped seeing it.
 #[macro_export]
 macro_rules! export_view_types {
-    () => {
-        pub use ride::std::view::{
+    ($view:path) => {
+        pub use $view::{
             AgentSelf, AgentState, AgentView, ChatPart, CommandAction, CommandScope, ContentPart,
             FilePart, ImageAttachment, ImageDimension, ImportSummary, ImportedAgent, MessageDraft,
             ModelView, NoticePart, PersonaView, PromptRole, PromptStatus, PromptView, SenderView,

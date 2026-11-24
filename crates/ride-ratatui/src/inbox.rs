@@ -74,6 +74,7 @@ mod tests {
         MessageDraft {
             text: text.to_string(),
             media: Vec::new(),
+            display_text: text.to_string(),
         }
     }
 
@@ -81,6 +82,7 @@ mod tests {
         MessageDraft {
             text: text.to_string(),
             media: (0..pictures).map(|n| format!("asset:{n}.png")).collect(),
+            display_text: text.to_string(),
         }
     }
 

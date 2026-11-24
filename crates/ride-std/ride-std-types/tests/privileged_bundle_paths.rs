@@ -194,7 +194,8 @@ async fn privileged_bundle_reads_host_cwd_even_when_pwd_matches() {
             .get_agent(&agent_id)
             .await
             .expect("inspect the conversation")
-            .state_label();
+            .state_label()
+            .to_string();
         if state == "idle" && provider.turns.load(Ordering::SeqCst) >= 5 {
             break;
         }

@@ -14,7 +14,7 @@ impl SlashCommand {
             "help" => CommandAction::Help,
             "reload" => CommandAction::Reload,
             "exit" => CommandAction::Exit,
-            "bundles" => CommandAction::Bundles,
+            "bundle" | "bundles" => CommandAction::Bundles,
             "new" => CommandAction::NewAgent,
             "models" => CommandAction::Models,
             _ => CommandAction::Agent,
@@ -42,7 +42,7 @@ pub fn catalog() -> Vec<SlashCommand> {
     std::iter::once(SlashCommand::local("help", "List the slash commands"))
         .chain(daemon)
         .chain([
-            SlashCommand::local("bundle", "Manage installed code bundles"),
+            SlashCommand::local("bundles", "Manage installed code bundles"),
             SlashCommand::local("reload", "Have the daemon read config.json again"),
             SlashCommand::local(
                 "exit",

@@ -77,6 +77,11 @@ pub(crate) mod fixtures {
                 context_tokens: 0,
                 context_window: None,
             },
+            state_label: String::new(),
+            time_label: String::new(),
+            usage_parts: Vec::new(),
+            context_label: None,
+            status_label: String::new(),
         }
     }
 }

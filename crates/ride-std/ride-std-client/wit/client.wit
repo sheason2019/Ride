@@ -1,21 +1,316 @@
 package ride:std-client@0.1.0;
-
-/// The client module: the daemon client a screen drives — the replica of the
-/// conversation it reads, the slash commands it resolves, and the session
-/// streams it subscribes to.
-///
-/// The `session-stream` interface lives in the `ride:std` package (see
-/// `crates/ride-std/wit/std.wit`): the wire name the bundle declares and the host
-/// binds is `ride:std/session-stream@0.1.0`, not one of this package's own.
+interface view {
+    use ride:kernel/types@0.1.0.{bus-error};
+    enum prompt-role {
+        user,
+        assistant,
+        report,
+        compaction,
+        notice,
+        other,
+    }
+    enum prompt-status {
+        streaming,
+        complete,
+        interrupted,
+    }
+    record sender-view {
+        label: string,
+        sent-at: option<string>,
+    }
+    record image-attachment {
+        url: string,
+        width: option<u32>,
+        height: option<u32>,
+    }
+    record image-dimension {
+        path: string,
+        width: u32,
+        height: u32,
+    }
+    record content-part {
+        text: string,
+        image-sizes: list<image-dimension>,
+    }
+    record thinking-part {
+        text: string,
+        started-at: option<string>,
+        ended-at: option<string>,
+        ended: bool,
+    }
+    enum tool-status {
+        running,
+        succeeded,
+        failed,
+        timed-out,
+        unfinished,
+    }
+    enum tool-display-style {
+        code,
+        path,
+        prose,
+    }
+    enum command-action {
+        help,
+        reload,
+        exit,
+        bundles,
+        new-agent,
+        models,
+        agent,
+    }
+    record tool-part {
+        call-id: string,
+        name: string,
+        verb: option<string>,
+        summary: option<string>,
+        location: option<string>,
+        display-style: tool-display-style,
+        tail-preview: bool,
+        arguments: option<string>,
+        media: list<string>,
+        output: option<string>,
+        stderr: option<string>,
+        exit-code: option<s32>,
+        status: tool-status,
+        started-at: option<string>,
+        elapsed-ms: option<u64>,
+    }
+    record video-part {
+        url: string,
+        alt: string,
+        width: option<u32>,
+        height: option<u32>,
+        size: option<u64>,
+    }
+    record file-part {
+        url: string,
+        name: string,
+        size: option<u64>,
+    }
+    variant notice-part {
+        interrupted,
+        failed(string),
+    }
+    variant chat-part {
+        content(content-part),
+        thinking(thinking-part),
+        tool(tool-part),
+        video(video-part),
+        file(file-part),
+        notice(notice-part),
+    }
+    record prompt-view {
+        id: string,
+        role: prompt-role,
+        status: prompt-status,
+        sender: option<sender-view>,
+        images: list<image-attachment>,
+        parts: list<chat-part>,
+    }
+    record message-draft {
+        text: string,
+        media: list<string>,
+        display-text: string,
+    }
+    enum command-scope {
+        local,
+        agent,
+    }
+    record slash-command {
+        name: string,
+        usage: string,
+        description: string,
+        scope: command-scope,
+        action: command-action,
+    }
+    record slash-answer {
+        name: string,
+        args: string,
+        line: string,
+        scope: option<command-scope>,
+        action: command-action,
+    }
+    variant agent-state {
+        idle,
+        answering,
+        compacting,
+        interrupted,
+        failed(string),
+    }
+    record token-meter {
+        input-tokens: u64,
+        output-tokens: u64,
+        cache-read-tokens: u64,
+        cache-write-tokens: u64,
+        context-tokens: u64,
+        context-window: option<u32>,
+    }
+    record agent-view {
+        id: string,
+        name: string,
+        model: option<string>,
+        effort: option<string>,
+        description: option<string>,
+        avatar: option<string>,
+        parent-id: option<string>,
+        state: agent-state,
+        seen-at: string,
+        usage: token-meter,
+        state-label: string,
+        time-label: string,
+        usage-parts: list<string>,
+        context-label: option<string>,
+        status-label: string,
+    }
+    record persona-view {
+        text: string,
+        updated-at: string,
+    }
+    record agent-self {
+        agent-id: string,
+        name: string,
+        description: option<string>,
+        avatar: option<string>,
+        persona: option<persona-view>,
+    }
+    record imported-agent {
+        id: string,
+        name: string,
+        agents: u32,
+    }
+    record import-summary {
+        kind: string,
+        agent: option<imported-agent>,
+        media-files: u32,
+        warnings: list<string>,
+    }
+    record model-view {
+        name: string,
+        provider: string,
+        id: option<string>,
+        default-model: bool,
+        context-length: option<u32>,
+        max-output-tokens: u32,
+        input-modalities: list<string>,
+        efforts: list<string>,
+        context-label: option<string>,
+    }
+    record client-meta {
+        efforts: list<string>,
+        api-types: list<string>,
+        default-api-type: string,
+        commands: list<slash-command>,
+    }
+    record reload-outcome {
+        models: list<model-view>,
+        summary: string,
+    }
+    record conversation-snapshot {
+        agent-id: string,
+        doc-id: u64,
+        row-count: u64,
+        writing-id: option<string>,
+        state: option<agent-state>,
+        inbox: list<message-draft>,
+        state-label: option<string>,
+        is-busy: bool,
+    }
+    variant watch-event {
+        agents(list<agent-view>),
+        models(list<model-view>),
+        errors(option<bus-error>),
+        conversation(option<conversation-snapshot>),
+    }
+    enum init-mode {
+        connect,
+        files,
+        token,
+    }
+    record start-agent-request {
+        name: string,
+        model: option<string>,
+        effort: option<string>,
+        draft: message-draft,
+    }
+    record create-agent-request {
+        name: string,
+        model: option<string>,
+        effort: option<string>,
+    }
+    record model-assignment {
+        agent-id: string,
+        model: string,
+    }
+    record effort-assignment {
+        agent-id: string,
+        effort: option<string>,
+    }
+    record media-upload-bytes {
+        scope: string,
+        media-type: string,
+    }
+}
+interface session {
+    use ride:kernel/types@0.1.0.{bus-error};
+    use view.{conversation-snapshot, init-mode, watch-event};
+    init: async func(mode: init-mode, url: option<string>) -> result<string, bus-error>;
+    select: async func(agent-id: string) -> result<_, bus-error>;
+    unselect: async func() -> result<_, bus-error>;
+    watch: async func() -> result<stream<result<watch-event, bus-error>>, bus-error>;
+    watch-row: async func(agent-id: string, index: u64) -> result<stream<bool>, bus-error>;
+}
+interface api {
+    use ride:kernel/types@0.1.0.{bus-error};
+    use view.{
+        agent-self, agent-view, client-meta, create-agent-request, effort-assignment,
+        import-summary, media-upload-bytes, message-draft, model-assignment, model-view,
+        prompt-view, reload-outcome, slash-answer, slash-command, start-agent-request,
+    };
+    send-chat: async func(agent-id: string, draft: message-draft) -> result<_, bus-error>;
+    interrupt: async func(agent-id: string) -> result<_, bus-error>;
+    compact: async func(agent-id: string) -> result<_, bus-error>;
+    withdraw: async func(agent-id: string) -> result<option<message-draft>, bus-error>;
+    prompt-at: async func(agent-id: string, index: u64) -> result<option<prompt-view>, bus-error>;
+    run-slash: async func(agent-id: string, line: string) -> result<_, bus-error>;
+    menu-matching: async func(input: string) -> result<list<slash-command>, bus-error>;
+    resolve-slash: async func(line: string, selected: u32) -> result<option<slash-answer>, bus-error>;
+    start-agent: async func(req: start-agent-request) -> result<agent-view, bus-error>;
+    create-agent: async func(req: create-agent-request) -> result<agent-view, bus-error>;
+    get-agent: async func(id: string) -> result<agent-view, bus-error>;
+    delete-agent: async func(id: string) -> result<list<string>, bus-error>;
+    self-state: async func(id: string) -> result<agent-self, bus-error>;
+    set-model: async func(assignment: model-assignment) -> result<_, bus-error>;
+    set-effort: async func(assignment: effort-assignment) -> result<_, bus-error>;
+    export-bundle: async func(agent-id: string) -> result<list<u8>, bus-error>;
+    import-bundle: async func(bytes: list<u8>) -> result<import-summary, bus-error>;
+    meta: async func() -> result<client-meta, bus-error>;
+    config-issues: async func(raw-config: string) -> result<list<string>, bus-error>;
+    get-config: async func() -> result<string, bus-error>;
+    save-config: async func(patch: string) -> result<list<model-view>, bus-error>;
+    reload-config: async func() -> result<reload-outcome, bus-error>;
+    export-settings: async func() -> result<string, bus-error>;
+    import-settings: async func(raw: string) -> result<list<model-view>, bus-error>;
+    upload-media: async func(scope: string, source-path: string) -> result<string, bus-error>;
+    upload-media-bytes: async func(upload: media-upload-bytes, bytes: list<u8>) -> result<string, bus-error>;
+    media-size: async func(scope: string, path: string) -> result<option<tuple<u32, u32>>, bus-error>;
+    media-path: async func(scope: string, path: string) -> result<string, bus-error>;
+}
 world client-guest {
     import ride:kernel/types@0.1.0;
     import ride:kernel/sys@0.1.0;
     import ride:kernel/ride-network-host@0.1.0;
     import wasi:clocks/monotonic-clock@0.3.0;
-    import ride:std/view@0.1.0;
-    import ride:std/context@0.1.0;
-
     export ride:kernel/ride-network-guest@0.1.0;
     export ride:kernel/ride-module-guest@0.1.0;
-    export ride:std/session-stream@0.1.0;
+    export view;
+    export session;
+    export api;
+}
+world client-host {
+    import ride:kernel/types@0.1.0;
+    import ride:kernel/sys@0.1.0;
+    export view;
+    export session;
+    export api;
 }

@@ -1,25 +1,15 @@
-//! The ride client wasm module: the daemon client a screen drives — the
-//! replica of the conversation it reads, the slash commands it resolves,
-//! and the session streams it subscribes to.
-//!
-//! Channels, all declared in this bundle's `listens`:
-//!
-//! * the client slices (`ride-std::client::{session,slash,chat,agents,
-//!   settings}`) — the domain calls a screen makes;
-//! * the network channels (`models`, `agents`, `agent-events`, `rpc`,
-//!   `link-up`, `link-gone`, `link-error`) — the streams the session reads.
-//!
-//! `init` starts the pump and reads the host environment; a client keeps no
-//! host paths — everything it knows of the workspace arrives over the link.
+//! The ride client wasm module: the daemon client a screen drives through the
+//! native `ride:std-client/{view,session,api}` contract. It owns the replica
+//! of the conversation, the slash catalog, the display formatting and the
+//! session streams; it keeps no host paths and speaks no JSON slice channel.
 
-pub mod channel_dispatch;
 pub mod client;
 pub mod network;
 pub mod platform;
 pub mod view;
 
 wit_bindgen::generate!({
-    path: ["../../ride-kernel/wit", "../wit", "../wit/wasi/clocks.wit", "wit"],
+    path: ["../../ride-kernel/wit", "../wit/wasi/clocks.wit", "wit"],
     world: "ride:std-client/client-guest@0.1.0",
     generate_all,
     generate_unused_types: true,
@@ -32,9 +22,13 @@ wit_bindgen::generate!({
 
 pub use ride::kernel::types::BusError;
 
+// The view vocabulary is generated here, from the native client contract, and
+// re-exported at the crate root so the projection macro can place rows into it.
+ride_std_core::export_view_types!(crate::exports::ride::std_client::view);
+
 // What every module of the split has to bind for itself — its own `BusError`,
-// its view names, and the chain its context is — is one call, so a module
-// cannot spell a frame its siblings read as something else.
+// and the chain its context is — is one call, so a module cannot spell a frame
+// its siblings read as something else.
 ride_std_core::impl_module_bindings!(
     BusError,
     crate::ride::kernel::ride_network_host::Context,
@@ -44,13 +38,13 @@ ride_std_core::impl_module_bindings!(
 pub struct ClientComponent;
 
 impl exports::ride::kernel::ride_network_guest::Guest for ClientComponent {
+    /// Client calls no longer travel over network channels. The only channels
+    /// this instance handles are the daemon streams it listens to (`models`,
+    /// `agents`, `rpc`, `link-up`, ...), which the session gateway consumes.
     async fn handle(
         channel: String,
         ctx: &crate::ride::kernel::ride_network_host::Context,
     ) -> Result<(), String> {
-        if channel_dispatch::is_slice(&channel) {
-            return channel_dispatch::dispatch(&channel, ctx).await;
-        }
         network::handle(&channel, ctx).await;
         Ok(())
     }

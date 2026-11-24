@@ -129,7 +129,11 @@ async fn await_row(
             "{wanted}; the listing held {:?}",
             listing(client).map(|rows| rows
                 .iter()
-                .map(|row| (row.name.clone(), row.parent_id.clone(), row.state_label()))
+                .map(|row| (
+                    row.name.clone(),
+                    row.parent_id.clone(),
+                    row.state_label().to_string()
+                ))
                 .collect::<Vec<_>>())
         );
         tokio::time::sleep(Duration::from_millis(50)).await;

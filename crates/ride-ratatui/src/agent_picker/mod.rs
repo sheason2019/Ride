@@ -465,7 +465,7 @@ mod tests {
         picker.sync(&[agent("a", "idle"), agent("b", "answering")]);
         let ids: Vec<_> = picker.rows().iter().map(|r| r.agent.id.as_str()).collect();
         assert_eq!(ids, ["a", "b"]);
-        assert_eq!(picker.agent("b").unwrap().state_label(), "answering");
+        assert_eq!(picker.agent("b").unwrap().state_label, "answering");
 
         picker.set_selected_for_test("b");
         picker.sync(&[agent("a", "idle")]);

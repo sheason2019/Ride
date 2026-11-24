@@ -1,7 +1,22 @@
 use std::path::{Path, PathBuf};
 
 /// The cap the domain reads attachments under, in bytes.
-const MAX_IMAGE_BYTES: usize = ride_std_types::MAX_MEDIA_BYTES;
+const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+
+/// The ten-line magic-byte check a screen needs before staging a local file.
+fn image_type(head: &[u8]) -> Option<&'static str> {
+    if head.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("image/png")
+    } else if head.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if head.len() >= 12 && &head[..4] == b"RIFF" && &head[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
 
 /// Why an image could not be staged as an attachment.
 #[derive(Debug, thiserror::Error)]
@@ -78,7 +93,7 @@ fn media_type_for(path: &Path) -> Result<String, AttachmentError> {
     let mut head = [0u8; 256];
     let mut file = std::fs::File::open(path)?;
     let read = file.read(&mut head)?;
-    ride_std_types::image_type(&head[..read])
+    image_type(&head[..read])
         .map(str::to_string)
         .ok_or(AttachmentError::UnsupportedImage)
 }

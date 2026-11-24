@@ -28,22 +28,33 @@ pub use crate::{
 /// is staged and uploaded before it comes here, so what travels is the URL
 /// the conversation holds, never the bytes.
 pub fn draft_of(content: &[ContentBlock]) -> MessageDraft {
+    let text = content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let media: Vec<String> = content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Image { source } => image_source_url(source),
+            _ => None,
+        })
+        .collect();
+    // The one line a screen prints, computed here from the words and the
+    // media the draft carries — the two values never drift apart.
+    let mut lines: Vec<&str> = Vec::new();
+    if !text.trim().is_empty() {
+        lines.push(&text);
+    }
+    lines.extend(std::iter::repeat_n("[image]", media.len()));
+    let display_text = lines.join("\n");
     MessageDraft {
-        text: content
-            .iter()
-            .filter_map(|block| match block {
-                ContentBlock::Text { text } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-        media: content
-            .iter()
-            .filter_map(|block| match block {
-                ContentBlock::Image { source } => image_source_url(source),
-                _ => None,
-            })
-            .collect(),
+        text,
+        media,
+        display_text,
     }
 }
 

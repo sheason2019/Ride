@@ -346,7 +346,6 @@ const CHANNEL: &str = "channel";
 #[macro_export]
 macro_rules! impl_module_bindings {
     ($error:ty, $ctx:ty, $emit:path) => {
-        $crate::export_view_types!();
         $crate::impl_bus_error!($error);
         $crate::impl_refusal!($error);
         $crate::impl_frame_chain!($ctx, $emit);

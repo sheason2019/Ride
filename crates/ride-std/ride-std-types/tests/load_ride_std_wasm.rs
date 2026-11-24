@@ -622,7 +622,8 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
             .get_agent(&agent_id)
             .await
             .expect("inspect the conversation")
-            .state_label();
+            .state_label()
+            .to_string();
         if state == "idle" && llm.turns.load(Ordering::SeqCst) >= 4 {
             break;
         }
