@@ -11,7 +11,6 @@ use crate::paste_burst::CharDecision;
 use crate::theme::*;
 use crate::ui;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ride_std_types::DaemonClient;
 use ride_std_types::SlashAnswer;
 use ride_std_types::view::{MessageDraft, SlashCommand};
 use std::time::Instant;
@@ -41,7 +40,9 @@ pub struct Menu {
 impl Default for Menu {
     fn default() -> Self {
         Self {
-            items: DaemonClient::meta().commands.clone(),
+            items: ride_std_types::KernelClient::default_meta()
+                .commands
+                .clone(),
         }
     }
 }

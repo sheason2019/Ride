@@ -326,26 +326,29 @@ impl Gui {
     /// the same list the daemon refuses a save on.
     #[frb(sync)]
     pub fn config_issues(&self, config: String) -> Result<String, Failure> {
-        DaemonClient::config_issues(&config).map_err(Failure::from)
+        self.inner
+            .client
+            .config_issues(&config)
+            .map_err(Failure::from)
     }
 
     /// Every thinking effort, lowest first: the capability table a form
     /// offers.
     #[frb(sync)]
     pub fn efforts(&self) -> Vec<String> {
-        DaemonClient::meta().efforts.clone()
+        self.inner.client.meta().efforts.clone()
     }
 
     /// Every wire protocol a provider may name, in the order a form offers
     /// them, and the one a new provider starts on.
     #[frb(sync)]
     pub fn api_types(&self) -> Vec<String> {
-        DaemonClient::meta().api_types.clone()
+        self.inner.client.meta().api_types.clone()
     }
 
     #[frb(sync)]
     pub fn default_api_type(&self) -> String {
-        DaemonClient::meta().default_api_type.clone()
+        self.inner.client.meta().default_api_type.clone()
     }
 
     /// Whether `path` is a media path that stays under its owner.
@@ -358,7 +361,7 @@ impl Gui {
     /// screen offers while the name is being typed.
     #[frb(sync)]
     pub fn menu_matching(&self, input: String) -> String {
-        DaemonClient::menu_matching(&input).0
+        self.inner.client.menu_matching(&input).0
     }
 
     /// The command a submitted line names and which side answers it, as
@@ -366,7 +369,10 @@ impl Gui {
     /// the line is no command line.
     #[frb(sync)]
     pub fn resolve_slash(&self, line: String, selected: u32) -> Option<String> {
-        DaemonClient::resolve_slash(&line, selected as usize).map(|(raw, _)| raw)
+        self.inner
+            .client
+            .resolve_slash(&line, selected as usize)
+            .map(|(raw, _)| raw)
     }
 
     /// How many rows the selected conversation lists.
@@ -400,7 +406,7 @@ impl Gui {
     pub fn live_state(&self) -> String {
         let history = self.inner.client.history();
         let held = history.borrow();
-        let menu = json!({ "items": DaemonClient::meta().commands });
+        let menu = json!({ "items": self.inner.client.meta().commands });
         match held.as_ref() {
             Some(replica) => json!({
                 "inbox": inbox_json(replica.inbox()),

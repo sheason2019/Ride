@@ -32,7 +32,7 @@ use futures::stream::StreamExt;
 use ride_kernel::wasm::wasm_executor;
 use ride_kernel::{Bus, BusError, Orchestrator};
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, watch};
 
 /// Alias matching the client surface used across CLI, TUI, GUI, and tests.
@@ -144,38 +144,6 @@ fn bundle_override_dir() -> Option<PathBuf> {
     } else {
         None
     }
-}
-
-fn utility_bus() -> &'static Bus {
-    static UTILITY: LazyLock<Orchestrator> = LazyLock::new(|| {
-        let paths = RidePaths::default();
-        let credential = ClientCredential::key(&paths).expect("this home's signing key opens");
-        let override_dir = bundle_override_dir();
-        block_on_here(boot_client_orchestrator(
-            &paths,
-            credential,
-            true,
-            None,
-            override_dir.as_deref(),
-        ))
-        .expect("utility ride_std.wasm client boots")
-    });
-    static BUS: OnceLock<Bus> = OnceLock::new();
-    BUS.get_or_init(|| UTILITY.bus())
-}
-
-/// The most recently booted client, so static metadata reuses its instance
-/// instead of compiling a third copy of the same Wasm module.
-static ACTIVE_CLIENT: LazyLock<Mutex<Option<Weak<ClientInner>>>> =
-    LazyLock::new(|| Mutex::new(None));
-
-fn active_client() -> Option<KernelClient> {
-    ACTIVE_CLIENT
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .and_then(Weak::upgrade)
-        .map(|inner| KernelClient { inner })
 }
 
 struct ClientInner {
@@ -344,11 +312,14 @@ impl KernelClient {
             })
             .abort_handle();
 
+        let sandbox_dir = orchestrator
+            .bundle_sandbox_for("ride-std-client")
+            .unwrap_or_else(|| paths.bundle_sandbox("ride-std"));
         let inner = Arc::new(ClientInner {
             url,
             orchestrator,
             bus,
-            sandbox_dir: paths.bundle_sandbox("ride-std"),
+            sandbox_dir,
             agents,
             models,
             errors,
@@ -359,7 +330,6 @@ impl KernelClient {
             moves: Mutex::new(Some(moves_rx)),
             _watch_abort: AbortGuard(abort),
         });
-        *ACTIVE_CLIENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(&inner));
         // One consumer applies selection wishes in the order they were made.
         // A watch channel keeps only the newest wish, so switches that piled
         // up behind a busy Wasm actor collapse into the last one.
@@ -449,7 +419,21 @@ fn temp_path(prefix: &str, extension: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::KernelClient;
+    use crate::client::slash::menu_matching_in;
+    use crate::view::{CommandAction, CommandScope, SlashCommand};
+
+    fn commands() -> Vec<SlashCommand> {
+        ["help", "reload", "exit", "new", "models"]
+            .into_iter()
+            .map(|name| SlashCommand {
+                name: name.to_string(),
+                usage: format!("/{name}"),
+                description: String::new(),
+                scope: CommandScope::Local,
+                action: CommandAction::Help,
+            })
+            .collect()
+    }
 
     /// An empty box and a message name no command, so the menu they offer is
     /// empty: a menu that listed the whole catalog there was open on every
@@ -458,7 +442,7 @@ mod tests {
     fn a_line_that_names_no_command_offers_no_menu() {
         for line in ["", "   ", "hello", "/ ", "/help now", "hi /help", "/a\nb"] {
             assert!(
-                KernelClient::menu_matching(line).1.is_empty(),
+                menu_matching_in(line, &commands()).1.is_empty(),
                 "{line:?} offered a menu it should not"
             );
         }
@@ -469,7 +453,7 @@ mod tests {
     #[test]
     fn a_line_naming_a_command_offers_its_matches() {
         let offered = |line: &str| -> Vec<String> {
-            KernelClient::menu_matching(line)
+            menu_matching_in(line, &commands())
                 .1
                 .into_iter()
                 .map(|command| command.name)

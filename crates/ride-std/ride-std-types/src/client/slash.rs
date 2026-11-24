@@ -66,40 +66,48 @@ fn line_of(name: &str, args: &str) -> String {
     }
 }
 
+/// The name-filtering rule, separate from where the catalog comes from so a
+/// shell can render a menu before it has connected.
+pub(crate) fn menu_matching_in(
+    input: &str,
+    commands: &[SlashCommand],
+) -> (String, Vec<SlashCommand>) {
+    let line = input.trim_start();
+    if !line.starts_with('/')
+        || line.contains('\n')
+        || line.trim_start_matches('/').contains(char::is_whitespace)
+    {
+        return ("[]".into(), Vec::new());
+    }
+    let prefix = input
+        .trim()
+        .trim_start_matches('/')
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
+    let items: Vec<SlashCommand> = commands
+        .iter()
+        .filter(|command| command.name.starts_with(&prefix))
+        .cloned()
+        .collect();
+    let raw = serde_json::to_string(&items).unwrap_or_else(|_| "[]".into());
+    (raw, items)
+}
+
 impl KernelClient {
     /// The slash catalog, filtered by the name typed so far in `input`.
     /// Only a single line still naming its command offers a menu: an empty
     /// box, a message, or a command already taking arguments offers none.
-    pub fn menu_matching(input: &str) -> (String, Vec<SlashCommand>) {
-        let line = input.trim_start();
-        if !line.starts_with('/')
-            || line.contains('\n')
-            || line.trim_start_matches('/').contains(char::is_whitespace)
-        {
-            return ("[]".into(), Vec::new());
-        }
-        let prefix = input
-            .trim()
-            .trim_start_matches('/')
-            .split_whitespace()
-            .next()
-            .unwrap_or_default()
-            .to_lowercase();
-        let items: Vec<SlashCommand> = Self::meta()
-            .commands
-            .iter()
-            .filter(|command| command.name.starts_with(&prefix))
-            .cloned()
-            .collect();
-        let raw = serde_json::to_string(&items).unwrap_or_else(|_| "[]".into());
-        (raw, items)
+    pub fn menu_matching(&self, input: &str) -> (String, Vec<SlashCommand>) {
+        menu_matching_in(input, &self.meta().commands)
     }
 
     /// The command a submitted line names, its arguments and which side
     /// answers it. `None` when the line is not a command line.
-    pub fn resolve_slash(line: &str, selected: usize) -> Option<(String, SlashAnswer)> {
+    pub fn resolve_slash(&self, line: &str, selected: usize) -> Option<(String, SlashAnswer)> {
         let (name, args) = parse_slash(line)?;
-        let commands = &Self::meta().commands;
+        let commands = &self.meta().commands;
         let matched = commands
             .iter()
             .find(|command| command.name == name)

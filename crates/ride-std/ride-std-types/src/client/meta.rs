@@ -2,70 +2,51 @@
 //! commands `ride_std.wasm` offers, the token counts a screen prints, and the
 //! challenge/token exchange that gets this client admitted.
 //!
-//! Every one of these is a `KernelClient` associated function rather than a
-//! method: they answer about the process, not about one attachment, and a
-//! shell may ask before it has connected.
+//! Live metadata is answered by an attached client, not by compiling a second
+//! copy of the Wasm module. A shell that has not connected yet uses
+//! [`KernelClient::default_meta`], which is pure data.
 
 use std::path::Path;
 
 use std::sync::OnceLock;
 
-use super::{
-    ClientMeta, KernelClient, RidePaths, TokenIssuer, active_client, block_on_here, image_type,
-    utility_bus,
-};
-use crate::std_bindings::{SettingsAction, SettingsContext, SettingsOutput};
+use super::{ClientMeta, KernelClient, RidePaths, TokenIssuer, block_on_here};
+use crate::std_bindings::{SettingsAction, SettingsOutput};
 use ride_kernel::BusError;
-use sha2::{Digest, Sha256};
 
 impl KernelClient {
     // ---- Static metadata & Auth Helpers (Executed inside ride_std.wasm) ----
 
-    pub fn meta() -> &'static ClientMeta {
+    /// The pre-connect catalog: no Wasm, no credential, no disk. A screen can
+    /// render its menus with this before the user picks a daemon.
+    pub fn default_meta() -> &'static ClientMeta {
         static META: OnceLock<ClientMeta> = OnceLock::new();
-        META.get_or_init(|| {
-            let context = match active_client() {
-                Some(client) => block_on_here(client.settings(SettingsAction::Meta)),
-                None => block_on_here(utility_bus().slice_call(
-                    ride_std_core::channels::CLIENT_SETTINGS,
-                    &SettingsContext {
-                        state: Vec::new(),
-                        action: SettingsAction::Meta,
-                        output: None,
-                    },
-                )),
-            }
-            .expect("client.meta succeeds");
-            match context.output {
-                Some(SettingsOutput::Meta(meta)) => ClientMeta {
-                    efforts: meta.efforts,
-                    api_types: meta.api_types,
-                    default_api_type: meta.default_api_type,
-                    commands: meta.commands,
-                },
-                _ => ClientMeta {
-                    efforts: Vec::new(),
-                    api_types: Vec::new(),
-                    default_api_type: String::new(),
-                    commands: Vec::new(),
-                },
-            }
+        META.get_or_init(|| ClientMeta {
+            efforts: Vec::new(),
+            api_types: Vec::new(),
+            default_api_type: String::new(),
+            commands: Vec::new(),
         })
     }
 
-    pub fn config_issues(raw_config: &str) -> Result<String, BusError> {
-        let action = SettingsAction::ConfigIssues(raw_config.to_string());
-        let context = match active_client() {
-            Some(client) => block_on_here(client.settings(action))?,
-            None => block_on_here(utility_bus().slice_call(
-                ride_std_core::channels::CLIENT_SETTINGS,
-                &SettingsContext {
-                    state: Vec::new(),
-                    action,
-                    output: None,
-                },
-            ))?,
-        };
+    /// Live metadata from this client's own Wasm instance.
+    pub fn meta(&self) -> ClientMeta {
+        let context =
+            block_on_here(self.settings(SettingsAction::Meta)).expect("client.meta succeeds");
+        match context.output {
+            Some(SettingsOutput::Meta(meta)) => ClientMeta {
+                efforts: meta.efforts,
+                api_types: meta.api_types,
+                default_api_type: meta.default_api_type,
+                commands: meta.commands,
+            },
+            _ => Self::default_meta().clone(),
+        }
+    }
+
+    pub fn config_issues(&self, raw_config: &str) -> Result<String, BusError> {
+        let context =
+            block_on_here(self.settings(SettingsAction::ConfigIssues(raw_config.to_string())))?;
         match context.output {
             Some(SettingsOutput::Issues(issues)) => {
                 serde_json::to_string(&issues).map_err(|err| BusError::internal(err.to_string()))
@@ -77,13 +58,7 @@ impl KernelClient {
     }
 
     pub fn is_safe_relative(path: &str) -> bool {
-        let relative = path.trim().replace('\\', "/");
-        !relative.is_empty()
-            && !relative.starts_with('/')
-            && !relative.contains('\0')
-            && relative
-                .split('/')
-                .all(|part| !part.is_empty() && part != "." && part != ".." && !part.contains(':'))
+        ride_std_core::media::is_safe_relative(path)
     }
 
     pub fn token_count(n: u64) -> String {
@@ -99,16 +74,7 @@ impl KernelClient {
     }
 
     pub fn content_path(bytes: &[u8]) -> String {
-        let hash = Sha256::digest(bytes);
-        let hex: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
-        let extension = match image_type(bytes) {
-            Some("image/png") => "png",
-            Some("image/jpeg") => "jpg",
-            Some("image/webp") => "webp",
-            Some("image/gif") => "gif",
-            _ => "bin",
-        };
-        format!("images/{hex}.{extension}")
+        ride_std_core::media::content_path(bytes)
     }
 
     pub async fn probe(url: &str, token: Option<&str>) -> Result<(), BusError> {
