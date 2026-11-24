@@ -4,27 +4,10 @@
 //! and kept until it is deleted.
 
 mod agents;
+mod bundle;
 pub(crate) mod media;
+pub use bundle::ImportSummary;
 pub use ride_std_core::status::{AgentSelf, PersonaState};
-
-/// What a portable-bundle import made. The import itself moved to
-/// `ride-mod-media`; this is the wire shape the shells still read.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct ImportSummary {
-    pub kind: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent: Option<ImportedAgent>,
-    pub media_files: usize,
-    #[serde(default)]
-    pub warnings: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct ImportedAgent {
-    pub id: String,
-    pub name: String,
-    pub agents: usize,
-}
 
 use crate::workspace::config::RideConfig;
 use crate::workspace::conversation::{AgentRuntime, Settings};

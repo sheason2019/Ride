@@ -10,7 +10,9 @@ use futures::StreamExt;
 use ride_std_core::channels::{EXT_COMPACTION_FACTS, EXT_TOOL_CATALOG, EXT_TOOL_EXECUTE};
 use ride_std_core::frame::unwind_chain;
 use ride_std_core::tools::{Caller, ToolEvent};
-use ride_std_core::types::{CompactionFactsFrame, ContentBlock, ToolCatalogFrame};
+use ride_std_core::types::{
+    CompactionFactsFrame, ContentBlock, ToolCatalogFrame, ToolDisplayMeta, ToolDisplayStyle,
+};
 use serde_json::{Value, json};
 
 wit_bindgen::generate!({
@@ -59,6 +61,34 @@ impl exports::ride::kernel::ride_module_guest::Guest for CodingComponent {
 
 export!(CodingComponent);
 
+/// The six tools' presentation metadata, spelled once. `summary_key` names the
+/// argument that makes a one-line card; `location_key` names the path shown
+/// beside it; `tail_preview` says a long output is read from its end.
+fn display_for(name: &str) -> ToolDisplayMeta {
+    use ToolDisplayStyle::{Code, Path};
+    let (verb, style, tail, summary, location): (
+        &str,
+        ToolDisplayStyle,
+        bool,
+        Option<&str>,
+        Option<&str>,
+    ) = match name {
+        "bash" => ("run", Code, true, Some("command"), None),
+        "read" => ("read", Path, false, Some("path"), Some("path")),
+        "write" => ("write", Path, false, Some("path"), Some("path")),
+        "edit" => ("edit", Path, false, Some("path"), Some("path")),
+        "grep" | "glob" => ("search", Code, false, Some("pattern"), Some("path")),
+        _ => (name, Code, false, None, None),
+    };
+    ToolDisplayMeta {
+        verb: Some(verb.into()),
+        style,
+        tail_preview: tail,
+        summary_key: summary.map(str::to_string),
+        location_key: location.map(str::to_string),
+    }
+}
+
 fn caller(agent_id: String, vision: bool, subagent: bool, cwd: Option<String>) -> Caller {
     Caller {
         agent_id,
@@ -76,9 +106,10 @@ async fn catalog(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
             frame.subagent,
             frame.cwd.clone(),
         );
-        for tool in tools::tools(&who) {
-            let spec = tool.spec();
-            // The original DisplayMeta already assigns verb/style/paths.
+        for mut spec in tools::tools(&who).into_iter().map(|tool| tool.spec()) {
+            // The tool table carries schemas only; presentation is owned here
+            // so no shell has to guess a verb from a tool name.
+            spec.display = Some(display_for(&spec.name));
             if !frame.specs.iter().any(|held| held.name == spec.name) {
                 frame.specs.push(spec);
             }
@@ -101,7 +132,7 @@ async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
         frame.agent_id.clone(),
         frame.vision,
         frame.subagent,
-        frame.output_sink.clone(),
+        frame.cwd.clone(),
     );
     let tool = tools::tools(&who)
         .into_iter()

@@ -26,6 +26,7 @@ pub(crate) fn run(call: MachineCall, _budget: Duration) -> ride_std_core::channe
             vision: call.caller.vision,
             subagent: call.caller.subagent,
             output_sink: None,
+            cwd: call.caller.cwd.as_ref().map(|p| p.display().to_string()),
             handled: false,
             display: None,
         };

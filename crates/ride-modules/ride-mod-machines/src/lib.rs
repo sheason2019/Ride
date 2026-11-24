@@ -6,6 +6,7 @@ mod dispatch;
 mod machines;
 mod rt;
 
+use crate::ride::kernel::ride_network_host::Context;
 use futures::StreamExt;
 use machines::{Call, Machines};
 use ride_std_core::channel::DispatchStream;
@@ -17,6 +18,8 @@ use ride_std_core::types::{
     ContentBlock, InstructionFrame, InstructionSection, ToolCatalogFrame, ToolDisplayMeta,
     ToolDisplayStyle, ToolSpec,
 };
+use schemars::JsonSchema;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -40,7 +43,19 @@ ride_std_core::impl_frame_chain!(
 pub struct MachinesComponent;
 
 static MACHINES: LazyLock<Machines> = LazyLock::new(Machines::default);
+/// The own-link attachment must outlive `init`, otherwise `Attachment::drop`
+/// unregisters this Machine before any call can be dispatched to it.
+static OWN: LazyLock<std::sync::Mutex<Option<machines::Attachment>>> =
+    LazyLock::new(|| std::sync::Mutex::new(None));
+/// Feeds of live links, aborted when their link goes away or at teardown.
+static FEEDS: LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, ride_std_core::rt::AbortGuard>>,
+> = LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 const DISPATCH_TIMEOUT: Duration = Duration::from_secs(300);
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MachinesInput {}
 
 impl exports::ride::kernel::ride_network_guest::Guest for MachinesComponent {
     async fn handle(
@@ -54,7 +69,7 @@ impl exports::ride::kernel::ride_network_guest::Guest for MachinesComponent {
             EXT_HTTP => http(ctx).await,
             EXT_PROMPT_EXTRA => prompt_extra(ctx).await,
             "dispatch" => dispatch_frame(ctx).await,
-            "link-gone" => Ok(()),
+            "link-gone" => link_gone(ctx).await,
             other => Err(format!("ride-mod-machines does not listen on `{other}`")),
         }
     }
@@ -71,16 +86,32 @@ impl exports::ride::kernel::ride_module_guest::Guest for MachinesComponent {
             env.connect_id.clone(),
         );
         // Register this instance so `list()` and `dispatch()` have a real link.
-        let (_attachment, _rx) = MACHINES.attach(
+        let (attachment, mut rx) = MACHINES.attach(
             &env.connect_id,
             Some(&env.machine_code),
             &env.cwd,
             &env.os,
             &env.arch,
         );
+        *OWN.lock().unwrap_or_else(|e| e.into_inner()) = Some(attachment);
+        // Drain the own feed: frames addressed to a peer leave on `egress`.
+        let guard = ride_std_core::rt::spawn_abortable(async move {
+            while let Some(message) = rx.recv().await {
+                let text = serde_json::to_string(&message).unwrap_or_default();
+                ride_std_core::frame::emit_via("dispatch", None, &text, &Context::new()).await;
+            }
+        });
+        FEEDS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(env.connect_id.clone(), guard);
         Ok(())
     }
     async fn teardown() -> Result<(), String> {
+        for (_, guard) in FEEDS.lock().unwrap_or_else(|e| e.into_inner()).drain() {
+            guard.abort();
+        }
+        OWN.lock().unwrap_or_else(|e| e.into_inner()).take();
         Ok(())
     }
 }
@@ -91,7 +122,7 @@ fn machines_spec() -> ToolSpec {
     ToolSpec {
         name: "machines".into(),
         description: "列出当前已连接的机器及其目录。".into(),
-        input_schema: schemars::schema::Schema::Bool(true),
+        input_schema: schemars::schema::Schema::Object(schemars::schema_for!(MachinesInput).schema),
         display: Some(ToolDisplayMeta {
             verb: Some("machines".into()),
             style: ToolDisplayStyle::Code,
@@ -300,5 +331,19 @@ async fn dispatch_frame(
         let _ = MACHINES.deliver(task_id, outcome);
         return Ok(());
     }
+    Ok(())
+}
+
+/// A dropped link: stop its feed pump and forget its machine and owed calls.
+async fn link_gone(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
+    let peer = String::from_utf8(ctx.get_value("peer").unwrap_or_default()).unwrap_or_default();
+    if let Some(guard) = FEEDS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&peer)
+    {
+        guard.abort();
+    }
+    MACHINES.detach(&peer);
     Ok(())
 }

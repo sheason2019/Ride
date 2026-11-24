@@ -41,9 +41,10 @@ pub async fn agent_ops(request: Vec<u8>) -> Result<Vec<u8>, BusError> {
     call_as::<AgentOpsRequest, AgentOpsResponse, _, _, BusError>(request, |request| async move {
         let workspace = crate::server::workspace()?;
         let value = match request {
-            AgentOpsRequest::AgentProfileGet { .. } | AgentOpsRequest::AgentProfileSet { .. } => {
-                profile(&workspace, request).await?
-            }
+            AgentOpsRequest::MediaRoot { .. }
+            | AgentOpsRequest::MediaStore { .. }
+            | AgentOpsRequest::AgentProfileGet { .. }
+            | AgentOpsRequest::AgentProfileSet { .. } => profile(&workspace, request).await?,
             AgentOpsRequest::CreateSubAgent { .. } | AgentOpsRequest::ListDescendants { .. } => {
                 agents(&workspace, request).await?
             }
@@ -64,6 +65,26 @@ async fn profile(
     request: AgentOpsRequest,
 ) -> Result<Option<Value>, BusError> {
     match request {
+        AgentOpsRequest::MediaRoot { agent_id } => {
+            let owner = workspace.media_owner(&agent_id).await.map_err(fail)?;
+            let root = workspace.media_dir(&owner).await.map_err(fail)?;
+            Ok(Some(json!({ "root": root.display().to_string() })))
+        }
+        AgentOpsRequest::MediaStore {
+            agent_id,
+            relative,
+            bytes,
+        } => {
+            if !ride_std_core::media::is_safe_relative(&relative) {
+                return Err(BusError::new("invalid_request", "unsafe media path"));
+            }
+            let owner = workspace.media_owner(&agent_id).await.map_err(fail)?;
+            workspace
+                .media_write(&owner, &relative, &bytes)
+                .await
+                .map_err(fail)?;
+            Ok(Some(json!({ "asset": format!("asset:{relative}") })))
+        }
         AgentOpsRequest::AgentProfileGet { agent_id } => {
             let home = workspace.agent_home(&agent_id).await.map_err(fail)?;
             let record: AgentRow = workspace

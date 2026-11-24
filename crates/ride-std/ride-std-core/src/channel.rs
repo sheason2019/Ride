@@ -261,6 +261,10 @@ pub struct ToolExecuteFrame {
     /// Channel to stream this call's output deltas to, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_sink: Option<String>,
+    /// The directory this call runs in. Distinct from `output_sink`: a stream
+    /// channel is not a filesystem path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
     /// Set by an extension that handled the call itself, so the core's chain
     /// tail does not try to run a tool it does not know.
     #[serde(default)]

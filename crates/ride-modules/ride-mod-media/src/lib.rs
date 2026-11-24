@@ -8,9 +8,8 @@ use ride_std_core::channels::{
 };
 use ride_std_core::frame::unwind_chain;
 use ride_std_core::types::{
-    ConfigValidateFrame, ContentBlock, ExtConfigRequest, ExtConfigResponse, ExtHttpRequest,
-    ExtHttpResponse, InstructionFrame, InstructionSection, ToolCatalogFrame, ToolDisplayMeta,
-    ToolDisplayStyle, ToolSpec,
+    ConfigValidateFrame, ContentBlock, ExtConfigRequest, ExtConfigResponse, InstructionFrame,
+    InstructionSection, ToolCatalogFrame, ToolDisplayMeta, ToolDisplayStyle, ToolSpec,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -34,7 +33,6 @@ ride_std_core::impl_frame_chain!(
 
 pub struct MediaComponent;
 
-const MAX_VIDEO_BYTES: usize = 512 * 1024 * 1024;
 const MAX_MEDIA_BYTES: usize = 32 * 1024 * 1024;
 const VISION_NOTE: &str = "This model cannot view images directly; inspect the image file path using an available vision tool if needed.";
 
@@ -156,12 +154,12 @@ async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
         "media" => {
             let input: MediaInput = serde_json::from_str(&frame.arguments_json)
                 .map_err(|err| format!("invalid media arguments: {err}"))?;
-            run_media(input).await
+            run_media(&frame.agent_id, input).await
         }
         "attach" => {
             let input: AttachInput = serde_json::from_str(&frame.arguments_json)
                 .map_err(|err| format!("invalid attach arguments: {err}"))?;
-            run_attach(input)
+            run_attach(&frame.agent_id, input).await
         }
         _ => return ctx.next().await,
     };
@@ -183,7 +181,7 @@ async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
     Ok(())
 }
 
-async fn run_media(input: MediaInput) -> Result<String, String> {
+async fn run_media(agent_id: &str, input: MediaInput) -> Result<String, String> {
     let changed = input.enabled.is_some() || input.flow.is_some();
     let mut current = config(ExtConfigRequest::Get {
         namespace: "media".into(),
@@ -212,10 +210,39 @@ async fn run_media(input: MediaInput) -> Result<String, String> {
         })
         .await?;
     }
+    let root = core_op(ride_std_core::types::AgentOpsRequest::MediaRoot {
+        agent_id: agent_id.to_string(),
+    })
+    .await?
+    .get("root")
+    .and_then(Value::as_str)
+    .unwrap_or("")
+    .to_string();
+    current["root"] = Value::String(root);
     serde_json::to_string_pretty(&current).map_err(|err| err.to_string())
 }
 
-fn run_attach(input: AttachInput) -> Result<String, String> {
+/// One controlled agent operation over `CORE_AGENT_OPS`.
+async fn core_op(request: ride_std_core::types::AgentOpsRequest) -> Result<Value, String> {
+    use crate::ride::kernel::ride_network_host::{self, Context};
+    let ctx = Context::new();
+    let frame = serde_json::to_vec(&request).map_err(|err| err.to_string())?;
+    ctx.set_value("frame", frame.as_slice());
+    ride_network_host::emit(ride_std_core::channels::CORE_AGENT_OPS.to_string(), &ctx).await?;
+    if let Some(err) = ctx.get_value("error") {
+        return Err(String::from_utf8_lossy(&err).into_owned());
+    }
+    match ctx.get_value("response") {
+        Some(raw) => {
+            let answer: ride_std_core::types::AgentOpsResponse =
+                serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+            Ok(answer.value.unwrap_or(Value::Null))
+        }
+        None => Ok(Value::Null),
+    }
+}
+
+async fn run_attach(agent_id: &str, input: AttachInput) -> Result<String, String> {
     let raw = std::path::Path::new(&input.path);
     // Never let a caller-supplied path escape the host mount with `..` or an
     // absolute guest path; the host filesystem is mounted under /host.
@@ -239,7 +266,18 @@ fn run_attach(input: AttachInput) -> Result<String, String> {
     }
     let bytes = std::fs::read(&source).map_err(|err| err.to_string())?;
     let relative = ride_std_core::media::content_path(&bytes);
-    Ok(format!("asset:{relative}"))
+    let stored = core_op(ride_std_core::types::AgentOpsRequest::MediaStore {
+        agent_id: agent_id.to_string(),
+        relative: relative.clone(),
+        bytes,
+    })
+    .await?;
+    let asset = stored
+        .get("asset")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    Ok(serde_json::json!({ "asset": asset, "bytes": meta.len() }).to_string())
 }
 
 async fn instruction(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
@@ -282,38 +320,7 @@ async fn validate(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resu
 }
 
 async fn http(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
-    let raw = ctx.get_value("frame").unwrap_or_default();
-    let request: ExtHttpRequest = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
-    if request.module != "media" || !request.path.starts_with("/files/") {
-        return ctx.next().await;
-    }
-    let relative = &request.path[7..];
-    // Reject traversal and absolute paths before touching the filesystem.
-    if !ride_std_core::media::is_safe_relative(relative) {
-        return Err("a media path must stay inside its owner".into());
-    }
-    let path = ride_std_core::fsmap::host_fs_path(std::path::Path::new(relative));
-    let bytes = std::fs::read(&path).map_err(|err| err.to_string())?;
-    let video =
-        ride_std_core::media::media_type(&bytes).is_some_and(|kind| kind.starts_with("video/"));
-    if bytes.len()
-        > if video {
-            MAX_VIDEO_BYTES
-        } else {
-            MAX_MEDIA_BYTES
-        }
-    {
-        return Err("media file exceeds its size limit".into());
-    }
-    let response = ExtHttpResponse {
-        status: 200,
-        handled: true,
-        content_type: ride_std_core::media::media_type(&bytes)
-            .unwrap_or("application/octet-stream")
-            .into(),
-        body: bytes,
-    };
-    let bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
-    ctx.set_value("response", bytes.as_slice());
-    Ok(())
+    // Media bytes are served by `workspace/server/media.rs` under its own
+    // authenticated routes; this bundle only owns settings and tools.
+    ctx.next().await
 }

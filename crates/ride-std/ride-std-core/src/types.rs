@@ -524,6 +524,14 @@ pub enum AgentOpsRequest {
         item_id: String,
         sink_channel: String,
     },
+    MediaRoot {
+        agent_id: String,
+    },
+    MediaStore {
+        agent_id: String,
+        relative: String,
+        bytes: Vec<u8>,
+    },
     AgentProfileGet {
         agent_id: String,
     },

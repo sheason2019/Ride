@@ -228,3 +228,20 @@ fn relay(
         }
     }
 }
+
+impl Machines {
+    /// A dropped link ends its machine entry and the calls still owed to it.
+    pub fn detach(&self, connect_id: &str) {
+        let mut state = self.lock();
+        state.links.remove(connect_id);
+        let owed: Vec<String> = state
+            .calls
+            .iter()
+            .filter(|(_, call)| call.connect_id == connect_id)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in owed {
+            state.calls.remove(&id);
+        }
+    }
+}

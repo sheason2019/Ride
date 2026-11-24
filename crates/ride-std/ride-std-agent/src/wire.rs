@@ -60,6 +60,7 @@ pub(crate) async fn call_tool(
         vision,
         subagent: false,
         output_sink: output_sink.map(str::to_string),
+        cwd: None,
         handled: false,
         display: None,
     };

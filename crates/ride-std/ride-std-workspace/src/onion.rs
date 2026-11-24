@@ -138,6 +138,7 @@ pub async fn core_tool_execute(
         vision: ctx.vision,
         subagent: ctx.subagent,
         output_sink: ctx.output_sink.clone(),
+        cwd: None,
         handled: false,
         display: None,
     };
