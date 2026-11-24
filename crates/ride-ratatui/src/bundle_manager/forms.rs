@@ -356,7 +356,6 @@ impl RemoveConfirm {
 /// `ride-std` leaves the daemon with no engine until it is switched back on.
 pub struct DisableCoreForm {
     name: String,
-    essential: bool,
     selected: usize,
 }
 
@@ -367,10 +366,9 @@ pub enum DisableKey {
 }
 
 impl DisableCoreForm {
-    pub fn new(name: &str, essential: bool) -> Self {
+    pub fn new(name: &str) -> Self {
         Self {
             name: name.to_string(),
-            essential,
             selected: 0,
         }
     }
@@ -510,7 +508,7 @@ mod tests {
 
     #[test]
     fn switching_the_engine_off_asks_twice() {
-        let mut form = DisableCoreForm::new("ride-std", true);
+        let mut form = DisableCoreForm::new("ride-std");
         assert!(matches!(form.key(key(KeyCode::Enter)), DisableKey::Cancel));
         form.key(key(KeyCode::Down));
         assert!(matches!(form.key(key(KeyCode::Enter)), DisableKey::Confirm));

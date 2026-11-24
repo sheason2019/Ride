@@ -34,7 +34,6 @@ mod forms;
 
 /// The engine's bundle name: the one a user is asked twice about, because
 /// switching it off leaves the daemon with no engine until it is back on.
-
 /// Which inline panel, if any, holds the keys below the list.
 #[derive(Default)]
 enum Subview {
@@ -300,8 +299,7 @@ impl BundleManager {
         }
         if view.enabled {
             if view.essential {
-                self.subview =
-                    Subview::DisableCore(DisableCoreForm::new(&view.name, view.essential));
+                self.subview = Subview::DisableCore(DisableCoreForm::new(&view.name));
                 Outcome::Continue
             } else {
                 Outcome::Bundle(BundleAction::Disable(view.name))
