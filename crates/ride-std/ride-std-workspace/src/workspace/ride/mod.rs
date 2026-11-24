@@ -9,8 +9,7 @@ pub(crate) mod media;
 pub use bundle::ImportSummary;
 pub use ride_std_core::status::{AgentSelf, PersonaState};
 
-use crate::sources::Connectors;
-use crate::workspace::config::{RideConfig, SourceConfig};
+use crate::workspace::config::RideConfig;
 use crate::workspace::conversation::{AgentRuntime, Settings};
 use crate::workspace::error::RideError;
 use crate::workspace::store::Store;
@@ -29,7 +28,6 @@ pub struct Ride {
     pub reloads: broadcast::Sender<()>,
     pub(crate) store: Store,
     tools: Offered,
-    connectors: Connectors,
     runtimes: Mutex<HashMap<String, Arc<AgentRuntime>>>,
     openings: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     me: Weak<Ride>,
@@ -51,8 +49,6 @@ impl Ride {
         offered: impl FnOnce(Weak<Ride>) -> Offered,
     ) -> Result<Arc<Self>, RideError> {
         let store = Store::new(&root);
-        let sources_config: std::collections::BTreeMap<String, SourceConfig> =
-            config.extension("sources");
         let ride = Arc::new_cyclic(|me| {
             let host = offered(me.clone());
             Self {
@@ -61,21 +57,17 @@ impl Ride {
                 reloads: broadcast::channel(1).0,
                 store,
                 tools: tools::offered(me.clone(), host),
-                connectors: Connectors::new(root.clone(), me.clone()),
                 runtimes: Mutex::new(HashMap::new()),
                 openings: Mutex::new(HashMap::new()),
                 root,
                 me: me.clone(),
             }
         });
-        ride.connectors.reconcile(sources_config);
         Ok(ride)
     }
 
     pub fn reload(&self, config: RideConfig) {
-        let sources: std::collections::BTreeMap<String, SourceConfig> = config.extension("sources");
         self.settings.reload(config);
-        self.connectors.reconcile(sources);
         let _ = self.reloads.send(());
     }
 }

@@ -1,0 +1,305 @@
+//! The external-sources extension: real stdio JSON-RPC supervision, moved from
+//! `workspace/sources/*` and `workspace/tools/sources.rs`. Its settings live in
+//! `config.extensions.sources`; its inbound messages reach agents only through
+//! the core's controlled agent-ops API.
+
+mod config;
+mod supervisor;
+
+use ride_std_core::channels::{
+    CORE_AGENT_OPS, EXT_CONFIG_VALIDATE, EXT_INSTRUCTION, EXT_TOOL_CATALOG, EXT_TOOL_EXECUTE,
+};
+use ride_std_core::frame::unwind_chain;
+use ride_std_core::types::{
+    AgentOpsRequest, AgentOpsResponse, ConfigValidateFrame, ContentBlock, InstructionFrame,
+    InstructionSection, ToolCatalogFrame, ToolDisplayMeta, ToolDisplayStyle, ToolSpec,
+};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+wit_bindgen::generate!({
+    path: ["../../ride-kernel/wit", "../../ride-std/wit/wasi/clocks.wit", "wit"],
+    world: "ride:mod-sources/sources-guest@0.1.0",
+    generate_all,
+    generate_unused_types: true,
+    additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],
+});
+
+pub use crate::ride::kernel::types::BusError;
+ride_std_core::impl_bus_error!(BusError);
+ride_std_core::impl_refusal!(BusError);
+ride_std_core::impl_frame_chain!(
+    crate::ride::kernel::ride_network_host::Context,
+    crate::ride::kernel::ride_network_host::emit
+);
+
+ride_std_core::impl_guest_rt_with_tasks!(crate::wasi::clocks::monotonic_clock::wait_for);
+
+pub struct SourcesComponent;
+
+const SOURCES_TOOL: &str = "sources";
+
+impl exports::ride::kernel::ride_network_guest::Guest for SourcesComponent {
+    async fn handle(
+        channel: String,
+        ctx: &crate::ride::kernel::ride_network_host::Context,
+    ) -> Result<(), String> {
+        match channel.as_str() {
+            EXT_TOOL_CATALOG => catalog(ctx).await,
+            EXT_TOOL_EXECUTE => execute(ctx).await,
+            EXT_CONFIG_VALIDATE => validate(ctx).await,
+            EXT_INSTRUCTION => instruction(ctx).await,
+            supervisor::REPLY_CHANNEL => {
+                supervisor::on_reply(
+                    &serde_json::from_slice(&ctx.get_value("frame").unwrap_or_default())
+                        .map_err(|err| err.to_string())?,
+                )
+                .await
+            }
+            other => Err(format!("ride-mod-sources does not listen on `{other}`")),
+        }
+    }
+}
+
+impl exports::ride::kernel::ride_module_guest::Guest for SourcesComponent {
+    async fn init() -> Result<(), String> {
+        ensure_pump_started();
+        let env = crate::ride::kernel::sys::env().await;
+        ride_std_core::identity::set_host_env(
+            env.machine_code,
+            env.cwd,
+            env.os,
+            env.arch,
+            env.connect_id,
+        );
+        supervisor::reconcile(config::load().await?);
+        Ok(())
+    }
+    async fn teardown() -> Result<(), String> {
+        supervisor::stop_all();
+        Ok(())
+    }
+}
+
+export!(SourcesComponent);
+
+/// One controlled request/response over `CORE_AGENT_OPS`.
+pub(crate) async fn ops(request: AgentOpsRequest) -> Result<Option<Value>, String> {
+    use crate::ride::kernel::ride_network_host::{self, Context};
+    let ctx = Context::new();
+    let frame = serde_json::to_vec(&request).map_err(|err| err.to_string())?;
+    ctx.set_value("frame", frame.as_slice());
+    ride_network_host::emit(CORE_AGENT_OPS.to_string(), &ctx).await?;
+    if let Some(err) = ctx.get_value("error") {
+        return Err(String::from_utf8_lossy(&err).into_owned());
+    }
+    match ctx.get_value("response") {
+        Some(raw) => {
+            let answer: AgentOpsResponse =
+                serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+            Ok(answer.value)
+        }
+        None => Ok(None),
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SourcesAction {
+    /// Read the current sources.
+    List,
+    /// Add or update a source; only the fields given change.
+    Set,
+    /// Remove a source by name.
+    Remove,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SourcesInput {
+    pub(crate) action: SourcesAction,
+    #[serde(default)]
+    pub(crate) name: Option<String>,
+    #[serde(default)]
+    pub(crate) subscribers: Option<Vec<String>>,
+    #[serde(default)]
+    pub(crate) command: Option<String>,
+    #[serde(default)]
+    pub(crate) args: Option<Vec<String>>,
+    #[serde(default)]
+    pub(crate) env: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    pub(crate) enabled: Option<bool>,
+    #[serde(default)]
+    pub(crate) tips: Option<String>,
+}
+
+const DESCRIPTION: &str = "读取、增加/修改或删除工作区的外部信息源（IM/其他来源的接入进程）。\
+    `action=list` 列出当前来源（env 只给键名）；`action=set` 加或改一个来源，只有你给出的字段会变（env 按 key \
+    合并，不会清掉已有的），必须最终有 `command` 和至少一个 `subscribers`；`tips` 是给 agent 的回信说明\
+    （例如用哪个命令回信、注意事项），会随该来源的每条消息写进它的 info line；`action=remove` 按名字删除。\
+    修改会写回 config.json 并立即 reload 生效，supervisor 会据此启动/停止对应进程。除非用户明确要接入或调整\
+    信息源，否则不要改。注意：`command`/`args` 会被当成进程执行。";
+
+fn sources_spec() -> ToolSpec {
+    ToolSpec {
+        name: SOURCES_TOOL.into(),
+        description: DESCRIPTION.into(),
+        input_schema: schemars::schema::Schema::Object(schemars::schema_for!(SourcesInput).schema),
+        display: Some(ToolDisplayMeta {
+            verb: Some("sources".into()),
+            style: ToolDisplayStyle::Code,
+            ..ToolDisplayMeta::default()
+        }),
+    }
+}
+
+async fn catalog(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
+    unwind_chain::<ToolCatalogFrame, _>(ctx, |frame| {
+        if !frame.subagent && !frame.specs.iter().any(|spec| spec.name == SOURCES_TOOL) {
+            frame.specs.push(sources_spec());
+        }
+    })
+    .await
+}
+
+async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
+    use ride_std_core::channel::ToolExecuteFrame;
+    let raw = ctx.get_value("frame").unwrap_or_default();
+    let mut frame: ToolExecuteFrame =
+        serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+    if frame.tool_name != SOURCES_TOOL {
+        return ctx.next().await;
+    }
+    let input: SourcesInput = serde_json::from_str(&frame.arguments_json)
+        .map_err(|err| format!("invalid sources arguments: {err}"))?;
+    let result = apply(input).await;
+    match result {
+        Ok(text) => {
+            frame.content_json = serde_json::to_string(&vec![ContentBlock::Text { text }])
+                .map_err(|err| err.to_string())?;
+            frame.handled = true;
+        }
+        Err(err) => {
+            frame.is_error = true;
+            frame.content_json = serde_json::to_string(&vec![ContentBlock::Text { text: err }])
+                .map_err(|err| err.to_string())?;
+            frame.handled = true;
+        }
+    }
+    let bytes = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;
+    ctx.set_value("response", bytes.as_slice());
+    Ok(())
+}
+
+async fn apply(input: SourcesInput) -> Result<String, String> {
+    let mut sources = config::load().await?;
+    match input.action {
+        SourcesAction::List => {}
+        SourcesAction::Remove => {
+            let name = input.name.ok_or("remove needs a name")?;
+            if sources.remove(&name).is_none() {
+                return Err(format!("no source `{name}`"));
+            }
+        }
+        SourcesAction::Set => {
+            let name = input.name.ok_or("set needs a name")?;
+            if name.trim().is_empty() {
+                return Err("a source needs a name".into());
+            }
+            let mut source = sources.get(&name).cloned().unwrap_or(config::SourceConfig {
+                enabled: true,
+                subscribers: Vec::new(),
+                tips: None,
+                command: String::new(),
+                args: Vec::new(),
+                env: BTreeMap::new(),
+            });
+            if let Some(subscribers) = input.subscribers {
+                source.subscribers = subscribers;
+            }
+            if let Some(command) = input.command {
+                source.command = command;
+            }
+            if let Some(args) = input.args {
+                source.args = args;
+            }
+            if let Some(env) = input.env {
+                source.env.extend(env);
+            }
+            if let Some(enabled) = input.enabled {
+                source.enabled = enabled;
+            }
+            if let Some(tips) = input.tips {
+                source.tips = (!tips.trim().is_empty()).then_some(tips);
+            }
+            if source.command.trim().is_empty() {
+                return Err(format!("source `{name}` needs a command"));
+            }
+            if source.subscribers.iter().all(|sub| sub.trim().is_empty()) {
+                return Err(format!("source `{name}` needs at least one subscriber"));
+            }
+            sources.insert(name, source);
+        }
+    }
+    config::save(&sources).await?;
+    supervisor::reconcile(sources.clone());
+    let entries: Vec<Value> = sources
+        .iter()
+        .map(|(name, source)| {
+            json!({
+                "name": name,
+                "enabled": source.enabled,
+                "subscribers": source.subscribers,
+                "command": source.command,
+                "args": source.args,
+                "env_keys": source.env.keys().collect::<Vec<_>>(),
+                "tips": source.tips,
+            })
+        })
+        .collect();
+    serde_json::to_string_pretty(&json!({ "sources": entries })).map_err(|e| e.to_string())
+}
+
+async fn validate(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
+    unwind_chain::<ConfigValidateFrame, _>(ctx, |frame| {
+        if let Some(sources) = frame.extensions.get("sources").and_then(|v| v.as_object()) {
+            for (name, value) in sources {
+                if value
+                    .get("command")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .is_empty()
+                {
+                    frame
+                        .issues
+                        .push(format!("source `{name}` needs a command"));
+                }
+                if !value
+                    .get("subscribers")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|list| !list.is_empty())
+                {
+                    frame
+                        .issues
+                        .push(format!("source `{name}` needs at least one subscriber"));
+                }
+            }
+        }
+    })
+    .await
+}
+
+async fn instruction(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
+    unwind_chain::<InstructionFrame, _>(ctx, |frame| {
+        frame.sections.push(InstructionSection {
+            id: "sources".into(),
+            priority: 25,
+            content: "外部消息来源由 `sources` 配置；来自来源的消息会带有 `source` 元数据。".into(),
+        });
+    })
+    .await
+}

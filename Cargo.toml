@@ -3,6 +3,8 @@ members = [
     "crates/ride-kernel",
     "crates/ride-modules/ride-mod-skills",
     "crates/ride-modules/ride-mod-persona",
+    "crates/ride-modules/ride-mod-subagents",
+    "crates/ride-modules/ride-mod-sources",
     "crates/ride-std/ride-std-conversation",
     "crates/ride-std/ride-std-core",
     "crates/ride-std/ride-std-machine",

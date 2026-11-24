@@ -25,7 +25,6 @@ pub mod network;
 pub mod onion;
 pub mod platform;
 pub mod server;
-pub mod sources;
 pub mod view;
 pub mod workspace;
 

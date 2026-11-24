@@ -8,8 +8,9 @@ use crate::workspace::InboxItem;
 use crate::workspace::conversation::{Ending, wait_for_item};
 use crate::workspace::store::AGENT;
 use crate::workspace::store::model::agents::Model as AgentRow;
+use ride_std_conversation::{Prompt, State};
 use ride_std_core::frame::{call_as, emit_event};
-use ride_std_core::types::{AgentOpsRequest, AgentOpsResponse};
+use ride_std_core::types::{AgentOpsRequest, AgentOpsResponse, ContentBlock, Role};
 use serde_json::{Value, json};
 
 /// The media type and bytes of a base64 data URL, as the persona tool sends
@@ -71,10 +72,28 @@ async fn profile(
                 .await
                 .map_err(fail)?
                 .ok_or_else(|| BusError::new("not_found", "agent not found"))?;
+            let top = {
+                let mut id = agent_id.clone();
+                let mut seen = std::collections::HashSet::new();
+                loop {
+                    if !seen.insert(id.clone()) {
+                        break;
+                    }
+                    let Some(parent) = workspace.agent_record(&id).await.map_err(fail)?.parent_id
+                    else {
+                        break;
+                    };
+                    id = parent;
+                }
+                id
+            };
             Ok(Some(json!({
+                "agent_id": record.id,
                 "name": record.name,
                 "description": record.description,
                 "avatar": record.avatar,
+                "parent_id": record.parent_id,
+                "top_agent_id": top,
             })))
         }
         AgentOpsRequest::AgentProfileSet {
@@ -207,7 +226,20 @@ async fn agents(
                 }
             }
             descendants.retain(|id| id != &agent_id);
-            Ok(Some(serde_json::to_value(descendants).map_err(fail)?))
+            let mut rows = Vec::new();
+            for id in descendants {
+                if let Ok(agent) = workspace.agent(&id).await {
+                    let record = agent.record().await.ok();
+                    rows.push(json!({
+                        "agent_id": id,
+                        "name": record.as_ref().map(|row| row.name.clone()).unwrap_or_default(),
+                        "description": record.as_ref().and_then(|row| row.description.clone()),
+                        "status": agent.status(),
+                        "seen_at": agent.last_active().await.ok().flatten(),
+                    }));
+                }
+            }
+            Ok(Some(serde_json::to_value(rows).map_err(fail)?))
         }
         _ => unreachable!("agents only handles agent operations"),
     }
@@ -225,19 +257,23 @@ async fn history(
         } => {
             let agent = workspace.agent(&agent_id).await.map_err(fail)?;
             let history = agent.history();
-            let total = history.row_count();
-            let end = before
-                .and_then(|id| id.parse::<u128>().ok())
-                .map(|v| v as usize)
-                .unwrap_or(total);
-            let start = end.saturating_sub(limit);
-            let mut rows = Vec::new();
-            for at in start..end {
-                if let Some(record) = history.record_at(at) {
-                    rows.push(ride_std_conversation::prompt::entry(&record));
-                }
-            }
-            Ok(Some(serde_json::to_value(rows).map_err(fail)?))
+            // The same cursor the `audit` tool uses: a record id, not an
+            // index. A malformed id refuses instead of silently starting over.
+            let cursor =
+                match before {
+                    Some(id) => Some(id.parse().map_err(|_| {
+                        BusError::new("invalid_request", "before must be a record id")
+                    })?),
+                    None => None,
+                };
+            let page = history
+                .page(cursor, limit.min(u32::MAX as usize) as u32)
+                .await
+                .map_err(fail)?
+                .into_iter()
+                .map(|entry| serde_json::to_value(entry).unwrap_or_default())
+                .collect::<Vec<_>>();
+            Ok(Some(serde_json::to_value(page).map_err(fail)?))
         }
         AgentOpsRequest::ReadRecord { agent_id, id } => {
             let agent = workspace.agent(&agent_id).await.map_err(fail)?;
@@ -292,6 +328,21 @@ async fn post_and_watch(
             notification,
         } => {
             let agent = workspace.agent(&agent_id).await.map_err(fail)?;
+            let (content, extra) = if notification {
+                (content, extra)
+            } else {
+                // A non-notification is an untrusted turn from an external
+                // source: it must walk the same ingest chain as any other.
+                crate::onion::ingest_prompt(
+                    &agent_id,
+                    uuid::Uuid::new_v4().to_string(),
+                    content,
+                    extra,
+                )
+                .await
+                .map_err(fail)?
+                .ok_or_else(|| BusError::new("invalid_request", "turn refused by ingest policy"))?
+            };
             let item = InboxItem::Prompt(content);
             let id = if notification {
                 agent.notify(item, extra).await.map_err(fail)?
@@ -308,18 +359,32 @@ async fn post_and_watch(
             let agent = workspace.agent(&agent_id).await.map_err(fail)?;
             let updates = agent.watch().await.map_err(fail)?;
             crate::platform::rt::spawn(async move {
+                // Keep the runtime alive for the whole wait: dropping it here
+                // would unload the very agent whose ending we are watching.
                 let ended = wait_for_item(updates, &item_id).await;
-                let status = match ended {
+                let answer = if matches!(ended, Ok(Ending::Idle)) {
+                    last_answer(agent.history())
+                } else {
+                    None
+                };
+                let error = match &ended {
+                    Ok(Ending::Failed(message)) | Err(message) => Some(message.clone()),
+                    _ => None,
+                };
+                let status = match &ended {
                     Ok(Ending::Idle) => "idle",
                     Ok(Ending::Interrupted) => "interrupted",
                     Ok(Ending::Failed(_)) | Err(_) => "failed",
                 };
+                drop(agent);
                 let _ = emit_event(
                     &sink_channel,
                     &json!({
                         "agent_id": agent_id,
                         "item_id": item_id,
                         "status": status,
+                        "answer": answer,
+                        "error": error,
                     }),
                     &Context::new(),
                 )
@@ -329,4 +394,36 @@ async fn post_and_watch(
         }
         _ => unreachable!("post_and_watch only handles post and watch"),
     }
+}
+
+/// The answer a settled turn ended on, read backwards from the end of the
+/// conversation and stopping at the turn's own prompt or a compaction — so an
+/// earlier turn's answer is never relayed again. Moved from `sources/stdio.rs`.
+fn last_answer(history: &crate::workspace::conversation::History) -> Option<String> {
+    let mut at = history.row_count();
+    while at > 0 {
+        at -= 1;
+        let record = history.record_at(at)?;
+        match &record.prompt {
+            Prompt::Provider(prompt) if prompt.role == Role::Assistant => {
+                if record.state != State::Done {
+                    return None;
+                }
+                let text = prompt
+                    .content
+                    .iter()
+                    .filter_map(|block| match block {
+                        ContentBlock::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                return (!text.trim().is_empty()).then_some(text);
+            }
+            Prompt::Provider(prompt) if prompt.role == Role::User => return None,
+            Prompt::Compaction(_) => return None,
+            _ => {}
+        }
+    }
+    None
 }

@@ -1,0 +1,198 @@
+//! The sub-agent extension: full tool schemas and real delegation, with zero
+//! dangerous permissions. Every document/file operation goes through the
+//! core's controlled agent-ops API.
+
+mod audit;
+mod report;
+mod sub_agent;
+mod sub_agents;
+
+use ride_std_core::channels::{
+    CORE_AGENT_OPS, EXT_COMPACTION_FACTS, EXT_INSTRUCTION, EXT_TOOL_CATALOG, EXT_TOOL_EXECUTE,
+};
+use ride_std_core::frame::unwind_chain;
+use ride_std_core::types::{
+    AgentOpsRequest, AgentOpsResponse, CompactionFactsFrame, ContentBlock, InstructionFrame,
+    InstructionSection, ToolCatalogFrame,
+};
+use serde_json::{Value, json};
+
+wit_bindgen::generate!({
+    path: ["../../ride-kernel/wit", "../../ride-std/wit/wasi/clocks.wit", "wit"],
+    world: "ride:mod-subagents/subagents-guest@0.1.0",
+    generate_all,
+    generate_unused_types: true,
+    additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],
+});
+
+pub use crate::ride::kernel::types::BusError;
+ride_std_core::impl_bus_error!(BusError);
+ride_std_core::impl_refusal!(BusError);
+ride_std_core::impl_frame_chain!(
+    crate::ride::kernel::ride_network_host::Context,
+    crate::ride::kernel::ride_network_host::emit
+);
+
+pub struct SubagentsComponent;
+
+const FINISH_CHANNEL: &str = "ride-mod-subagents::finish";
+
+impl exports::ride::kernel::ride_network_guest::Guest for SubagentsComponent {
+    async fn handle(
+        channel: String,
+        ctx: &crate::ride::kernel::ride_network_host::Context,
+    ) -> Result<(), String> {
+        match channel.as_str() {
+            EXT_INSTRUCTION => instruction(ctx).await,
+            EXT_TOOL_CATALOG => catalog(ctx).await,
+            EXT_TOOL_EXECUTE => execute(ctx).await,
+            EXT_COMPACTION_FACTS => facts(ctx).await,
+            FINISH_CHANNEL => finish(ctx).await,
+            other => Err(format!("ride-mod-subagents does not listen on `{other}`")),
+        }
+    }
+}
+
+impl exports::ride::kernel::ride_module_guest::Guest for SubagentsComponent {
+    async fn init() -> Result<(), String> {
+        Ok(())
+    }
+    async fn teardown() -> Result<(), String> {
+        Ok(())
+    }
+}
+
+export!(SubagentsComponent);
+
+/// One controlled request/response over `CORE_AGENT_OPS`.
+async fn ops(request: AgentOpsRequest) -> Result<Option<Value>, String> {
+    use crate::ride::kernel::ride_network_host::{self, Context};
+    let ctx = Context::new();
+    let frame = serde_json::to_vec(&request).map_err(|err| err.to_string())?;
+    ctx.set_value("frame", frame.as_slice());
+    ride_network_host::emit(CORE_AGENT_OPS.to_string(), &ctx).await?;
+    if let Some(err) = ctx.get_value("error") {
+        return Err(String::from_utf8_lossy(&err).into_owned());
+    }
+    match ctx.get_value("response") {
+        Some(raw) => {
+            let answer: AgentOpsResponse =
+                serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+            Ok(answer.value)
+        }
+        None => Ok(None),
+    }
+}
+
+async fn profile(agent_id: &str) -> Result<Value, String> {
+    ops(AgentOpsRequest::AgentProfileGet {
+        agent_id: agent_id.to_string(),
+    })
+    .await?
+    .ok_or_else(|| "agent not found".to_string())
+}
+
+async fn instruction(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
+    unwind_chain::<InstructionFrame, _>(ctx, |frame| {
+        frame.sections.push(InstructionSection {
+            id: "subagents".into(),
+            priority: 20,
+            content: "你可以用 `sub_agent` 把任务交给独立上下文的子 agent，用 `sub_agents` 查看它们。子 agent 用 `report` 向你汇报。".into(),
+        });
+    })
+    .await
+}
+
+async fn catalog(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
+    unwind_chain::<ToolCatalogFrame, _>(ctx, |frame| {
+        frame.specs.push(sub_agent::spec());
+        frame.specs.push(sub_agents::spec());
+        frame.specs.push(audit::spec());
+        if frame.subagent {
+            frame.specs.push(report::spec());
+        }
+    })
+    .await
+}
+
+async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
+    use ride_std_core::channel::ToolExecuteFrame;
+    let raw = ctx.get_value("frame").unwrap_or_default();
+    let mut frame: ToolExecuteFrame =
+        serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+    let done = match frame.tool_name.as_str() {
+        sub_agent::NAME => {
+            let input: sub_agent::SubAgentInput = serde_json::from_str(&frame.arguments_json)
+                .map_err(|err| format!("invalid sub_agent arguments: {err}"))?;
+            sub_agent::run(&frame.agent_id, input).await
+        }
+        sub_agents::NAME => sub_agents::run(&frame.agent_id).await,
+        audit::NAME => {
+            let input: audit::AuditInput = serde_json::from_str(&frame.arguments_json)
+                .map_err(|err| format!("invalid audit arguments: {err}"))?;
+            audit::run(&frame.agent_id, input).await
+        }
+        report::NAME => {
+            if !frame.subagent {
+                Err("only a sub-agent has a task to report".into())
+            } else {
+                let input: report::ReportInput = serde_json::from_str(&frame.arguments_json)
+                    .map_err(|err| format!("invalid report arguments: {err}"))?;
+                report::run(&frame.agent_id, input).await
+            }
+        }
+        _ => return ctx.next().await,
+    };
+    match done {
+        Ok(value) => {
+            frame.content_json = serde_json::to_string(&vec![ContentBlock::Text {
+                text: serde_json::to_string(&value).map_err(|e| e.to_string())?,
+            }])
+            .map_err(|e| e.to_string())?;
+            frame.handled = true;
+        }
+        Err(err) => {
+            frame.is_error = true;
+            frame.content_json = serde_json::to_string(&vec![ContentBlock::Text { text: err }])
+                .map_err(|e| e.to_string())?;
+            frame.handled = true;
+        }
+    }
+    let bytes = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;
+    ctx.set_value("response", bytes.as_slice());
+    Ok(())
+}
+
+async fn facts(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
+    unwind_chain::<CompactionFactsFrame, _>(ctx, |frame| {
+        let agents = frame
+            .entries
+            .iter()
+            .flat_map(|prompt| prompt.tool_calls())
+            .filter(|call| call.name == "sub_agent" || call.name == "report")
+            .count();
+        if agents > 0 {
+            frame
+                .facts
+                .push(format!("本次对话委派了 {agents} 次子 agent 任务。"));
+        }
+    })
+    .await
+}
+
+/// The callback from `WatchSubAgentFinish`: turn it into a report line to the
+/// top-level owner, exactly as the old `spawn_report_on_finish` did.
+async fn finish(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
+    let raw = ctx.get_value("frame").unwrap_or_default();
+    let event: Value = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+    let child = event.get("agent_id").and_then(Value::as_str).unwrap_or("");
+    let status = event
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("failed");
+    let answer = event.get("answer").and_then(Value::as_str);
+    let error = event.get("error").and_then(Value::as_str);
+    report::post_finish(child, status, answer, error).await?;
+    let _ = json!({});
+    Ok(())
+}

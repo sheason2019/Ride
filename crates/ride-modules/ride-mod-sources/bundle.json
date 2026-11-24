@@ -1,0 +1,26 @@
+{
+  "name": "ride-mod-sources",
+  "version": "0.1.0",
+  "protocol": "0.1.0",
+  "essential": false,
+  "permissions": {
+    "dangerous": ["host_exec"]
+  },
+  "modules": [
+    {
+      "name": "ride-mod-sources",
+      "target": "kernel",
+      "wasm": "ride_mod_sources.wasm",
+      "phase": "extension",
+      "accepts": [],
+      "emits": ["ride:kernel/ride-network-host@0.1.0"],
+      "listens": [
+        "ride-std::ext::tool-catalog",
+        "ride-std::ext::tool-execute",
+        "ride-std::ext::config-validate",
+        "ride-std::ext::instruction",
+        "ride-mod-sources::reply-ready"
+      ]
+    }
+  ]
+}

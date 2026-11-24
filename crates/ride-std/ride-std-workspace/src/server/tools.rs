@@ -4,9 +4,7 @@
 //! on the tool-catalog onion.
 
 use crate::workspace::Ride;
-use crate::workspace::tools::{
-    Caller, Offered, attach::Attach, media::Media, reload::Reload, sources::Sources,
-};
+use crate::workspace::tools::{Caller, Offered, attach::Attach, media::Media, reload::Reload};
 use std::sync::{Arc, Weak};
 
 /// What an agent of `workspace` is offered by the daemon: the workspace's
@@ -21,10 +19,6 @@ pub(crate) fn offered(ride: Weak<Ride>) -> Offered {
                 updates.clone(),
             ));
         }
-        tools.push(crate::workspace::tools::in_place(
-            Box::new(Sources::new(ride.clone(), !caller.subagent)),
-            updates.clone(),
-        ));
         tools.push(crate::workspace::tools::in_place(
             Box::new(Media::new(
                 ride.clone(),

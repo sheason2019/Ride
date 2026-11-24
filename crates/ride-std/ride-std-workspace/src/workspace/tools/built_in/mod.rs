@@ -1,33 +1,9 @@
-//! The built-in tools: the agent's own self and its history, handing work to
-//! sub-agents, and reporting back from one.
+//! No tool is built into the workspace any more: persona lives in
+//! `ride-mod-persona`, the sub-agent tools in `ride-mod-subagents`.
 
-mod audit;
-mod report;
-mod sub_agent;
-mod sub_agents;
-
-pub(crate) use sub_agent::spawn_report_on_finish;
-
-use super::Context;
 use crate::workspace::tools::Tool;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-use std::sync::Arc;
 
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
-pub struct NoInput {}
-
-/// The built-in tools, made for the caller `context` names. The persona tool
-/// now lives in the optional `ride-mod-persona` bundle.
-pub(super) fn tools(context: Context) -> Vec<Box<dyn Tool>> {
-    let context = Arc::new(context);
-    let mut tools: Vec<Box<dyn Tool>> = vec![
-        Box::new(sub_agent::SubAgent(context.clone())),
-        Box::new(sub_agents::SubAgents(context.clone())),
-        Box::new(audit::Audit(context.clone())),
-    ];
-    if context.subagent {
-        tools.push(Box::new(report::Report(context.clone())));
-    }
-    tools
+/// Optional bundles contribute every tool on the catalog chain.
+pub(super) fn tools() -> Vec<Box<dyn Tool>> {
+    Vec::new()
 }

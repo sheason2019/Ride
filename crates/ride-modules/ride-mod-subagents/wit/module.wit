@@ -1,0 +1,11 @@
+package ride:mod-subagents@0.1.0;
+
+/// Sub-agent delegation, listing, audit and reports. Zero dangerous
+/// permissions: every operation goes through `CORE_AGENT_OPS`.
+world subagents-guest {
+    import ride:kernel/types@0.1.0;
+    import ride:kernel/ride-network-host@0.1.0;
+    import wasi:clocks/monotonic-clock@0.3.0;
+    export ride:kernel/ride-network-guest@0.1.0;
+    export ride:kernel/ride-module-guest@0.1.0;
+}

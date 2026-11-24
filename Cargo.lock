@@ -3833,6 +3833,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "ride-mod-sources"
+version = "0.1.0"
+dependencies = [
+ "async-stream",
+ "chrono",
+ "futures",
+ "ride-std-core",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+ "wit-bindgen 0.63.0",
+]
+
+[[package]]
+name = "ride-mod-subagents"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "ride-std-core",
+ "schemars",
+ "serde",
+ "serde_json",
+ "uuid",
+ "wit-bindgen 0.63.0",
+]
+
+[[package]]
 name = "ride-ratatui"
 version = "0.1.0"
 dependencies = [

@@ -250,7 +250,6 @@ impl AgentRuntime {
                     &events,
                     &cancel_recovery,
                     recovery,
-                    Boot::owner_of(&row, ride.clone()),
                 );
             }
         }
@@ -840,14 +839,6 @@ impl Boot {
         }
     }
 
-    /// The ride, its parent, and its own name, for a sub-agent: the three
-    /// things a report on a recovered task needs. A person's own agent has
-    /// nobody to report to.
-    fn owner_of(row: &agents::Model, ride: Weak<Ride>) -> Option<(Weak<Ride>, String, String)> {
-        let parent = row.parent_id.clone()?;
-        Some((ride, parent, row.name.clone()))
-    }
-
     /// Why a run is not resumed, when the breaker is what stopped it.
     fn breaker_message() -> Option<String> {
         Some(format!(
@@ -880,12 +871,10 @@ fn resume(
     events: &broadcast::Sender<AgentRuntimeEvent>,
     cancel: &Arc<std::sync::atomic::AtomicBool>,
     recovery: RecoveryAction,
-    owner: Option<(Weak<Ride>, String, String)>,
 ) {
     let history = history.clone();
     let events = events.clone();
     let cancel = cancel.clone();
-    let updates = events.subscribe();
     crate::platform::rt::spawn(async move {
         crate::platform::rt::sleep(std::time::Duration::from_millis(recovery_delay_ms())).await;
         if cancel.load(std::sync::atomic::Ordering::Acquire)
@@ -909,7 +898,6 @@ fn resume(
                 return;
             }
         }
-        let id = item.to_string();
         // Drive the recovered turn on this session.
         drive::spawn_drive(
             session.clone(),
@@ -917,16 +905,5 @@ fn resume(
             events.clone(),
             configure.id.clone(),
         );
-        if let Some((ride, owner, name)) = owner {
-            crate::workspace::tools::built_in::spawn_report_on_finish(
-                ride,
-                owner,
-                name,
-                "recovered".to_string(),
-                updates,
-                id,
-                None,
-            );
-        }
     });
 }
