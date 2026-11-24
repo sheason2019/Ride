@@ -6,7 +6,49 @@
 //! reaches back into a document or a filesystem.
 
 use ride_std_core::engine::{Entry, PlaceImage, ResolveImage, render};
-use ride_std_core::types::{ContentBlock, ImageSource, Prompt, Role};
+use ride_std_core::types::{ContentBlock, Extra, ImageSource, Prompt, Role};
+use serde_json::json;
+
+/// The time a prompt crossed the wire, in the one format every side reads.
+pub(crate) fn now_rfc3339() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+/// The daemon's fallback for a prompt that arrived without a source or a
+/// time. Existing values are never overwritten — an extension that knows who
+/// sent the message has already said so.
+pub(crate) fn normalize_ingest_extra(extra: &mut Extra, time: String) {
+    extra
+        .entry("source".into())
+        .or_insert_with(|| json!("unknown"));
+    extra
+        .entry("time".into())
+        .or_insert_with(|| serde_json::Value::String(time));
+}
+
+/// Render each prompt's `extra` as the first block the model reads, then clear
+/// it so no second pass can render it twice. System prompts carry no
+/// conversational metadata. Returns whether anything was rendered.
+fn render_info_lines(prompts: &mut [Prompt]) -> bool {
+    let mut rendered = false;
+    for prompt in prompts.iter_mut() {
+        if prompt.role == Role::System || prompt.extra.is_empty() {
+            continue;
+        }
+        let Ok(json_text) = serde_json::to_string(&prompt.extra) else {
+            continue;
+        };
+        prompt.content.insert(
+            0,
+            ContentBlock::Text {
+                text: format!("#[info({json_text})]"),
+            },
+        );
+        prompt.extra.clear();
+        rendered = true;
+    }
+    rendered
+}
 
 /// Render a conversation into the prompts a turn runs on: the system prompt
 /// leads, each history row is rendered the workspace's way, then images are
@@ -31,6 +73,10 @@ pub(crate) async fn prepare_prompts(
             out.push(prompt);
         }
     }
+    // One pass, here, for the sender line every extension may have contributed
+    // to `extra`. Rendering at the provider's channel used to let a second
+    // listener render the same table twice; preparing the turn owns it now.
+    render_info_lines(&mut out);
     for prompt in &mut out {
         normalize_content(&mut prompt.content, resolve, place).await;
     }
@@ -105,4 +151,72 @@ async fn note_of(place: &PlaceImage, source: ImageSource) -> ContentBlock {
         ),
     };
     ContentBlock::Text { text }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn prompt(role: Role, extra: Extra) -> Prompt {
+        Prompt {
+            role,
+            content: vec![ContentBlock::Text {
+                text: "hello".into(),
+            }],
+            extra,
+        }
+    }
+
+    #[test]
+    fn render_info_lines_prepends_deterministic_json_and_clears_extra() {
+        let extra: Extra = [
+            ("source".to_string(), json!("user")),
+            ("time".to_string(), json!("2026-01-01T00:00:00Z")),
+        ]
+        .into_iter()
+        .collect();
+        let mut prompts = vec![prompt(Role::User, extra)];
+        assert!(render_info_lines(&mut prompts));
+        let first = match &prompts[0].content.first() {
+            Some(ContentBlock::Text { text }) => text.clone(),
+            other => panic!("expected an info text block, got {other:?}"),
+        };
+        assert_eq!(
+            first,
+            r#"#[info({"source":"user","time":"2026-01-01T00:00:00Z"})]"#
+        );
+        assert!(prompts[0].extra.is_empty());
+        assert!(
+            !render_info_lines(&mut prompts),
+            "a second pass renders nothing"
+        );
+    }
+
+    #[test]
+    fn render_info_lines_skips_system_and_empty_extra() {
+        let mut prompts = vec![
+            prompt(
+                Role::System,
+                [("source".into(), json!("user"))].into_iter().collect(),
+            ),
+            prompt(Role::User, Extra::new()),
+        ];
+        assert!(!render_info_lines(&mut prompts));
+        assert_eq!(prompts[0].content.len(), 1);
+        assert_eq!(prompts[1].content.len(), 1);
+    }
+
+    #[test]
+    fn normalize_ingest_extra_fills_only_missing_keys() {
+        let mut extra = Extra::new();
+        normalize_ingest_extra(&mut extra, "now".into());
+        assert_eq!(extra["source"], json!("unknown"));
+        assert_eq!(extra["time"], json!("now"));
+
+        let mut kept: Extra = [("source".to_string(), json!("lark:Alice"))]
+            .into_iter()
+            .collect();
+        normalize_ingest_extra(&mut kept, "now".into());
+        assert_eq!(kept["source"], json!("lark:Alice"));
+    }
 }

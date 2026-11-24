@@ -25,6 +25,11 @@ pub(crate) struct RuntimeHost {
     pub(crate) context: super::LiveContext,
     /// Usage of the current in-flight turn, not yet in history.
     pub(crate) writing: super::LiveContext,
+    /// call id -> the history record a tool's `ToolStart` opened. A `ToolDone`
+    /// rewrites that exact record rather than whatever happens to be last:
+    /// several tools can be in flight at once now that a model's calls run
+    /// concurrently.
+    pub(crate) tool_entries: std::sync::Arc<Mutex<std::collections::HashMap<String, Uuid>>>,
 }
 
 impl RuntimeHost {
@@ -128,15 +133,42 @@ impl RuntimeHost {
                 let mut entry = Entry::new(Body::Provider(Prompt::tool_results(vec![result])));
                 entry.state = State::Writing;
                 let _ = self.history.insert(prompt::record(&entry, after)).await;
+                self.tool_entries
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(call.id.clone(), entry.id);
                 let _ = self.changes.send(self.agent_id.clone());
             }
             AgentRunEvent::ToolDone { result, .. } => {
-                let Some(mut head) = self.head_entry() else {
+                let id = self
+                    .tool_entries
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&result.tool_use_id);
+                let Some(id) = id else {
                     return;
                 };
-                head.body = Body::Provider(Prompt::tool_results(vec![result.clone()]));
-                head.state = State::Done;
-                let _ = self.history.rewrite(prompt::record(&head, None)).await;
+                let Some(mut entry) = self
+                    .history
+                    .record_by_id(id)
+                    .map(|record| prompt::entry(&record))
+                else {
+                    return;
+                };
+                let mut result = result.clone();
+                // An external module can hand back inline image bytes. Resolve
+                // or replace them before they ever enter the shared document.
+                if let Some(images) = crate::onion::agent_images(&self.agent_id) {
+                    super::media::normalize_content(
+                        &mut result.content,
+                        Some(&images.resolve),
+                        images.place.as_ref(),
+                    )
+                    .await;
+                }
+                entry.body = Body::Provider(Prompt::tool_results(vec![result]));
+                entry.state = State::Done;
+                let _ = self.history.rewrite(prompt::record(&entry, None)).await;
                 let _ = self.changes.send(self.agent_id.clone());
             }
         }
@@ -144,12 +176,6 @@ impl RuntimeHost {
 
     fn head_id(&self) -> Option<Uuid> {
         self.history.last_id()
-    }
-
-    fn head_entry(&self) -> Option<Entry> {
-        let at = self.history.row_count().checked_sub(1)?;
-        let record = self.history.record_at(at)?;
-        Some(ride_std_conversation::prompt::entry(&record))
     }
 
     /// Forget the last counted context: after a compaction the conversation

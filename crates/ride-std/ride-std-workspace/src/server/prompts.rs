@@ -7,6 +7,7 @@
 //! From there both ends subscribe to their own document and send what they
 //! wrote.
 
+use crate::BusError;
 use crate::platform::wire::{decode_bytes as decode, decode_vv, encode_bytes as encode, encode_vv};
 use crate::server::response::ServeError;
 use crate::workspace::Ride;
@@ -156,7 +157,7 @@ async fn take_in(
         ),
     };
     let crate::workspace::InboxItem::Prompt(content) = content;
-    let (content, extra) =
+    let (mut content, mut extra) =
         match crate::onion::ingest_prompt(agent_id, id.clone(), content, entry.extra.clone()).await
         {
             Ok(Some(kept)) => kept,
@@ -169,6 +170,34 @@ async fn take_in(
                 return false;
             }
         };
+    // Extensions that know where a message came from may enrich its metadata
+    // before the workspace supplies its own fallbacks. The chain is optional:
+    // with no extension mounted, the caller's value stands unchanged.
+    let frame = serde_json::json!({
+        "agent_id": agent_id,
+        "entry_id": id,
+        "content_json": serde_json::to_string(&content).unwrap_or_else(|_| "[]".into()),
+        "extra_json": serde_json::to_string(&extra).unwrap_or_else(|_| "{}".into()),
+    });
+    let chain = crate::ride::kernel::ride_network_host::Context::new();
+    if let Ok(answer) = ride_std_core::frame::emit_optional_slice::<serde_json::Value, BusError>(
+        ride_std_core::channels::EXT_PROMPT_INGEST,
+        &frame,
+        &chain,
+    )
+    .await
+    {
+        if let Some(raw) = answer["extra_json"].as_str() {
+            extra = serde_json::from_str(raw).unwrap_or(extra);
+        }
+        if let Some(raw) = answer["content_json"].as_str() {
+            content = serde_json::from_str(raw).unwrap_or(content);
+        }
+    }
+    crate::workspace::conversation::media::normalize_ingest_extra(
+        &mut extra,
+        crate::workspace::conversation::media::now_rfc3339(),
+    );
     let taken = if entry.notification {
         agent
             .notify(crate::workspace::InboxItem::Prompt(content), extra)

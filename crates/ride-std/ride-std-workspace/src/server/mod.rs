@@ -351,6 +351,23 @@ async fn dispatch_http(req: &HttpRequest) -> ServerResponse {
 
     let path = req.path.as_str();
     let method = req.method.as_str();
+
+    // `/api/ext/<module>/<rest>` belongs to an optional bundle. The core does
+    // not know which modules are mounted: it offers the request on the
+    // extension channel and returns a 404 when nobody claims it.
+    if let Some(rest) = path.strip_prefix("/api/ext/") {
+        let (module, route) = rest.split_once('/').unwrap_or((rest, ""));
+        let response = crate::ext_host::ext_http(&ride_std_core::types::ExtHttpRequest {
+            module: percent_decode(module),
+            method: method.to_string(),
+            path: format!("/{route}"),
+            query: std::collections::BTreeMap::new(),
+            body: body.clone(),
+        })
+        .await;
+        return ServerResponse::bytes(response.status, "application/octet-stream", response.body);
+    }
+
     let ws = &state.workspace;
 
     let result: Result<ServerResponse, ServeError> = match (method, path) {
@@ -445,6 +462,13 @@ fn decode_media_path(path: &str) -> String {
 /// to bring — a conversation's missed ops, a listing's full snapshot —
 /// arrive again.
 pub(crate) async fn take_frame(channel: &str, peer: &str, text: String) {
+    if channel == crate::network::LINK_ERROR {
+        // A refused dial already failed the request that caused it on the
+        // session's own channel. Treating this as a stream frame would open a
+        // `PeerStream` for a channel nobody serves, so record it and stop.
+        eprintln!("warning: link {peer} refused a write: {text}");
+        return;
+    }
     if channel == crate::network::LINK_GONE {
         // Taking the entries ends the streams; the tasks serving them are
         // aborted outside the lock, since a task that wakes on its own abort

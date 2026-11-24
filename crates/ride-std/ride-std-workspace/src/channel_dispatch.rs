@@ -73,6 +73,18 @@ pub async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String> {
             crate::workspace::conversation::journal::fold_agent_event(request.as_slice()).await;
             return Ok(());
         }
+        // Controlled host APIs for optional bundles. The core stays the only
+        // holder of the document and the config file; a bundle asks, it does
+        // not reach in.
+        ride_std_core::channels::CORE_EXT_STATE => {
+            call(request, crate::ext_host::ext_state).await.map(Some)
+        }
+        ride_std_core::channels::CORE_EXT_CONFIG => {
+            call(request, crate::ext_host::ext_config).await.map(Some)
+        }
+        ride_std_core::channels::CORE_AGENT_OPS => {
+            call(request, crate::ext_host::agent_ops).await.map(Some)
+        }
         other => {
             refuse(
                 ctx,
@@ -98,7 +110,9 @@ pub async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String> {
 /// the network channels `models`/`agents`/`rpc`/... that still route through
 /// `network::handle`).
 pub fn is_slice(name: &str) -> bool {
-    name.starts_with("ride-std::core::") || name.starts_with("ride-std::workspace::")
+    name.starts_with("ride-std::core::")
+        || name.starts_with("ride-std::workspace::")
+        || name.starts_with("ride-std::ext::")
 }
 
 /// Write a refusal onto the chain: the whole `BusError`, so the code, the

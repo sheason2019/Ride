@@ -19,6 +19,7 @@
 //!   the streams the daemon serves.
 
 pub mod channel_dispatch;
+pub mod ext_host;
 pub mod lifecycle;
 pub mod network;
 pub mod onion;

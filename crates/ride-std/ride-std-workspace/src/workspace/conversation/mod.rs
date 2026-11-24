@@ -195,6 +195,7 @@ impl AgentRuntime {
             status: status.clone(),
             context: context.clone(),
             writing: writing.clone(),
+            tool_entries: std::sync::Arc::new(Mutex::new(std::collections::HashMap::new())),
         };
         let configure = Configure {
             id: id.to_string(),

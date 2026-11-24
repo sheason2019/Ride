@@ -38,6 +38,52 @@ fn active_tools(agent_id: &str) -> Option<Arc<ActiveAgentTools>> {
         .cloned()
 }
 
+/// A core tool schema as the WIT record the catalog chain carries. Both
+/// directions of the display metadata live here so no caller guesses a verb.
+fn wit_spec(spec: &ride_std_core::types::ToolSpec) -> crate::ride::std::context::ToolSpec {
+    use crate::ride::std::context::{ToolDisplayMeta, ToolDisplayStyle};
+    use ride_std_core::types::ToolDisplayStyle as CoreStyle;
+    crate::ride::std::context::ToolSpec {
+        name: spec.name.to_string(),
+        description: spec.description.to_string(),
+        input_schema_json: serde_json::to_string(&spec.input_schema)
+            .unwrap_or_else(|_| "{}".into()),
+        display: spec.display.as_ref().map(|meta| ToolDisplayMeta {
+            verb: meta.verb.clone(),
+            style: match meta.style {
+                CoreStyle::Code => ToolDisplayStyle::Code,
+                CoreStyle::Prose => ToolDisplayStyle::Prose,
+                CoreStyle::Path => ToolDisplayStyle::Path,
+            },
+            tail_preview: meta.tail_preview,
+            summary_key: meta.summary_key.clone(),
+            location_key: meta.location_key.clone(),
+        }),
+    }
+}
+
+fn core_spec(spec: &crate::ride::std::context::ToolSpec) -> ride_std_core::types::ToolSpec {
+    use crate::ride::std::context::ToolDisplayStyle as WitStyle;
+    use ride_std_core::types::{ToolDisplayMeta, ToolDisplayStyle};
+    ride_std_core::types::ToolSpec {
+        name: spec.name.clone().into(),
+        description: spec.description.clone().into(),
+        input_schema: serde_json::from_str(&spec.input_schema_json)
+            .unwrap_or(schemars::schema::Schema::Bool(true)),
+        display: spec.display.as_ref().map(|meta| ToolDisplayMeta {
+            verb: meta.verb.clone(),
+            style: match meta.style {
+                WitStyle::Code => ToolDisplayStyle::Code,
+                WitStyle::Prose => ToolDisplayStyle::Prose,
+                WitStyle::Path => ToolDisplayStyle::Path,
+            },
+            tail_preview: meta.tail_preview,
+            summary_key: meta.summary_key.clone(),
+            location_key: meta.location_key.clone(),
+        }),
+    }
+}
+
 pub async fn core_prompt_ingest(ctx: PromptIngestContext) -> Result<PromptIngestContext, BusError> {
     Ok(ctx)
 }
@@ -57,37 +103,44 @@ pub async fn core_tool_catalog(
     // listener ahead of it — an intercept plugin, a test's own — may already
     // have written specs into the context. Overwriting would delete them, and
     // the deletion would be indistinguishable from a tool that never existed.
-    ctx.specs.extend(tools.iter().map(|tool| {
-        let spec = tool.spec();
-        crate::ride::std::context::ToolSpec {
-            name: spec.name.to_string(),
-            description: spec.description.to_string(),
-            input_schema_json: serde_json::to_string(&spec.input_schema)
-                .unwrap_or_else(|_| "{}".into()),
-            display: spec.display.as_ref().map(|meta| {
-                use crate::ride::std::context::{ToolDisplayMeta, ToolDisplayStyle};
-                use ride_std_core::types::ToolDisplayStyle as CoreStyle;
-                ToolDisplayMeta {
-                    verb: meta.verb.clone(),
-                    style: match meta.style {
-                        CoreStyle::Code => ToolDisplayStyle::Code,
-                        CoreStyle::Prose => ToolDisplayStyle::Prose,
-                        CoreStyle::Path => ToolDisplayStyle::Path,
-                    },
-                    tail_preview: meta.tail_preview,
-                    summary_key: meta.summary_key.clone(),
-                    location_key: meta.location_key.clone(),
-                }
-            }),
-        }
-    }));
+    ctx.specs
+        .extend(tools.iter().map(|tool| wit_spec(&tool.spec())));
+    drop(tools);
+    // Every optional bundle gets to add or refine a tool before the catalog
+    // leaves this listener. The seed is the tools just collected, so an
+    // extension enriches the catalog rather than replacing it.
+    let extended = crate::ext_host::extend_catalog(ctx.specs.iter().map(core_spec).collect()).await;
+    ctx.specs = extended.iter().map(wit_spec).collect();
     Ok(ctx)
 }
 
 pub async fn core_tool_execute(
     mut ctx: ToolExecuteContext,
 ) -> Result<ToolExecuteContext, BusError> {
-    let (content_json, is_error) = tool_execute(&ctx).await;
+    // Extensions see the call before this instance's own tools do. One that
+    // handles it writes `handled`, and the chain tail must not then run a tool
+    // it does not own just to overwrite the extension's result.
+    let frame = ride_std_core::channel::ToolExecuteFrame {
+        state: ctx.state.clone(),
+        agent_id: ctx.agent_id.clone(),
+        call_id: ctx.call_id.clone(),
+        tool_name: ctx.tool_name.clone(),
+        arguments_json: ctx.arguments_json.clone(),
+        content_json: ctx.content_json.clone(),
+        is_error: ctx.is_error,
+        vision: ctx.vision,
+        subagent: ctx.subagent,
+        output_sink: ctx.output_sink.clone(),
+        handled: false,
+        display: None,
+    };
+    let extended = crate::ext_host::extend_tool_execute(&frame).await?;
+    let (content_json, is_error) = if extended.handled {
+        (extended.content_json, extended.is_error)
+    } else {
+        tool_execute(&ctx).await
+    };
+    ctx.handled = extended.handled;
     // A tool may answer with an image. Resolve it — or replace it with the
     // note a model that cannot see reads — here, where the files and the
     // model's vision are known, before the content joins the conversation.
@@ -229,6 +282,12 @@ pub(crate) async fn instruction_listener(
     ctx: &crate::ride::kernel::ride_network_host::Context,
 ) -> Result<(), String> {
     use ride_std_core::channel::MakeInstructionFrame;
+    let (agent_id, subagent) = payload::<MakeInstructionFrame>(ctx)
+        .map(|frame| (frame.agent_id, frame.subagent))
+        .unwrap_or_default();
+    // Gather extension sections before the unwind: the closure that applies
+    // the workspace's own paragraphs cannot await the optional chain.
+    let contributed = crate::ext_host::instruction_sections(&agent_id, subagent).await;
     ride_std_core::frame::unwind_chain(ctx, |frame: &mut MakeInstructionFrame| {
         frame
             .instructions
@@ -239,6 +298,9 @@ pub(crate) async fn instruction_listener(
         frame
             .instructions
             .push(crate::workspace::conversation::prompts::WORKSPACE_MEDIA.to_string());
+        for section in contributed {
+            frame.instructions.push(section.content);
+        }
     })
     .await
 }
@@ -272,6 +334,16 @@ pub(crate) fn register_agent_history(agent_id: &str, history: History) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(agent_id.to_string(), history);
+}
+
+/// The history a controlled extension API will read or write, when this
+/// instance serves that agent.
+pub(crate) fn agent_history(agent_id: &str) -> Option<History> {
+    AGENT_HISTORIES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(agent_id)
+        .cloned()
 }
 
 /// The listener behind `ride-std::workspace::tool-output`: one streamed
@@ -375,4 +447,12 @@ pub(crate) fn drop_agent_images(agent_id: &str) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(agent_id);
+}
+
+pub(crate) fn agent_images(agent_id: &str) -> Option<AgentImages> {
+    AGENT_IMAGES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(agent_id)
+        .cloned()
 }

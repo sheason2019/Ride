@@ -1,20 +1,16 @@
-//! The `info line` pipeline, moved off hardcoded sender enums and onto an
-//! ordered extra table that travels with every prompt. Three channels, one
-//! file: client-side enrichment (`prompt-extra`), daemon-side normalisation
-//! (`prompt-ingest`) and provider-bound rendering (`provider::stream`). The
-//! system-prompt segment that teaches the model to read `#[info(...)]` lives
-//! here too, appended to the instruction onion by the machine module.
+//! Client-side enrichment of a prompt's `extra` table. The daemon's
+//! normalisation and the provider-bound `#[info(...)]` rendering live in the
+//! workspace now: those are session concerns, and running them here as well
+//! rendered the same table twice.
 
 use ride_std_core::channel::PromptExtraFrame;
 use ride_std_core::identity;
-use ride_std_core::types::{ContentBlock, Extra, Prompt, Role};
+use ride_std_core::types::Extra;
 use serde_json::{Value, json};
 
 use crate::ride::kernel::ride_network_host::Context;
 
 pub(crate) const PROMPT_EXTRA: &str = "ride-std::core::prompt-extra";
-pub(crate) const PROMPT_INGEST: &str = "ride-std::core::prompt-ingest";
-pub(crate) const PROVIDER_STREAM: &str = "ride-std::provider::stream";
 
 pub(crate) const INFO_LINE_PROMPT: &str = r##"消息可能以 `#[info({"source":"…","machine":"…","time":"…",…})]` 元数据开头（回复时不要复述它）：
 - `source`：谁发的——`user`、`agent:<名字>`、`<渠道>:<发送者>` 或 `unknown`。
@@ -54,41 +50,6 @@ fn inject_client_extra(extra: &mut Extra, machine: String, time: String) {
         .or_insert_with(|| Value::String(time));
 }
 
-/// The daemon's fallback for a prompt that crossed the wire without a source
-/// or a time. Existing values are never overwritten.
-fn normalize_ingest_extra(extra: &mut Extra, time: String) {
-    extra
-        .entry("source".into())
-        .or_insert_with(|| json!("unknown"));
-    extra
-        .entry("time".into())
-        .or_insert_with(|| Value::String(time));
-}
-
-/// Render each prompt's extra as the first content block the model reads, then
-/// clear it so a second pass cannot render it twice. Returns whether any
-/// prompt was rendered — a request whose prompts carry no extra is not
-/// written back at all. System prompts carry no conversational metadata, and
-/// an empty table renders nothing.
-fn render_info_lines(prompts: &mut [Prompt]) -> bool {
-    let mut rendered = false;
-    for prompt in prompts.iter_mut() {
-        if prompt.role == Role::System || prompt.extra.is_empty() {
-            continue;
-        }
-        let Ok(json_text) = serde_json::to_string(&prompt.extra) else {
-            continue;
-        };
-        let block = ContentBlock::Text {
-            text: format!("#[info({json_text})]"),
-        };
-        prompt.content.insert(0, block);
-        prompt.extra.clear();
-        rendered = true;
-    }
-    rendered
-}
-
 /// Client side: enrich an inbox entry's extra with the machine and time the
 /// client alone knows, in place on the onion answer.
 pub(crate) async fn prompt_extra(ctx: &Context) -> Result<(), String> {
@@ -98,103 +59,9 @@ pub(crate) async fn prompt_extra(ctx: &Context) -> Result<(), String> {
     .await
 }
 
-/// Daemon side: normalise the extra a prompt arrived with (source, time) and
-/// hand it on. The workspace listener after this one writes the answer.
-pub(crate) async fn prompt_ingest(ctx: &Context) -> Result<(), String> {
-    let mut record: Value = serde_json::from_slice(&ctx.get_value("frame").unwrap_or_default())
-        .map_err(|err| err.to_string())?;
-    let mut extra: Extra = record["extra_json"]
-        .as_str()
-        .and_then(|raw| serde_json::from_str(raw).ok())
-        .unwrap_or_default();
-    normalize_ingest_extra(&mut extra, now_rfc3339());
-    record["extra_json"] =
-        Value::String(serde_json::to_string(&extra).unwrap_or_else(|_| "{}".into()));
-    ctx.set_value(
-        "frame",
-        serde_json::to_vec(&record)
-            .map_err(|err| err.to_string())?
-            .as_slice(),
-    );
-    ctx.next().await
-}
-
-/// Provider-bound: turn each prompt's extra into an `#[info(...)]` block just
-/// before the provider streams, then hand on. The provider listener after this
-/// one writes the response and the stream.
-pub(crate) async fn provider_stream(ctx: &Context) -> Result<(), String> {
-    let mut request: ride_std_core::channel::ProviderStreamRequest =
-        serde_json::from_slice(&ctx.get_value("frame").unwrap_or_default())
-            .map_err(|err| err.to_string())?;
-    // Only a request whose metadata was rendered is written back: a turn
-    // that carries none would otherwise re-serialize the whole conversation
-    // to hand on the frame it was given.
-    if render_info_lines(&mut request.prompts) {
-        ctx.set_value(
-            "frame",
-            serde_json::to_vec(&request)
-                .map_err(|err| err.to_string())?
-                .as_slice(),
-        );
-    }
-    ctx.next().await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn prompt(role: Role, extra: Extra) -> Prompt {
-        Prompt {
-            role,
-            content: vec![ContentBlock::Text {
-                text: "hello".into(),
-            }],
-            extra,
-        }
-    }
-
-    #[test]
-    fn render_info_lines_prepends_deterministic_json_and_clears_extra() {
-        let extra: Extra = [
-            ("source".to_string(), json!("user")),
-            ("time".to_string(), json!("2026-01-01T00:00:00Z")),
-        ]
-        .into_iter()
-        .collect();
-        let mut prompts = vec![prompt(Role::User, extra)];
-        assert!(render_info_lines(&mut prompts), "the extra was rendered");
-        let first = match &prompts[0].content.first() {
-            Some(ContentBlock::Text { text }) => text.clone(),
-            other => panic!("expected an info text block, got {other:?}"),
-        };
-        // BTreeMap order: "source" then "time".
-        assert_eq!(
-            first,
-            r#"#[info({"source":"user","time":"2026-01-01T00:00:00Z"})]"#
-        );
-        assert!(prompts[0].extra.is_empty());
-        // Idempotent: a second pass inserts nothing new.
-        assert!(!render_info_lines(&mut prompts), "nothing left to render");
-        assert_eq!(prompts[0].content.len(), 2);
-    }
-
-    #[test]
-    fn render_info_lines_skips_system_and_empty_extra() {
-        let mut prompts = vec![
-            prompt(
-                Role::System,
-                [("source".into(), json!("user"))].into_iter().collect(),
-            ),
-            prompt(Role::User, Extra::new()),
-        ];
-        assert!(
-            !render_info_lines(&mut prompts),
-            "a system prompt and an empty table render nothing"
-        );
-        assert_eq!(prompts[0].content.len(), 1);
-        assert_eq!(prompts[1].content.len(), 1);
-    }
 
     #[test]
     fn inject_client_extra_preserves_existing_keys() {
@@ -209,19 +76,5 @@ mod tests {
         assert_eq!(extra["source"], json!("agent:worker"));
         assert_eq!(extra["machine"], json!("mine"));
         assert_eq!(extra["time"], json!("then"));
-    }
-
-    #[test]
-    fn normalize_ingest_extra_fills_unknown_and_time() {
-        let mut extra = Extra::new();
-        normalize_ingest_extra(&mut extra, "now".into());
-        assert_eq!(extra["source"], json!("unknown"));
-        assert_eq!(extra["time"], json!("now"));
-
-        let mut kept: Extra = [("source".to_string(), json!("lark:Alice"))]
-            .into_iter()
-            .collect();
-        normalize_ingest_extra(&mut kept, "now".into());
-        assert_eq!(kept["source"], json!("lark:Alice"));
     }
 }

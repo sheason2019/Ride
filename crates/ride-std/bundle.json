@@ -30,9 +30,7 @@
         "ride-std::machine::deliver-result",
         "dispatch",
         "link-gone",
-        "ride-std::core::make-instruction",
-        "ride-std::core::prompt-ingest",
-        "ride-std::provider::stream"
+        "ride-std::core::make-instruction"
       ]
     },
     {

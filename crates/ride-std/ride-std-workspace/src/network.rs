@@ -11,6 +11,10 @@ use ride_std_core::frame::{arrived, emit_via};
 /// The channel the host announces a dropped link on: `peer` names who left.
 /// The goodbye a stream's goodbye-keeping handlers read.
 pub(crate) const LINK_GONE: &str = "link-gone";
+/// A dial the transport refused. It is a refusal for a write, not a stream
+/// frame: the session already heard it on its own channel, so this only needs
+/// to be logged and ignored rather than opening a `PeerStream` that 404s.
+pub(crate) const LINK_ERROR: &str = "link-error";
 
 /// Write a frame to `to`, or to every live link when it is none, and answer
 /// whether it reached a wire: a peer that is gone says `false`, which is how

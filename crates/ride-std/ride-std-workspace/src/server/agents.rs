@@ -142,7 +142,7 @@ pub(crate) async fn handle_put_config(
     body: &[u8],
 ) -> Result<ServerResponse, ServeError> {
     let config: RideConfig = ServeError::parse_json(body)?;
-    validate_config(&config)?;
+    validate_config(&config).await?;
     crate::platform::config::save_config(&config)
         .await
         .map_err(ServeError::InvalidRequest)?;
@@ -160,7 +160,7 @@ pub(crate) async fn handle_patch_config(
     let patch: RideConfigPatch = ServeError::parse_json(body)?;
     let mut config = (*workspace.settings.config()).clone();
     patch.apply(&mut config);
-    validate_config(&config)?;
+    validate_config(&config).await?;
     crate::platform::config::save_config(&config)
         .await
         .map_err(ServeError::InvalidRequest)?;
@@ -171,9 +171,20 @@ pub(crate) async fn handle_patch_config(
     ))
 }
 
-fn validate_config(config: &RideConfig) -> Result<(), ServeError> {
-    match config.issues().first() {
-        Some(issue) => Err(ServeError::InvalidRequest(issue.message())),
+async fn validate_config(config: &RideConfig) -> Result<(), ServeError> {
+    if let Some(issue) = config.issues().first() {
+        return Err(ServeError::InvalidRequest(issue.message()));
+    }
+    // Extensions that own a namespace get the last word on its shape. With
+    // none mounted the hook is a no-op and this check is the core's own.
+    let from_extensions =
+        crate::ext_host::config_issues(&ride_std_core::types::ConfigValidateFrame {
+            extensions: config.extensions.clone(),
+            issues: Vec::new(),
+        })
+        .await;
+    match from_extensions.first() {
+        Some(issue) => Err(ServeError::InvalidRequest(issue.clone())),
         None => Ok(()),
     }
 }

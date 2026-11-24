@@ -536,6 +536,28 @@ async fn settle_compacted(
             _ => summary.push(ContentBlock::Text { text: facts }),
         }
     }
+    // Optional bundles that own tools or sub-agents contribute their own facts
+    // through the extension hook; with none mounted, this is a no-op.
+    let contributed =
+        crate::ext_host::compaction_facts(&ride_std_core::types::CompactionFactsFrame {
+            agent_id: agent_id.to_string(),
+            entries: entries
+                .iter()
+                .filter_map(ride_std_core::engine::render)
+                .collect(),
+            facts: Vec::new(),
+        })
+        .await;
+    if !contributed.is_empty() {
+        let text = contributed.join("\n");
+        match summary.last_mut() {
+            Some(ContentBlock::Text { text: tail }) => {
+                tail.push_str("\n\n");
+                tail.push_str(&text);
+            }
+            _ => summary.push(ContentBlock::Text { text }),
+        }
+    }
     // The run flag stays set until the summary is on disk: releasing it first
     // would let a new turn write a message ahead of the summary and lose it
     // to the compaction that follows.

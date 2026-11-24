@@ -132,8 +132,6 @@ pub(crate) async fn handle(channel: &str, ctx: &Context) -> Result<(), String> {
         LINK_GONE_CHANNEL => link_gone(ctx).await,
         MAKE_INSTRUCTION => make_instruction(ctx).await,
         crate::info_line::PROMPT_EXTRA => crate::info_line::prompt_extra(ctx).await,
-        crate::info_line::PROMPT_INGEST => crate::info_line::prompt_ingest(ctx).await,
-        crate::info_line::PROVIDER_STREAM => crate::info_line::provider_stream(ctx).await,
         other => Err(format!("the machine module does not listen on `{other}`")),
     }
 }
