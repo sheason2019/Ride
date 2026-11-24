@@ -550,13 +550,26 @@ impl Gui {
                 let model = cmd["model"].as_str();
                 let effort = cmd["effort"].as_str();
                 let text = cmd["text"].as_str().unwrap_or_default();
-                // The new agent does not have an id yet; stage the pictures
-                // under the requested name and carry their `asset:` URLs into
-                // the Start draft.
-                let attachments = attachments(client, name, &cmd).await;
-                let agent = client
-                    .start_agent(name, model, effort, text, &attachments)
-                    .await?;
+                let has_media = cmd["attachments"]
+                    .as_array()
+                    .is_some_and(|items| !items.is_empty());
+                if !has_media {
+                    let agent = client.start_agent(name, model, effort, text, &[]).await?;
+                    return Ok(json!({ "id": agent.id }).to_string());
+                }
+                // Media is stored under a real agent id, so create first and
+                // stage the pictures under that id. Any failure rolls the new
+                // agent back instead of leaving a half-created conversation.
+                let agent = client.create_agent(name, model, effort).await?;
+                let urls = attachments(client, &agent.id, &cmd).await;
+                if urls.len() != cmd["attachments"].as_array().map_or(0, Vec::len) {
+                    let _ = client.delete_agent(&agent.id).await;
+                    return Err(Failure::invalid("an attachment failed to upload"));
+                }
+                if let Err(err) = client.send_chat(&agent.id, text, &urls).await {
+                    let _ = client.delete_agent(&agent.id).await;
+                    return Err(Failure::from(err));
+                }
                 Ok(json!({ "id": agent.id }).to_string())
             }
             "create_agent" => {
