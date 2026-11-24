@@ -14,15 +14,13 @@ use crate::client::api_error::ApiError;
 use crate::client::cache::Cache;
 use crate::client::domains::Agents;
 use crate::client::domains::{Bundles, Media};
-use crate::client::http::{Session, SseStream};
 use crate::client::replica::{Part, Prompts, Replica};
-use crate::platform::paths::{DEFAULT_PORT, local_url};
+use crate::client::session::Session;
+use crate::client::session::SseStream;
 use crate::platform::rt::{AbortGuard, sleep, spawn, spawn_abortable};
-use crate::platform::wire::{Failure, decode_bytes as decode};
-use crate::view::status::{AgentChange, AgentInfo, ModelEntry};
-use ride_std_conversation::Conversation;
-use ride_std_conversation::SyncFrame;
-use ride_std_core::types::ContentBlock;
+use crate::view::{AgentChange, AgentInfo, ModelEntry};
+use ride_std_conversation::{Conversation, SyncFrame};
+use ride_std_core::wire::{Failure, decode_bytes as decode};
 
 /// How long a row's bytes wait before the disk sees them: a burst of listing
 /// changes shares one write, carrying the last word any of them said.
@@ -56,33 +54,6 @@ impl Drop for Running {
 }
 
 impl DaemonClient {
-    pub async fn start_agent(
-        &self,
-        name: &str,
-        model: Option<&str>,
-        effort: Option<&str>,
-        content: Vec<ContentBlock>,
-    ) -> Result<AgentInfo, ApiError> {
-        let info = self.agents.create(name, model, effort).await?;
-        if content.is_empty() {
-            return Ok(info);
-        }
-        if let Err(err) = self.prompts.chat(&info.record.id, &content).await {
-            let _ = self.agents.delete(&info.record.id).await;
-            return Err(err);
-        }
-        Ok(info)
-    }
-
-    pub async fn connect(url: Option<String>) -> Self {
-        let url = url.unwrap_or_else(|| local_url(DEFAULT_PORT));
-        Self::new(url)
-    }
-
-    pub fn with_token(base_url: impl Into<String>) -> Self {
-        Self::new(base_url)
-    }
-
     pub fn new(base_url: impl Into<String>) -> Self {
         let session = Arc::new(Session::new(base_url));
         let url = session.base_url().to_string();

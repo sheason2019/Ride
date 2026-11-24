@@ -3,17 +3,17 @@
 use crate::MessageDraft;
 use crate::client::api_error::ApiError;
 use crate::client::cache::Cache;
-use crate::client::http::{Session, SseStream};
-use crate::platform::wire::{
-    decode_bytes as decode, decode_vv, encode_bytes as encode, encode_vv, media_route,
-};
+use crate::client::session::Session;
+use crate::client::session::SseStream;
 use crate::view::row::{MediaStat as AssetStat, PromptView, media_paths};
 use base64::Engine;
 use ride_std_conversation::SyncFrame;
 use ride_std_conversation::store::model::prompts;
 use ride_std_conversation::{Conversation, InboxItem, Prompt as WorkspacePrompt};
+use ride_std_conversation::{decode_vv, encode_vv};
 use ride_std_core::error::RideError;
 use ride_std_core::types::{ContentBlock, Role};
+use ride_std_core::wire::{decode_bytes as decode, encode_bytes as encode, media_route};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -162,7 +162,7 @@ impl Prompts {
         let relative = ride_std_core::media::content_path(&bytes);
         let route = media_route(agent_id, &relative);
         self.session
-            .post_bytes::<crate::platform::wire::Kept>(&route, bytes)
+            .post_bytes::<ride_std_core::wire::Kept>(&route, bytes)
             .await
             .ok()?;
         Some(ride_std_core::types::ImageSource::Url {

@@ -79,47 +79,9 @@ pub async fn save_config(config: &crate::workspace::RideConfig) -> Result<(), St
     std::fs::write(&path, body).map_err(|err| err.to_string())
 }
 
-/// The file a client exports its settings as: the workspace's config inside
-/// a small envelope naming what it is.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct SettingsFile {
-    pub schema: u32,
-    pub kind: String,
-    pub exported_at: String,
-    pub config: crate::workspace::RideConfig,
-}
-
-pub const SETTINGS_SCHEMA: u32 = 1;
-pub const SETTINGS_KIND: &str = "settings";
-
-impl SettingsFile {
-    pub fn of(config: crate::workspace::RideConfig) -> Self {
-        Self {
-            schema: SETTINGS_SCHEMA,
-            kind: SETTINGS_KIND.into(),
-            exported_at: chrono::Utc::now().to_rfc3339(),
-            config,
-        }
-    }
-
-    pub fn to_json(&self) -> Result<String, String> {
-        serde_json::to_string_pretty(self).map_err(|err| err.to_string())
-    }
-
-    pub fn parse(raw: &str) -> Result<crate::workspace::RideConfig, String> {
-        let file: Self = serde_json::from_str(raw).map_err(|err| err.to_string())?;
-        if file.schema != SETTINGS_SCHEMA || file.kind != SETTINGS_KIND {
-            return Err("this is not a Ride settings file".into());
-        }
-        Ok(file.config)
-    }
-}
-
-/// The connection id this instance last booted under, persisted in the
-/// private sandbox. The kernel gives every orchestrator a fresh `connect_id`;
-/// a changed one means a new process cold-booted and must recover the runs a
-/// dead daemon left busy, while an unchanged one means a hot swap over a
-/// still-serving predecessor, whose runs must be left alone.
+/// The connect id this instance last booted under, in the private sandbox.
+/// A changed id means a cold boot and the runs a dead daemon left busy are
+/// recovered; an unchanged one is a hot swap over a still-serving predecessor.
 const BOOT_ID_FILE: &str = "/bundle/.boot-id";
 
 /// Whether this `init` is a cold boot: true when the connect id differs from

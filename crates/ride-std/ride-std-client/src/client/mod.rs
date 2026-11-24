@@ -12,10 +12,8 @@ pub mod api_error;
 pub mod cache;
 pub mod daemon_client;
 pub mod domains;
-pub mod http;
 pub mod replica;
 pub mod session;
-pub mod sse;
 
 use crate::client::api_error::ApiError;
 use crate::client::daemon_client::DaemonClient;
@@ -23,23 +21,21 @@ use crate::client::replica::Replica;
 use crate::exports::ride::std::session_stream::{
     self as stream_exports, ConversationSnapshot, WatchEvent,
 };
-use crate::platform::fs::host_fs_path;
-use crate::platform::wire::Failure;
 use crate::ride::std::context::{
-    self as ctx, AgentsAction, AgentsContext, AgentsOutput, BundleExportRequest, ChatAction,
-    ChatContext, ChatOutput, ChatSend, CreateAgentRequest, EffortAssignment, InitMode, MediaRef,
-    MediaUpload, ModelAssignment, PromptQuery, SessionAction, SessionContext, SessionOutput,
-    SettingsAction, SettingsContext, SettingsOutput, SlashAction, SlashContext, SlashInvocation,
-    SlashOutput,
+    self as ctx, AgentsAction, AgentsContext, AgentsOutput, ChatAction, ChatContext, ChatOutput,
+    ChatSend, CreateAgentRequest, EffortAssignment, InitMode, MediaRef, MediaUpload,
+    ModelAssignment, PromptQuery, SessionAction, SessionContext, SessionOutput, SettingsAction,
+    SettingsContext, SettingsOutput, SlashAction, SlashContext, SlashInvocation, SlashOutput,
 };
 use crate::view::row;
 use crate::view::slash::catalog;
 use crate::view::slash::parse as slash;
-use crate::view::status::{AgentInfo, ModelEntry, agent_state};
+use crate::view::{AgentInfo, ModelEntry, agent_state};
 use crate::{AgentView, BusError, MessageDraft, ModelView, PromptView, wit_stream};
 use ride_std_core::config::{RideConfig, RideConfigPatch};
 use ride_std_core::status::run_state;
 use ride_std_core::types::{ApiType, ContentBlock, Effort, ImageSource};
+use ride_std_core::wire::Failure;
 use std::sync::{LazyLock, Mutex, RwLock};
 
 static CLIENT: LazyLock<RwLock<Option<DaemonClient>>> = LazyLock::new(|| RwLock::new(None));
@@ -118,11 +114,14 @@ pub fn config_issues(raw_config: String) -> Result<Vec<String>, BusError> {
 pub async fn init(mode: InitMode, url: Option<String>) -> Result<String, BusError> {
     crate::platform::rt::ensure_pump_started();
     crate::platform::rt::refresh_host_env().await;
-    let client = match mode {
-        InitMode::Connect => DaemonClient::connect(url).await,
-        InitMode::Files => DaemonClient::new(url.unwrap_or_default()),
-        InitMode::Token => DaemonClient::with_token(url.unwrap_or_default()),
+    // All three modes open the same client: the URL is the only difference,
+    // and a connect with no URL falls back to this machine's daemon port.
+    let url = match mode {
+        InitMode::Connect => url
+            .unwrap_or_else(|| ride_std_core::paths::local_url(ride_std_core::paths::DEFAULT_PORT)),
+        InitMode::Files | InitMode::Token => url.unwrap_or_default(),
     };
+    let client = DaemonClient::new(url);
     let url = client.url().to_string();
     *CLIENT.write().unwrap_or_else(|e| e.into_inner()) = Some(client);
     Ok(url)
@@ -171,48 +170,6 @@ pub async fn import_bundle_bytes(
         .import(bytes)
         .await
         .map_err(from_api_err)
-}
-
-/// Writes agent `agent_id`'s bundle to `dest_path` on the host and answers
-/// the path the caller named: the bytes never cross the WIT boundary.
-pub async fn export_agent(agent_id: String, dest_path: String) -> Result<String, BusError> {
-    let bytes = current_client()?
-        .agents
-        .export(&agent_id)
-        .await
-        .map_err(from_api_err)?;
-    write_host_file(&dest_path, &bytes)?;
-    Ok(dest_path)
-}
-
-/// Imports the bundle at `src_path` on the host and answers what it made.
-pub async fn import_bundle(src_path: String) -> Result<crate::ImportSummary, BusError> {
-    let bytes = std::fs::read(host_fs_path(std::path::Path::new(&src_path)))
-        .map_err(|err| invalid_err(format!("{src_path}: {err}")))?;
-    let summary = current_client()?
-        .bundles
-        .import(bytes)
-        .await
-        .map_err(from_api_err)?;
-    Ok(crate::ImportSummary {
-        kind: summary.kind,
-        agent: summary.agent.map(|agent| crate::ImportedAgent {
-            id: agent.id,
-            name: agent.name,
-            agents: agent.agents,
-        }),
-        media_files: summary.media_files,
-        warnings: summary.warnings,
-    })
-}
-
-fn write_host_file(dest_path: &str, bytes: &[u8]) -> Result<(), BusError> {
-    let path = host_fs_path(std::path::Path::new(dest_path));
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|err| invalid_err(format!("{}: {err}", parent.display())))?;
-    }
-    std::fs::write(&path, bytes).map_err(|err| invalid_err(format!("{dest_path}: {err}")))
 }
 
 pub fn watch() -> Result<wit_bindgen::StreamReader<Result<WatchEvent, BusError>>, BusError> {
@@ -347,7 +304,7 @@ async fn write_agents(
     writer: &mut wit_bindgen::StreamWriter<Result<WatchEvent, BusError>>,
     list: &[AgentInfo],
 ) -> Result<(), ()> {
-    let views: Vec<AgentView> = list.iter().map(crate::view::status::agent_view).collect();
+    let views: Vec<AgentView> = list.iter().map(crate::view::agent_view).collect();
     if writer
         .write_one(Ok(WatchEvent::Agents(views)))
         .await
@@ -363,7 +320,7 @@ async fn write_models(
     writer: &mut wit_bindgen::StreamWriter<Result<WatchEvent, BusError>>,
     list: &[ModelEntry],
 ) -> Result<(), ()> {
-    let views: Vec<ModelView> = list.iter().map(crate::view::status::model_view).collect();
+    let views: Vec<ModelView> = list.iter().map(crate::view::model_view).collect();
     if writer
         .write_one(Ok(WatchEvent::Models(views)))
         .await
@@ -625,7 +582,7 @@ pub async fn core_agents(mut ctx: AgentsContext) -> Result<AgentsContext, BusErr
                 .create(&req.name, req.model.as_deref(), req.effort.as_deref())
                 .await
                 .map_err(from_api_err)?;
-            ctx.output = Some(AgentsOutput::Agent(crate::view::status::agent_view(&info)));
+            ctx.output = Some(AgentsOutput::Agent(crate::view::agent_view(&info)));
         }
         AgentsAction::Get(agent_id) => {
             let info = current_client()?
@@ -633,7 +590,7 @@ pub async fn core_agents(mut ctx: AgentsContext) -> Result<AgentsContext, BusErr
                 .get(&agent_id)
                 .await
                 .map_err(from_api_err)?;
-            ctx.output = Some(AgentsOutput::Agent(crate::view::status::agent_view(&info)));
+            ctx.output = Some(AgentsOutput::Agent(crate::view::agent_view(&info)));
         }
         AgentsAction::Delete(agent_id) => {
             let deleted = current_client()?
@@ -642,6 +599,11 @@ pub async fn core_agents(mut ctx: AgentsContext) -> Result<AgentsContext, BusErr
                 .await
                 .map_err(from_api_err)?;
             ctx.output = Some(AgentsOutput::Deleted(deleted));
+        }
+        // The byte-channel dispatcher answers these two before this slice is
+        // ever called; reaching it here means a caller used the wrong path.
+        AgentsAction::ExportBundle(_) | AgentsAction::ImportBundle(_) => {
+            return Err(invalid_err("bundle bytes must travel on the byte channel"));
         }
         AgentsAction::SelfState(agent_id) => {
             let state = current_client()?
@@ -664,17 +626,6 @@ pub async fn core_agents(mut ctx: AgentsContext) -> Result<AgentsContext, BusErr
                 .set_effort(&agent_id, effort.as_deref())
                 .await
                 .map_err(from_api_err)?;
-        }
-        AgentsAction::ExportBundle(BundleExportRequest {
-            agent_id,
-            dest_path,
-        }) => {
-            ctx.output = Some(AgentsOutput::Exported(
-                export_agent(agent_id, dest_path).await?,
-            ));
-        }
-        AgentsAction::ImportBundle(src_path) => {
-            ctx.output = Some(AgentsOutput::Imported(import_bundle(src_path).await?));
         }
     }
     Ok(ctx)
@@ -738,7 +689,7 @@ pub async fn core_settings(mut ctx: SettingsContext) -> Result<SettingsContext, 
                 .await
                 .map_err(from_api_err)?;
             ctx.output = Some(SettingsOutput::Models(
-                models.iter().map(crate::view::status::model_view).collect(),
+                models.iter().map(crate::view::model_view).collect(),
             ));
         }
         SettingsAction::ReloadConfig => {
@@ -749,7 +700,7 @@ pub async fn core_settings(mut ctx: SettingsContext) -> Result<SettingsContext, 
                 .map_err(from_api_err)?;
             ctx.output = Some(SettingsOutput::Reloaded(ctx::ReloadOutcome {
                 summary: ModelEntry::summary(&models),
-                models: models.iter().map(crate::view::status::model_view).collect(),
+                models: models.iter().map(crate::view::model_view).collect(),
             }));
         }
         SettingsAction::ExportAll => {
@@ -768,7 +719,7 @@ pub async fn core_settings(mut ctx: SettingsContext) -> Result<SettingsContext, 
                 .await
                 .map_err(from_api_err)?;
             ctx.output = Some(SettingsOutput::Models(
-                models.iter().map(crate::view::status::model_view).collect(),
+                models.iter().map(crate::view::model_view).collect(),
             ));
         }
         SettingsAction::UploadMedia(MediaUpload { scope, source_path }) => {
@@ -813,7 +764,7 @@ pub async fn upload_media_bytes(scope: String, bytes: Vec<u8>) -> Result<String,
 }
 
 async fn upload_media(scope: String, source_path: String) -> Result<String, BusError> {
-    let path = host_fs_path(std::path::Path::new(&source_path));
+    let path = ride_std_core::fsmap::host_fs_path(std::path::Path::new(&source_path));
     current_client()?
         .media
         .upload(&scope, &path)

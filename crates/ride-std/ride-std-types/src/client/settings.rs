@@ -87,7 +87,6 @@ impl KernelClient {
             state: Vec::new(),
             action: AgentsAction::ExportBundle(BundleExportRequest {
                 agent_id: id.to_string(),
-                dest_path: "in-memory".into(),
             }),
             output: None,
         };

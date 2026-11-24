@@ -1,8 +1,4 @@
-//! Host/WIT primitives: async runtime, filesystem mapping, paths, config
-//! persistence, and pure wire helpers.
+//! Host/WIT primitives: the guest task runtime is the only one this crate
+//! owns; config and wire shapes come from the shared libraries.
 
-pub mod config;
-pub mod fs;
-pub mod paths;
 pub mod rt;
-pub mod wire;

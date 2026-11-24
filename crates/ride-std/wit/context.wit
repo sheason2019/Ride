@@ -114,7 +114,6 @@ interface context {
 
     record bundle-export-request {
         agent-id: string,
-        dest-path: string,
     }
 
     variant agents-action {

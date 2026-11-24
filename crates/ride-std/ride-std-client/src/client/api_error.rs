@@ -1,6 +1,6 @@
 //! What can go wrong between here and a daemon.
 
-use crate::platform::wire::Failure;
+use ride_std_core::wire::Failure;
 use thiserror::Error;
 
 #[derive(Debug, Error)]

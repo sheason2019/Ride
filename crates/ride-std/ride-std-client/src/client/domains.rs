@@ -3,11 +3,12 @@
 use crate::ImportSummary;
 use crate::client::api_error::ApiError;
 use crate::client::cache::Cache;
-use crate::client::http::{Session, SseStream};
-use crate::platform::config::SettingsFile;
-use crate::platform::wire::media_route;
-use crate::view::status::{AgentChange, AgentInfo, CreateAgent, ModelEntry};
+use crate::client::session::Session;
+use crate::client::session::SseStream;
+use crate::view::{AgentChange, AgentInfo, CreateAgent, ModelEntry};
+use ride_std_core::config::SettingsFile;
 use ride_std_core::config::{RideConfig, RideConfigPatch};
+use ride_std_core::wire::media_route;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -129,7 +130,7 @@ impl Media {
         let relative = ride_std_core::media::content_path(&bytes);
         let route = media_route(scope, &relative);
         self.session
-            .post_bytes::<crate::platform::wire::Kept>(&route, bytes)
+            .post_bytes::<ride_std_core::wire::Kept>(&route, bytes)
             .await?;
         Ok(format!("asset:{relative}"))
     }
@@ -140,7 +141,7 @@ impl Media {
         let relative = ride_std_core::media::content_path(&bytes);
         let route = media_route(scope, &relative);
         self.session
-            .post_bytes::<crate::platform::wire::Kept>(&route, bytes)
+            .post_bytes::<ride_std_core::wire::Kept>(&route, bytes)
             .await?;
         Ok(format!("asset:{relative}"))
     }

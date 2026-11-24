@@ -66,14 +66,14 @@ pub(crate) async fn route(channel: &str, _peer: &str, text: String) {
     }
     if channel == LINK_GONE {
         for (name, readers) in heard.iter_mut() {
-            if name != crate::platform::wire::RPC_CHANNEL && name != LINK_UP_CH {
+            if name != ride_std_core::wire::RPC_CHANNEL && name != LINK_UP_CH {
                 readers.clear();
             }
         }
-        if let Some(readers) = heard.get_mut(crate::platform::wire::RPC_CHANNEL)
+        if let Some(readers) = heard.get_mut(ride_std_core::wire::RPC_CHANNEL)
             && let Ok(text) = serde_json::to_string(&crate::view::SyncFrame::Error {
-                failure: crate::platform::wire::Failure {
-                    code: crate::platform::wire::LINK_GONE_FAILURE.into(),
+                failure: ride_std_core::wire::Failure {
+                    code: ride_std_core::wire::LINK_GONE_FAILURE.into(),
                     message: "the connection carrying this request dropped".into(),
                     status: None,
                     detail: None,
@@ -85,7 +85,7 @@ pub(crate) async fn route(channel: &str, _peer: &str, text: String) {
         return;
     }
     if channel == LINK_ERROR {
-        if let Some(readers) = heard.get_mut(crate::platform::wire::RPC_CHANNEL) {
+        if let Some(readers) = heard.get_mut(ride_std_core::wire::RPC_CHANNEL) {
             readers.retain(|reader| reader.send(text.clone()).is_ok());
         }
         return;
