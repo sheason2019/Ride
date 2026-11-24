@@ -212,6 +212,8 @@ abstract class PartView implements RustOpaqueInterface {
 
   String? stderr();
 
+  bool tailPreview();
+
   String? target();
 
   String? text();

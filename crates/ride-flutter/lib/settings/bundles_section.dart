@@ -10,7 +10,6 @@ import '../theme.dart';
 import '../ui/disclosure.dart';
 import 'bundle_dialogs.dart';
 
-const _coreBundle = 'ride-std';
 
 /// The settings page's bundle block: what is installed, what runs, and one
 /// control per thing a person can do about it.
@@ -81,7 +80,7 @@ class _BundlesSectionState extends State<BundlesSection> {
   Future<void> _toggle(Map<String, dynamic> bundle, bool enabled) async {
     final l10n = context.l10n;
     final name = '${bundle['name'] ?? ''}';
-    if (!enabled && name == _coreBundle) {
+    if (!enabled && bundle['essential'] == true) {
       if (!await confirmDisableCoreBundle(context, name) || !mounted) return;
     }
     final pending = _names(bundle['pending']);
@@ -120,7 +119,7 @@ class _BundlesSectionState extends State<BundlesSection> {
     final answer = await showBundleRemoveDialog(
       context,
       name: name,
-      core: name == _coreBundle,
+      core: bundle['essential'] == true,
     );
     if (!answer.confirmed || !mounted) return;
     await _perform(

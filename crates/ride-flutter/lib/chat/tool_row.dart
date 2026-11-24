@@ -71,8 +71,7 @@ class ToolRow extends StatelessWidget {
         if (text.isNotEmpty) ...[
           const SizedBox(width: 8),
           Expanded(
-            child: part.verb() == 'persona-read' ||
-                    part.verb() == 'persona-update'
+            child: _prose
                 ? Tooltip(message: text, child: textView)
                 : textView,
           ),

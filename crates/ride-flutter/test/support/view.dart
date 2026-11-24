@@ -156,6 +156,9 @@ class FakePart implements rust.PartView {
   String? location() => partLocation;
 
   @override
+  bool tailPreview() => false;
+
+  @override
   String? arguments() => partArguments;
 
   @override

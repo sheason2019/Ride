@@ -75,7 +75,7 @@ class _SettingsPageState extends State<SettingsPage> {
       final reply = await ride.send({'type': 'config'});
       final config = (reply['config'] as Map?) ?? const {};
       final providers = (config['providers'] as Map?) ?? const {};
-      final media = (config['media'] as Map?) ?? const {};
+      final media = ((config['extensions'] as Map?)?['media'] as Map?) ?? const {};
       final drafts = <ProviderDraft>[];
       for (final entry in providers.entries) {
         final value = (entry.value as Map?) ?? const {};

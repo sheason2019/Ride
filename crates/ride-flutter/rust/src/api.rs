@@ -995,10 +995,12 @@ impl PartView {
 
     #[frb(sync)]
     pub fn category(&self) -> Option<String> {
+        use ride_std_types::view::ToolDisplayStyle;
         self.tool()
-            .map(|tool| match tool.name.as_str() {
-                "persona" | "audit" => "prose",
-                _ => "plain",
+            .map(|tool| match tool.display_style {
+                ToolDisplayStyle::Prose => "prose",
+                ToolDisplayStyle::Path => "path",
+                ToolDisplayStyle::Code => "plain",
             })
             .map(str::to_string)
     }
@@ -1010,7 +1012,12 @@ impl PartView {
 
     #[frb(sync)]
     pub fn location(&self) -> Option<String> {
-        None
+        self.tool().and_then(|tool| tool.location.clone())
+    }
+
+    #[frb(sync)]
+    pub fn tail_preview(&self) -> bool {
+        self.tool().is_some_and(|tool| tool.tail_preview)
     }
 
     #[frb(sync)]
