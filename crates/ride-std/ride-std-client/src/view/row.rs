@@ -253,6 +253,21 @@ fn answer_parts(
                     elapsed_ms: None,
                 };
                 tool_semantics(name, input, result, &mut part);
+                if display_meta.is_null() {
+                    // Legacy records carry no display metadata: keep their
+                    // cards readable with the presentation built-ins had.
+                    part.location = tool_target(name, input, result)
+                        .1
+                        .or_else(|| field(input, "path"));
+                    part.display_style = match name {
+                        "read" | "write" | "edit" => ToolDisplayStyle::Path,
+                        "persona" | "audit" | "media" | "instructions" | "report" => {
+                            ToolDisplayStyle::Prose
+                        }
+                        _ => ToolDisplayStyle::Code,
+                    };
+                    part.tail_preview = name == "bash";
+                }
                 // The tool's own display metadata wins over name-based
                 // guesses, including for third-party tools this client has
                 // never heard of.

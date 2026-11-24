@@ -14,6 +14,7 @@ async-stream = "0.3"
 ride-std-core = { path = "../../ride-std/ride-std-core" }
 wit-bindgen = { version = "0.63", features = ["async-spawn", "futures-stream", "inter-task-wakeup"] }
 chrono = { workspace = true }
+form_urlencoded = "1"
 futures = "0.3"
 schemars = "0.8"
 serde = { version = "1", features = ["derive"] }

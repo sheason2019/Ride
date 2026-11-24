@@ -126,7 +126,17 @@ async fn run_inner(
                 usage.merge(count);
             }
             if let PromptDelta::ToolCallStop(call) = &delta {
-                calls.push(call.clone());
+                let mut call = call.clone();
+                // Stamp the tool's presentation metadata before the call is
+                // written into the document, so the card still renders after
+                // the bundle that owned the tool is uninstalled.
+                if call.display.is_none() {
+                    call.display = tools
+                        .iter()
+                        .find(|spec| spec.name == call.name)
+                        .and_then(|spec| spec.display.clone());
+                }
+                calls.push(call);
             }
             // A thought opening closes no clock (`ended_at: None`); the one
             // giving way to prose closes it. The journal writes both onto the

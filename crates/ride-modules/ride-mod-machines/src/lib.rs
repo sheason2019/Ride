@@ -293,18 +293,23 @@ async fn dispatch_frame(
     // addressed to that peer, so a remote machine can actually receive work.
     if text.contains('=') && text.contains('&') && !text.trim_start().starts_with('{') {
         let mut fields = std::collections::HashMap::new();
-        for pair in text.split('&') {
-            if let Some((key, value)) = pair.split_once('=') {
-                fields.insert(key, value);
-            }
+        for (key, value) in form_urlencoded::parse(raw.as_slice()) {
+            fields.insert(key.into_owned(), value.into_owned());
         }
-        let peer = fields.get("connect_id").copied().unwrap_or("").to_string();
+        // The host names the link in `peer`; use the same key `link_gone`
+        // removes so a disconnect hits the right feed and registry entry.
+        let peer = String::from_utf8(ctx.get_value("peer").unwrap_or_default()).unwrap_or_default();
+        let peer = if peer.is_empty() {
+            fields.get("connect_id").cloned().unwrap_or_default()
+        } else {
+            peer
+        };
         let (attachment, mut inbox) = MACHINES.attach(
             &peer,
-            fields.get("machine").copied(),
-            fields.get("cwd").copied().unwrap_or(""),
-            fields.get("os").copied().unwrap_or(""),
-            fields.get("arch").copied().unwrap_or(""),
+            fields.get("machine").map(String::as_str),
+            fields.get("cwd").map(String::as_str).unwrap_or(""),
+            fields.get("os").map(String::as_str).unwrap_or(""),
+            fields.get("arch").map(String::as_str).unwrap_or(""),
         );
         // Keep the attachment alive with the pump, then send what the local
         // registry hands us back to exactly this peer.
