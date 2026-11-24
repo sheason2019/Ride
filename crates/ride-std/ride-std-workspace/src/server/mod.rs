@@ -133,6 +133,16 @@ struct HttpResponse {
     body: Vec<u8>,
 }
 
+impl HttpResponse {
+    fn json(status: u16, value: &impl serde::Serialize) -> Self {
+        Self {
+            status,
+            headers: vec![("content-type".into(), "application/json".into())],
+            body: serde_json::to_vec(value).unwrap_or_default(),
+        }
+    }
+}
+
 async fn handle_http(req: HttpRequest) -> Result<HttpResponse, BusError> {
     if req.method == "POST"
         && let Some(task_id) = req.path.strip_prefix("/api/exec/")
@@ -165,22 +175,16 @@ async fn handle_http(req: HttpRequest) -> Result<HttpResponse, BusError> {
                 )
                 .await?;
             if answer.accepted {
-                return Ok(HttpResponse {
-                    status: 200,
-                    headers: vec![("content-type".into(), "application/json".into())],
-                    body: serde_json::to_vec(&serde_json::json!({ "accepted": true }))
-                        .unwrap_or_default(),
-                });
+                return Ok(HttpResponse::json(
+                    200,
+                    &serde_json::json!({ "accepted": true }),
+                ));
             }
             let message = answer.error.unwrap_or_else(|| "task not found".into());
-            return Ok(HttpResponse {
-                status: 404,
-                headers: vec![("content-type".into(), "application/json".into())],
-                body: serde_json::to_vec(
-                    &serde_json::json!({ "accepted": false, "error": message }),
-                )
-                .unwrap_or_default(),
-            });
+            return Ok(HttpResponse::json(
+                404,
+                &serde_json::json!({ "accepted": false, "error": message }),
+            ));
         }
     }
     let resp = dispatch_http(&req).await;
@@ -383,12 +387,7 @@ async fn dispatch_http(req: &HttpRequest) -> ServerResponse {
             body: body.clone(),
         })
         .await;
-        let content_type = if response.content_type.is_empty() {
-            "application/json"
-        } else {
-            response.content_type.as_str()
-        };
-        return ServerResponse::bytes(response.status, content_type, response.body);
+        return response::ext_http(response);
     }
 
     let ws = &state.workspace;

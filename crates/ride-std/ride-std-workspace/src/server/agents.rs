@@ -146,16 +146,7 @@ pub(crate) async fn handle_self_state(id: &str) -> Result<ServerResponse, ServeE
         body: Vec::new(),
     })
     .await;
-    let content_type = if response.content_type.is_empty() {
-        "application/json"
-    } else {
-        response.content_type.as_str()
-    };
-    Ok(ServerResponse::bytes(
-        response.status,
-        content_type,
-        response.body,
-    ))
+    Ok(crate::server::response::ext_http(response))
 }
 
 pub(crate) async fn handle_delete_agent(

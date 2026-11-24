@@ -12,7 +12,7 @@ use ride_std_core::types::{
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 /// The wire format an endpoint speaks, bound to one [`ProviderConfig`].
 pub struct Protocol {
@@ -117,17 +117,11 @@ pub(super) fn parse_frame<E: StreamEvent>(
 /// prompts keeps three protocols from carrying three copies of the repair.
 pub(super) fn mend_prompts(prompts: Vec<Prompt>) -> Vec<Prompt> {
     let mut broken: HashSet<String> = HashSet::new();
-    let mut sent: HashMap<String, (String, String)> = HashMap::new();
     for prompt in &prompts {
         for block in &prompt.content {
             if let ContentBlock::ToolCall(call) = block
                 && !call.input.is_object()
             {
-                let arguments = match &call.input {
-                    Value::String(text) => text.clone(),
-                    other => other.to_string(),
-                };
-                sent.insert(call.id.clone(), (call.name.clone(), arguments));
                 broken.insert(call.id.clone());
             }
         }
@@ -142,8 +136,7 @@ pub(super) fn mend_prompts(prompts: Vec<Prompt>) -> Vec<Prompt> {
         for block in prompt.content {
             match block {
                 ContentBlock::ToolCall(call) if broken.contains(&call.id) => {
-                    let (name, arguments) = &sent[&call.id];
-                    notes.push(mend_note(name, arguments));
+                    notes.push(mend_note(&call.name, &call.input));
                 }
                 ContentBlock::ToolResult(result) if broken.contains(&result.tool_use_id) => {}
                 other => content.push(other),
@@ -163,15 +156,20 @@ pub(super) fn mend_prompts(prompts: Vec<Prompt>) -> Vec<Prompt> {
 }
 
 /// The note a broken call becomes, in words the model can act on.
-fn mend_note(name: &str, arguments: &str) -> String {
-    let received = if arguments.trim_start().starts_with('"') {
-        format!(
+/// `input` stays a `Value` so a JSON string is recognised by its type, not
+/// by re-parsing the text we just unwrapped from it.
+fn mend_note(name: &str, input: &Value) -> String {
+    let received = match input {
+        Value::String(text) => format!(
             "一个 JSON 字符串（{} 字符）：{}",
-            arguments.chars().count(),
-            truncate(arguments, 160)
-        )
-    } else {
-        format!("一段不是 JSON 的文本：{}", truncate(arguments, 160))
+            text.chars().count(),
+            truncate(text, 160)
+        ),
+        Value::Array(items) => format!("一个数组（{} 项）", items.len()),
+        Value::Null => "一个 null".into(),
+        Value::Bool(_) => "一个布尔值".into(),
+        Value::Number(_) => "一个数字".into(),
+        Value::Object(_) => "一个对象".into(),
     };
     format!(
         "工具调用未执行：你调用 `{name}` 的参数不是合法 JSON object（收到的是{received}）。请用合法 JSON object 重新调用。"
@@ -301,6 +299,74 @@ mod tests {
             api_key: String::new(),
             auth_style: ride_std_core::types::AuthStyle::default(),
         })
+    }
+
+    /// A broken call is named by the kind of JSON it actually carried: a
+    /// string stays a JSON string, an array is an array, and neither is
+    /// reported as free text. Its result goes with it.
+    #[test]
+    fn a_broken_call_becomes_a_note_naming_its_json_kind() {
+        use ride_std_core::types::{ToolCall, ToolResult};
+
+        let prompts = vec![
+            Prompt::new(
+                Role::User,
+                vec![ContentBlock::Text {
+                    text: "do the thing".into(),
+                }],
+            ),
+            Prompt::new(
+                Role::Assistant,
+                vec![
+                    ContentBlock::ToolCall(ToolCall {
+                        id: "as-string".into(),
+                        name: "read".into(),
+                        input: Value::String("{\"path\":\"a\"}".into()),
+                        display: None,
+                    }),
+                    ContentBlock::ToolCall(ToolCall {
+                        id: "as-array".into(),
+                        name: "bash".into(),
+                        input: Value::Array(vec![Value::from(1)]),
+                        display: None,
+                    }),
+                ],
+            ),
+            Prompt::tool_results(vec![
+                ToolResult {
+                    tool_use_id: "as-string".into(),
+                    ..Default::default()
+                },
+                ToolResult {
+                    tool_use_id: "as-array".into(),
+                    ..Default::default()
+                },
+            ]),
+        ];
+        let mended = mend_prompts(prompts);
+        let notes: Vec<&str> = mended
+            .iter()
+            .flat_map(|prompt| &prompt.content)
+            .filter_map(|block| match block {
+                ContentBlock::Text { text } if text.contains("工具调用未执行") => {
+                    Some(text.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notes.len(), 2, "one note per broken call");
+        assert!(notes[0].contains("一个 JSON 字符串"));
+        assert!(notes[1].contains("一个数组"));
+        assert!(
+            mended
+                .iter()
+                .flat_map(|prompt| &prompt.content)
+                .all(|block| !matches!(
+                    block,
+                    ContentBlock::ToolCall(_) | ContentBlock::ToolResult(_)
+                )),
+            "neither the call nor its result survives"
+        );
     }
 
     /// A protocol's goodbye ends the stream: `message_stop` is done even

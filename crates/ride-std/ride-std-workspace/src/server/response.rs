@@ -12,6 +12,17 @@ pub struct ServerResponse {
     pub body: Vec<u8>,
 }
 
+/// An optional bundle's answer to `/api/ext/…`, as the gateway serves it.
+/// One place decides the default content type for every such route.
+pub fn ext_http(response: ride_std_core::types::ExtHttpResponse) -> ServerResponse {
+    let content_type = if response.content_type.is_empty() {
+        "application/json"
+    } else {
+        response.content_type.as_str()
+    };
+    ServerResponse::bytes(response.status, content_type, response.body)
+}
+
 impl ServerResponse {
     pub fn json<T: Serialize>(status: u16, value: &T) -> Self {
         let body = serde_json::to_vec(value).unwrap_or_default();
