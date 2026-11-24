@@ -11,6 +11,21 @@ use crate::workspace::store::model::agents::Model as AgentRow;
 use ride_std_core::frame::{call_as, emit_event};
 use ride_std_core::types::{AgentOpsRequest, AgentOpsResponse};
 use serde_json::{Value, json};
+
+/// The media type and bytes of a base64 data URL, as the persona tool sends
+/// when it picks an image out of a conversation.
+fn data_url(url: &str) -> Option<(&str, Vec<u8>)> {
+    use base64::Engine;
+    let rest = url.strip_prefix("data:")?;
+    let (meta, data) = rest.split_once(',')?;
+    let media_type = meta.strip_suffix(";base64")?;
+    Some((
+        media_type,
+        base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .ok()?,
+    ))
+}
 use std::sync::Arc;
 
 use crate::workspace::Ride;
@@ -62,29 +77,69 @@ async fn profile(
                 "avatar": record.avatar,
             })))
         }
-        AgentOpsRequest::AgentProfileSet { agent_id, profile } => {
-            let home = workspace.agent_home(&agent_id).await.map_err(fail)?;
-            workspace
-                .store
-                .modify(&home.join(AGENT), |record: &mut AgentRow| {
-                    if let Some(name) = profile.get("name").and_then(Value::as_str) {
-                        record.name = name.to_string();
+        AgentOpsRequest::AgentProfileSet {
+            agent_id,
+            profile,
+            avatar_image,
+        } => {
+            // The guest picked an image out of the history but cannot write a
+            // file: store its bytes here, in the agent's own media directory.
+            if let Some(url) = avatar_image
+                && let Some((media_type, bytes)) = data_url(&url)
+            {
+                let ext = match media_type {
+                    "image/png" => "png",
+                    "image/jpeg" => "jpg",
+                    "image/webp" => "webp",
+                    "image/gif" => "gif",
+                    _ => "",
+                };
+                if !ext.is_empty() {
+                    let owner = workspace.media_owner(&agent_id).await.map_err(fail)?;
+                    let relative = format!("avatars/{}.{ext}", uuid::Uuid::new_v4());
+                    workspace
+                        .media_write(&owner, &relative, &bytes)
+                        .await
+                        .map_err(fail)?;
+                    let handle = format!("asset:{relative}");
+                    // The stored handle wins over a text `avatar` field.
+                    let mut profile = profile;
+                    if let Some(map) = profile.as_object_mut() {
+                        map.insert("avatar".into(), Value::String(handle));
                     }
-                    if let Some(description) = profile.get("description") {
-                        record.description = description.as_str().map(str::to_string);
-                    }
-                    if let Some(avatar) = profile.get("avatar") {
-                        record.avatar = avatar.as_str().map(str::to_string);
-                    }
-                    Ok(())
-                })
-                .await
-                .map_err(fail)?;
-            let _ = workspace.changes.send(agent_id);
-            Ok(None)
+                    return write_profile(workspace, agent_id, profile).await;
+                }
+            }
+            write_profile(workspace, agent_id, profile).await
         }
         _ => unreachable!("profile only handles profile operations"),
     }
+}
+
+async fn write_profile(
+    workspace: &Arc<Ride>,
+    agent_id: String,
+    profile: Value,
+) -> Result<Option<Value>, BusError> {
+    let home = workspace.agent_home(&agent_id).await.map_err(fail)?;
+    workspace
+        .store
+        .modify(&home.join(AGENT), |record: &mut AgentRow| {
+            if let Some(name) = profile.get("name").and_then(Value::as_str) {
+                record.name = name.to_string();
+            }
+            if let Some(description) = profile.get("description") {
+                record.description = description.as_str().map(str::to_string);
+            }
+            if let Some(avatar) = profile.get("avatar") {
+                record.avatar = avatar.as_str().map(str::to_string);
+            }
+            Ok(())
+        })
+        .await
+        .map_err(fail)?;
+    let _ = workspace.changes.send(agent_id);
+    Ok(None)
 }
 
 async fn agents(

@@ -673,10 +673,9 @@ async fn link_gone(ctx: &Context) -> Result<(), String> {
 
 /// The dispatch tools, made for `caller`, each claiming the machine it runs
 /// at beside its own input; the listing of machines rides along.
-fn dispatch_tools(caller: &Caller, subagent: bool) -> Vec<Box<dyn Tool>> {
+fn dispatch_tools(caller: &Caller, _subagent: bool) -> Vec<Box<dyn Tool>> {
     tools::tools(caller)
         .into_iter()
-        .filter(|tool| !subagent || tool.spec().name != tools::INSTRUCTIONS_TOOL)
         .map(|tool| {
             Box::new(crate::dispatched::Dispatched::new(
                 tool.as_ref(),
@@ -766,19 +765,11 @@ fn machine_section() -> String {
         .ok()
         .map(|body| body.trim().to_string())
         .filter(|body| !body.is_empty());
-    let mut skills = ride_std_core::docs::skills_under(&[home.join("skills")]);
-    for skill in &mut skills {
-        skill.path = fsmap::unmap_host_path(&skill.path);
-    }
-    let catalog = ride_std_core::docs::skills_catalog(&skills);
-    let mut parts = Vec::new();
-    if let Some(rules) = rules {
-        parts.push(format!("## 本机规则\n{rules}"));
-    }
-    if !catalog.is_empty() {
-        parts.push(format!("## 本机技能\n{catalog}"));
-    }
-    parts.join("\n\n")
+    // Project rules and skills are owned by `ride-mod-skills` now; this
+    // section keeps only the machine's own AGENTS.md rules.
+    rules
+        .map(|rules| format!("## 本机规则\n{rules}"))
+        .unwrap_or_default()
 }
 
 /// Append this machine's paragraphs to the instruction chain. Every listener

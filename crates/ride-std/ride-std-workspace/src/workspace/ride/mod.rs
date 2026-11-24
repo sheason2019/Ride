@@ -6,9 +6,8 @@
 mod agents;
 mod bundle;
 pub(crate) mod media;
-pub(crate) mod self_state;
 pub use bundle::ImportSummary;
-pub use self_state::{AgentSelf, PersonaState};
+pub use ride_std_core::status::{AgentSelf, PersonaState};
 
 use crate::sources::Connectors;
 use crate::workspace::config::{RideConfig, SourceConfig};

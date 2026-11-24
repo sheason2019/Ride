@@ -1,0 +1,25 @@
+{
+  "name": "ride-mod-persona",
+  "version": "0.1.0",
+  "protocol": "0.1.0",
+  "essential": false,
+  "permissions": {
+    "dangerous": []
+  },
+  "modules": [
+    {
+      "name": "ride-mod-persona",
+      "target": "kernel",
+      "wasm": "ride_mod_persona.wasm",
+      "phase": "extension",
+      "accepts": [],
+      "emits": ["ride:kernel/ride-network-host@0.1.0"],
+      "listens": [
+        "ride-std::ext::instruction",
+        "ride-std::ext::tool-catalog",
+        "ride-std::ext::tool-execute",
+        "ride-std::ext::http"
+      ]
+    }
+  ]
+}

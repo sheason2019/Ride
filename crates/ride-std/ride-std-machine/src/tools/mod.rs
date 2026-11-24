@@ -3,9 +3,6 @@
 
 mod bash;
 mod files;
-mod instructions;
-
-pub(crate) use instructions::INSTRUCTIONS_TOOL;
 
 use bash::BashInput;
 use files::{
@@ -70,8 +67,7 @@ pub fn tools(caller: &Caller) -> Vec<Box<dyn Tool>> {
         Box::new(Write { cwd: cwd.clone() }),
         Box::new(Edit { cwd: cwd.clone() }),
         Box::new(Grep { cwd: cwd.clone() }),
-        Box::new(Glob { cwd: cwd.clone() }),
-        Box::new(instructions::Instructions { cwd }),
+        Box::new(Glob { cwd }),
     ]
 }
 

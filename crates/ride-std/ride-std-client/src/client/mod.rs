@@ -646,7 +646,7 @@ pub async fn core_agents(mut ctx: AgentsContext) -> Result<AgentsContext, BusErr
     Ok(ctx)
 }
 
-fn agent_self(state: ride_std_core::persona::AgentSelf) -> crate::AgentSelf {
+fn agent_self(state: ride_std_core::status::AgentSelf) -> crate::AgentSelf {
     crate::AgentSelf {
         agent_id: state.agent_id,
         name: state.name,

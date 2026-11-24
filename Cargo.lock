@@ -3807,6 +3807,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "ride-mod-persona"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "ride-std-core",
+ "schemars",
+ "serde",
+ "serde_json",
+ "uuid",
+ "wit-bindgen 0.63.0",
+]
+
+[[package]]
+name = "ride-mod-skills"
+version = "0.1.0"
+dependencies = [
+ "ride-std-core",
+ "schemars",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "thiserror 2.0.18",
+ "wit-bindgen 0.63.0",
+]
+
+[[package]]
 name = "ride-ratatui"
 version = "0.1.0"
 dependencies = [

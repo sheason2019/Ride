@@ -16,7 +16,7 @@ pub use tool::{Caller, Tool, ToolEvent, ToolOutputDelta, TypedTool};
 #[derive(Debug, Clone, PartialEq, schemars::JsonSchema, serde::Deserialize, serde::Serialize)]
 pub struct NoInput {}
 
-use crate::workspace::conversation::{AgentRuntime, History};
+use crate::workspace::conversation::History;
 use crate::workspace::engine::Answer;
 use crate::workspace::error::RideError;
 use crate::workspace::ride::Ride;
@@ -49,20 +49,10 @@ impl Context {
         self.ride.upgrade().ok_or(RideError::Closed)
     }
 
-    /// The runtime the calling thread runs as: an agent.
-    async fn runtime(&self) -> Result<Arc<AgentRuntime>, RideError> {
-        self.ride()?.agent(&self.agent_id).await
-    }
-
     /// What is written about the agent that called.
     async fn me(&self) -> Result<agents::Model, RideError> {
         let agent = self.ride()?.agent(&self.agent_id).await?;
         agent.record().await
-    }
-
-    /// The agent whose media directory this caller works in.
-    async fn owner(&self) -> Result<String, RideError> {
-        self.ride()?.media_owner(&self.agent_id).await
     }
 
     /// The top-level agent this caller belongs to: the one that gets what a

@@ -1,0 +1,148 @@
+//! The skills extension: real project-instruction reading, moved whole out of
+//! `ride-std-core/src/docs.rs` and `ride-std-machine/src/tools/instructions.rs`.
+//! It contributes the rules to the system prompt, offers the `instructions`
+//! tool with its full schema, and answers only that one tool — every other
+//! call passes down the onion untouched.
+
+mod docs;
+mod instructions;
+
+use ride_std_core::channels::{EXT_INSTRUCTION, EXT_TOOL_CATALOG, EXT_TOOL_EXECUTE};
+use ride_std_core::frame::unwind_chain;
+use ride_std_core::types::{
+    ContentBlock, InstructionFrame, InstructionSection, ToolCatalogFrame, ToolDisplayMeta,
+    ToolDisplayStyle, ToolSpec,
+};
+
+wit_bindgen::generate!({
+    path: ["../../ride-kernel/wit", "../../ride-std/wit/wasi/clocks.wit", "wit"],
+    world: "ride:mod-skills/skills-guest@0.1.0",
+    generate_all,
+    generate_unused_types: true,
+    additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],
+});
+
+pub use crate::ride::kernel::types::BusError;
+ride_std_core::impl_bus_error!(BusError);
+ride_std_core::impl_refusal!(BusError);
+ride_std_core::impl_frame_chain!(
+    crate::ride::kernel::ride_network_host::Context,
+    crate::ride::kernel::ride_network_host::emit
+);
+
+pub struct SkillsComponent;
+
+impl exports::ride::kernel::ride_network_guest::Guest for SkillsComponent {
+    async fn handle(
+        channel: String,
+        ctx: &crate::ride::kernel::ride_network_host::Context,
+    ) -> Result<(), String> {
+        match channel.as_str() {
+            EXT_INSTRUCTION => instruction(ctx).await,
+            EXT_TOOL_CATALOG => catalog(ctx).await,
+            EXT_TOOL_EXECUTE => execute(ctx).await,
+            other => Err(format!("ride-mod-skills does not listen on `{other}`")),
+        }
+    }
+}
+
+impl exports::ride::kernel::ride_module_guest::Guest for SkillsComponent {
+    async fn init() -> Result<(), String> {
+        // The same host identity the machine module used: without it
+        // `identity::host_cwd()` would be empty and no rules could be found.
+        let env = crate::ride::kernel::sys::env().await;
+        ride_std_core::identity::set_host_env(
+            env.machine_code,
+            env.cwd,
+            env.os,
+            env.arch,
+            env.connect_id,
+        );
+        Ok(())
+    }
+    async fn teardown() -> Result<(), String> {
+        Ok(())
+    }
+}
+
+export!(SkillsComponent);
+
+fn instructions_spec() -> ToolSpec {
+    let schema = schemars::schema_for!(instructions::InstructionsInput);
+    ToolSpec {
+        name: instructions::INSTRUCTIONS_TOOL.into(),
+        description: instructions::DESCRIPTION.into(),
+        input_schema: schemars::schema::Schema::Object(schema.schema),
+        display: Some(ToolDisplayMeta {
+            verb: Some("instructions".into()),
+            style: ToolDisplayStyle::Prose,
+            ..ToolDisplayMeta::default()
+        }),
+    }
+}
+
+async fn instruction(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
+    // Read before the unwind: the closure is synchronous.
+    let section = instructions::instructions(None).ok().map(|blocks| {
+        let text = blocks
+            .into_iter()
+            .map(|block| match block {
+                ContentBlock::Text { text } => text,
+                other => serde_json::to_string(&other).unwrap_or_default(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        InstructionSection {
+            id: "skills".into(),
+            priority: 30,
+            content: format!("## 本机规则与技能\n{text}"),
+        }
+    });
+    unwind_chain::<InstructionFrame, _>(ctx, |frame| {
+        if let Some(section) = section {
+            frame.sections.push(section);
+        }
+    })
+    .await
+}
+
+async fn catalog(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
+    unwind_chain::<ToolCatalogFrame, _>(ctx, |frame| {
+        if !frame.subagent && !frame.specs.iter().any(|spec| spec.name == "instructions") {
+            frame.specs.push(instructions_spec());
+        }
+    })
+    .await
+}
+
+async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
+    use ride_std_core::channel::ToolExecuteFrame;
+    let raw = ctx.get_value("frame").unwrap_or_default();
+    let mut frame: ToolExecuteFrame =
+        serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+    if frame.tool_name != instructions::INSTRUCTIONS_TOOL {
+        // Not ours: the next listener owns it. Never claim the whole chain.
+        return ctx.next().await;
+    }
+    let input: serde_json::Value =
+        serde_json::from_str(&frame.arguments_json).unwrap_or(serde_json::Value::Null);
+    let cwd = input
+        .get("cwd")
+        .and_then(|v| v.as_str())
+        .map(std::path::PathBuf::from);
+    match instructions::instructions(cwd) {
+        Ok(content) => {
+            frame.content_json = serde_json::to_string(&content).map_err(|err| err.to_string())?;
+            frame.handled = true;
+        }
+        Err(err) => {
+            frame.is_error = true;
+            frame.content_json = serde_json::to_string(&vec![ContentBlock::Text { text: err }])
+                .map_err(|err| err.to_string())?;
+            frame.handled = true;
+        }
+    }
+    let bytes = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;
+    ctx.set_value("response", bytes.as_slice());
+    Ok(())
+}

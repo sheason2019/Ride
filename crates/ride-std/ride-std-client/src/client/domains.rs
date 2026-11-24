@@ -41,10 +41,7 @@ impl Agents {
             .await
     }
 
-    pub async fn self_state(
-        &self,
-        id: &str,
-    ) -> Result<ride_std_core::persona::AgentSelf, ApiError> {
+    pub async fn self_state(&self, id: &str) -> Result<ride_std_core::status::AgentSelf, ApiError> {
         self.session
             .send("GET", &format!("/api/agents/{id}/self"), &())
             .await

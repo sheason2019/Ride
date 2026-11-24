@@ -1,0 +1,14 @@
+package ride:mod-persona@0.1.0;
+
+/// The persona extension: an agent's self-design and public profile. It holds
+/// no state itself — persona text lives in the conversation's `extensions`
+/// namespace and the profile in `agent.json`, both reached through the core's
+/// controlled APIs. Zero dangerous permissions.
+world persona-guest {
+    import ride:kernel/types@0.1.0;
+    import ride:kernel/sys@0.1.0;
+    import ride:kernel/ride-network-host@0.1.0;
+    import wasi:clocks/monotonic-clock@0.3.0;
+    export ride:kernel/ride-network-guest@0.1.0;
+    export ride:kernel/ride-module-guest@0.1.0;
+}

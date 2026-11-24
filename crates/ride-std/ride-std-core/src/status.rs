@@ -6,6 +6,29 @@ use crate::types::Usage;
 use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
 
+/// The persona an agent speaks as, kept in its conversation's `extensions`
+/// namespace. The persona bundle owns the tool and the HTTP route; the core
+/// keeps only this shared view shape so shells can read it without that bundle.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PersonaState {
+    pub text: String,
+    pub updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// What an ordinary agent's self is now: the complete shape both the persona
+/// HTTP route and the client proxy read.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentSelf {
+    pub agent_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub avatar: Option<String>,
+    #[serde(default)]
+    pub persona: Option<PersonaState>,
+}
+
 /// What an agent's requests were counted, added up: each none where no
 /// request reported it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

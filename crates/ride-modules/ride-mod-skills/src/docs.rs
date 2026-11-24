@@ -1,12 +1,10 @@
-//! What agents read from disk: markdown files under `.agents/`. Shared by
-//! ride-std and the machine module.
-
-//! What agents read from disk: markdown files under `.agents/`. Skills are
-//! `skills/<name>/SKILL.md` under the directory an agent works in, in each
-//! directory above it up to the repository's root, and then the machine's
-//! own. A file opens with YAML frontmatter between two `---` lines, whose
-//! `name` must match its directory and whose `description` says what the
-//! file is for.
+//! What agents read from disk: markdown files under `.agents/`. Moved whole
+//! from `ride-std-core` into this bundle so the core carries no filesystem
+//! vocabulary. Skills are `skills/<name>/SKILL.md` under the directory an
+//! agent works in, in each directory above it up to the repository's root,
+//! and then the machine's own. A file opens with YAML frontmatter between two
+//! `---` lines, whose `name` must match its directory and whose `description`
+//! says what the file is for.
 
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -15,12 +13,12 @@ use std::path::{Path, PathBuf};
 const AGENTS_DIR: &str = ".agents";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Doc {
-    pub name: String,
-    pub description: String,
-    pub path: PathBuf,
+pub(crate) struct Doc {
+    pub(crate) name: String,
+    pub(crate) description: String,
+    pub(crate) path: PathBuf,
     /// The file after its frontmatter, trimmed.
-    pub body: String,
+    pub(crate) body: String,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -37,19 +35,16 @@ enum DocError {
 
 #[derive(Default, Deserialize)]
 struct Frontmatter {
-    /// The name the spec says must match the skill's directory; absent in a
-    /// file written before the field was kept, where the directory names it.
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]
     description: String,
 }
 
-/// The skills a prompt offers, written the one way the agentskills.io
-/// integration standard says: a line of instruction, then one `<skill>` a
-/// skill, named, described, and located — the body stays unread until the
-/// skill is used. Nothing when there are none.
-pub fn skills_catalog(skills: &[Doc]) -> String {
+/// The skills a prompt offers, in the agentskills.io form: one instruction
+/// line, then one `<skill>` per skill, named, described and located — the body
+/// stays unread until the skill is used.
+pub(crate) fn skills_catalog(skills: &[Doc]) -> String {
     if skills.is_empty() {
         return String::new();
     }
@@ -68,13 +63,9 @@ pub fn skills_catalog(skills: &[Doc]) -> String {
     text
 }
 
-/// Skills under `root/.agents/skills`, by name: each folder holding a
-/// `SKILL.md`, then the same under every directory above up to the
-/// repository's root — a monorepo holds skills for the whole tree where the
-/// tree itself is rooted — and then the machine's own `~/.agents/skills`.
-/// The nearest directory wins a name: a skill of a repository is how work
-/// there is done, so it wins its name against the machine's.
-pub fn skills_at(root: &Path) -> Vec<Doc> {
+/// Skills under `root/.agents/skills`, then each ancestor up to the repo root,
+/// then the machine's own. The nearest directory wins a name.
+pub(crate) fn skills_at(root: &Path) -> Vec<Doc> {
     let mut dirs = vec![root.join(AGENTS_DIR).join("skills")];
     if let Some(repo) = repo_root(root) {
         let above: Vec<PathBuf> = root
@@ -95,14 +86,11 @@ pub fn skills_at(root: &Path) -> Vec<Doc> {
     skills_under(&dirs)
 }
 
-/// The nearest ancestor of `dir` that holds a `.git`, when one does: the
-/// root of the repository `dir` works inside.
 fn repo_root(dir: &Path) -> Option<&Path> {
     dir.ancestors().find(|dir| dir.join(".git").exists())
 }
 
-/// The skills under `dirs`, by name: the first directory to name one wins.
-pub fn skills_under(dirs: &[PathBuf]) -> Vec<Doc> {
+pub(crate) fn skills_under(dirs: &[PathBuf]) -> Vec<Doc> {
     docs(dirs, |entry| {
         let file = entry.join("SKILL.md");
         let name = entry.file_name()?.to_string_lossy().into_owned();
@@ -110,9 +98,6 @@ pub fn skills_under(dirs: &[PathBuf]) -> Vec<Doc> {
     })
 }
 
-/// The docs under `dirs`, by name. `locate` names the doc an entry holds, and
-/// gives its file. The first directory to name a doc wins; a doc that does not
-/// read is skipped, with a warning.
 fn docs(dirs: &[PathBuf], locate: fn(&Path) -> Option<(String, PathBuf)>) -> Vec<Doc> {
     let mut docs: BTreeMap<String, Doc> = BTreeMap::new();
     for dir in dirs {
@@ -132,10 +117,6 @@ fn docs(dirs: &[PathBuf], locate: fn(&Path) -> Option<(String, PathBuf)>) -> Vec
             }
             match read(&path) {
                 Ok((frontmatter, body)) => {
-                    // The spec's lenient reading: a written name that does
-                    // not match the directory warns and loads — the
-                    // directory names the skill — while a skill with nothing
-                    // to say for itself cannot be disclosed, and is skipped.
                     if let Some(written) = frontmatter.name.as_deref()
                         && written != name
                     {
@@ -163,15 +144,12 @@ fn docs(dirs: &[PathBuf], locate: fn(&Path) -> Option<(String, PathBuf)>) -> Vec
     docs.into_values().collect()
 }
 
-/// A doc's frontmatter and body.
 fn read(path: &Path) -> Result<(Frontmatter, String), DocError> {
     let raw = std::fs::read_to_string(path)?;
     let (frontmatter, body) = split(&raw)?;
     Ok((frontmatter, body.trim().to_string()))
 }
 
-/// The frontmatter and the body after it. A file that does not open with
-/// `---` has no frontmatter, and is all body.
 fn split(raw: &str) -> Result<(Frontmatter, &str), DocError> {
     let raw = raw.trim_start_matches('\u{feff}');
     let Some(rest) = raw

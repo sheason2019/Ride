@@ -527,6 +527,11 @@ pub enum AgentOpsRequest {
     AgentProfileSet {
         agent_id: String,
         profile: Value,
+        /// An optional image data URL to store as this agent's avatar before
+        /// the profile is written. The core owns the media directory, so the
+        /// guest never touches a file itself.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        avatar_image: Option<String>,
     },
 }
 

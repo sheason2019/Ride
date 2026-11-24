@@ -1,0 +1,24 @@
+{
+  "name": "ride-mod-skills",
+  "version": "0.1.0",
+  "protocol": "0.1.0",
+  "essential": false,
+  "permissions": {
+    "dangerous": ["host_fs", "host_env"]
+  },
+  "modules": [
+    {
+      "name": "ride-mod-skills",
+      "target": "kernel",
+      "wasm": "ride_mod_skills.wasm",
+      "phase": "extension",
+      "accepts": [],
+      "emits": ["ride:kernel/ride-network-host@0.1.0"],
+      "listens": [
+        "ride-std::ext::instruction",
+        "ride-std::ext::tool-catalog",
+        "ride-std::ext::tool-execute"
+      ]
+    }
+  ]
+}
