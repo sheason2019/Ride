@@ -644,18 +644,14 @@ impl Configure {
         // The system prompt is recalled from every module that owns part of
         // it, on the make-instruction onion, then joined in chain order.
         use ride_std_core::channel::MakeInstructionFrame;
-        let recalled = crate::channel_dispatch::emit_slice(
-            ride_std_core::channels::CORE_MAKE_INSTRUCTION,
-            MakeInstructionFrame {
-                agent_id: self.id.clone(),
-                subagent,
-                model: model_name.clone(),
-                effort: row.effort.clone(),
-                instructions: Vec::new(),
-            },
-        )
-        .await
-        .map_err(|err| crate::workspace::engine::AgentError::Unconfigured(err.message))?;
+        let recalled = crate::onion::build_instructions(MakeInstructionFrame {
+            agent_id: self.id.clone(),
+            subagent,
+            model: model_name.clone(),
+            effort: row.effort.clone(),
+            instructions: Vec::new(),
+        })
+        .await;
         let system_prompt = recalled.instructions.join("\n\n");
         let patched = crate::onion::turn_prepare(ride_std_core::types::TurnPrepareFrame {
             agent_id: self.id.clone(),
@@ -686,21 +682,17 @@ impl Configure {
         // machine module's listener appends its tools on the same chain, and
         // an interceptor between them sees one catalog rather than two
         // halves passed out of band.
-        let catalog = crate::channel_dispatch::emit_slice(
-            ride_std_core::channels::CORE_TOOL_CATALOG,
-            ride_std_core::types::ToolCatalogFrame {
-                agent_id: caller.agent_id.clone(),
-                vision: caller.vision,
-                subagent: caller.subagent,
-                cwd: caller
-                    .cwd
-                    .as_ref()
-                    .map(|path| path.to_string_lossy().into_owned()),
-                specs: Vec::new(),
-            },
-        )
-        .await
-        .map_err(|err| crate::workspace::engine::AgentError::Unconfigured(err.message))?;
+        let catalog = crate::ext_host::extend_catalog(&ride_std_core::types::ToolCatalogFrame {
+            agent_id: caller.agent_id.clone(),
+            vision: caller.vision,
+            subagent: caller.subagent,
+            cwd: caller
+                .cwd
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned()),
+            specs: Vec::new(),
+        })
+        .await;
         let tool_specs = catalog.specs;
         Ok(AgentConfigData {
             provider: provider_cfg.endpoint.clone(),

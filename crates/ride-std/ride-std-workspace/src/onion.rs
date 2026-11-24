@@ -1,67 +1,24 @@
-//! The six daemon-side KOA slices, spoken in the shared serde DTOs.
-//!
-//! These frames used to be WIT records in `context.wit` with JSON shuttled
-//! between the two spellings. The core types are the only contract now, so a
-//! listener, an interceptor and an optional bundle all read the same fields.
-
 use crate::BusError;
+use crate::ride::kernel::ride_network_host::Context;
 use crate::workspace::conversation::History;
-use ride_std_core::channel::ToolExecuteFrame;
-use ride_std_core::types::{ContentBlock, PromptIngestFrame, ToolCatalogFrame, TurnPrepareFrame};
+use ride_std_core::channel::{MakeInstructionFrame, ToolExecuteFrame};
+use ride_std_core::channels::{EXT_PROMPT_INGEST, EXT_TURN_PREPARE};
+use ride_std_core::frame::emit_optional_slice;
+use ride_std_core::types::{ContentBlock, PromptIngestFrame, TurnPrepareFrame};
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
-pub async fn core_prompt_ingest(ctx: PromptIngestFrame) -> Result<PromptIngestFrame, BusError> {
-    Ok(ctx)
+pub(crate) async fn prompt_ingest(ctx: PromptIngestFrame) -> Result<PromptIngestFrame, BusError> {
+    let chain = Context::new();
+    emit_optional_slice(EXT_PROMPT_INGEST, &ctx, &chain).await
 }
 
-pub async fn core_turn_prepare(ctx: TurnPrepareFrame) -> Result<TurnPrepareFrame, BusError> {
-    Ok(ctx)
+pub(crate) async fn turn_prepare(ctx: TurnPrepareFrame) -> Result<TurnPrepareFrame, BusError> {
+    let chain = Context::new();
+    emit_optional_slice(EXT_TURN_PREPARE, &ctx, &chain).await
 }
 
-pub async fn core_tool_catalog(ctx: ToolCatalogFrame) -> Result<ToolCatalogFrame, BusError> {
-    // The core offers no tools of its own: every spec on this chain was either
-    // written by a listener ahead of us or is added by an optional bundle.
-    // What reaches the caller is one catalog, not two passed out of band.
-    Ok(crate::ext_host::extend_catalog(&ctx).await)
-}
-
-pub async fn core_tool_execute(mut ctx: ToolExecuteFrame) -> Result<ToolExecuteFrame, BusError> {
-    // Extensions own every tool. One that handles the call writes `handled`;
-    // the core has no tool of its own to fall back to.
-    let extended = crate::ext_host::extend_tool_execute(&ctx).await?;
-    let (content_json, is_error) = if extended.handled {
-        (extended.content_json, extended.is_error)
-    } else {
-        outcome_error(format!("unknown tool: {}", ctx.tool_name))
-    };
-    ctx.handled = extended.handled;
-    // A tool may answer with an image. Resolve it — or replace it with the
-    // note a model that cannot see reads — here, where the files and the
-    // model's vision are known, before the content joins the conversation.
-    let images = AGENT_IMAGES
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&ctx.agent_id)
-        .cloned();
-    if let Some(images) = images {
-        let mut content: Vec<ContentBlock> =
-            serde_json::from_str(&content_json).unwrap_or_default();
-        crate::workspace::conversation::media::normalize_content(
-            &mut content,
-            Some(&images.resolve),
-            images.place.as_ref(),
-        )
-        .await;
-        ctx.content_json = serde_json::to_string(&content).unwrap_or_else(|_| "[]".into());
-    } else {
-        ctx.content_json = content_json;
-    }
-    ctx.is_error = is_error;
-    Ok(ctx)
-}
-
-fn outcome_error(message: String) -> (String, bool) {
+pub(crate) fn outcome_error(message: String) -> (String, bool) {
     let content = vec![ContentBlock::Text { text: message }];
     (
         serde_json::to_string(&content).unwrap_or_else(|_| "[]".into()),
@@ -69,12 +26,42 @@ fn outcome_error(message: String) -> (String, bool) {
     )
 }
 
-/// The one inbound path for a prompt entering an agent, from the daemon's
-/// WebSocket, an external source, or a sub-agent. Everything that takes a
-/// turn in goes through this single function so the `content`/`extra` JSON is
-/// deserialized in one place: the machine module on the chain normalises the
-/// metadata (source, time), and the caller writes what comes back onto the
-/// record. `None` means an onion policy refused the turn.
+pub(crate) async fn resolve_tool_images(frame: &mut ToolExecuteFrame) {
+    let images = AGENT_IMAGES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&frame.agent_id)
+        .cloned();
+    if let Some(images) = images {
+        let mut content: Vec<ContentBlock> =
+            serde_json::from_str(&frame.content_json).unwrap_or_default();
+        crate::workspace::conversation::media::normalize_content(
+            &mut content,
+            Some(&images.resolve),
+            images.place.as_ref(),
+        )
+        .await;
+        frame.content_json = serde_json::to_string(&content).unwrap_or_else(|_| "[]".into());
+    }
+}
+
+pub(crate) async fn build_instructions(mut frame: MakeInstructionFrame) -> MakeInstructionFrame {
+    let contributed = crate::ext_host::instruction_sections(&frame.agent_id, frame.subagent).await;
+    frame
+        .instructions
+        .push(crate::workspace::conversation::prompts::SYSTEM.to_string());
+    frame
+        .instructions
+        .push(crate::workspace::conversation::prompts::AUDIT.to_string());
+    frame
+        .instructions
+        .push(crate::workspace::conversation::prompts::WORKSPACE_MEDIA.to_string());
+    for section in contributed {
+        frame.instructions.push(section.content);
+    }
+    frame
+}
+
 pub(crate) async fn ingest_prompt(
     agent_id: &str,
     entry_id: String,
@@ -95,106 +82,6 @@ pub(crate) async fn ingest_prompt(
     let content = serde_json::from_str(&ingest.content_json).unwrap_or(content);
     let extra = serde_json::from_str(&ingest.extra_json).unwrap_or(extra);
     Ok(Some((content, extra)))
-}
-
-/// One slice this crate both asks and answers, over the bus rather than in
-/// process.
-///
-/// The difference is the whole of what a middleware can see: a call made
-/// in-process never opens a chain, so nothing mounted between this crate and
-/// itself — an interceptor that patches the turn's model or the prompt it
-/// carries — ever runs. Going out through `emit` and coming back in through
-/// this crate's own listener is the same work, one chain later, and now the
-/// patch lands before the call does.
-macro_rules! imported_slice {
-    ($fn:ident, $channel:expr, $context:ty) => {
-        pub async fn $fn(ctx: $context) -> Result<$context, BusError> {
-            crate::channel_dispatch::emit_slice($channel, ctx).await
-        }
-    };
-}
-
-imported_slice!(
-    prompt_ingest,
-    ride_std_core::channels::CORE_PROMPT_INGEST,
-    PromptIngestFrame
-);
-imported_slice!(
-    turn_prepare,
-    ride_std_core::channels::CORE_TURN_PREPARE,
-    TurnPrepareFrame
-);
-
-/// The tool catalog, as one chain rather than two calls.
-///
-/// This crate is a listener on `ride-std::core::tool-catalog`, so the onion
-/// runs every ring in one pass: the frame arrives, this listener writes the
-/// specs of the tools it owns, `next` hands the same chain to the machine
-/// module, which appends the dispatch tools and the listing of machines, and
-/// the answer is read back off `response`. The interceptors between the two
-/// see a catalog that already has both halves — with an out-of-band second
-/// emit they saw two partial ones.
-pub(crate) async fn catalog_listener(
-    ctx: &crate::ride::kernel::ride_network_host::Context,
-) -> Result<(), String> {
-    let Some(mut request) = payload::<ToolCatalogFrame>(ctx) else {
-        return Ok(());
-    };
-    request = core_tool_catalog(request)
-        .await
-        .map_err(|err| err.message)?;
-    write_payload(ctx, &request)?;
-    ctx.next().await?;
-    Ok(())
-}
-
-/// Append the workspace's paragraphs to the instruction chain. `SYSTEM`,
-/// `AUDIT` and the media capability belong here; the machine owns its own
-/// dispatch paragraphs and appends them further down the onion.
-pub(crate) async fn instruction_listener(
-    ctx: &crate::ride::kernel::ride_network_host::Context,
-) -> Result<(), String> {
-    use ride_std_core::channel::MakeInstructionFrame;
-    let (agent_id, subagent) = payload::<MakeInstructionFrame>(ctx)
-        .map(|frame| (frame.agent_id, frame.subagent))
-        .unwrap_or_default();
-    // Gather extension sections before the unwind: the closure that applies
-    // the workspace's own paragraphs cannot await the optional chain.
-    let contributed = crate::ext_host::instruction_sections(&agent_id, subagent).await;
-    ride_std_core::frame::unwind_chain(ctx, |frame: &mut MakeInstructionFrame| {
-        frame
-            .instructions
-            .push(crate::workspace::conversation::prompts::SYSTEM.to_string());
-        frame
-            .instructions
-            .push(crate::workspace::conversation::prompts::AUDIT.to_string());
-        frame
-            .instructions
-            .push(crate::workspace::conversation::prompts::WORKSPACE_MEDIA.to_string());
-        for section in contributed {
-            frame.instructions.push(section.content);
-        }
-    })
-    .await
-}
-
-/// The frame a listener was handed, as its own type.
-fn payload<C: serde::de::DeserializeOwned>(
-    ctx: &crate::ride::kernel::ride_network_host::Context,
-) -> Option<C> {
-    serde_json::from_slice(&ctx.get_value("frame")?).ok()
-}
-
-/// Replace the chain's frame with what this listener has so far: the next one
-/// reads it, and so does whoever reads the answer.
-fn write_payload<C: serde::Serialize>(
-    ctx: &crate::ride::kernel::ride_network_host::Context,
-    value: &C,
-) -> Result<(), String> {
-    let bytes = serde_json::to_vec(value).map_err(|err| err.to_string())?;
-    ctx.set_value("frame", bytes.as_slice());
-    ctx.set_value("response", bytes.as_slice());
-    Ok(())
 }
 
 /// The histories of the agents this instance serves: the machine module's

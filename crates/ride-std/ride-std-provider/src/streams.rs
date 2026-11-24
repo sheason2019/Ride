@@ -29,7 +29,7 @@ pub(crate) const STREAM_CHANNEL: &str = ride_std_core::channels::PROVIDER_STREAM
 pub(crate) const CANCEL_CHANNEL: &str = ride_std_core::channels::PROVIDER_CANCEL;
 /// The request onion's default terminus: the pass-through every interceptor
 /// on the bus wraps.
-pub(crate) const ONION_CHANNEL: &str = ride_std_core::channels::CORE_PROVIDER_REQUEST;
+pub(crate) const ONION_CHANNEL: &str = ride_std_core::channels::EXT_PROVIDER_REQUEST;
 
 /// The context keys, the host's own, spelled once here.
 const FRAME: &str = "frame";
@@ -273,7 +273,7 @@ async fn pump_frames(
     }
 }
 
-/// The `ride-std::core::provider-request` frame: what an interceptor on the
+/// The `ride-std::ext::provider-request` frame: what an interceptor on the
 /// onion reads and may rewrite, with the request body kept as JSON text. It
 /// is a typed record rather than a `serde_json::Value` so the body is built
 /// once, by the protocol, and handed to the transport as the bytes it already

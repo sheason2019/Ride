@@ -5,15 +5,6 @@
 //! contracts waiting to disagree, so every core module and every optional
 //! bundle names these channels from here — never from a string literal.
 
-// The core's own onion channels, kept under their historical names.
-pub const CORE_TOOL_CATALOG: &str = "ride-std::core::tool-catalog";
-pub const CORE_TOOL_EXECUTE: &str = "ride-std::core::tool-execute";
-pub const CORE_PROMPT_INGEST: &str = "ride-std::core::prompt-ingest";
-pub const CORE_PROMPT_EXTRA: &str = "ride-std::core::prompt-extra";
-pub const CORE_TURN_PREPARE: &str = "ride-std::core::turn-prepare";
-pub const CORE_MAKE_INSTRUCTION: &str = "ride-std::core::make-instruction";
-pub const CORE_PROVIDER_REQUEST: &str = "ride-std::core::provider-request";
-
 // Core internal channels. The turn loop now lives in the workspace, so the
 // only agent-boundary channels left are the provider's stream and its cancel.
 pub const PROVIDER_DELTA: &str = "ride-std::workspace::provider-delta";
@@ -37,5 +28,3 @@ pub const EXT_TOOL_EXECUTE: &str = "ride-std::ext::tool-execute";
 pub const EXT_COMPACTION_FACTS: &str = "ride-std::ext::compaction-facts";
 pub const EXT_CONFIG_VALIDATE: &str = "ride-std::ext::config-validate";
 pub const EXT_HTTP: &str = "ride-std::ext::http";
-pub const EXT_SLASH_COMMANDS: &str = "ride-std::ext::slash-commands";
-pub const EXT_SLASH_EXECUTE: &str = "ride-std::ext::slash-execute";

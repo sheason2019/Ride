@@ -5,7 +5,7 @@
 //! Three channels, all declared in this bundle's `listens`:
 //!
 //! * `ride-std::provider::stream` — one provider turn. The request goes
-//!   through the `ride-std::core::provider-request` onion first, so
+//!   through the `ride-std::ext::provider-request` onion first, so
 //!   interceptors patch it on the bus where every module sees the patch;
 //!   then the reply streams over WASI HTTP, and every delta leaves on the
 //!   caller-named sink channel as a bare-JSON `ProviderDeltaPacket`. A request
@@ -14,7 +14,7 @@
 //!   and writes `{"ok":true}` as the chain's reply either way.
 //! * `ride-std::provider::cancel` — set one stream's cancel flag; the
 //!   streaming loop hears it between frames and stops.
-//! * `ride-std::core::provider-request` — the onion's default terminus: a
+//! * `ride-std::ext::provider-request` — the onion's default terminus: a
 //!   pass-through that writes the request back as the response the
 //!   interceptors wrap.
 //!

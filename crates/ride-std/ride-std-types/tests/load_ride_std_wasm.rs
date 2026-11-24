@@ -53,11 +53,11 @@ struct MockLlm {
 /// onion machinery.
 struct PolicyPatch;
 
-const TURN_PREPARE: &str = ride_std_core::channels::CORE_TURN_PREPARE;
-const PROVIDER_REQUEST: &str = ride_std_core::channels::CORE_PROVIDER_REQUEST;
-const TOOL_CATALOG: &str = ride_std_core::channels::CORE_TOOL_CATALOG;
-const TOOL_EXECUTE: &str = ride_std_core::channels::CORE_TOOL_EXECUTE;
-const MAKE_INSTRUCTION: &str = ride_std_core::channels::CORE_MAKE_INSTRUCTION;
+const TURN_PREPARE: &str = ride_std_core::channels::EXT_TURN_PREPARE;
+const PROVIDER_REQUEST: &str = ride_std_core::channels::EXT_PROVIDER_REQUEST;
+const TOOL_CATALOG: &str = ride_std_core::channels::EXT_TOOL_CATALOG;
+const TOOL_EXECUTE: &str = ride_std_core::channels::EXT_TOOL_EXECUTE;
+const INSTRUCTION: &str = ride_std_core::channels::EXT_INSTRUCTION;
 
 impl BusModule for PolicyPatch {
     fn manifest(&self) -> ModuleManifest {
@@ -67,7 +67,7 @@ impl BusModule for PolicyPatch {
             .with_listen(PROVIDER_REQUEST)
             .with_listen(TOOL_CATALOG)
             .with_listen(TOOL_EXECUTE)
-            .with_listen(MAKE_INSTRUCTION)
+            .with_listen(INSTRUCTION)
     }
 
     fn invoke_listener(
@@ -109,14 +109,17 @@ impl BusModule for PolicyPatch {
                         write(&response);
                     }
                 }
-                MAKE_INSTRUCTION => {
+                INSTRUCTION => {
                     next(&bus, chain).await?;
                     if let Some(mut response) = read_response(&bus, chain) {
-                        if let Some(instructions) = response
-                            .get_mut("instructions")
-                            .and_then(Value::as_array_mut)
+                        if let Some(sections) =
+                            response.get_mut("sections").and_then(Value::as_array_mut)
                         {
-                            instructions.push(json!("[INJECTED_BY_MAKE_INSTRUCTION]"));
+                            sections.push(json!({
+                                "id": "policy-patch",
+                                "priority": 0,
+                                "content": "[INJECTED_BY_MAKE_INSTRUCTION]",
+                            }));
                         }
                         write(&response);
                     }
@@ -379,7 +382,7 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         manifest
             .listens
             .iter()
-            .any(|route| route == ride_std_core::channels::CORE_PROMPT_INGEST)
+            .any(|route| route == ride_std_core::channels::WORKSPACE_TOOL_OUTPUT)
     );
     assert!(
         manifest

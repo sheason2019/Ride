@@ -30,13 +30,8 @@
         "rpc",
         "link-gone",
         "link-error",
-        "ride-std::core::prompt-ingest",
-        "ride-std::core::turn-prepare",
-        "ride-std::core::tool-catalog",
         "ride-std::workspace::tool-output",
-        "ride-std::core::tool-execute",
         "ride-std::workspace::provider-delta",
-        "ride-std::core::make-instruction",
         "ride-std::core::ext-state",
         "ride-std::core::ext-config",
         "ride-std::core::agent-ops"
@@ -79,7 +74,7 @@
       "listens": [
         "ride-std::provider::stream",
         "ride-std::provider::cancel",
-        "ride-std::core::provider-request"
+        "ride-std::ext::provider-request"
       ]
     }
   ],

@@ -33,12 +33,25 @@ fn encoded<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, String> {
     serde_json::to_vec(value).map_err(|err| err.to_string())
 }
 
-/// Runs one tool call: the frame goes out, whoever owns the tool answers.
+/// Runs one tool call on the single extension hook. The workspace owns the
+/// unknown-tool fallback and the post-call image work locally; extensions only
+/// answer the call itself.
 pub(crate) async fn tool_execute(frame: &ToolExecuteFrame) -> Result<ToolExecuteFrame, String> {
     let bytes = encoded(frame)?;
     let reply = call(names::tool_execute(), &bytes).await?;
-    let bytes = reply.ok_or("no listener answered the tool call")?;
-    serde_json::from_slice(&bytes).map_err(|err| format!("the tool's outcome did not parse: {err}"))
+    let mut outcome: ToolExecuteFrame = match reply {
+        Some(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|err| format!("the tool's outcome did not parse: {err}"))?,
+        None => frame.clone(),
+    };
+    if !outcome.handled {
+        let (content_json, is_error) =
+            crate::onion::outcome_error(format!("unknown tool: {}", frame.tool_name));
+        outcome.content_json = content_json;
+        outcome.is_error = is_error;
+    }
+    crate::onion::resolve_tool_images(&mut outcome).await;
+    Ok(outcome)
 }
 
 /// Run one tool call on `ride-std::core::tool-execute` and read its result.
@@ -93,6 +106,6 @@ pub(crate) async fn call_tool(
 /// The wire's channel names, spelled once.
 pub(crate) mod names {
     pub(crate) fn tool_execute() -> &'static str {
-        ride_std_core::channels::CORE_TOOL_EXECUTE
+        ride_std_core::channels::EXT_TOOL_EXECUTE
     }
 }

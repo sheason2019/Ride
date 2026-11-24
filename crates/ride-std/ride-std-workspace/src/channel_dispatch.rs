@@ -30,39 +30,6 @@ pub async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String> {
     crate::platform::rt::ensure_pump_started();
     let request = ctx.get_value("frame").unwrap_or_default();
     let outcome = match channel {
-        // The client domain slices live in the client module
-        // (`ride_std_client.wasm`); a frame on one of their channels never
-        // lands here.
-        ride_std_core::channels::CORE_PROMPT_INGEST => {
-            call(request, crate::onion::core_prompt_ingest)
-                .await
-                .map(Some)
-        }
-        ride_std_core::channels::CORE_TURN_PREPARE => {
-            call(request, crate::onion::core_turn_prepare)
-                .await
-                .map(Some)
-        }
-        // The catalog is a chain, not a slice: this listener writes its own
-        // half, `next` lets the machine module append its tools, and the
-        // merged catalog is what answers.
-        ride_std_core::channels::CORE_TOOL_CATALOG => {
-            crate::onion::catalog_listener(ctx).await?;
-            return Ok(());
-        }
-        ride_std_core::channels::CORE_MAKE_INSTRUCTION => {
-            crate::onion::instruction_listener(ctx).await?;
-            return Ok(());
-        }
-
-        // The turn loop emits every call on `ride-std::core::tool-execute`.
-        // The core owns no tools; optional bundles answer on the extension
-        // chain this listener opens, so one answer serves every call.
-        ride_std_core::channels::CORE_TOOL_EXECUTE => {
-            call(request, crate::onion::core_tool_execute)
-                .await
-                .map(Some)
-        }
         // Increments of a dispatched call's output, from the machine module:
         // folded into the conversation while the call still runs. No response
         // is written.
