@@ -6,7 +6,7 @@ agent；可能在 Linux、macOS 或 Windows 上。这里每条命令都是纯 `c
 
 标「**实测**」的在构建机上真跑过并附耗时/字节数；标「**未实测**」的只经代码审查。
 
-**引擎现在是五个 wasm，不是一个。** `crates/ride-std/bundle.json` 声明哪些模块、
+**引擎现在是11 个 wasm，不是一个。** `crates/ride-std/bundle.json` 声明哪些模块、
 各自哪个文件；下面所有命令都按那个声明来。
 
 ---
@@ -15,10 +15,10 @@ agent；可能在 Linux、macOS 或 Windows 上。这里每条命令都是纯 `c
 
 ```
 ① cargo build --release -p ride-std-provider -p ride-std-agent \
-       -p ride-std-machine -p ride-std-workspace -p ride-std-client \
+       -p ride-mod-machines -p ride-std-workspace -p ride-std-client \
        --target wasm32-wasip2
         →  target/wasm32-wasip2/release/ride_std_{provider,agent,machine,workspace,client}.wasm
-        ↓   把 bundle.json + 五个 wasm 安装到目标 home 的 bundles/ride-std/
+        ↓   把 bundle.json + 11 个 wasm 安装到目标 home 的 bundles/ride-std/
 ② cargo build -p ride-cli          →  target/<profile>/ride      TUI
    flutter build apk               →  app-*-<profile>.apk         手机端
 ```
@@ -28,7 +28,7 @@ agent；可能在 Linux、macOS 或 Windows 上。这里每条命令都是纯 `c
 危险权限全部批准的 bundle。所以「引擎」和第三方 bundle 完全平等，都靠磁盘分发。
 
 这带来一条新纪律：**原生二进制不再自带引擎**。任何要跑 daemon 的 home 都必须先
-把 `bundle.json` 与五个 wasm 放进 `bundles/ride-std/code/`，并写一份 `state.json`
+把 `bundle.json` 与11 个 wasm 放进 `bundles/ride-std/code/`，并写一份 `state.json`
 （启用、批准 manifest 声明的权限）。`ride bundle install` 会替你做这件事；各 native
 shell 首次启动时也会把打包好的 bundle 预置进去。
 
@@ -52,7 +52,7 @@ shell 首次启动时也会把打包好的 bundle 预置进去。
 
 ```sh
 export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
-cargo build --release -p ride-std-provider -p ride-std-agent -p ride-std-machine \
+cargo build --release -p ride-std-provider -p ride-std-agent -p ride-mod-machines \
     -p ride-std-workspace -p ride-std-client --target wasm32-wasip2
 #   增量 11.57s（五个 crate 都已编过一遍后）→ 五个文件，字节数见 §7
 ```
@@ -79,7 +79,7 @@ cargo build --release -p ride-std-provider -p ride-std-agent -p ride-std-machine
 
 ```bash
 # ① 五个模块（一条命令，五个 -p；顺序无关，cargo 自己排）
-cargo build --release -p ride-std-provider -p ride-std-agent -p ride-std-machine \
+cargo build --release -p ride-std-provider -p ride-std-agent -p ride-mod-machines \
     -p ride-std-workspace -p ride-std-client --target wasm32-wasip2
 #   冷 ~40s / 增量 11.57s → target/wasm32-wasip2/release/ 下五个 .wasm（§7 有字节数）
 
@@ -89,7 +89,7 @@ cargo build --release -p ride-cli
 #   → target/release/ride
 
 # ② 手机端（构建机的 RIDE_BUNDLE_DIR 不会进入 APK；bundle 必须作为 asset 打包）
-#    构建脚本把 bundle.json + 五个 wasm 放进 crates/ride-flutter/assets/bundle/，
+#    构建脚本把 bundle.json + 11 个 wasm 放进 crates/ride-flutter/assets/bundle/，
 #    App 首次启动释放到 app-files/bundles/ride-std/，内核从磁盘加载。
 export JAVA_HOME=$HOME/jdk-21.0.13+9     # 指向 JDK，不是 JRE
 export ANDROID_HOME=$HOME/android-sdk
@@ -103,7 +103,7 @@ flutter build apk --release --target-platform android-arm64,android-arm --split-
 ### 3.2 macOS（TUI；GUI 需 Xcode 命令行工具）
 
 ```bash
-cargo build --release -p ride-std-provider -p ride-std-agent -p ride-std-machine \
+cargo build --release -p ride-std-provider -p ride-std-agent -p ride-mod-machines \
     -p ride-std-workspace -p ride-std-client --target wasm32-wasip2
 export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
 cargo build --release -p ride-cli
@@ -128,7 +128,7 @@ macOS 特有陷阱（**均实测**）：
 
 ```powershell
 # ① 五个模块
-cargo build --release -p ride-std-provider -p ride-std-agent -p ride-std-machine `
+cargo build --release -p ride-std-provider -p ride-std-agent -p ride-mod-machines `
     -p ride-std-workspace -p ride-std-client --target wasm32-wasip2
 
 # ② TUI（产物名是 ride.exe）
@@ -160,7 +160,7 @@ Copy-Item target\release\ride.exe "$env:USERPROFILE\.cargo\bin\ride.exe" -Force
 
 - **开发/CLI/TUI**：`ride bundle install <zip>` 安装；或导出 `RIDE_BUNDLE_DIR` 直接指向
   `target/wasm32-wasip2/release`。
-- **Flutter/手机**：构建时把 `bundle.json` 与五个 wasm 作为 asset 打进 APK/IPA，首次启动
+- **Flutter/手机**：构建时把 `bundle.json` 与11 个 wasm 作为 asset 打进 APK/IPA，首次启动
   由 shell 释放到 app-files 目录的 `bundles/ride-std/code/`，之后 `ride-kernel` 按磁盘加载。
   发布流程负责填充这些 asset（构建产物不进 git），shell 只做「缺失时释放、版本变更时替换」。
 
@@ -178,7 +178,7 @@ home=<目标 home>
 slot="$home/bundles/ride-std/code"
 mkdir -p "$slot"
 cp "$root"/crates/ride-std/bundle.json "$slot/"
-for wasm in ride_std_provider ride_std_agent ride_std_machine ride_std_workspace ride_std_client; do
+for wasm in ride_std_provider ride_std_agent ride_mod_machines ride_std_workspace ride_std_client; do
     cp "$root/target/wasm32-wasip2/release/${wasm}.wasm" "$slot/"
 done
 # state.json：name/version/protocol + enabled=true + 批准 manifest 声明的全部权限
@@ -217,7 +217,7 @@ done
 
 ---
 
-## 7. 五个 wasm 的体积
+## 7. 11 个 wasm 的体积
 
 **实测**（Linux x86_64，release，`wasm32-wasip2`，本机构建）：
 
@@ -225,7 +225,7 @@ done
 |---|---|---|
 | `ride_std_provider.wasm` | 1 392 298 | 347 825 |
 | `ride_std_agent.wasm` | 1 419 752 | 366 612 |
-| `ride_std_machine.wasm` | 4 505 155 | 1 206 944 |
+| `ride_mod_machines.wasm` | 4 505 155 | 1 206 944 |
 | `ride_std_client.wasm` | 6 868 188 | 1 896 359 |
 | `ride_std_workspace.wasm` | 10 985 571 | 3 020 045 |
 | **合计** | **25 170 964 (24.00 MiB)** | **6 837 785 (6.52 MiB)** |
@@ -237,7 +237,7 @@ done
 6.52 MiB vs 3.57 MiB（**+3.52 MiB**）。原因是每个模块各自链接一份共享词汇（`serde`、`loro`、
 `ride-std-core` 的 DTO、`wit-bindgen` 的胶水），wasm 链接器没有跨模块去重。
 这是**用体积换隔离**：一个模块可以独立重建、独立替换、崩溃不带走别人，
-五个 wasm 由磁盘分发，不进入原生产物体积。
+11 个 wasm 由磁盘分发，不进入原生产物体积。
 若要压回去，唯一诚实的办法是把共享词汇抽成「以另一个组件导入」的形态，
 那是下一次拆分的事，不在本次范围内。
 

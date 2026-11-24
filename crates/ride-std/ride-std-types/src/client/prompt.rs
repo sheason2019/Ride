@@ -212,7 +212,7 @@ pub(crate) async fn fetch_prompt_async(
         output: None,
     };
     let context = bus
-        .slice_call::<_, ChatContext>("ride-std::client::chat", &ctx)
+        .slice_call::<_, ChatContext>(ride_std_core::channels::CLIENT_CHAT, &ctx)
         .await
         .ok()?;
     match context.output {

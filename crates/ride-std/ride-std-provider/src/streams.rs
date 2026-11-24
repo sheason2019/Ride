@@ -24,12 +24,12 @@ use crate::protocol::{Protocol, ToolCalls};
 use crate::ride::kernel::ride_network_host::{self, Context};
 
 /// One provider turn: onion, HTTP, and a stream of delta packets.
-pub(crate) const STREAM_CHANNEL: &str = "ride-std::provider::stream";
+pub(crate) const STREAM_CHANNEL: &str = ride_std_core::channels::PROVIDER_STREAM;
 /// A consumer gives a stream up: set its flag, the loop hears it.
-pub(crate) const CANCEL_CHANNEL: &str = "ride-std::provider::cancel";
+pub(crate) const CANCEL_CHANNEL: &str = ride_std_core::channels::PROVIDER_CANCEL;
 /// The request onion's default terminus: the pass-through every interceptor
 /// on the bus wraps.
-pub(crate) const ONION_CHANNEL: &str = "ride-std::core::provider-request";
+pub(crate) const ONION_CHANNEL: &str = ride_std_core::channels::CORE_PROVIDER_REQUEST;
 
 /// The context keys, the host's own, spelled once here.
 const FRAME: &str = "frame";

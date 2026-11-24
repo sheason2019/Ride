@@ -18,11 +18,13 @@ pub async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String> {
     crate::platform::rt::ensure_pump_started();
     let request = ctx.get_value("frame").unwrap_or_default();
     let outcome = match channel {
-        "ride-std::client::session" => call(request, crate::client::core_session).await,
-        "ride-std::client::slash" => call(request, crate::client::core_slash).await,
-        "ride-std::client::chat" => call(request, crate::client::core_chat).await,
-        "ride-std::client::agents" => call(request, crate::client::core_agents).await,
-        "ride-std::client::settings" => call(request, crate::client::core_settings).await,
+        ride_std_core::channels::CLIENT_SESSION => call(request, crate::client::core_session).await,
+        ride_std_core::channels::CLIENT_SLASH => call(request, crate::client::core_slash).await,
+        ride_std_core::channels::CLIENT_CHAT => call(request, crate::client::core_chat).await,
+        ride_std_core::channels::CLIENT_AGENTS => call(request, crate::client::core_agents).await,
+        ride_std_core::channels::CLIENT_SETTINGS => {
+            call(request, crate::client::core_settings).await
+        }
         other => {
             let err = BusError::new("not_found", format!("no slice channel `{other}`"));
             ctx.set_value("error", refuse(&err)?.as_slice());

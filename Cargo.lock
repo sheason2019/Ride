@@ -4035,6 +4035,7 @@ dependencies = [
  "loro",
  "reqwest",
  "ride-kernel",
+ "ride-std-core",
  "serde",
  "serde_json",
  "sha2",

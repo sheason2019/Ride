@@ -20,7 +20,7 @@ impl KernelClient {
         self.inner
             .bus
             .slice_call(
-                "ride-std::client::settings",
+                ride_std_core::channels::CLIENT_SETTINGS,
                 &SettingsContext {
                     state: Vec::new(),
                     action,

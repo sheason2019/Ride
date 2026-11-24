@@ -280,9 +280,10 @@ impl KernelClient {
             }),
             output: None,
         };
-        let session = block_on_here(
-            bus.slice_call::<_, SessionContext>("ride-std::client::session", &session_ctx),
-        )
+        let session = block_on_here(bus.slice_call::<_, SessionContext>(
+            ride_std_core::channels::CLIENT_SESSION,
+            &session_ctx,
+        ))
         .expect("ride_std.wasm client.init succeeds");
         let url = match session.output {
             Some(SessionOutput::Initialized(url)) => url,
@@ -400,7 +401,7 @@ impl KernelClient {
         self.inner
             .bus
             .slice_call(
-                "ride-std::client::session",
+                ride_std_core::channels::CLIENT_SESSION,
                 &SessionContext {
                     state: Vec::new(),
                     action,

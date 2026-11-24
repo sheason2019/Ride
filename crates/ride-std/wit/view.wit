@@ -58,11 +58,34 @@ interface view {
         unfinished,
     }
 
+    /// How a tool card is drawn. Owned by the tool's display metadata, never
+    /// guessed from its name by a shell.
+    enum tool-display-style {
+        code,
+        path,
+        prose,
+    }
+
+    /// The action a slash command performs, so a shell never matches on its
+    /// display name.
+    enum command-action {
+        help,
+        reload,
+        exit,
+        bundles,
+        new-agent,
+        models,
+        agent,
+    }
+
     record tool-part {
         call-id: string,
         name: string,
         verb: option<string>,
         summary: option<string>,
+        location: option<string>,
+        display-style: tool-display-style,
+        tail-preview: bool,
         arguments: option<string>,
         media: list<string>,
         output: option<string>,
@@ -135,6 +158,7 @@ interface view {
         usage: string,
         description: string,
         scope: command-scope,
+        action: command-action,
     }
 
     // ---- 4. Agents, Self State, Bundles & Models ----

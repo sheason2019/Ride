@@ -242,7 +242,7 @@ pub(crate) async fn ingest_prompt(
 /// this crate's own listener is the same work, one chain later, and now the
 /// patch lands before the call does.
 macro_rules! imported_slice {
-    ($fn:ident, $channel:literal, $context:ty) => {
+    ($fn:ident, $channel:expr, $context:ty) => {
         pub async fn $fn(ctx: $context) -> Result<$context, BusError> {
             crate::channel_dispatch::emit_slice($channel, ctx).await
         }
@@ -251,12 +251,12 @@ macro_rules! imported_slice {
 
 imported_slice!(
     prompt_ingest,
-    "ride-std::core::prompt-ingest",
+    ride_std_core::channels::CORE_PROMPT_INGEST,
     PromptIngestContext
 );
 imported_slice!(
     turn_prepare,
-    "ride-std::core::turn-prepare",
+    ride_std_core::channels::CORE_TURN_PREPARE,
     TurnPrepareContext
 );
 

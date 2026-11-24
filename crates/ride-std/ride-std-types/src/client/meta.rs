@@ -27,7 +27,7 @@ impl KernelClient {
             let context = match active_client() {
                 Some(client) => block_on_here(client.settings(SettingsAction::Meta)),
                 None => block_on_here(utility_bus().slice_call(
-                    "ride-std::client::settings",
+                    ride_std_core::channels::CLIENT_SETTINGS,
                     &SettingsContext {
                         state: Vec::new(),
                         action: SettingsAction::Meta,
@@ -58,7 +58,7 @@ impl KernelClient {
         let context = match active_client() {
             Some(client) => block_on_here(client.settings(action))?,
             None => block_on_here(utility_bus().slice_call(
-                "ride-std::client::settings",
+                ride_std_core::channels::CLIENT_SETTINGS,
                 &SettingsContext {
                     state: Vec::new(),
                     action,

@@ -25,8 +25,8 @@ pub struct MediaStat {
 }
 pub use crate::{
     ChatPart, ContentPart, FilePart, ImageAttachment, ImageDimension, MessageDraft, NoticePart,
-    PromptRole, PromptStatus, PromptView, SenderView, ThinkingPart, ToolPart, ToolStatus,
-    VideoPart,
+    PromptRole, PromptStatus, PromptView, SenderView, ThinkingPart, ToolDisplayStyle, ToolPart,
+    ToolStatus, VideoPart,
 };
 
 /// A message draft: its words, and the media it carries as URLs. A picture
@@ -215,12 +215,29 @@ fn answer_parts(
                 let call = block["id"].as_str().unwrap_or_default();
                 let name = block["name"].as_str().unwrap_or_default();
                 let input = &block["input"];
+                let display_meta = block.get("display").cloned().unwrap_or(Value::Null);
                 let result = answers.get(call);
                 let mut part = ToolPart {
                     call_id: call.to_string(),
                     name: name.to_string(),
                     verb: None,
                     summary: None,
+                    // Presentation metadata travels with the tool schema; a
+                    // shell only renders it, never guesses from the name.
+                    location: display_meta
+                        .get("location_key")
+                        .and_then(|key| input.get(key.as_str()?))
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    display_style: match display_meta.get("style").and_then(Value::as_str) {
+                        Some("path") => ToolDisplayStyle::Path,
+                        Some("prose") => ToolDisplayStyle::Prose,
+                        _ => ToolDisplayStyle::Code,
+                    },
+                    tail_preview: display_meta
+                        .get("tail_preview")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
                     arguments: None,
                     media: Vec::new(),
                     output: None,

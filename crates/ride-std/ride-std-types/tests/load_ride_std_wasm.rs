@@ -53,11 +53,11 @@ struct MockLlm {
 /// onion machinery.
 struct PolicyPatch;
 
-const TURN_PREPARE: &str = "ride-std::core::turn-prepare";
-const PROVIDER_REQUEST: &str = "ride-std::core::provider-request";
-const TOOL_CATALOG: &str = "ride-std::core::tool-catalog";
-const TOOL_EXECUTE: &str = "ride-std::core::tool-execute";
-const MAKE_INSTRUCTION: &str = "ride-std::core::make-instruction";
+const TURN_PREPARE: &str = ride_std_core::channels::CORE_TURN_PREPARE;
+const PROVIDER_REQUEST: &str = ride_std_core::channels::CORE_PROVIDER_REQUEST;
+const TOOL_CATALOG: &str = ride_std_core::channels::CORE_TOOL_CATALOG;
+const TOOL_EXECUTE: &str = ride_std_core::channels::CORE_TOOL_EXECUTE;
+const MAKE_INSTRUCTION: &str = ride_std_core::channels::CORE_MAKE_INSTRUCTION;
 
 impl BusModule for PolicyPatch {
     fn manifest(&self) -> ModuleManifest {
@@ -379,7 +379,7 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         manifest
             .listens
             .iter()
-            .any(|route| route == "ride-std::core::prompt-ingest")
+            .any(|route| route == ride_std_core::channels::CORE_PROMPT_INGEST)
     );
     assert!(
         manifest

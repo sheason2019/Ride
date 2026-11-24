@@ -753,15 +753,15 @@ pub async fn core_settings(mut ctx: SettingsContext) -> Result<SettingsContext, 
 }
 
 pub async fn slash_slice(ctx: SlashContext) -> Result<SlashContext, BusError> {
-    crate::channel_dispatch::emit_slice("ride-std::client::slash", ctx).await
+    crate::channel_dispatch::emit_slice(ride_std_core::channels::CLIENT_SLASH, ctx).await
 }
 
 pub async fn chat_slice(ctx: ChatContext) -> Result<ChatContext, BusError> {
-    crate::channel_dispatch::emit_slice("ride-std::client::chat", ctx).await
+    crate::channel_dispatch::emit_slice(ride_std_core::channels::CLIENT_CHAT, ctx).await
 }
 
 pub async fn agents_slice(ctx: AgentsContext) -> Result<AgentsContext, BusError> {
-    crate::channel_dispatch::emit_slice("ride-std::client::agents", ctx).await
+    crate::channel_dispatch::emit_slice(ride_std_core::channels::CLIENT_AGENTS, ctx).await
 }
 
 async fn upload_media(scope: String, source_path: String) -> Result<String, BusError> {

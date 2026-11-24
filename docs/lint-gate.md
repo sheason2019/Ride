@@ -22,7 +22,7 @@
 | 5 | Dart 的 lint | `flutter analyze --fatal-infos --fatal-warnings` | 打印诊断，拒 commit |
 
 第 2 道覆盖的是**五个** wasm crate，不是一个：`ride-std-provider`、
-`ride-std-machine`、`ride-std-agent`、`ride-std-workspace`、`ride-std-client`。
+`ride-mod-machines`、`ride-std-agent`、`ride-std-workspace`、`ride-std-client`。
 它们是 `crates/ride-std/bundle.json` 声明的全部模块，且都被 `default-members`
 排除（只对 wasm32-wasip2 编译），所以 workspace 级的 `cargo clippy` 看不到它们。
 
@@ -56,7 +56,7 @@
 ## 重复代码扫描覆盖哪些目录（第 3 道）
 
 `crates/ride-kernel/src`、`crates/ride-std/ride-std-core/src`、
-`crates/ride-std/ride-std-conversation/src`、`crates/ride-std/ride-std-types/src`、五个 wasm crate 的 `src`，加上
+`crates/ride-std/ride-std-conversation/src`、`crates/ride-std/ride-std-types/src`、十一个 wasm crate 的 `src`，加上
 `crates/ride-ratatui/src`、`crates/ride-cli/src`、`crates/ride-flutter/{lib,rust/src}`。
 
 `ride-std-core` 和 `ride-std-conversation` 虽然只是普通 rlib，但它们是五个模块
@@ -213,7 +213,7 @@ jscpd --min-tokens 100 --format rust,dart \
   crates/ride-kernel/src \
   crates/ride-std/ride-std-core/src crates/ride-std/ride-std-conversation/src \
   crates/ride-std/ride-std-types/src \
-  crates/ride-std/ride-std-provider/src crates/ride-std/ride-std-machine/src \
+  crates/ride-std/ride-std-provider/src crates/ride-std/ride-mod-machines/src \
   crates/ride-std/ride-std-agent/src crates/ride-std/ride-std-workspace/src \
   crates/ride-std/ride-std-client/src \
   crates/ride-ratatui/src crates/ride-cli/src crates/ride-flutter/lib \
@@ -316,7 +316,7 @@ Dart 没有与 Rust `too_many_lines` 对等的成熟 lint（`cyclomatic_complexi
 | 位置 | lint | reason 大意 |
 |---|---|---|
 | `ride-std-client/src/platform/rt.rs` | `result_unit_err` | 超时的唯一失败形态就是超时，`()` 已说清 |
-| `ride-std-machine/src/rt.rs` | `result_unit_err` | 同上（每个模块自带一份 `rt`，是刻意的：模块不共享平台层） |
+| `ride-mod-machines/src/rt.rs` | `result_unit_err` | 同上（每个模块自带一份 `rt`，是刻意的：模块不共享平台层） |
 | `ride-std-workspace/src/platform/rt.rs` | `result_unit_err` | 同上 |
 | `ride-std-core/src/engine.rs`（`Busy`） | `dead_code` | 每个变体都带着它，暂时有未被读到的 |
 | `ride-std-workspace/src/workspace/conversation/mod.rs`（`open`） | `too_many_arguments` | 打开一个 runtime 需要的就是这些，收成 struct 只是给同样这些字段起名字 |
@@ -426,7 +426,7 @@ sh .githooks/pre-commit
 
 # 单独跑某一道
 cargo clippy --tests -- -D warnings
-for c in ride-std-provider ride-std-machine ride-std-agent \
+for c in ride-std-provider ride-mod-machines ride-std-agent \
          ride-std-workspace ride-std-client; do
   cargo clippy -p "$c" --target wasm32-wasip2 --tests -- -D warnings
 done
@@ -444,10 +444,10 @@ cargo fmt
 
 `ride-kernel` 已删除 `build.rs`，运行时零内嵌 wasm：它从 `<home>/bundles/<name>/code/`
 扫描并挂载已启用的 bundle，所以 `cargo check -p ride-kernel --tests` 不依赖任何 wasm
-产物。构建五个 wasm 供集成测试或磁盘安装：
+产物。构建11 个 wasm 供集成测试或磁盘安装：
 
 ```sh
-cargo build --release -p ride-std-provider -p ride-std-agent -p ride-std-machine \
+cargo build --release -p ride-std-provider -p ride-std-agent -p ride-mod-machines \
     -p ride-std-workspace -p ride-std-client --target wasm32-wasip2
 export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
 ```

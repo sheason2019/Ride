@@ -47,10 +47,10 @@ impl exports::ride::kernel::ride_network_guest::Guest for AgentComponent {
         ctx: &crate::ride::kernel::ride_network_host::Context,
     ) -> Result<(), String> {
         match channel.as_str() {
-            "ride-std::agent::run" | "ride-std::agent::compact" | "ride-std::agent::cancel" => {
-                stateless(&channel, ctx).await
-            }
-            "ride-std::agent::provider-delta" => {
+            ride_std_core::channels::AGENT_RUN
+            | ride_std_core::channels::AGENT_COMPACT
+            | ride_std_core::channels::AGENT_CANCEL => stateless(&channel, ctx).await,
+            ride_std_core::channels::AGENT_PROVIDER_DELTA => {
                 crate::ai::provider_delta(ctx.get_value("frame").unwrap_or_default().as_slice())
                     .await;
                 Ok(())
@@ -84,17 +84,17 @@ async fn stateless(
     crate::rt::ensure_pump_started();
     let frame = ctx.get_value("frame").unwrap_or_default();
     let reply: Result<serde_json::Value, String> = match channel {
-        "ride-std::agent::run" => {
+        ride_std_core::channels::AGENT_RUN => {
             let request: AgentRunRequest = serde_json::from_slice(&frame)
                 .map_err(|err| format!("invalid run request: {err}"))?;
             serde_json::to_value(runner::run(request).await).map_err(|err| err.to_string())
         }
-        "ride-std::agent::compact" => {
+        ride_std_core::channels::AGENT_COMPACT => {
             let request: AgentCompactRequest = serde_json::from_slice(&frame)
                 .map_err(|err| format!("invalid compact request: {err}"))?;
             serde_json::to_value(compact::compact(request).await).map_err(|err| err.to_string())
         }
-        "ride-std::agent::cancel" => {
+        ride_std_core::channels::AGENT_CANCEL => {
             let request: AgentCancelRequest = serde_json::from_slice(&frame)
                 .map_err(|err| format!("invalid cancel request: {err}"))?;
             cancel::cancel(&request.run_id);

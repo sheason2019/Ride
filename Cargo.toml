@@ -20,11 +20,10 @@ members = [
     "crates/ride-flutter/rust",
 ]
 resolver = "2"
-# ride-std-workspace / ride-std-client / ride-std-agent / ride-std-machine /
-# ride-std-provider are wasm-only components: they are built for wasm32-wasip2
-# and exercised through ride-kernel integration tests, never compiled
-# natively. The conversation library and the core crate are plain rlibs every
-# module shares, so they stay default members and answer the same gates.
+# The four ride-std modules and the seven crates/ride-modules/* bundles are
+# wasm-only components built for wasm32-wasip2 and exercised through
+# ride-kernel integration tests. The conversation library and core crate are
+# plain rlibs, so they stay default members.
 default-members = [
     "crates/ride-kernel",
     "crates/ride-std/ride-std-conversation",

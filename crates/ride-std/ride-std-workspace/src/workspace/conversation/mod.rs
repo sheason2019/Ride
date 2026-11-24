@@ -404,7 +404,7 @@ impl AgentRuntime {
             .run_id();
         if let Some(run_id) = maybe_run {
             let _: Result<serde_json::Value, _> = drive::call_bare(
-                "ride-std::agent::cancel",
+                ride_std_core::channels::AGENT_CANCEL,
                 &ride_std_core::channel::AgentCancelRequest { run_id },
             )
             .await;
@@ -476,7 +476,7 @@ impl AgentRuntime {
             .run_id();
         if let Some(run_id) = maybe_run {
             let _: Result<serde_json::Value, _> = drive::call_bare(
-                "ride-std::agent::cancel",
+                ride_std_core::channels::AGENT_CANCEL,
                 &ride_std_core::channel::AgentCancelRequest { run_id },
             )
             .await;
@@ -587,7 +587,7 @@ fn wanted(
                         let maybe_run = session.lock().unwrap_or_else(|e| e.into_inner()).run_id();
                         if let Some(run_id) = maybe_run {
                             let _: Result<serde_json::Value, _> = drive::call_bare(
-                                "ride-std::agent::cancel",
+                                ride_std_core::channels::AGENT_CANCEL,
                                 &ride_std_core::channel::AgentCancelRequest { run_id },
                             )
                             .await;
@@ -671,7 +671,7 @@ impl Configure {
         // it, on the make-instruction onion, then joined in chain order.
         use ride_std_core::channel::MakeInstructionFrame;
         let recalled = crate::channel_dispatch::emit_slice(
-            "ride-std::core::make-instruction",
+            ride_std_core::channels::CORE_MAKE_INSTRUCTION,
             MakeInstructionFrame {
                 agent_id: self.id.clone(),
                 subagent,
@@ -716,7 +716,7 @@ impl Configure {
         // an interceptor between them sees one catalog rather than two
         // halves passed out of band.
         let catalog = crate::channel_dispatch::emit_slice(
-            "ride-std::core::tool-catalog",
+            ride_std_core::channels::CORE_TOOL_CATALOG,
             crate::ride::std::context::ToolCatalogContext {
                 state: Vec::new(),
                 agent_id: caller.agent_id.clone(),

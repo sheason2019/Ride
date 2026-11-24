@@ -679,7 +679,8 @@ impl Prompts {
             extra: entry.extra.clone(),
         };
         if let Ok(enriched) =
-            crate::channel_dispatch::emit_slice("ride-std::core::prompt-extra", frame).await
+            crate::channel_dispatch::emit_slice(ride_std_core::channels::CORE_PROMPT_EXTRA, frame)
+                .await
         {
             entry.extra = enriched.extra;
         }

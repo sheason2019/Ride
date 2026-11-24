@@ -12,6 +12,15 @@ pub const CLIENT_CHAT: &str = "ride-std::client::chat";
 pub const CLIENT_AGENTS: &str = "ride-std::client::agents";
 pub const CLIENT_SETTINGS: &str = "ride-std::client::settings";
 
+// The core's own onion channels, kept under their historical names.
+pub const CORE_TOOL_CATALOG: &str = "ride-std::core::tool-catalog";
+pub const CORE_TOOL_EXECUTE: &str = "ride-std::core::tool-execute";
+pub const CORE_PROMPT_INGEST: &str = "ride-std::core::prompt-ingest";
+pub const CORE_PROMPT_EXTRA: &str = "ride-std::core::prompt-extra";
+pub const CORE_TURN_PREPARE: &str = "ride-std::core::turn-prepare";
+pub const CORE_MAKE_INSTRUCTION: &str = "ride-std::core::make-instruction";
+pub const CORE_PROVIDER_REQUEST: &str = "ride-std::core::provider-request";
+
 // Core internal channels.
 pub const AGENT_RUN: &str = "ride-std::agent::run";
 pub const AGENT_COMPACT: &str = "ride-std::agent::compact";

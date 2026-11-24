@@ -96,10 +96,11 @@ macro_rules! impl_bus_error {
 macro_rules! export_view_types {
     () => {
         pub use ride::std::view::{
-            AgentSelf, AgentState, AgentView, ChatPart, CommandScope, ContentPart, FilePart,
-            ImageAttachment, ImageDimension, ImportSummary, ImportedAgent, MessageDraft, ModelView,
-            NoticePart, PersonaView, PromptRole, PromptStatus, PromptView, SenderView,
-            SlashCommand, ThinkingPart, TokenMeter, ToolPart, ToolStatus, VideoPart,
+            AgentSelf, AgentState, AgentView, ChatPart, CommandAction, CommandScope, ContentPart,
+            FilePart, ImageAttachment, ImageDimension, ImportSummary, ImportedAgent, MessageDraft,
+            ModelView, NoticePart, PersonaView, PromptRole, PromptStatus, PromptView, SenderView,
+            SlashCommand, ThinkingPart, TokenMeter, ToolDisplayStyle, ToolPart, ToolStatus,
+            VideoPart,
         };
     };
 }

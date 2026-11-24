@@ -60,7 +60,7 @@ impl KernelClient {
         self.inner
             .bus
             .slice_call(
-                "ride-std::client::agents",
+                ride_std_core::channels::CLIENT_AGENTS,
                 &AgentsContext {
                     state: Vec::new(),
                     action,
@@ -105,7 +105,7 @@ impl KernelClient {
         self.inner
             .bus
             .slice_call(
-                "ride-std::client::chat",
+                ride_std_core::channels::CLIENT_CHAT,
                 &ChatContext {
                     state: Vec::new(),
                     action,
@@ -174,7 +174,7 @@ impl KernelClient {
         self.inner
             .bus
             .slice_call(
-                "ride-std::client::slash",
+                ride_std_core::channels::CLIENT_SLASH,
                 &SlashContext {
                     state: Vec::new(),
                     action,

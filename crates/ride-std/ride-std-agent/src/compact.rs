@@ -212,7 +212,7 @@ const CUT_MARKER: &str = "\n[... cut for compaction ...]\n";
 /// What `CUT_MARKER` costs, with room to spare.
 const CUT_MARKER_TOKENS: u64 = 16;
 const TRUNCATED_NOTE: &str =
-    "\n\n[注意：本压缩摘要因达到输出上限而被截断，关键细节请按需通过 audit 工具核对原始历史]";
+    "\n\n[注意：本压缩摘要因达到输出上限而被截断，关键细节请按需核对原始历史]";
 
 fn split_prompts(prompts: Vec<Prompt>) -> (Vec<Prompt>, Vec<Prompt>) {
     let mut system = Vec::new();

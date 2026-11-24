@@ -33,20 +33,24 @@ pub async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String> {
         // The client domain slices live in the client module
         // (`ride_std_client.wasm`); a frame on one of their channels never
         // lands here.
-        "ride-std::core::prompt-ingest" => call(request, crate::onion::core_prompt_ingest)
-            .await
-            .map(Some),
-        "ride-std::core::turn-prepare" => call(request, crate::onion::core_turn_prepare)
-            .await
-            .map(Some),
+        ride_std_core::channels::CORE_PROMPT_INGEST => {
+            call(request, crate::onion::core_prompt_ingest)
+                .await
+                .map(Some)
+        }
+        ride_std_core::channels::CORE_TURN_PREPARE => {
+            call(request, crate::onion::core_turn_prepare)
+                .await
+                .map(Some)
+        }
         // The catalog is a chain, not a slice: this listener writes its own
         // half, `next` lets the machine module append its tools, and the
         // merged catalog is what answers.
-        "ride-std::core::tool-catalog" => {
+        ride_std_core::channels::CORE_TOOL_CATALOG => {
             crate::onion::catalog_listener(ctx).await?;
             return Ok(());
         }
-        "ride-std::core::make-instruction" => {
+        ride_std_core::channels::CORE_MAKE_INSTRUCTION => {
             crate::onion::instruction_listener(ctx).await?;
             return Ok(());
         }
@@ -57,19 +61,19 @@ pub async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String> {
         // what lands here runs on the workspace's tools — unless this
         // instance never built that agent's tools, and the call belongs to
         // the instance that did (the one still draining, across a swap).
-        "ride-std::core::tool-execute" => {
+        ride_std_core::channels::CORE_TOOL_EXECUTE => {
             forward_agent(ctx, &request, tools_of, tool_execute).await
         }
         // Increments of a dispatched call's output, from the machine module:
         // folded into the conversation while the call still runs. No response
         // is written.
-        "ride-std::workspace::tool-output" => {
+        ride_std_core::channels::WORKSPACE_TOOL_OUTPUT => {
             crate::onion::tool_output(request.as_slice()).await;
             return Ok(());
         }
         // Streamed events of a stateless agent run: folded into the document
         // that owns the run. No response is written.
-        "ride-std::workspace::agent-event" => {
+        ride_std_core::channels::WORKSPACE_AGENT_EVENT => {
             crate::workspace::conversation::journal::fold_agent_event(request.as_slice()).await;
             return Ok(());
         }

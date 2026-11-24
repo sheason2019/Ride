@@ -174,24 +174,25 @@ pub(crate) async fn drive(
         messages,
         tools: data.tool_specs.clone(),
         context_window: data.compaction.context_window,
-        sink_channel: "ride-std::workspace::agent-event".to_string(),
+        sink_channel: ride_std_core::channels::WORKSPACE_AGENT_EVENT.to_string(),
         vision: !data.places_images,
-        tool_output_sink: Some("ride-std::workspace::tool-output".to_string()),
+        tool_output_sink: Some(ride_std_core::channels::WORKSPACE_TOOL_OUTPUT.to_string()),
     };
-    let outcome: AgentRunOutcome = match call_bare("ride-std::agent::run", &request).await {
-        Ok(outcome) => outcome,
-        Err(_) => {
-            // The agent did not answer — a teardown took it with the process.
-            // Leave the document saying `answering` so a restart resumes this
-            // turn; a stop is not ours to write.
-            journal::untrack_run(&run_id);
-            session
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .set_run(None);
-            return;
-        }
-    };
+    let outcome: AgentRunOutcome =
+        match call_bare(ride_std_core::channels::AGENT_RUN, &request).await {
+            Ok(outcome) => outcome,
+            Err(_) => {
+                // The agent did not answer — a teardown took it with the process.
+                // Leave the document saying `answering` so a restart resumes this
+                // turn; a stop is not ours to write.
+                journal::untrack_run(&run_id);
+                session
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .set_run(None);
+                return;
+            }
+        };
     journal::untrack_run(&run_id);
     settle_outcome(
         &session, &configure, &events, &agent_id, &run_id, &data, outcome,
@@ -391,18 +392,19 @@ async fn compact_and_maybe_continue(
         super::compaction::split_tail(&entries, data.compaction.context_window, answer_due)
     };
     let request = compact_request(configure, agent_id, run_id, data, &entries, &split).await;
-    let outcome: AgentCompactOutcome = match call_bare("ride-std::agent::compact", &request).await {
-        Ok(outcome) => outcome,
-        Err(_) => {
-            // A teardown mid-compaction: leave the document for a restart.
-            journal::untrack_run(run_id);
-            session
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .set_run(None);
-            return;
-        }
-    };
+    let outcome: AgentCompactOutcome =
+        match call_bare(ride_std_core::channels::AGENT_COMPACT, &request).await {
+            Ok(outcome) => outcome,
+            Err(_) => {
+                // A teardown mid-compaction: leave the document for a restart.
+                journal::untrack_run(run_id);
+                session
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .set_run(None);
+                return;
+            }
+        };
     journal::untrack_run(run_id);
     match outcome {
         AgentCompactOutcome::Compacted { summary, usage } => {

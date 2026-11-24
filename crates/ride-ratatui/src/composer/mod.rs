@@ -994,6 +994,7 @@ mod regression_tests {
                 usage: format!("/cmd{i}"),
                 description: String::new(),
                 scope: CommandScope::Agent,
+                action: ride_std_types::view::CommandAction::Agent,
             })
             .collect();
         e.insert("/cmd");

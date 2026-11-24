@@ -92,6 +92,6 @@ pub(crate) async fn call_tool(
 /// The wire's channel names, spelled once.
 pub(crate) mod names {
     pub(crate) fn tool_execute() -> &'static str {
-        "ride-std::core::tool-execute"
+        ride_std_core::channels::CORE_TOOL_EXECUTE
     }
 }

@@ -30,11 +30,11 @@ use crate::rt;
 use ride_std_core::types::{ModelConfig, Prompt, PromptDelta, ProviderConfig, ToolSpec};
 
 /// Ask the provider module for one stream.
-const STREAM_CHANNEL: &str = "ride-std::provider::stream";
+const STREAM_CHANNEL: &str = ride_std_core::channels::PROVIDER_STREAM;
 /// Give one back: the drop of a stream is the cancel of a turn.
-const CANCEL_CHANNEL: &str = "ride-std::provider::cancel";
+const CANCEL_CHANNEL: &str = ride_std_core::channels::PROVIDER_CANCEL;
 /// Where a stream's packets come back: this module's own listener.
-const DELTA_CHANNEL: &str = "ride-std::agent::provider-delta";
+const DELTA_CHANNEL: &str = ride_std_core::channels::AGENT_PROVIDER_DELTA;
 
 /// The frame keys, the host's own, spelled once here.
 const FRAME: &str = "frame";

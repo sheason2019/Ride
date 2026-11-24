@@ -54,7 +54,7 @@ async fn a_client_from_installed_bundles_receives_its_credential() {
     // production bug this test guards against.
     let session = bus
         .slice_call::<_, SessionContext>(
-            "ride-std::client::session",
+            ride_std_core::channels::CLIENT_SESSION,
             &SessionContext {
                 state: Vec::new(),
                 action: SessionAction::Init(ClientInit {

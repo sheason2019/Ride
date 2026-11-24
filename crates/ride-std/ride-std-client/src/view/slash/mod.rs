@@ -5,16 +5,26 @@
 pub mod parse;
 pub use parse::*;
 
-use crate::{CommandScope, SlashCommand};
+use crate::{CommandAction, CommandScope, SlashCommand};
 
 impl SlashCommand {
     /// The help, reload and exit the client shell answers itself.
     fn local(name: &str, description: &str) -> Self {
+        let action = match name {
+            "help" => CommandAction::Help,
+            "reload" => CommandAction::Reload,
+            "exit" => CommandAction::Exit,
+            "bundles" => CommandAction::Bundles,
+            "new" => CommandAction::NewAgent,
+            "models" => CommandAction::Models,
+            _ => CommandAction::Agent,
+        };
         Self {
             name: name.to_string(),
             usage: format!("/{name}"),
             description: description.to_string(),
             scope: CommandScope::Local,
+            action,
         }
     }
 }
@@ -27,6 +37,7 @@ pub fn catalog() -> Vec<SlashCommand> {
         usage: command.usage,
         description: command.description,
         scope: CommandScope::Agent,
+        action: CommandAction::Agent,
     });
     std::iter::once(SlashCommand::local("help", "List the slash commands"))
         .chain(daemon)
