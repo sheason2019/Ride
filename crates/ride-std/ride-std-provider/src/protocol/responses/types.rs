@@ -150,7 +150,9 @@ impl<'a> Item<'a> {
                     .collect(),
                 encrypted_content: signature.as_deref().filter(|s| !s.trim().is_empty())?,
             },
-            ContentBlock::ToolCall(ToolCall { id, name, input }) => Item::FunctionCall {
+            ContentBlock::ToolCall(ToolCall {
+                id, name, input, ..
+            }) => Item::FunctionCall {
                 call_id: id,
                 name,
                 arguments: input.to_string(),

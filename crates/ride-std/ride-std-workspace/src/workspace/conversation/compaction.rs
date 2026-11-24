@@ -264,6 +264,7 @@ mod tests {
                 id: format!("call-{name}"),
                 name: name.into(),
                 input,
+                display: None,
             })],
         )))
     }

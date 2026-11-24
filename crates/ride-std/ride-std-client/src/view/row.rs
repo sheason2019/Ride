@@ -253,6 +253,20 @@ fn answer_parts(
                     elapsed_ms: None,
                 };
                 tool_semantics(name, input, result, &mut part);
+                // The tool's own display metadata wins over name-based
+                // guesses, including for third-party tools this client has
+                // never heard of.
+                if let Some(verb) = display_meta.get("verb").and_then(Value::as_str) {
+                    part.verb = Some(verb.to_string());
+                }
+                if let Some(key) = display_meta
+                    .get("summary_key")
+                    .and_then(Value::as_str)
+                    .and_then(|key| input.get(key))
+                    .and_then(Value::as_str)
+                {
+                    part.summary = Some(key.to_string());
+                }
                 if let Some(result) = result {
                     // A finished call's account is its answer: what it printed
                     // lives there once the stream that printed it is gone.

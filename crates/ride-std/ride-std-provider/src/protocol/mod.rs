@@ -203,6 +203,7 @@ impl OpenCall {
             id: self.id,
             name: self.name,
             input,
+            display: None,
         })
     }
 }

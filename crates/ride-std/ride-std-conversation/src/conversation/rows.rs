@@ -371,6 +371,8 @@ pub fn block_of(value: loro::ValueOrContainer) -> Option<ContentBlock> {
             id: string_at(&block, "id")?,
             name: string_at(&block, "name")?,
             input: json_at(&block, "input").unwrap_or(serde_json::Value::Null),
+            display: json_at(&block, "display")
+                .and_then(|value| serde_json::from_value(value).ok()),
         }),
         "tool_result" => ContentBlock::ToolResult(tool_result_of(&block)?),
         _ => return None,

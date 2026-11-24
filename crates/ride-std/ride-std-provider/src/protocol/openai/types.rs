@@ -317,7 +317,9 @@ struct CallFunction<'a> {
 impl<'a> ToolCall<'a> {
     /// The call a tool call block is sent as. Other blocks are no call.
     fn from_content(block: &'a ContentBlock) -> Option<Self> {
-        let ContentBlock::ToolCall(ride_std_core::types::ToolCall { id, name, input }) = block
+        let ContentBlock::ToolCall(ride_std_core::types::ToolCall {
+            id, name, input, ..
+        }) = block
         else {
             return None;
         };

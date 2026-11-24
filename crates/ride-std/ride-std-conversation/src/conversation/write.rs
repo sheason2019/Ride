@@ -260,11 +260,19 @@ pub fn write_block(entry: &LoroMap, block: &ContentBlock) -> Result<(), RideErro
                 }
             }
         }
-        ContentBlock::ToolCall(ToolCall { id, name, input }) => {
+        ContentBlock::ToolCall(ToolCall {
+            id,
+            name,
+            input,
+            display,
+        }) => {
             put_string(entry, "type", "tool_call")?;
             put_string(entry, "id", id)?;
             put_string(entry, "name", name)?;
             put_data(entry, "input", input)?;
+            if let Some(display) = display {
+                put_data(entry, "display", &serde_json::to_value(display)?)?;
+            }
         }
         ContentBlock::ToolResult(result) => {
             put_string(entry, "type", "tool_result")?;

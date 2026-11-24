@@ -429,6 +429,7 @@ mod tests {
                 id: (*id).to_string(),
                 name: "run".to_string(),
                 input: serde_json::Value::Null,
+                display: None,
             })
         }));
         entry(Body::Provider(Prompt::new(Role::Assistant, content)), state)

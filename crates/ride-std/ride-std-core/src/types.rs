@@ -40,6 +40,11 @@ pub struct ToolCall {
     pub id: String,
     pub name: String,
     pub input: Value,
+    /// Presentation hints stamped from the tool's schema before the call is
+    /// written into the document, so a card still renders after its bundle is
+    /// uninstalled. Legacy records simply carry `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<ToolDisplayMeta>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

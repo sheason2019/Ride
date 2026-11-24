@@ -3939,11 +3939,9 @@ name = "ride-std-agent"
 version = "0.1.0"
 dependencies = [
  "async-stream",
- "base64",
  "chrono",
  "futures",
  "ride-std-core",
- "schemars",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
@@ -4012,7 +4010,6 @@ name = "ride-std-provider"
 version = "0.1.0"
 dependencies = [
  "async-stream",
- "bytes",
  "futures",
  "ride-std-core",
  "schemars",
@@ -4054,27 +4051,20 @@ version = "0.1.0"
 dependencies = [
  "async-stream",
  "base64",
- "bytes",
  "chrono",
  "form_urlencoded",
  "futures",
- "glob",
  "image",
- "jsonschema",
  "loro",
- "regex",
  "ride-std-conversation",
  "ride-std-core",
  "schemars",
  "serde",
  "serde_json",
- "serde_yaml",
  "sha2",
  "thiserror 2.0.18",
  "tokio",
- "url",
  "uuid",
- "walkdir",
  "wit-bindgen 0.63.0",
  "zip",
 ]

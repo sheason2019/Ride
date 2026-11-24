@@ -301,9 +301,9 @@ impl<'a> Block<'a> {
                 thinking: text,
                 signature: signature.as_deref().filter(|s| !s.trim().is_empty())?,
             },
-            ContentBlock::ToolCall(ToolCall { id, name, input }) => {
-                Kind::ToolUse { id, name, input }
-            }
+            ContentBlock::ToolCall(ToolCall {
+                id, name, input, ..
+            }) => Kind::ToolUse { id, name, input },
             ContentBlock::ToolResult(ToolResult {
                 tool_use_id,
                 content,

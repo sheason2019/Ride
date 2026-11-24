@@ -62,6 +62,7 @@ impl exports::ride::kernel::ride_network_guest::Guest for MachinesComponent {
         channel: String,
         ctx: &crate::ride::kernel::ride_network_host::Context,
     ) -> Result<(), String> {
+        rt::ensure_pump_started();
         match channel.as_str() {
             EXT_TOOL_CATALOG => catalog(ctx).await,
             EXT_TOOL_EXECUTE => execute(ctx).await,
@@ -77,6 +78,7 @@ impl exports::ride::kernel::ride_network_guest::Guest for MachinesComponent {
 
 impl exports::ride::kernel::ride_module_guest::Guest for MachinesComponent {
     async fn init() -> Result<(), String> {
+        rt::ensure_pump_started();
         let env = crate::ride::kernel::sys::env().await;
         ride_std_core::identity::set_host_env(
             env.machine_code.clone(),
@@ -285,6 +287,43 @@ async fn dispatch_frame(
     // delivered to the call waiting in the registry; requests are answered by
     // this side's coding bundle on its own bus (client half).
     let raw = ctx.get_value("frame").unwrap_or_default();
+    let text = String::from_utf8_lossy(&raw).into_owned();
+    // A fresh peer opens the feed with a form-encoded identity line, not
+    // JSON. Register it and pump its dispatch messages out through `egress`
+    // addressed to that peer, so a remote machine can actually receive work.
+    if text.contains('=') && text.contains('&') && !text.trim_start().starts_with('{') {
+        let mut fields = std::collections::HashMap::new();
+        for pair in text.split('&') {
+            if let Some((key, value)) = pair.split_once('=') {
+                fields.insert(key, value);
+            }
+        }
+        let peer = fields.get("connect_id").copied().unwrap_or("").to_string();
+        let (attachment, mut inbox) = MACHINES.attach(
+            &peer,
+            fields.get("machine").copied(),
+            fields.get("cwd").copied().unwrap_or(""),
+            fields.get("os").copied().unwrap_or(""),
+            fields.get("arch").copied().unwrap_or(""),
+        );
+        // Keep the attachment alive with the pump, then send what the local
+        // registry hands us back to exactly this peer.
+        let pump_peer = peer.clone();
+        let guard = ride_std_core::rt::spawn_abortable(async move {
+            let _attachment = attachment;
+            let peer = pump_peer;
+            while let Some(message) = inbox.recv().await {
+                let line = serde_json::to_string(&message).unwrap_or_default();
+                let chain = crate::ride::kernel::ride_network_host::Context::new();
+                ride_std_core::frame::emit_via("dispatch", Some(&peer), &line, &chain).await;
+            }
+        });
+        FEEDS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(peer.clone(), guard);
+        return Ok(());
+    }
     let frame: Value = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
     if frame.get("kind").and_then(Value::as_str) == Some("dispatch") {
         let call: ride_std_core::channel::MachineCall =

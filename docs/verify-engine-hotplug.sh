@@ -46,7 +46,7 @@ fail() { printf '\nFAILED: %s\n' "$1" >&2; exit 1; }
 # names one file and cannot say which module it is.
 build_engine() {
     printf 'cargo build --release -p ride-std-provider -p ride-std-agent \n'
-    printf '    -p ride-std-machine -p ride-std-workspace -p ride-std-client \n'
+    printf '    -p ride-std-workspace -p ride-std-client -p ride-mod-coding -p ride-mod-machines \n'
     printf '    --target wasm32-wasip2\n'
 }
 
