@@ -11,7 +11,7 @@ use super::{KernelClient, MessageDraft};
 use crate::std_bindings::{
     AgentsAction, AgentsContext, AgentsOutput, ChatAction, ChatContext, ChatOutput, ChatSend,
     CreateAgentRequest, EffortAssignment, ModelAssignment, SlashAction, SlashContext,
-    SlashInvocation,
+    SlashInvocation, StartAgentRequest,
 };
 use crate::view::AgentView;
 use ride_kernel::BusError;
@@ -25,14 +25,36 @@ impl KernelClient {
         text: &str,
         media: &[PathBuf],
     ) -> Result<AgentView, BusError> {
-        let agent = self.create_agent(name, model, effort).await?;
-        let sent = self.send_chat(&agent.id, text, media).await;
-        match sent {
-            Ok(()) => Ok(agent),
-            Err(err) => {
-                let _ = self.delete_agent(&agent.id).await;
-                Err(err)
+        let mut urls = Vec::with_capacity(media.len());
+        for file in media {
+            let named = file.to_string_lossy();
+            if named.starts_with("asset:")
+                || named.starts_with("http://")
+                || named.starts_with("https://")
+            {
+                urls.push(named.into_owned());
+            } else {
+                // The agent does not exist yet, so there is no id to upload
+                // media under: `Start` uploads it as part of the one atomic
+                // client-side action.
+                urls.push(named.into_owned());
             }
+        }
+        match self
+            .agents(AgentsAction::Start(StartAgentRequest {
+                name: name.to_string(),
+                model: model.map(str::to_string),
+                effort: effort.map(str::to_string),
+                draft: MessageDraft {
+                    text: text.to_string(),
+                    media: urls,
+                },
+            }))
+            .await?
+            .output
+        {
+            Some(AgentsOutput::Agent(agent)) => Ok(agent),
+            _ => Err(BusError::internal("client.start_agent returned no agent")),
         }
     }
 
