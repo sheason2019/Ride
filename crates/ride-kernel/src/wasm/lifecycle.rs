@@ -2,9 +2,10 @@
 //! mounted module for a replacement, and unmounting one — without stopping the
 //! bus.
 //!
-//! A swap runs the replacement's `init` hook first — that hook is the health
-//! probe, and its failure leaves the mounted instance serving — then replaces
-//! the table entry under the write lock, keeping its onion position. The old
+//! A swap places an instance whose `init` health probe already ran in the
+//! caller (see [`probe`] / [`swap_probed`]) — the probe's failure leaves the
+//! mounted instance serving — then replaces the table entry under the write
+//! lock, keeping its onion position. The old
 //! instance then drains (its running calls get [`DRAIN_TIMEOUT`] to finish),
 //! runs `teardown` (bounded by [`TEARDOWN_TIMEOUT`]), and is dropped, which
 //! aborts its store. While a name is mid-`init` or mid-drain the table marks
@@ -92,8 +93,48 @@ pub(super) async fn mount(
     placed
 }
 
-/// Replace the entry `name` with `module`, retiring the old instance.
-pub(super) async fn swap(bus: &Bus, name: &str, module: Arc<dyn BusModule>) -> Result<(), String> {
+/// Run `init` on an instance that is not on the table yet, purely as a health
+/// probe. The busy mark covers the init, so a concurrent swap or unmount of the
+/// same name is refused while it runs, exactly as for a normal mount.
+///
+/// The caller owns the probed instance: it must place it with [`mount_probed`]
+/// / [`swap_probed`], or tear it down if the probe failed later in the batch.
+pub(crate) async fn probe(bus: &Bus, module: &Arc<dyn BusModule>) -> Result<(), String> {
+    let manifest = module.manifest();
+    validate_module_patterns(&manifest)?;
+    let busy = Busy::mark(bus, &manifest.name, Lifecycle::Installing)?;
+    if let Some(Err(err)) = module.init(bus).await {
+        return Err(format!("module `{}` init failed: {err}", manifest.name));
+    }
+    drop(busy);
+    Ok(())
+}
+
+/// Place an instance whose `init` already ran in [`probe`], without probing it
+/// a second time. A failed placement leaves the caller holding an instance it
+/// must tear down.
+pub(crate) fn mount_probed(
+    bus: &Bus,
+    placement: Placement,
+    module: Arc<dyn BusModule>,
+) -> Result<usize, String> {
+    let manifest = module.manifest();
+    validate_module_patterns(&manifest)?;
+    bus.fits(&module, placement)?;
+    let busy = Busy::mark(bus, &manifest.name, Lifecycle::Installing)?;
+    let placed = place(
+        &mut bus.table.write().expect("orchestrator lock"),
+        module,
+        manifest,
+        placement,
+    );
+    drop(busy);
+    placed
+}
+
+/// The checks both swap paths share: the replacement must be named `name`,
+/// be a legal manifest, and serve this table's target.
+fn check_replacement(bus: &Bus, name: &str, module: &Arc<dyn BusModule>) -> Result<(), String> {
     let manifest = module.manifest();
     if manifest.name != name {
         return Err(format!(
@@ -102,25 +143,30 @@ pub(super) async fn swap(bus: &Bus, name: &str, module: Arc<dyn BusModule>) -> R
         ));
     }
     validate_module_patterns(&manifest)?;
+    let table = bus.table.read().expect("orchestrator lock");
+    if !table
+        .modules
+        .iter()
+        .any(|entry| entry.manifest.name == name)
     {
-        let table = bus.table.read().expect("orchestrator lock");
-        if !table
-            .modules
-            .iter()
-            .any(|entry| entry.manifest.name == name)
-        {
-            return Err(format!("module `{name}` is not mounted"));
-        }
-        if manifest.target != table.target {
-            return Err(format!("module `{name}` serves another target"));
-        }
+        return Err(format!("module `{name}` is not mounted"));
     }
-    let busy = Busy::mark(bus, name, Lifecycle::Installing)?;
-    // The health probe: instantiate the replacement and let `init` speak.
-    // Nothing on the table has moved, so a failure here changes nothing.
-    if let Some(Err(err)) = module.init(bus).await {
-        return Err(format!("module `{name}` init failed: {err}"));
+    if manifest.target != table.target {
+        return Err(format!("module `{name}` serves another target"));
     }
+    Ok(())
+}
+
+/// The table half of a swap. `busy` is the mark the caller took — for a
+/// probing swap it covers the `init` as well as this write — and is dropped
+/// here before the old instance's retirement is spawned.
+fn replace_entry(
+    bus: &Bus,
+    name: &str,
+    module: Arc<dyn BusModule>,
+    busy: Busy<'_>,
+) -> Result<(), String> {
+    let manifest = module.manifest();
     let permissions = module.permissions();
     let old = {
         let mut table = bus.table.write().expect("orchestrator lock");
@@ -135,23 +181,40 @@ pub(super) async fn swap(bus: &Bus, name: &str, module: Arc<dyn BusModule>) -> R
         entry.permissions = permissions;
         old
     };
-    // The old instance leaves the table — new business is the replacement's —
-    // but its in-flight streams still speak to it: a callback chain reaches a
-    // draining module, so the packets of a turn the drain waits for keep
-    // arriving until the retirement below is done with it.
+    // The old instance leaves the table but its in-flight streams still speak
+    // to it until the retirement below finishes.
     bus.draining
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .push(Arc::clone(&old));
-    // The swap has happened. Release the installing mark before spawning
-    // retirement: retire takes its own draining mark on the same name.
     drop(busy);
-    // Retirement must not be skipped even if the caller's future is dropped,
-    // so it runs as its own task.
     let bus = bus.clone();
     let name = name.to_string();
     super::host::wasm_executor().spawn(async move { retire(bus, name, old).await });
     Ok(())
+}
+
+/// Replace the entry `name` with `module`, running its `init` first as the
+/// health probe. A failure changes nothing on the table.
+pub(super) async fn swap(bus: &Bus, name: &str, module: Arc<dyn BusModule>) -> Result<(), String> {
+    check_replacement(bus, name, &module)?;
+    let busy = Busy::mark(bus, name, Lifecycle::Installing)?;
+    if let Some(Err(err)) = module.init(bus).await {
+        return Err(format!("module `{name}` init failed: {err}"));
+    }
+    replace_entry(bus, name, module, busy)
+}
+
+/// Replace the entry with an instance whose `init` already ran in [`probe`],
+/// skipping the second health probe.
+pub(crate) async fn swap_probed(
+    bus: &Bus,
+    name: &str,
+    module: Arc<dyn BusModule>,
+) -> Result<(), String> {
+    check_replacement(bus, name, &module)?;
+    let busy = Busy::mark(bus, name, Lifecycle::Installing)?;
+    replace_entry(bus, name, module, busy)
 }
 
 /// Remove the entry `name` and retire its instance. Its onion position stays

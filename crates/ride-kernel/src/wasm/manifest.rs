@@ -251,7 +251,6 @@ pub struct BundleContext {
     pub client_auth: Option<crate::auth::ClientCredential>,
     pub paths: crate::host::RidePaths,
     pub allow_embedded_takeover: bool,
-    pub remote_url: Option<String>,
 }
 
 impl BundleContext {
@@ -267,7 +266,6 @@ impl BundleContext {
             client_auth: None,
             paths: crate::host::RidePaths::default(),
             allow_embedded_takeover: false,
-            remote_url: None,
         }
     }
 
@@ -283,11 +281,6 @@ impl BundleContext {
 
     pub fn with_embedded_takeover(mut self, allow: bool) -> Self {
         self.allow_embedded_takeover = allow;
-        self
-    }
-
-    pub fn with_remote_url(mut self, url: impl Into<String>) -> Self {
-        self.remote_url = Some(url.into());
         self
     }
 

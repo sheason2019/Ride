@@ -252,7 +252,6 @@ pub struct LoaderContext {
     /// client booting from installed bundles gets its credential, remote URL,
     /// and takeover flag exactly as one booting from a build directory does.
     pub client_auth: Option<crate::auth::ClientCredential>,
-    pub remote_url: Option<String>,
     pub allow_takeover: bool,
 }
 
@@ -263,7 +262,6 @@ impl LoaderContext {
             paths,
             target,
             client_auth: None,
-            remote_url: None,
             allow_takeover: false,
         }
     }
@@ -271,11 +269,9 @@ impl LoaderContext {
     pub fn with_client(
         mut self,
         credential: crate::auth::ClientCredential,
-        remote_url: Option<String>,
         allow_takeover: bool,
     ) -> Self {
         self.client_auth = Some(credential);
-        self.remote_url = remote_url;
         self.allow_takeover = allow_takeover;
         self
     }
@@ -299,9 +295,6 @@ impl LoaderContext {
         .with_embedded_takeover(self.allow_takeover);
         if let Some(credential) = &self.client_auth {
             ctx = ctx.with_client_auth(credential.clone());
-        }
-        if let Some(url) = &self.remote_url {
-            ctx = ctx.with_remote_url(url.clone());
         }
         ctx
     }

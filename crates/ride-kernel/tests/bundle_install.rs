@@ -885,3 +885,131 @@ async fn a_restart_survives_one_broken_bundle_and_mounts_the_rest() {
         .expect("the broken bundle is still listed");
     assert!(broken_record.last_error.is_some(), "{broken_record:?}");
 }
+
+#[cfg(test)]
+mod fix_tests {
+    use super::*;
+
+    /// A manifest whose only module serves the *other* target. Installing it
+    /// here is legal: it records enabled, mounts nothing, and can mount on the
+    /// peer.
+    fn single_target_manifest(target: &str) -> String {
+        serde_json::json!({
+            "name": "client-only",
+            "version": "0.1.0",
+            "protocol": "0.1.0",
+            "permissions": { "dangerous": [] },
+            "modules": [{
+                "name": "client-only-module",
+                "version": "0.1.0",
+                "target": target,
+                "phase": "extension",
+                "wasm": "hello_bundle.wasm",
+                "emits": [NETWORK_HOST],
+                "listens": [HELLO, "proof"],
+            }],
+        })
+        .to_string()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_single_target_bundle_installs_without_mounting_here() {
+        let harness = Harness::new();
+        let manifest = single_target_manifest("client");
+        let zip = zip_of(&[
+            ("bundle.json", manifest.as_bytes()),
+            ("hello_bundle.wasm", &fixture_wasm()),
+        ]);
+        let report = harness
+            .install(&zip, &[])
+            .await
+            .expect("a client-only bundle installs on the kernel loader");
+        assert!(report.enabled, "{report:?}");
+        assert!(report.pending.is_empty());
+        let state = harness.state("client-only");
+        assert!(state.enabled);
+        assert_eq!(state.last_error, None);
+        assert!(
+            state.module_orders.is_empty(),
+            "nothing mounts for this target: {state:?}"
+        );
+        assert_eq!(harness.bus.mounted_order("client-only-module"), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_unapproved_bundle_never_runs_init() {
+        let harness = Harness::new();
+        // The fixture declares `host_fs` but the caller approves nothing. The
+        // bundle is recorded as pending, and no guest hook may run on this host.
+        let zip = bundle_zip("0.1.0", &[DangerousPermission::HostFs]);
+        let report = harness.install(&zip, &[]).await.expect("install succeeds");
+        assert!(!report.enabled);
+        assert_eq!(report.pending, vec![DangerousPermission::HostFs]);
+        assert!(
+            harness.proofs().is_empty(),
+            "no init/teardown hook ran: {:?}",
+            harness.proofs()
+        );
+        assert_eq!(harness.bus.mounted_order("hello-bundle"), None);
+        assert!(!harness.state("hello-bundle").enabled);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_multi_module_bundle_keeps_each_position_across_a_restart() {
+        let harness = Harness::new();
+        let manifest = serde_json::json!({
+            "name": "multi-bundle",
+            "version": "0.1.0",
+            "protocol": "0.1.0",
+            "permissions": { "dangerous": [] },
+            "modules": [
+                {
+                    "name": "multi-first", "version": "0.1.0", "target": "kernel",
+                    "phase": "extension", "wasm": "hello_bundle.wasm",
+                    "emits": [NETWORK_HOST], "listens": ["proof"]
+                },
+                {
+                    "name": "multi-second", "version": "0.1.0", "target": "kernel",
+                    "phase": "extension", "wasm": "hello_bundle.wasm",
+                    "emits": [NETWORK_HOST], "listens": ["proof"]
+                }
+            ],
+        })
+        .to_string();
+        let zip = zip_of(&[
+            ("bundle.json", manifest.as_bytes()),
+            ("hello_bundle.wasm", &fixture_wasm()),
+        ]);
+        harness.install(&zip, &[]).await.expect("install succeeds");
+
+        let state = harness.state("multi-bundle");
+        let first = *state
+            .module_orders
+            .get("multi-first")
+            .expect("first module's position");
+        let second = *state
+            .module_orders
+            .get("multi-second")
+            .expect("second module's position");
+        assert_ne!(first, second, "each module has its own onion position");
+        assert!(first < second, "manifest order is the onion order");
+        assert_eq!(harness.bus.mounted_order("multi-first"), Some(first));
+        assert_eq!(harness.bus.mounted_order("multi-second"), Some(second));
+
+        // Reboot from the recorded state: the relative onion order must survive.
+        let (orchestrator, loader) = reboot(harness.home.path());
+        loader
+            .mount_installed(&orchestrator, &[])
+            .expect("both modules mount after a restart");
+        assert_eq!(
+            orchestrator.bus().mounted_order("multi-first"),
+            Some(first),
+            "the first module keeps its position"
+        );
+        assert_eq!(
+            orchestrator.bus().mounted_order("multi-second"),
+            Some(second),
+            "the second module keeps its position"
+        );
+    }
+}

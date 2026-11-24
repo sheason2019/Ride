@@ -151,9 +151,8 @@ pub fn boot_wasm_orchestrator(
 }
 
 /// Boots a `ModuleTarget::Client` [`Orchestrator`] from disk the same way. The
-/// credential and remote URL ride on every mounted module's context through
-/// the loader, so a client booting from installed bundles reaches its daemon
-/// exactly as one booting from an override directory does.
+/// credential rides on every mounted module's context through the loader, and
+/// the remote URL drives the one dial this boot performs.
 pub async fn boot_client_orchestrator(
     paths: &RidePaths,
     credential: ClientCredential,
@@ -164,23 +163,26 @@ pub async fn boot_client_orchestrator(
     let wasm = global_wasm_runtime()?;
     let loader = Arc::new(crate::bundle::ModuleLoader::new(
         crate::bundle::LoaderContext::new(wasm.clone(), paths.clone(), ModuleTarget::Client)
-            .with_client(credential, remote_url.clone(), allow_takeover),
+            .with_client(credential.clone(), allow_takeover),
     ));
     let orchestrator = Orchestrator::for_client().with_loader(loader.clone());
+    // The hub exists before any module does: a fresh client with no bundle yet
+    // still has to dial its daemon to ask for one.
+    let connections =
+        orchestrator.init_connections(Some(credential), allow_takeover.then(|| paths.clone()));
     let mut overridden = Vec::new();
     if let Some(dir) = engine_dir {
         overridden.extend(loader.mount_override_dir(&orchestrator, dir)?);
     }
     loader.mount_installed(&orchestrator, &overridden)?;
     // A cold boot runs every module's `init` here, before anyone calls into a
-    // slice. This is also where the shared connection hub first exists, so the
-    // one remote dial belongs here — not in each module's instantiation.
+    // slice. The one remote dial belongs here too — not in each instantiation.
     orchestrator
         .bus()
         .init_all()
         .await
         .map_err(|e| e.to_string())?;
-    if let (Some(url), Some(connections)) = (remote_url, orchestrator.connections()) {
+    if let Some(url) = remote_url {
         connections.spawn_remote(orchestrator.bus(), url);
     }
     Ok(orchestrator)

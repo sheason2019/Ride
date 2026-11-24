@@ -96,6 +96,12 @@ impl ModuleLoader {
         for child in children {
             names.push(self.mount_one_override(orchestrator, &child)?);
         }
+        if names.is_empty() {
+            return Err(format!(
+                "{}: contains no bundle.json or bundle subdirectories",
+                dir.display()
+            ));
+        }
         Ok(names)
     }
 
@@ -164,40 +170,38 @@ impl ModuleLoader {
             .as_ref()
             .map(|state| state.module_orders.clone())
             .unwrap_or_default();
-        // Stage the artifact first, then compile and run every matching
-        // module's `init` as a health probe. A failure here changes neither the
-        // installed `code/` nor the running instances: only a throwaway staging
-        // directory is touched, and even that is removed on the way out.
-        let staging = self.stage(&manifest, &unpacked)?;
+        // Approval is decided before any guest code is compiled or run. A
+        // bundle whose dangerous permissions were not approved is installed but
+        // must never execute `init` on this host.
         let approved = approved_for(&manifest, existing.as_ref(), approve);
-        let probe = match self.prepare_bundle_from(&staging, &dirs, &manifest, &approved) {
+        let pending = pending_permissions(&manifest.permissions, &approved);
+        let staging = self.stage(&manifest, &unpacked)?;
+        if !pending.is_empty() {
+            self.commit(&manifest, &dirs, existing.as_ref(), approve)?;
+            return Ok(self.report(&manifest, false, pending, Vec::new()));
+        }
+        // Compile and health-probe every matching module against the staged
+        // artifact. The instances that pass are the ones placed on the table
+        // after the commit — no second compile and no second `init`.
+        let staged = match self.prepare_bundle_from(&staging, &dirs, &manifest, &approved) {
+            Ok(staged) => staged,
+            Err(err) => {
+                let _ = std::fs::remove_dir_all(&staging);
+                return Err(err);
+            }
+        };
+        let probe = match self.probe_batch(bus, staged).await {
             Ok(probe) => probe,
             Err(err) => {
                 let _ = std::fs::remove_dir_all(&staging);
                 return Err(err);
             }
         };
-        for module in &probe {
-            if let Some(Err(err)) = module.init(bus).await {
-                let _ = std::fs::remove_dir_all(&staging);
-                return Err(format!(
-                    "module `{}` init failed: {err}",
-                    module.manifest().name
-                ));
-            }
-        }
         // Every probe passed: only now may the artifact replace the installed
-        // code and the new instances take their places on the table.
+        // code and the probed instances take their places on the table.
         let state = self.commit(&manifest, &dirs, existing.as_ref(), approve)?;
-        let pending = pending_permissions(&manifest.permissions, &state.approved);
-        if !pending.is_empty() {
-            return Ok(self.report(&manifest, false, pending, Vec::new()));
-        }
         let mut warnings = Vec::new();
-        match self
-            .mount_from(&manifest, &dirs, bus, &previous_orders, &state.approved)
-            .await
-        {
+        match self.mount_probed_from(bus, probe, &previous_orders).await {
             Ok((orders, repositioned)) => {
                 warnings.extend(repositioned);
                 let mut state = state;
@@ -273,9 +277,11 @@ impl ModuleLoader {
                 names(&pending).join(", ")
             ));
         }
+        let modules = self.prepare_bundle(&dirs, &manifest, &state.approved)?;
+        let modules = self.probe_batch(bus, modules).await?;
         let mut warnings = Vec::new();
         let (orders, repositioned) = self
-            .mount_from(&manifest, &dirs, bus, &state.module_orders, &state.approved)
+            .mount_probed_from(bus, modules, &state.module_orders)
             .await?;
         warnings.extend(repositioned);
         state.enabled = true;
@@ -427,6 +433,25 @@ impl ModuleLoader {
     /// its wasm out of `dirs.code()`. What the instance may do is `approved`,
     /// never the manifest's declaration: an upgrade that added a permission must
     /// not inherit it just by being started.
+    /// Health-probe a prepared batch, tearing down the instances that already
+    /// started if a later one fails. The caller owns the returned instances and
+    /// must either place them or tear them down.
+    async fn probe_batch(
+        &self,
+        bus: &crate::wasm::Bus,
+        modules: Vec<Arc<dyn crate::wasm::BusModule>>,
+    ) -> Result<Vec<Arc<dyn crate::wasm::BusModule>>, String> {
+        for (probed, module) in modules.iter().enumerate() {
+            if let Err(err) = bus.probe(module).await {
+                for done in &modules[..probed] {
+                    let _ = done.teardown().await;
+                }
+                return Err(err);
+            }
+        }
+        Ok(modules)
+    }
+
     fn prepare_bundle(
         &self,
         dirs: &BundleDirs,
@@ -666,57 +691,36 @@ impl ModuleLoader {
         Ok(state)
     }
 
-    /// Prepare and mount every module of `manifest` for this target. The
-    /// bundle is mounted from `code/`, which by now holds what was just
-    /// unpacked.
-    ///
-    /// Whether a module replaces one already on the table is read off the table
-    /// itself, not off a caller's flag: `ride-std` is mounted by the kernel
-    /// before any install runs, so an engine being upgraded is "already there"
-    /// while a bundle being installed is not, and a flag built from "was there
-    /// a record on disk" would have called the engine's first install a fresh
-    /// mount and failed with `already mounted`.
-    async fn mount_from(
+    /// Place the instances that already passed [`Bus::probe`] during a staged
+    /// install, without compiling or initializing them a second time.
+    async fn mount_probed_from(
         &self,
-        manifest: &BundleManifest,
-        dirs: &BundleDirs,
         bus: &crate::wasm::Bus,
+        modules: Vec<Arc<dyn crate::wasm::BusModule>>,
         previous_orders: &std::collections::BTreeMap<String, usize>,
-        approved: &[DangerousPermission],
     ) -> Result<(std::collections::BTreeMap<String, usize>, Vec<String>), String> {
         let mut orders = std::collections::BTreeMap::new();
         let mut warnings = Vec::new();
-        for module in self.prepare_bundle(dirs, manifest, approved)? {
+        for module in modules {
             let name = module.manifest().name;
-            // An upgrade swaps in place: the replacement's `init` is the health
-            // probe, and its failure keeps the old version serving. Any other
-            // mount takes the position remembered for *this* module.
             let mounted_at = if bus.mounted_order(&name).is_some() {
-                bus.swap(&name, Arc::clone(&module)).await?;
+                bus.swap_probed(&name, Arc::clone(&module)).await?;
                 bus.mounted_order(&name).unwrap_or(0)
             } else if let Some(previous) = previous_orders.get(&name).copied() {
-                match bus
-                    .mount(Placement::At(previous), Arc::clone(&module))
-                    .await
-                {
+                match bus.mount_probed(Placement::At(previous), Arc::clone(&module)) {
                     Ok(at) => at,
-                    // A stale record: another module took the slot. Land at the
-                    // end and say so, rather than leaving it unmountable.
                     Err(err) if err.contains("is held by module") => {
                         warnings.push(format!(
                             "position {previous} was taken, so `{name}` mounts at the end instead: {err}"
                         ));
-                        bus.mount(Placement::Fresh, module).await?
+                        bus.mount_probed(Placement::Fresh, module)?
                     }
                     Err(err) => return Err(err),
                 }
             } else {
-                bus.mount(Placement::Fresh, module).await?
+                bus.mount_probed(Placement::Fresh, module)?
             };
             orders.insert(name, mounted_at);
-        }
-        if orders.is_empty() {
-            return Err(format!("bundle `{}` mounted nothing", manifest.name));
         }
         Ok((orders, warnings))
     }

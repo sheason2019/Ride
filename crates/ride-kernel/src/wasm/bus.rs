@@ -260,11 +260,34 @@ impl Bus {
         lifecycle::mount(self, placement, module).await
     }
 
+    /// Run a not-yet-mounted module's `init` as a health probe. Used by a staged
+    /// install, which places the same instance afterwards without probing twice.
+    pub(crate) async fn probe(&self, module: &Arc<dyn BusModule>) -> Result<(), String> {
+        lifecycle::probe(self, module).await
+    }
+
+    /// Place an instance whose `init` already ran in [`Self::probe`].
+    pub(crate) fn mount_probed(
+        &self,
+        placement: Placement,
+        module: Arc<dyn BusModule>,
+    ) -> Result<usize, String> {
+        lifecycle::mount_probed(self, placement, module)
+    }
+
     /// Replace the mounted module `name` with `module`: its `init` runs first
-    /// and a failure keeps the old instance serving, which is what makes an
-    /// upgrade safe to attempt.
+    /// and a failure keeps the old instance serving.
     pub async fn swap(&self, name: &str, module: Arc<dyn BusModule>) -> Result<(), String> {
         lifecycle::swap(self, name, module).await
+    }
+
+    /// Replace an instance with one whose `init` already ran in [`Self::probe`].
+    pub(crate) async fn swap_probed(
+        &self,
+        name: &str,
+        module: Arc<dyn BusModule>,
+    ) -> Result<(), String> {
+        lifecycle::swap_probed(self, name, module).await
     }
 
     /// Unmount `name`: its routes answer not-found from here on, and the
@@ -402,6 +425,24 @@ impl Orchestrator {
     /// The host sandbox a mounted module's `/bundle` mount resolves to.
     pub fn bundle_sandbox_for(&self, module_name: &str) -> Option<std::path::PathBuf> {
         self.bus().bundle_sandbox_for(module_name)
+    }
+
+    /// Create the shared connection hub up front, before any module has
+    /// instantiated. A client must be able to dial its daemon even with no
+    /// bundle installed yet (it may need the link to fetch one), so the hub
+    /// cannot depend on the first Wasm instantiation to come into existence.
+    /// The same `get_or_insert_with` as the store's host context is used, so a
+    /// later instantiation keeps this exact hub and its registered links.
+    pub(crate) fn init_connections(
+        &self,
+        auth: Option<crate::auth::ClientCredential>,
+        takeover: Option<crate::host::RidePaths>,
+    ) -> crate::hub::ConnectionHub {
+        self.connections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(|| crate::hub::ConnectionHub::new(auth, takeover))
+            .clone()
     }
 
     /// The shared connection hub once the core module has instantiated.
