@@ -25,21 +25,12 @@ impl KernelClient {
         text: &str,
         media: &[PathBuf],
     ) -> Result<AgentView, BusError> {
-        let mut urls = Vec::with_capacity(media.len());
-        for file in media {
-            let named = file.to_string_lossy();
-            if named.starts_with("asset:")
-                || named.starts_with("http://")
-                || named.starts_with("https://")
-            {
-                urls.push(named.into_owned());
-            } else {
-                // The agent does not exist yet, so there is no id to upload
-                // media under: `Start` uploads it as part of the one atomic
-                // client-side action.
-                urls.push(named.into_owned());
-            }
-        }
+        // Local paths are allowed here: the client's `Start` action uploads
+        // them into the new agent's media directory before it sends the draft.
+        let media = media
+            .iter()
+            .map(|file| file.to_string_lossy().into_owned())
+            .collect();
         match self
             .agents(AgentsAction::Start(StartAgentRequest {
                 name: name.to_string(),
@@ -47,7 +38,7 @@ impl KernelClient {
                 effort: effort.map(str::to_string),
                 draft: MessageDraft {
                     text: text.to_string(),
-                    media: urls,
+                    media,
                 },
             }))
             .await?

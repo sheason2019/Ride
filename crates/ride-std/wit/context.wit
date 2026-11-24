@@ -247,6 +247,13 @@ interface context {
         source-path: string,
     }
 
+    /// Upload bytes that arrived in the chain's `bytes` value, so a shell
+    /// never has to stage a decoded attachment in a host temp file.
+    record media-upload-bytes {
+        scope: string,
+        media-type: string,
+    }
+
     variant settings-action {
         meta,
         config-issues(string),
@@ -256,6 +263,7 @@ interface context {
         export-all,
         import-all(string),
         upload-media(media-upload),
+        upload-media-bytes(media-upload-bytes),
         media-size(media-ref),
         media-path(media-ref),
     }

@@ -134,6 +134,17 @@ impl Media {
         Ok(format!("asset:{relative}"))
     }
 
+    /// Stage bytes already in memory. A shell uses this instead of writing a
+    /// decoded attachment to a host temp file just to upload it.
+    pub async fn upload_bytes(&self, scope: &str, bytes: Vec<u8>) -> Result<String, ApiError> {
+        let relative = ride_std_core::media::content_path(&bytes);
+        let route = media_route(scope, &relative);
+        self.session
+            .post_bytes::<crate::platform::wire::Kept>(&route, bytes)
+            .await?;
+        Ok(format!("asset:{relative}"))
+    }
+
     pub async fn path(&self, context: &str, path: &str) -> Result<PathBuf, ApiError> {
         let relative = path.trim_start_matches('/');
         let kept = self

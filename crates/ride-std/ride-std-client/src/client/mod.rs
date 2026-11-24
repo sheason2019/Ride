@@ -577,7 +577,21 @@ pub async fn core_agents(mut ctx: AgentsContext) -> Result<AgentsContext, BusErr
             let Some(AgentsOutput::Agent(agent)) = created.output else {
                 return Err(invalid_err("agent.start created no agent"));
             };
-            let draft = req.draft;
+            let mut draft = req.draft;
+            // A draft may name local files. Chat only understands URLs, so
+            // upload those into the new agent's media directory first.
+            let mut urls = Vec::with_capacity(draft.media.len());
+            for item in draft.media {
+                if item.starts_with("asset:")
+                    || item.starts_with("http://")
+                    || item.starts_with("https://")
+                {
+                    urls.push(item);
+                } else {
+                    urls.push(crate::client::upload_media(agent.id.clone(), item).await?);
+                }
+            }
+            draft.media = urls;
             if !draft.text.trim().is_empty() || !draft.media.is_empty() {
                 let sent = Box::pin(crate::client::chat_slice(ChatContext {
                     state: created.state,
@@ -762,6 +776,11 @@ pub async fn core_settings(mut ctx: SettingsContext) -> Result<SettingsContext, 
                 upload_media(scope, source_path).await?,
             ));
         }
+        SettingsAction::UploadMediaBytes(_) => {
+            // The byte-carrying form is answered in `channel_dispatch`, which
+            // has the chain context the raw bytes arrive on.
+            return Err(invalid_err("upload-media-bytes needs a byte channel"));
+        }
         SettingsAction::MediaSize(MediaRef { scope, path }) => {
             ctx.output = Some(SettingsOutput::Size(media_size(scope, path)?));
         }
@@ -782,6 +801,15 @@ pub async fn chat_slice(ctx: ChatContext) -> Result<ChatContext, BusError> {
 
 pub async fn agents_slice(ctx: AgentsContext) -> Result<AgentsContext, BusError> {
     crate::channel_dispatch::emit_slice(ride_std_core::channels::CLIENT_AGENTS, ctx).await
+}
+
+/// Stage bytes that arrived in the chain's `bytes` value.
+pub async fn upload_media_bytes(scope: String, bytes: Vec<u8>) -> Result<String, BusError> {
+    current_client()?
+        .media
+        .upload_bytes(&scope, bytes)
+        .await
+        .map_err(from_api_err)
 }
 
 async fn upload_media(scope: String, source_path: String) -> Result<String, BusError> {

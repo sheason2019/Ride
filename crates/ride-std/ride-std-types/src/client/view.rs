@@ -13,7 +13,8 @@ use futures::stream::{BoxStream, StreamExt};
 use super::{KernelClient, PromptView, block_on_here};
 use crate::client::prompt::{fetch_prompt, read_prompt};
 use crate::std_bindings::{
-    MediaRef, MediaUpload, SessionAction, SettingsAction, SettingsOutput, client_watch_row,
+    MediaRef, MediaUpload, MediaUploadBytes, SessionAction, SettingsAction, SettingsContext,
+    SettingsOutput, client_watch_row,
 };
 use ride_kernel::BusError;
 
@@ -130,6 +131,37 @@ impl KernelClient {
 
     /// Stages one host file into `agent_id`'s media directory and answers the
     /// `asset:` URL the conversation names.
+    /// Upload decoded bytes without staging them in a host temp file.
+    pub async fn upload_media_bytes(
+        &self,
+        agent_id: &str,
+        bytes: Vec<u8>,
+    ) -> Result<String, BusError> {
+        let request = SettingsContext {
+            state: Vec::new(),
+            action: SettingsAction::UploadMediaBytes(MediaUploadBytes {
+                scope: agent_id.to_string(),
+                media_type: String::new(),
+            }),
+            output: None,
+        };
+        let (context, _) = self
+            .inner
+            .bus
+            .slice_call_with_bytes::<_, SettingsContext>(
+                ride_std_core::channels::CLIENT_SETTINGS,
+                &request,
+                Some(bytes),
+            )
+            .await?;
+        match context.output {
+            Some(SettingsOutput::UploadedUrl(url)) => Ok(url),
+            _ => Err(BusError::internal(
+                "client.upload_media_bytes returned no url",
+            )),
+        }
+    }
+
     pub async fn upload_media(&self, agent_id: &str, file: &Path) -> Result<String, BusError> {
         let context = self
             .settings(SettingsAction::UploadMedia(MediaUpload {

@@ -86,7 +86,7 @@ async fn run_inner(
                 }
                 next_item = futures::StreamExt::next(&mut stream).fuse() => {
                     let Some(item) = next_item else { break };
-                    let delta = match item {
+                    let mut delta = match item {
                 Ok(delta) => delta,
                 Err(err) => {
                     let msg = err.to_string();
@@ -125,18 +125,17 @@ async fn run_inner(
             if let PromptDelta::Usage(count) = delta {
                 usage.merge(count);
             }
-            if let PromptDelta::ToolCallStop(call) = &delta {
-                let mut call = call.clone();
-                // Stamp the tool's presentation metadata before the call is
-                // written into the document, so the card still renders after
-                // the bundle that owned the tool is uninstalled.
+            if let PromptDelta::ToolCallStop(ref mut call) = delta {
+                // Stamp the delta itself, not a copy: the same delta is emitted
+                // to the journal below, and that is what lands in the document.
+                // A card then still renders after its bundle is uninstalled.
                 if call.display.is_none() {
                     call.display = tools
                         .iter()
                         .find(|spec| spec.name == call.name)
                         .and_then(|spec| spec.display.clone());
                 }
-                calls.push(call);
+                calls.push(call.clone());
             }
             // A thought opening closes no clock (`ended_at: None`); the one
             // giving way to prose closes it. The journal writes both onto the

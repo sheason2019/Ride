@@ -65,7 +65,27 @@ pub async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String> {
             }
         }
         ride_std_core::channels::CLIENT_SETTINGS => {
-            call(request, crate::client::core_settings).await
+            let typed: crate::ride::std::context::SettingsContext =
+                serde_json::from_slice(&request).map_err(|err| err.to_string())?;
+            if let crate::ride::std::context::SettingsAction::UploadMediaBytes(ref upload) =
+                typed.action
+            {
+                let bytes = ctx
+                    .get_value(ride_std_core::frame::BYTES)
+                    .unwrap_or_default();
+                let url = crate::client::upload_media_bytes(upload.scope.clone(), bytes)
+                    .await
+                    .map_err(|err| err.message)?;
+                let reply = crate::ride::std::context::SettingsContext {
+                    state: typed.state,
+                    action: typed.action,
+                    output: Some(crate::ride::std::context::SettingsOutput::UploadedUrl(url)),
+                };
+                let data = serde_json::to_vec(&reply).map_err(|err| err.to_string())?;
+                Ok(data)
+            } else {
+                call(request, crate::client::core_settings).await
+            }
         }
         other => {
             let err = BusError::new("not_found", format!("no slice channel `{other}`"));

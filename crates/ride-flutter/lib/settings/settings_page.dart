@@ -30,6 +30,7 @@ class _SettingsPageState extends State<SettingsPage> {
   final _providers = <ProviderDraft>[];
   final _bundlesKey = GlobalKey();
   final _mediaFlow = TextEditingController();
+  Map<String, dynamic> _extensions = {};
   bool _mediaEnabled = false;
   bool _loading = true;
   bool _loaded = false;
@@ -75,7 +76,8 @@ class _SettingsPageState extends State<SettingsPage> {
       final reply = await ride.send({'type': 'config'});
       final config = (reply['config'] as Map?) ?? const {};
       final providers = (config['providers'] as Map?) ?? const {};
-      final media = ((config['extensions'] as Map?)?['media'] as Map?) ?? const {};
+      _extensions = Map<String, dynamic>.from((config['extensions'] as Map?) ?? const {});
+      final media = (_extensions['media'] as Map?) ?? const {};
       final drafts = <ProviderDraft>[];
       for (final entry in providers.entries) {
         final value = (entry.value as Map?) ?? const {};
@@ -242,16 +244,8 @@ class _SettingsPageState extends State<SettingsPage> {
           throw FormatException(l10n.modelNameDuplicate(modelName));
         }
         final upstream = model.id.text.trim();
-        final contextWindow = _parseLimit(
-          l10n,
-          model.contextLength.text,
-          l10n.contextWindowField(modelName),
-        );
-        final output = _parseLimit(
-          l10n,
-          model.maxOutputTokens.text,
-          l10n.maxOutputField(modelName),
-        );
+        final contextWindow = _parseLimit(l10n, model.contextLength.text, l10n.contextWindowField(modelName));
+        final output = _parseLimit(l10n, model.maxOutputTokens.text, l10n.maxOutputField(modelName));
         models[modelName] = {
           if (upstream.isNotEmpty && upstream != modelName) 'id': upstream,
           'context_length': ?contextWindow,
@@ -274,7 +268,8 @@ class _SettingsPageState extends State<SettingsPage> {
     final flow = _mediaFlow.text.trim();
     return {
       'providers': providers,
-      'media': {'enabled': _mediaEnabled, if (flow.isNotEmpty) 'flow': flow},
+      'extensions': {
+        ..._extensions, 'media': {'enabled': _mediaEnabled, if (flow.isNotEmpty) 'flow': flow}},
     };
   }
 

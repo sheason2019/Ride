@@ -508,10 +508,8 @@ impl Gui {
             "chat" => {
                 let id = self.agent()?;
                 let text = cmd["text"].as_str().unwrap_or_default();
-                let attachments = attachments(&cmd);
-                let sent = client.send_chat(&id, text, &attachments).await;
-                cleanup(&attachments);
-                sent?;
+                let attachments = attachments(client, &id, &cmd).await;
+                client.send_chat(&id, text, &attachments).await?;
                 Ok("{}".into())
             }
             "slash" => {
@@ -552,12 +550,13 @@ impl Gui {
                 let model = cmd["model"].as_str();
                 let effort = cmd["effort"].as_str();
                 let text = cmd["text"].as_str().unwrap_or_default();
-                let attachments = attachments(&cmd);
+                // The new agent does not have an id yet; stage the pictures
+                // under the requested name and carry their `asset:` URLs into
+                // the Start draft.
+                let attachments = attachments(client, name, &cmd).await;
                 let agent = client
                     .start_agent(name, model, effort, text, &attachments)
-                    .await;
-                cleanup(&attachments);
-                let agent = agent?;
+                    .await?;
                 Ok(json!({ "id": agent.id }).to_string())
             }
             "create_agent" => {
@@ -682,33 +681,29 @@ fn inbox_json(inbox: &[ride_std_types::view::MessageDraft]) -> Value {
     )
 }
 
-/// The composer's pictures, written to files this client stages and then
-/// deletes: the WIT boundary carries URLs, never bytes.
-fn attachments(command: &Value) -> Vec<std::path::PathBuf> {
+/// Decode the composer's pictures and upload their bytes straight into the
+/// client's media store. No file is staged on the host just to cross a WIT
+/// boundary: the chain carries the bytes.
+async fn attachments(
+    client: &ride_std_types::KernelClient,
+    scope: &str,
+    command: &Value,
+) -> Vec<std::path::PathBuf> {
     use base64::Engine;
-    command["attachments"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|attachment| {
-            let media_type = attachment["media_type"].as_str()?;
-            let data = attachment["data"].as_str()?;
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(data)
-                .ok()?;
-            let extension = media_type.rsplit('/').next().unwrap_or("bin");
-            let path =
-                std::env::temp_dir().join(format!("ride-flutter-{}.{extension}", Uuid::new_v4()));
-            std::fs::write(&path, bytes).ok()?;
-            Some(path)
-        })
-        .collect()
-}
-
-fn cleanup(paths: &[std::path::PathBuf]) {
-    for path in paths {
-        let _ = std::fs::remove_file(path);
+    let mut out = Vec::new();
+    for attachment in command["attachments"].as_array().into_iter().flatten() {
+        let Some(data) = attachment["data"].as_str() else {
+            continue;
+        };
+        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) else {
+            continue;
+        };
+        match client.upload_media_bytes(scope, bytes).await {
+            Ok(url) => out.push(std::path::PathBuf::from(url)),
+            Err(err) => eprintln!("warning: attachment upload failed: {}", err.message),
+        }
     }
+    out
 }
 
 fn model_json(model: &ModelView) -> Value {
