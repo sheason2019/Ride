@@ -11,7 +11,7 @@ pub use bundle::ImportSummary;
 pub use self_state::{AgentSelf, PersonaState};
 
 use crate::sources::Connectors;
-use crate::workspace::config::RideConfig;
+use crate::workspace::config::{RideConfig, SourceConfig};
 use crate::workspace::conversation::{AgentRuntime, Settings};
 use crate::workspace::error::RideError;
 use crate::workspace::store::Store;
@@ -52,7 +52,8 @@ impl Ride {
         offered: impl FnOnce(Weak<Ride>) -> Offered,
     ) -> Result<Arc<Self>, RideError> {
         let store = Store::new(&root);
-        let sources_config = config.sources.clone();
+        let sources_config: std::collections::BTreeMap<String, SourceConfig> =
+            config.extension("sources");
         let ride = Arc::new_cyclic(|me| {
             let host = offered(me.clone());
             Self {
@@ -73,7 +74,7 @@ impl Ride {
     }
 
     pub fn reload(&self, config: RideConfig) {
-        let sources = config.sources.clone();
+        let sources: std::collections::BTreeMap<String, SourceConfig> = config.extension("sources");
         self.settings.reload(config);
         self.connectors.reconcile(sources);
         let _ = self.reloads.send(());

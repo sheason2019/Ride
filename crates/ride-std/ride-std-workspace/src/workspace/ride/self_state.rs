@@ -40,7 +40,9 @@ impl Ride {
             name: record.name.clone(),
             description: record.description.clone(),
             avatar: record.avatar.clone(),
-            persona: history.persona(),
+            persona: history
+                .ext_get("persona")
+                .and_then(|value| serde_json::from_value(value).ok()),
         }
     }
 
@@ -94,7 +96,14 @@ impl Ride {
         // run is doing, and a persona is neither. A subscription on the
         // document is what hears of this one, and the screen that shows a
         // persona is the one holding that document.
-        self.agent(id).await?.history().set_persona(&state)?;
+        let value = serde_json::to_value(&state).map_err(|err| RideError::Usage {
+            usage: err.to_string(),
+        })?;
+        self.agent(id)
+            .await?
+            .history()
+            .ext_set("persona", &value)
+            .map_err(|err| RideError::Usage { usage: err })?;
         Ok(state)
     }
 

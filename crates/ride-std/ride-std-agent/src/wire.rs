@@ -58,7 +58,10 @@ pub(crate) async fn call_tool(
         content_json: String::new(),
         is_error: false,
         vision,
+        subagent: false,
         output_sink: output_sink.map(str::to_string),
+        handled: false,
+        display: None,
     };
     let outcome = tool_execute(&frame)
         .await

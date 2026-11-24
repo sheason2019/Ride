@@ -290,7 +290,7 @@ pub fn write_block(entry: &LoroMap, block: &ContentBlock) -> Result<(), RideErro
 }
 
 pub fn put_blocks(map: &LoroMap, blocks: &[ContentBlock]) -> Result<(), RideError> {
-    let kept: Vec<ContentBlock> = blocks.iter().filter_map(inline_image_dropped).collect();
+    let kept = ride_std_core::media::drop_inline_images(blocks);
     let content = map.ensure_mergeable_list(BLOCKS).map_err(corrupt)?;
     for (at, block) in kept.iter().enumerate() {
         match content.get(at) {

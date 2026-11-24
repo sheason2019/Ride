@@ -318,6 +318,7 @@ mod tool_choice_tests {
             name: "read".into(),
             description: "reads a file".into(),
             input_schema: schemars::schema::Schema::Bool(true),
+            display: None,
         }]
     }
 

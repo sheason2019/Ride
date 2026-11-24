@@ -170,7 +170,7 @@ impl Ride {
         // be kept at all, and an inline image left here is one the document
         // carries for good — so the pictures go, and the words stay.
         let Ok(owner) = self.media_owner(agent_id).await else {
-            return content.into_iter().filter_map(drop_inline_images).collect();
+            return ride_std_core::media::drop_inline_images(&content);
         };
         let mut content = content;
         externalize_blocks(self, &owner, &mut content).await;
@@ -266,23 +266,6 @@ async fn externalize_image(ride: &Ride, owner: &str, source: ImageSource) -> Opt
     Some(ImageSource::Url {
         url: format!("asset:{relative}"),
     })
-}
-
-/// `block` with any inline image taken out of it: the block itself when it
-/// carries none, and none at all when it was one.
-fn drop_inline_images(block: ContentBlock) -> Option<ContentBlock> {
-    match block {
-        ContentBlock::Image { .. } => None,
-        ContentBlock::ToolResult(mut result) => {
-            result.content = result
-                .content
-                .into_iter()
-                .filter_map(drop_inline_images)
-                .collect();
-            Some(ContentBlock::ToolResult(result))
-        }
-        other => Some(other),
-    }
 }
 
 pub use ride_std_core::media::content_path;

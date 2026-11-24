@@ -1,10 +1,12 @@
-//! Ride's `config.json`: the model providers a workspace's agents may call,
-//! the models each one serves, and the workspace's media generation setting.
-//! How a daemon serves the workspace is the daemon's own configuration, not
-//! this file's.
+//! Ride's `config.json`: the providers a workspace's agents may call, and a
+//! namespace of extension-owned settings. The core knows only the provider
+//! vocabulary; media, sources and every future facility live under
+//! `extensions`, owned by the optional bundle that serves them. How a daemon
+//! serves the workspace is the daemon's own configuration, not this file's.
 
 use crate::types::{Effort, ModelConfig, ProviderConfig};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// The answer budget of a model whose config names none.
@@ -18,15 +20,32 @@ pub struct RideConfig {
     /// Keyed by the name the config gives each provider.
     #[serde(default)]
     pub providers: BTreeMap<String, Provider>,
-    /// The workspace's media generation capability, shared by its agents.
+    /// Settings owned by optional bundles, keyed by namespace. The core never
+    /// interprets a namespace — it only carries and patches the JSON.
     #[serde(default)]
-    pub media: MediaConfig,
-    /// External Model Context Protocol servers whose tools the workspace's
-    /// top-level agents may call.
-    /// External sources the workspace runs, each feeding one agent's inbox and
-    /// sending that agent's replies back, over JSON-RPC on its stdio.
-    #[serde(default)]
-    pub sources: BTreeMap<String, SourceConfig>,
+    pub extensions: BTreeMap<String, Value>,
+}
+
+impl RideConfig {
+    /// Read one extension namespace as its owner's type, defaulting when the
+    /// namespace is absent or a screen wrote a shape the owner cannot read.
+    pub fn extension<T: Default + serde::de::DeserializeOwned>(&self, namespace: &str) -> T {
+        self.extensions
+            .get(namespace)
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .unwrap_or_default()
+    }
+
+    /// Write one extension namespace from its owner's type.
+    pub fn set_extension<T: Serialize>(
+        &mut self,
+        namespace: &str,
+        value: &T,
+    ) -> Result<(), String> {
+        let value = serde_json::to_value(value).map_err(|err| err.to_string())?;
+        self.extensions.insert(namespace.to_string(), value);
+        Ok(())
+    }
 }
 
 /// One thing wrong with a config, as a code a screen localizes and the
@@ -38,8 +57,6 @@ pub enum ConfigIssue {
     ProviderBaseUrlEmpty { provider: String },
     ModelNameEmpty { provider: String },
     ModelNameDuplicate { model: String },
-    MediaFlowRequired,
-    MediaFlowTooLong { max: usize },
 }
 
 impl ConfigIssue {
@@ -57,10 +74,6 @@ impl ConfigIssue {
             Self::ModelNameDuplicate { model } => {
                 format!("duplicate model name `{model}` across providers")
             }
-            Self::MediaFlowRequired => "media generation is on but has no flow".into(),
-            Self::MediaFlowTooLong { max } => {
-                format!("a media flow is at most {max} characters")
-            }
         }
     }
 }
@@ -72,10 +85,11 @@ impl ConfigIssue {
 pub struct RideConfigPatch {
     #[serde(default)]
     pub providers: Option<BTreeMap<String, Provider>>,
+    /// Extension namespaces merge by top-level key: an explicit `null`
+    /// deletes that namespace, any other value replaces it. Namespaces the
+    /// patch does not mention are never touched.
     #[serde(default)]
-    pub media: Option<MediaConfig>,
-    #[serde(default)]
-    pub sources: Option<BTreeMap<String, SourceConfig>>,
+    pub extensions: Option<BTreeMap<String, Value>>,
 }
 
 impl RideConfigPatch {
@@ -84,11 +98,14 @@ impl RideConfigPatch {
         if let Some(providers) = self.providers {
             base.providers = providers;
         }
-        if let Some(media) = self.media {
-            base.media = media;
-        }
-        if let Some(sources) = self.sources {
-            base.sources = sources;
+        if let Some(extensions) = self.extensions {
+            for (namespace, value) in extensions {
+                if value.is_null() {
+                    base.extensions.remove(&namespace);
+                } else {
+                    base.extensions.insert(namespace, value);
+                }
+            }
         }
     }
 }
@@ -131,7 +148,6 @@ impl RideConfig {
                 }
             }
         }
-        issues.extend(media_issues(&self.media));
         issues
     }
 }
@@ -180,22 +196,22 @@ impl MediaConfig {
     /// Refuses to turn media on without a flow, or to hold an over-long one.
     pub fn check(&self) -> Result<(), String> {
         match media_issues(self).first() {
-            Some(issue) => Err(issue.message()),
+            Some(issue) => Err(issue.clone()),
             None => Ok(()),
         }
     }
 }
 
-fn media_issues(media: &MediaConfig) -> Vec<ConfigIssue> {
+fn media_issues(media: &MediaConfig) -> Vec<String> {
     let flow = media.flow.as_deref().map(str::trim).unwrap_or("");
     let mut issues = Vec::new();
     if media.enabled && flow.is_empty() {
-        issues.push(ConfigIssue::MediaFlowRequired);
+        issues.push("media generation is on but has no flow".to_string());
     }
     if flow.chars().count() > MAX_MEDIA_FLOW {
-        issues.push(ConfigIssue::MediaFlowTooLong {
-            max: MAX_MEDIA_FLOW,
-        });
+        issues.push(format!(
+            "a media flow is at most {MAX_MEDIA_FLOW} characters"
+        ));
     }
     issues
 }

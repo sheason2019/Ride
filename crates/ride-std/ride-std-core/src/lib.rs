@@ -14,6 +14,7 @@
 
 pub mod bus_error;
 pub mod channel;
+pub mod channels;
 pub mod config;
 pub mod docs;
 pub mod engine;

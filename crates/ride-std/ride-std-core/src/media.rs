@@ -73,6 +73,33 @@ pub fn image_type(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// `blocks` with inline Base64 images removed, everywhere they can hide —
+/// including nested inside tool results. A URL image is already a reference,
+/// so it stays; only bytes that would be copied into every client and every
+/// frame are dropped. This is the one copy of the rule every module uses.
+pub fn drop_inline_images(
+    blocks: &[crate::types::ContentBlock],
+) -> Vec<crate::types::ContentBlock> {
+    use crate::types::{ContentBlock, ImageSource};
+
+    fn drop(block: &ContentBlock) -> Option<ContentBlock> {
+        match block {
+            ContentBlock::Image {
+                source: ImageSource::Base64 { .. },
+            } => None,
+            ContentBlock::ToolResult(result) => {
+                Some(ContentBlock::ToolResult(crate::types::ToolResult {
+                    content: result.content.iter().filter_map(drop).collect(),
+                    ..result.clone()
+                }))
+            }
+            other => Some(other.clone()),
+        }
+    }
+
+    blocks.iter().filter_map(drop).collect()
+}
+
 /// Whether `relative` is a media path that stays under its owner.
 pub fn is_safe_relative(relative: &str) -> bool {
     safe_relative(relative).is_ok()

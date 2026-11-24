@@ -739,6 +739,21 @@ impl Configure {
                 description: spec.description.into(),
                 input_schema: serde_json::from_str(&spec.input_schema_json)
                     .unwrap_or(schemars::schema::Schema::Bool(true)),
+                display: spec.display.map(|meta| {
+                    use crate::ride::std::context::ToolDisplayStyle as WitStyle;
+                    use ride_std_core::types::{ToolDisplayMeta, ToolDisplayStyle};
+                    ToolDisplayMeta {
+                        verb: meta.verb,
+                        style: match meta.style {
+                            WitStyle::Code => ToolDisplayStyle::Code,
+                            WitStyle::Prose => ToolDisplayStyle::Prose,
+                            WitStyle::Path => ToolDisplayStyle::Path,
+                        },
+                        tail_preview: meta.tail_preview,
+                        summary_key: meta.summary_key,
+                        location_key: meta.location_key,
+                    }
+                }),
             })
             .collect();
         Ok(AgentConfigData {

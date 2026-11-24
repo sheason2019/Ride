@@ -136,29 +136,12 @@ impl crate::workspace::engine::Tool for Externalizing {
                     Some(ride) => Ok(ride.externalize_images(&self.agent_id, content).await),
                     // No workspace to keep the bytes in: the pictures go
                     // rather than ride into the document inline.
-                    None => Ok(content.into_iter().filter_map(strip_images).collect()),
+                    None => Ok(ride_std_core::media::drop_inline_images(&content)),
                 },
                 other => other,
             }
         }
         .boxed()
-    }
-}
-
-/// `block` with its images taken out: the block itself when it carries none,
-/// and none at all when it was one.
-fn strip_images(block: ContentBlock) -> Option<ContentBlock> {
-    match block {
-        ContentBlock::Image { .. } => None,
-        ContentBlock::ToolResult(mut result) => {
-            result.content = result
-                .content
-                .into_iter()
-                .filter_map(strip_images)
-                .collect();
-            Some(ContentBlock::ToolResult(result))
-        }
-        other => Some(other),
     }
 }
 

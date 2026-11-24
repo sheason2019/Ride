@@ -448,26 +448,6 @@ pub fn content_mut(prompt: &mut crate::prompt::Prompt) -> Option<&mut Vec<Conten
     }
 }
 
-pub fn inline_image_dropped(block: &ContentBlock) -> Option<ContentBlock> {
-    match block {
-        ContentBlock::Image {
-            source: ImageSource::Base64 { .. },
-        } => None,
-        ContentBlock::ToolResult(result) => {
-            let content: Vec<ContentBlock> = result
-                .content
-                .iter()
-                .filter_map(inline_image_dropped)
-                .collect();
-            Some(ContentBlock::ToolResult(ToolResult {
-                content,
-                ..result.clone()
-            }))
-        }
-        other => Some(other.clone()),
-    }
-}
-
 pub fn content_of(record: &prompts::Model) -> &[ContentBlock] {
     match &record.prompt {
         crate::prompt::Prompt::Provider(prompt) => &prompt.content,
@@ -503,7 +483,7 @@ mod tests {
 
     fn record(body: Body, state: State) -> prompts::Model {
         let mut entry = Entry::new(body);
-        entry.state = state.into();
+        entry.state = state;
         crate::prompt::record(&entry, None)
     }
 

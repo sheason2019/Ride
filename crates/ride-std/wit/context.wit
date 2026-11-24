@@ -26,10 +26,25 @@ interface context {
         token,
     }
 
+    enum tool-display-style {
+        code,
+        prose,
+        path,
+    }
+
+    record tool-display-meta {
+        verb: option<string>,
+        style: tool-display-style,
+        tail-preview: bool,
+        summary-key: option<string>,
+        location-key: option<string>,
+    }
+
     record tool-spec {
         name: string,
         description: string,
         input-schema-json: string,
+        display: option<tool-display-meta>,
     }
 
     // ---- 1. Daemon Core Slices (6 slices) ----
@@ -77,6 +92,11 @@ interface context {
         arguments-json: string,
         content-json: string,
         is-error: bool,
+        vision: bool,
+        subagent: bool,
+        output-sink: option<string>,
+        handled: bool,
+        display: option<tool-display-meta>,
     }
 
     // ---- 2. Client Domain Slices (5 orthogonal `{ state, action, output }` slices) ----

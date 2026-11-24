@@ -48,6 +48,9 @@ pub trait Tool: Send + Sync {
 pub trait TypedTool: Send + Sync {
     const NAME: &'static str;
     const DESCRIPTION: &'static str;
+    /// Presentation hints the shells read; a tool that names none keeps the
+    /// plain rendering it always had.
+    const DISPLAY: Option<crate::types::ToolDisplayMeta> = None;
     type Input: DeserializeOwned + JsonSchema;
 
     fn execute(&self, input: Self::Input) -> BoxStream<'_, ToolEvent>;
@@ -63,6 +66,7 @@ impl<T: TypedTool> Tool for T {
             name: T::NAME.into(),
             description: T::DESCRIPTION.into(),
             input_schema: Schema::Object(schema.schema),
+            display: T::DISPLAY,
         }
     }
 

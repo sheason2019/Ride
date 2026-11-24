@@ -1,6 +1,7 @@
 //! `media`: the workspace's media generation setting, read or updated.
 
 use crate::workspace::Ride;
+use crate::workspace::config::MediaConfig;
 use crate::workspace::engine::Answer;
 use crate::workspace::tools::{ToolEvent, TypedTool};
 use futures::stream::{self, BoxStream, StreamExt};
@@ -71,18 +72,21 @@ async fn read_or_update(
     }
 
     let mut config = (*ride.settings.config()).clone();
+    let mut media: MediaConfig = config.extension("media");
     if let Some(enabled) = input.enabled {
-        config.media.enabled = enabled;
+        media.enabled = enabled;
     }
     if let Some(flow) = input.flow {
         let flow = flow.trim();
-        config.media.flow = (!flow.is_empty()).then(|| flow.to_string());
+        media.flow = (!flow.is_empty()).then(|| flow.to_string());
     }
     if changing {
-        config
-            .media
+        media
             .check()
             .map_err(|err| -> Box<dyn std::error::Error + Send + Sync> { err.into() })?;
+        config
+            .set_extension("media", &media)
+            .map_err(|err| err.to_string())?;
         crate::platform::config::save_config(&config)
             .await
             .map_err(|err| err.to_string())?;
@@ -100,8 +104,9 @@ async fn read_or_update(
     std::fs::create_dir_all(&root).map_err(|err| err.to_string())?;
 
     let config = ride.settings.config();
+    let media: MediaConfig = config.extension("media");
     let root = crate::platform::fs::bundle_host_path(&root);
-    media_answer(config.media.enabled, config.media.flow.clone(), &root)
+    media_answer(media.enabled, media.flow.clone(), &root)
 }
 
 fn media_answer(enabled: bool, flow: Option<String>, root: &std::path::Path) -> Answer {

@@ -44,6 +44,14 @@ pub const TO: &str = "to";
 /// a frame that has to leave the process.
 pub const EGRESS: &str = "egress";
 
+/// Marks an emit as an optional hook: when nobody declared the channel, the
+/// host completes it as a no-op and leaves no `RESPONSE` on the chain.
+pub const OPTIONAL: &str = "optional";
+
+/// Where raw bytes ride alongside a JSON frame, for payloads that must not be
+/// written through a temporary file to cross the guest boundary.
+pub const BYTES: &str = "bytes";
+
 /// What one crate's binding of the kernel's `bus-error` record can be built
 /// from.
 ///
@@ -198,6 +206,32 @@ where
     chain.set(FRAME, &frame);
     chain.emit(channel.to_string()).await.map_err(E::internal)?;
     answer(channel, chain.get(ERROR), chain.get(RESPONSE))
+}
+
+/// Ask the optional extension hooks on `channel` to contribute to `payload`.
+///
+/// An extension point nobody subscribed to is not an error: the host sees the
+/// [`OPTIONAL`] mark and completes the emit without a response, in which case
+/// the caller's own value stands. When listeners answer, the accumulated value
+/// comes back from `RESPONSE` — the same symmetric unwind every other
+/// contributing channel uses.
+pub async fn emit_optional_slice<T, E>(
+    channel: &str,
+    payload: &T,
+    chain: &impl Chain,
+) -> Result<T, E>
+where
+    T: Serialize + DeserializeOwned + Clone,
+    E: Refusal,
+{
+    let frame = encode::<T, E>(payload)?;
+    chain.set(FRAME, &frame);
+    chain.set(OPTIONAL, b"1");
+    chain.emit(channel.to_string()).await.map_err(E::internal)?;
+    match chain.get(RESPONSE) {
+        Some(raw) => decode::<T, E>(&raw),
+        None => Ok(payload.clone()),
+    }
 }
 
 /// Push one event onto a caller-named sink, marked [`CALLBACK`] so the host

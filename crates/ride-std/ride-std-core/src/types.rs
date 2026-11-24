@@ -220,11 +220,42 @@ impl PromptDelta {
     }
 }
 
+/// How a screen draws one tool call. The producer of the tool owns this; the
+/// shells only render it, so no client has to guess a verb from a tool name.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolDisplayStyle {
+    #[default]
+    Code,
+    Prose,
+    Path,
+}
+
+/// Structured presentation hints carried with a tool's schema. Every field is
+/// optional so a tool that declares none renders as it always did.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolDisplayMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verb: Option<String>,
+    #[serde(default)]
+    pub style: ToolDisplayStyle,
+    #[serde(default)]
+    pub tail_preview: bool,
+    /// Argument key whose value is the card's one-line summary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_key: Option<String>,
+    /// Argument key whose value is shown as the card's location.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location_key: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolSpec {
     pub name: Cow<'static, str>,
     pub description: Cow<'static, str>,
     pub input_schema: Schema,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<ToolDisplayMeta>,
 }
 
 pub type Tool = ToolSpec;
@@ -360,6 +391,156 @@ pub struct BusError {
     pub status: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+}
+
+// ---- Extension-point frames ----
+//
+// These are the plain-data contracts between the core host and the zero-
+// permission optional bundles. Each is a request/answer pair over one of the
+// `ride-std::ext::*` channels, so an optional bundle can extend the prompt,
+// the tool catalog, or the config without importing the workspace's types.
+
+/// One section an extension contributes to an agent's instructions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstructionSection {
+    pub id: String,
+    pub priority: i32,
+    pub content: String,
+}
+
+/// All instruction sections for one turn. `(priority, id)` is the host's
+/// deterministic order, so two extensions cannot race for a position.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InstructionFrame {
+    pub agent_id: String,
+    pub subagent: bool,
+    #[serde(default)]
+    pub sections: Vec<InstructionSection>,
+}
+
+/// Extra facts a compaction should keep, gathered from extensions.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CompactionFactsFrame {
+    pub agent_id: String,
+    #[serde(default)]
+    pub entries: Vec<Prompt>,
+    #[serde(default)]
+    pub facts: Vec<String>,
+}
+
+/// A controlled read/write of one agent's Loro `extensions.<namespace>`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum ExtStateRequest {
+    Get {
+        agent_id: String,
+        namespace: String,
+    },
+    Set {
+        agent_id: String,
+        namespace: String,
+        value: Value,
+    },
+    Delete {
+        agent_id: String,
+        namespace: String,
+    },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExtStateResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<Value>,
+}
+
+/// A controlled read/patch of one namespace in `config.extensions`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum ExtConfigRequest {
+    Get { namespace: String },
+    Patch { namespace: String, value: Value },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExtConfigResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<Value>,
+}
+
+/// The operations a zero-permission bundle may ask the core to perform on an
+/// agent. It never touches the document or the filesystem itself.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum AgentOpsRequest {
+    CreateSubAgent {
+        parent_id: String,
+        name: Option<String>,
+    },
+    ListDescendants {
+        agent_id: String,
+    },
+    ReadHistoryPage {
+        agent_id: String,
+        before: Option<String>,
+        limit: usize,
+    },
+    ReadRecord {
+        agent_id: String,
+        id: String,
+    },
+    SearchHistory {
+        agent_id: String,
+        query: String,
+        limit: usize,
+    },
+    PostToAgent {
+        agent_id: String,
+        content: String,
+    },
+    WatchSubAgentFinish {
+        agent_id: String,
+    },
+    AgentProfileGet {
+        agent_id: String,
+    },
+    AgentProfileSet {
+        agent_id: String,
+        profile: Value,
+    },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AgentOpsResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<Value>,
+}
+
+/// An HTTP request an optional bundle serves under `/api/ext/<module>/...`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExtHttpRequest {
+    pub module: String,
+    pub method: String,
+    pub path: String,
+    #[serde(default)]
+    pub query: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub body: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExtHttpResponse {
+    pub status: u16,
+    #[serde(default)]
+    pub body: Vec<u8>,
+}
+
+/// The config an extension validator sees, and the problems it found.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConfigValidateFrame {
+    #[serde(default)]
+    pub extensions: std::collections::BTreeMap<String, Value>,
+    #[serde(default)]
+    pub issues: Vec<String>,
 }
 
 impl BusError {

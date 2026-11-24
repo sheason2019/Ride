@@ -64,6 +64,21 @@ pub async fn core_tool_catalog(
             description: spec.description.to_string(),
             input_schema_json: serde_json::to_string(&spec.input_schema)
                 .unwrap_or_else(|_| "{}".into()),
+            display: spec.display.as_ref().map(|meta| {
+                use crate::ride::std::context::{ToolDisplayMeta, ToolDisplayStyle};
+                use ride_std_core::types::ToolDisplayStyle as CoreStyle;
+                ToolDisplayMeta {
+                    verb: meta.verb.clone(),
+                    style: match meta.style {
+                        CoreStyle::Code => ToolDisplayStyle::Code,
+                        CoreStyle::Prose => ToolDisplayStyle::Prose,
+                        CoreStyle::Path => ToolDisplayStyle::Path,
+                    },
+                    tail_preview: meta.tail_preview,
+                    summary_key: meta.summary_key.clone(),
+                    location_key: meta.location_key.clone(),
+                }
+            }),
         }
     }));
     Ok(ctx)

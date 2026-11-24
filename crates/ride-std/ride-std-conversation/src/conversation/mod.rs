@@ -65,10 +65,9 @@ const SPENT: &str = "spent";
 /// the list only ever grows at its end and loses from the middle — a client
 /// and the daemon never rewrite what the other wrote.
 const INBOX: &str = "inbox";
-/// An agent's self: the persona it wrote for itself. It follows the
-/// conversation, so a rewind takes back what a discarded answer wrote and a
-/// fork carries what it can reach.
-const PERSONA_STATE: &str = "persona";
+/// Extension-owned state, keyed by namespace. The persona bundle keeps its
+/// self-design here under `"persona"`; the core knows no namespace by name.
+const EXTENSIONS: &str = "extensions";
 /// What the agent is doing, and what a client wants it to do: one field both
 /// sides say a state in. A draft — `Answering`, `Compacting` — is the
 /// daemon's, written as the run moves; a client writes `Interrupted` for a
@@ -312,30 +311,45 @@ impl Conversation {
             .map(|open| open.record.clone())
     }
 
-    pub fn set_persona(
-        &self,
-        state: &ride_std_core::persona::PersonaState,
-    ) -> Result<(), RideError> {
-        self.put_root(PERSONA_STATE, &serde_json::to_value(state)?)?;
+    /// All extension namespaces as one JSON object. A namespace is a child map
+    /// of the one root, so it follows the document through rewinds and forks
+    /// just like every other field, and no extension needs a root of its own.
+    fn extensions(&self) -> serde_json::Map<String, serde_json::Value> {
+        let map = self.doc.get_map(EXTENSIONS);
+        if map.is_empty() {
+            return serde_json::Map::new();
+        }
+        match serde_json::Value::from(map.get_deep_value()) {
+            serde_json::Value::Object(fields) => fields,
+            _ => serde_json::Map::new(),
+        }
+    }
+
+    pub fn ext_get(&self, ns: &str) -> Option<serde_json::Value> {
+        self.extensions().get(ns).cloned()
+    }
+
+    pub fn ext_set(&self, ns: &str, value: &serde_json::Value) -> Result<(), String> {
+        let mut all = self.extensions();
+        all.insert(ns.to_string(), value.clone());
+        self.put_root(EXTENSIONS, &serde_json::Value::Object(all))
+            .map_err(|err| err.to_string())?;
         self.doc.commit();
         Ok(())
     }
 
-    pub fn persona(&self) -> Option<ride_std_core::persona::PersonaState> {
-        persona_of(&self.doc)
+    pub fn ext_delete(&self, ns: &str) -> Result<(), String> {
+        let mut all = self.extensions();
+        all.remove(ns);
+        self.put_root(EXTENSIONS, &serde_json::Value::Object(all))
+            .map_err(|err| err.to_string())?;
+        self.doc.commit();
+        Ok(())
     }
 }
 
 pub fn corrupt(err: loro::LoroError) -> RideError {
     RideError::Corrupt(format!("conversation: {err}"))
-}
-
-pub fn persona_of(doc: &LoroDoc) -> Option<ride_std_core::persona::PersonaState> {
-    let map = doc.get_map(PERSONA_STATE);
-    if map.is_empty() {
-        return None;
-    }
-    serde_json::from_value(serde_json::Value::from(map.get_deep_value())).ok()
 }
 
 #[cfg(test)]

@@ -81,14 +81,15 @@ impl TypedTool for Sources {
 async fn apply(ride: Weak<Ride>, writable: bool, input: SourcesInput) -> Answer {
     let ride = ride.upgrade().ok_or("the workspace is closed")?;
     let mut config = (*ride.settings.config()).clone();
+    let mut sources: BTreeMap<String, SourceConfig> = config.extension("sources");
     match input.action {
-        SourcesAction::List => return Ok(list(&config.sources)),
+        SourcesAction::List => return Ok(list(&sources)),
         SourcesAction::Remove => {
             if !writable {
                 return Err("only a top-level agent can change sources".into());
             }
             let name = input.name.ok_or("remove needs a name")?;
-            if config.sources.remove(&name).is_none() {
+            if sources.remove(&name).is_none() {
                 return Err(format!("no source `{name}`").into());
             }
         }
@@ -100,7 +101,7 @@ async fn apply(ride: Weak<Ride>, writable: bool, input: SourcesInput) -> Answer 
             if name.trim().is_empty() {
                 return Err("a source needs a name".into());
             }
-            let mut source = config.sources.get(&name).cloned().unwrap_or(SourceConfig {
+            let mut source = sources.get(&name).cloned().unwrap_or(SourceConfig {
                 enabled: true,
                 subscribers: Vec::new(),
                 tips: None,
@@ -134,13 +135,16 @@ async fn apply(ride: Weak<Ride>, writable: bool, input: SourcesInput) -> Answer 
             if source.subscribers.iter().all(|sub| sub.trim().is_empty()) {
                 return Err(format!("source `{name}` needs at least one subscriber").into());
             }
-            config.sources.insert(name, source);
+            sources.insert(name, source);
         }
     }
+    config
+        .set_extension("sources", &sources)
+        .map_err(|err| err.to_string())?;
     crate::platform::config::save_config(&config)
         .await
         .map_err(|err| err.to_string())?;
-    let answer = list(&config.sources);
+    let answer = list(&sources);
     ride.reload(config);
     Ok(answer)
 }

@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::types::{
-    BusError, ModelConfig, Prompt, PromptDelta, ProviderConfig, ToolOutputDelta, ToolSpec,
+    BusError, ModelConfig, Prompt, PromptDelta, ProviderConfig, ToolDisplayMeta, ToolOutputDelta,
+    ToolSpec,
 };
 
 /// What a consumer asks a provider module to stream: one turn of one
@@ -254,9 +255,19 @@ pub struct ToolExecuteFrame {
     /// Whether the model this tool result feeds back to can see images.
     #[serde(default)]
     pub vision: bool,
+    /// Whether this turn belongs to a subagent rather than a top-level agent.
+    #[serde(default)]
+    pub subagent: bool,
     /// Channel to stream this call's output deltas to, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_sink: Option<String>,
+    /// Set by an extension that handled the call itself, so the core's chain
+    /// tail does not try to run a tool it does not know.
+    #[serde(default)]
+    pub handled: bool,
+    /// Presentation hints from the tool's schema, carried to every shell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<ToolDisplayMeta>,
 }
 
 // ---- The stateless agent runner protocol ----
