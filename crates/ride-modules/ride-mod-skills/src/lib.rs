@@ -124,12 +124,9 @@ async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
         // Not ours: the next listener owns it. Never claim the whole chain.
         return ctx.next().await;
     }
-    let input: serde_json::Value =
-        serde_json::from_str(&frame.arguments_json).unwrap_or(serde_json::Value::Null);
-    let cwd = input
-        .get("cwd")
-        .and_then(|v| v.as_str())
-        .map(std::path::PathBuf::from);
+    let input: instructions::InstructionsInput = serde_json::from_str(&frame.arguments_json)
+        .map_err(|err| format!("invalid instructions arguments: {err}"))?;
+    let cwd = input.cwd.map(std::path::PathBuf::from);
     match instructions::instructions(cwd) {
         Ok(content) => {
             frame.content_json = serde_json::to_string(&content).map_err(|err| err.to_string())?;

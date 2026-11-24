@@ -135,10 +135,7 @@ pub(crate) async fn handle_create(
     ))
 }
 
-pub(crate) async fn handle_self_state(
-    _workspace: &Ride,
-    id: &str,
-) -> Result<ServerResponse, ServeError> {
+pub(crate) async fn handle_self_state(id: &str) -> Result<ServerResponse, ServeError> {
     // The persona bundle owns the self route now; the old URL keeps working
     // by forwarding onto the extension channel.
     let response = crate::ext_host::ext_http(&ride_std_core::types::ExtHttpRequest {

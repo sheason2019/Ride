@@ -176,8 +176,13 @@ async fn latest_images(agent_id: &str) -> Result<Vec<String>, String> {
         .map_err(|err| err.to_string())?,
     )
     .await?;
-    let rows: Vec<serde_json::Value> =
-        serde_json::from_value(raw).map_err(|err| err.to_string())?;
+    let answer: AgentOpsResponse = serde_json::from_value(raw).map_err(|err| err.to_string())?;
+    let rows: Vec<serde_json::Value> = answer
+        .value
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|err| err.to_string())?
+        .unwrap_or_default();
     for entry in rows.into_iter().rev() {
         let extra = entry.get("extra");
         let has_extra =
@@ -382,7 +387,11 @@ async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
     .await;
     match result {
         Ok(current) => {
-            frame.content_json = serde_json::to_string(&current).map_err(|e| e.to_string())?;
+            // `content_json` is a Vec<ContentBlock> on the wire, never a bare
+            // object: the workspace decodes it before folding it into history.
+            let text = serde_json::to_string(&current).map_err(|e| e.to_string())?;
+            frame.content_json = serde_json::to_string(&vec![ContentBlock::Text { text }])
+                .map_err(|e| e.to_string())?;
             frame.handled = true;
         }
         Err(err) => {
@@ -409,13 +418,15 @@ async fn http(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(
         return ctx.next().await;
     }
     let id = request.path[8..request.path.len() - 5].trim_matches('/');
-    let body = match agent_self(id).await {
+    let answer = agent_self(id).await;
+    let status = if answer.is_ok() { 200 } else { 404 };
+    let body = match answer {
         Ok(current) => serde_json::to_vec(&current).map_err(|err| err.to_string())?,
         Err(err) => serde_json::to_vec(&serde_json::json!({ "error": err }))
             .map_err(|err| err.to_string())?,
     };
     let response = ExtHttpResponse {
-        status: 200,
+        status,
         handled: true,
         content_type: "application/json".into(),
         body,

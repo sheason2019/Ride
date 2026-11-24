@@ -17,7 +17,11 @@ const AGENTS_FILE: &str = "AGENTS.md";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct InstructionsInput {}
+pub(crate) struct InstructionsInput {
+    /// The directory whose rules are read; defaults to this machine's cwd.
+    #[serde(default)]
+    pub(crate) cwd: Option<String>,
+}
 
 pub(crate) const DESCRIPTION: &str = "读取执行目录及其上级目录里的 `AGENTS.md`，再加上 \
         `.agents/skills` 技能索引。上级目录里的是这套规则的来路：越近的文件越说了算，机器级 \

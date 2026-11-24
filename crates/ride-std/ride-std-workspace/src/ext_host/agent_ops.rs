@@ -82,33 +82,68 @@ async fn profile(
             profile,
             avatar_image,
         } => {
-            // The guest picked an image out of the history but cannot write a
-            // file: store its bytes here, in the agent's own media directory.
-            if let Some(url) = avatar_image
-                && let Some((media_type, bytes)) = data_url(&url)
-            {
-                let ext = match media_type {
-                    "image/png" => "png",
-                    "image/jpeg" => "jpg",
-                    "image/webp" => "webp",
-                    "image/gif" => "gif",
-                    _ => "",
-                };
-                if !ext.is_empty() {
-                    let owner = workspace.media_owner(&agent_id).await.map_err(fail)?;
+            // The guest picked an image out of the history but cannot touch a
+            // file: the core stores its bytes (or validates an asset handle)
+            // under the agent's own media directory.
+            let mut profile = profile;
+            if let Some(handle) = avatar_image {
+                let owner = workspace.media_owner(&agent_id).await.map_err(fail)?;
+                let stored = if let Some(relative) = handle.strip_prefix("asset:") {
+                    // An already-externalized image: read it back to prove the
+                    // handle exists under this owner before accepting it.
+                    workspace
+                        .media_read(&owner, relative)
+                        .await
+                        .map_err(|err| {
+                            BusError::new(
+                                "not_found",
+                                format!("avatar asset `{relative}` is not readable: {err}"),
+                            )
+                        })?;
+                    handle
+                } else {
+                    let (media_type, bytes) = data_url(&handle).ok_or_else(|| {
+                        BusError::new(
+                            "invalid_request",
+                            "avatar must be a data URL or an `asset:<path>` handle",
+                        )
+                    })?;
+                    let ext = match media_type {
+                        "image/png" => "png",
+                        "image/jpeg" => "jpg",
+                        "image/webp" => "webp",
+                        "image/gif" => "gif",
+                        _ => {
+                            return Err(BusError::new(
+                                "invalid_request",
+                                format!("unsupported avatar media type `{media_type}`"),
+                            ));
+                        }
+                    };
                     let relative = format!("avatars/{}.{ext}", uuid::Uuid::new_v4());
                     workspace
                         .media_write(&owner, &relative, &bytes)
                         .await
                         .map_err(fail)?;
-                    let handle = format!("asset:{relative}");
-                    // The stored handle wins over a text `avatar` field.
-                    let mut profile = profile;
-                    if let Some(map) = profile.as_object_mut() {
-                        map.insert("avatar".into(), Value::String(handle));
-                    }
-                    return write_profile(workspace, agent_id, profile).await;
+                    format!("asset:{relative}")
+                };
+                if let Some(map) = profile.as_object_mut() {
+                    map.insert("avatar".into(), Value::String(stored));
                 }
+            } else if let Some(handle) = profile.get("avatar").and_then(Value::as_str)
+                && let Some(relative) = handle.strip_prefix("asset:")
+            {
+                // A bare `avatar_asset` from the guest: validate it too.
+                let owner = workspace.media_owner(&agent_id).await.map_err(fail)?;
+                workspace
+                    .media_read(&owner, relative)
+                    .await
+                    .map_err(|err| {
+                        BusError::new(
+                            "not_found",
+                            format!("avatar asset `{relative}` is not readable: {err}"),
+                        )
+                    })?;
             }
             write_profile(workspace, agent_id, profile).await
         }

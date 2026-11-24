@@ -401,7 +401,7 @@ async fn dispatch_http(req: &HttpRequest) -> ServerResponse {
                 if let Some(id) = rest.strip_suffix("/self")
                     && method == "GET"
                 {
-                    agents::handle_self_state(ws, &percent_decode(id)).await
+                    agents::handle_self_state(&percent_decode(id)).await
                 } else if let Some(id) = rest.strip_suffix("/export")
                     && method == "GET"
                 {
