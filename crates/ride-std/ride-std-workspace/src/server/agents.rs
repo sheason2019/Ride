@@ -15,18 +15,45 @@ pub(crate) async fn read_agent_info(
     workspace: &Ride,
     record: agents::Model,
 ) -> Result<AgentInfo, RideError> {
-    // A listing reads the conversation; it does not own the agent's run.
-    let agent = workspace.agent_reading(&record.id).await?;
     let config = workspace.settings.config();
     let model = record.model.as_deref().and_then(|name| config.model(name));
     let window = model.and_then(|(_, model)| model.context_length);
-    let status = agent.status();
-    let context = agent.context();
-    let spent = agent.spent().await?;
-    let seen_at = agent
-        .last_active()
-        .await?
-        .unwrap_or_else(|| record.created_at.with_timezone(&chrono::Utc));
+    // Only an agent whose runtime stands open has live state worth reading.
+    // Opening the others just to list them would load every `snapshot.loro`
+    // into memory; their settled summary lives on the row instead.
+    let live = workspace
+        .opened()
+        .await
+        .into_iter()
+        .find(|agent| agent.id() == record.id);
+    let (status, context, spent, seen_at) = match live {
+        Some(agent) => {
+            let seen_at = agent
+                .last_active()
+                .await?
+                .unwrap_or_else(|| record.created_at.with_timezone(&chrono::Utc));
+            (
+                agent.status(),
+                agent.context(),
+                agent.spent().await?,
+                seen_at,
+            )
+        }
+        None => {
+            let seen_at = record
+                .last_active_at
+                .as_deref()
+                .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
+                .map(|at| at.with_timezone(&chrono::Utc))
+                .unwrap_or_else(|| record.created_at.with_timezone(&chrono::Utc));
+            (
+                ride_std_core::engine::Status::Idle,
+                None,
+                record.cached_spent,
+                seen_at,
+            )
+        }
+    };
     Ok(AgentInfo {
         status,
         seen_at,
@@ -171,7 +198,7 @@ pub(crate) async fn handle_patch_config(
     ))
 }
 
-async fn validate_config(config: &RideConfig) -> Result<(), ServeError> {
+pub(crate) async fn validate_config(config: &RideConfig) -> Result<(), ServeError> {
     if let Some(issue) = config.issues().first() {
         return Err(ServeError::InvalidRequest(issue.message()));
     }

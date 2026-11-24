@@ -279,6 +279,8 @@ impl Ride {
                 parent_id: parent,
                 description: agent.description,
                 avatar: agent.avatar,
+                cached_spent: Default::default(),
+                last_active_at: None,
             };
             let home = match self
                 .home_for(&new_id, written_agent.parent_id.as_deref())

@@ -109,8 +109,15 @@ pub async fn core_tool_catalog(
     // Every optional bundle gets to add or refine a tool before the catalog
     // leaves this listener. The seed is the tools just collected, so an
     // extension enriches the catalog rather than replacing it.
-    let extended = crate::ext_host::extend_catalog(ctx.specs.iter().map(core_spec).collect()).await;
-    ctx.specs = extended.iter().map(wit_spec).collect();
+    let frame = ride_std_core::types::ToolCatalogFrame {
+        agent_id: ctx.agent_id.clone(),
+        vision: ctx.vision,
+        subagent: ctx.subagent,
+        cwd: ctx.cwd.clone(),
+        specs: ctx.specs.iter().map(core_spec).collect(),
+    };
+    let extended = crate::ext_host::extend_catalog(&frame).await;
+    ctx.specs = extended.specs.iter().map(wit_spec).collect();
     Ok(ctx)
 }
 
@@ -336,16 +343,6 @@ pub(crate) fn register_agent_history(agent_id: &str, history: History) {
         .insert(agent_id.to_string(), history);
 }
 
-/// The history a controlled extension API will read or write, when this
-/// instance serves that agent.
-pub(crate) fn agent_history(agent_id: &str) -> Option<History> {
-    AGENT_HISTORIES
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(agent_id)
-        .cloned()
-}
-
 /// The listener behind `ride-std::workspace::tool-output`: one streamed
 /// increment of a dispatched call, folded into its conversation's document
 /// while the call still runs.
@@ -447,12 +444,4 @@ pub(crate) fn drop_agent_images(agent_id: &str) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(agent_id);
-}
-
-pub(crate) fn agent_images(agent_id: &str) -> Option<AgentImages> {
-    AGENT_IMAGES
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(agent_id)
-        .cloned()
 }

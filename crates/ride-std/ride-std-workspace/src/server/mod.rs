@@ -52,6 +52,13 @@ fn daemon_state() -> Result<Arc<HostedDaemonState>, BusError> {
         .ok_or_else(|| BusError::new("unavailable", "workspace not opened").with_status(503))
 }
 
+/// The workspace the controlled extension APIs act on. Exposed to the host
+/// module so a zero-permission bundle can read config and agent state without
+/// ever opening a file or a document itself.
+pub(crate) fn workspace() -> Result<Arc<Ride>, BusError> {
+    Ok(Arc::clone(&daemon_state()?.workspace))
+}
+
 /// Opens the workspace this instance serves. The kernel injects `RIDE_HOME`
 /// and `RIDE_BUNDLE_HOST_DIR` for a bundle granted `host_fs`, and `sys::env`
 /// carries the machine identity and this orchestrator's `connect_id`; nothing
@@ -356,16 +363,28 @@ async fn dispatch_http(req: &HttpRequest) -> ServerResponse {
     // not know which modules are mounted: it offers the request on the
     // extension channel and returns a 404 when nobody claims it.
     if let Some(rest) = path.strip_prefix("/api/ext/") {
-        let (module, route) = rest.split_once('/').unwrap_or((rest, ""));
+        let (route, query_string) = rest.split_once('?').unwrap_or((rest, ""));
+        let (module, path_part) = route.split_once('/').unwrap_or((route, ""));
+        let query = query_string
+            .split('&')
+            .filter(|pair| !pair.is_empty())
+            .filter_map(|pair| pair.split_once('='))
+            .map(|(key, value)| (percent_decode(key), percent_decode(value)))
+            .collect();
         let response = crate::ext_host::ext_http(&ride_std_core::types::ExtHttpRequest {
             module: percent_decode(module),
             method: method.to_string(),
-            path: format!("/{route}"),
-            query: std::collections::BTreeMap::new(),
+            path: format!("/{path_part}"),
+            query,
             body: body.clone(),
         })
         .await;
-        return ServerResponse::bytes(response.status, "application/octet-stream", response.body);
+        let content_type = if response.content_type.is_empty() {
+            "application/json"
+        } else {
+            response.content_type.as_str()
+        };
+        return ServerResponse::bytes(response.status, content_type, response.body);
     }
 
     let ws = &state.workspace;

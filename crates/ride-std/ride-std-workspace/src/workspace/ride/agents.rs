@@ -251,6 +251,8 @@ impl Ride {
             parent_id: parent.map(str::to_string),
             description: None,
             avatar: None,
+            cached_spent: Default::default(),
+            last_active_at: None,
         };
         let home = self.home_for(&record.id, parent).await?;
         self.store.write(&home.join(AGENT), &record).await?;

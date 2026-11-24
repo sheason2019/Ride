@@ -228,9 +228,41 @@ where
     chain.set(FRAME, &frame);
     chain.set(OPTIONAL, b"1");
     chain.emit(channel.to_string()).await.map_err(E::internal)?;
+    // A refusal is not "no listener": it has no `RESPONSE`, but the caller
+    // must still see the error rather than its unchanged input.
+    if let Some(error) = chain.get(ERROR) {
+        return Err(decode::<E, E>(&error)?);
+    }
     match chain.get(RESPONSE) {
         Some(raw) => decode::<T, E>(&raw),
         None => Ok(payload.clone()),
+    }
+}
+
+/// The same optional hook, with a response type different from the request's
+/// and a caller-supplied fallback for the no-listener case. Used where the
+/// reply carries a `handled` flag (an HTTP route a bundle may claim).
+pub async fn emit_optional_as<Q, R, E>(
+    channel: &str,
+    request: &Q,
+    fallback: R,
+    chain: &impl Chain,
+) -> Result<R, E>
+where
+    Q: Serialize,
+    R: DeserializeOwned,
+    E: Refusal,
+{
+    let frame = encode::<Q, E>(request)?;
+    chain.set(FRAME, &frame);
+    chain.set(OPTIONAL, b"1");
+    chain.emit(channel.to_string()).await.map_err(E::internal)?;
+    if let Some(error) = chain.get(ERROR) {
+        return Err(decode::<E, E>(&error)?);
+    }
+    match chain.get(RESPONSE) {
+        Some(raw) => decode::<R, E>(&raw),
+        None => Ok(fallback),
     }
 }
 
@@ -442,10 +474,31 @@ mod tests {
         }
     }
 
-    #[derive(serde::Serialize, serde::Deserialize)]
+    #[derive(Clone, serde::Serialize, serde::Deserialize)]
     struct Frame {
         #[serde(default)]
         instructions: Vec<String>,
+    }
+
+    #[test]
+    fn an_optional_slice_reports_a_listener_refusal() {
+        let chain = TestChain::default();
+        let refused = BusError::new("unauthorized", "no token");
+        chain.set(ERROR, &refuse(&refused).unwrap());
+        let outcome: Result<Frame, BusError> = futures::executor::block_on(emit_optional_slice(
+            "ride-std::ext::thing",
+            &Frame {
+                instructions: vec![],
+            },
+            &chain,
+        ));
+        match outcome {
+            Err(err) => {
+                assert_eq!(err.code, "unauthorized");
+                assert_eq!(err.message, "no token");
+            }
+            Ok(_) => panic!("an optional listener's refusal was read as no listener"),
+        }
     }
 
     #[test]

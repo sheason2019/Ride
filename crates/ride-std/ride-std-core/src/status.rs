@@ -47,6 +47,12 @@ pub struct AgentRecord {
     /// The portrait in the agent's media directory, as an `asset:` handle.
     /// A profile field, not branch-scoped.
     pub avatar: Option<String>,
+    /// The spend and last activity the last settled turn left behind. A
+    /// listing reads these instead of opening every agent's snapshot.
+    #[serde(default)]
+    pub cached_spent: Spent,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_active_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

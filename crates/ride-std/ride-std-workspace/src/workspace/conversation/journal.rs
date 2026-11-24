@@ -118,6 +118,7 @@ impl RuntimeHost {
                 let _ = self.history.draft_end();
                 *self.context.lock().unwrap_or_else(|e| e.into_inner()) = Some(*usage);
                 *self.writing.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                self.remember_summary().await;
                 let _ = self.changes.send(self.agent_id.clone());
             }
             AgentRunEvent::ToolStart { call, at, .. } => {
@@ -156,19 +157,20 @@ impl RuntimeHost {
                     return;
                 };
                 let mut result = result.clone();
-                // An external module can hand back inline image bytes. Resolve
-                // or replace them before they ever enter the shared document.
-                if let Some(images) = crate::onion::agent_images(&self.agent_id) {
-                    super::media::normalize_content(
-                        &mut result.content,
-                        Some(&images.resolve),
-                        images.place.as_ref(),
-                    )
-                    .await;
+                // An external module can hand back inline image bytes. Write
+                // them to the media store and keep only the `asset:` handle:
+                // `normalize_content` does the opposite — it decodes handles
+                // back into Base64 for the model — and must never run on the
+                // way into the shared document, or the snapshot balloons.
+                if let Ok(workspace) = crate::server::workspace() {
+                    result.content = workspace
+                        .externalize_images(&self.agent_id, result.content)
+                        .await;
                 }
                 entry.body = Body::Provider(Prompt::tool_results(vec![result]));
                 entry.state = State::Done;
                 let _ = self.history.rewrite(prompt::record(&entry, None)).await;
+                self.remember_summary().await;
                 let _ = self.changes.send(self.agent_id.clone());
             }
         }
@@ -176,6 +178,31 @@ impl RuntimeHost {
 
     fn head_id(&self) -> Option<Uuid> {
         self.history.last_id()
+    }
+
+    /// Refresh the agent row's cached summary when a turn settles. A listing
+    /// then reads `agent.json` instead of opening every snapshot to count the
+    /// spend and find the last activity.
+    async fn remember_summary(&self) {
+        let Ok(workspace) = crate::server::workspace() else {
+            return;
+        };
+        let Ok(home) = workspace.agent_home(&self.agent_id).await else {
+            return;
+        };
+        let spent = self.history.spent();
+        let last_active_at = self.history.last_created_at().map(|at| at.to_rfc3339());
+        let _ = workspace
+            .store
+            .modify(
+                &home.join(crate::workspace::store::AGENT),
+                |record: &mut crate::workspace::store::model::agents::Model| {
+                    record.cached_spent = spent;
+                    record.last_active_at = last_active_at.clone();
+                    Ok(())
+                },
+            )
+            .await;
     }
 
     /// Forget the last counted context: after a compaction the conversation

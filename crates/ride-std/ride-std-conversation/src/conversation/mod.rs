@@ -376,6 +376,32 @@ mod tests {
     }
 
     #[test]
+    fn extension_namespaces_round_trip_and_delete_independently() {
+        let conv = Conversation::from_records(&[]).expect("a conversation");
+        assert_eq!(conv.ext_get("persona"), None);
+
+        conv.ext_set("persona", &serde_json::json!({"text": "one"}))
+            .expect("a persona write");
+        conv.ext_set("profile", &serde_json::json!({"name": "Ada"}))
+            .expect("a profile write");
+        assert_eq!(
+            conv.ext_get("persona"),
+            Some(serde_json::json!({"text": "one"}))
+        );
+        assert_eq!(
+            conv.ext_get("profile"),
+            Some(serde_json::json!({"name": "Ada"}))
+        );
+
+        conv.ext_delete("persona").expect("a delete");
+        assert_eq!(conv.ext_get("persona"), None);
+        assert_eq!(
+            conv.ext_get("profile"),
+            Some(serde_json::json!({"name": "Ada"}))
+        );
+    }
+
+    #[test]
     fn an_imported_state_write_wakes() {
         let conv = Conversation::from_records(&[]).expect("a conversation");
         let other = Conversation::from_records(&[]).expect("another conversation");

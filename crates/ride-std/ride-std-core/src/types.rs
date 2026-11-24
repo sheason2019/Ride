@@ -418,6 +418,23 @@ pub struct InstructionFrame {
     pub sections: Vec<InstructionSection>,
 }
 
+/// The catalog frame an extension sees. A bundle decides which of its tools to
+/// expose from the turn's context — a subagent gets `report`, a seeing model
+/// gets image tools, a machine-bound turn gets `cwd` — so the context travels
+/// with the specs rather than being inferred from tool names.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolCatalogFrame {
+    pub agent_id: String,
+    #[serde(default)]
+    pub vision: bool,
+    #[serde(default)]
+    pub subagent: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub specs: Vec<ToolSpec>,
+}
+
 /// Extra facts a compaction should keep, gathered from extensions.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CompactionFactsFrame {
@@ -495,10 +512,14 @@ pub enum AgentOpsRequest {
     },
     PostToAgent {
         agent_id: String,
-        content: String,
+        content: Vec<ContentBlock>,
+        extra: Extra,
+        notification: bool,
     },
     WatchSubAgentFinish {
         agent_id: String,
+        item_id: String,
+        sink_channel: String,
     },
     AgentProfileGet {
         agent_id: String,
@@ -530,8 +551,32 @@ pub struct ExtHttpRequest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExtHttpResponse {
     pub status: u16,
+    /// Set by the extension that claimed the route. A frame that passed it
+    /// along must leave this false so the next bundle can try.
+    #[serde(default)]
+    pub handled: bool,
+    /// The media type of `body`. Empty means `application/json`.
+    #[serde(default)]
+    pub content_type: String,
     #[serde(default)]
     pub body: Vec<u8>,
+}
+
+/// One inbox entry offered to extensions before the workspace takes it in.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PromptIngestFrame {
+    pub agent_id: String,
+    pub entry_id: String,
+    pub content_json: String,
+    pub extra_json: String,
+    /// An extension that refuses the turn sets this false; the workspace then
+    /// drops the inbox entry rather than handing it to the agent.
+    #[serde(default = "yes")]
+    pub accepted: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// The config an extension validator sees, and the problems it found.
