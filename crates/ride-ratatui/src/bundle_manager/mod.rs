@@ -34,7 +34,6 @@ mod forms;
 
 /// The engine's bundle name: the one a user is asked twice about, because
 /// switching it off leaves the daemon with no engine until it is back on.
-pub const CORE_BUNDLE: &str = "ride-std";
 
 /// Which inline panel, if any, holds the keys below the list.
 #[derive(Default)]
@@ -300,8 +299,9 @@ impl BundleManager {
             return Outcome::Continue;
         }
         if view.enabled {
-            if view.name == CORE_BUNDLE {
-                self.subview = Subview::DisableCore(DisableCoreForm::new(&view.name));
+            if view.essential {
+                self.subview =
+                    Subview::DisableCore(DisableCoreForm::new(&view.name, view.essential));
                 Outcome::Continue
             } else {
                 Outcome::Bundle(BundleAction::Disable(view.name))
@@ -333,7 +333,7 @@ impl BundleManager {
         let Some(view) = self.bundles.get(self.selected) else {
             return Outcome::Continue;
         };
-        self.subview = Subview::Remove(RemoveConfirm::new(&view.name));
+        self.subview = Subview::Remove(RemoveConfirm::new(&view.name, view.essential));
         Outcome::Continue
     }
 

@@ -222,12 +222,23 @@ fn bundle_checks(version: &Value) -> Vec<Check> {
         // The engine is listed like any other bundle, but its "enabled" is not
         // a user's choice — it is the daemon running at all — so reporting it
         // as a switchable bundle would invite a switch that cannot happen.
-        if name == "ride-std" {
-            let version = bundle["version"].as_str().unwrap_or("");
-            checks.push(Check::ok(
-                "bundles",
-                format!("engine {name} {version} is installed and serving"),
-            ));
+        let essential = bundle["essential"].as_bool().unwrap_or(false);
+        if essential {
+            // An essential bundle is part of the platform, but it can still
+            // fail to start: report that instead of silently skipping it.
+            if let Some(error) = bundle["last_error"].as_str() {
+                checks.push(Check::fail(
+                    "bundles",
+                    format!("essential bundle {name}: {error}"),
+                    "reinstall the platform bundle or check the daemon log",
+                ));
+            } else {
+                let version = bundle["version"].as_str().unwrap_or("");
+                checks.push(Check::ok(
+                    "bundles",
+                    format!("engine {name} {version} is installed and serving"),
+                ));
+            }
             continue;
         }
         if let Some(error) = bundle["last_error"].as_str() {

@@ -275,6 +275,7 @@ impl ApproveForm {
 /// What removing a bundle does with its `data/`: keep it, or take it too.
 pub struct RemoveConfirm {
     name: String,
+    essential: bool,
     selected: usize,
 }
 
@@ -287,9 +288,10 @@ pub enum RemoveKey {
 const REMOVE_OPTIONS: [&str; 3] = ["Cancel", "Remove (keep data)", "Remove and purge data"];
 
 impl RemoveConfirm {
-    pub fn new(name: &str) -> Self {
+    pub fn new(name: &str, essential: bool) -> Self {
         Self {
             name: name.to_string(),
+            essential,
             selected: 0,
         }
     }
@@ -322,7 +324,7 @@ impl RemoveConfirm {
 
     pub fn lines(&self, width: usize) -> Vec<Line<'static>> {
         let mut lines = vec![header(&format!("Remove {}", self.name), width, ERROR_FG)];
-        if self.name == crate::bundle_manager::CORE_BUNDLE {
+        if self.essential {
             lines.push(Line::from(Span::styled(
                 truncate_to_display_width(
                     "ride-std is the engine serving this workspace: removing it leaves nothing to answer.",
@@ -354,6 +356,7 @@ impl RemoveConfirm {
 /// `ride-std` leaves the daemon with no engine until it is switched back on.
 pub struct DisableCoreForm {
     name: String,
+    essential: bool,
     selected: usize,
 }
 
@@ -364,9 +367,10 @@ pub enum DisableKey {
 }
 
 impl DisableCoreForm {
-    pub fn new(name: &str) -> Self {
+    pub fn new(name: &str, essential: bool) -> Self {
         Self {
             name: name.to_string(),
+            essential,
             selected: 0,
         }
     }
@@ -495,7 +499,7 @@ mod tests {
 
     #[test]
     fn removing_offers_keeping_the_data_first() {
-        let mut form = RemoveConfirm::new("hello");
+        let mut form = RemoveConfirm::new("hello", false);
         assert!(matches!(form.key(key(KeyCode::Enter)), RemoveKey::Cancel));
         form.key(key(KeyCode::Down));
         match form.key(key(KeyCode::Enter)) {
@@ -506,7 +510,7 @@ mod tests {
 
     #[test]
     fn switching_the_engine_off_asks_twice() {
-        let mut form = DisableCoreForm::new("ride-std");
+        let mut form = DisableCoreForm::new("ride-std", true);
         assert!(matches!(form.key(key(KeyCode::Enter)), DisableKey::Cancel));
         form.key(key(KeyCode::Down));
         assert!(matches!(form.key(key(KeyCode::Enter)), DisableKey::Confirm));
