@@ -41,7 +41,5 @@ pub enum SyncFrame {
     /// The stream could not be served: the refusal the opening would have
     /// answered with, carried as a frame so the reader hears it instead of
     /// watching the stream go quiet.
-    Error {
-        failure: ride_std_core::wire::Failure,
-    },
+    Error { failure: crate::wire::Failure },
 }

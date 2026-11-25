@@ -3,12 +3,14 @@
 //! answer. The document is the shape; these are the two directions.
 
 use super::*;
+use crate::error::RideError;
 use crate::prompt::State;
 use crate::store::model::prompts;
+use crate::wit::ride::std_protocol::types::{
+    Base64Image, ContentBlock, ImageSource, Role, Thinking, ToolCall, ToolResult, ToolResultBlock,
+};
 use chrono::{DateTime, Utc};
 use loro::{Container, ContainerTrait, LoroDoc, LoroList, LoroMap};
-use ride_std_core::error::RideError;
-use ride_std_core::types::{ContentBlock, ImageSource, Role, Thinking, ToolCall, ToolResult};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -241,11 +243,11 @@ pub fn list_at(map: &LoroMap, key: &str) -> Option<LoroList> {
     }
 }
 
-pub fn extra_of(map: &LoroMap) -> ride_std_core::types::Extra {
+pub fn extra_of(map: &LoroMap) -> crate::types_ext::Extra {
     let Some(extra) = map_at(map, "extra") else {
         return Default::default();
     };
-    let mut out = ride_std_core::types::Extra::new();
+    let mut out = crate::types_ext::Extra::new();
     extra.for_each(|key, value| {
         out.insert(key.to_string(), read_data(value));
     });
@@ -280,11 +282,13 @@ pub fn prompt_of(map: &LoroMap) -> Option<crate::prompt::Prompt> {
     let prompt = map_at(map, "prompt")?;
     let kind = string_at(&prompt, "kind")?;
     Some(match kind.as_str() {
-        "provider" => crate::prompt::Prompt::Provider(ride_std_core::types::Prompt {
-            role: role_at(&prompt)?,
-            content: blocks_of(map),
-            extra: extra_of(&prompt),
-        }),
+        "provider" => crate::prompt::Prompt::Provider(
+            crate::wit::ride::std_protocol::types::Prompt::with_extra(
+                role_at(&prompt)?,
+                blocks_of(map),
+                extra_of(&prompt),
+            ),
+        ),
         "compaction" => crate::prompt::Prompt::Compaction(crate::prompt::Compaction {
             content: blocks_of(map),
             kept_from: uuid_at(&prompt, "kept_from"),
@@ -304,12 +308,12 @@ pub fn notice_of(prompt: &LoroMap) -> Option<crate::prompt::Notice> {
     })
 }
 
-pub fn role_at(prompt: &LoroMap) -> Option<ride_std_core::types::Role> {
+pub fn role_at(prompt: &LoroMap) -> Option<crate::wit::ride::std_protocol::types::Role> {
     Some(match string_at(prompt, "role")?.as_str() {
-        "user" => ride_std_core::types::Role::User,
-        "assistant" => ride_std_core::types::Role::Assistant,
-        "tool" | "tool_result" => ride_std_core::types::Role::ToolResult,
-        "system" => ride_std_core::types::Role::System,
+        "user" => crate::wit::ride::std_protocol::types::Role::User,
+        "assistant" => crate::wit::ride::std_protocol::types::Role::Assistant,
+        "tool" | "tool_result" => crate::wit::ride::std_protocol::types::Role::ToolResult,
+        "system" => crate::wit::ride::std_protocol::types::Role::System,
         _ => return None,
     })
 }
@@ -357,23 +361,18 @@ pub fn block_of(value: loro::ValueOrContainer) -> Option<ContentBlock> {
         return None;
     };
     Some(match string_at(&block, "type")?.as_str() {
-        "text" => ContentBlock::Text {
-            text: block_text(&block),
-        },
-        "image" => ContentBlock::Image {
-            source: image_source(&block)?,
-        },
+        "text" => ContentBlock::Text(block_text(&block)),
+        "image" => ContentBlock::Image(image_source(&block)?),
         "thinking" => ContentBlock::Thinking(Thinking {
             text: block_text(&block),
             signature: string_at(&block, "signature"),
         }),
-        "tool_call" | "tool_use" => ContentBlock::ToolCall(ToolCall {
-            id: string_at(&block, "id")?,
-            name: string_at(&block, "name")?,
-            input: json_at(&block, "input").unwrap_or(serde_json::Value::Null),
-            display: json_at(&block, "display")
-                .and_then(|value| serde_json::from_value(value).ok()),
-        }),
+        "tool_call" | "tool_use" => ContentBlock::ToolCall(ToolCall::with_input(
+            string_at(&block, "id")?,
+            string_at(&block, "name")?,
+            &json_at(&block, "input").unwrap_or(serde_json::Value::Null),
+            json_at(&block, "display").and_then(|value| serde_json::from_value(value).ok()),
+        )),
         "tool_result" => ContentBlock::ToolResult(tool_result_of(&block)?),
         _ => return None,
     })
@@ -382,15 +381,31 @@ pub fn block_of(value: loro::ValueOrContainer) -> Option<ContentBlock> {
 pub fn image_source(block: &LoroMap) -> Option<ImageSource> {
     let source = map_at(block, "source")?;
     Some(match string_at(&source, "type")?.as_str() {
-        "url" => ImageSource::Url {
-            url: string_at(&source, "url")?,
-        },
-        "base64" => ImageSource::Base64 {
+        "url" => ImageSource::Url(string_at(&source, "url")?),
+        "base64" => ImageSource::Base64(Base64Image {
             media_type: string_at(&source, "media_type")?,
             data: string_at(&source, "data")?,
-        },
+        }),
         _ => return None,
     })
+}
+
+/// RFC3339-string form of a Loro timestamp, normalised through chrono.
+pub fn time_string_at(map: &LoroMap, key: &str) -> Option<String> {
+    time_at(map, key).map(|at| at.to_rfc3339())
+}
+
+/// Result content is stored under the same `blocks` key as every record, but
+/// WIT forbids nesting a `ContentBlock` in a result; narrow it to the subset.
+pub fn tool_result_blocks(map: &LoroMap) -> Vec<ToolResultBlock> {
+    blocks_of(map)
+        .into_iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text(text) => Some(ToolResultBlock::Text(text)),
+            ContentBlock::Image(source) => Some(ToolResultBlock::Image(source)),
+            _ => None,
+        })
+        .collect()
 }
 
 pub fn tool_result_of(block: &LoroMap) -> Option<ToolResult> {
@@ -399,13 +414,13 @@ pub fn tool_result_of(block: &LoroMap) -> Option<ToolResult> {
         name: string_at(block, "name")?,
         // A result's blocks are kept where every record keeps its content:
         // written by the same walk, read by the same key.
-        content: blocks_of(block),
+        content: tool_result_blocks(block),
         is_error: matches!(
             block.get("is_error"),
             Some(loro::ValueOrContainer::Value(loro::LoroValue::Bool(true)))
         ),
-        started_at: time_at(block, "started_at"),
-        ended_at: time_at(block, "ended_at"),
+        started_at: time_string_at(block, "started_at"),
+        ended_at: time_string_at(block, "ended_at"),
     })
 }
 
@@ -480,8 +495,8 @@ pub fn role_of(map: &LoroMap) -> Option<Role> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::{Body, Entry};
     use crate::prompt::Compaction;
-    use ride_std_core::engine::{Body, Entry};
 
     fn record(body: Body, state: State) -> prompts::Model {
         let mut entry = Entry::new(body);
@@ -490,15 +505,15 @@ mod tests {
     }
 
     fn said(role: Role, text: &str) -> Body {
-        Body::Provider(ride_std_core::types::Prompt::new(
+        Body::Provider(crate::wit::ride::std_protocol::types::Prompt::new(
             role,
-            vec![ContentBlock::Text { text: text.into() }],
+            vec![ContentBlock::Text(text.into())],
         ))
     }
 
     fn summary(text: &str, kept_from: Option<Uuid>) -> Body {
         Body::Compaction(Compaction {
-            content: vec![ContentBlock::Text { text: text.into() }],
+            content: vec![ContentBlock::Text(text.into())],
             kept_from,
         })
     }

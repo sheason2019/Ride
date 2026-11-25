@@ -1,0 +1,461 @@
+package ride:std-protocol@0.1.0;
+
+/// Pure data contracts shared by the ride-std wasm modules.
+///
+/// Everything here is a type only — there are no functions and no resources,
+/// so no host linker or runtime changes are needed: each module binds these
+/// interfaces with wit-bindgen and talks over the existing ride-network bus.
+interface types {
+    record base64-image {
+        media-type: string,
+        data: string,
+    }
+
+    variant image-source {
+        url(string),
+        base64(base64-image),
+    }
+
+    record thinking {
+        text: string,
+        signature: option<string>,
+    }
+
+    enum tool-display-style {
+        code,
+        prose,
+        path,
+    }
+
+    record tool-display-meta {
+        verb: option<string>,
+        style: tool-display-style,
+        tail-preview: bool,
+        summary-key: option<string>,
+        location-key: option<string>,
+    }
+
+    /// The non-recursive subset of a content block that a tool result may
+    /// carry. WIT forbids recursive types, and results only ever hold text and
+    /// images.
+    variant tool-result-block {
+        text(string),
+        image(image-source),
+    }
+
+    record tool-call {
+        id: string,
+        name: string,
+        input-json: string,
+        display: option<tool-display-meta>,
+    }
+
+    record tool-result {
+        tool-use-id: string,
+        name: string,
+        content: list<tool-result-block>,
+        is-error: bool,
+        started-at: option<string>,
+        ended-at: option<string>,
+    }
+
+    variant content-block {
+        text(string),
+        image(image-source),
+        thinking(thinking),
+        tool-call(tool-call),
+        tool-result(tool-result),
+    }
+
+    record usage {
+        input-tokens: option<u32>,
+        output-tokens: option<u32>,
+        cache-read-tokens: option<u32>,
+        cache-write-tokens: option<u32>,
+    }
+
+    variant finish-reason {
+        stop,
+        tool-calls,
+        length,
+        other(string),
+    }
+
+    enum role {
+        system,
+        user,
+        assistant,
+        tool-result,
+    }
+
+    record prompt {
+        role: role,
+        content: list<content-block>,
+        extra-json: option<string>,
+    }
+
+    record tool-call-start {
+        id: string,
+        name: string,
+    }
+
+    record tool-call-argument {
+        id: string,
+        partial-json: string,
+    }
+
+    variant prompt-delta {
+        text(string),
+        thinking(thinking),
+        tool-call-start(tool-call-start),
+        tool-call-argument(tool-call-argument),
+        tool-call-stop(tool-call),
+        usage(usage),
+        finish(finish-reason),
+    }
+
+    record tool-spec {
+        name: string,
+        description: string,
+        input-schema-json: string,
+        display: option<tool-display-meta>,
+    }
+
+    enum effort {
+        low,
+        medium,
+        high,
+        xhigh,
+        max,
+    }
+
+    record model-config {
+        id: string,
+        max-output-tokens: u32,
+        effort: option<effort>,
+    }
+
+    enum api-type {
+        openai-chat-complete,
+        openai-responses,
+        anthropic-messages,
+    }
+
+    enum auth-style {
+        x-api-key,
+        bearer,
+    }
+
+    record provider-config {
+        api-type: api-type,
+        base-url: string,
+        api-key: string,
+        auth-style: auth-style,
+    }
+
+    variant tool-output-delta {
+        stdout(string),
+        stderr(string),
+    }
+
+    variant status {
+        idle,
+        answering,
+        compacting,
+        interrupted,
+        failed(string),
+    }
+
+    record persona-state {
+        text: string,
+        updated-at: string,
+    }
+
+    record agent-self {
+        agent-id: string,
+        name: string,
+        description: option<string>,
+        avatar: option<string>,
+        persona: option<persona-state>,
+    }
+
+    record bash-outcome {
+        exit-code: s32,
+        stdout: string,
+        stderr: string,
+        cut: option<bool>,
+    }
+}
+
+/// Frames between the workspace and the provider module.
+interface provider {
+    use ride:kernel/types@0.1.0.{bus-error};
+    use types.{model-config, prompt, prompt-delta, provider-config, tool-spec};
+
+    record provider-stream-request {
+        stream-id: string,
+        session-id: string,
+        provider: provider-config,
+        model: model-config,
+        prompts: list<prompt>,
+        tools: list<tool-spec>,
+        disable-tools: bool,
+        sink-channel: string,
+    }
+
+    record provider-delta-packet {
+        stream-id: string,
+        session-id: string,
+        seq: u64,
+        delta: prompt-delta,
+        done: bool,
+    }
+
+    record provider-cancel-request {
+        stream-id: string,
+    }
+
+    record provider-stream-failure {
+        stream-id: string,
+        error: bus-error,
+    }
+
+    variant provider-stream-event {
+        delta(provider-delta-packet),
+        batch(list<provider-delta-packet>),
+        failed(provider-stream-failure),
+    }
+}
+
+/// Frames between the workspace/client and the optional extension modules.
+interface ext {
+    use types.{content-block, prompt, tool-display-meta, tool-output-delta, tool-spec};
+
+    record instruction-section {
+        id: string,
+        priority: s32,
+        content: string,
+    }
+
+    record instruction-frame {
+        agent-id: string,
+        subagent: bool,
+        sections: list<instruction-section>,
+    }
+
+    record make-instruction-frame {
+        agent-id: string,
+        subagent: bool,
+        model: string,
+        effort: option<string>,
+        instructions: list<string>,
+    }
+
+    record tool-catalog-frame {
+        agent-id: string,
+        vision: bool,
+        subagent: bool,
+        cwd: option<string>,
+        specs: list<tool-spec>,
+    }
+
+    record tool-execute-frame {
+        state: list<tuple<string, string>>,
+        agent-id: string,
+        call-id: string,
+        tool-name: string,
+        arguments-json: string,
+        content-json: string,
+        is-error: bool,
+        vision: bool,
+        subagent: bool,
+        output-sink: option<string>,
+        cwd: option<string>,
+        handled: bool,
+        display: option<tool-display-meta>,
+    }
+
+    record tool-output-event {
+        agent-id: string,
+        call-id: string,
+        delta: tool-output-delta,
+    }
+
+    record tool-output-packet {
+        call-id: string,
+        seq: u64,
+        output: tool-output-delta,
+    }
+
+    record turn-prepare-frame {
+        agent-id: string,
+        subagent: bool,
+        model: string,
+        effort: option<string>,
+        system-prompt: string,
+    }
+
+    record compaction-facts-frame {
+        agent-id: string,
+        entries: list<prompt>,
+        facts: list<string>,
+    }
+
+    record prompt-ingest-frame {
+        agent-id: string,
+        entry-id: string,
+        content-json: string,
+        extra-json: string,
+        accepted: bool,
+    }
+
+    record prompt-extra-frame {
+        agent-id: string,
+        entry-id: string,
+        extra-json: option<string>,
+    }
+
+    record config-validate-frame {
+        extensions-json: string,
+        issues: list<string>,
+    }
+
+    record ext-state-key {
+        agent-id: string,
+        namespace: string,
+    }
+
+    record ext-state-write {
+        agent-id: string,
+        namespace: string,
+        value-json: string,
+    }
+
+    variant ext-state-request {
+        get(ext-state-key),
+        set(ext-state-write),
+        delete(ext-state-key),
+    }
+
+    record ext-state-response {
+        value-json: option<string>,
+    }
+
+    record ext-config-patch {
+        namespace: string,
+        value-json: string,
+    }
+
+    variant ext-config-request {
+        get(string),
+        patch(ext-config-patch),
+    }
+
+    record ext-config-response {
+        value-json: option<string>,
+    }
+
+    record create-sub-agent-op {
+        parent-id: string,
+        name: option<string>,
+        model: option<string>,
+    }
+
+    record read-history-page-op {
+        agent-id: string,
+        before: option<string>,
+        limit: u32,
+    }
+
+    record read-record-op {
+        agent-id: string,
+        id: string,
+    }
+
+    record search-history-op {
+        agent-id: string,
+        query: string,
+        limit: u32,
+    }
+
+    record post-to-agent-op {
+        agent-id: string,
+        content: list<content-block>,
+        extra-json: option<string>,
+        notification: bool,
+    }
+
+    record watch-sub-agent-op {
+        agent-id: string,
+        item-id: string,
+        sink-channel: string,
+    }
+
+    record media-store-op {
+        agent-id: string,
+        relative: option<string>,
+        bytes: list<u8>,
+    }
+
+    record agent-profile-set-op {
+        agent-id: string,
+        profile-json: string,
+        avatar-image: option<string>,
+    }
+
+    variant agent-ops-request {
+        create-sub-agent(create-sub-agent-op),
+        list-descendants(string),
+        read-history-page(read-history-page-op),
+        read-record(read-record-op),
+        search-history(search-history-op),
+        post-to-agent(post-to-agent-op),
+        watch-sub-agent-finish(watch-sub-agent-op),
+        media-root(string),
+        media-store(media-store-op),
+        agent-profile-get(string),
+        agent-profile-set(agent-profile-set-op),
+    }
+
+    record agent-ops-response {
+        value-json: option<string>,
+    }
+
+    record ext-http-request {
+        module: string,
+        method: string,
+        path: string,
+        query: list<tuple<string, string>>,
+        body: list<u8>,
+    }
+
+    record ext-http-response {
+        status: u16,
+        handled: bool,
+        content-type: string,
+        body: list<u8>,
+    }
+
+    record machine-init-request {
+        bundle-host-dir: string,
+        machine-code: string,
+        host-os: string,
+        host-arch: string,
+    }
+
+    record machine-deliver-request {
+        task-id: string,
+        lines: list<string>,
+        tail: option<string>,
+    }
+
+    record machine-deliver-response {
+        accepted: bool,
+        error: option<string>,
+    }
+}
+
+/// Generates only the pure domain types, shared by ride-std-conversation.
+world protocol-types {
+    import types;
+}

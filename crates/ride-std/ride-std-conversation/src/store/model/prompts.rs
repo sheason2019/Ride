@@ -36,18 +36,16 @@ pub struct Model {
 impl Model {
     /// The metadata attached to a provider prompt, or an empty map for a row
     /// that carries none.
-    pub fn extra(&self) -> &ride_std_core::types::Extra {
-        static EMPTY: std::sync::LazyLock<ride_std_core::types::Extra> =
-            std::sync::LazyLock::new(ride_std_core::types::Extra::new);
+    pub fn extra(&self) -> crate::types_ext::Extra {
         match &self.prompt {
-            Prompt::Provider(prompt) => &prompt.extra,
-            _ => &EMPTY,
+            Prompt::Provider(prompt) => prompt.extra(),
+            _ => crate::types_ext::Extra::new(),
         }
     }
 
     /// What the provider counted of the request that wrote it, if anything.
-    pub fn usage(&self) -> Option<ride_std_core::types::Usage> {
-        let usage = ride_std_core::types::Usage {
+    pub fn usage(&self) -> Option<crate::wit::ride::std_protocol::types::Usage> {
+        let usage = crate::wit::ride::std_protocol::types::Usage {
             input_tokens: self.input_tokens,
             output_tokens: self.output_tokens,
             cache_read_tokens: self.cache_read_tokens,

@@ -23,13 +23,13 @@ mod write;
 pub(crate) use rows::*;
 pub(crate) use write::*;
 
-use ride_std_core::error::RideError;
+use crate::error::RideError;
 
 use crate::prompt::State;
 use crate::store::model::prompts;
+use crate::wit::ride::std_protocol::types::{ContentBlock, Role, ToolResult};
 use chrono::{DateTime, Utc};
 use loro::{ContainerTrait, ExportMode, LoroDoc, LoroMap, LoroText, Subscription};
-use ride_std_core::types::{ContentBlock, Role, ToolResult};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
@@ -156,8 +156,8 @@ pub struct InboxEntry {
     pub sent_at: DateTime<Utc>,
     /// The metadata the client attached to this turn — where it came from,
     /// when and on what machine. The daemon normalises it on the way in.
-    #[serde(default, skip_serializing_if = "ride_std_core::types::Extra::is_empty")]
-    pub extra: ride_std_core::types::Extra,
+    #[serde(default, skip_serializing_if = "crate::types_ext::Extra::is_empty")]
+    pub extra: crate::types_ext::Extra,
     /// When the daemon handed the turn to the agent, if it has: an entry
     /// taken waits only for the take-in that turns it into a record, and a
     /// take-back no longer removes it. A rewind that undoes the mark brings
@@ -355,7 +355,7 @@ pub fn corrupt(err: loro::LoroError) -> RideError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ride_std_core::engine::Status;
+    use crate::wit::ride::std_protocol::types::Status;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn counted() -> (Arc<AtomicUsize>, Arc<AtomicUsize>) {

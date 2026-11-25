@@ -3961,13 +3961,18 @@ dependencies = [
 name = "ride-std-conversation"
 version = "0.1.0"
 dependencies = [
+ "async-stream",
  "base64",
  "chrono",
+ "futures",
  "loro",
- "ride-std-core",
  "serde",
  "serde_json",
+ "sha2",
+ "thiserror 2.0.18",
+ "tokio",
  "uuid",
+ "wit-bindgen 0.63.0",
 ]
 
 [[package]]

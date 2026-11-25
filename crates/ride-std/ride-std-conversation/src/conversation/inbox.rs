@@ -3,10 +3,10 @@
 //! the same way the history is.
 
 use super::*;
+use crate::error::RideError;
+use crate::wit::ride::std_protocol::types::Role;
 use chrono::{DateTime, Utc};
 use loro::{Container, ExportMode, LoroDoc, LoroMap};
-use ride_std_core::error::RideError;
-use ride_std_core::types::Role;
 
 impl Conversation {
     pub fn inbox_remove(&self, id: &str) -> Result<bool, RideError> {

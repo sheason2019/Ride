@@ -4,10 +4,10 @@
 //! record.
 
 use super::*;
+use crate::error::RideError;
 use crate::store::model::prompts;
+use crate::wit::ride::std_protocol::types::{ContentBlock, ImageSource, Thinking, ToolCall};
 use loro::{Container, LoroList, LoroMap};
-use ride_std_core::error::RideError;
-use ride_std_core::types::{ContentBlock, ImageSource, Thinking, ToolCall};
 
 impl Conversation {
     pub fn append(&self, record: &prompts::Model) -> Result<(), RideError> {
@@ -42,7 +42,7 @@ impl Conversation {
         let crate::prompt::Prompt::Provider(prompt) = &record.prompt else {
             return Ok(());
         };
-        if prompt.role != ride_std_core::types::Role::ToolResult {
+        if prompt.role != crate::wit::ride::std_protocol::types::Role::ToolResult {
             return Ok(());
         }
         let answering: Vec<String> = prompt
@@ -230,7 +230,7 @@ fn put_bool(map: &LoroMap, key: &str, value: bool) -> Result<(), RideError> {
 
 pub fn write_block(entry: &LoroMap, block: &ContentBlock) -> Result<(), RideError> {
     match block {
-        ContentBlock::Text { text } => {
+        ContentBlock::Text(text) => {
             put_string(entry, "type", "text")?;
             put_text(entry, text)?;
         }
@@ -245,31 +245,33 @@ pub fn write_block(entry: &LoroMap, block: &ContentBlock) -> Result<(), RideErro
                 None => {}
             }
         }
-        ContentBlock::Image { source } => {
+        ContentBlock::Image(source) => {
             put_string(entry, "type", "image")?;
             let held = entry.ensure_mergeable_map("source").map_err(corrupt)?;
             match source {
-                ImageSource::Url { url } => {
+                ImageSource::Url(url) => {
                     put_string(&held, "type", "url")?;
                     put_string(&held, "url", url)?;
                 }
-                ImageSource::Base64 { media_type, data } => {
+                ImageSource::Base64(image) => {
                     put_string(&held, "type", "base64")?;
-                    put_string(&held, "media_type", media_type)?;
-                    put_string(&held, "data", data)?;
+                    put_string(&held, "media_type", &image.media_type)?;
+                    put_string(&held, "data", &image.data)?;
                 }
             }
         }
         ContentBlock::ToolCall(ToolCall {
             id,
             name,
-            input,
+            input_json,
             display,
         }) => {
             put_string(entry, "type", "tool_call")?;
             put_string(entry, "id", id)?;
             put_string(entry, "name", name)?;
-            put_data(entry, "input", input)?;
+            let input: serde_json::Value =
+                serde_json::from_str(input_json).unwrap_or(serde_json::Value::Null);
+            put_data(entry, "input", &input)?;
             if let Some(display) = display {
                 put_data(entry, "display", &serde_json::to_value(display)?)?;
             }
@@ -279,13 +281,13 @@ pub fn write_block(entry: &LoroMap, block: &ContentBlock) -> Result<(), RideErro
             put_string(entry, "tool_use_id", &result.tool_use_id)?;
             put_string(entry, "name", &result.name)?;
             put_bool(entry, "is_error", result.is_error)?;
-            put_blocks(entry, &result.content)?;
+            put_blocks(entry, &result_blocks_to_content(&result.content))?;
             for (key, at) in [
-                ("started_at", result.started_at),
-                ("ended_at", result.ended_at),
+                ("started_at", result.started_at.as_deref()),
+                ("ended_at", result.ended_at.as_deref()),
             ] {
                 match at {
-                    Some(at) => put_string(entry, key, &at.to_rfc3339())?,
+                    Some(at) => put_string(entry, key, at)?,
                     None if string_at(entry, key).is_some() => {
                         entry.delete(key).map_err(corrupt)?;
                     }
@@ -297,8 +299,23 @@ pub fn write_block(entry: &LoroMap, block: &ContentBlock) -> Result<(), RideErro
     Ok(())
 }
 
+/// Widen a result's non-recursive blocks to the content shape the Loro
+/// document stores under `blocks`, keeping the on-disk format unchanged.
+pub fn result_blocks_to_content(
+    blocks: &[crate::wit::ride::std_protocol::types::ToolResultBlock],
+) -> Vec<ContentBlock> {
+    use crate::wit::ride::std_protocol::types::ToolResultBlock;
+    blocks
+        .iter()
+        .map(|block| match block {
+            ToolResultBlock::Text(text) => ContentBlock::Text(text.clone()),
+            ToolResultBlock::Image(source) => ContentBlock::Image(source.clone()),
+        })
+        .collect()
+}
+
 pub fn put_blocks(map: &LoroMap, blocks: &[ContentBlock]) -> Result<(), RideError> {
-    let kept = ride_std_core::media::drop_inline_images(blocks);
+    let kept = crate::media::drop_inline_images(blocks);
     let content = map.ensure_mergeable_list(BLOCKS).map_err(corrupt)?;
     for (at, block) in kept.iter().enumerate() {
         match content.get(at) {
@@ -449,8 +466,8 @@ mod tests {
     use super::*;
     use crate::prompt::Prompt as Row;
     use crate::store::model::prompts;
+    use crate::wit::ride::std_protocol::types::{Prompt, Role};
     use chrono::Utc;
-    use ride_std_core::types::{Prompt, Role};
     use uuid::Uuid;
 
     /// What a run that died mid-answer left: one assistant row still marked
@@ -462,9 +479,7 @@ mod tests {
             created_at: Utc::now(),
             prompt: Row::Provider(Prompt::new(
                 Role::Assistant,
-                vec![ContentBlock::Text {
-                    text: "half an answer".into(),
-                }],
+                vec![ContentBlock::Text("half an answer".into())],
             )),
             input_tokens: None,
             output_tokens: None,
@@ -538,9 +553,7 @@ mod tests {
     fn rewriting_a_block_with_the_same_content_adds_no_op() {
         let doc = loro::LoroDoc::new();
         let block = doc.get_map("block");
-        let kept = ContentBlock::Text {
-            text: "streamed".into(),
-        };
+        let kept = ContentBlock::Text("streamed".into());
         write_block(&block, &kept).expect("the block");
         doc.commit();
         let before = doc.oplog_vv();

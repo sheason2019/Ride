@@ -2,9 +2,9 @@
 //! answers, one increment at a time, until the record settles whole.
 
 use super::*;
+use crate::error::RideError;
+use crate::wit::ride::std_protocol::types::{ContentBlock, PromptDelta};
 use chrono::{DateTime, Utc};
-use ride_std_core::error::RideError;
-use ride_std_core::types::{ContentBlock, PromptDelta};
 
 impl Conversation {
     pub fn draft_output(&self, tool_use_id: &str, more: &str) -> Result<bool, RideError> {

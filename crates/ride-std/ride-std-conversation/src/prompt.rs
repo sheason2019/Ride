@@ -6,14 +6,14 @@
 //! line before the prompt. A row and an entry turn into each other. System
 //! prompts are worked out, not kept.
 
+use crate::engine::Entry;
 use crate::store::model;
-use ride_std_core::engine::Entry;
 use uuid::Uuid;
 
 /// The row body and the per-row state are the shared engine's types. A history
 /// row used to keep its own copies with two `From` impls between them; that
 /// only made two spellings of one wire format, so the engine owns them now.
-pub use ride_std_core::engine::{Body as Prompt, Compaction, Notice, State};
+pub use crate::engine::{Body as Prompt, Compaction, Notice, State};
 
 /// The entry `record` keeps.
 pub fn entry(record: &model::prompts::Model) -> Entry {
@@ -91,8 +91,8 @@ mod tests {
     use crate::State as RecordState;
     use crate::conversation::Conversation;
     use crate::store::model::prompts;
+    use crate::wit::ride::std_protocol::types::{ContentBlock, Prompt as CorePrompt, Role};
     use chrono::Utc;
-    use ride_std_core::types::{ContentBlock, Prompt as CorePrompt, Role};
 
     fn message(id: u128, role: Role) -> prompts::Model {
         prompts::Model {
@@ -101,9 +101,7 @@ mod tests {
             created_at: Utc::now(),
             prompt: Prompt::Provider(CorePrompt::new(
                 role,
-                vec![ContentBlock::Text {
-                    text: format!("record {id}"),
-                }],
+                vec![ContentBlock::Text(format!("record {id}"))],
             )),
             input_tokens: None,
             output_tokens: None,
@@ -121,9 +119,7 @@ mod tests {
             parent_id: None,
             created_at: Utc::now(),
             prompt: Prompt::Compaction(Compaction {
-                content: vec![ContentBlock::Text {
-                    text: "summary".into(),
-                }],
+                content: vec![ContentBlock::Text("summary".into())],
                 kept_from: kept_from.map(Uuid::from_u128),
             }),
             input_tokens: None,
