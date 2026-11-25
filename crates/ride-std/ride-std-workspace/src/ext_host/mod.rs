@@ -18,9 +18,6 @@ use crate::ride::std_protocol::ext::{
     ExtHttpResponse, ExtStateRequest, ExtStateResponse, InstructionFrame, InstructionSection,
     ToolCatalogFrame,
 };
-use ride_std_core::channels::{
-    EXT_COMPACTION_FACTS, EXT_CONFIG_VALIDATE, EXT_HTTP, EXT_INSTRUCTION, EXT_TOOL_CATALOG,
-};
 use ride_std_core::frame::{call_as, emit_optional_as, emit_optional_slice};
 
 /// The instruction sections every extension contributed, in a deterministic
@@ -32,10 +29,11 @@ pub async fn instruction_sections(agent_id: &str, subagent: bool) -> Vec<Instruc
         sections: Vec::new(),
     };
     let chain = Context::new();
-    let mut sections = emit_optional_slice::<InstructionFrame>(EXT_INSTRUCTION, &frame, &chain)
-        .await
-        .map(|frame| frame.sections)
-        .unwrap_or_default();
+    let mut sections =
+        emit_optional_slice::<InstructionFrame>("ride-std::ext::instruction", &frame, &chain)
+            .await
+            .map(|frame| frame.sections)
+            .unwrap_or_default();
     sections.sort_by(|a, b| a.priority.cmp(&b.priority).then(a.id.cmp(&b.id)));
     sections
 }
@@ -45,7 +43,7 @@ pub async fn instruction_sections(agent_id: &str, subagent: bool) -> Vec<Instruc
 /// a subagent, a seeing model, or a machine-bound turn.
 pub async fn extend_catalog(frame: &ToolCatalogFrame) -> ToolCatalogFrame {
     let chain = Context::new();
-    emit_optional_slice::<ToolCatalogFrame>(EXT_TOOL_CATALOG, frame, &chain)
+    emit_optional_slice::<ToolCatalogFrame>("ride-std::ext::tool-catalog", frame, &chain)
         .await
         .unwrap_or_else(|_| frame.clone())
 }
@@ -54,7 +52,7 @@ pub async fn extend_catalog(frame: &ToolCatalogFrame) -> ToolCatalogFrame {
 /// keeps state outside the conversation's history.
 pub async fn compaction_facts(frame: &CompactionFactsFrame) -> Vec<String> {
     let chain = Context::new();
-    emit_optional_slice::<CompactionFactsFrame>(EXT_COMPACTION_FACTS, frame, &chain)
+    emit_optional_slice::<CompactionFactsFrame>("ride-std::ext::compaction-facts", frame, &chain)
         .await
         .map(|frame| frame.facts)
         .unwrap_or_default()
@@ -63,7 +61,7 @@ pub async fn compaction_facts(frame: &CompactionFactsFrame) -> Vec<String> {
 /// Let config-owning extensions check a patch before it is saved.
 pub async fn config_issues(frame: &ConfigValidateFrame) -> Vec<String> {
     let chain = Context::new();
-    emit_optional_slice::<ConfigValidateFrame>(EXT_CONFIG_VALIDATE, frame, &chain)
+    emit_optional_slice::<ConfigValidateFrame>("ride-std::ext::config-validate", frame, &chain)
         .await
         .map(|frame| frame.issues)
         .unwrap_or_default()
@@ -157,7 +155,7 @@ pub async fn ext_http(request: &ExtHttpRequest) -> ExtHttpResponse {
         body: b"no extension serves this route".to_vec(),
     };
     match emit_optional_as::<ExtHttpRequest, ExtHttpResponse>(
-        EXT_HTTP,
+        "ride-std::ext::http",
         request,
         not_handled.clone(),
         &chain,

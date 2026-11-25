@@ -9,7 +9,6 @@ use std::time::Duration;
 use crate::machines::{DispatchFrame, DispatchStream, MachineCall};
 use crate::ride::std_protocol::ext::ToolExecuteFrame;
 use crate::ride::std_protocol::types::ContentBlock;
-use ride_std_core::channels::EXT_TOOL_EXECUTE;
 use uuid::Uuid;
 
 /// One call against this machine's tools, held to its budget.
@@ -40,7 +39,7 @@ pub(crate) fn run(call: MachineCall, _budget: Duration) -> DispatchStream {
             }
         };
         ctx.set_value("frame", bytes.as_slice());
-        if let Err(err) = ride_network_host::emit(EXT_TOOL_EXECUTE.to_string(), &ctx).await {
+        if let Err(err) = ride_network_host::emit("ride-std::ext::tool-execute".to_string(), &ctx).await {
             yield DispatchFrame::Error(err);
             return;
         }

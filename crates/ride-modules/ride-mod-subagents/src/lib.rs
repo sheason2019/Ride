@@ -12,9 +12,6 @@ use crate::ride::std_protocol::ext::{
     ToolCatalogFrame, ToolExecuteFrame,
 };
 use crate::ride::std_protocol::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle};
-use ride_std_core::channels::{
-    EXT_COMPACTION_FACTS, EXT_INSTRUCTION, EXT_TOOL_CATALOG, EXT_TOOL_EXECUTE,
-};
 use ride_std_core::frame::unwind_chain;
 use serde_json::Value;
 
@@ -53,10 +50,10 @@ impl exports::ride::kernel::ride_network_guest::Guest for SubagentsComponent {
         ctx: &crate::ride::kernel::ride_network_host::Context,
     ) -> Result<(), String> {
         match channel.as_str() {
-            EXT_INSTRUCTION => instruction(ctx).await,
-            EXT_TOOL_CATALOG => catalog(ctx).await,
-            EXT_TOOL_EXECUTE => execute(ctx).await,
-            EXT_COMPACTION_FACTS => facts(ctx).await,
+            "ride-std::ext::instruction" => instruction(ctx).await,
+            "ride-std::ext::tool-catalog" => catalog(ctx).await,
+            "ride-std::ext::tool-execute" => execute(ctx).await,
+            "ride-std::ext::compaction-facts" => facts(ctx).await,
             FINISH_CHANNEL => finish(ctx).await,
             other => Err(format!("ride-mod-subagents does not listen on `{other}`")),
         }
@@ -78,7 +75,7 @@ export!(SubagentsComponent);
 async fn ops(request: AgentOpsRequest) -> Result<Option<Value>, String> {
     let chain = crate::ride::kernel::ride_network_host::Context::new();
     let answer: AgentOpsResponse = ride_std_core::frame::call_channel::<_, AgentOpsResponse>(
-        ride_std_core::channels::CORE_AGENT_OPS,
+        "ride-std::core::agent-ops",
         &request,
         &chain,
     )

@@ -11,7 +11,6 @@ use crate::ride::std_protocol::ext::{CompactionFactsFrame, ToolCatalogFrame, Too
 use crate::ride::std_protocol::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle};
 use crate::tools_contract::ToolEvent;
 use futures::StreamExt;
-use ride_std_core::channels::{EXT_COMPACTION_FACTS, EXT_TOOL_CATALOG, EXT_TOOL_EXECUTE};
 use ride_std_core::frame::unwind_chain;
 use serde_json::{Value, json};
 
@@ -38,9 +37,9 @@ impl exports::ride::kernel::ride_network_guest::Guest for CodingComponent {
         ctx: &crate::ride::kernel::ride_network_host::Context,
     ) -> Result<(), String> {
         match channel.as_str() {
-            EXT_TOOL_CATALOG => catalog(ctx).await,
-            EXT_TOOL_EXECUTE => execute(ctx).await,
-            EXT_COMPACTION_FACTS => facts(ctx).await,
+            "ride-std::ext::tool-catalog" => catalog(ctx).await,
+            "ride-std::ext::tool-execute" => execute(ctx).await,
+            "ride-std::ext::compaction-facts" => facts(ctx).await,
             other => Err(format!("ride-mod-coding does not listen on `{other}`")),
         }
     }

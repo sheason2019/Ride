@@ -3,19 +3,18 @@ use crate::ride::std_protocol::ext::{MakeInstructionFrame, ToolExecuteFrame};
 use crate::ride::std_protocol::ext::{PromptIngestFrame, TurnPrepareFrame};
 use crate::workspace::conversation::History;
 use ride_std_conversation::wit::ride::std_protocol::types::ContentBlock;
-use ride_std_core::channels::{EXT_PROMPT_INGEST, EXT_TURN_PREPARE};
 use ride_std_core::frame::emit_optional_slice;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
 pub(crate) async fn prompt_ingest(ctx: PromptIngestFrame) -> Result<PromptIngestFrame, String> {
     let chain = Context::new();
-    emit_optional_slice(EXT_PROMPT_INGEST, &ctx, &chain).await
+    emit_optional_slice("ride-std::ext::prompt-ingest", &ctx, &chain).await
 }
 
 pub(crate) async fn turn_prepare(ctx: TurnPrepareFrame) -> Result<TurnPrepareFrame, String> {
     let chain = Context::new();
-    emit_optional_slice(EXT_TURN_PREPARE, &ctx, &chain).await
+    emit_optional_slice("ride-std::ext::turn-prepare", &ctx, &chain).await
 }
 
 pub(crate) fn outcome_error(message: String) -> (String, bool) {

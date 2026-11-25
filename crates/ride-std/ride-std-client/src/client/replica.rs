@@ -691,7 +691,7 @@ impl Prompts {
         };
         let chain = crate::ride::kernel::ride_network_host::Context::new();
         if let Ok(enriched) = ride_std_core::frame::emit_optional_slice::<_>(
-            ride_std_core::channels::EXT_PROMPT_EXTRA,
+            "ride-std::ext::prompt-extra",
             &frame,
             &chain,
         )

@@ -8,9 +8,6 @@ use crate::ride::std_protocol::ext::{
     ToolExecuteFrame,
 };
 use crate::ride::std_protocol::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
-use ride_std_core::channels::{
-    EXT_CONFIG_VALIDATE, EXT_HTTP, EXT_INSTRUCTION, EXT_TOOL_CATALOG, EXT_TOOL_EXECUTE,
-};
 use ride_std_core::frame::unwind_chain;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -52,11 +49,11 @@ impl exports::ride::kernel::ride_network_guest::Guest for MediaComponent {
         ctx: &crate::ride::kernel::ride_network_host::Context,
     ) -> Result<(), String> {
         match channel.as_str() {
-            EXT_TOOL_CATALOG => catalog(ctx).await,
-            EXT_TOOL_EXECUTE => execute(ctx).await,
-            EXT_INSTRUCTION => instruction(ctx).await,
-            EXT_CONFIG_VALIDATE => validate(ctx).await,
-            EXT_HTTP => http(ctx).await,
+            "ride-std::ext::tool-catalog" => catalog(ctx).await,
+            "ride-std::ext::tool-execute" => execute(ctx).await,
+            "ride-std::ext::instruction" => instruction(ctx).await,
+            "ride-std::ext::config-validate" => validate(ctx).await,
+            "ride-std::ext::http" => http(ctx).await,
             other => Err(format!("ride-mod-media does not listen on `{other}`")),
         }
     }
@@ -124,8 +121,7 @@ fn spec(
 
 async fn config(request: ExtConfigRequest) -> Result<ExtConfigResponse, String> {
     let chain = crate::ride::kernel::ride_network_host::Context::new();
-    ride_std_core::frame::call_channel(ride_std_core::channels::CORE_EXT_CONFIG, &request, &chain)
-        .await
+    ride_std_core::frame::call_channel("ride-std::core::ext-config", &request, &chain).await
 }
 
 async fn catalog(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
@@ -226,7 +222,7 @@ async fn core_op(request: AgentOpsRequest) -> Result<Value, String> {
     let ctx = Context::new();
     let frame = serde_json::to_vec(&request).map_err(|err| err.to_string())?;
     ctx.set_value("frame", frame.as_slice());
-    ride_network_host::emit(ride_std_core::channels::CORE_AGENT_OPS.to_string(), &ctx).await?;
+    ride_network_host::emit("ride-std::core::agent-ops".to_string(), &ctx).await?;
     match ctx.get_value("response") {
         Some(raw) => {
             let answer: AgentOpsResponse =

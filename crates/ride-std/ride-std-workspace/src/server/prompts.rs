@@ -182,7 +182,7 @@ async fn take_in(
     let chain = crate::ride::kernel::ride_network_host::Context::new();
     match ride_std_core::frame::emit_optional_slice::<
         crate::ride::std_protocol::ext::PromptIngestFrame,
-    >(ride_std_core::channels::EXT_PROMPT_INGEST, &frame, &chain)
+    >("ride-std::ext::prompt-ingest", &frame, &chain)
     .await
     {
         Ok(answer) if !answer.accepted => {

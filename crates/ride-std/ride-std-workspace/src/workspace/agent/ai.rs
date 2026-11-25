@@ -24,18 +24,18 @@ use uuid::Uuid;
 
 use crate::ride::kernel::ride_network_host::{self, Context};
 
-// The pure DTOs live in `ride-std-core`; these re-exports keep every
+// The pure DTOs live in the shared protocol WIT; these re-exports keep every
 // `crate::ai::*` name the rest of this crate spells.
 use ride_std_conversation::wit::ride::std_protocol::types::{
     ModelConfig, Prompt, PromptDelta, ProviderConfig, ToolSpec,
 };
 
 /// Ask the provider module for one stream.
-const STREAM_CHANNEL: &str = ride_std_core::channels::PROVIDER_STREAM;
+const STREAM_CHANNEL: &str = "ride-std::provider::stream";
 /// Give one back: the drop of a stream is the cancel of a turn.
-const CANCEL_CHANNEL: &str = ride_std_core::channels::PROVIDER_CANCEL;
+const CANCEL_CHANNEL: &str = "ride-std::provider::cancel";
 /// Where a stream's packets come back: this module's own listener.
-const DELTA_CHANNEL: &str = ride_std_core::channels::PROVIDER_DELTA;
+const DELTA_CHANNEL: &str = "ride-std::workspace::provider-delta";
 
 /// The frame keys, the host's own, spelled once here.
 const FRAME: &str = "frame";

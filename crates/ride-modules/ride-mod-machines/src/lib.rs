@@ -14,9 +14,6 @@ use crate::ride::std_protocol::types::{ContentBlock, ToolDisplayMeta, ToolDispla
 use futures::StreamExt;
 use machines::DispatchStream;
 use machines::{Call, Machines};
-use ride_std_core::channels::{
-    EXT_HTTP, EXT_INSTRUCTION, EXT_PROMPT_EXTRA, EXT_TOOL_CATALOG, EXT_TOOL_EXECUTE,
-};
 use ride_std_core::frame::unwind_chain;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -62,11 +59,11 @@ impl exports::ride::kernel::ride_network_guest::Guest for MachinesComponent {
         ctx: &crate::ride::kernel::ride_network_host::Context,
     ) -> Result<(), String> {
         match channel.as_str() {
-            EXT_TOOL_CATALOG => catalog(ctx).await,
-            EXT_TOOL_EXECUTE => execute(ctx).await,
-            EXT_INSTRUCTION => instruction(ctx).await,
-            EXT_HTTP => http(ctx).await,
-            EXT_PROMPT_EXTRA => prompt_extra(ctx).await,
+            "ride-std::ext::tool-catalog" => catalog(ctx).await,
+            "ride-std::ext::tool-execute" => execute(ctx).await,
+            "ride-std::ext::instruction" => instruction(ctx).await,
+            "ride-std::ext::http" => http(ctx).await,
+            "ride-std::ext::prompt-extra" => prompt_extra(ctx).await,
             "dispatch" => dispatch_frame(ctx).await,
             "link-gone" => link_gone(ctx).await,
             other => Err(format!("ride-mod-machines does not listen on `{other}`")),

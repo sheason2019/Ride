@@ -29,28 +29,22 @@ pub async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String> {
         // Increments of a dispatched call's output, from the machine module:
         // folded into the conversation while the call still runs. No response
         // is written.
-        ride_std_core::channels::WORKSPACE_TOOL_OUTPUT => {
+        "ride-std::workspace::tool-output" => {
             crate::onion::tool_output(request.as_slice()).await;
             return Ok(());
         }
         // The provider's stream packets, routed by stream id into the turn
         // loop that opened them. The loop itself now lives here, in process.
-        ride_std_core::channels::PROVIDER_DELTA => {
+        "ride-std::workspace::provider-delta" => {
             crate::workspace::agent::ai::provider_delta(request.as_slice()).await;
             return Ok(());
         }
         // Controlled host APIs for optional bundles. The core stays the only
         // holder of the document and the config file; a bundle asks, it does
         // not reach in.
-        ride_std_core::channels::CORE_EXT_STATE => {
-            call(request, crate::ext_host::ext_state).await.map(Some)
-        }
-        ride_std_core::channels::CORE_EXT_CONFIG => {
-            call(request, crate::ext_host::ext_config).await.map(Some)
-        }
-        ride_std_core::channels::CORE_AGENT_OPS => {
-            call(request, crate::ext_host::agent_ops).await.map(Some)
-        }
+        "ride-std::core::ext-state" => call(request, crate::ext_host::ext_state).await.map(Some),
+        "ride-std::core::ext-config" => call(request, crate::ext_host::ext_config).await.map(Some),
+        "ride-std::core::agent-ops" => call(request, crate::ext_host::agent_ops).await.map(Some),
         other => return Err(format!("no slice channel `{other}`")),
     };
     match outcome {

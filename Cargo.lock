@@ -4006,7 +4006,6 @@ dependencies = [
  "reqwest",
  "ride-kernel",
  "ride-std-conversation",
- "ride-std-core",
  "serde",
  "serde_json",
  "tempfile",

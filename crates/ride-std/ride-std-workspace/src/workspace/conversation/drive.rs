@@ -165,7 +165,7 @@ pub(crate) async fn drive(
         tools: data.tool_specs.clone(),
         context_window: data.compaction.context_window,
         vision: !data.places_images,
-        tool_output_sink: Some(ride_std_core::channels::WORKSPACE_TOOL_OUTPUT.to_string()),
+        tool_output_sink: Some("ride-std::workspace::tool-output".to_string()),
         subagent: data.subagent,
     };
     // The loop used to live in another wasm, so its host was found by id in a
