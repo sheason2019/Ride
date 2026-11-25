@@ -176,7 +176,7 @@ impl BusModule for PolicyPatch {
 /// Resume the chain at the listener after the one currently running, mirroring
 /// a guest listener's `ctx.next()`.
 async fn next(bus: &Bus, chain: u64) -> Result<(), String> {
-    let step = bus.chain_cursor(chain).map_err(|err| err.message)?;
+    let step = bus.chain_cursor(chain).map_err(|err| err.reason())?;
     bus.run_network(chain, step).await
 }
 

@@ -1,15 +1,5 @@
 package ride:kernel@0.1.0;
 
-/// Core structured error returned across WIT interfaces and streams.
-interface types {
-    record bus-error {
-        code: string,
-        message: string,
-        status: option<u16>,
-        detail: option<string>,
-    }
-}
-
 /// Host identity and working environment (gated by `host_env`).
 interface sys {
     record sys-env {
@@ -34,7 +24,10 @@ interface sys {
 /// the caller's policy. The caller owns the process's lifetime: dropping the
 /// event stream kills the process group.
 interface process {
-    use types.{bus-error};
+    variant spawn-error {
+        forbidden(string),
+        failed(string),
+    }
 
     record spawn-request {
         command: string,
@@ -49,7 +42,7 @@ interface process {
         exit(s32),
     }
 
-    spawn: async func(req: spawn-request, stdin: option<stream<string>>) -> result<stream<process-event>, bus-error>;
+    spawn: async func(req: spawn-request, stdin: option<stream<string>>) -> result<stream<process-event>, spawn-error>;
 }
 
 /// Host-implemented onion over a named channel. `emit` starts a chain; every
@@ -84,7 +77,6 @@ interface ride-module-guest {
 }
 
 world kernel-module {
-    import types;
     import sys;
     import process;
     import ride-network-host;
@@ -95,7 +87,6 @@ world kernel-module {
 /// The lifecycle fixture's own world: the shared kernel-module plus a
 /// monotonic clock for the slow handler's sleep.
 world lifecycle-fixture {
-    import types;
     import sys;
     import process;
     import ride-network-host;

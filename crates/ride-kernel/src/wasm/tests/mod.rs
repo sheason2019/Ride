@@ -107,7 +107,7 @@ impl BusModule for TestListenerModule {
                 NetworkBehavior::WriteThenNext(key, value) => {
                     bus.network
                         .set(chain, key.to_string(), value.as_bytes().to_vec());
-                    let step = bus.network.cursor(chain).map_err(|err| err.message)?;
+                    let step = bus.network.cursor(chain).map_err(|err| err.reason())?;
                     bus.run_network(chain, step).await?;
                     Ok(())
                 }
@@ -118,7 +118,7 @@ impl BusModule for TestListenerModule {
                 }
                 NetworkBehavior::Fail(message) => Err(message.to_string()),
                 NetworkBehavior::CatchThenNext(key) => {
-                    let step = bus.network.cursor(chain).map_err(|err| err.message)?;
+                    let step = bus.network.cursor(chain).map_err(|err| err.reason())?;
                     let caught = bus.run_network(chain, step).await.err();
                     bus.network.set(
                         chain,
@@ -130,7 +130,7 @@ impl BusModule for TestListenerModule {
                 NetworkBehavior::WrapWrite(key, before, after) => {
                     bus.network
                         .set(chain, key.to_string(), before.as_bytes().to_vec());
-                    let step = bus.network.cursor(chain).map_err(|err| err.message)?;
+                    let step = bus.network.cursor(chain).map_err(|err| err.reason())?;
                     bus.run_network(chain, step).await?;
                     bus.network
                         .set(chain, key.to_string(), after.as_bytes().to_vec());
@@ -157,7 +157,7 @@ impl BusModule for TestListenerModule {
                     bus.network.close(inner);
                     bus.network
                         .set(chain, key.to_string(), format!("{wrote:?}").into_bytes());
-                    let step = bus.network.cursor(chain).map_err(|err| err.message)?;
+                    let step = bus.network.cursor(chain).map_err(|err| err.reason())?;
                     bus.run_network(chain, step).await
                 }
                 NetworkBehavior::NestedThenContinue => {
@@ -168,7 +168,7 @@ impl BusModule for TestListenerModule {
                     bus.network.close(inner);
                     // Back on the outer chain: this must still advance the
                     // outer cursor, not whatever the inner chain left behind.
-                    let step = bus.network.cursor(chain).map_err(|err| err.message)?;
+                    let step = bus.network.cursor(chain).map_err(|err| err.reason())?;
                     bus.run_network(chain, step).await
                 }
             }
@@ -525,7 +525,7 @@ async fn a_borrow_outliving_its_chain_is_told_so() {
     // A listener's borrow is gone with the chain, and says so.
     assert_eq!(bus.run_network(chain, 0).await.unwrap_err(), CHAIN_FINISHED);
     assert_eq!(
-        network.cursor(chain).unwrap_err().message,
+        network.cursor(chain).unwrap_err().reason(),
         CHAIN_FINISHED.to_string()
     );
 }
@@ -645,7 +645,7 @@ async fn dropping_a_context_closes_its_chain() {
     network.close(chain);
     assert!(network.get(chain, "k").is_none());
     assert_eq!(
-        network.cursor(chain).unwrap_err().message,
+        network.cursor(chain).unwrap_err().reason(),
         "network context is no longer live".to_string()
     );
 }

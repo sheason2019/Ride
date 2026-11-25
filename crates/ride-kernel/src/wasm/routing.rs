@@ -55,7 +55,7 @@ impl Bus {
         &self,
         channel: &str,
         callback: bool,
-    ) -> Result<Vec<Arc<dyn BusModule>>, BusError> {
+    ) -> Result<Vec<Arc<dyn BusModule>>, KernelError> {
         let table = self.table.read().expect("orchestrator lock");
         let mut steps: Vec<(u8, usize, Arc<dyn BusModule>)> = table
             .modules
@@ -132,12 +132,12 @@ impl Bus {
     ) -> Result<(), String> {
         let steps = self
             .network_steps(channel, callback)
-            .map_err(|err| err.message)?;
+            .map_err(|err| err.reason())?;
         if steps.is_empty() {
             return Err(format!("no listener declares channel `{channel}`"));
         }
         self.network
             .begin(chain_id, channel, steps)
-            .map_err(|err| err.message)
+            .map_err(|err| err.reason())
     }
 }

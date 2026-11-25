@@ -1,4 +1,3 @@
-use crate::BusError;
 use crate::ride::kernel::ride_network_host::Context;
 use crate::ride::std_protocol::ext::{MakeInstructionFrame, ToolExecuteFrame};
 use crate::ride::std_protocol::ext::{PromptIngestFrame, TurnPrepareFrame};
@@ -9,12 +8,12 @@ use ride_std_core::frame::emit_optional_slice;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
-pub(crate) async fn prompt_ingest(ctx: PromptIngestFrame) -> Result<PromptIngestFrame, BusError> {
+pub(crate) async fn prompt_ingest(ctx: PromptIngestFrame) -> Result<PromptIngestFrame, String> {
     let chain = Context::new();
     emit_optional_slice(EXT_PROMPT_INGEST, &ctx, &chain).await
 }
 
-pub(crate) async fn turn_prepare(ctx: TurnPrepareFrame) -> Result<TurnPrepareFrame, BusError> {
+pub(crate) async fn turn_prepare(ctx: TurnPrepareFrame) -> Result<TurnPrepareFrame, String> {
     let chain = Context::new();
     emit_optional_slice(EXT_TURN_PREPARE, &ctx, &chain).await
 }
@@ -68,7 +67,7 @@ pub(crate) async fn ingest_prompt(
     entry_id: String,
     content: Vec<ContentBlock>,
     extra: ride_std_conversation::types_ext::Extra,
-) -> Result<Option<(Vec<ContentBlock>, ride_std_conversation::types_ext::Extra)>, BusError> {
+) -> Result<Option<(Vec<ContentBlock>, ride_std_conversation::types_ext::Extra)>, String> {
     let ingest = prompt_ingest(PromptIngestFrame {
         agent_id: agent_id.to_string(),
         entry_id,

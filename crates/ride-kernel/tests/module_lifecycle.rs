@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
-use ride_kernel::wasm::{Bus, BusError, BusModule, ListenerInvocation};
+use ride_kernel::wasm::{Bus, BusModule, KernelError, ListenerInvocation};
 use ride_kernel::{
     BundleContext, BundlePermissions, ModuleManifest, ModulePhase, Orchestrator, WasmModule,
     WasmRuntime,
@@ -317,7 +317,7 @@ impl BusModule for InitBlocker {
         &self,
         bus: &Bus,
         task: ride_kernel::wasm::InstanceTask,
-    ) -> BoxFuture<'_, Result<Box<dyn std::any::Any + Send>, BusError>> {
+    ) -> BoxFuture<'_, Result<Box<dyn std::any::Any + Send>, KernelError>> {
         self.inner.run_instance(bus, task)
     }
     fn teardown(&self) -> BoxFuture<'_, Option<Result<(), String>>> {

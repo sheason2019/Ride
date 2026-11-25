@@ -34,13 +34,12 @@ pub struct WsEgress {
 }
 
 impl WsEgress {
-    pub async fn send(&self, text: String) -> Result<(), crate::BusError> {
+    pub async fn send(&self, text: String) -> Result<(), crate::ClientError> {
         if crate::network::emit(&self.channel, None, text).await {
             Ok(())
         } else {
-            Err(crate::BusError::new(
-                "unavailable",
-                "no live connection took the frame",
+            Err(crate::ClientError::Transport(
+                "no live connection took the frame".into(),
             ))
         }
     }

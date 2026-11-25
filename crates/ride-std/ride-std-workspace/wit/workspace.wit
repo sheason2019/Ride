@@ -3,7 +3,6 @@ package ride:std-workspace@0.1.0;
 /// The workspace module: the agents, their conversations, and the tools
 /// they run — the store a ride keeps and the daemon that serves it.
 world workspace-guest {
-    import ride:kernel/types@0.1.0;
     import ride:std-protocol/types@0.1.0;
     import ride:std-protocol/provider@0.1.0;
     import ride:std-protocol/ext@0.1.0;

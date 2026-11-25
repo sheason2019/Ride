@@ -1,7 +1,8 @@
 use crate::composer::{first_slash_arg, is_slash_line};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use futures::StreamExt;
-use ride_kernel::{BusError, Daemon, is_loopback};
+use ride_kernel::{Daemon, is_loopback};
+use ride_std_types::ClientError;
 use ride_std_types::DaemonClient;
 use ride_std_types::view::{AgentView, ModelView};
 use std::io::Write;
@@ -840,7 +841,7 @@ fn handle_action(app: &mut App, act: ActionResult) {
             let mine = app.session.as_ref().map(SessionInfo::id) == Some(session_id.as_str())
                 || app.panel.shows(&session_id);
             if mine && let Err(err) = result {
-                app.set_client_error(format!("interrupt failed: {}", err.message));
+                app.set_client_error(format!("interrupt failed: {}", err.message()));
             }
         }
         ActionResult::Withdrew { session_id, result } => {
@@ -956,7 +957,7 @@ fn request_reconnect(app: &mut App, url: String, secret: Option<String>, bus: &B
             },
             None => match DaemonClient::probe(&url, None).await {
                 Ok(()) => DaemonClient::new(url.clone()),
-                Err(err) if err.status() == Some(401) => {
+                Err(err) if err.is_unauthorized() => {
                     return ActionResult::Reconnected(ReconnectOutcome::NeedSecret { url });
                 }
                 Err(err) => {
@@ -992,10 +993,10 @@ async fn resolve_session(
 /// A slash command has left this client. What it did — an agent made, a
 /// conversation rolled back — shows in the listings and the history as the
 /// document moves; nothing here says it twice.
-fn handle_slashed(app: &mut App, result: Result<(), BusError>) {
+fn handle_slashed(app: &mut App, result: Result<(), ClientError>) {
     match result {
         Ok(()) => app.last_error = None,
-        Err(err) => app.set_client_error(&err.message),
+        Err(err) => app.set_client_error(err.message()),
     }
 }
 
@@ -1506,7 +1507,7 @@ mod tests {
             &mut app,
             ActionResult::Slashed {
                 session_id,
-                result: Err(BusError::invalid("boom")),
+                result: Err(ClientError::InvalidRequest("boom".into())),
             },
         );
         assert_eq!(app.last_error.as_deref(), Some("boom"));
@@ -1516,7 +1517,7 @@ mod tests {
             &mut app,
             ActionResult::Interrupt {
                 session_id,
-                result: Err(BusError::invalid("timeout")),
+                result: Err(ClientError::InvalidRequest("timeout".into())),
             },
         );
         assert_eq!(app.last_error.as_deref(), Some("interrupt failed: timeout"));
@@ -1585,7 +1586,7 @@ mod tests {
 
         handle_action(
             &mut app,
-            ActionResult::AgentCreated(Err(BusError::invalid("name taken"))),
+            ActionResult::AgentCreated(Err(ClientError::InvalidRequest("name taken".into()))),
         );
         assert_eq!(app.mode, AppMode::AgentPicker, "the view stands");
         assert!(app.picker.creating().is_some_and(|f| f.error.is_some()));

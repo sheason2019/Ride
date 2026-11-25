@@ -17,23 +17,6 @@ pub enum ApiError {
     Other(String),
 }
 
-impl From<crate::BusError> for ApiError {
-    fn from(err: crate::BusError) -> Self {
-        match err.status {
-            Some(status) => ApiError::Api {
-                status,
-                failure: Failure {
-                    code: err.code,
-                    message: err.message,
-                    status: Some(status),
-                    detail: err.detail,
-                },
-            },
-            None => ApiError::Other(err.message),
-        }
-    }
-}
-
 impl From<Failure> for ApiError {
     fn from(failure: Failure) -> Self {
         ApiError::Api {

@@ -690,7 +690,7 @@ impl Prompts {
             extra_json: Some(serde_json::to_string(&entry.extra).unwrap_or_default()),
         };
         let chain = crate::ride::kernel::ride_network_host::Context::new();
-        if let Ok(enriched) = ride_std_core::frame::emit_optional_slice::<_, crate::BusError>(
+        if let Ok(enriched) = ride_std_core::frame::emit_optional_slice::<_>(
             ride_std_core::channels::EXT_PROMPT_EXTRA,
             &frame,
             &chain,

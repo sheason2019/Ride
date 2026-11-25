@@ -32,17 +32,19 @@ use wasmtime::component::{ComponentExportIndex, Resource};
 
 pub use bindings::ride::kernel::{process, sys};
 pub use host::HostState;
-pub use host::bindings::ride::kernel::types::BusError;
 pub use host::pipe_stream;
 pub use host::wasm_executor;
 pub use host::{WasmModule, WasmRuntime, bindings};
+
+mod error;
+pub use error::KernelError;
 
 /// One strongly-typed call executed inside a module's concurrent store.
 pub type InstanceTask = Box<
     dyn for<'a> FnOnce(
             &'a wasmtime::component::Accessor<HostState>,
             &'a wasmtime::component::Instance,
-        ) -> BoxFuture<'a, Result<Box<dyn std::any::Any + Send>, BusError>>
+        ) -> BoxFuture<'a, Result<Box<dyn std::any::Any + Send>, KernelError>>
         + Send,
 >;
 
@@ -62,69 +64,6 @@ pub const NETWORK_LISTENER_IFACE: &str = "ride:kernel/ride-network-guest@0.1.0";
 
 /// The WIT interface carrying a module's optional lifecycle hooks.
 pub const MODULE_LIFECYCLE_IFACE: &str = "ride:kernel/ride-module-guest@0.1.0";
-
-impl BusError {
-    pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            message: message.into(),
-            status: None,
-            detail: None,
-        }
-    }
-
-    pub fn internal(message: impl Into<String>) -> Self {
-        Self::new("internal", message)
-    }
-
-    pub fn invalid(message: impl Into<String>) -> Self {
-        Self::new("invalid_request", message).with_status(400)
-    }
-
-    pub fn not_found(target: impl AsRef<str>) -> Self {
-        Self::new(
-            "not_found",
-            format!("no module handles `{}`", target.as_ref()),
-        )
-        .with_status(404)
-    }
-
-    pub fn trapped(module_name: impl Into<String>, message: impl Into<String>) -> Self {
-        Self::new("module_trapped", message)
-            .with_status(500)
-            .with_detail(module_name)
-    }
-
-    pub fn with_status(mut self, status: u16) -> Self {
-        self.status = Some(status);
-        self
-    }
-
-    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
-        self.detail = Some(detail.into());
-        self
-    }
-
-    pub fn status(&self) -> Option<u16> {
-        self.status
-    }
-
-    pub fn reason(&self) -> String {
-        self.message.clone()
-    }
-}
-
-impl From<String> for BusError {
-    fn from(message: String) -> Self {
-        Self::internal(message)
-    }
-}
-
-impl From<&str> for BusError {
-    fn from(message: &str) -> Self {
-        Self::internal(message)
-    }
-}
 
 /// The unified declarative module interface for strongly-typed WIT exports.
 pub trait BusModule: Send + Sync + 'static {
@@ -160,9 +99,9 @@ pub trait BusModule: Send + Sync + 'static {
         &self,
         bus: &Bus,
         task: InstanceTask,
-    ) -> BoxFuture<'_, Result<Box<dyn std::any::Any + Send>, BusError>> {
+    ) -> BoxFuture<'_, Result<Box<dyn std::any::Any + Send>, KernelError>> {
         let _ = (bus, task);
-        Box::pin(async { Err(BusError::not_found("instance")) })
+        Box::pin(async { Err(KernelError::not_found("instance")) })
     }
 
     /// The guest's `init(m)` hook, when it exports one: run on a replacement

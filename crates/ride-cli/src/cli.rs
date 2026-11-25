@@ -81,13 +81,13 @@ impl Cli {
     ) -> Result<(Option<String>, Option<String>), Box<dyn std::error::Error>> {
         let url = ride_kernel::daemon_url(typed)?;
         match ride_kernel::http_client::probe(&url, None).await {
-            Err(e) if e.status() == Some(401) => {}
+            Err(e) if e.is_unauthorized() => {}
             _ => return Ok((Some(url), None)),
         }
         let home = ride_kernel::RidePaths::default().root().to_path_buf();
         if let Some(token) = ride_kernel::http_client::stored_token(&home, &url) {
             match ride_kernel::http_client::probe(&url, Some(&token)).await {
-                Err(e) if e.status() == Some(401) => {}
+                Err(e) if e.is_unauthorized() => {}
                 _ => return Ok((Some(url), Some(token))),
             }
         }

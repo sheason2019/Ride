@@ -25,7 +25,7 @@ use tokio::sync::{oneshot, watch};
 use crate::bundle::{BundleReport, BundleView, MAX_BUNDLE_ARTIFACT_BYTES, parse_permission};
 use crate::hub::ConnectionHub;
 use crate::wasm::{
-    Bus, BusError, BusModule, CHAIN_FRAME, CHAIN_PEER, DangerousPermission, LINK_GONE_CHANNEL,
+    Bus, BusModule, CHAIN_FRAME, CHAIN_PEER, DangerousPermission, KernelError, LINK_GONE_CHANNEL,
     LINK_UP_CHANNEL, ListenerInvocation, ModuleManifest, ModulePhase, ModuleTarget,
 };
 
@@ -151,7 +151,7 @@ impl BusModule for KernelBundleModule {
             };
             let text = serde_json::to_string(&reply).map_err(|err| err.to_string())?;
             hub.deliver(Some(&peer), BUNDLES_CHANNEL, text)
-                .map_err(|err| err.message)?;
+                .map_err(|err| err.reason())?;
             if mutates {
                 broadcast(&bus, &hub);
             }
@@ -256,7 +256,7 @@ fn decode_zip(encoded: &str) -> Result<Vec<u8>, String> {
 /// What both ends keep: the requests waiting for an answer, the latest listing,
 /// and whether the daemon link is open.
 pub(crate) struct BundleChannelState {
-    pending: Mutex<HashMap<String, oneshot::Sender<Result<Value, BusError>>>>,
+    pending: Mutex<HashMap<String, oneshot::Sender<Result<Value, KernelError>>>>,
     bundles: watch::Sender<Option<Vec<BundleView>>>,
     linked: watch::Sender<bool>,
 }
@@ -349,11 +349,12 @@ impl BusModule for ClientBundleModule {
                             let result = if ok {
                                 Ok(data.unwrap_or(Value::Null))
                             } else {
-                                Err(BusError::new(
-                                    "bundle_refused",
-                                    error.unwrap_or_else(|| {
-                                        "the daemon refused the request".to_string()
-                                    }),
+                                Err(KernelError::Refused(
+                                    error
+                                        .unwrap_or_else(|| {
+                                            "the daemon refused the request".to_string()
+                                        })
+                                        .to_string(),
                                 ))
                             };
                             let _ = waiter.send(result);
@@ -387,15 +388,15 @@ impl BundleChannel {
         self.state.bundles.subscribe()
     }
 
-    pub async fn list(&self) -> Result<Vec<BundleView>, BusError> {
+    pub async fn list(&self) -> Result<Vec<BundleView>, KernelError> {
         let value = self.rpc(BundleOp::List).await?;
         let bundles: Vec<BundleView> =
-            serde_json::from_value(value).map_err(|err| BusError::internal(err.to_string()))?;
+            serde_json::from_value(value).map_err(|err| KernelError::internal(err.to_string()))?;
         self.state.bundles.send_replace(Some(bundles.clone()));
         Ok(bundles)
     }
 
-    pub async fn version(&self) -> Result<Value, BusError> {
+    pub async fn version(&self) -> Result<Value, KernelError> {
         self.rpc(BundleOp::Version).await
     }
 
@@ -403,7 +404,7 @@ impl BundleChannel {
         &self,
         zip: Vec<u8>,
         approve: &[String],
-    ) -> Result<BundleReport, BusError> {
+    ) -> Result<BundleReport, KernelError> {
         let zip_base64 = base64::engine::general_purpose::STANDARD.encode(zip);
         let value = self
             .rpc(BundleOp::Install {
@@ -419,7 +420,7 @@ impl BundleChannel {
         name: &str,
         enabled: bool,
         approve: &[String],
-    ) -> Result<BundleReport, BusError> {
+    ) -> Result<BundleReport, KernelError> {
         let op = if enabled {
             BundleOp::Enable {
                 name: name.to_string(),
@@ -433,7 +434,7 @@ impl BundleChannel {
         report_of(self.rpc(op).await?)
     }
 
-    pub async fn remove(&self, name: &str, purge: bool) -> Result<Value, BusError> {
+    pub async fn remove(&self, name: &str, purge: bool) -> Result<Value, KernelError> {
         self.rpc(BundleOp::Remove {
             name: name.to_string(),
             purge,
@@ -441,11 +442,11 @@ impl BundleChannel {
         .await
     }
 
-    async fn rpc(&self, op: BundleOp) -> Result<Value, BusError> {
+    async fn rpc(&self, op: BundleOp) -> Result<Value, KernelError> {
         let id = uuid::Uuid::new_v4().to_string();
         let request = BundleRequest { id: id.clone(), op };
-        let frame =
-            serde_json::to_string(&request).map_err(|err| BusError::internal(err.to_string()))?;
+        let frame = serde_json::to_string(&request)
+            .map_err(|err| KernelError::internal(err.to_string()))?;
         let (tx, rx) = oneshot::channel();
         self.state
             .pending
@@ -464,45 +465,44 @@ impl BundleChannel {
     async fn exchange(
         &self,
         frame: &str,
-        rx: oneshot::Receiver<Result<Value, BusError>>,
-    ) -> Result<Value, BusError> {
+        rx: oneshot::Receiver<Result<Value, KernelError>>,
+    ) -> Result<Value, KernelError> {
         self.wait_linked().await?;
         let hub = self
             .bus
             .connections()
-            .ok_or_else(|| BusError::new("unavailable", "no socket hub on this client"))?;
+            .ok_or_else(|| KernelError::Unavailable("no socket hub on this client".to_string()))?;
         hub.deliver(None, BUNDLES_CHANNEL, frame.to_string())?;
         match tokio::time::timeout(RPC_TIMEOUT, rx).await {
             Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err(BusError::new(
-                "unavailable",
-                "the daemon link closed before it answered",
+            Ok(Err(_)) => Err(KernelError::Unavailable(
+                "the daemon link closed before it answered".to_string(),
             )),
-            Err(_) => Err(BusError::new(
-                "timeout",
-                format!("the daemon did not answer in {}s", RPC_TIMEOUT.as_secs()),
+            Err(_) => Err(KernelError::Timeout(
+                format!("the daemon did not answer in {}s", RPC_TIMEOUT.as_secs()).to_string(),
             )),
         }
     }
 
-    async fn wait_linked(&self) -> Result<(), BusError> {
+    async fn wait_linked(&self) -> Result<(), KernelError> {
         let mut linked = self.state.linked.subscribe();
         if *linked.borrow() {
             return Ok(());
         }
         match tokio::time::timeout(LINK_WAIT, linked.wait_for(|open| *open)).await {
             Ok(Ok(_)) => Ok(()),
-            Ok(Err(_)) => Err(BusError::new("unavailable", "the bundle channel closed")),
-            Err(_) => Err(BusError::new(
-                "unavailable",
-                "the daemon link is not open yet",
+            Ok(Err(_)) => Err(KernelError::Unavailable(
+                "the bundle channel closed".to_string(),
+            )),
+            Err(_) => Err(KernelError::Unavailable(
+                "the daemon link is not open yet".to_string(),
             )),
         }
     }
 }
 
-fn report_of(value: Value) -> Result<BundleReport, BusError> {
-    serde_json::from_value(value).map_err(|err| BusError::internal(err.to_string()))
+fn report_of(value: Value) -> Result<BundleReport, KernelError> {
+    serde_json::from_value(value).map_err(|err| KernelError::internal(err.to_string()))
 }
 
 #[cfg(test)]

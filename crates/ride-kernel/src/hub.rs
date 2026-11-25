@@ -23,7 +23,7 @@ use tokio::sync::mpsc;
 use crate::auth::ClientCredential;
 use crate::host::{Daemon, RidePaths};
 pub use crate::socket::ClientSocket;
-use crate::wasm::{BusError, Orchestrator};
+use crate::wasm::{KernelError, Orchestrator};
 
 /// Maximum WebSocket frame/message size (1 GiB).
 pub const MAX_SOCKET_FRAME_BYTES: usize = 1024 * 1024 * 1024;
@@ -65,7 +65,7 @@ struct LinkEntry {
 struct HubState {
     next_conn_id: u64,
     links: HashMap<String, LinkEntry>,
-    last_error: Option<BusError>,
+    last_error: Option<KernelError>,
     /// What `reconnect` taps to break a dial or a backoff short (the remote
     /// loop listens for it in `spawn_remote`).
     wake_reconnect: Option<Arc<tokio::sync::Notify>>,
@@ -114,7 +114,7 @@ impl ConnectionHub {
     /// The refusal the link dialer last heard, while no link is live: what a
     /// write failing now is refused with, so a caller hears the daemon's own
     /// answer instead of a transport timeout.
-    pub fn last_error(&self) -> Option<BusError> {
+    pub fn last_error(&self) -> Option<KernelError> {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.links.is_empty().then(|| state.last_error.clone())?
     }
@@ -126,13 +126,18 @@ impl ConnectionHub {
     /// A link that refuses the frame is evicted on the spot — removed and
     /// cancelled, so its peer redials — instead of staying registered and
     /// letting every frame after the first silently die in a full buffer.
-    pub fn deliver(&self, to: Option<&str>, channel: &str, value: String) -> Result<(), BusError> {
+    pub fn deliver(
+        &self,
+        to: Option<&str>,
+        channel: &str,
+        value: String,
+    ) -> Result<(), KernelError> {
         let frame = serde_json::to_string(&Frame {
             channel: channel.to_string(),
             source: self.uid.clone(),
             value,
         })
-        .map_err(|e| BusError::internal(e.to_string()))?;
+        .map_err(|e| KernelError::internal(e.to_string()))?;
         let mut cancelled = Vec::new();
         let outcome = self.write_frame(to, frame, &mut cancelled);
         // Cancels fire with the lock long gone: a cancellation that ends a
@@ -150,27 +155,28 @@ impl ConnectionHub {
         to: Option<&str>,
         frame: String,
         cancelled: &mut Vec<Option<tokio::sync::oneshot::Sender<()>>>,
-    ) -> Result<(), BusError> {
+    ) -> Result<(), KernelError> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         match to {
             Some(uid) => {
                 let Some(entry) = state.links.get_mut(uid) else {
-                    return Err(BusError::not_found(format!("connection {uid}")));
+                    return Err(KernelError::not_found(format!("connection {uid}")));
                 };
                 if entry.egress.try_send(frame).is_err() {
                     if let Some(entry) = state.links.remove(uid) {
                         cancelled.push(entry.cancel);
                     }
-                    return Err(BusError::internal("connection send buffer full or closed"));
+                    return Err(KernelError::internal(
+                        "connection send buffer full or closed",
+                    ));
                 }
                 Ok(())
             }
             None => {
                 if state.links.is_empty() {
-                    return Err(state
-                        .last_error
-                        .clone()
-                        .unwrap_or_else(|| BusError::new("unavailable", "no live connection")));
+                    return Err(state.last_error.clone().unwrap_or_else(|| {
+                        KernelError::Unavailable("no live connection".to_string())
+                    }));
                 }
                 // A frame every link refuses went nowhere: say so, rather than
                 // answer as if something took it and leave the caller waiting
@@ -188,7 +194,9 @@ impl ConnectionHub {
                     }
                 }
                 if none_took_it {
-                    Err(BusError::internal("connection send buffer full or closed"))
+                    Err(KernelError::internal(
+                        "connection send buffer full or closed",
+                    ))
                 } else {
                     Ok(())
                 }
@@ -283,7 +291,7 @@ impl ConnectionHub {
     fn authorize(
         auth: &Option<ClientCredential>,
         headers: &mut Vec<(String, String)>,
-    ) -> Result<(), BusError> {
+    ) -> Result<(), KernelError> {
         let Some(auth) = auth else {
             return Ok(());
         };
@@ -295,7 +303,7 @@ impl ConnectionHub {
         }
         let token = auth
             .token()
-            .map_err(|err| BusError::new("auth", err.to_string()).with_status(401))?;
+            .map_err(|err| KernelError::Unauthorized(err.to_string().to_string()))?;
         headers.push((
             "Cookie".into(),
             format!("{}={token}", crate::auth::SESSION_COOKIE),
@@ -307,7 +315,7 @@ impl ConnectionHub {
         &self,
         bus: &crate::wasm::Bus,
         url: &str,
-    ) -> Result<tokio::sync::oneshot::Receiver<()>, BusError> {
+    ) -> Result<tokio::sync::oneshot::Receiver<()>, KernelError> {
         let url = if let Some(rest) = url.strip_prefix("https://") {
             format!("wss://{rest}")
         } else if let Some(rest) = url.strip_prefix("http://") {
@@ -346,8 +354,11 @@ impl ConnectionHub {
             }
         };
         let (mut inbound, egress) = dial.map_err(|(status, msg)| match status {
-            Some(code) => BusError::new("http", msg).with_status(code),
-            None => BusError::internal(msg),
+            Some(code) => KernelError::Http {
+                status: code,
+                message: msg.to_string(),
+            },
+            None => KernelError::internal(msg),
         })?;
         // The link's own cancel rides the registration: an eviction — this
         // client's own writes filling the socket it never drains — ends the

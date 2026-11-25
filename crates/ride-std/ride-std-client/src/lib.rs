@@ -21,7 +21,9 @@ wit_bindgen::generate!({
     ],
 });
 
-pub use ride::kernel::types::BusError;
+pub use crate::exports::ride::std_client::view::{
+    ApiError as ClientApiError, ClientError, ExternalError,
+};
 
 /// Re-export the view records this module's binding generated.
 macro_rules! export_view_types {
@@ -40,11 +42,9 @@ macro_rules! export_view_types {
 // re-exported at the crate root so the projection macro can place rows into it.
 export_view_types!(crate::exports::ride::std_client::view);
 
-// What every module of the split has to bind for itself — its own `BusError`,
-// and the chain its context is — is one call, so a module cannot spell a frame
-// its siblings read as something else.
-ride_std_core::impl_module_bindings!(
-    BusError,
+// The chain this crate's generated context is. Client calls are typed WIT
+// exports and carry `ClientError`; the generic bus still uses `String`.
+ride_std_core::impl_frame_chain!(
     crate::ride::kernel::ride_network_host::Context,
     crate::ride::kernel::ride_network_host::emit
 );

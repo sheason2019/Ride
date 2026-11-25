@@ -1,6 +1,36 @@
 package ride:std-client@0.1.0;
 interface view {
-    use ride:kernel/types@0.1.0.{bus-error};
+    record api-error {
+        status: u16,
+        message: string,
+    }
+    record external-error {
+        code: string,
+        message: string,
+        status: option<u16>,
+        detail: option<string>,
+    }
+    variant client-error {
+        unauthorized(string),
+        transport(string),
+        api(api-error),
+        %stream(string),
+        credential(string),
+        invalid-url(string),
+        invalid-request(string),
+        agent-busy(string),
+        unknown-agent(string),
+        unknown-asset(string),
+        agent-name-taken(string),
+        unknown-model(string),
+        no-model(string),
+        unknown-record(string),
+        unknown-command(string),
+        usage(string),
+        closed(string),
+        uninitialized(string),
+        other(external-error),
+    }
     enum prompt-role {
         user,
         assistant,
@@ -219,7 +249,7 @@ interface view {
     variant watch-event {
         agents(list<agent-view>),
         models(list<model-view>),
-        errors(option<bus-error>),
+        errors(option<client-error>),
         conversation(option<conversation-snapshot>),
     }
     enum init-mode {
@@ -252,52 +282,50 @@ interface view {
     }
 }
 interface session {
-    use ride:kernel/types@0.1.0.{bus-error};
-    use view.{conversation-snapshot, init-mode, watch-event};
-    init: async func(mode: init-mode, url: option<string>) -> result<string, bus-error>;
-    select: async func(agent-id: string) -> result<_, bus-error>;
-    unselect: async func() -> result<_, bus-error>;
-    watch: async func() -> result<stream<result<watch-event, bus-error>>, bus-error>;
-    watch-row: async func(agent-id: string, index: u64) -> result<stream<bool>, bus-error>;
+    use view.{client-error, conversation-snapshot, init-mode, watch-event};
+    init: async func(mode: init-mode, url: option<string>) -> result<string, client-error>;
+    select: async func(agent-id: string) -> result<_, client-error>;
+    unselect: async func() -> result<_, client-error>;
+    watch: async func() -> result<stream<result<watch-event, client-error>>, client-error>;
+    watch-row: async func(agent-id: string, index: u64) -> result<stream<bool>, client-error>;
 }
 interface api {
-    use ride:kernel/types@0.1.0.{bus-error};
     use view.{
+        client-error,
         agent-self, agent-view, client-meta, create-agent-request, effort-assignment,
         import-summary, media-upload-bytes, message-draft, model-assignment, model-view,
         prompt-view, reload-outcome, slash-answer, slash-command, start-agent-request,
     };
-    send-chat: async func(agent-id: string, draft: message-draft) -> result<_, bus-error>;
-    interrupt: async func(agent-id: string) -> result<_, bus-error>;
-    compact: async func(agent-id: string) -> result<_, bus-error>;
-    withdraw: async func(agent-id: string) -> result<option<message-draft>, bus-error>;
-    prompt-at: async func(agent-id: string, index: u64) -> result<option<prompt-view>, bus-error>;
-    run-slash: async func(agent-id: string, line: string) -> result<_, bus-error>;
-    menu-matching: async func(input: string) -> result<list<slash-command>, bus-error>;
-    resolve-slash: async func(line: string, selected: u32) -> result<option<slash-answer>, bus-error>;
-    start-agent: async func(req: start-agent-request) -> result<agent-view, bus-error>;
-    create-agent: async func(req: create-agent-request) -> result<agent-view, bus-error>;
-    get-agent: async func(id: string) -> result<agent-view, bus-error>;
-    delete-agent: async func(id: string) -> result<list<string>, bus-error>;
-    self-state: async func(id: string) -> result<agent-self, bus-error>;
-    set-model: async func(assignment: model-assignment) -> result<_, bus-error>;
-    set-effort: async func(assignment: effort-assignment) -> result<_, bus-error>;
-    export-bundle: async func(agent-id: string) -> result<list<u8>, bus-error>;
-    import-bundle: async func(bytes: list<u8>) -> result<import-summary, bus-error>;
-    meta: async func() -> result<client-meta, bus-error>;
-    config-issues: async func(raw-config: string) -> result<list<string>, bus-error>;
-    get-config: async func() -> result<string, bus-error>;
-    save-config: async func(patch: string) -> result<list<model-view>, bus-error>;
-    reload-config: async func() -> result<reload-outcome, bus-error>;
-    export-settings: async func() -> result<string, bus-error>;
-    import-settings: async func(raw: string) -> result<list<model-view>, bus-error>;
-    upload-media: async func(scope: string, source-path: string) -> result<string, bus-error>;
-    upload-media-bytes: async func(upload: media-upload-bytes, bytes: list<u8>) -> result<string, bus-error>;
-    media-size: async func(scope: string, path: string) -> result<option<tuple<u32, u32>>, bus-error>;
-    media-path: async func(scope: string, path: string) -> result<string, bus-error>;
+    send-chat: async func(agent-id: string, draft: message-draft) -> result<_, client-error>;
+    interrupt: async func(agent-id: string) -> result<_, client-error>;
+    compact: async func(agent-id: string) -> result<_, client-error>;
+    withdraw: async func(agent-id: string) -> result<option<message-draft>, client-error>;
+    prompt-at: async func(agent-id: string, index: u64) -> result<option<prompt-view>, client-error>;
+    run-slash: async func(agent-id: string, line: string) -> result<_, client-error>;
+    menu-matching: async func(input: string) -> result<list<slash-command>, client-error>;
+    resolve-slash: async func(line: string, selected: u32) -> result<option<slash-answer>, client-error>;
+    start-agent: async func(req: start-agent-request) -> result<agent-view, client-error>;
+    create-agent: async func(req: create-agent-request) -> result<agent-view, client-error>;
+    get-agent: async func(id: string) -> result<agent-view, client-error>;
+    delete-agent: async func(id: string) -> result<list<string>, client-error>;
+    self-state: async func(id: string) -> result<agent-self, client-error>;
+    set-model: async func(assignment: model-assignment) -> result<_, client-error>;
+    set-effort: async func(assignment: effort-assignment) -> result<_, client-error>;
+    export-bundle: async func(agent-id: string) -> result<list<u8>, client-error>;
+    import-bundle: async func(bytes: list<u8>) -> result<import-summary, client-error>;
+    meta: async func() -> result<client-meta, client-error>;
+    config-issues: async func(raw-config: string) -> result<list<string>, client-error>;
+    get-config: async func() -> result<string, client-error>;
+    save-config: async func(patch: string) -> result<list<model-view>, client-error>;
+    reload-config: async func() -> result<reload-outcome, client-error>;
+    export-settings: async func() -> result<string, client-error>;
+    import-settings: async func(raw: string) -> result<list<model-view>, client-error>;
+    upload-media: async func(scope: string, source-path: string) -> result<string, client-error>;
+    upload-media-bytes: async func(upload: media-upload-bytes, bytes: list<u8>) -> result<string, client-error>;
+    media-size: async func(scope: string, path: string) -> result<option<tuple<u32, u32>>, client-error>;
+    media-path: async func(scope: string, path: string) -> result<string, client-error>;
 }
 world client-guest {
-    import ride:kernel/types@0.1.0;
     import ride:std-protocol/types@0.1.0;
     import ride:std-protocol/ext@0.1.0;
     import ride:kernel/sys@0.1.0;
@@ -310,7 +338,6 @@ world client-guest {
     export api;
 }
 world client-host {
-    import ride:kernel/types@0.1.0;
     import ride:kernel/sys@0.1.0;
     export view;
     export session;

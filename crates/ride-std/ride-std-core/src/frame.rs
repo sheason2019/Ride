@@ -1,14 +1,17 @@
 //! The frame a slice channel speaks: the request under [`FRAME`], the reply
-//! under [`RESPONSE`], a refusal under [`ERROR`] — and the moves every module
-//! makes on them.
+//! under [`RESPONSE`], and the moves every module makes on them.
 //!
 //! What is deliberately *not* here is the chain itself. A module's context and
 //! its `emit` are generated from its own WIT bindings, so each crate supplies
 //! them through [`Chain`] — one impl, written by [`impl_frame_chain!`] — and
-//! the shapes and the rules stay here: what a refusal looks like on the wire,
+//! the shapes and the rules stay here: what a reply looks like on the wire,
 //! what an unanswered call means, and which bytes a caller's type is read
 //! from. Two modules that spelled those separately would be two answers
 //! waiting to disagree.
+//!
+//! Failures travel on the same path as replies: `emit` returns `Result<_,
+//! String>` and that error is propagated to the caller verbatim. There is no
+//! second error key on the chain to read back.
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -19,10 +22,6 @@ pub const FRAME: &str = "frame";
 
 /// Where an answer rides: the bytes a listener wrote back.
 pub const RESPONSE: &str = "response";
-
-/// Where a refusal rides: the serialized `BusError`, whole — a status and a
-/// detail included, so an auth refusal stays the 401 it was.
-pub const ERROR: &str = "error";
 
 /// Marks an emit as an event delivery rather than a call: a streaming event
 /// pushed to a caller-named sink, never answered on the emitting chain. The
@@ -52,21 +51,6 @@ pub const OPTIONAL: &str = "optional";
 /// written through a temporary file to cross the guest boundary.
 pub const BYTES: &str = "bytes";
 
-/// What one crate's binding of the kernel's `bus-error` record can be built
-/// from.
-///
-/// The record is generated per crate — each wasm module has its own binding of
-/// the same WIT type — so nothing here can name it. This is the bound that
-/// lets one [`decode`], one [`answer`] and one [`call`] answer for all of
-/// them; [`crate::impl_bus_error!`] adds the impl to each crate's binding.
-pub trait Refusal: DeserializeOwned + Sized {
-    /// The refusal for a frame that is not the JSON it claims to be.
-    fn invalid_request(message: String) -> Self;
-
-    /// The refusal for something this side could not do at all.
-    fn internal(message: String) -> Self;
-}
-
 /// One crate's chain: its own context, holding the values a frame is made of,
 /// and the emit that sends them out.
 ///
@@ -82,7 +66,8 @@ pub trait Chain {
     fn get(&self, key: &str) -> Option<Vec<u8>>;
 
     /// Emit what the context holds on `channel`. The future is `Send` because
-    /// a caller may hand a frame out from a spawned task.
+    /// a caller may hand a frame out from a spawned task. An error here is the
+    /// call's failure — there is nothing further to read off the chain.
     fn emit(&self, channel: String) -> impl Future<Output = Result<(), String>> + Send;
 
     /// Pass this frame down the onion to the next listener. A listener that
@@ -91,28 +76,21 @@ pub trait Chain {
 }
 
 /// One frame as its type: what every slice call starts with.
-pub fn decode<C: DeserializeOwned, E: Refusal>(frame: &[u8]) -> Result<C, E> {
-    serde_json::from_slice(frame).map_err(|e| E::invalid_request(e.to_string()))
+pub fn decode<C: DeserializeOwned>(frame: &[u8]) -> Result<C, String> {
+    serde_json::from_slice(frame).map_err(|e| e.to_string())
 }
 
 /// One answer as the bytes the chain carries.
-pub fn encode<C: Serialize, E: Refusal>(value: &C) -> Result<Vec<u8>, E> {
-    serde_json::to_vec(value).map_err(|e| E::internal(e.to_string()))
-}
-
-/// A refusal written for the chain: the whole `BusError` as bytes, or the
-/// reason this side could not spell it.
-pub fn refuse<E: Serialize>(err: &E) -> Result<Vec<u8>, String> {
-    serde_json::to_vec(err).map_err(|e| e.to_string())
+pub fn encode<C: Serialize>(value: &C) -> Result<Vec<u8>, String> {
+    serde_json::to_vec(value).map_err(|e| e.to_string())
 }
 
 /// Deserialize one request, await its core function, serialize the reply.
-pub async fn call<C, F, Fut, E>(request: Vec<u8>, core: F) -> Result<Vec<u8>, E>
+pub async fn call<C, F, Fut>(request: Vec<u8>, core: F) -> Result<Vec<u8>, String>
 where
     C: DeserializeOwned + Serialize,
-    E: Refusal,
     F: FnOnce(C) -> Fut,
-    Fut: Future<Output = Result<C, E>>,
+    Fut: Future<Output = Result<C, String>>,
 {
     let input: C = decode(&request)?;
     encode(&core(input).await?)
@@ -121,13 +99,12 @@ where
 /// One request of type `Q`, run through `core`, answered as `R`. The two are
 /// separate types because an agent frame answers with something other than
 /// what it was asked — a notice with an ack, an ask with the data it wanted.
-pub async fn call_as<Q, R, F, Fut, E>(request: Vec<u8>, core: F) -> Result<Vec<u8>, E>
+pub async fn call_as<Q, R, F, Fut>(request: Vec<u8>, core: F) -> Result<Vec<u8>, String>
 where
     Q: DeserializeOwned,
     R: Serialize,
-    E: Refusal,
     F: FnOnce(Q) -> Fut,
-    Fut: Future<Output = Result<R, E>>,
+    Fut: Future<Output = Result<R, String>>,
 {
     let input: Q = decode(&request)?;
     encode(&core(input).await?)
@@ -152,26 +129,13 @@ fn text_of(chain: &impl Chain, key: &str) -> String {
         .unwrap_or_default()
 }
 
-/// What a chain answered: the refusal it wrote, or its [`RESPONSE`] read back
-/// as the caller's type.
+/// What a chain answered, read back as the caller's type.
 ///
-/// The two are read by the caller — a context is the crate's own type — and
-/// the rule between them is this function's: the error a listener wrote is the
-/// error the call fails with, never a parse failure of what came back.
-pub fn answer<C: DeserializeOwned, E: Refusal>(
-    channel: &str,
-    error: Option<Vec<u8>>,
-    response: Option<Vec<u8>>,
-) -> Result<C, E> {
-    if let Some(err) = error {
-        // The listener wrote a whole `BusError`; decode it as the refusal it
-        // is, never as a successful `C`. A 401 must stay a 401.
-        let refused: E = serde_json::from_slice(&err)
-            .map_err(|e| E::invalid_request(format!("malformed refusal: {e}")))?;
-        return Err(refused);
-    }
-    let raw =
-        response.ok_or_else(|| E::internal(format!("channel `{channel}` wrote no response")))?;
+/// A chain that wrote no reply is an unanswered call, not a successful empty
+/// one — except on an optional hook, where no reply means no listener and the
+/// caller's own value stands (see [`emit_optional_slice`]).
+pub fn answer<C: DeserializeOwned>(channel: &str, response: Option<Vec<u8>>) -> Result<C, String> {
+    let raw = response.ok_or_else(|| format!("channel `{channel}` wrote no response"))?;
     decode(&raw)
 }
 
@@ -182,30 +146,28 @@ pub fn answer<C: DeserializeOwned, E: Refusal>(
 /// the point: an interceptor that patches a turn's model, or the prompt a turn
 /// carries, can only patch what travels. A call made in process would open no
 /// chain and reach no middleware.
-pub async fn emit_slice<C, E>(channel: &str, request: &C, chain: &impl Chain) -> Result<C, E>
+pub async fn emit_slice<C>(channel: &str, request: &C, chain: &impl Chain) -> Result<C, String>
 where
     C: Serialize + DeserializeOwned,
-    E: Refusal,
 {
-    let frame = encode::<C, E>(request)?;
+    let frame = encode(request)?;
     chain.set(FRAME, &frame);
-    chain.emit(channel.to_string()).await.map_err(E::internal)?;
-    answer(channel, chain.get(ERROR), chain.get(RESPONSE))
+    chain.emit(channel.to_string()).await?;
+    answer(channel, chain.get(RESPONSE))
 }
 
 /// One request of type `Q` answered as a possibly different type `R`, over a
 /// module's chain. The bare-JSON counterpart to [`emit_slice`] for callers
 /// whose reply shape differs from the request's.
-pub async fn call_channel<Q, R, E>(channel: &str, request: &Q, chain: &impl Chain) -> Result<R, E>
+pub async fn call_channel<Q, R>(channel: &str, request: &Q, chain: &impl Chain) -> Result<R, String>
 where
     Q: Serialize,
     R: DeserializeOwned,
-    E: Refusal,
 {
-    let frame = encode::<Q, E>(request)?;
+    let frame = encode(request)?;
     chain.set(FRAME, &frame);
-    chain.emit(channel.to_string()).await.map_err(E::internal)?;
-    answer(channel, chain.get(ERROR), chain.get(RESPONSE))
+    chain.emit(channel.to_string()).await?;
+    answer(channel, chain.get(RESPONSE))
 }
 
 /// Ask the optional extension hooks on `channel` to contribute to `payload`.
@@ -215,26 +177,20 @@ where
 /// the caller's own value stands. When listeners answer, the accumulated value
 /// comes back from `RESPONSE` — the same symmetric unwind every other
 /// contributing channel uses.
-pub async fn emit_optional_slice<T, E>(
+pub async fn emit_optional_slice<T>(
     channel: &str,
     payload: &T,
     chain: &impl Chain,
-) -> Result<T, E>
+) -> Result<T, String>
 where
     T: Serialize + DeserializeOwned + Clone,
-    E: Refusal,
 {
-    let frame = encode::<T, E>(payload)?;
+    let frame = encode(payload)?;
     chain.set(FRAME, &frame);
     chain.set(OPTIONAL, b"1");
-    chain.emit(channel.to_string()).await.map_err(E::internal)?;
-    // A refusal is not "no listener": it has no `RESPONSE`, but the caller
-    // must still see the error rather than its unchanged input.
-    if let Some(error) = chain.get(ERROR) {
-        return Err(decode::<E, E>(&error)?);
-    }
+    chain.emit(channel.to_string()).await?;
     match chain.get(RESPONSE) {
-        Some(raw) => decode::<T, E>(&raw),
+        Some(raw) => decode(&raw),
         None => Ok(payload.clone()),
     }
 }
@@ -242,28 +198,32 @@ where
 /// The same optional hook, with a response type different from the request's
 /// and a caller-supplied fallback for the no-listener case. Used where the
 /// reply carries a `handled` flag (an HTTP route a bundle may claim).
-pub async fn emit_optional_as<Q, R, E>(
+pub async fn emit_optional_as<Q, R>(
     channel: &str,
     request: &Q,
     fallback: R,
     chain: &impl Chain,
-) -> Result<R, E>
+) -> Result<R, String>
 where
     Q: Serialize,
     R: DeserializeOwned,
-    E: Refusal,
 {
-    let frame = encode::<Q, E>(request)?;
+    let frame = encode(request)?;
     chain.set(FRAME, &frame);
     chain.set(OPTIONAL, b"1");
-    chain.emit(channel.to_string()).await.map_err(E::internal)?;
-    if let Some(error) = chain.get(ERROR) {
-        return Err(decode::<E, E>(&error)?);
-    }
+    chain.emit(channel.to_string()).await?;
     match chain.get(RESPONSE) {
-        Some(raw) => decode::<R, E>(&raw),
+        Some(raw) => decode(&raw),
         None => Ok(fallback),
     }
+}
+
+/// Write one listener's answer onto the chain. Every slice terminus ends this
+/// way; spelling the bytes once keeps the reply shape identical across modules.
+pub fn write_response<T: Serialize>(chain: &impl Chain, answer: &T) -> Result<(), String> {
+    let bytes = serde_json::to_vec(answer).map_err(|e| e.to_string())?;
+    chain.set(RESPONSE, &bytes);
+    Ok(())
 }
 
 /// Push one event onto a caller-named sink, marked [`CALLBACK`] so the host
@@ -325,44 +285,6 @@ pub async fn emit_via(channel: &str, to: Option<&str>, frame: &str, chain: &impl
 /// frame goes.
 const CHANNEL: &str = "channel";
 
-/// Everything a wasm module of the split binds at its crate root: the view
-/// names it re-exports, the constructors of its own `BusError`, the refusal
-/// rule over that binding, and the [`Chain`] impl over its own context.
-///
-/// These four are what every module has to say for itself — `wit-bindgen`
-/// generates the types per crate, so no `use` can carry them across — and a
-/// module that said one of them differently would speak a frame its siblings
-/// read as something else. `$ctx` and `$emit` are the module's own generated
-/// context and the emit beside it.
-#[macro_export]
-macro_rules! impl_module_bindings {
-    ($error:ty, $ctx:ty, $emit:path) => {
-        $crate::impl_bus_error!($error);
-        $crate::impl_refusal!($error);
-        $crate::impl_frame_chain!($ctx, $emit);
-    };
-}
-
-/// The [`Refusal`] impl of one crate's `BusError` binding, written here once.
-///
-/// The record is generated per crate, so the impl cannot be shared by name;
-/// what it does — a frame that is not JSON is an `invalid_request`, anything
-/// else this side could not do is `internal` — is the same in every module.
-#[macro_export]
-macro_rules! impl_refusal {
-    ($ty:ty) => {
-        impl $crate::frame::Refusal for $ty {
-            fn invalid_request(message: String) -> Self {
-                Self::new("invalid_request", message)
-            }
-
-            fn internal(message: String) -> Self {
-                Self::internal(message)
-            }
-        }
-    };
-}
-
 /// The [`Chain`] a crate's generated context *is*, and its emit.
 ///
 /// `wit-bindgen` generates one `Context` per module, so this impl cannot be
@@ -397,77 +319,19 @@ macro_rules! impl_frame_chain {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-    struct TestRefusal {
-        code: String,
-        message: String,
-        status: Option<u16>,
-        detail: Option<String>,
-    }
-
-    impl Refusal for TestRefusal {
-        fn invalid_request(message: String) -> Self {
-            Self {
-                code: "invalid_request".into(),
-                message,
-                status: None,
-                detail: None,
-            }
-        }
-        fn internal(message: String) -> Self {
-            Self {
-                code: "internal".into(),
-                message,
-                status: None,
-                detail: None,
-            }
-        }
-    }
-
-    impl TestRefusal {
-        fn new(code: &str, message: &str) -> Self {
-            Self {
-                code: code.into(),
-                message: message.into(),
-                status: None,
-                detail: None,
-            }
-        }
-    }
-
-    #[test]
-    fn a_refusal_is_read_as_the_error_it_is_not_a_successful_reply() {
-        // A listener refused with a real 401 BusError. `answer` must hand that
-        // error back intact — not try to decode it as the success type `C`.
-        let refused = TestRefusal {
-            code: "unauthorized".into(),
-            message: "no token".into(),
-            status: Some(401),
-            detail: None,
-        };
-        let bytes = refuse(&refused).unwrap();
-        let outcome: Result<serde_json::Value, TestRefusal> =
-            answer("ride-std::core::whatever", Some(bytes), None);
-        match outcome {
-            Err(err) => {
-                assert_eq!(err.code, "unauthorized");
-                assert_eq!(err.status, Some(401), "the 401 survives the wire");
-            }
-            Ok(_) => panic!("a refusal was read as a successful reply"),
-        }
-    }
-
-    #[test]
-    fn a_valid_reply_is_decoded_as_the_success_type() {
-        let bytes = serde_json::to_vec(&serde_json::json!({"ok": true})).unwrap();
-        let outcome: Result<serde_json::Value, TestRefusal> =
-            answer("ride-std::core::whatever", None, Some(bytes));
-        assert_eq!(outcome.unwrap()["ok"], true);
-    }
 
     #[derive(Default)]
     struct TestChain {
         values: std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>,
+        failure: std::sync::Mutex<Option<String>>,
+    }
+
+    impl TestChain {
+        fn failing(message: &str) -> Self {
+            let chain = Self::default();
+            *chain.failure.lock().unwrap() = Some(message.to_string());
+            chain
+        }
     }
 
     impl Chain for TestChain {
@@ -481,38 +345,70 @@ mod tests {
             self.values.lock().unwrap().get(key).cloned()
         }
         async fn emit(&self, _channel: String) -> Result<(), String> {
-            Ok(())
+            match self.failure.lock().unwrap().clone() {
+                Some(message) => Err(message),
+                None => Ok(()),
+            }
         }
         async fn next(&self) -> Result<(), String> {
             Ok(())
         }
     }
 
-    #[derive(Clone, serde::Serialize, serde::Deserialize)]
+    #[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
     struct Frame {
         #[serde(default)]
         instructions: Vec<String>,
     }
 
     #[test]
-    fn an_optional_slice_reports_a_listener_refusal() {
-        let chain = TestChain::default();
-        let refused = TestRefusal::new("unauthorized", "no token");
-        chain.set(ERROR, &refuse(&refused).unwrap());
-        let outcome: Result<Frame, TestRefusal> = futures::executor::block_on(emit_optional_slice(
-            "ride-std::ext::thing",
-            &Frame {
-                instructions: vec![],
-            },
+    fn emit_slice_propagates_a_chain_failure_verbatim() {
+        let chain = TestChain::failing("no listener took the frame");
+        let outcome: Result<Frame, String> = futures::executor::block_on(emit_slice(
+            "ride-std::core::thing",
+            &Frame::default(),
             &chain,
         ));
-        match outcome {
-            Err(err) => {
-                assert_eq!(err.code, "unauthorized");
-                assert_eq!(err.message, "no token");
-            }
-            Ok(_) => panic!("an optional listener's refusal was read as no listener"),
-        }
+        assert_eq!(outcome.unwrap_err(), "no listener took the frame");
+    }
+
+    #[test]
+    fn emit_optional_slice_propagates_a_chain_failure_verbatim() {
+        let chain = TestChain::failing("the onion refused the frame");
+        let outcome: Result<Frame, String> = futures::executor::block_on(emit_optional_slice(
+            "ride-std::ext::thing",
+            &Frame::default(),
+            &chain,
+        ));
+        assert_eq!(outcome.unwrap_err(), "the onion refused the frame");
+    }
+
+    #[test]
+    fn emit_slice_needs_an_answer() {
+        let chain = TestChain::default();
+        let outcome: Result<Frame, String> = futures::executor::block_on(emit_slice(
+            "ride-std::core::thing",
+            &Frame::default(),
+            &chain,
+        ));
+        assert_eq!(
+            outcome.unwrap_err(),
+            "channel `ride-std::core::thing` wrote no response"
+        );
+    }
+
+    #[test]
+    fn an_optional_slice_falls_back_when_nobody_answered() {
+        let chain = TestChain::default();
+        let payload = Frame {
+            instructions: vec!["original".into()],
+        };
+        let outcome: Result<Frame, String> = futures::executor::block_on(emit_optional_slice(
+            "ride-std::ext::thing",
+            &payload,
+            &chain,
+        ));
+        assert_eq!(outcome.unwrap().instructions, vec!["original"]);
     }
 
     #[test]

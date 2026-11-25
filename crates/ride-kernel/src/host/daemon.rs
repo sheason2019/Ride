@@ -13,7 +13,6 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use super::{DEFAULT_PORT, RidePaths};
-use crate::wasm::BusError;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DaemonConfig {
@@ -99,30 +98,4 @@ pub enum DaemonError {
 
     #[error("wasm runtime error: {0}")]
     Wasm(String),
-}
-
-impl From<DaemonError> for BusError {
-    fn from(err: DaemonError) -> Self {
-        match err {
-            DaemonError::ConfigParse { path, message } => {
-                BusError::new("config_parse", message).with_detail(path.display().to_string())
-            }
-            DaemonError::Bind { addr, message } => {
-                BusError::new("daemon_bind", message).with_detail(addr.to_string())
-            }
-            DaemonError::AlreadyRunning(pid) => {
-                let message = format!(
-                    "ride daemon is already running{}; stop it first",
-                    pid.map(|pid| format!(" (pid {pid})")).unwrap_or_default()
-                );
-                let failure = BusError::new("daemon_running", message);
-                match pid {
-                    Some(pid) => failure.with_detail(pid.to_string()),
-                    None => failure,
-                }
-            }
-            DaemonError::Wasm(message) => BusError::new("daemon_wasm", message),
-            DaemonError::Io(source) => BusError::new("daemon_io", source.to_string()),
-        }
-    }
 }

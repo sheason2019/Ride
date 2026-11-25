@@ -3,7 +3,6 @@ package ride:mod-coding@0.1.0;
 /// The six local coding tools, mounted on both the kernel and the client side.
 /// They run where they are mounted: get/set env, host_fs and host_exec.
 world coding-guest {
-    import ride:kernel/types@0.1.0;
     import ride:std-protocol/types@0.1.0;
     import ride:std-protocol/ext@0.1.0;
     import ride:kernel/sys@0.1.0;

@@ -161,7 +161,9 @@ async fn start(name: &str, source: &SourceConfig) -> Result<BoxFuture<'static, (
         Some(reader),
     )
     .await
-    .map_err(|err| err.message)?;
+    .map_err(|err| match err {
+        process::SpawnError::Forbidden(message) | process::SpawnError::Failed(message) => message,
+    })?;
     let raw_events: BoxStream<'static, ProcessEvent> = Box::pin(async_stream::stream! {
         while let Some(event) = process_reader.next().await {
             yield event;

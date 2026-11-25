@@ -12,7 +12,7 @@ pub mod media;
 pub mod prompts;
 pub mod response;
 
-use crate::BusError;
+use crate::platform::wire::Failure;
 
 // The sync frames both ends of a conversation's link speak. View projections
 // belong to the client's native contract; the workspace only serves the data.
@@ -48,18 +48,18 @@ pub(crate) fn is_reopening() -> bool {
     REOPENING.load(std::sync::atomic::Ordering::Acquire)
 }
 
-fn daemon_state() -> Result<Arc<HostedDaemonState>, BusError> {
+fn daemon_state() -> Result<Arc<HostedDaemonState>, Failure> {
     STATE
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .clone()
-        .ok_or_else(|| BusError::new("unavailable", "workspace not opened").with_status(503))
+        .ok_or_else(|| Failure::new("unavailable", "workspace not opened").with_status(503))
 }
 
 /// The workspace the controlled extension APIs act on. Exposed to the host
 /// module so a zero-permission bundle can read config and agent state without
 /// ever opening a file or a document itself.
-pub(crate) fn workspace() -> Result<Arc<Ride>, BusError> {
+pub(crate) fn workspace() -> Result<Arc<Ride>, Failure> {
     Ok(Arc::clone(&daemon_state()?.workspace))
 }
 
@@ -69,14 +69,14 @@ pub(crate) fn workspace() -> Result<Arc<Ride>, BusError> {
 /// arrives through a `workspace-open` channel. The `connect_id` decides cold
 /// versus hot: a new process owns the runs the disk left busy, a replacement
 /// over a still-serving predecessor leaves them to it.
-pub async fn open_workspace() -> Result<(), BusError> {
+pub async fn open_workspace() -> Result<(), Failure> {
     let home = std::path::PathBuf::from(
         std::env::var("RIDE_HOME")
-            .map_err(|err| BusError::internal(format!("RIDE_HOME: {err}")))?,
+            .map_err(|err| Failure::new("internal", format!("RIDE_HOME: {err}")))?,
     );
     let bundle_host_dir = std::path::PathBuf::from(
         std::env::var("RIDE_BUNDLE_HOST_DIR")
-            .map_err(|err| BusError::internal(format!("RIDE_BUNDLE_HOST_DIR: {err}")))?,
+            .map_err(|err| Failure::new("internal", format!("RIDE_BUNDLE_HOST_DIR: {err}")))?,
     );
     let env = crate::ride::kernel::sys::env().await;
     let connect_id = env.connect_id.clone();
@@ -141,7 +141,7 @@ impl HttpResponse {
     }
 }
 
-async fn handle_http(req: HttpRequest) -> Result<HttpResponse, BusError> {
+async fn handle_http(req: HttpRequest) -> Result<HttpResponse, Failure> {
     if req.method == "POST"
         && let Some(task_id) = req.path.strip_prefix("/api/exec/")
     {
@@ -166,12 +166,9 @@ async fn handle_http(req: HttpRequest) -> Result<HttpResponse, BusError> {
             use ride_std_core::frame::call_channel;
             let ctx = Context::new();
             let answer: crate::ride::std_protocol::ext::MachineDeliverResponse =
-                call_channel::<_, _, crate::BusError>(
-                    "ride-std::machine::deliver-result",
-                    &request,
-                    &ctx,
-                )
-                .await?;
+                call_channel::<_, _>("ride-std::machine::deliver-result", &request, &ctx)
+                    .await
+                    .map_err(|err| Failure::new("rpc", err))?;
             if answer.accepted {
                 return Ok(HttpResponse::json(
                     200,
@@ -198,30 +195,30 @@ pub async fn serve_ws(
     _source: &str,
     value: &str,
     in_rx: UnboundedReceiver<String>,
-) -> Result<BoxStream<'static, String>, BusError> {
+) -> Result<BoxStream<'static, String>, Failure> {
     let state = daemon_state()?;
 
     let text_stream = match channel {
         "models" => agents::ws_models(state.workspace.clone()),
         "agents" => agents::ws_changes(state.workspace.clone())
             .await
-            .map_err(ServeError::into_ws_error)?,
+            .map_err(|err| err.failure())?,
         "agent-events" => {
             let parsed: serde_json::Value = serde_json::from_str(value)
-                .map_err(|err| BusError::new("bad_request", err.to_string()))?;
+                .map_err(|err| Failure::new("bad_request", err.to_string()))?;
             let id = parsed
                 .get("id")
                 .and_then(|v| v.as_str())
-                .ok_or_else(|| BusError::new("bad_request", "agent-events needs an id"))?;
+                .ok_or_else(|| Failure::new("bad_request", "agent-events needs an id"))?;
             let query = parsed
                 .get("query")
                 .and_then(|v| v.as_str())
                 .unwrap_or_default();
             prompts::ws_stream(state.workspace.clone(), id.to_string(), query, in_rx)
                 .await
-                .map_err(ServeError::into_ws_error)?
+                .map_err(|err| err.failure())?
         }
-        _ => return Err(BusError::not_found("not found")),
+        _ => return Err(Failure::new("not_found", "not found").with_status(404)),
     };
     Ok(text_stream)
 }
@@ -293,7 +290,7 @@ pub(crate) async fn retire() {
     for stream in held {
         let (channel, peer) = &stream.key;
         let goodbye = error_frame(
-            BusError::new(
+            Failure::new(
                 "stream_gone",
                 "the daemon module was replaced; subscribe again",
             )
@@ -310,7 +307,7 @@ async fn open_workspace_inner(
     home: std::path::PathBuf,
     bundle_host_dir: std::path::PathBuf,
     env: crate::ride::kernel::sys::SysEnv,
-) -> Result<(), BusError> {
+) -> Result<(), Failure> {
     ride_std_core::identity::set_host_identity(
         env.machine_code.clone(),
         env.os.clone(),
@@ -322,11 +319,15 @@ async fn open_workspace_inner(
     crate::platform::config::set_config_home(home.clone());
     // Read the config the disk holds: a missing file is a first boot and is
     // created with a default; a broken one refuses this instance's init.
-    let config = crate::platform::config::load_config().await?;
+    let config = crate::platform::config::load_config()
+        .await
+        .map_err(|err| Failure::new("internal", err.to_string()))?;
     let root = std::path::PathBuf::from(crate::platform::fs::BUNDLE_ROOT);
-    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&root).map_err(|e| Failure::new("internal", e.to_string()))?;
 
-    let workspace = Ride::open(&root, config).await.map_err(|e| e.to_string())?;
+    let workspace = Ride::open(&root, config)
+        .await
+        .map_err(|e| Failure::new("internal", e.to_string()))?;
 
     prompts::serve_inboxes(workspace.clone());
 
@@ -341,7 +342,8 @@ async fn open_workspace_inner(
             host_os: env.os.clone(),
             host_arch: env.arch.clone(),
         };
-        let frame = serde_json::to_vec(&request).map_err(|e| BusError::internal(e.to_string()))?;
+        let frame =
+            serde_json::to_vec(&request).map_err(|e| Failure::new("internal", e.to_string()))?;
         let ctx = Context::new();
         ctx.set_value("frame", frame.as_slice());
         if let Err(err) = ride_network_host::emit("ride-std::machine::init".to_string(), &ctx).await
@@ -702,13 +704,7 @@ impl PeerStream {
 }
 
 /// The refusal a stream that cannot open answers with, as a frame.
-fn error_frame(err: BusError) -> Result<String, serde_json::Error> {
-    let failure = crate::platform::wire::Failure {
-        code: err.code,
-        message: err.message,
-        status: err.status,
-        detail: err.detail,
-    };
+fn error_frame(failure: Failure) -> Result<String, serde_json::Error> {
     serde_json::to_string(&ride_std_conversation::SyncFrame::Error { failure })
 }
 

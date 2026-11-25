@@ -1,20 +1,31 @@
 use futures::future::BoxFuture;
 use futures::stream::{BoxStream, StreamExt};
-use ride_kernel::wasm::{Bus, BusError as KernelBusError, HostState, pipe_stream};
+use ride_kernel::KernelError;
+use ride_kernel::bindings::ride::kernel::process::SpawnError as KernelSpawnError;
+use ride_kernel::wasm::{Bus, HostState, pipe_stream};
 use std::any::Any;
-pub type Fut<T> = BoxFuture<'static, Result<T, KernelBusError>>;
+pub type Fut<T> = BoxFuture<'static, Result<T, ClientError>>;
 use wasmtime::component::{Accessor, Instance};
 wasmtime::component::bindgen!({
     path: ["../../ride-kernel/wit", "../wit/protocol.wit", "../wit/wasi/clocks.wit", "../ride-std-client/wit"],
     world: "ride:std-client/client-host@0.1.0",
     exports: { default: async },
     with: {
-        "ride:kernel/types@0.1.0": ride_kernel::bindings::ride::kernel::types,
         "ride:kernel/sys@0.1.0": ride_kernel::bindings::ride::kernel::sys,
     },
     additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],
 });
 pub use self::exports::ride::std_client::view::*;
+
+/// The host's stream setup can only fail while opening a guest stream; that
+/// failure is a transport failure from the client's point of view.
+fn spawn_error(err: KernelSpawnError) -> KernelError {
+    match err {
+        KernelSpawnError::Forbidden(message) | KernelSpawnError::Failed(message) => {
+            KernelError::Transport(message)
+        }
+    }
+}
 const API: &str = "ride:std-client/api@0.1.0";
 const SESSION: &str = "ride:std-client/session@0.1.0";
 fn api_guest(
@@ -39,43 +50,46 @@ fn session_guest(
             .and_then(|indices| indices.load(&mut access, instance).ok())
     })
 }
-fn call_typed<T>(result: wasmtime::Result<Result<T, KernelBusError>>) -> Result<T, KernelBusError> {
+fn call_typed<T>(result: wasmtime::Result<Result<T, ClientError>>) -> Result<T, ClientError> {
     match result {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(err)) => Err(err),
-        Err(err) => Err(KernelBusError::trapped("ride-std-client", err.to_string())),
+        Err(err) => Err(ClientError::from(KernelError::trapped(
+            "ride-std-client",
+            err.to_string(),
+        ))),
     }
 }
 macro_rules! typed_call {
     ($bus:expr, $iface:expr, $load:path, $t:ty, $method:ident($($arg:expr),*)) => {{
         let bus = $bus.clone();
         Box::pin(async move {
-            let outcome: Result<Result<$t, KernelBusError>, KernelBusError> = bus.run_instance(
+            let outcome: Result<Result<$t, ClientError>, KernelError> = bus.run_instance(
                 $iface,
                 Box::new(move |acc, instance| {
                     Box::pin(async move {
                         let g = $load(acc, instance)
-                            .ok_or_else(|| KernelBusError::not_found($iface))?;
+                            .ok_or_else(|| KernelError::not_found($iface))?;
                         let result = call_typed(g.$method(acc, $($arg),*).await);
                         Ok(Box::new(result) as Box<dyn Any + Send>)
                     })
                 }),
             )
             .await;
-            outcome.unwrap_or_else(Err)
+            outcome.unwrap_or_else(|err| Err(err.into()))
         }) as Fut<$t>
     }};
 }
 pub fn init(bus: &Bus, mode: InitMode, url: Option<String>) -> Fut<String> {
     typed_call!(bus, SESSION, session_guest, String, call_init(mode, url))
 }
-pub fn select(bus: &Bus, id: String) -> BoxFuture<'_, Result<(), KernelBusError>> {
+pub fn select(bus: &Bus, id: String) -> BoxFuture<'_, Result<(), ClientError>> {
     typed_call!(bus, SESSION, session_guest, (), call_select(id))
 }
-pub fn unselect(bus: &Bus) -> BoxFuture<'_, Result<(), KernelBusError>> {
+pub fn unselect(bus: &Bus) -> BoxFuture<'_, Result<(), ClientError>> {
     typed_call!(bus, SESSION, session_guest, (), call_unselect())
 }
-pub fn watch(bus: &Bus) -> Fut<BoxStream<'static, Result<WatchEvent, KernelBusError>>> {
+pub fn watch(bus: &Bus) -> Fut<BoxStream<'static, Result<WatchEvent, ClientError>>> {
     let bus = bus.clone();
     Box::pin(async move {
         bus.run_instance(
@@ -83,14 +97,16 @@ pub fn watch(bus: &Bus) -> Fut<BoxStream<'static, Result<WatchEvent, KernelBusEr
             Box::new(move |acc, instance| {
                 Box::pin(async move {
                     let guest = session_guest(acc, instance)
-                        .ok_or_else(|| KernelBusError::not_found(SESSION))?;
-                    let reader = call_typed(guest.call_watch(acc).await)?;
-                    let stream = pipe_stream(acc, reader)?;
+                        .ok_or_else(|| KernelError::not_found(SESSION))?;
+                    let reader = call_typed(guest.call_watch(acc).await)
+                        .map_err(|err| KernelError::Transport(err.message()))?;
+                    let stream = pipe_stream(acc, reader).map_err(spawn_error)?;
                     Ok(Box::new(stream) as Box<dyn Any + Send>)
                 })
             }),
         )
         .await
+        .map_err(ClientError::from)
     })
 }
 pub fn watch_row(bus: &Bus, agent_id: String, index: u64) -> Fut<BoxStream<'static, ()>> {
@@ -101,27 +117,32 @@ pub fn watch_row(bus: &Bus, agent_id: String, index: u64) -> Fut<BoxStream<'stat
             Box::new(move |acc, instance| {
                 Box::pin(async move {
                     let guest = session_guest(acc, instance)
-                        .ok_or_else(|| KernelBusError::not_found(SESSION))?;
-                    let reader = call_typed(guest.call_watch_row(acc, agent_id, index).await)?;
-                    let ticks = pipe_stream(acc, reader)?.map(|_| ()).boxed();
+                        .ok_or_else(|| KernelError::not_found(SESSION))?;
+                    let reader = call_typed(guest.call_watch_row(acc, agent_id, index).await)
+                        .map_err(|err| KernelError::Transport(err.message()))?;
+                    let ticks = pipe_stream(acc, reader)
+                        .map_err(spawn_error)?
+                        .map(|_| ())
+                        .boxed();
                     Ok(Box::new(ticks) as Box<dyn Any + Send>)
                 })
             }),
         )
         .await
+        .map_err(ClientError::from)
     })
 }
 pub fn send_chat(
     bus: &Bus,
     id: String,
     draft: MessageDraft,
-) -> BoxFuture<'_, Result<(), KernelBusError>> {
+) -> BoxFuture<'_, Result<(), ClientError>> {
     typed_call!(bus, API, api_guest, (), call_send_chat(id, draft))
 }
-pub fn interrupt(bus: &Bus, id: String) -> BoxFuture<'_, Result<(), KernelBusError>> {
+pub fn interrupt(bus: &Bus, id: String) -> BoxFuture<'_, Result<(), ClientError>> {
     typed_call!(bus, API, api_guest, (), call_interrupt(id))
 }
-pub fn compact(bus: &Bus, id: String) -> BoxFuture<'_, Result<(), KernelBusError>> {
+pub fn compact(bus: &Bus, id: String) -> BoxFuture<'_, Result<(), ClientError>> {
     typed_call!(bus, API, api_guest, (), call_compact(id))
 }
 pub fn withdraw(bus: &Bus, id: String) -> Fut<Option<MessageDraft>> {
@@ -136,7 +157,7 @@ pub fn prompt_at(bus: &Bus, id: String, index: u64) -> Fut<Option<PromptView>> {
         call_prompt_at(id, index)
     )
 }
-pub fn run_slash(bus: &Bus, id: String, line: String) -> BoxFuture<'_, Result<(), KernelBusError>> {
+pub fn run_slash(bus: &Bus, id: String, line: String) -> BoxFuture<'_, Result<(), ClientError>> {
     typed_call!(bus, API, api_guest, (), call_run_slash(id, line))
 }
 pub fn menu_matching(bus: &Bus, input: String) -> Fut<Vec<SlashCommand>> {
@@ -172,16 +193,13 @@ pub fn delete_agent(bus: &Bus, id: String) -> Fut<Vec<String>> {
 pub fn self_state(bus: &Bus, id: String) -> Fut<AgentSelf> {
     typed_call!(bus, API, api_guest, AgentSelf, call_self_state(id))
 }
-pub fn set_model(
-    bus: &Bus,
-    assignment: ModelAssignment,
-) -> BoxFuture<'_, Result<(), KernelBusError>> {
+pub fn set_model(bus: &Bus, assignment: ModelAssignment) -> BoxFuture<'_, Result<(), ClientError>> {
     typed_call!(bus, API, api_guest, (), call_set_model(assignment))
 }
 pub fn set_effort(
     bus: &Bus,
     assignment: EffortAssignment,
-) -> BoxFuture<'_, Result<(), KernelBusError>> {
+) -> BoxFuture<'_, Result<(), ClientError>> {
     typed_call!(bus, API, api_guest, (), call_set_effort(assignment))
 }
 pub fn export_bundle(bus: &Bus, id: String) -> Fut<Vec<u8>> {

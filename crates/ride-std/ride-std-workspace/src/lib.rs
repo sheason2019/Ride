@@ -40,13 +40,9 @@ wit_bindgen::generate!({
     ],
 });
 
-pub use ride::kernel::types::BusError;
-
-// What every module of the split has to bind for itself — its own `BusError`,
-// its view names, and the chain its context is — is one call, so a module
-// cannot spell a frame its siblings read as something else.
-ride_std_core::impl_module_bindings!(
-    BusError,
+// The chain this crate's generated context is. Failures travel on `emit`'s
+// `Result<_, String>`, so there is no error type to bind beside it.
+ride_std_core::impl_frame_chain!(
     crate::ride::kernel::ride_network_host::Context,
     crate::ride::kernel::ride_network_host::emit
 );

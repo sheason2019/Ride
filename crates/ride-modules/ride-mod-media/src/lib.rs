@@ -9,8 +9,7 @@ use crate::ride::std_protocol::ext::{
 };
 use crate::ride::std_protocol::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
 use ride_std_core::channels::{
-    CORE_EXT_CONFIG, EXT_CONFIG_VALIDATE, EXT_HTTP, EXT_INSTRUCTION, EXT_TOOL_CATALOG,
-    EXT_TOOL_EXECUTE,
+    EXT_CONFIG_VALIDATE, EXT_HTTP, EXT_INSTRUCTION, EXT_TOOL_CATALOG, EXT_TOOL_EXECUTE,
 };
 use ride_std_core::frame::unwind_chain;
 use schemars::JsonSchema;
@@ -26,9 +25,6 @@ wit_bindgen::generate!({
     additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],
 });
 
-pub use crate::ride::kernel::types::BusError;
-ride_std_core::impl_bus_error!(BusError);
-ride_std_core::impl_refusal!(BusError);
 ride_std_core::impl_frame_chain!(
     crate::ride::kernel::ride_network_host::Context,
     crate::ride::kernel::ride_network_host::emit
@@ -127,18 +123,14 @@ fn spec(
 }
 
 async fn config(request: ExtConfigRequest) -> Result<ExtConfigResponse, String> {
-    use crate::ride::kernel::ride_network_host::{self, Context};
-    let ctx = Context::new();
-    let frame = serde_json::to_vec(&request).map_err(|err| err.to_string())?;
-    ctx.set_value("frame", frame.as_slice());
-    ride_network_host::emit(CORE_EXT_CONFIG.to_string(), &ctx).await?;
-    if let Some(err) = ctx.get_value("error") {
-        return Err(String::from_utf8_lossy(&err).into_owned());
-    }
-    match ctx.get_value("response") {
-        Some(raw) => serde_json::from_slice(&raw).map_err(|err| err.to_string()),
-        None => Ok(ExtConfigResponse { value_json: None }),
-    }
+    let chain = crate::ride::kernel::ride_network_host::Context::new();
+    ride_std_core::frame::emit_optional_as::<_, ExtConfigResponse>(
+        ride_std_core::channels::CORE_EXT_CONFIG,
+        &request,
+        ExtConfigResponse { value_json: None },
+        &chain,
+    )
+    .await
 }
 
 async fn catalog(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
@@ -192,9 +184,7 @@ async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
             frame.handled = true;
         }
     }
-    let bytes = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;
-    ctx.set_value("response", bytes.as_slice());
-    Ok(())
+    ride_std_core::frame::write_response(ctx, &frame)
 }
 
 async fn run_media(agent_id: &str, input: MediaInput) -> Result<String, String> {
@@ -242,9 +232,6 @@ async fn core_op(request: AgentOpsRequest) -> Result<Value, String> {
     let frame = serde_json::to_vec(&request).map_err(|err| err.to_string())?;
     ctx.set_value("frame", frame.as_slice());
     ride_network_host::emit(ride_std_core::channels::CORE_AGENT_OPS.to_string(), &ctx).await?;
-    if let Some(err) = ctx.get_value("error") {
-        return Err(String::from_utf8_lossy(&err).into_owned());
-    }
     match ctx.get_value("response") {
         Some(raw) => {
             let answer: AgentOpsResponse =

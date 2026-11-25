@@ -2,7 +2,6 @@
 //! to perform. Every one goes through the workspace that owns the files and
 //! the documents; the bundle never opens either itself.
 
-use crate::BusError;
 use crate::ride::kernel::ride_network_host::Context;
 use crate::ride::std_protocol::ext::{
     AgentOpsRequest, AgentOpsResponse, AgentProfileSetOp, CreateSubAgentOp, MediaStoreOp,
@@ -35,15 +34,15 @@ use std::sync::Arc;
 
 use crate::workspace::Ride;
 
-fn fail(err: impl std::fmt::Display) -> BusError {
-    BusError::internal(err.to_string())
+fn fail(err: impl std::fmt::Display) -> String {
+    err.to_string()
 }
 
 /// The fixed operation set, each answered from the one workspace that owns
 /// the agent rows and their conversations.
-pub async fn agent_ops(request: Vec<u8>) -> Result<Vec<u8>, BusError> {
-    call_as::<AgentOpsRequest, AgentOpsResponse, _, _, BusError>(request, |request| async move {
-        let workspace = crate::server::workspace()?;
+pub async fn agent_ops(request: Vec<u8>) -> Result<Vec<u8>, String> {
+    call_as::<AgentOpsRequest, AgentOpsResponse, _, _>(request, |request| async move {
+        let workspace = crate::server::workspace().map_err(|err| err.message)?;
         let value = match request {
             AgentOpsRequest::MediaRoot(_)
             | AgentOpsRequest::MediaStore(_)
@@ -66,10 +65,7 @@ pub async fn agent_ops(request: Vec<u8>) -> Result<Vec<u8>, BusError> {
     .await
 }
 
-async fn profile(
-    workspace: &Arc<Ride>,
-    request: AgentOpsRequest,
-) -> Result<Option<Value>, BusError> {
+async fn profile(workspace: &Arc<Ride>, request: AgentOpsRequest) -> Result<Option<Value>, String> {
     match request {
         AgentOpsRequest::MediaRoot(agent_id) => {
             let owner = workspace.media_owner(&agent_id).await.map_err(fail)?;
@@ -84,7 +80,7 @@ async fn profile(
             let relative =
                 relative.unwrap_or_else(|| ride_std_conversation::media::content_path(&bytes));
             if !ride_std_conversation::media::is_safe_relative(&relative) {
-                return Err(BusError::new("invalid_request", "unsafe media path"));
+                return Err("unsafe media path".to_string());
             }
             let owner = workspace.media_owner(&agent_id).await.map_err(fail)?;
             workspace
@@ -100,7 +96,7 @@ async fn profile(
                 .read(&home.join(AGENT))
                 .await
                 .map_err(fail)?
-                .ok_or_else(|| BusError::new("not_found", "agent not found"))?;
+                .ok_or_else(|| "agent not found".to_string())?;
             let top = {
                 let mut id = agent_id.clone();
                 let mut seen = std::collections::HashSet::new();
@@ -143,18 +139,12 @@ async fn profile(
                         .media_read(&owner, relative)
                         .await
                         .map_err(|err| {
-                            BusError::new(
-                                "not_found",
-                                format!("avatar asset `{relative}` is not readable: {err}"),
-                            )
+                            format!("avatar asset `{relative}` is not readable: {err}").to_string()
                         })?;
                     handle
                 } else {
                     let (media_type, bytes) = data_url(&handle).ok_or_else(|| {
-                        BusError::new(
-                            "invalid_request",
-                            "avatar must be a data URL or an `asset:<path>` handle",
-                        )
+                        "avatar must be a data URL or an `asset:<path>` handle".to_string()
                     })?;
                     let ext = match media_type {
                         "image/png" => "png",
@@ -162,10 +152,9 @@ async fn profile(
                         "image/webp" => "webp",
                         "image/gif" => "gif",
                         _ => {
-                            return Err(BusError::new(
-                                "invalid_request",
-                                format!("unsupported avatar media type `{media_type}`"),
-                            ));
+                            return Err(
+                                format!("unsupported avatar media type `{media_type}`").to_string()
+                            );
                         }
                     };
                     let relative = format!("avatars/{}.{ext}", uuid::Uuid::new_v4());
@@ -187,10 +176,7 @@ async fn profile(
                     .media_read(&owner, relative)
                     .await
                     .map_err(|err| {
-                        BusError::new(
-                            "not_found",
-                            format!("avatar asset `{relative}` is not readable: {err}"),
-                        )
+                        format!("avatar asset `{relative}` is not readable: {err}").to_string()
                     })?;
             }
             write_profile(workspace, agent_id, profile).await
@@ -203,7 +189,7 @@ async fn write_profile(
     workspace: &Arc<Ride>,
     agent_id: String,
     profile: Value,
-) -> Result<Option<Value>, BusError> {
+) -> Result<Option<Value>, String> {
     let home = workspace.agent_home(&agent_id).await.map_err(fail)?;
     workspace
         .store
@@ -225,10 +211,7 @@ async fn write_profile(
     Ok(None)
 }
 
-async fn agents(
-    workspace: &Arc<Ride>,
-    request: AgentOpsRequest,
-) -> Result<Option<Value>, BusError> {
+async fn agents(workspace: &Arc<Ride>, request: AgentOpsRequest) -> Result<Option<Value>, String> {
     match request {
         AgentOpsRequest::CreateSubAgent(CreateSubAgentOp {
             parent_id,
@@ -309,10 +292,7 @@ async fn agents(
     }
 }
 
-async fn history(
-    workspace: &Arc<Ride>,
-    request: AgentOpsRequest,
-) -> Result<Option<Value>, BusError> {
+async fn history(workspace: &Arc<Ride>, request: AgentOpsRequest) -> Result<Option<Value>, String> {
     match request {
         AgentOpsRequest::ReadHistoryPage(ReadHistoryPageOp {
             agent_id,
@@ -323,13 +303,13 @@ async fn history(
             let history = agent.history();
             // The same cursor the `audit` tool uses: a record id, not an
             // index. A malformed id refuses instead of silently starting over.
-            let cursor =
-                match before {
-                    Some(id) => Some(id.parse().map_err(|_| {
-                        BusError::new("invalid_request", "before must be a record id")
-                    })?),
-                    None => None,
-                };
+            let cursor = match before {
+                Some(id) => Some(
+                    id.parse()
+                        .map_err(|_| "before must be a record id".to_string())?,
+                ),
+                None => None,
+            };
             let page = history
                 .page(cursor, limit)
                 .await
@@ -348,14 +328,12 @@ async fn history(
         }
         AgentOpsRequest::ReadRecord(ReadRecordOp { agent_id, id }) => {
             let agent = workspace.agent(&agent_id).await.map_err(fail)?;
-            let uuid = id
-                .parse()
-                .map_err(|_| BusError::new("invalid_request", "bad id"))?;
+            let uuid = id.parse().map_err(|_| "bad id".to_string())?;
             let record = agent
                 .history()
                 .record_by_id(uuid)
                 .map(|record| ride_std_conversation::prompt::entry(&record))
-                .ok_or_else(|| BusError::new("not_found", "record not found"))?;
+                .ok_or_else(|| "record not found".to_string())?;
             Ok(Some(serde_json::to_value(record).map_err(fail)?))
         }
         AgentOpsRequest::SearchHistory(SearchHistoryOp {
@@ -389,7 +367,7 @@ async fn history(
 async fn post_and_watch(
     workspace: &Arc<Ride>,
     request: AgentOpsRequest,
-) -> Result<Option<Value>, BusError> {
+) -> Result<Option<Value>, String> {
     match request {
         AgentOpsRequest::PostToAgent(PostToAgentOp {
             agent_id,
@@ -413,7 +391,7 @@ async fn post_and_watch(
                 )
                 .await
                 .map_err(fail)?
-                .ok_or_else(|| BusError::new("invalid_request", "turn refused by ingest policy"))?
+                .ok_or_else(|| "turn refused by ingest policy".to_string())?
             };
             let item = InboxItem::Prompt(content);
             let id = if notification {

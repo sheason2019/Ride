@@ -5,8 +5,8 @@
 
 use super::{ActiveOnionHop, HostState, WasmRuntime};
 use crate::wasm::{
-    BundleContext, BundlePermissions, Bus, BusError, BusModule, InstanceTask, ListenerInvocation,
-    ModuleManifest, NETWORK_LISTENER_IFACE, NetworkContext,
+    BundleContext, BundlePermissions, Bus, BusModule, InstanceTask, KernelError,
+    ListenerInvocation, ModuleManifest, NETWORK_LISTENER_IFACE, NetworkContext,
 };
 use futures::future::BoxFuture;
 use std::sync::Arc;
@@ -33,7 +33,7 @@ enum WasmCommand {
     },
     WithInstance {
         task: InstanceTask,
-        reply: tokio::sync::oneshot::Sender<Result<Box<dyn std::any::Any + Send>, BusError>>,
+        reply: tokio::sync::oneshot::Sender<Result<Box<dyn std::any::Any + Send>, KernelError>>,
     },
 }
 
@@ -181,7 +181,7 @@ impl WasmModule {
                                 WasmCommand::Shutdown => break,
                                 WasmCommand::WithInstance { reply, .. } => {
                                     let _ = reply
-                                        .send(Err(BusError::trapped(&module_name, err.clone())));
+                                        .send(Err(KernelError::trapped(&module_name, err.clone())));
                                 }
                                 WasmCommand::InvokeListener { reply, .. } => {
                                     let _ = reply.send(Err(err.clone()));
@@ -279,7 +279,7 @@ impl WasmModule {
         let out = rx
             .await
             .map_err(|_| "wasm hook call cancelled".to_string())?
-            .map_err(|err| err.message)?;
+            .map_err(|err| err.reason())?;
         out.downcast::<()>()
             .map(|_| ())
             .map_err(|_| "lifecycle hook result type mismatch".to_string())
@@ -319,7 +319,7 @@ async fn invoke_exported_listener(
     let mut results = vec![Val::Result(Ok(None))];
     let call = accessor
         .with(|mut store| func.start_call_concurrent(&mut store, &params, &mut results))
-        .map_err(|err| BusError::trapped(module_name, err.to_string()).message)?;
+        .map_err(|err| KernelError::trapped(module_name, err.to_string()).reason())?;
     let group = call.group();
     let hops = accessor.with(|mut access| access.get().onion_hops.clone());
     hops.lock().unwrap_or_else(|e| e.into_inner()).insert(
@@ -332,7 +332,7 @@ async fn invoke_exported_listener(
     hops.lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(&group);
-    finished.map_err(|err| BusError::trapped(module_name, err.to_string()).message)?;
+    finished.map_err(|err| KernelError::trapped(module_name, err.to_string()).reason())?;
     match results.into_iter().next() {
         Some(Val::Result(Ok(_))) => Ok(()),
         Some(Val::Result(Err(Some(err)))) => match *err {
@@ -354,26 +354,26 @@ async fn invoke_lifecycle_hook(
     instance: &Instance,
     index: ComponentExportIndex,
     module_name: &str,
-) -> Result<(), BusError> {
+) -> Result<(), KernelError> {
     let func = accessor
         .with(|mut store| instance.get_func(&mut store, index))
-        .ok_or_else(|| BusError::internal("lifecycle hook is not callable"))?;
+        .ok_or_else(|| KernelError::internal("lifecycle hook is not callable"))?;
     let mut results = vec![Val::Result(Ok(None))];
     let call = accessor
         .with(|mut store| func.start_call_concurrent(&mut store, &[], &mut results))
-        .map_err(|err| BusError::trapped(module_name, err.to_string()))?;
+        .map_err(|err| KernelError::trapped(module_name, err.to_string()))?;
     func.finish_call_concurrent(accessor, call)
         .await
-        .map_err(|err| BusError::trapped(module_name, err.to_string()))?;
+        .map_err(|err| KernelError::trapped(module_name, err.to_string()))?;
     match results.into_iter().next() {
         Some(Val::Result(Ok(_))) => Ok(()),
         Some(Val::Result(Err(Some(err)))) => match *err {
-            Val::String(message) => Err(BusError::internal(message)),
-            other => Err(BusError::internal(format!(
+            Val::String(message) => Err(KernelError::internal(message)),
+            other => Err(KernelError::internal(format!(
                 "lifecycle hook returned a non-string error: {other:?}"
             ))),
         },
-        _ => Err(BusError::internal("lifecycle hook returned no result")),
+        _ => Err(KernelError::internal("lifecycle hook returned no result")),
     }
 }
 
@@ -428,10 +428,10 @@ impl BusModule for WasmModule {
         &self,
         bus: &Bus,
         task: InstanceTask,
-    ) -> BoxFuture<'_, Result<Box<dyn std::any::Any + Send>, BusError>> {
+    ) -> BoxFuture<'_, Result<Box<dyn std::any::Any + Send>, KernelError>> {
         let sender = self
             .sender(bus)
-            .map_err(|err| BusError::new("module_stopped", err));
+            .map_err(|err| KernelError::Stopped(err.to_string()));
         let call = ActiveCall::enter(self);
         Box::pin(async move {
             let _call = call;
@@ -439,9 +439,9 @@ impl BusModule for WasmModule {
             let (reply, rx) = tokio::sync::oneshot::channel();
             sender
                 .send(WasmCommand::WithInstance { task, reply })
-                .map_err(|_| BusError::new("module_stopped", "wasm module actor stopped"))?;
+                .map_err(|_| KernelError::Stopped("wasm module actor stopped".to_string()))?;
             rx.await.map_err(|_| {
-                BusError::new("module_cancelled", "wasm module instance call cancelled")
+                KernelError::Cancelled("wasm module instance call cancelled".to_string())
             })?
         })
     }

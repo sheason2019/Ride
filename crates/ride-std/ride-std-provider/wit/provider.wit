@@ -4,7 +4,6 @@ package ride:std-provider@0.1.0;
 /// client, as its own wasm component. It listens for stream requests and
 /// onion terminations, and pushes provider deltas back onto the bus.
 world provider-guest {
-    import ride:kernel/types@0.1.0;
     import ride:std-protocol/types@0.1.0;
     import ride:std-protocol/provider@0.1.0;
     import ride:kernel/ride-network-host@0.1.0;

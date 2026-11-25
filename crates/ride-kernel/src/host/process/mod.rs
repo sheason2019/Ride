@@ -12,7 +12,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 
-use crate::BusError;
+use crate::KernelError;
 
 #[cfg(test)]
 mod tests;
@@ -103,7 +103,7 @@ where
 pub fn spawn_process<S>(
     req: crate::wasm::process::SpawnRequest,
     stdin: Option<S>,
-) -> Result<BoxStream<'static, Result<crate::wasm::process::ProcessEvent, BusError>>, BusError>
+) -> Result<BoxStream<'static, Result<crate::wasm::process::ProcessEvent, KernelError>>, KernelError>
 where
     S: futures::Stream<Item = String> + Unpin + Send + 'static,
 {
@@ -128,11 +128,11 @@ where
         .kill_on_drop(true);
     let mut child = cmd
         .spawn()
-        .map_err(|err| BusError::internal(format!("spawn `{}`: {err}", req.command)))?;
+        .map_err(|err| KernelError::internal(format!("spawn `{}`: {err}", req.command)))?;
     let stdin_task = match stdin {
         Some(stream) => {
             let stdin = child.stdin.take().ok_or_else(|| {
-                BusError::internal(format!("process `{}` has no stdin", req.command))
+                KernelError::internal(format!("process `{}` has no stdin", req.command))
             })?;
             Some(pump_stdin(stdin, stream))
         }

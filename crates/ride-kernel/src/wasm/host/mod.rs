@@ -19,7 +19,6 @@ mod sys_env;
 
 pub use actor::WasmModule;
 pub use actor::wasm_executor;
-use bindings::ride::kernel::types::BusError as TypedBusError;
 use bindings::ride::kernel::{process, sys};
 pub use runtime::WasmRuntime;
 use std::pin::Pin;
@@ -327,7 +326,6 @@ impl HostState {
     }
 }
 
-impl bindings::ride::kernel::types::Host for HostState {}
 impl bindings::ride::kernel::sys::Host for HostState {}
 impl bindings::ride::kernel::process::Host for HostState {}
 impl bindings::ride::kernel::ride_network_host::Host for HostState {}
@@ -382,7 +380,7 @@ impl<T: 'static> bindings::ride::kernel::ride_network_host::HostContextWithStore
         let step = bus
             .network
             .cursor(hop.chain_id)
-            .map_err(|err| err.message)?;
+            .map_err(|err| err.reason())?;
         bus.run_network(hop.chain_id, step).await
     }
 }
@@ -392,7 +390,7 @@ impl<T: 'static> bindings::ride::kernel::process::HostWithStore<T> for HasSelf<H
         accessor: &Accessor<T, Self>,
         req: process::SpawnRequest,
         stdin: Option<StreamReader<String>>,
-    ) -> Result<StreamReader<process::ProcessEvent>, TypedBusError> {
+    ) -> Result<StreamReader<process::ProcessEvent>, process::SpawnError> {
         let allowed = accessor.with(|mut access| {
             access
                 .get()
@@ -400,12 +398,9 @@ impl<T: 'static> bindings::ride::kernel::process::HostWithStore<T> for HasSelf<H
                 .allows(DangerousPermission::HostExec)
         });
         if !allowed {
-            return Err(TypedBusError {
-                code: "forbidden".into(),
-                message: "bundle lacks dangerous permission `host_exec`".into(),
-                status: Some(403),
-                detail: None,
-            });
+            return Err(process::SpawnError::Forbidden(
+                "bundle lacks dangerous permission `host_exec`".into(),
+            ));
         }
         let stdin = match stdin {
             None => None,
@@ -453,7 +448,7 @@ impl<T: 'static + Send> bindings::ride::kernel::ride_network_host::HostWithStore
                 // seen it.
                 let steps = match bus.network_steps(&channel, true) {
                     Ok(steps) => steps,
-                    Err(err) => return Err(err.message),
+                    Err(err) => return Err(err.reason()),
                 };
                 for module in steps {
                     let invocation = ListenerInvocation {

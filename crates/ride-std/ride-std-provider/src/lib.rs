@@ -39,10 +39,7 @@ wit_bindgen::generate!({
     ],
 });
 
-pub use ride::kernel::types::BusError;
-
 // The provider's context speaks the shared frame protocol.
-ride_std_core::impl_bus_error!(BusError);
 ride_std_core::impl_frame_chain!(
     crate::ride::kernel::ride_network_host::Context,
     crate::ride::kernel::ride_network_host::emit

@@ -37,6 +37,8 @@ pub mod view {
         }
     }
 }
+use bindings::ApiError as ViewApiError;
+pub use bindings::{ClientError, ExternalError};
 use futures::stream::{BoxStream, StreamExt};
 pub use replica::{ConversationMove, PromptLoad, ReplicaHandle};
 use ride_kernel::auth::ClientCredential;
@@ -44,11 +46,88 @@ use ride_kernel::bundle::channel::BundleChannel;
 use ride_kernel::bundle::{BundleReport, BundleView};
 use ride_kernel::host::{DEFAULT_PORT, Daemon, RidePaths, boot_client_orchestrator, local_url};
 use ride_kernel::wasm::wasm_executor;
-use ride_kernel::{Bus, BusError, Orchestrator};
+use ride_kernel::{Bus, KernelError, Orchestrator};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use tokio::sync::{mpsc, watch};
+
+impl ClientError {
+    /// The HTTP status a screen should show, derived from the variant the WIT
+    /// contract chose. `Other` keeps whatever status its third-party producer
+    /// sent rather than inventing one.
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            ClientError::Unauthorized(_) => Some(401),
+            ClientError::Api(err) => Some(err.status),
+            ClientError::InvalidRequest(_)
+            | ClientError::AgentNameTaken(_)
+            | ClientError::UnknownModel(_)
+            | ClientError::NoModel(_)
+            | ClientError::UnknownRecord(_)
+            | ClientError::UnknownCommand(_)
+            | ClientError::Usage(_) => Some(400),
+            ClientError::AgentBusy(_) => Some(409),
+            ClientError::UnknownAgent(_) | ClientError::UnknownAsset(_) => Some(404),
+            ClientError::Other(err) => err.status,
+            _ => None,
+        }
+    }
+
+    pub fn is_unauthorized(&self) -> bool {
+        matches!(self, ClientError::Unauthorized(_))
+    }
+
+    /// The message alone, for callers that only report text.
+    pub fn message(&self) -> String {
+        match self {
+            ClientError::Unauthorized(message)
+            | ClientError::Transport(message)
+            | ClientError::Stream(message)
+            | ClientError::Credential(message)
+            | ClientError::InvalidUrl(message)
+            | ClientError::InvalidRequest(message)
+            | ClientError::AgentBusy(message)
+            | ClientError::UnknownAgent(message)
+            | ClientError::UnknownAsset(message)
+            | ClientError::AgentNameTaken(message)
+            | ClientError::UnknownModel(message)
+            | ClientError::NoModel(message)
+            | ClientError::UnknownRecord(message)
+            | ClientError::UnknownCommand(message)
+            | ClientError::Usage(message)
+            | ClientError::Closed(message)
+            | ClientError::Uninitialized(message) => message.clone(),
+            ClientError::Api(err) => err.message.clone(),
+            ClientError::Other(err) => err.message.clone(),
+        }
+    }
+}
+
+/// A native kernel failure is a client failure at the WIT boundary. Known
+/// variants map to the client's typed vocabulary; everything else keeps its
+/// code, status and detail in `Other` so nothing is silently dropped.
+impl From<KernelError> for ClientError {
+    fn from(err: KernelError) -> Self {
+        if err.is_unauthorized() {
+            return ClientError::Unauthorized(err.reason());
+        }
+        match &err {
+            KernelError::Http { status, .. } => ClientError::Api(ViewApiError {
+                status: *status,
+                message: err.reason(),
+            }),
+            KernelError::Invalid(_) => ClientError::InvalidRequest(err.reason()),
+            _ => ClientError::Other(ExternalError {
+                code: err.code().into(),
+                message: err.reason(),
+                status: err.status(),
+                detail: err.detail().map(str::to_string),
+            }),
+        }
+    }
+}
+
 pub type DaemonClient = Client;
 pub type KernelClient = Client;
 pub(crate) fn block_on_here<F: std::future::Future>(future: F) -> F::Output {
@@ -103,7 +182,7 @@ struct ClientInner {
     sandbox_dir: PathBuf,
     agents: watch::Receiver<Option<Vec<view::AgentView>>>,
     models: watch::Receiver<Option<Vec<view::ModelView>>>,
-    errors: watch::Receiver<Option<BusError>>,
+    errors: watch::Receiver<Option<ClientError>>,
     history: watch::Receiver<Option<ReplicaHandle>>,
     prompt_caches: replica::PromptCaches,
     prompt_ready: watch::Sender<u64>,
@@ -270,7 +349,7 @@ impl Client {
     pub fn models(&self) -> watch::Receiver<Option<Vec<view::ModelView>>> {
         self.inner.models.clone()
     }
-    pub fn errors(&self) -> watch::Receiver<Option<BusError>> {
+    pub fn errors(&self) -> watch::Receiver<Option<ClientError>> {
         self.inner.errors.clone()
     }
     pub fn history(&self) -> watch::Receiver<Option<ReplicaHandle>> {
@@ -349,7 +428,7 @@ impl Client {
         effort: Option<&str>,
         text: &str,
         media: &[PathBuf],
-    ) -> Result<view::AgentView, BusError> {
+    ) -> Result<view::AgentView, ClientError> {
         let draft = view::MessageDraft {
             text: text.to_string(),
             media: media
@@ -374,7 +453,7 @@ impl Client {
         name: &str,
         model: Option<&str>,
         effort: Option<&str>,
-    ) -> Result<view::AgentView, BusError> {
+    ) -> Result<view::AgentView, ClientError> {
         bindings::create_agent(
             self.bus(),
             view::CreateAgentRequest {
@@ -385,13 +464,13 @@ impl Client {
         )
         .await
     }
-    pub async fn get_agent(&self, id: &str) -> Result<view::AgentView, BusError> {
+    pub async fn get_agent(&self, id: &str) -> Result<view::AgentView, ClientError> {
         bindings::get_agent(self.bus(), id.to_string()).await
     }
-    pub async fn delete_agent(&self, id: &str) -> Result<Vec<String>, BusError> {
+    pub async fn delete_agent(&self, id: &str) -> Result<Vec<String>, ClientError> {
         bindings::delete_agent(self.bus(), id.to_string()).await
     }
-    pub async fn agent_self(&self, id: &str) -> Result<String, BusError> {
+    pub async fn agent_self(&self, id: &str) -> Result<String, ClientError> {
         Ok(
             serde_json::to_string(&bindings::self_state(self.bus(), id.to_string()).await?)
                 .unwrap_or_default(),
@@ -402,7 +481,7 @@ impl Client {
         agent_id: &str,
         text: &str,
         media: &[PathBuf],
-    ) -> Result<(), BusError> {
+    ) -> Result<(), ClientError> {
         let mut urls = Vec::new();
         for file in media {
             let name = file.to_string_lossy();
@@ -439,19 +518,22 @@ impl Client {
         }
         Ok(())
     }
-    pub async fn run_slash(&self, agent_id: &str, line: &str) -> Result<(), BusError> {
+    pub async fn run_slash(&self, agent_id: &str, line: &str) -> Result<(), ClientError> {
         bindings::run_slash(self.bus(), agent_id.to_string(), line.to_string()).await
     }
-    pub async fn interrupt(&self, agent_id: &str) -> Result<(), BusError> {
+    pub async fn interrupt(&self, agent_id: &str) -> Result<(), ClientError> {
         bindings::interrupt(self.bus(), agent_id.to_string()).await
     }
-    pub async fn compact(&self, agent_id: &str) -> Result<(), BusError> {
+    pub async fn compact(&self, agent_id: &str) -> Result<(), ClientError> {
         bindings::compact(self.bus(), agent_id.to_string()).await
     }
-    pub async fn withdraw(&self, agent_id: &str) -> Result<Option<view::MessageDraft>, BusError> {
+    pub async fn withdraw(
+        &self,
+        agent_id: &str,
+    ) -> Result<Option<view::MessageDraft>, ClientError> {
         bindings::withdraw(self.bus(), agent_id.to_string()).await
     }
-    pub async fn set_model(&self, agent_id: &str, model: &str) -> Result<(), BusError> {
+    pub async fn set_model(&self, agent_id: &str, model: &str) -> Result<(), ClientError> {
         bindings::set_model(
             self.bus(),
             view::ModelAssignment {
@@ -461,7 +543,11 @@ impl Client {
         )
         .await
     }
-    pub async fn set_effort(&self, agent_id: &str, effort: Option<&str>) -> Result<(), BusError> {
+    pub async fn set_effort(
+        &self,
+        agent_id: &str,
+        effort: Option<&str>,
+    ) -> Result<(), ClientError> {
         bindings::set_effort(
             self.bus(),
             view::EffortAssignment {
@@ -471,25 +557,28 @@ impl Client {
         )
         .await
     }
-    pub async fn get_config(&self) -> Result<String, BusError> {
+    pub async fn get_config(&self) -> Result<String, ClientError> {
         bindings::get_config(self.bus()).await
     }
-    pub async fn save_config(&self, patch_json: &str) -> Result<Vec<view::ModelView>, BusError> {
+    pub async fn save_config(&self, patch_json: &str) -> Result<Vec<view::ModelView>, ClientError> {
         bindings::save_config(self.bus(), patch_json.to_string()).await
     }
-    pub async fn export_settings(&self) -> Result<String, BusError> {
+    pub async fn export_settings(&self) -> Result<String, ClientError> {
         bindings::export_settings(self.bus()).await
     }
-    pub async fn import_settings(&self, raw_json: &str) -> Result<Vec<view::ModelView>, BusError> {
+    pub async fn import_settings(
+        &self,
+        raw_json: &str,
+    ) -> Result<Vec<view::ModelView>, ClientError> {
         bindings::import_settings(self.bus(), raw_json.to_string()).await
     }
-    pub async fn reload_config(&self) -> Result<view::ReloadOutcome, BusError> {
+    pub async fn reload_config(&self) -> Result<view::ReloadOutcome, ClientError> {
         bindings::reload_config(self.bus()).await
     }
-    pub async fn export_agent(&self, id: &str) -> Result<Vec<u8>, BusError> {
+    pub async fn export_agent(&self, id: &str) -> Result<Vec<u8>, ClientError> {
         bindings::export_bundle(self.bus(), id.to_string()).await
     }
-    pub async fn import_bundle(&self, bytes: Vec<u8>) -> Result<String, BusError> {
+    pub async fn import_bundle(&self, bytes: Vec<u8>) -> Result<String, ClientError> {
         Ok(
             serde_json::to_string(&bindings::import_bundle(self.bus(), bytes).await?)
                 .unwrap_or_default(),
@@ -503,31 +592,44 @@ impl Client {
     pub fn bundles_stream(&self) -> watch::Receiver<Option<Vec<BundleView>>> {
         self.bundle_channel().watch()
     }
-    pub async fn version(&self) -> Result<Value, BusError> {
-        self.bundle_channel().version().await
+    pub async fn version(&self) -> Result<Value, ClientError> {
+        self.bundle_channel()
+            .version()
+            .await
+            .map_err(ClientError::from)
     }
-    pub async fn bundles(&self) -> Result<Vec<BundleView>, BusError> {
-        self.bundle_channel().list().await
+    pub async fn bundles(&self) -> Result<Vec<BundleView>, ClientError> {
+        self.bundle_channel()
+            .list()
+            .await
+            .map_err(ClientError::from)
     }
     pub async fn bundles_install(
         &self,
         zip: Vec<u8>,
         approve: &[String],
-    ) -> Result<BundleReport, BusError> {
-        self.bundle_channel().install(zip, approve).await
+    ) -> Result<BundleReport, ClientError> {
+        self.bundle_channel()
+            .install(zip, approve)
+            .await
+            .map_err(ClientError::from)
     }
     pub async fn bundles_set_enabled(
         &self,
         name: &str,
         enabled: bool,
         approve: &[String],
-    ) -> Result<BundleReport, BusError> {
+    ) -> Result<BundleReport, ClientError> {
         self.bundle_channel()
             .set_enabled(name, enabled, approve)
             .await
+            .map_err(ClientError::from)
     }
-    pub async fn bundles_remove(&self, name: &str, purge: bool) -> Result<Value, BusError> {
-        self.bundle_channel().remove(name, purge).await
+    pub async fn bundles_remove(&self, name: &str, purge: bool) -> Result<Value, ClientError> {
+        self.bundle_channel()
+            .remove(name, purge)
+            .await
+            .map_err(ClientError::from)
     }
     pub fn media_size(&self, scope: &str, path: &str) -> Option<(u32, u32)> {
         block_on_here(bindings::media_size(
@@ -538,7 +640,7 @@ impl Client {
         .ok()
         .flatten()
     }
-    pub async fn media_path(&self, scope: &str, path: &str) -> Result<PathBuf, BusError> {
+    pub async fn media_path(&self, scope: &str, path: &str) -> Result<PathBuf, ClientError> {
         let resolved =
             bindings::media_path(self.bus(), scope.to_string(), path.to_string()).await?;
         let path = PathBuf::from(resolved);
@@ -548,7 +650,7 @@ impl Client {
             Err(_) => path,
         })
     }
-    pub async fn upload_media(&self, scope: &str, file: &Path) -> Result<String, BusError> {
+    pub async fn upload_media(&self, scope: &str, file: &Path) -> Result<String, ClientError> {
         bindings::upload_media(
             self.bus(),
             scope.to_string(),
@@ -560,7 +662,7 @@ impl Client {
         &self,
         scope: &str,
         bytes: Vec<u8>,
-    ) -> Result<String, BusError> {
+    ) -> Result<String, ClientError> {
         bindings::upload_media_bytes(
             self.bus(),
             view::MediaUploadBytes {
@@ -583,7 +685,7 @@ impl Client {
     pub fn meta(&self) -> view::ClientMeta {
         block_on_here(bindings::meta(self.bus())).unwrap_or_else(|_| Self::default_meta().clone())
     }
-    pub fn config_issues(&self, raw: &str) -> Result<String, BusError> {
+    pub fn config_issues(&self, raw: &str) -> Result<String, ClientError> {
         Ok(
             serde_json::to_string(&block_on_here(bindings::config_issues(
                 self.bus(),
@@ -638,27 +740,31 @@ impl Client {
             && p.split('/')
                 .all(|part| !part.is_empty() && part != "." && part != ".." && !part.contains(':'))
     }
-    pub async fn probe(url: &str, token: Option<&str>) -> Result<(), BusError> {
-        ride_kernel::http_client::probe(url, token).await
+    pub async fn probe(url: &str, token: Option<&str>) -> Result<(), ClientError> {
+        ride_kernel::http_client::probe(url, token)
+            .await
+            .map_err(ClientError::from)
     }
-    pub async fn login(url: &str, secret: &str) -> Result<String, BusError> {
-        ride_kernel::http_client::login(url, secret).await
+    pub async fn login(url: &str, secret: &str) -> Result<String, ClientError> {
+        ride_kernel::http_client::login(url, secret)
+            .await
+            .map_err(ClientError::from)
     }
     pub fn stored_token(home: &Path, url: &str) -> Option<String> {
         ride_kernel::http_client::stored_token(home, url)
     }
-    pub fn remember_token(home: &Path, url: &str, token: &str) -> Result<(), BusError> {
-        ride_kernel::http_client::remember_token(home, url, token)
+    pub fn remember_token(home: &Path, url: &str, token: &str) -> Result<(), ClientError> {
+        ride_kernel::http_client::remember_token(home, url, token).map_err(ClientError::from)
     }
-    pub fn token_new(home: &Path) -> Result<(), BusError> {
+    pub fn token_new(home: &Path) -> Result<(), ClientError> {
         ride_kernel::auth::TokenIssuer::new(&RidePaths::new(home).jwt_key())
             .map(drop)
-            .map_err(|e| BusError::new("auth", e.to_string()))
+            .map_err(|e| ClientError::Unauthorized(e.to_string()))
     }
-    pub fn token_issue(home: &Path, ttl: u64) -> Result<String, BusError> {
+    pub fn token_issue(home: &Path, ttl: u64) -> Result<String, ClientError> {
         ride_kernel::auth::TokenIssuer::load(&RidePaths::new(home).jwt_key())
             .and_then(|i| i.issue_access(std::time::Duration::from_secs(ttl)))
-            .map_err(|e| BusError::new("auth", e.to_string()))
+            .map_err(|e| ClientError::Unauthorized(e.to_string()))
     }
 }
 pub fn parse_slash(line: &str) -> Option<(String, &str)> {

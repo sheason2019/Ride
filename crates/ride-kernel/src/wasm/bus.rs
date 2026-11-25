@@ -547,7 +547,7 @@ impl Bus {
 
     /// Call a guest slice by channel: serialize the request into the frame,
     /// deliver it, and decode the listener's `response` write-back.
-    pub async fn slice_call<Req, Resp>(&self, channel: &str, req: &Req) -> Result<Resp, BusError>
+    pub async fn slice_call<Req, Resp>(&self, channel: &str, req: &Req) -> Result<Resp, KernelError>
     where
         Req: serde::Serialize,
         Resp: serde::de::DeserializeOwned,
@@ -565,27 +565,22 @@ impl Bus {
         channel: &str,
         req: &Req,
         bytes: Option<Vec<u8>>,
-    ) -> Result<(Resp, Option<Vec<u8>>), BusError>
+    ) -> Result<(Resp, Option<Vec<u8>>), KernelError>
     where
         Req: serde::Serialize,
         Resp: serde::de::DeserializeOwned,
     {
-        let frame = serde_json::to_vec(req).map_err(|e| BusError::internal(e.to_string()))?;
-        let frame = String::from_utf8(frame).map_err(|e| BusError::internal(e.to_string()))?;
+        let frame = serde_json::to_vec(req).map_err(|e| KernelError::internal(e.to_string()))?;
+        let frame = String::from_utf8(frame).map_err(|e| KernelError::internal(e.to_string()))?;
         let mut kv = self
             .deliver_with(channel, "peer", frame, bytes)
             .await
-            .map_err(BusError::internal)?;
-        if let Some(err) = kv.get("error") {
-            let decoded: BusError =
-                serde_json::from_slice(err).map_err(|e| BusError::internal(e.to_string()))?;
-            return Err(decoded);
-        }
-        let raw = kv
-            .remove("response")
-            .ok_or_else(|| BusError::internal(format!("channel `{channel}` wrote no response")))?;
+            .map_err(KernelError::internal)?;
+        let raw = kv.remove("response").ok_or_else(|| {
+            KernelError::internal(format!("channel `{channel}` wrote no response"))
+        })?;
         let response =
-            serde_json::from_slice(&raw).map_err(|e| BusError::internal(e.to_string()))?;
+            serde_json::from_slice(&raw).map_err(|e| KernelError::internal(e.to_string()))?;
         Ok((response, kv.remove(CHAIN_BYTES)))
     }
 
@@ -618,7 +613,7 @@ impl Bus {
         Ok(self.chain_value(chain_id, CHAIN_OPTIONAL).is_some()
             && self
                 .network_steps(channel, reaches_draining)
-                .map_err(|err| err.message)?
+                .map_err(|err| err.reason())?
                 .is_empty())
     }
 
@@ -631,7 +626,7 @@ impl Bus {
 
     /// Where a live chain stands: the step a native listener's `next` resumes
     /// at, after the listener that is currently running.
-    pub fn chain_cursor(&self, chain: u64) -> Result<usize, BusError> {
+    pub fn chain_cursor(&self, chain: u64) -> Result<usize, KernelError> {
         self.network.cursor(chain)
     }
 
@@ -651,7 +646,7 @@ impl Bus {
         let Some((module, channel)) = self
             .network
             .step(chain_id, step)
-            .map_err(|err| err.message)?
+            .map_err(|err| err.reason())?
         else {
             return Ok(());
         };
@@ -681,7 +676,7 @@ impl Bus {
         &self,
         iface: &str,
         task: InstanceTask,
-    ) -> Result<T, BusError> {
+    ) -> Result<T, KernelError> {
         let module = self.modules().into_iter().find(|module| {
             module
                 .manifest()
@@ -690,12 +685,12 @@ impl Bus {
                 .any(|accept| wit_interface_matches(accept, iface))
         });
         let Some(module) = module else {
-            return Err(BusError::not_found(iface));
+            return Err(KernelError::not_found(iface));
         };
         let boxed = module.run_instance(self, task).await?;
         boxed
             .downcast::<T>()
             .map(|value| *value)
-            .map_err(|_| BusError::internal("instance result type mismatch"))
+            .map_err(|_| KernelError::internal("instance result type mismatch"))
     }
 }

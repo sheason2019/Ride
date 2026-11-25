@@ -189,8 +189,15 @@ interface types {
 
 /// Frames between the workspace and the provider module.
 interface provider {
-    use ride:kernel/types@0.1.0.{bus-error};
     use types.{model-config, prompt, prompt-delta, provider-config, tool-spec};
+
+    variant provider-error {
+        invalid-request(string),
+        upstream(string),
+        refused(string),
+        cut-off,
+        internal(string),
+    }
 
     record provider-stream-request {
         stream-id: string,
@@ -217,7 +224,7 @@ interface provider {
 
     record provider-stream-failure {
         stream-id: string,
-        error: bus-error,
+        error: provider-error,
     }
 
     variant provider-stream-event {

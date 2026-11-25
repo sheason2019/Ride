@@ -27,7 +27,7 @@ use crate::view::row;
 use crate::view::slash::catalog;
 use crate::view::slash::parse as slash;
 use crate::view::{AgentInfo, ModelEntry, agent_state};
-use crate::{BusError, wit_stream};
+use crate::{ClientApiError, ClientError, ExternalError, wit_stream};
 use ride_std_conversation::config::{RideConfig, RideConfigPatch};
 use ride_std_conversation::status::{
     is_busy as status_is_busy, run_state, state_label as status_state_label,
@@ -41,40 +41,76 @@ use std::sync::{LazyLock, Mutex, RwLock};
 static CLIENT: LazyLock<RwLock<Option<DaemonClient>>> = LazyLock::new(|| RwLock::new(None));
 static SELECTED_AGENT: LazyLock<Mutex<Option<String>>> = LazyLock::new(|| Mutex::new(None));
 
-fn current_client() -> Result<DaemonClient, BusError> {
+fn current_client() -> Result<DaemonClient, ClientError> {
     CLIENT
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .clone()
         .ok_or_else(|| {
-            BusError::new(
-                "client_uninitialized",
-                "client Wasm instance has not been initialized",
-            )
+            ClientError::Uninitialized("client Wasm instance has not been initialized".into())
         })
 }
 
-fn to_bus_error(f: Failure) -> BusError {
-    BusError {
-        code: f.code,
-        message: f.message,
-        status: f.status,
-        detail: f.detail,
+/// The wire failure vocabulary has many codes; the typed client contract has
+/// one variant per code a screen handles. A code nobody here owns — a third
+/// party bundle's, or a future daemon's — is preserved whole in `Other`, with
+/// its status and detail, rather than flattened to a message.
+fn to_client_error(f: Failure) -> ClientError {
+    if f.status == Some(401) {
+        return ClientError::Unauthorized(f.message);
+    }
+    let code = f.code;
+    match code.as_str() {
+        "unauthorized" => ClientError::Unauthorized(f.message),
+        "transport" => ClientError::Transport(f.message),
+        "api" => match f.status {
+            Some(status) => ClientError::Api(ClientApiError {
+                status,
+                message: f.message,
+            }),
+            None => ClientError::Other(ExternalError {
+                code,
+                message: f.message,
+                status: f.status,
+                detail: f.detail,
+            }),
+        },
+        "stream" => ClientError::Stream(f.message),
+        "credential" => ClientError::Credential(f.message),
+        "url" => ClientError::InvalidUrl(f.message),
+        "invalid_request" => ClientError::InvalidRequest(f.message),
+        "agent_busy" => ClientError::AgentBusy(f.message),
+        "unknown_agent" => ClientError::UnknownAgent(f.message),
+        "unknown_asset" => ClientError::UnknownAsset(f.message),
+        "agent_name_taken" => ClientError::AgentNameTaken(f.message),
+        "unknown_model" => ClientError::UnknownModel(f.message),
+        "no_model" => ClientError::NoModel(f.message),
+        "unknown_record" => ClientError::UnknownRecord(f.message),
+        "unknown_command" => ClientError::UnknownCommand(f.message),
+        "usage" => ClientError::Usage(f.message),
+        "closed" => ClientError::Closed(f.message),
+        "client_uninitialized" => ClientError::Uninitialized(f.message),
+        _ => ClientError::Other(ExternalError {
+            code,
+            message: f.message,
+            status: f.status,
+            detail: f.detail,
+        }),
     }
 }
 
-fn from_api_err(err: ApiError) -> BusError {
-    to_bus_error(err.failure())
+fn from_api_err(err: ApiError) -> ClientError {
+    to_client_error(err.failure())
 }
 
-fn invalid_err(msg: impl Into<String>) -> BusError {
-    BusError::invalid(msg)
+fn invalid_err(msg: impl Into<String>) -> ClientError {
+    ClientError::InvalidRequest(msg.into())
 }
 
 /// The row at `index` of `agent_id`'s conversation, projected for a screen:
 /// one record read from the copy this client holds, and the results its calls
 /// answered. `None` at an index that holds an absorbed tool-result record.
-fn prompt_at(agent_id: String, index: u64) -> Result<Option<PromptView>, BusError> {
+fn prompt_at(agent_id: String, index: u64) -> Result<Option<PromptView>, ClientError> {
     let client = current_client()?;
     let selected = SELECTED_AGENT
         .lock()
@@ -101,7 +137,7 @@ fn prompt_at(agent_id: String, index: u64) -> Result<Option<PromptView>, BusErro
     Ok(replica.and_then(|replica| client.prompts.row_view(&replica, &agent_id, index as usize)))
 }
 
-pub fn config_issues(raw_config: String) -> Result<Vec<String>, BusError> {
+pub fn config_issues(raw_config: String) -> Result<Vec<String>, ClientError> {
     let config: RideConfig =
         serde_json::from_str(&raw_config).map_err(|e| invalid_err(format!("config: {e}")))?;
     Ok(config
@@ -111,7 +147,7 @@ pub fn config_issues(raw_config: String) -> Result<Vec<String>, BusError> {
         .collect())
 }
 
-pub async fn init(mode: InitMode, url: Option<String>) -> Result<String, BusError> {
+pub async fn init(mode: InitMode, url: Option<String>) -> Result<String, ClientError> {
     crate::platform::rt::ensure_pump_started();
     crate::platform::rt::refresh_host_env().await;
     // All three modes open the same client: the URL is the only difference,
@@ -126,23 +162,23 @@ pub async fn init(mode: InitMode, url: Option<String>) -> Result<String, BusErro
     Ok(url)
 }
 
-pub fn select(agent_id: String) -> Result<(), BusError> {
+pub fn select(agent_id: String) -> Result<(), ClientError> {
     *SELECTED_AGENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(agent_id.clone());
     current_client()?.select(&agent_id);
     Ok(())
 }
 
-pub fn unselect() -> Result<(), BusError> {
+pub fn unselect() -> Result<(), ClientError> {
     *SELECTED_AGENT.lock().unwrap_or_else(|e| e.into_inner()) = None;
     current_client()?.unselect();
     Ok(())
 }
 
-pub fn media_size(context: String, path: String) -> Result<Option<(u32, u32)>, BusError> {
+pub fn media_size(context: String, path: String) -> Result<Option<(u32, u32)>, ClientError> {
     Ok(current_client()?.prompts.held_size(&context, &path))
 }
 
-pub async fn media_path(context: String, path: String) -> Result<String, BusError> {
+pub async fn media_path(context: String, path: String) -> Result<String, ClientError> {
     let kept = current_client()?
         .media
         .path(&context, &path)
@@ -152,7 +188,7 @@ pub async fn media_path(context: String, path: String) -> Result<String, BusErro
 }
 
 /// The bundle bytes, handed to the chain instead of a host file path.
-pub async fn export_bundle_bytes(agent_id: &str) -> Result<Vec<u8>, BusError> {
+pub async fn export_bundle_bytes(agent_id: &str) -> Result<Vec<u8>, ClientError> {
     current_client()?
         .agents
         .export(agent_id)
@@ -161,7 +197,7 @@ pub async fn export_bundle_bytes(agent_id: &str) -> Result<Vec<u8>, BusError> {
 }
 
 /// Import bytes handed over the chain and answer the typed summary.
-pub async fn import_bundle_bytes(bytes: Vec<u8>) -> Result<ImportSummary, BusError> {
+pub async fn import_bundle_bytes(bytes: Vec<u8>) -> Result<ImportSummary, ClientError> {
     current_client()?
         .bundles
         .import(bytes)
@@ -169,10 +205,10 @@ pub async fn import_bundle_bytes(bytes: Vec<u8>) -> Result<ImportSummary, BusErr
         .map_err(from_api_err)
 }
 
-pub fn watch() -> Result<wit_bindgen::StreamReader<Result<WatchEvent, BusError>>, BusError> {
+pub fn watch() -> Result<wit_bindgen::StreamReader<Result<WatchEvent, ClientError>>, ClientError> {
     crate::platform::rt::ensure_pump_started();
     let client = current_client()?;
-    let (mut writer, reader) = wit_stream::new::<Result<WatchEvent, BusError>>();
+    let (mut writer, reader) = wit_stream::new::<Result<WatchEvent, ClientError>>();
     let mut agents = client.agent_list();
     let mut models = client.models();
     let mut errors = client.errors();
@@ -223,11 +259,11 @@ pub fn watch() -> Result<wit_bindgen::StreamReader<Result<WatchEvent, BusError>>
                 }
                 Ok(()) = errors.changed() => {
                     let err = errors.borrow_and_update().clone();
-                    let view: Option<BusError> = err
+                    let view: Option<ClientError> = err
                         .daemon()
                         .cloned()
                         .or(err.agent.clone())
-                        .map(to_bus_error);
+                        .map(to_client_error);
                     if writer
                         .write_one(Ok(WatchEvent::Errors(view)))
                         .await
@@ -299,7 +335,7 @@ fn current_conversation(rep: Option<&Replica>) -> Option<ConversationSnapshot> {
 }
 
 async fn write_agents(
-    writer: &mut wit_bindgen::StreamWriter<Result<WatchEvent, BusError>>,
+    writer: &mut wit_bindgen::StreamWriter<Result<WatchEvent, ClientError>>,
     list: &[AgentInfo],
 ) -> Result<(), ()> {
     let views: Vec<crate::exports::ride::std_client::view::AgentView> =
@@ -316,7 +352,7 @@ async fn write_agents(
 }
 
 async fn write_models(
-    writer: &mut wit_bindgen::StreamWriter<Result<WatchEvent, BusError>>,
+    writer: &mut wit_bindgen::StreamWriter<Result<WatchEvent, ClientError>>,
     list: &[ModelEntry],
 ) -> Result<(), ()> {
     let views: Vec<ModelView> = list.iter().map(crate::view::model_view).collect();
@@ -334,7 +370,7 @@ async fn write_models(
 pub fn watch_row(
     agent_id: String,
     index: u64,
-) -> Result<wit_bindgen::StreamReader<bool>, BusError> {
+) -> Result<wit_bindgen::StreamReader<bool>, ClientError> {
     crate::platform::rt::ensure_pump_started();
     let client = current_client()?;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
@@ -457,7 +493,7 @@ fn resolve_slash(line: &str, selected: u32) -> Option<SlashAnswer> {
 
 /// Run a local slash command against the active agent. The catalog owns the
 /// action, so a shell never matches on display names.
-async fn run_slash(agent_id: String, line: String) -> Result<(), BusError> {
+async fn run_slash(agent_id: String, line: String) -> Result<(), ClientError> {
     let Some((name, args)) = slash::parse(&line) else {
         return Ok(());
     };
@@ -503,7 +539,7 @@ async fn run_slash(agent_id: String, line: String) -> Result<(), BusError> {
 /// first message. A failed send rolls the new agent back.
 async fn start_agent(
     req: StartAgentRequest,
-) -> Result<crate::exports::ride::std_client::view::AgentView, BusError> {
+) -> Result<crate::exports::ride::std_client::view::AgentView, ClientError> {
     let client = current_client()?;
     let info = client
         .agents
@@ -531,7 +567,7 @@ async fn start_agent(
     Ok(agent)
 }
 
-async fn send_chat(agent_id: String, draft: MessageDraft) -> Result<(), BusError> {
+async fn send_chat(agent_id: String, draft: MessageDraft) -> Result<(), ClientError> {
     let client = current_client()?;
     let content = draft_blocks(&draft);
     client
@@ -544,7 +580,7 @@ async fn send_chat(agent_id: String, draft: MessageDraft) -> Result<(), BusError
 }
 
 /// Stage bytes that arrived with the call, not through a host temp file.
-pub async fn upload_media_bytes(scope: String, bytes: Vec<u8>) -> Result<String, BusError> {
+pub async fn upload_media_bytes(scope: String, bytes: Vec<u8>) -> Result<String, ClientError> {
     current_client()?
         .media
         .upload_bytes(&scope, bytes)
@@ -552,7 +588,7 @@ pub async fn upload_media_bytes(scope: String, bytes: Vec<u8>) -> Result<String,
         .map_err(from_api_err)
 }
 
-async fn upload_media(scope: String, source_path: String) -> Result<String, BusError> {
+async fn upload_media(scope: String, source_path: String) -> Result<String, ClientError> {
     let path = ride_std_core::fsmap::host_fs_path(std::path::Path::new(&source_path));
     current_client()?
         .media
@@ -562,36 +598,37 @@ async fn upload_media(scope: String, source_path: String) -> Result<String, BusE
 }
 
 impl crate::exports::ride::std_client::session::Guest for crate::ClientComponent {
-    async fn init(mode: InitMode, url: Option<String>) -> Result<String, BusError> {
+    async fn init(mode: InitMode, url: Option<String>) -> Result<String, ClientError> {
         crate::client::init(mode, url).await
     }
 
-    async fn select(agent_id: String) -> Result<(), BusError> {
+    async fn select(agent_id: String) -> Result<(), ClientError> {
         crate::client::select(agent_id)
     }
 
-    async fn unselect() -> Result<(), BusError> {
+    async fn unselect() -> Result<(), ClientError> {
         crate::client::unselect()
     }
 
-    async fn watch() -> Result<wit_bindgen::StreamReader<Result<WatchEvent, BusError>>, BusError> {
+    async fn watch()
+    -> Result<wit_bindgen::StreamReader<Result<WatchEvent, ClientError>>, ClientError> {
         crate::client::watch()
     }
 
     async fn watch_row(
         agent_id: String,
         index: u64,
-    ) -> Result<wit_bindgen::StreamReader<bool>, BusError> {
+    ) -> Result<wit_bindgen::StreamReader<bool>, ClientError> {
         crate::client::watch_row(agent_id, index)
     }
 }
 
 impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
-    async fn send_chat(agent_id: String, draft: MessageDraft) -> Result<(), BusError> {
+    async fn send_chat(agent_id: String, draft: MessageDraft) -> Result<(), ClientError> {
         crate::client::send_chat(agent_id, draft).await
     }
 
-    async fn interrupt(agent_id: String) -> Result<(), BusError> {
+    async fn interrupt(agent_id: String) -> Result<(), ClientError> {
         current_client()?
             .prompts
             .interrupt(&agent_id)
@@ -599,7 +636,7 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
             .map_err(from_api_err)
     }
 
-    async fn compact(agent_id: String) -> Result<(), BusError> {
+    async fn compact(agent_id: String) -> Result<(), ClientError> {
         current_client()?
             .prompts
             .compact(&agent_id)
@@ -607,7 +644,7 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
             .map_err(from_api_err)
     }
 
-    async fn withdraw(agent_id: String) -> Result<Option<MessageDraft>, BusError> {
+    async fn withdraw(agent_id: String) -> Result<Option<MessageDraft>, ClientError> {
         let client = current_client()?;
         let item = client
             .prompts
@@ -619,31 +656,34 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
         Ok(withdrawn)
     }
 
-    async fn prompt_at(agent_id: String, index: u64) -> Result<Option<PromptView>, BusError> {
+    async fn prompt_at(agent_id: String, index: u64) -> Result<Option<PromptView>, ClientError> {
         crate::client::prompt_at(agent_id, index)
     }
 
-    async fn run_slash(agent_id: String, line: String) -> Result<(), BusError> {
+    async fn run_slash(agent_id: String, line: String) -> Result<(), ClientError> {
         crate::client::run_slash(agent_id, line).await
     }
 
-    async fn menu_matching(input: String) -> Result<Vec<SlashCommand>, BusError> {
+    async fn menu_matching(input: String) -> Result<Vec<SlashCommand>, ClientError> {
         Ok(crate::client::menu_matching(&input))
     }
 
-    async fn resolve_slash(line: String, selected: u32) -> Result<Option<SlashAnswer>, BusError> {
+    async fn resolve_slash(
+        line: String,
+        selected: u32,
+    ) -> Result<Option<SlashAnswer>, ClientError> {
         Ok(crate::client::resolve_slash(&line, selected))
     }
 
     async fn start_agent(
         req: StartAgentRequest,
-    ) -> Result<crate::exports::ride::std_client::view::AgentView, BusError> {
+    ) -> Result<crate::exports::ride::std_client::view::AgentView, ClientError> {
         crate::client::start_agent(req).await
     }
 
     async fn create_agent(
         req: CreateAgentRequest,
-    ) -> Result<crate::exports::ride::std_client::view::AgentView, BusError> {
+    ) -> Result<crate::exports::ride::std_client::view::AgentView, ClientError> {
         let info = current_client()?
             .agents
             .create(&req.name, req.model.as_deref(), req.effort.as_deref())
@@ -654,7 +694,7 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
 
     async fn get_agent(
         id: String,
-    ) -> Result<crate::exports::ride::std_client::view::AgentView, BusError> {
+    ) -> Result<crate::exports::ride::std_client::view::AgentView, ClientError> {
         let info = current_client()?
             .agents
             .get(&id)
@@ -663,7 +703,7 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
         Ok(crate::view::agent_view(&info))
     }
 
-    async fn delete_agent(id: String) -> Result<Vec<String>, BusError> {
+    async fn delete_agent(id: String) -> Result<Vec<String>, ClientError> {
         current_client()?
             .agents
             .delete(&id)
@@ -671,7 +711,7 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
             .map_err(from_api_err)
     }
 
-    async fn self_state(id: String) -> Result<AgentSelf, BusError> {
+    async fn self_state(id: String) -> Result<AgentSelf, ClientError> {
         let state = current_client()?
             .agents
             .self_state(&id)
@@ -680,7 +720,7 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
         Ok(agent_self(state))
     }
 
-    async fn set_model(assignment: ModelAssignment) -> Result<(), BusError> {
+    async fn set_model(assignment: ModelAssignment) -> Result<(), ClientError> {
         current_client()?
             .prompts
             .set_model(&assignment.agent_id, &assignment.model)
@@ -688,7 +728,7 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
             .map_err(from_api_err)
     }
 
-    async fn set_effort(assignment: EffortAssignment) -> Result<(), BusError> {
+    async fn set_effort(assignment: EffortAssignment) -> Result<(), ClientError> {
         current_client()?
             .prompts
             .set_effort(&assignment.agent_id, assignment.effort.as_deref())
@@ -696,15 +736,15 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
             .map_err(from_api_err)
     }
 
-    async fn export_bundle(agent_id: String) -> Result<Vec<u8>, BusError> {
+    async fn export_bundle(agent_id: String) -> Result<Vec<u8>, ClientError> {
         crate::client::export_bundle_bytes(&agent_id).await
     }
 
-    async fn import_bundle(bytes: Vec<u8>) -> Result<ImportSummary, BusError> {
+    async fn import_bundle(bytes: Vec<u8>) -> Result<ImportSummary, ClientError> {
         crate::client::import_bundle_bytes(bytes).await
     }
 
-    async fn meta() -> Result<ClientMeta, BusError> {
+    async fn meta() -> Result<ClientMeta, ClientError> {
         Ok(ClientMeta {
             efforts: Effort::ALL.iter().map(|e| e.name().to_string()).collect(),
             api_types: ApiType::ALL.iter().map(|a| a.name().to_string()).collect(),
@@ -713,11 +753,11 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
         })
     }
 
-    async fn config_issues(raw_config: String) -> Result<Vec<String>, BusError> {
+    async fn config_issues(raw_config: String) -> Result<Vec<String>, ClientError> {
         crate::client::config_issues(raw_config)
     }
 
-    async fn get_config() -> Result<String, BusError> {
+    async fn get_config() -> Result<String, ClientError> {
         let config = current_client()?
             .agents
             .config()
@@ -726,7 +766,7 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
         serde_json::to_string(&config).map_err(|e| invalid_err(e.to_string()))
     }
 
-    async fn save_config(patch: String) -> Result<Vec<ModelView>, BusError> {
+    async fn save_config(patch: String) -> Result<Vec<ModelView>, ClientError> {
         let patch: RideConfigPatch =
             serde_json::from_str(&patch).map_err(|e| invalid_err(e.to_string()))?;
         let models = current_client()?
@@ -737,7 +777,7 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
         Ok(models.iter().map(crate::view::model_view).collect())
     }
 
-    async fn reload_config() -> Result<ReloadOutcome, BusError> {
+    async fn reload_config() -> Result<ReloadOutcome, ClientError> {
         let models = current_client()?
             .agents
             .reload()
@@ -749,7 +789,7 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
         })
     }
 
-    async fn export_settings() -> Result<String, BusError> {
+    async fn export_settings() -> Result<String, ClientError> {
         current_client()?
             .agents
             .export_settings()
@@ -757,7 +797,7 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
             .map_err(from_api_err)
     }
 
-    async fn import_settings(raw: String) -> Result<Vec<ModelView>, BusError> {
+    async fn import_settings(raw: String) -> Result<Vec<ModelView>, ClientError> {
         let models = current_client()?
             .agents
             .import_settings(&raw)
@@ -766,22 +806,66 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
         Ok(models.iter().map(crate::view::model_view).collect())
     }
 
-    async fn upload_media(scope: String, source_path: String) -> Result<String, BusError> {
+    async fn upload_media(scope: String, source_path: String) -> Result<String, ClientError> {
         crate::client::upload_media(scope, source_path).await
     }
 
     async fn upload_media_bytes(
         upload: MediaUploadBytes,
         bytes: Vec<u8>,
-    ) -> Result<String, BusError> {
+    ) -> Result<String, ClientError> {
         crate::client::upload_media_bytes(upload.scope, bytes).await
     }
 
-    async fn media_size(scope: String, path: String) -> Result<Option<(u32, u32)>, BusError> {
+    async fn media_size(scope: String, path: String) -> Result<Option<(u32, u32)>, ClientError> {
         crate::client::media_size(scope, path)
     }
 
-    async fn media_path(scope: String, path: String) -> Result<String, BusError> {
+    async fn media_path(scope: String, path: String) -> Result<String, ClientError> {
         crate::client::media_path(scope, path).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_401_becomes_unauthorized_whatever_its_code() {
+        let error = to_client_error(Failure::new("auth", "sign in").with_status(401));
+        assert_eq!(error, ClientError::Unauthorized("sign in".into()));
+    }
+
+    #[test]
+    fn known_codes_keep_their_typed_variant() {
+        assert_eq!(
+            to_client_error(Failure::new("agent_busy", "running")),
+            ClientError::AgentBusy("running".into())
+        );
+        assert_eq!(
+            to_client_error(Failure::new("api", "bad gateway").with_status(502)),
+            ClientError::Api(ClientApiError {
+                status: 502,
+                message: "bad gateway".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn an_unknown_code_keeps_its_status_and_detail() {
+        let error = to_client_error(
+            Failure::new("third_party_bundle", "refused")
+                .with_status(418)
+                .with_detail("peer-7"),
+        );
+        assert_eq!(
+            error,
+            ClientError::Other(ExternalError {
+                code: "third_party_bundle".into(),
+                message: "refused".into(),
+                status: Some(418),
+                detail: Some("peer-7".into()),
+            })
+        );
     }
 }

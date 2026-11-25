@@ -29,9 +29,6 @@ wit_bindgen::generate!({
     additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],
 });
 
-pub use crate::ride::kernel::types::BusError;
-ride_std_core::impl_bus_error!(BusError);
-ride_std_core::impl_refusal!(BusError);
 ride_std_core::impl_frame_chain!(
     crate::ride::kernel::ride_network_host::Context,
     crate::ride::kernel::ride_network_host::emit
@@ -101,9 +98,6 @@ async fn call(channel: &str, request: serde_json::Value) -> Result<serde_json::V
     let frame = serde_json::to_vec(&request).map_err(|err| err.to_string())?;
     ctx.set_value("frame", frame.as_slice());
     ride_network_host::emit(channel.to_string(), &ctx).await?;
-    if let Some(err) = ctx.get_value("error") {
-        return Err(String::from_utf8_lossy(&err).into_owned());
-    }
     match ctx.get_value("response") {
         Some(raw) => serde_json::from_slice(&raw).map_err(|err| err.to_string()),
         None => Ok(serde_json::Value::Null),
@@ -411,9 +405,7 @@ async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
             frame.handled = true;
         }
     }
-    let bytes = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;
-    ctx.set_value("response", bytes.as_slice());
-    Ok(())
+    ride_std_core::frame::write_response(ctx, &frame)
 }
 
 async fn http(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {

@@ -6,7 +6,6 @@
 
 use super::cancel::CancelReason;
 use super::types::{AgentCompactOutcome, AgentCompactRequest};
-use crate::ride::kernel::types::BusError;
 use futures::{FutureExt, StreamExt};
 use ride_std_conversation::engine::{
     estimate_block_tokens, estimate_prompt_tokens, estimate_text_tokens,
@@ -45,7 +44,7 @@ async fn compact_inner(
         // one-pass fold that reports an overflow falls back to the folded path
         // instead of failing the whole turn.
         if let AgentCompactOutcome::Failed { ref error } = outcome
-            && super::runner::is_context_overflow(&error.message)
+            && super::runner::is_context_overflow(error)
         {
             return overflow_path(&request, system, &mut history, &budget, cancel).await;
         }
@@ -93,7 +92,7 @@ async fn overflow_path(
         let pieces = pack(group_prompts(history), single_budget);
         let outcome = fold_pieces(request, &system, pieces, cancel).await;
         let overflow = matches!(&outcome, AgentCompactOutcome::Failed { error }
-            if super::runner::is_context_overflow(&error.message));
+            if super::runner::is_context_overflow(error));
         if !overflow || attempt + 1 == MAX_OVERFLOW_ATTEMPTS || single_budget <= 1024 {
             return outcome;
         }
@@ -512,7 +511,7 @@ fn compacted(text: String, usage: Usage) -> AgentCompactOutcome {
 
 fn failed(message: &str) -> AgentCompactOutcome {
     AgentCompactOutcome::Failed {
-        error: BusError::internal(message),
+        error: message.to_string(),
     }
 }
 

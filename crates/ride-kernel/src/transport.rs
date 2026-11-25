@@ -8,7 +8,7 @@
 //! on.
 
 use crate::wasm::{
-    Bus, BusError, BusModule, CHAIN_CHANNEL, CHAIN_FRAME, CHAIN_TO, EGRESS_CHANNEL,
+    Bus, BusModule, CHAIN_CHANNEL, CHAIN_FRAME, CHAIN_TO, EGRESS_CHANNEL, KernelError,
     LINK_ERROR_CHANNEL, ListenerInvocation, ModuleManifest, ModulePhase, ModuleTarget,
 };
 use futures::future::BoxFuture;
@@ -42,22 +42,16 @@ impl BusModule for SocketTransport {
         let written = match egress_frame(bus, invocation.chain_id) {
             Some((channel, to, frame)) => match bus.connections() {
                 Some(hub) => hub.deliver(to.as_deref(), &channel, frame),
-                None => Err(BusError::new("unavailable", "no socket hub on this host")),
+                None => Err(KernelError::Unavailable(
+                    "no socket hub on this host".to_string(),
+                )),
             },
-            None => Err(BusError::internal("an egress chain carries no frame")),
+            None => Err(KernelError::internal("an egress chain carries no frame")),
         };
         let refusal = match &written {
-            Err(err) if err.status.is_some() => bus.connections().and_then(|hub| {
+            Err(err) if err.status().is_some() => bus.connections().and_then(|hub| {
                 let err = hub.last_error()?;
-                let failure = serde_json::json!({
-                    "type": "error",
-                    "failure": {
-                        "code": err.code,
-                        "message": err.message,
-                        "status": err.status,
-                    },
-                });
-                Some((hub.connect_id().to_string(), failure.to_string()))
+                Some((hub.connect_id().to_string(), link_error_frame(&err)))
             }),
             _ => None,
         };
@@ -66,9 +60,24 @@ impl BusModule for SocketTransport {
             if let Some((peer, frame)) = refusal {
                 bus.broadcast(LINK_ERROR_CHANNEL, &peer, frame).await;
             }
-            written.map_err(|err| err.message)
+            written.map_err(|err| err.reason())
         })
     }
+}
+
+/// The frame a refused link sends: a `SyncFrame::Error` with the stable code,
+/// message and HTTP status. The client reads `status` to tell a permanent
+/// auth refusal from a broken link, so this shape is a wire contract.
+fn link_error_frame(err: &KernelError) -> String {
+    serde_json::json!({
+        "type": "error",
+        "failure": {
+            "code": err.code(),
+            "message": err.reason(),
+            "status": err.status(),
+        },
+    })
+    .to_string()
 }
 
 /// The channel, receiver, and text an egress chain carries, as text.
@@ -80,4 +89,38 @@ fn egress_frame(bus: &Bus, chain: u64) -> Option<(String, Option<String>, String
     let channel = text(CHAIN_CHANNEL)?;
     let frame = text(CHAIN_FRAME)?;
     Some((channel, text(CHAIN_TO), frame))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_auth_refusal_keeps_its_401_on_the_wire() {
+        for error in [
+            KernelError::Unauthorized("no token".into()),
+            KernelError::Http {
+                status: 401,
+                message: "no token".into(),
+            },
+        ] {
+            let frame: serde_json::Value = serde_json::from_str(&link_error_frame(&error)).unwrap();
+            assert_eq!(frame["type"], "error");
+            assert_eq!(frame["failure"]["message"], "no token");
+            assert_eq!(frame["failure"]["status"], 401);
+            assert!(frame["failure"].get("detail").is_none());
+        }
+    }
+
+    #[test]
+    fn the_auth_code_is_stable_for_both_refusals() {
+        let auth = link_error_frame(&KernelError::Unauthorized("no token".into()));
+        assert!(auth.contains("\"code\":\"unauthorized\""));
+        let http = link_error_frame(&KernelError::Http {
+            status: 403,
+            message: "forbidden".into(),
+        });
+        assert!(http.contains("\"code\":\"http\""));
+        assert!(http.contains("\"status\":403"));
+    }
 }

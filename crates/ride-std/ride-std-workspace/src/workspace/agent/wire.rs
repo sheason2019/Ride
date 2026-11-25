@@ -15,7 +15,6 @@ use ride_std_conversation::wit::ride::std_protocol::types::{
 /// Where the host reads what a call carries, and writes what answers it.
 const FRAME: &str = "frame";
 const RESPONSE: &str = "response";
-const ERROR: &str = "error";
 /// The mark that says a request continues a conversation an instance now
 /// draining opened, so the `next` chain reaches whoever can answer it.
 const CONTINUE: &str = "continue";
@@ -29,9 +28,6 @@ async fn call(channel: &str, frame: &[u8]) -> Result<Option<Vec<u8>>, String> {
     // refusal — the local unknown-tool fallback below then answers the call.
     ctx.set_value(ride_std_core::frame::OPTIONAL, b"1".as_slice());
     ride_network_host::emit(channel.to_string(), &ctx).await?;
-    if let Some(err) = ctx.get_value(ERROR) {
-        return Err(String::from_utf8(err).unwrap_or_else(|_| "refused".into()));
-    }
     Ok(ctx.get_value(RESPONSE))
 }
 

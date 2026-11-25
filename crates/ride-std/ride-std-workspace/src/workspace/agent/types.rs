@@ -5,7 +5,6 @@
 //! of this crate now, so the types are plain Rust: no wire tags, no run ids on
 //! events that go straight to a host, no serialization to disagree about.
 
-use crate::ride::kernel::types::BusError;
 use crate::workspace::engine::CompactionConfig;
 use ride_std_conversation::wit::ride::std_protocol::types::{
     ContentBlock, ModelConfig, Prompt, PromptDelta, ProviderConfig, ToolCall, ToolResult, ToolSpec,
@@ -78,7 +77,7 @@ pub(crate) enum AgentRunOutcome {
     Cancelled,
     Detached,
     Failed {
-        error: BusError,
+        error: String,
     },
 }
 
@@ -107,7 +106,7 @@ pub(crate) enum AgentCompactOutcome {
     Cancelled,
     Detached,
     Failed {
-        error: BusError,
+        error: String,
     },
 }
 

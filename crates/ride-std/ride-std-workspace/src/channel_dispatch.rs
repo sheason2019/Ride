@@ -11,13 +11,12 @@
 //! The chain carries the same JSON either way: request bytes under `frame`,
 //! reply under `response`.
 
-use crate::BusError;
 use crate::ride::kernel::ride_network_host::Context;
 
 /// The frame shapes and the moves on them are `ride-std-core`'s: every module
 /// that speaks a chain reads a request, writes a reply, and treats a refusal
 /// the same way, and one copy of those rules is the one that cannot drift.
-use ride_std_core::frame::{call, emit_slice as emit_slice_via, refuse as refuse_bytes};
+use ride_std_core::frame::{call, emit_slice as emit_slice_via};
 
 /// Read the `frame`, route to the matching `core_*`, and write `response`.
 /// Called from the single `ride-network-guest::handle` export. `handle` and
@@ -55,13 +54,7 @@ pub async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String> {
         ride_std_core::channels::CORE_AGENT_OPS => {
             call(request, crate::ext_host::agent_ops).await.map(Some)
         }
-        other => {
-            refuse(
-                ctx,
-                BusError::new("not_found", format!("no slice channel `{other}`")),
-            )?;
-            return Ok(());
-        }
+        other => return Err(format!("no slice channel `{other}`")),
     };
     match outcome {
         // Only a listener that answered writes a response. One that passed
@@ -69,9 +62,9 @@ pub async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String> {
         // took it, and must not overwrite it.
         Ok(Some(response)) => ctx.set_value("response", response.as_slice()),
         Ok(None) => {}
-        // Carry the full BusError (code/status/detail), not just its reason:
-        // an auth refusal is a 401, and flattening it to a string loses that.
-        Err(err) => refuse(ctx, err)?,
+        // The emitter's failure is this listener's failure: `handle` returns
+        // it verbatim and the caller sees it on `emit`'s result.
+        Err(err) => return Err(err),
     }
     Ok(())
 }
@@ -85,13 +78,6 @@ pub fn is_slice(name: &str) -> bool {
         || name.starts_with("ride-std::ext::")
 }
 
-/// Write a refusal onto the chain: the whole `BusError`, so the code, the
-/// status, and the detail all reach whoever asked.
-fn refuse(ctx: &Context, err: BusError) -> Result<(), String> {
-    ctx.set_value("error", refuse_bytes(&err)?.as_slice());
-    Ok(())
-}
-
 /// Ask one of this crate's own slices, over the bus.
 ///
 /// The frame goes out through `emit` and the answer comes back off the same
@@ -99,7 +85,7 @@ fn refuse(ctx: &Context, err: BusError) -> Result<(), String> {
 /// point: an interceptor that patches a turn's model, or the prompt a turn
 /// carries, can only patch what travels. A call made in process would open no
 /// chain and reach no middleware.
-pub async fn emit_slice<C>(channel: &str, ctx: C) -> Result<C, BusError>
+pub async fn emit_slice<C>(channel: &str, ctx: C) -> Result<C, String>
 where
     C: serde::de::DeserializeOwned + serde::Serialize,
 {

@@ -7,7 +7,6 @@
 //! From there both ends subscribe to their own document and send what they
 //! wrote.
 
-use crate::BusError;
 use crate::platform::wire::{decode_bytes as decode, decode_vv, encode_bytes as encode, encode_vv};
 use crate::server::response::ServeError;
 use crate::workspace::Ride;
@@ -183,7 +182,6 @@ async fn take_in(
     let chain = crate::ride::kernel::ride_network_host::Context::new();
     match ride_std_core::frame::emit_optional_slice::<
         crate::ride::std_protocol::ext::PromptIngestFrame,
-        BusError,
     >(ride_std_core::channels::EXT_PROMPT_INGEST, &frame, &chain)
     .await
     {

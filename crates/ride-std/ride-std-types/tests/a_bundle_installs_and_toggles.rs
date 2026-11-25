@@ -310,7 +310,7 @@ async fn a_bundle_that_asks_for_a_dangerous_permission_waits_for_approval() {
         .bundles_set_enabled("hello-bundle", true, &[])
         .await
         .expect_err("enable is refused");
-    assert!(err.reason().contains("host_fs"), "{}", err.reason());
+    assert!(err.message().contains("host_fs"), "{}", err.message());
 
     // Approving it in the same call is the one step a person takes after
     // reading the request: no zip is uploaded again, and the bundle mounts.

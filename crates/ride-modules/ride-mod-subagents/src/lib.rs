@@ -13,7 +13,7 @@ use crate::ride::std_protocol::ext::{
 };
 use crate::ride::std_protocol::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle};
 use ride_std_core::channels::{
-    CORE_AGENT_OPS, EXT_COMPACTION_FACTS, EXT_INSTRUCTION, EXT_TOOL_CATALOG, EXT_TOOL_EXECUTE,
+    EXT_COMPACTION_FACTS, EXT_INSTRUCTION, EXT_TOOL_CATALOG, EXT_TOOL_EXECUTE,
 };
 use ride_std_core::frame::unwind_chain;
 use serde_json::Value;
@@ -26,9 +26,6 @@ wit_bindgen::generate!({
     additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],
 });
 
-pub use crate::ride::kernel::types::BusError;
-ride_std_core::impl_bus_error!(BusError);
-ride_std_core::impl_refusal!(BusError);
 ride_std_core::impl_frame_chain!(
     crate::ride::kernel::ride_network_host::Context,
     crate::ride::kernel::ride_network_host::emit
@@ -79,25 +76,17 @@ export!(SubagentsComponent);
 
 /// One controlled request/response over `CORE_AGENT_OPS`.
 async fn ops(request: AgentOpsRequest) -> Result<Option<Value>, String> {
-    use crate::ride::kernel::ride_network_host::{self, Context};
-    let ctx = Context::new();
-    let frame = serde_json::to_vec(&request).map_err(|err| err.to_string())?;
-    ctx.set_value("frame", frame.as_slice());
-    ride_network_host::emit(CORE_AGENT_OPS.to_string(), &ctx).await?;
-    if let Some(err) = ctx.get_value("error") {
-        return Err(String::from_utf8_lossy(&err).into_owned());
-    }
-    match ctx.get_value("response") {
-        Some(raw) => {
-            let answer: AgentOpsResponse =
-                serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
-            match answer.value_json {
-                Some(text) => Ok(Some(
-                    serde_json::from_str(&text).map_err(|err| err.to_string())?,
-                )),
-                None => Ok(None),
-            }
-        }
+    let chain = crate::ride::kernel::ride_network_host::Context::new();
+    let answer: AgentOpsResponse = ride_std_core::frame::call_channel::<_, AgentOpsResponse>(
+        ride_std_core::channels::CORE_AGENT_OPS,
+        &request,
+        &chain,
+    )
+    .await?;
+    match answer.value_json {
+        Some(text) => Ok(Some(
+            serde_json::from_str(&text).map_err(|err| err.to_string())?,
+        )),
         None => Ok(None),
     }
 }

@@ -15,8 +15,9 @@ use std::error::Error;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use crate::ride::kernel::types::BusError;
-use crate::ride::std_protocol::provider::{ProviderCancelRequest, ProviderStreamEvent};
+use crate::ride::std_protocol::provider::{
+    ProviderCancelRequest, ProviderError, ProviderStreamEvent,
+};
 use futures::stream::BoxStream;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use uuid::Uuid;
@@ -43,7 +44,7 @@ const FRAME: &str = "frame";
 /// stream has said its goodbye (a done packet, or the failure that ended
 /// it). The receiver is the engine's stream.
 struct StreamSink {
-    tx: UnboundedSender<Result<PromptDelta, BusError>>,
+    tx: UnboundedSender<Result<PromptDelta, String>>,
     done: Arc<AtomicBool>,
 }
 
@@ -123,14 +124,14 @@ impl AiProvider {
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .get(&stream_id)
                 {
-                    let _ = sink.tx.send(Err(BusError::internal(err.to_string())));
+                    let _ = sink.tx.send(Err(err.to_string()));
                 }
                 return Box::pin(async_stream::try_stream! {
                     let _cancel = CancelOnDrop(stream_id, done);
                     while let Some(item) = rx.recv().await {
                         match item {
                             Ok(delta) => yield delta,
-                            Err(err) => Err(Box::new(StreamBusError(err)) as Box<dyn Error + Send + Sync>)?,
+                            Err(err) => Err(Box::new(StreamFailure(err)) as Box<dyn Error + Send + Sync>)?,
                         }
                     }
                 });
@@ -154,10 +155,9 @@ impl AiProvider {
             if let Some(sink) = sink
                 && !sink.done.swap(true, Ordering::SeqCst)
             {
-                let _ = sink.tx.send(Err(BusError::new(
-                    "provider_stream_cut_off",
-                    "the provider stream ended without its goodbye",
-                )));
+                let _ = sink.tx.send(Err(
+                    "the provider stream ended without its goodbye".to_string()
+                ));
             }
         });
         Box::pin(async_stream::try_stream! {
@@ -165,24 +165,36 @@ impl AiProvider {
             while let Some(item) = rx.recv().await {
                 match item {
                     Ok(delta) => yield delta,
-                    Err(err) => Err(Box::new(StreamBusError(err)) as Box<dyn Error + Send + Sync>)?,
+                    Err(err) => Err(Box::new(StreamFailure(err)) as Box<dyn Error + Send + Sync>)?,
                 }
             }
         })
     }
 }
 
-/// A stream refusal, as the engine's error type: the bus error's message,
+/// A stream refusal, as the engine's error type: the provider's message,
 /// boxed under the trait object the turn loop reads.
 #[derive(Debug)]
-struct StreamBusError(BusError);
-impl std::fmt::Display for StreamBusError {
+struct StreamFailure(String);
+impl std::fmt::Display for StreamFailure {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "{}", self.0.message)
+        write!(formatter, "{}", self.0)
     }
 }
 
-impl std::error::Error for StreamBusError {}
+/// The provider's own error vocabulary has no `Display`; the turn loop only
+/// reads text, so flatten it here, once, without dropping a variant's message.
+fn provider_error_message(error: ProviderError) -> String {
+    match error {
+        ProviderError::InvalidRequest(message)
+        | ProviderError::Upstream(message)
+        | ProviderError::Refused(message)
+        | ProviderError::Internal(message) => message,
+        ProviderError::CutOff => "the provider stream ended without its goodbye".to_string(),
+    }
+}
+
+impl std::error::Error for StreamFailure {}
 
 /// Cancels the stream when the loop drops it mid-turn — the interrupt path —
 /// by telling the provider module to stop between frames. A stream that said
@@ -233,7 +245,11 @@ pub(crate) async fn provider_delta(frame: &[u8]) {
             let items = packets.into_iter().map(|packet| Ok(packet.delta)).collect();
             (stream_id, items, done)
         }
-        ProviderStreamEvent::Failed(failure) => (failure.stream_id, vec![Err(failure.error)], true),
+        ProviderStreamEvent::Failed(failure) => (
+            failure.stream_id,
+            vec![Err(provider_error_message(failure.error))],
+            true,
+        ),
     };
     {
         let mut streams = STREAMS
@@ -262,6 +278,31 @@ mod tests {
     /// The borrowed frame is the request the provider reads: a field added to
     /// one side without the other would otherwise compile on both and be
     /// dropped on the wire.
+    /// The provider and the workspace each generate their own binding of
+    /// `ProviderStreamEvent`; a field or variant renamed on one side would
+    /// otherwise compile and silently drop every stream failure.
+    #[test]
+    fn a_failed_stream_event_survives_the_wire() {
+        for error in [
+            ProviderError::Upstream("upstream went away".to_string()),
+            ProviderError::Refused("no sink channel".to_string()),
+        ] {
+            let event = ProviderStreamEvent::Failed(
+                crate::ride::std_protocol::provider::ProviderStreamFailure {
+                    stream_id: "stream-7".to_string(),
+                    error,
+                },
+            );
+            let bytes = serde_json::to_vec(&event).unwrap();
+            let decoded: ProviderStreamEvent = serde_json::from_slice(&bytes).unwrap();
+            let ProviderStreamEvent::Failed(failure) = decoded else {
+                panic!("the failure variant was read as a delta");
+            };
+            assert_eq!(failure.stream_id, "stream-7");
+            assert!(!provider_error_message(failure.error).is_empty());
+        }
+    }
+
     #[test]
     fn the_borrowed_frame_reads_back_as_the_provider_request() {
         let endpoint = ProviderConfig {

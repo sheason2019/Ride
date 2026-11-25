@@ -239,7 +239,7 @@ async fn settle_outcome(
                 .set_run(None);
         }
         AgentRunOutcome::Failed { error } => {
-            settle_failed(session, events, agent_id, error.message).await;
+            settle_failed(session, events, agent_id, error).await;
         }
         AgentRunOutcome::Completed { .. } => {
             let hist = {
@@ -407,7 +407,7 @@ async fn compact_and_maybe_continue(
                 .set_run(None);
         }
         AgentCompactOutcome::Failed { error } => {
-            settle_failed(session, events, agent_id, error.message).await;
+            settle_failed(session, events, agent_id, error).await;
         }
     }
 }

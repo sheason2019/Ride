@@ -2,7 +2,6 @@ package ride:mod-media@0.1.0;
 
 /// Media settings, attachments and portable bundles. Needs host_fs.
 world media-guest {
-    import ride:kernel/types@0.1.0;
     import ride:std-protocol/types@0.1.0;
     import ride:std-protocol/ext@0.1.0;
     import ride:kernel/sys@0.1.0;

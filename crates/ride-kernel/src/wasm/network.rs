@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::{BusError, BusModule};
+use super::{BusModule, KernelError};
 
 /// How long a retiring instance's running calls get to finish before its
 /// store is aborted anyway.
@@ -173,11 +173,11 @@ impl NetworkHub {
         chain: u64,
         channel: &str,
         steps: Vec<Arc<dyn BusModule>>,
-    ) -> Result<(), BusError> {
+    ) -> Result<(), KernelError> {
         let mut chains = self.chains.lock().unwrap_or_else(|e| e.into_inner());
-        let live = chains
-            .get_mut(&chain)
-            .ok_or_else(|| BusError::new("gone", "network context is no longer live"))?;
+        let live = chains.get_mut(&chain).ok_or_else(|| {
+            KernelError::Unavailable("network context is no longer live".to_string())
+        })?;
         live.channel = channel.to_string();
         live.steps = steps;
         live.cursor = 0;
@@ -188,13 +188,13 @@ impl NetworkHub {
     /// The module at `index`, or `None` when the chain has run out of them.
     /// The cursor moves past `index` first, so a `next` made from inside that
     /// listener resumes where this one left off.
-    pub(super) fn step(&self, chain: u64, index: usize) -> Result<Option<ChainStep>, BusError> {
+    pub(super) fn step(&self, chain: u64, index: usize) -> Result<Option<ChainStep>, KernelError> {
         let mut chains = self.chains.lock().unwrap_or_else(|e| e.into_inner());
-        let live = chains
-            .get_mut(&chain)
-            .ok_or_else(|| BusError::new("gone", "network context is no longer live"))?;
+        let live = chains.get_mut(&chain).ok_or_else(|| {
+            KernelError::Unavailable("network context is no longer live".to_string())
+        })?;
         if live.retired {
-            return Err(BusError::new("gone", CHAIN_FINISHED));
+            return Err(KernelError::Unavailable(CHAIN_FINISHED.to_string()));
         }
         let Some(module) = live.steps.get(index).cloned() else {
             return Ok(None);
@@ -219,13 +219,13 @@ impl NetworkHub {
     }
 
     /// Where the chain stands now: what a `next` from a listener resumes at.
-    pub(super) fn cursor(&self, chain: u64) -> Result<usize, BusError> {
+    pub(super) fn cursor(&self, chain: u64) -> Result<usize, KernelError> {
         let chains = self.chains.lock().unwrap_or_else(|e| e.into_inner());
-        let live = chains
-            .get(&chain)
-            .ok_or_else(|| BusError::new("gone", "network context is no longer live"))?;
+        let live = chains.get(&chain).ok_or_else(|| {
+            KernelError::Unavailable("network context is no longer live".to_string())
+        })?;
         if live.retired {
-            return Err(BusError::new("gone", CHAIN_FINISHED));
+            return Err(KernelError::Unavailable(CHAIN_FINISHED.to_string()));
         }
         Ok(live.cursor)
     }

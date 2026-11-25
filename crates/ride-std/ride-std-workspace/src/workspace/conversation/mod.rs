@@ -662,7 +662,7 @@ impl Configure {
                 system_prompt,
             })
             .await
-            .map_err(|err| crate::workspace::engine::AgentError::Unconfigured(err.message))?;
+            .map_err(crate::workspace::engine::AgentError::Unconfigured)?;
         let config = self.settings.config();
         let (_provider_name, provider_cfg, model) = config
             .model_with_provider_name(&patched.model)

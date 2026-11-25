@@ -138,7 +138,7 @@ async fn diagnose(client: &KernelHttpClient, paths: &RidePaths) -> Value {
         Err(err) => {
             checks.push(Check::fail(
                 "daemon",
-                format!("no answer: {}", err.message),
+                format!("no answer: {}", err.reason()),
                 "start it with `ride daemon`, or pass the right --url",
             ));
             None

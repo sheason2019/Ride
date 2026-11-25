@@ -293,7 +293,7 @@ async fn an_engine_that_cannot_open_the_workspace_never_replaces_the_running_one
         refused.is_err(),
         "an engine whose init cannot read the config must not mount"
     );
-    let message = refused.expect_err("refused").message;
+    let message = refused.expect_err("refused").message();
     assert!(
         message.contains("init") || message.contains("config"),
         "the refusal names the probe: {message}"

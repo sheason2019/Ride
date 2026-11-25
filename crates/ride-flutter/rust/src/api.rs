@@ -8,7 +8,6 @@ use crate::bundles::BundleReply;
 use crate::frb_generated::StreamSink;
 use flutter_rust_bridge::frb;
 use futures::StreamExt;
-use ride_kernel::BusError;
 use ride_std_types::ConversationMove;
 use ride_std_types::DaemonClient;
 use ride_std_types::view::{
@@ -46,23 +45,6 @@ impl Failure {
             status: None,
             detail: None,
         }
-    }
-}
-
-impl From<BusError> for Failure {
-    fn from(failure: BusError) -> Self {
-        Self {
-            code: failure.code,
-            message: failure.message,
-            status: failure.status,
-            detail: failure.detail,
-        }
-    }
-}
-
-impl From<ride_kernel::DaemonError> for Failure {
-    fn from(err: ride_kernel::DaemonError) -> Self {
-        Failure::from(BusError::from(err))
     }
 }
 
@@ -713,7 +695,7 @@ async fn attachments(
         };
         match client.upload_media_bytes(scope, bytes).await {
             Ok(url) => out.push(std::path::PathBuf::from(url)),
-            Err(err) => eprintln!("warning: attachment upload failed: {}", err.message),
+            Err(err) => eprintln!("warning: attachment upload failed: {}", err.message()),
         }
     }
     out
@@ -1141,5 +1123,42 @@ impl PartView {
             ChatPart::Tool(tool) => Some(tool),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ride_std_types::view::ApiError as ViewApiError;
+    use ride_std_types::{ClientError, ExternalError};
+
+    #[test]
+    fn client_errors_keep_the_snake_case_codes_a_screen_switches_on() {
+        let mapped: Failure = ClientError::Unauthorized("no token".into()).into();
+        assert_eq!(mapped.code, "unauthorized");
+        assert_eq!(mapped.status, Some(401));
+
+        let mapped: Failure = ClientError::AgentBusy("running".into()).into();
+        assert_eq!(mapped.code, "agent_busy");
+        assert_eq!(mapped.status, Some(409));
+
+        let mapped: Failure = ClientError::Api(ViewApiError {
+            status: 502,
+            message: "bad gateway".into(),
+        })
+        .into();
+        assert_eq!(mapped.code, "api");
+        assert_eq!(mapped.status, Some(502));
+
+        let mapped: Failure = ClientError::Other(ExternalError {
+            code: "third_party".into(),
+            message: "refused".into(),
+            status: Some(418),
+            detail: Some("peer".into()),
+        })
+        .into();
+        assert_eq!(mapped.code, "third_party");
+        assert_eq!(mapped.status, Some(418));
+        assert_eq!(mapped.detail.as_deref(), Some("peer"));
     }
 }

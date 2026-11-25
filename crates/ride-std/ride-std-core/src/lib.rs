@@ -3,7 +3,6 @@
 //! helpers. Business and protocol data live in the shared `protocol.wit` and
 //! in `ride-std-conversation`; nothing here is a DTO.
 
-pub mod bus_error;
 pub mod channels;
 pub mod frame;
 pub mod fsmap;

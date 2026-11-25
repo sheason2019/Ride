@@ -4,7 +4,6 @@ package ride:mod-machines@0.1.0;
 /// dispatches; the client side records its identity and enriches prompts.
 /// Tool execution itself belongs to `ride-mod-coding`.
 world machines-guest {
-    import ride:kernel/types@0.1.0;
     import ride:std-protocol/types@0.1.0;
     import ride:std-protocol/ext@0.1.0;
     import ride:kernel/sys@0.1.0;

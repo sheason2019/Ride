@@ -7,8 +7,8 @@
 
 use std::path::PathBuf;
 
-use ride_kernel::BusError;
 use ride_kernel::bundle::{BundleReport, BundleView};
+use ride_std_types::ClientError;
 use ride_std_types::DaemonClient;
 
 use crate::app::App;
@@ -17,10 +17,10 @@ use crate::focus::{AppMode, BundleAction};
 
 /// What one bundle request came back with.
 pub enum BundleResult {
-    Listed(Result<Vec<BundleView>, BusError>),
-    Installed(Result<BundleReport, BusError>),
-    Enabled(Result<BundleReport, BusError>),
-    Removed(Result<String, BusError>),
+    Listed(Result<Vec<BundleView>, ClientError>),
+    Installed(Result<BundleReport, ClientError>),
+    Enabled(Result<BundleReport, ClientError>),
+    Removed(Result<String, ClientError>),
 }
 
 /// The `/bundle` command: open the full-screen manager on the current listing.
@@ -43,10 +43,9 @@ pub fn dispatch(app: &mut App, action: BundleAction, bus: &BusHandle) {
                 let bytes = match tokio::fs::read(&resolved).await {
                     Ok(bytes) => bytes,
                     Err(err) => {
-                        return ActionResult::Bundle(BundleResult::Installed(Err(BusError::new(
-                            "io",
-                            format!("{}: {err}", resolved.display()),
-                        ))));
+                        return ActionResult::Bundle(BundleResult::Installed(Err(
+                            ClientError::Transport(format!("{}: {err}", resolved.display())),
+                        )));
                     }
                 };
                 ActionResult::Bundle(BundleResult::Installed(

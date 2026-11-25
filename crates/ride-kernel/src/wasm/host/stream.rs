@@ -9,17 +9,12 @@
 use super::*;
 use futures::StreamExt;
 
-pub(crate) fn typed_internal(message: impl Into<String>) -> TypedBusError {
-    TypedBusError {
-        code: "internal".into(),
-        message: message.into(),
-        status: None,
-        detail: None,
-    }
+pub(crate) fn typed_internal(message: impl Into<String>) -> process::SpawnError {
+    process::SpawnError::Failed(message.into())
 }
 
 pub(crate) struct TypedProducer<T> {
-    pub(super) stream: BoxStream<'static, Result<T, BusError>>,
+    pub(super) stream: BoxStream<'static, Result<T, KernelError>>,
     pub(super) on_error: Option<T>,
 }
 
@@ -92,7 +87,7 @@ pub fn pipe_stream<
 >(
     acc: &Accessor<S, D>,
     reader: StreamReader<T>,
-) -> Result<BoxStream<'static, T>, TypedBusError> {
+) -> Result<BoxStream<'static, T>, process::SpawnError> {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     acc.with(|mut access| reader.pipe(&mut access, ChannelConsumer { tx }))
         .map_err(|err| typed_internal(err.to_string()))?;

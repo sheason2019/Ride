@@ -5,7 +5,6 @@
 
 use super::cancel::CancelReason;
 use super::types::{AgentRunEvent, AgentRunOutcome, AgentRunRequest};
-use crate::ride::kernel::types::BusError;
 use crate::workspace::conversation::RuntimeHost;
 use futures::FutureExt;
 use ride_std_conversation::wit::ride::std_protocol::types::{
@@ -100,7 +99,7 @@ async fn run_inner(
                         };
                     }
                     return AgentRunOutcome::Failed {
-                        error: BusError::internal(msg),
+                        error: msg.to_string(),
                     };
                 }
             };
@@ -115,7 +114,7 @@ async fn run_inner(
                 .await
                 {
                     return AgentRunOutcome::Failed {
-                        error: BusError::internal(err),
+                        error: err.to_string(),
                     };
                 }
             }
@@ -160,7 +159,7 @@ async fn run_inner(
                 .await
                 {
                     return AgentRunOutcome::Failed {
-                        error: BusError::internal(err),
+                        error: err.to_string(),
                     };
                 }
             }
@@ -183,7 +182,7 @@ async fn run_inner(
             .await
             {
                 return AgentRunOutcome::Failed {
-                    error: BusError::internal(err),
+                    error: err.to_string(),
                 };
             }
             delta.fold_into(&mut answer);
@@ -205,7 +204,7 @@ async fn run_inner(
             .await
         {
             return AgentRunOutcome::Failed {
-                error: BusError::internal(err),
+                error: err.to_string(),
             };
         }
 
@@ -233,7 +232,7 @@ async fn run_inner(
             .await
             {
                 return AgentRunOutcome::Failed {
-                    error: BusError::internal(err),
+                    error: err.to_string(),
                 };
             }
             starts.push((at, call));
@@ -270,7 +269,7 @@ async fn run_inner(
             .await
             {
                 return AgentRunOutcome::Failed {
-                    error: BusError::internal(err),
+                    error: err.to_string(),
                 };
             }
             results.push(ContentBlock::ToolResult(result));

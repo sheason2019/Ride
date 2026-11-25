@@ -44,10 +44,6 @@ pub(crate) fn run(call: MachineCall, _budget: Duration) -> DispatchStream {
             yield DispatchFrame::Error(err);
             return;
         }
-        if let Some(err) = ctx.get_value("error") {
-            yield DispatchFrame::Error(String::from_utf8_lossy(&err).into_owned());
-            return;
-        }
         match ctx.get_value("response") {
             Some(raw) => match serde_json::from_slice::<ToolExecuteFrame>(&raw) {
                 Ok(answer) => {

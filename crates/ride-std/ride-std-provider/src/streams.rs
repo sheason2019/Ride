@@ -12,10 +12,9 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use crate::BusError;
 use crate::ride::std_protocol::provider::{
-    ProviderCancelRequest, ProviderDeltaPacket, ProviderStreamEvent, ProviderStreamFailure,
-    ProviderStreamRequest,
+    ProviderCancelRequest, ProviderDeltaPacket, ProviderError, ProviderStreamEvent,
+    ProviderStreamFailure, ProviderStreamRequest,
 };
 use crate::ride::std_protocol::types::{FinishReason, PromptDelta};
 use futures::{FutureExt, StreamExt};
@@ -36,7 +35,6 @@ pub(crate) const ONION_CHANNEL: &str = ride_std_core::channels::EXT_PROVIDER_REQ
 /// The context keys, the host's own, spelled once here.
 const FRAME: &str = "frame";
 const RESPONSE: &str = "response";
-const ERROR: &str = "error";
 
 /// A channel's frame decoded into its typed request: bare JSON, the same
 /// encoding the bus slice channels use.
@@ -130,12 +128,7 @@ pub(crate) fn cancel_all() {
 async fn stream(ctx: &Context) -> Result<(), String> {
     let request: ProviderStreamRequest = frame_request(ctx)?;
     if request.sink_channel.is_empty() {
-        let refused = crate::ride::kernel::types::BusError::new(
-            "invalid_request",
-            "a provider stream must name its sink channel",
-        );
-        ctx.set_value(ERROR, ride_std_core::frame::refuse(&refused)?.as_slice());
-        return Ok(());
+        return Err("a provider stream must name its sink channel".to_string());
     }
     let flag = Arc::new(CancelFlag::new());
     CANCELS
@@ -226,7 +219,7 @@ async fn pump_frames(
                     let step = match protocol.step_frame(calls, &data) {
                         Ok(step) => step,
                         Err(err) => {
-                            refused(request, BusError::internal(err.to_string())).await;
+                            refused(request, ProviderError::Upstream(err.to_string())).await;
                             return Err(());
                         }
                     };
@@ -261,7 +254,7 @@ async fn pump_frames(
                     }
                 }
                 Some(Err(err)) => {
-                    refused(request, BusError::internal(err)).await;
+                    refused(request, ProviderError::Upstream(err)).await;
                     return Err(());
                 }
                 None => return Ok(seq),
@@ -311,21 +304,8 @@ async fn onion_pass(
         FRAME,
         serde_json::to_vec(&frame).unwrap_or_default().as_slice(),
     );
-    if ride_network_host::emit(ONION_CHANNEL.to_string(), &ctx)
-        .await
-        .is_err()
-    {
-        refused(
-            request,
-            BusError::new("bus", "provider-request onion failed"),
-        )
-        .await;
-        return None;
-    }
-    if let Some(err) = ctx.get_value(ERROR) {
-        let error: BusError =
-            serde_json::from_slice(&err).unwrap_or_else(|_| BusError::internal("refused"));
-        refused(request, error).await;
+    if let Err(message) = ride_network_host::emit(ONION_CHANNEL.to_string(), &ctx).await {
+        refused(request, ProviderError::Refused(message)).await;
         return None;
     }
     let patched = ctx.get_value(RESPONSE)?;
@@ -363,7 +343,7 @@ async fn emit_packet(
 
 /// A turn that cannot continue: one failure event on the sink, naming the
 /// stream, and the reader stops with the reason.
-async fn refused(request: &ProviderStreamRequest, error: BusError) {
+async fn refused(request: &ProviderStreamRequest, error: ProviderError) {
     let event = ProviderStreamEvent::Failed(ProviderStreamFailure {
         stream_id: request.stream_id.clone(),
         error,

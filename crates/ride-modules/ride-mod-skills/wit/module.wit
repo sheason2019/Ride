@@ -4,7 +4,6 @@ package ride:mod-skills@0.1.0;
 /// and the `.agents/skills` catalog, plus an `instructions` tool that reads
 /// them on demand. Needs host_fs to reach the host's working tree.
 world skills-guest {
-    import ride:kernel/types@0.1.0;
     import ride:std-protocol/types@0.1.0;
     import ride:std-protocol/ext@0.1.0;
     import ride:kernel/sys@0.1.0;

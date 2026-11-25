@@ -1,5 +1,5 @@
 use crate::session::SessionInfo;
-use ride_kernel::BusError;
+use ride_std_types::ClientError;
 use ride_std_types::DaemonClient;
 use ride_std_types::view::{AgentView, MessageDraft};
 
@@ -47,35 +47,35 @@ pub enum ActionResult {
     /// The stop was asked for; the live state says when it settled.
     Interrupt {
         session_id: String,
-        result: Result<(), BusError>,
+        result: Result<(), ClientError>,
     },
 
     /// What was taken back from the inbox: none once it was all taken in.
     Withdrew {
         session_id: String,
-        result: Result<Option<MessageDraft>, BusError>,
+        result: Result<Option<MessageDraft>, ClientError>,
     },
 
     /// A slash command on an existing session; ignored after switching away.
     Slashed {
         session_id: String,
-        result: Result<(), BusError>,
+        result: Result<(), ClientError>,
     },
 
     /// The model a session was set to; ignored after switching away.
     ModelSet {
         session_id: String,
-        result: Result<(), BusError>,
+        result: Result<(), ClientError>,
     },
 
     /// Summary string once the daemon has read its config again.
-    Reloaded(Result<String, BusError>),
+    Reloaded(Result<String, ClientError>),
 
     /// Deleted agent IDs.
-    DeleteAgent(Result<Vec<String>, BusError>),
+    DeleteAgent(Result<Vec<String>, ClientError>),
 
     /// The agent the picker's name form asked for, once the daemon answers.
-    AgentCreated(Result<AgentView, BusError>),
+    AgentCreated(Result<AgentView, ClientError>),
 
     Reconnected(ReconnectOutcome),
 
@@ -119,8 +119,8 @@ impl BusHandle {
 
     pub fn push_call<T, F, W>(&self, call: F, wrap: W)
     where
-        F: std::future::Future<Output = Result<T, BusError>> + Send + 'static,
-        W: FnOnce(Result<T, BusError>) -> ActionResult + Send + 'static,
+        F: std::future::Future<Output = Result<T, ClientError>> + Send + 'static,
+        W: FnOnce(Result<T, ClientError>) -> ActionResult + Send + 'static,
         T: Send + 'static,
     {
         self.push_action(async move { wrap(call.await) });
@@ -305,7 +305,7 @@ mod tests {
         let mut bus = test_bus();
         let handle = bus.handle();
         handle.push_call(
-            async { Err::<(), _>(BusError::invalid("boom")) },
+            async { Err::<(), _>(ClientError::InvalidRequest("boom".into())) },
             |result| ActionResult::Interrupt {
                 session_id: "a1".into(),
                 result,
@@ -318,7 +318,7 @@ mod tests {
         {
             ClientEvent::Action(ActionResult::Interrupt {
                 result: Err(err), ..
-            }) => assert_eq!(err.message, "boom"),
+            }) => assert_eq!(err.message(), "boom"),
             _ => panic!("unexpected event"),
         }
     }
@@ -437,7 +437,7 @@ mod tests {
         // A pending action: it never resolves, but the bus must not wait on it.
         let handle = bus.handle();
         handle.push_call(
-            futures::future::pending::<Result<(), BusError>>(),
+            futures::future::pending::<Result<(), ClientError>>(),
             |result| ActionResult::Interrupt {
                 session_id: "a1".into(),
                 result,
