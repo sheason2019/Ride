@@ -7,7 +7,8 @@ use crate::error::RideError;
 use crate::prompt::State;
 use crate::store::model::prompts;
 use crate::wit::ride::std_protocol::types::{
-    Base64Image, ContentBlock, ImageSource, Role, Thinking, ToolCall, ToolResult, ToolResultBlock,
+    Base64Image, ContentBlock, ImageSource, Role, Thinking, ToolCall, ToolDisplayMeta,
+    ToolDisplayStyle, ToolResult, ToolResultBlock,
 };
 use chrono::{DateTime, Utc};
 use loro::{Container, ContainerTrait, LoroDoc, LoroList, LoroMap};
@@ -325,10 +326,27 @@ pub fn row_of(
     if let Some(content) = content_mut(&mut meta.prompt) {
         content.clear();
     }
-    match serde_json::to_value(meta)? {
-        serde_json::Value::Object(fields) => Ok(fields),
-        _ => Ok(serde_json::Map::new()),
+    let mut fields = match serde_json::to_value(meta)? {
+        serde_json::Value::Object(fields) => fields,
+        _ => return Ok(serde_json::Map::new()),
+    };
+    // The document's schema predates the WIT types. A generated `Role`
+    // serialises as "User" and a prompt's context as an `extra_json` string,
+    // while `prompt_of` / `role_at` / `extra_of` still read the original
+    // lower-case role and the structured `extra` map. Rewrite both here so
+    // snapshots stay byte-compatible with the ones the hand-written types
+    // produced, and so every record can be read back at all.
+    if let (Some(prompt), crate::prompt::Prompt::Provider(provider)) = (
+        fields
+            .get_mut("prompt")
+            .and_then(serde_json::Value::as_object_mut),
+        &record.prompt,
+    ) {
+        prompt.insert("role".into(), serde_json::json!(role_name(provider.role)));
+        prompt.remove("extra_json");
+        prompt.insert("extra".into(), serde_json::to_value(provider.extra())?);
     }
+    Ok(fields)
 }
 
 pub fn data_of(map: &LoroMap) -> serde_json::Value {
@@ -371,7 +389,7 @@ pub fn block_of(value: loro::ValueOrContainer) -> Option<ContentBlock> {
             string_at(&block, "id")?,
             string_at(&block, "name")?,
             &json_at(&block, "input").unwrap_or(serde_json::Value::Null),
-            json_at(&block, "display").and_then(|value| serde_json::from_value(value).ok()),
+            display_of(&block),
         )),
         "tool_result" => ContentBlock::ToolResult(tool_result_of(&block)?),
         _ => return None,
@@ -391,6 +409,44 @@ pub fn image_source(block: &LoroMap) -> Option<ImageSource> {
 }
 
 /// RFC3339-string form of a Loro timestamp, normalised through chrono.
+pub fn display_style_name(style: ToolDisplayStyle) -> &'static str {
+    match style {
+        ToolDisplayStyle::Code => "code",
+        ToolDisplayStyle::Prose => "prose",
+        ToolDisplayStyle::Path => "path",
+    }
+}
+
+pub fn display_style_of(name: &str) -> ToolDisplayStyle {
+    match name {
+        "prose" => ToolDisplayStyle::Prose,
+        "path" => ToolDisplayStyle::Path,
+        _ => ToolDisplayStyle::Code,
+    }
+}
+
+/// Read a tool's presentation hints field by field. Old snapshots kept the
+/// style as a lower-case string and omitted absent optional fields, so a
+/// missing `tail_preview` means false rather than a parse failure.
+pub fn display_of(map: &LoroMap) -> Option<ToolDisplayMeta> {
+    let held = map_at(map, "display")?;
+    let style = string_at(&held, "style")
+        .as_deref()
+        .map(display_style_of)
+        .unwrap_or_default();
+    let tail_preview = matches!(
+        held.get("tail_preview"),
+        Some(loro::ValueOrContainer::Value(loro::LoroValue::Bool(true)))
+    );
+    Some(ToolDisplayMeta {
+        verb: string_at(&held, "verb"),
+        style,
+        tail_preview,
+        summary_key: string_at(&held, "summary_key"),
+        location_key: string_at(&held, "location_key"),
+    })
+}
+
 pub fn time_string_at(map: &LoroMap, key: &str) -> Option<String> {
     time_at(map, key).map(|at| at.to_rfc3339())
 }
@@ -516,6 +572,79 @@ mod tests {
             content: vec![ContentBlock::Text(text.into())],
             kept_from,
         })
+    }
+
+    #[test]
+    fn a_legacy_display_map_is_read_with_defaults() {
+        // The shape older snapshots wrote: lower-case style and no optional
+        // fields. A generated struct's serde would have rejected it.
+        let doc = LoroDoc::new();
+        let held = doc.get_map("display");
+        held.insert("verb", "run").expect("write verb");
+        held.insert("style", "path").expect("write style");
+        let display = display_of(&held).expect("a display");
+        assert_eq!(display.style, ToolDisplayStyle::Path);
+        assert_eq!(display.verb.as_deref(), Some("run"));
+        assert!(!display.tail_preview);
+        assert!(display.summary_key.is_none());
+        assert!(display.location_key.is_none());
+    }
+
+    #[test]
+    fn a_tool_display_round_trips_with_the_lower_case_style() {
+        let display = ToolDisplayMeta {
+            verb: Some("run".into()),
+            style: ToolDisplayStyle::Path,
+            tail_preview: true,
+            summary_key: Some("path".into()),
+            location_key: None,
+        };
+        let call = ToolCall::with_input(
+            "call-1".into(),
+            "read".into(),
+            &serde_json::json!({ "path": "a" }),
+            Some(display.clone()),
+        );
+        let body = Body::Provider(crate::wit::ride::std_protocol::types::Prompt::new(
+            Role::Assistant,
+            vec![ContentBlock::ToolCall(call)],
+        ));
+        let record = crate::prompt::record(&Entry::new(body), None);
+        let conversation = Conversation::from_records(&[record]).expect("a conversation");
+        let read = conversation.record_at(0).expect("the record");
+        let crate::prompt::Prompt::Provider(prompt) = &read.prompt else {
+            panic!("still a provider prompt");
+        };
+        let Some(ContentBlock::ToolCall(call)) = prompt.content.first() else {
+            panic!("still a tool call");
+        };
+        assert_eq!(call.display, Some(display));
+    }
+
+    #[test]
+    fn a_prompt_with_extra_round_trips_through_the_loro_schema() {
+        let mut extra = crate::types_ext::Extra::new();
+        extra.insert("source".into(), serde_json::json!("web"));
+        extra.insert("attempt".into(), serde_json::json!(2));
+        let body = Body::Provider(crate::wit::ride::std_protocol::types::Prompt::with_extra(
+            Role::User,
+            vec![ContentBlock::Text("hello".into())],
+            extra.clone(),
+        ));
+        let record = crate::prompt::record(&Entry::new(body), None);
+
+        let fields = row_of(&record).expect("metadata");
+        let prompt = fields["prompt"].as_object().expect("prompt metadata");
+        assert_eq!(prompt["role"], serde_json::json!("user"));
+        assert_eq!(prompt["extra"], serde_json::to_value(&extra).unwrap());
+        assert!(
+            prompt.get("extra_json").is_none(),
+            "no WIT field name on disk"
+        );
+
+        let conversation =
+            Conversation::from_records(std::slice::from_ref(&record)).expect("a conversation");
+        assert_eq!(conversation.record_at(0), Some(record));
     }
 
     /// A record is found by its id through the metadata the document keeps

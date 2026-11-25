@@ -3899,7 +3899,6 @@ dependencies = [
 name = "ride-mod-subagents"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "ride-std-core",
  "schemars",
  "serde",

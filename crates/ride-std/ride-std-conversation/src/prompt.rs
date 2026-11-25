@@ -8,6 +8,7 @@
 
 use crate::engine::Entry;
 use crate::store::model;
+use crate::wit::ride::std_protocol::types::Usage;
 use uuid::Uuid;
 
 /// The row body and the per-row state are the shared engine's types. A history
@@ -30,7 +31,7 @@ pub fn entry(record: &model::prompts::Model) -> Entry {
 
 /// The record that keeps `entry`, after the record `after`.
 pub fn record(entry: &Entry, after: Option<Uuid>) -> model::prompts::Model {
-    let usage = entry.usage.unwrap_or_default();
+    let usage = entry.usage.unwrap_or_else(Usage::empty);
     model::prompts::Model {
         id: entry.id,
         parent_id: after,

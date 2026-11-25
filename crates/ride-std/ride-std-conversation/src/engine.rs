@@ -192,7 +192,7 @@ pub fn interrupted(entry: &Entry) -> ToolResult {
         }),
         _ => None,
     }
-    .unwrap_or_default();
+    .unwrap_or_else(ToolResult::empty);
     result.content = vec![ToolResultBlock::Text(UNANSWERED.into())];
     result.is_error = true;
     result.ended_at = Some(Utc::now().to_rfc3339());
@@ -217,7 +217,7 @@ pub fn owed(last: Option<&Prompt>, mut results: Vec<ToolResult>) -> Option<Promp
                 name: call.name.clone(),
                 content: vec![ToolResultBlock::Text(UNANSWERED.into())],
                 is_error: true,
-                ..Default::default()
+                ..ToolResult::empty()
             }),
         }
     }
@@ -248,7 +248,7 @@ pub fn interrupted_preserving_output(entry: &Entry, note: &str) -> ToolResult {
         }),
         _ => None,
     }
-    .unwrap_or_default();
+    .unwrap_or_else(ToolResult::empty);
     result.content.push(ToolResultBlock::Text(note.into()));
     result.is_error = true;
     result.ended_at = Some(Utc::now().to_rfc3339());
@@ -297,7 +297,7 @@ pub fn owed_after_tool_results(history: &[Entry], note: &str) -> Option<Prompt> 
             content: vec![ToolResultBlock::Text(note.into())],
             is_error: true,
             ended_at: Some(Utc::now().to_rfc3339()),
-            ..Default::default()
+            ..ToolResult::empty()
         })
         .collect();
     (!missing.is_empty()).then(|| Prompt::tool_results(missing))

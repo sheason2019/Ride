@@ -58,7 +58,7 @@ impl<'a> Request<'a> {
             store: false,
             reasoning: ReasoningConfig {
                 summary: "auto",
-                effort: model.effort,
+                effort: model.effort.map(Effort::name),
             },
             include: ["reasoning.encrypted_content"],
         }
@@ -69,7 +69,7 @@ impl<'a> Request<'a> {
 struct ReasoningConfig {
     summary: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    effort: Option<Effort>,
+    effort: Option<&'static str>,
 }
 
 #[derive(Serialize)]

@@ -8,7 +8,7 @@ use super::{AgentRuntimeEvent, History};
 use crate::workspace::agent::types::AgentRunEvent;
 use crate::workspace::engine::{Body, Entry, State, Status};
 use ride_std_conversation::wit::ride::std_protocol::types::{
-    ContentBlock, Prompt, PromptDelta, Role, ToolResult, ToolResultBlock,
+    ContentBlock, Prompt, PromptDelta, Role, ToolResult, ToolResultBlock, Usage,
 };
 use std::sync::Mutex;
 use tokio::sync::broadcast;
@@ -75,7 +75,7 @@ impl RuntimeHost {
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .take()
-                            .unwrap_or_default();
+                            .unwrap_or_else(Usage::empty);
                         u.merge(*count);
                         u
                     };

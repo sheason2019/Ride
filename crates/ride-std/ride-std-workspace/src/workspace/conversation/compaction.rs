@@ -276,7 +276,7 @@ mod tests {
             name: "bash".into(),
             content: vec![ToolResultBlock::Text(text.into())],
             is_error: false,
-            ..Default::default()
+            ..ToolResult::empty()
         }])))
     }
 

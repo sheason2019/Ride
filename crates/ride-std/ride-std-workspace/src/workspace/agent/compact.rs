@@ -108,7 +108,7 @@ async fn fold_pieces(
     pieces: Vec<Vec<Prompt>>,
     cancel: &mut watch::Receiver<CancelReason>,
 ) -> AgentCompactOutcome {
-    let mut usage = Usage::default();
+    let mut usage = Usage::empty();
     let mut summary: Option<Vec<ContentBlock>> = None;
     for piece in pieces {
         if let Some(reason) = super::cancel::stopping(cancel) {
@@ -145,7 +145,7 @@ async fn stream_once(
     let provider = super::ai::AiProvider::new(request.provider.clone());
     let mut stream = provider.stream(&request.model, &request.session_id, &prompts, &tools, true);
     let mut text = String::new();
-    let mut usage = Usage::default();
+    let mut usage = Usage::empty();
     let mut truncated = false;
     let peek = cancel.clone();
     loop {
@@ -578,7 +578,7 @@ mod tests {
                 name: "bash".into(),
                 content: vec![ToolResultBlock::Text("x".repeat(chars))],
                 is_error: false,
-                ..Default::default()
+                ..ToolResult::empty()
             })],
         )
     }

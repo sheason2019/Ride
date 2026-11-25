@@ -184,12 +184,8 @@ impl AuthStyle {
     }
 }
 
-#[allow(
-    clippy::derivable_impls,
-    reason = "wit-bindgen cannot derive Default on a mixed interface; the generated records need it here"
-)]
-impl Default for Usage {
-    fn default() -> Self {
+impl Usage {
+    pub fn empty() -> Self {
         Self {
             input_tokens: None,
             output_tokens: None,
@@ -199,12 +195,8 @@ impl Default for Usage {
     }
 }
 
-#[allow(
-    clippy::derivable_impls,
-    reason = "wit-bindgen cannot derive Default on a mixed interface; the generated records need it here"
-)]
-impl Default for ToolResult {
-    fn default() -> Self {
+impl ToolResult {
+    pub fn empty() -> Self {
         Self {
             tool_use_id: String::new(),
             name: String::new(),

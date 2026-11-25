@@ -59,6 +59,7 @@ pub struct AgentRecord {
 pub struct AgentInfo {
     #[serde(flatten)]
     pub record: AgentRecord,
+    #[serde(with = "status_wire")]
     pub status: Status,
     pub seen_at: chrono::DateTime<chrono::Utc>,
     /// What the requests that wrote the conversation were counted.
@@ -70,6 +71,48 @@ pub struct AgentInfo {
     /// The active model's context window, when the settings name one.
     #[serde(default)]
     pub window: Option<u32>,
+}
+
+/// The lower-case status vocabulary the HTTP and tool contracts already
+/// speak. The generated WIT `Status` uses PascalCase serde names, so the
+/// persisted `agent.json` and the `/api/agents` view need this boundary.
+pub fn status_value(status: &Status) -> serde_json::Value {
+    match status {
+        Status::Idle => serde_json::json!("idle"),
+        Status::Answering => serde_json::json!("answering"),
+        Status::Compacting => serde_json::json!("compacting"),
+        Status::Interrupted => serde_json::json!("interrupted"),
+        Status::Failed(message) => serde_json::json!({ "failed": message }),
+    }
+}
+
+mod status_wire {
+    use super::*;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(status: &Status, s: S) -> Result<S::Ok, S::Error> {
+        status_value(status).serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Status, D::Error> {
+        let value = serde_json::Value::deserialize(d)?;
+        let unknown = || serde::de::Error::custom("unknown agent status");
+        match value {
+            serde_json::Value::String(name) => match name.as_str() {
+                "idle" => Ok(Status::Idle),
+                "answering" => Ok(Status::Answering),
+                "compacting" => Ok(Status::Compacting),
+                "interrupted" => Ok(Status::Interrupted),
+                _ => Err(unknown()),
+            },
+            serde_json::Value::Object(mut fields) => fields
+                .remove("failed")
+                .and_then(|value| value.as_str().map(str::to_string))
+                .map(Status::Failed)
+                .ok_or_else(unknown),
+            _ => Err(unknown()),
+        }
+    }
 }
 
 pub fn listing_order(
@@ -290,7 +333,7 @@ pub fn agent_row(info: &AgentInfo) -> AgentRow {
 /// The tokens a conversation's context holds: what was sent, and what was read
 /// from or written to the cache beside it.
 pub fn context_tokens(info: &AgentInfo) -> u64 {
-    let context = info.context.unwrap_or_default();
+    let context = info.context.unwrap_or_else(Usage::empty);
     [
         context.input_tokens,
         context.cache_read_tokens,

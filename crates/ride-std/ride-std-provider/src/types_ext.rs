@@ -138,12 +138,8 @@ impl Prompt {
     }
 }
 
-#[allow(
-    clippy::derivable_impls,
-    reason = "generated records cannot carry a derive; the manual impl is required"
-)]
-impl Default for ToolResult {
-    fn default() -> Self {
+impl ToolResult {
+    pub fn empty() -> Self {
         Self {
             tool_use_id: String::new(),
             name: String::new(),

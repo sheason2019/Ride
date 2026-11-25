@@ -10,7 +10,8 @@ use crate::ride::std_protocol::ext::{
     InstructionSection, ReadHistoryPageOp, ToolCatalogFrame, ToolExecuteFrame,
 };
 use crate::ride::std_protocol::types::{
-    AgentSelf, ContentBlock, PersonaState, ToolDisplayMeta, ToolDisplayStyle, ToolSpec,
+    AgentSelf, ContentBlock, ImageSource, PersonaState, Role, ToolDisplayMeta, ToolDisplayStyle,
+    ToolSpec,
 };
 use ride_std_core::channels::{
     CORE_AGENT_OPS, CORE_EXT_STATE, EXT_HTTP, EXT_INSTRUCTION, EXT_TOOL_CATALOG, EXT_TOOL_EXECUTE,
@@ -186,25 +187,28 @@ async fn latest_images(agent_id: &str) -> Result<Vec<String>, String> {
         .transpose()?
         .unwrap_or_default();
     for entry in rows.into_iter().rev() {
-        let extra = entry.get("extra");
-        let has_extra =
-            extra.is_some_and(|value| value.as_object().is_some_and(|map| !map.is_empty()));
-        if !has_extra {
-            continue;
-        }
-        let Some(prompt) = entry.get("body").and_then(|body| body.get("Provider")) else {
+        // `ReadHistoryPage` returns engine entries serialised with the WIT
+        // prompt inside them. Read that shape with the generated types rather
+        // than matching the legacy lower-case JSON by hand.
+        let Some(prompt) = entry
+            .get("body")
+            .and_then(|body| body.get("Provider"))
+            .and_then(|value| serde_json::from_value::<ProviderPrompt>(value.clone()).ok())
+        else {
             continue;
         };
-        if prompt.get("role").and_then(|v| v.as_str()) != Some("user") {
+        if prompt.role != Role::User {
             continue;
         }
-        let images: Vec<String> = prompt
-            .get("content")
-            .and_then(|v| v.as_array())
-            .into_iter()
-            .flatten()
-            .filter_map(image_url)
-            .collect();
+        let extra: std::collections::BTreeMap<String, serde_json::Value> = prompt
+            .extra_json
+            .as_deref()
+            .and_then(|text| serde_json::from_str(text).ok())
+            .unwrap_or_default();
+        if extra.is_empty() {
+            continue;
+        }
+        let images: Vec<String> = prompt.content.iter().filter_map(image_url).collect();
         if !images.is_empty() {
             return Ok(images);
         }
@@ -212,20 +216,20 @@ async fn latest_images(agent_id: &str) -> Result<Vec<String>, String> {
     Ok(Vec::new())
 }
 
-fn image_url(block: &serde_json::Value) -> Option<String> {
-    match block.get("type").and_then(|v| v.as_str()) {
-        Some("image") => {
-            let source = block.get("source")?;
-            match source.get("type").and_then(|v| v.as_str()) {
-                Some("base64") => Some(format!(
-                    "data:{};base64,{}",
-                    source.get("media_type")?.as_str()?,
-                    source.get("data")?.as_str()?
-                )),
-                Some("url") => source.get("url")?.as_str().map(str::to_string),
-                _ => None,
-            }
+/// The provider prompt as it appears inside a history entry on the wire.
+#[derive(Deserialize)]
+struct ProviderPrompt {
+    role: Role,
+    content: Vec<ContentBlock>,
+    extra_json: Option<String>,
+}
+
+fn image_url(block: &ContentBlock) -> Option<String> {
+    match block {
+        ContentBlock::Image(ImageSource::Base64(image)) => {
+            Some(format!("data:{};base64,{}", image.media_type, image.data))
         }
+        ContentBlock::Image(ImageSource::Url(url)) => Some(url.clone()),
         _ => None,
     }
 }

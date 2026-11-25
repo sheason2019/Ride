@@ -288,8 +288,12 @@ async fn agents(
                     "name": record.map(|row| row.name.clone()).unwrap_or_default(),
                     "description": record.and_then(|row| row.description.clone()),
                     "status": live
-                        .map(|agent| agent.status())
-                        .unwrap_or(ride_std_conversation::wit::ride::std_protocol::types::Status::Idle),
+                        .map(|agent| ride_std_conversation::status::status_value(&agent.status()))
+                        .unwrap_or_else(|| {
+                            ride_std_conversation::status::status_value(
+                                &crate::workspace::engine::Status::Idle,
+                            )
+                        }),
                     "seen_at": match live {
                         Some(agent) => agent.last_active().await.ok().flatten(),
                         None => record

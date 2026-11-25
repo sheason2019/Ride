@@ -343,11 +343,11 @@ mod tests {
             Prompt::tool_results(vec![
                 ToolResult {
                     tool_use_id: "as-string".into(),
-                    ..Default::default()
+                    ..ToolResult::empty()
                 },
                 ToolResult {
                     tool_use_id: "as-array".into(),
-                    ..Default::default()
+                    ..ToolResult::empty()
                 },
             ]),
         ];

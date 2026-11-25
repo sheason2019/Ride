@@ -4,7 +4,9 @@
 //! `extensions`, owned by the optional bundle that serves them. How a daemon
 //! serves the workspace is the daemon's own configuration, not this file's.
 
-use crate::wit::ride::std_protocol::types::{Effort, ModelConfig, ProviderConfig};
+use crate::wit::ride::std_protocol::types::{
+    ApiType, AuthStyle, Effort, ModelConfig, ProviderConfig,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -149,9 +151,97 @@ impl RideConfig {
     }
 }
 
+/// Effort names on disk are the lower-case spellings the API uses, while
+/// the WIT enum's derived serde uses PascalCase. Confine the conversion to
+/// this serde boundary so `config.json` stays byte-compatible.
+mod effort_names {
+    use super::Effort;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(efforts: &[Effort], s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(efforts.iter().map(|effort| effort.name()))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Effort>, D::Error> {
+        Vec::<String>::deserialize(d)?
+            .iter()
+            .map(|name| {
+                Effort::from_name(name)
+                    .ok_or_else(|| serde::de::Error::custom(format!("unknown effort `{name}`")))
+            })
+            .collect()
+    }
+}
+
+/// The on-disk shape of one provider. The generated `ProviderConfig` cannot
+/// carry the old serde renames, so this is the one place that speaks the
+/// original `config.json` vocabulary.
+#[derive(Serialize, Deserialize)]
+struct ProviderDisk {
+    #[serde(rename = "apiType")]
+    api_type: String,
+    base_url: String,
+    api_key: String,
+    #[serde(
+        rename = "authHeader",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    auth_header: Option<String>,
+    #[serde(default)]
+    models: BTreeMap<String, Model>,
+}
+
+fn api_type_from_name(name: &str) -> Option<ApiType> {
+    match name {
+        "openai_chat_complete" => Some(ApiType::OpenaiChatComplete),
+        "openai_responses" => Some(ApiType::OpenaiResponses),
+        "anthropic_messages" => Some(ApiType::AnthropicMessages),
+        _ => None,
+    }
+}
+
+fn auth_style_from_name(name: Option<&str>) -> Option<AuthStyle> {
+    match name {
+        None | Some("x_api_key") => Some(AuthStyle::XApiKey),
+        Some("bearer") => Some(AuthStyle::Bearer),
+        _ => None,
+    }
+}
+
+impl From<ProviderDisk> for Provider {
+    fn from(disk: ProviderDisk) -> Self {
+        Self {
+            endpoint: ProviderConfig {
+                api_type: api_type_from_name(&disk.api_type).unwrap_or_default(),
+                base_url: disk.base_url,
+                api_key: disk.api_key,
+                auth_style: auth_style_from_name(disk.auth_header.as_deref()).unwrap_or_default(),
+            },
+            models: disk.models,
+        }
+    }
+}
+
+impl From<Provider> for ProviderDisk {
+    fn from(provider: Provider) -> Self {
+        let style = provider.endpoint.auth_style;
+        Self {
+            api_type: provider.endpoint.api_type.name().into(),
+            base_url: provider.endpoint.base_url,
+            api_key: provider.endpoint.api_key,
+            auth_header: (!style.is_default()).then(|| match style {
+                AuthStyle::Bearer => "bearer".into(),
+                AuthStyle::XApiKey => "x_api_key".into(),
+            }),
+            models: provider.models,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "ProviderDisk", into = "ProviderDisk")]
 pub struct Provider {
-    #[serde(flatten)]
     pub endpoint: ProviderConfig,
     /// Keyed by the name the workspace knows each model by.
     #[serde(default)]
@@ -172,7 +262,7 @@ pub struct Model {
     pub max_output_tokens: Option<u32>,
     /// The thinking efforts the endpoint accepts, lowest first. A model
     /// without any leaves thinking to the endpoint entirely.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "effort_names")]
     pub effort: Vec<Effort>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub input: Vec<Modality>,
@@ -252,5 +342,49 @@ impl SettingsFile {
             return Err("this is not a Ride settings file".into());
         }
         Ok(file.config)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_legacy_config_json_round_trips_unchanged() {
+        let raw = r#"{
+            "providers": {
+                "stub": {
+                    "apiType": "openai_chat_complete",
+                    "base_url": "http://localhost:1234",
+                    "api_key": "stub",
+                    "models": {
+                        "small": { "effort": ["low", "xhigh"] }
+                    }
+                }
+            }
+        }"#;
+        let config: RideConfig = serde_json::from_str(raw).expect("a legacy config");
+        let provider = &config.providers["stub"];
+        assert_eq!(provider.endpoint.api_type, ApiType::OpenaiChatComplete);
+        assert_eq!(provider.endpoint.auth_style, AuthStyle::XApiKey);
+        assert_eq!(
+            provider.models["small"].effort,
+            vec![Effort::Low, Effort::Xhigh]
+        );
+
+        let written = serde_json::to_value(&config).expect("serialize");
+        let endpoint = &written["providers"]["stub"];
+        assert_eq!(
+            endpoint["apiType"],
+            serde_json::json!("openai_chat_complete")
+        );
+        assert!(
+            endpoint.get("authHeader").is_none(),
+            "default style is omitted"
+        );
+        assert_eq!(
+            endpoint["models"]["small"]["effort"],
+            serde_json::json!(["low", "xhigh"])
+        );
     }
 }

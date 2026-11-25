@@ -6,7 +6,9 @@
 use super::*;
 use crate::error::RideError;
 use crate::store::model::prompts;
-use crate::wit::ride::std_protocol::types::{ContentBlock, ImageSource, Thinking, ToolCall};
+use crate::wit::ride::std_protocol::types::{
+    ContentBlock, ImageSource, Thinking, ToolCall, ToolDisplayMeta,
+};
 use loro::{Container, LoroList, LoroMap};
 
 impl Conversation {
@@ -273,7 +275,7 @@ pub fn write_block(entry: &LoroMap, block: &ContentBlock) -> Result<(), RideErro
                 serde_json::from_str(input_json).unwrap_or(serde_json::Value::Null);
             put_data(entry, "input", &input)?;
             if let Some(display) = display {
-                put_data(entry, "display", &serde_json::to_value(display)?)?;
+                write_display(entry, display)?;
             }
         }
         ContentBlock::ToolResult(result) => {
@@ -296,6 +298,31 @@ pub fn write_block(entry: &LoroMap, block: &ContentBlock) -> Result<(), RideErro
             }
         }
     }
+    Ok(())
+}
+
+/// Write a tool's presentation hints as individual Loro fields, keeping the
+/// same lower-case style spelling and optional-field omissions the original
+/// snapshot schema used.
+fn write_display(map: &LoroMap, display: &ToolDisplayMeta) -> Result<(), RideError> {
+    let held = map.ensure_mergeable_map("display").map_err(corrupt)?;
+    for (key, value) in [
+        ("verb", display.verb.as_deref()),
+        ("summary_key", display.summary_key.as_deref()),
+        ("location_key", display.location_key.as_deref()),
+    ] {
+        match value {
+            Some(value) => put_string(&held, key, value)?,
+            None if string_at(&held, key).is_some() => held.delete(key).map_err(corrupt)?,
+            None => {}
+        }
+    }
+    put_string(
+        &held,
+        "style",
+        super::rows::display_style_name(display.style),
+    )?;
+    put_bool(&held, "tail_preview", display.tail_preview)?;
     Ok(())
 }
 

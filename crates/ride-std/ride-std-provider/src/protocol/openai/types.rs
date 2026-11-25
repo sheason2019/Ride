@@ -19,7 +19,7 @@ pub(super) struct Request<'a> {
     model: &'a str,
     max_tokens: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
-    reasoning_effort: Option<Effort>,
+    reasoning_effort: Option<&'static str>,
     messages: Vec<Message<'a>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<FunctionTool<'a>>,
@@ -39,7 +39,7 @@ impl<'a> Request<'a> {
         Request {
             model: &model.id,
             max_tokens: model.max_output_tokens,
-            reasoning_effort: model.effort,
+            reasoning_effort: model.effort.map(Effort::name),
             // An empty prompt says nothing, and the API refuses an empty message.
             messages: prompts
                 .iter()

@@ -6,7 +6,7 @@
 use crate::ride::std_protocol::ext::{
     AgentOpsRequest, ReadHistoryPageOp, ReadRecordOp, SearchHistoryOp,
 };
-use crate::ride::std_protocol::types::{ToolDisplayStyle, ToolSpec};
+use crate::ride::std_protocol::types::{ContentBlock, ToolDisplayStyle, ToolSpec};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -159,12 +159,30 @@ fn kept(entry: &Value) -> String {
     serde_json::to_string(entry).unwrap_or_default()
 }
 
+/// The provider prompt inside a history entry. History is serialised with
+/// the generated WIT prompt, so its content is externally tagged and its flat
+/// context travels as `extra_json`; reading the old JSON keys by hand would
+/// quietly yield an empty preview and a null `extra`.
+#[derive(Deserialize)]
+struct ProviderPrompt {
+    content: Vec<ContentBlock>,
+    extra_json: Option<String>,
+}
+
+fn prompt_of(entry: &Value) -> Option<ProviderPrompt> {
+    let value = entry.get("body")?.get("Provider")?;
+    serde_json::from_value(value.clone()).ok()
+}
+
 fn listed(entry: &Value) -> Value {
     let text = said(entry);
+    let extra = prompt_of(entry)
+        .and_then(|prompt| prompt.extra_json)
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok());
     json!({
         "record": entry.get("id"),
         "at": entry.get("at"),
-        "extra": entry.get("body").and_then(|b| b.get("Provider")).and_then(|p| p.get("extra")),
+        "extra": extra,
         "state": entry.get("state"),
         "total_chars": kept(entry).chars().count(),
         "preview": clip(&text, PREVIEW_CHARS),
@@ -172,16 +190,19 @@ fn listed(entry: &Value) -> Value {
 }
 
 fn said(entry: &Value) -> String {
-    let text = entry
-        .get("body")
-        .and_then(|b| b.get("Provider"))
-        .and_then(|p| p.get("content"))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|block| block.get("text").and_then(Value::as_str))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let text = prompt_of(entry)
+        .map(|prompt| {
+            prompt
+                .content
+                .iter()
+                .filter_map(|block| match block {
+                    ContentBlock::Text(text) => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default();
     if text.trim().is_empty() {
         kept(entry)
     } else {

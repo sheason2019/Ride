@@ -4,11 +4,11 @@
 
 use crate::protocol::ProviderError;
 use crate::protocol::{StreamEvent, ToolCalls};
+use crate::ride::std_protocol::types::ModelConfig;
 use crate::ride::std_protocol::types::{
     ContentBlock, FinishReason, ImageSource, Prompt, PromptDelta, Role, Thinking, ToolCall,
     ToolResult, ToolResultBlock, ToolSpec as Tool, Usage,
 };
-use crate::ride::std_protocol::types::{Effort, ModelConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -38,7 +38,7 @@ enum ToolChoice {
 
 #[derive(Serialize)]
 struct OutputConfig {
-    effort: Effort,
+    effort: &'static str,
 }
 
 impl<'a> Request<'a> {
@@ -73,7 +73,9 @@ impl<'a> Request<'a> {
             messages,
             tools: tools.iter().map(WireTool::from).collect(),
             tool_choice: (disable_tools && !tools.is_empty()).then_some(ToolChoice::None),
-            output_config: model.effort.map(|effort| OutputConfig { effort }),
+            output_config: model.effort.map(|effort| OutputConfig {
+                effort: effort.name(),
+            }),
             stream: true,
         };
         request.cache_breakpoints();

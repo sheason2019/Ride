@@ -56,7 +56,7 @@ async fn run_inner(
         ..
     } = request;
     let ai = super::ai::AiProvider::new(provider);
-    let mut total_usage = Usage::default();
+    let mut total_usage = Usage::empty();
 
     // One round: a provider stream, then the tools it asked for. Repeat while
     // the model keeps calling tools, so a turn can be several steps long.
@@ -70,7 +70,7 @@ async fn run_inner(
 
         let mut answer: Vec<ContentBlock> = Vec::new();
         let mut calls: Vec<ToolCall> = Vec::new();
-        let mut usage = Usage::default();
+        let mut usage = Usage::empty();
         let mut thinking_started: Option<chrono::DateTime<chrono::Utc>> = None;
         let mut thinking_ended: Option<chrono::DateTime<chrono::Utc>> = None;
         let mut started = false;
