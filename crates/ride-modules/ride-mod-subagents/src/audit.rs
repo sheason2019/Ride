@@ -6,7 +6,7 @@
 use crate::ride::std_protocol::ext::{
     AgentOpsRequest, ReadHistoryPageOp, ReadRecordOp, SearchHistoryOp,
 };
-use crate::ride::std_protocol::types::{ContentBlock, ToolDisplayStyle, ToolSpec};
+use crate::ride::std_protocol::types::{ContentBlock, Prompt, ToolDisplayStyle, ToolSpec};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -159,19 +159,16 @@ fn kept(entry: &Value) -> String {
     serde_json::to_string(entry).unwrap_or_default()
 }
 
-/// The provider prompt inside a history entry. History is serialised with
-/// the generated WIT prompt, so its content is externally tagged and its flat
-/// context travels as `extra_json`; reading the old JSON keys by hand would
-/// quietly yield an empty preview and a null `extra`.
-#[derive(Deserialize)]
-struct ProviderPrompt {
-    content: Vec<ContentBlock>,
-    extra_json: Option<String>,
-}
-
-fn prompt_of(entry: &Value) -> Option<ProviderPrompt> {
-    let value = entry.get("body")?.get("Provider")?;
-    serde_json::from_value(value.clone()).ok()
+/// The provider prompt inside a history entry: `body` is an internally tagged
+/// `Body`, so the prompt is the body itself with `"kind": "provider"` rather
+/// than a nested `"Provider"` key. Deserialise the generated `Prompt` instead
+/// of mirroring it by hand.
+fn prompt_of(entry: &Value) -> Option<Prompt> {
+    let body = entry.get("body")?;
+    if body.get("kind").and_then(Value::as_str) != Some("provider") {
+        return None;
+    }
+    serde_json::from_value(body.clone()).ok()
 }
 
 fn listed(entry: &Value) -> Value {
@@ -216,4 +213,28 @@ fn clip(text: &str, max: usize) -> String {
         clipped.push('…');
     }
     clipped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_listed_entry_reads_at_extra_and_preview_from_an_internally_tagged_body() {
+        let entry = serde_json::json!({
+            "id": "01900000-0000-7000-8000-000000000001",
+            "at": "2026-01-01T00:00:00Z",
+            "body": {
+                "kind": "provider",
+                "role": "User",
+                "content": [{ "Text": "look at this" }],
+                "extra_json": "{\"source\":\"web\"}"
+            },
+            "state": "done"
+        });
+        let row = listed(&entry);
+        assert_eq!(row["at"], serde_json::json!("2026-01-01T00:00:00Z"));
+        assert_eq!(row["extra"]["source"], serde_json::json!("web"));
+        assert_eq!(row["preview"], serde_json::json!("look at this"));
+    }
 }

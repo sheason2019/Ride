@@ -335,7 +335,14 @@ async fn history(
                 .await
                 .map_err(fail)?
                 .into_iter()
-                .map(|entry| serde_json::to_value(entry).unwrap_or_default())
+                // Every history operation speaks the same Entry shape: id,
+                // at, body, state. Serialising the store's Model here left
+                // this one operation with `prompt`/`created_at` instead, and
+                // the extension readers saw no `body` or `at` at all.
+                .map(|record| {
+                    serde_json::to_value(ride_std_conversation::prompt::entry(&record))
+                        .unwrap_or_default()
+                })
                 .collect::<Vec<_>>();
             Ok(Some(serde_json::to_value(page).map_err(fail)?))
         }

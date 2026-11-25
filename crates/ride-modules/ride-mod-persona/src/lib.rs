@@ -10,8 +10,8 @@ use crate::ride::std_protocol::ext::{
     InstructionSection, ReadHistoryPageOp, ToolCatalogFrame, ToolExecuteFrame,
 };
 use crate::ride::std_protocol::types::{
-    AgentSelf, ContentBlock, ImageSource, PersonaState, Role, ToolDisplayMeta, ToolDisplayStyle,
-    ToolSpec,
+    AgentSelf, ContentBlock, ImageSource, PersonaState, Prompt, Role, ToolDisplayMeta,
+    ToolDisplayStyle, ToolSpec,
 };
 use ride_std_core::channels::{
     CORE_AGENT_OPS, CORE_EXT_STATE, EXT_HTTP, EXT_INSTRUCTION, EXT_TOOL_CATALOG, EXT_TOOL_EXECUTE,
@@ -19,6 +19,7 @@ use ride_std_core::channels::{
 use ride_std_core::frame::unwind_chain;
 use schemars::JsonSchema;
 use serde::Deserialize;
+use serde_json::Value;
 
 wit_bindgen::generate!({
     path: ["../../ride-kernel/wit", "../../ride-std/wit/protocol.wit", "../../ride-std/wit/wasi/clocks.wit", "wit"],
@@ -186,15 +187,24 @@ async fn latest_images(agent_id: &str) -> Result<Vec<String>, String> {
         .map(|text| serde_json::from_str(&text).map_err(|err| err.to_string()))
         .transpose()?
         .unwrap_or_default();
+    Ok(images_from_rows(rows))
+}
+
+/// The pure part of the picker, kept separate so the wire shape can be
+/// exercised without a host bus.
+fn images_from_rows(rows: Vec<Value>) -> Vec<String> {
     for entry in rows.into_iter().rev() {
-        // `ReadHistoryPage` returns engine entries serialised with the WIT
-        // prompt inside them. Read that shape with the generated types rather
-        // than matching the legacy lower-case JSON by hand.
-        let Some(prompt) = entry
-            .get("body")
-            .and_then(|body| body.get("Provider"))
-            .and_then(|value| serde_json::from_value::<ProviderPrompt>(value.clone()).ok())
-        else {
+        // `ReadHistoryPage` returns engine entries: `body` is an internally
+        // tagged `Body`, so the provider prompt is the body itself with
+        // `"kind": "provider"`, not a nested `"Provider"` key. Read it with
+        // the generated `Prompt` rather than a hand-written mirror struct.
+        let Some(body) = entry.get("body") else {
+            continue;
+        };
+        if body.get("kind").and_then(Value::as_str) != Some("provider") {
+            continue;
+        }
+        let Ok(prompt) = serde_json::from_value::<Prompt>(body.clone()) else {
             continue;
         };
         if prompt.role != Role::User {
@@ -210,18 +220,10 @@ async fn latest_images(agent_id: &str) -> Result<Vec<String>, String> {
         }
         let images: Vec<String> = prompt.content.iter().filter_map(image_url).collect();
         if !images.is_empty() {
-            return Ok(images);
+            return images;
         }
     }
-    Ok(Vec::new())
-}
-
-/// The provider prompt as it appears inside a history entry on the wire.
-#[derive(Deserialize)]
-struct ProviderPrompt {
-    role: Role,
-    content: Vec<ContentBlock>,
-    extra_json: Option<String>,
+    Vec::new()
 }
 
 fn image_url(block: &ContentBlock) -> Option<String> {
@@ -442,4 +444,28 @@ async fn http(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(
     let bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
     ctx.set_value("response", bytes.as_slice());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn images_are_read_from_an_internally_tagged_history_entry() {
+        let rows = vec![serde_json::json!({
+            "id": "01900000-0000-7000-8000-000000000001",
+            "at": "2026-01-01T00:00:00Z",
+            "body": {
+                "kind": "provider",
+                "role": "User",
+                "content": [
+                    { "Text": "look at this" },
+                    { "Image": { "Url": "asset:images/a.png" } }
+                ],
+                "extra_json": "{\"source\":\"web\"}"
+            },
+            "state": "done"
+        })];
+        assert_eq!(images_from_rows(rows), vec!["asset:images/a.png"]);
+    }
 }

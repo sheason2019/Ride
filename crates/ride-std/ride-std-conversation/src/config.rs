@@ -209,17 +209,27 @@ fn auth_style_from_name(name: Option<&str>) -> Option<AuthStyle> {
     }
 }
 
-impl From<ProviderDisk> for Provider {
-    fn from(disk: ProviderDisk) -> Self {
-        Self {
+impl TryFrom<ProviderDisk> for Provider {
+    type Error = String;
+
+    fn try_from(disk: ProviderDisk) -> Result<Self, Self::Error> {
+        let api_type = api_type_from_name(&disk.api_type)
+            .ok_or_else(|| format!("unknown apiType `{}`", disk.api_type))?;
+        let auth_style = auth_style_from_name(disk.auth_header.as_deref()).ok_or_else(|| {
+            format!(
+                "unknown authHeader `{}`",
+                disk.auth_header.as_deref().unwrap_or("")
+            )
+        })?;
+        Ok(Self {
             endpoint: ProviderConfig {
-                api_type: api_type_from_name(&disk.api_type).unwrap_or_default(),
+                api_type,
                 base_url: disk.base_url,
                 api_key: disk.api_key,
-                auth_style: auth_style_from_name(disk.auth_header.as_deref()).unwrap_or_default(),
+                auth_style,
             },
             models: disk.models,
-        }
+        })
     }
 }
 
@@ -240,7 +250,7 @@ impl From<Provider> for ProviderDisk {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(from = "ProviderDisk", into = "ProviderDisk")]
+#[serde(try_from = "ProviderDisk", into = "ProviderDisk")]
 pub struct Provider {
     pub endpoint: ProviderConfig,
     /// Keyed by the name the workspace knows each model by.
@@ -386,5 +396,21 @@ mod tests {
             endpoint["models"]["small"]["effort"],
             serde_json::json!(["low", "xhigh"])
         );
+    }
+
+    #[test]
+    fn an_unknown_api_type_is_rejected_instead_of_defaulted() {
+        let raw = r#"{
+            "providers": {
+                "stub": {
+                    "apiType": "anthropic",
+                    "base_url": "http://localhost:1234",
+                    "api_key": "stub",
+                    "models": {}
+                }
+            }
+        }"#;
+        let error = serde_json::from_str::<RideConfig>(raw).expect_err("an invalid config");
+        assert!(error.to_string().contains("unknown apiType"), "{error}");
     }
 }

@@ -344,7 +344,10 @@ pub fn row_of(
     ) {
         prompt.insert("role".into(), serde_json::json!(role_name(provider.role)));
         prompt.remove("extra_json");
-        prompt.insert("extra".into(), serde_json::to_value(provider.extra())?);
+        let extra = provider.extra();
+        if !extra.is_empty() {
+            prompt.insert("extra".into(), serde_json::to_value(extra)?);
+        }
     }
     Ok(fields)
 }
@@ -579,10 +582,11 @@ mod tests {
         // The shape older snapshots wrote: lower-case style and no optional
         // fields. A generated struct's serde would have rejected it.
         let doc = LoroDoc::new();
-        let held = doc.get_map("display");
+        let block = doc.get_map("block");
+        let held = block.ensure_mergeable_map("display").expect("child map");
         held.insert("verb", "run").expect("write verb");
         held.insert("style", "path").expect("write style");
-        let display = display_of(&held).expect("a display");
+        let display = display_of(&block).expect("a display");
         assert_eq!(display.style, ToolDisplayStyle::Path);
         assert_eq!(display.verb.as_deref(), Some("run"));
         assert!(!display.tail_preview);
