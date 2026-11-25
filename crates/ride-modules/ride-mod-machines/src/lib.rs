@@ -7,6 +7,11 @@ mod machines;
 mod rt;
 
 use crate::ride::kernel::ride_network_host::Context;
+use crate::ride::std_protocol::ext::{
+    ExtHttpRequest, ExtHttpResponse, InstructionFrame, InstructionSection, PromptExtraFrame,
+    ToolCatalogFrame, ToolExecuteFrame,
+};
+use crate::ride::std_protocol::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
 use futures::StreamExt;
 use machines::DispatchStream;
 use machines::{Call, Machines};
@@ -14,10 +19,6 @@ use ride_std_core::channels::{
     EXT_HTTP, EXT_INSTRUCTION, EXT_PROMPT_EXTRA, EXT_TOOL_CATALOG, EXT_TOOL_EXECUTE,
 };
 use ride_std_core::frame::unwind_chain;
-use ride_std_core::types::{
-    ContentBlock, InstructionFrame, InstructionSection, ToolCatalogFrame, ToolDisplayMeta,
-    ToolDisplayStyle, ToolSpec,
-};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -25,7 +26,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 wit_bindgen::generate!({
-    path: ["../../ride-kernel/wit", "../../ride-std/wit/wasi/clocks.wit", "wit"],
+    path: ["../../ride-kernel/wit", "../../ride-std/wit/protocol.wit", "../../ride-std/wit/wasi/clocks.wit", "wit"],
     world: "ride:mod-machines/machines-guest@0.1.0",
     generate_all,
     generate_unused_types: true,
@@ -124,11 +125,14 @@ fn machines_spec() -> ToolSpec {
     ToolSpec {
         name: "machines".into(),
         description: "列出当前已连接的机器及其目录。".into(),
-        input_schema: schemars::schema::Schema::Object(schemars::schema_for!(MachinesInput).schema),
+        input_schema_json: serde_json::to_string(&schemars::schema_for!(MachinesInput))
+            .unwrap_or_default(),
         display: Some(ToolDisplayMeta {
             verb: Some("machines".into()),
             style: ToolDisplayStyle::Code,
-            ..ToolDisplayMeta::default()
+            tail_preview: false,
+            summary_key: None,
+            location_key: None,
         }),
     }
 }
@@ -143,10 +147,11 @@ async fn catalog(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
     let mut frame: ToolCatalogFrame =
         serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
     for spec in &mut frame.specs {
-        if let schemars::schema::Schema::Object(object) = &mut spec.input_schema
-            && let Some(properties) = object.object.as_mut().map(|object| &mut object.properties)
+        if let Ok(mut schema) = serde_json::from_str::<Value>(&spec.input_schema_json)
+            && let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut)
         {
-            properties.insert("machine".into(), schemars::schema::Schema::Bool(true));
+            properties.insert("machine".into(), Value::Bool(true));
+            spec.input_schema_json = serde_json::to_string(&schema).unwrap_or_default();
         }
     }
     if !frame.specs.iter().any(|spec| spec.name == "machines") {
@@ -158,15 +163,14 @@ async fn catalog(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
 }
 
 async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
-    use ride_std_core::channel::ToolExecuteFrame;
     let raw = ctx.get_value("frame").unwrap_or_default();
     let frame: ToolExecuteFrame = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
     let input: Value = serde_json::from_str(&frame.arguments_json).unwrap_or(Value::Null);
     if frame.tool_name == "machines" {
         let mut answer = frame;
-        answer.content_json = serde_json::to_string(&vec![ContentBlock::Text {
-            text: serde_json::to_string_pretty(&MACHINES.list()).unwrap_or_default(),
-        }])
+        answer.content_json = serde_json::to_string(&vec![ContentBlock::Text(
+            serde_json::to_string_pretty(&MACHINES.list()).unwrap_or_default(),
+        )])
         .map_err(|err| err.to_string())?;
         answer.handled = true;
         let bytes = serde_json::to_vec(&answer).map_err(|err| err.to_string())?;
@@ -187,12 +191,10 @@ async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
         map.remove("machine");
     }
     let call = Call {
-        caller: ride_std_core::types::Caller {
-            agent_id: frame.agent_id.clone(),
-            vision: frame.vision,
-            subagent: frame.subagent,
-            cwd: Some(std::path::PathBuf::from(cwd)),
-        },
+        agent_id: frame.agent_id.clone(),
+        vision: frame.vision,
+        subagent: frame.subagent,
+        cwd: Some(cwd),
         tool: frame.tool_name.clone(),
         input: call_input,
     };
@@ -205,17 +207,14 @@ async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
     Ok(())
 }
 
-async fn collect_dispatch(
-    mut stream: DispatchStream,
-    frame: &mut ride_std_core::channel::ToolExecuteFrame,
-) {
+async fn collect_dispatch(mut stream: DispatchStream, frame: &mut ToolExecuteFrame) {
     let mut content = Vec::new();
     while let Some(item) = stream.next().await {
         match item {
             machines::DispatchFrame::Done(blocks) => content = blocks,
             machines::DispatchFrame::Error(err) => {
                 frame.is_error = true;
-                content = vec![ContentBlock::Text { text: err }];
+                content = vec![ContentBlock::Text(err)];
             }
             machines::DispatchFrame::OutputDelta(_) => {}
         }
@@ -235,7 +234,6 @@ async fn instruction(ctx: &crate::ride::kernel::ride_network_host::Context) -> R
 }
 
 async fn http(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
-    use ride_std_core::types::{ExtHttpRequest, ExtHttpResponse};
     let raw = ctx.get_value("frame").unwrap_or_default();
     let request: ExtHttpRequest = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
     if request.module != "machines" {
@@ -254,9 +252,13 @@ async fn http(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(
 }
 
 async fn prompt_extra(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
-    use ride_std_core::types::Extra;
-    unwind_chain::<ride_std_core::channel::PromptExtraFrame, _>(ctx, |frame| {
-        let mut extra: Extra = frame.extra.clone();
+    type Extra = std::collections::BTreeMap<String, Value>;
+    unwind_chain::<PromptExtraFrame, _>(ctx, |frame| {
+        let mut extra: Extra = frame
+            .extra_json
+            .as_deref()
+            .and_then(|text| serde_json::from_str(text).ok())
+            .unwrap_or_default();
         extra
             .entry("source".into())
             .or_insert_with(|| Value::String("user".into()));
@@ -275,7 +277,7 @@ async fn prompt_extra(ctx: &crate::ride::kernel::ride_network_host::Context) -> 
         extra.entry("time".into()).or_insert_with(|| {
             Value::String(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
         });
-        frame.extra = extra;
+        frame.extra_json = serde_json::to_string(&extra).ok();
     })
     .await
 }

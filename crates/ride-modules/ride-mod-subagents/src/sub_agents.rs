@@ -1,7 +1,8 @@
 //! `sub_agents`: the sub-agents below the caller and how each stands. Moved
 //! from `workspace/tools/built_in/sub_agents.rs`.
 
-use ride_std_core::types::{ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
+use crate::ride::std_protocol::ext::AgentOpsRequest;
+use crate::ride::std_protocol::types::{ToolDisplayStyle, ToolSpec};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -18,25 +19,18 @@ pub(crate) const DESCRIPTION: &str = "列出你的下级 agent（含孙辈）和
 pub(crate) struct SubAgentsInput {}
 
 pub(crate) fn spec() -> ToolSpec {
+    let schema = schemars::schema::Schema::Object(schemars::schema_for!(SubAgentsInput).schema);
     ToolSpec {
         name: NAME.into(),
         description: DESCRIPTION.into(),
-        input_schema: schemars::schema::Schema::Object(
-            schemars::schema_for!(SubAgentsInput).schema,
-        ),
-        display: Some(ToolDisplayMeta {
-            verb: Some("list-agents".into()),
-            style: ToolDisplayStyle::Code,
-            ..ToolDisplayMeta::default()
-        }),
+        input_schema_json: serde_json::to_string(&schema).unwrap_or_default(),
+        display: crate::display("list-agents", ToolDisplayStyle::Code),
     }
 }
 
 pub(crate) async fn run(agent_id: &str) -> Result<Value, String> {
-    let rows = crate::ops(ride_std_core::types::AgentOpsRequest::ListDescendants {
-        agent_id: agent_id.to_string(),
-    })
-    .await?
-    .unwrap_or(json!([]));
+    let rows = crate::ops(AgentOpsRequest::ListDescendants(agent_id.to_string()))
+        .await?
+        .unwrap_or(json!([]));
     Ok(json!({ "sub_agents": rows }))
 }

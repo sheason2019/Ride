@@ -7,7 +7,8 @@ use futures::StreamExt;
 use std::time::Duration;
 
 use crate::machines::{DispatchFrame, DispatchStream, MachineCall};
-use ride_std_core::channel::ToolExecuteFrame;
+use crate::ride::std_protocol::ext::ToolExecuteFrame;
+use crate::ride::std_protocol::types::ContentBlock;
 use ride_std_core::channels::EXT_TOOL_EXECUTE;
 use uuid::Uuid;
 
@@ -18,16 +19,16 @@ pub(crate) fn run(call: MachineCall, _budget: Duration) -> DispatchStream {
         let ctx = Context::new();
         let frame = ToolExecuteFrame {
             state: Vec::new(),
-            agent_id: call.caller.agent_id.clone(),
+            agent_id: call.agent_id,
             call_id: Uuid::new_v4().to_string(),
-            tool_name: call.tool.clone(),
+            tool_name: call.tool,
             arguments_json: serde_json::to_string(&call.input).unwrap_or_else(|_| "{}".into()),
             content_json: String::new(),
             is_error: false,
-            vision: call.caller.vision,
-            subagent: call.caller.subagent,
+            vision: call.vision,
+            subagent: call.subagent,
             output_sink: None,
-            cwd: call.caller.cwd.as_ref().map(|p| p.display().to_string()),
+            cwd: call.cwd,
             handled: false,
             display: None,
         };
@@ -50,13 +51,13 @@ pub(crate) fn run(call: MachineCall, _budget: Duration) -> DispatchStream {
         match ctx.get_value("response") {
             Some(raw) => match serde_json::from_slice::<ToolExecuteFrame>(&raw) {
                 Ok(answer) => {
-                    let content: Vec<ride_std_core::types::ContentBlock> =
+                    let content: Vec<ContentBlock> =
                         serde_json::from_str(&answer.content_json).unwrap_or_default();
                     if answer.is_error {
                         let text = content
                             .into_iter()
                             .filter_map(|block| match block {
-                                ride_std_core::types::ContentBlock::Text { text } => Some(text),
+                                ContentBlock::Text(text) => Some(text),
                                 _ => None,
                             })
                             .collect::<Vec<_>>()

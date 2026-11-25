@@ -4,11 +4,10 @@
 mod tools_bash;
 mod tools_files;
 
-use crate::tools_contract::{Answer, Tool, TypedTool};
+use crate::ride::std_protocol::types::{Base64Image, ContentBlock, ImageSource};
+use crate::tools_contract::{Answer, Tool, ToolEvent, TypedTool};
 use futures::stream::{self, BoxStream, StreamExt};
 use ride_std_core::fsmap::host_fs_path;
-use ride_std_core::types::{Caller, ToolEvent};
-use ride_std_core::types::{ContentBlock, ImageSource};
 use serde::{Deserialize, Serialize};
 use std::future::Future;
 use tools_bash::BashInput;
@@ -26,7 +25,7 @@ fn once<'a>(answer: impl Future<Output = Answer> + Send + 'a) -> BoxStream<'a, T
 }
 
 fn text(text: String) -> Vec<ContentBlock> {
-    vec![ContentBlock::Text { text }]
+    vec![ContentBlock::Text(text)]
 }
 
 fn whole(pending: &mut Vec<u8>) -> String {
@@ -51,13 +50,12 @@ async fn blocking<T: Send + 'static>(
     Ok(call()?)
 }
 
-/// The dispatch tools, made for `caller`.
-pub fn tools(caller: &Caller) -> Vec<Box<dyn Tool>> {
-    let cwd = caller.cwd.clone();
+/// The six tools, made for this call's model and directory.
+pub fn tools(vision: bool, cwd: Option<std::path::PathBuf>) -> Vec<Box<dyn Tool>> {
     vec![
         Box::new(Bash { cwd: cwd.clone() }),
         Box::new(Read {
-            vision: caller.vision,
+            vision,
             cwd: cwd.clone(),
         }),
         Box::new(Write { cwd: cwd.clone() }),
@@ -131,9 +129,10 @@ impl TypedTool for Read {
             };
             let mut answer = text(serde_json::to_string(&outcome)?);
             if self.vision {
-                answer.push(ContentBlock::Image {
-                    source: ImageSource::Base64 { media_type, data },
-                });
+                answer.push(ContentBlock::Image(ImageSource::Base64(Base64Image {
+                    media_type,
+                    data,
+                })));
             }
             Ok(answer)
         })

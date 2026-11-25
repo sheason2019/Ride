@@ -11,14 +11,16 @@ use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use uuid::Uuid;
 
-use ride_std_core::types::{Caller, ToolEvent};
-use ride_std_core::types::{ContentBlock, ToolOutputDelta};
+use crate::ride::std_protocol::types::{ContentBlock, ToolOutputDelta};
 
 /// A tool call as it travels to a machine: who runs it, what runs, and what
 /// it takes — the input already stripped of the machine URL that chose it.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MachineCall {
-    pub caller: Caller,
+    pub agent_id: String,
+    pub vision: bool,
+    pub subagent: bool,
+    pub cwd: Option<String>,
     pub tool: String,
     pub input: Value,
 }
@@ -55,26 +57,6 @@ pub enum DispatchFrame {
 impl DispatchFrame {
     pub fn is_terminal(&self) -> bool {
         !matches!(self, DispatchFrame::OutputDelta(_))
-    }
-}
-
-impl From<ToolEvent> for DispatchFrame {
-    fn from(event: ToolEvent) -> Self {
-        match event {
-            ToolEvent::OutputDelta(delta) => DispatchFrame::OutputDelta(delta),
-            ToolEvent::Done(Ok(blocks)) => DispatchFrame::Done(blocks),
-            ToolEvent::Done(Err(err)) => DispatchFrame::Error(err.to_string()),
-        }
-    }
-}
-
-impl From<DispatchFrame> for ToolEvent {
-    fn from(frame: DispatchFrame) -> Self {
-        match frame {
-            DispatchFrame::OutputDelta(delta) => ToolEvent::OutputDelta(delta),
-            DispatchFrame::Done(blocks) => ToolEvent::Done(Ok(blocks)),
-            DispatchFrame::Error(message) => ToolEvent::Done(Err(message.into())),
-        }
     }
 }
 

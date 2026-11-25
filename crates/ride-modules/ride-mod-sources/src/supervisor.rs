@@ -6,9 +6,10 @@
 
 use crate::config::SourceConfig;
 use crate::ride::kernel::process::{self, ProcessEvent, SpawnRequest};
+use crate::ride::std_protocol::ext::{AgentOpsRequest, PostToAgentOp, WatchSubAgentOp};
+use crate::ride::std_protocol::types::ContentBlock;
 use futures::{FutureExt, StreamExt, future::BoxFuture, stream::BoxStream};
 use ride_std_core::rt::{AbortGuard, spawn_abortable};
-use ride_std_core::types::{AgentOpsRequest, ContentBlock, Extra};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{LazyLock, Mutex};
@@ -16,6 +17,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 pub(crate) const REPLY_CHANNEL: &str = "ride-mod-sources::reply-ready";
+
+type Extra = BTreeMap<String, Value>;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const STABLE: Duration = Duration::from_secs(60);
@@ -276,12 +279,13 @@ async fn deliver(
         }
     }
     for subscriber in subscribers {
-        let posted = crate::ops(AgentOpsRequest::PostToAgent {
+        let posted = crate::ops(AgentOpsRequest::PostToAgent(PostToAgentOp {
             agent_id: subscriber.clone(),
             content: content.clone(),
-            extra: extra.clone(),
+            extra_json: (!extra.is_empty())
+                .then(|| serde_json::to_string(&extra).unwrap_or_default()),
             notification: false,
-        })
+        }))
         .await
         .ok()
         .flatten();
@@ -308,11 +312,11 @@ async fn deliver(
                 },
             );
         }
-        let _ = crate::ops(AgentOpsRequest::WatchSubAgentFinish {
+        let _ = crate::ops(AgentOpsRequest::WatchSubAgentFinish(WatchSubAgentOp {
             agent_id: subscriber.clone(),
             item_id: item.to_string(),
             sink_channel: REPLY_CHANNEL.to_string(),
-        })
+        }))
         .await;
     }
 }

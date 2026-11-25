@@ -2,15 +2,22 @@
 //! and the answer a call produces. Only this bundle needs `jsonschema`, so it
 //! lives here rather than in the shared DTO crate.
 
+use crate::ride::std_protocol::types::{ContentBlock, ToolDisplayMeta, ToolOutputDelta, ToolSpec};
 use futures::stream::{self, BoxStream, StreamExt};
-use ride_std_core::types::{ContentBlock, ToolDisplayMeta, ToolEvent, ToolSpec};
 use schemars::JsonSchema;
 use schemars::r#gen::SchemaSettings;
-use schemars::schema::Schema;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-pub type Answer = Result<Vec<ContentBlock>, Box<dyn std::error::Error + Send + Sync>>;
+pub type ToolError = Box<dyn std::error::Error + Send + Sync>;
+
+/// What a call emits while it runs, then answers with.
+pub enum ToolEvent {
+    OutputDelta(ToolOutputDelta),
+    Done(Result<Vec<ContentBlock>, ToolError>),
+}
+
+pub type Answer = Result<Vec<ContentBlock>, ToolError>;
 
 pub trait Tool: Send + Sync {
     fn spec(&self) -> ToolSpec;
@@ -26,26 +33,28 @@ pub trait TypedTool: Send + Sync {
     fn execute(&self, input: Self::Input) -> BoxStream<'_, ToolEvent>;
 }
 
+/// A tool's input schema, as plain JSON: the protocol carries it as a string.
+fn input_schema<T: JsonSchema>() -> Value {
+    let root = SchemaSettings::draft07()
+        .with(|settings| settings.inline_subschemas = true)
+        .into_generator()
+        .into_root_schema_for::<T>();
+    serde_json::to_value(root).unwrap_or_default()
+}
+
 impl<T: TypedTool> Tool for T {
     fn spec(&self) -> ToolSpec {
-        let schema = SchemaSettings::draft07()
-            .with(|settings| settings.inline_subschemas = true)
-            .into_generator()
-            .into_root_schema_for::<T::Input>();
         ToolSpec {
             name: T::NAME.into(),
             description: T::DESCRIPTION.into(),
-            input_schema: Schema::Object(schema.schema),
+            input_schema_json: serde_json::to_string(&input_schema::<T::Input>())
+                .unwrap_or_else(|_| "{}".into()),
             display: T::DISPLAY,
         }
     }
 
     fn call(&self, input: Value) -> BoxStream<'_, ToolEvent> {
-        let schema = SchemaSettings::draft07()
-            .with(|settings| settings.inline_subschemas = true)
-            .into_generator()
-            .into_root_schema_for::<T::Input>();
-        let schema = serde_json::to_value(&schema).unwrap_or_default();
+        let schema = input_schema::<T::Input>();
         if let Ok(validator) = jsonschema::validator_for(&schema) {
             let errors: Vec<String> = validator
                 .iter_errors(&input)
@@ -57,10 +66,7 @@ impl<T: TypedTool> Tool for T {
                     T::NAME,
                     errors.join("\n")
                 );
-                return stream::iter([ToolEvent::Done(Err(Box::<
-                    dyn std::error::Error + Send + Sync,
-                >::from(message)))])
-                .boxed();
+                return stream::iter([ToolEvent::Done(Err(ToolError::from(message)))]).boxed();
             }
         }
         match serde_json::from_value(input) {
@@ -70,10 +76,7 @@ impl<T: TypedTool> Tool for T {
                     "参数格式错误，工具 `{}` 没有执行：{err}\n请修正后重新调用。",
                     T::NAME
                 );
-                stream::iter([ToolEvent::Done(Err(Box::<
-                    dyn std::error::Error + Send + Sync,
-                >::from(message)))])
-                .boxed()
+                stream::iter([ToolEvent::Done(Err(ToolError::from(message)))]).boxed()
             }
         }
     }

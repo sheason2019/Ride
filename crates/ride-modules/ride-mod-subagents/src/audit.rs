@@ -3,7 +3,10 @@
 //! and the same full input schema; data access now goes through the core's
 //! controlled history operations.
 
-use ride_std_core::types::{AgentOpsRequest, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
+use crate::ride::std_protocol::ext::{
+    AgentOpsRequest, ReadHistoryPageOp, ReadRecordOp, SearchHistoryOp,
+};
+use crate::ride::std_protocol::types::{ToolDisplayStyle, ToolSpec};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -62,15 +65,12 @@ pub(crate) struct AuditInput {
 }
 
 pub(crate) fn spec() -> ToolSpec {
+    let schema = schemars::schema::Schema::Object(schemars::schema_for!(AuditInput).schema);
     ToolSpec {
         name: NAME.into(),
         description: DESCRIPTION.into(),
-        input_schema: schemars::schema::Schema::Object(schemars::schema_for!(AuditInput).schema),
-        display: Some(ToolDisplayMeta {
-            verb: Some("audit".into()),
-            style: ToolDisplayStyle::Prose,
-            ..ToolDisplayMeta::default()
-        }),
+        input_schema_json: serde_json::to_string(&schema).unwrap_or_default(),
+        display: crate::display("audit", ToolDisplayStyle::Prose),
     }
 }
 
@@ -83,11 +83,9 @@ pub(crate) async fn run(agent_id: &str, input: AuditInput) -> Result<Value, Stri
     {
         None => agent_id.to_string(),
         Some(name) => {
-            let children = crate::ops(AgentOpsRequest::ListDescendants {
-                agent_id: agent_id.to_string(),
-            })
-            .await?
-            .unwrap_or(json!([]));
+            let children = crate::ops(AgentOpsRequest::ListDescendants(agent_id.to_string()))
+                .await?
+                .unwrap_or(json!([]));
             let rows: Vec<Value> = serde_json::from_value(children).unwrap_or_default();
             rows.iter()
                 .find(|row| row.get("name").and_then(Value::as_str) == Some(name))
@@ -99,11 +97,11 @@ pub(crate) async fn run(agent_id: &str, input: AuditInput) -> Result<Value, Stri
     match input.action {
         AuditAction::History => {
             let limit = input.limit.unwrap_or(20).clamp(1, 100);
-            let raw = crate::ops(AgentOpsRequest::ReadHistoryPage {
+            let raw = crate::ops(AgentOpsRequest::ReadHistoryPage(ReadHistoryPageOp {
                 agent_id: target,
                 before: input.before,
-                limit: limit as usize,
-            })
+                limit,
+            }))
             .await?
             .unwrap_or(json!([]));
             let mut rows: Vec<Value> = serde_json::from_value(raw).unwrap_or_default();
@@ -114,10 +112,10 @@ pub(crate) async fn run(agent_id: &str, input: AuditInput) -> Result<Value, Stri
         }
         AuditAction::Read => {
             let record = input.record.as_deref().ok_or("read needs a record UUID")?;
-            let raw = crate::ops(AgentOpsRequest::ReadRecord {
+            let raw = crate::ops(AgentOpsRequest::ReadRecord(ReadRecordOp {
                 agent_id: target,
                 id: record.to_string(),
-            })
+            }))
             .await?
             .ok_or("record not found")?;
             let text = kept(&raw);
@@ -140,14 +138,14 @@ pub(crate) async fn run(agent_id: &str, input: AuditInput) -> Result<Value, Stri
                 .map(str::trim)
                 .filter(|q| !q.is_empty())
                 .ok_or("search needs a query")?;
-            let limit = input.limit.unwrap_or(SEARCH_HITS).clamp(1, 100) as usize;
+            let limit = input.limit.unwrap_or(SEARCH_HITS).clamp(1, 100);
             // The core scans the whole history, not just a page, and reports
             // case-insensitive hits as record entries.
-            let raw = crate::ops(AgentOpsRequest::SearchHistory {
+            let raw = crate::ops(AgentOpsRequest::SearchHistory(SearchHistoryOp {
                 agent_id: target,
                 query: query.to_string(),
                 limit,
-            })
+            }))
             .await?
             .unwrap_or(json!([]));
             let hits: Vec<Value> = serde_json::from_value(raw).unwrap_or_default();

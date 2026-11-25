@@ -1,12 +1,14 @@
 //! `report`: a sub-agent tells the top-level agent what its task came to.
 //! Moved from `workspace/tools/built_in/report.rs`.
 
-use ride_std_core::types::{
-    AgentOpsRequest, ContentBlock, Extra, ToolDisplayMeta, ToolDisplayStyle, ToolSpec,
-};
+use crate::ride::std_protocol::ext::{AgentOpsRequest, PostToAgentOp};
+use crate::ride::std_protocol::types::{ContentBlock, ToolDisplayStyle, ToolSpec};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+type Extra = BTreeMap<String, Value>;
 
 pub(crate) const NAME: &str = "report";
 
@@ -20,15 +22,12 @@ pub(crate) struct ReportInput {
 }
 
 pub(crate) fn spec() -> ToolSpec {
+    let schema = schemars::schema::Schema::Object(schemars::schema_for!(ReportInput).schema);
     ToolSpec {
         name: NAME.into(),
         description: DESCRIPTION.into(),
-        input_schema: schemars::schema::Schema::Object(schemars::schema_for!(ReportInput).schema),
-        display: Some(ToolDisplayMeta {
-            verb: Some("report".into()),
-            style: ToolDisplayStyle::Prose,
-            ..ToolDisplayMeta::default()
-        }),
+        input_schema_json: serde_json::to_string(&schema).unwrap_or_default(),
+        display: crate::display("report", ToolDisplayStyle::Prose),
     }
 }
 
@@ -47,14 +46,12 @@ pub(crate) async fn run(agent_id: &str, input: ReportInput) -> Result<Value, Str
     let mut extra = Extra::new();
     extra.insert("source".into(), Value::String(format!("agent:{name}")));
     extra.insert("kind".into(), Value::String("report".into()));
-    crate::ops(AgentOpsRequest::PostToAgent {
+    crate::ops(AgentOpsRequest::PostToAgent(PostToAgentOp {
         agent_id: top,
-        content: vec![ContentBlock::Text {
-            text: text.to_string(),
-        }],
-        extra,
+        content: vec![ContentBlock::Text(text.to_string())],
+        extra_json: (!extra.is_empty()).then(|| serde_json::to_string(&extra).unwrap_or_default()),
         notification: true,
-    })
+    }))
     .await?;
     Ok(json!({ "text": "已汇报。" }))
 }
@@ -104,14 +101,12 @@ pub(crate) async fn post_finish(
     let mut extra = Extra::new();
     extra.insert("source".into(), Value::String(format!("agent:{name}")));
     extra.insert("kind".into(), Value::String("report".into()));
-    let _ = crate::ops(AgentOpsRequest::PostToAgent {
+    let _ = crate::ops(AgentOpsRequest::PostToAgent(PostToAgentOp {
         agent_id: parent.to_string(),
-        content: vec![ContentBlock::Text {
-            text: ended_line(name, status, answer, error),
-        }],
-        extra,
+        content: vec![ContentBlock::Text(ended_line(name, status, answer, error))],
+        extra_json: (!extra.is_empty()).then(|| serde_json::to_string(&extra).unwrap_or_default()),
         notification: true,
-    })
+    }))
     .await?;
     Ok(())
 }

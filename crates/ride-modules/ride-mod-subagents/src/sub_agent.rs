@@ -4,12 +4,16 @@
 //! events, which `lib.rs` turns into a message to the top-level caller.
 
 use crate::ops;
-use ride_std_core::types::{
-    AgentOpsRequest, ContentBlock, Extra, ToolDisplayMeta, ToolDisplayStyle, ToolSpec,
+use crate::ride::std_protocol::ext::{
+    AgentOpsRequest, CreateSubAgentOp, PostToAgentOp, WatchSubAgentOp,
 };
+use crate::ride::std_protocol::types::{ContentBlock, ToolDisplayStyle, ToolSpec};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+type Extra = BTreeMap<String, Value>;
 
 pub(crate) const NAME: &str = "sub_agent";
 
@@ -32,15 +36,12 @@ pub(crate) struct SubAgentInput {
 }
 
 pub(crate) fn spec() -> ToolSpec {
+    let schema = schemars::schema::Schema::Object(schemars::schema_for!(SubAgentInput).schema);
     ToolSpec {
         name: NAME.into(),
         description: DESCRIPTION.into(),
-        input_schema: schemars::schema::Schema::Object(schemars::schema_for!(SubAgentInput).schema),
-        display: Some(ToolDisplayMeta {
-            verb: Some("delegate".into()),
-            style: ToolDisplayStyle::Code,
-            ..ToolDisplayMeta::default()
-        }),
+        input_schema_json: serde_json::to_string(&schema).unwrap_or_default(),
+        display: crate::display("delegate", ToolDisplayStyle::Code),
     }
 }
 
@@ -59,10 +60,7 @@ pub(crate) async fn run(agent_id: &str, input: SubAgentInput) -> Result<Value, S
 
     // Reuse a sub-agent of the same name when it is already ours; never take
     // over somebody else's agent.
-    let children_value = ops(AgentOpsRequest::ListDescendants {
-        agent_id: owner.clone(),
-    })
-    .await?;
+    let children_value = ops(AgentOpsRequest::ListDescendants(owner.clone())).await?;
     let children: Vec<Value> =
         serde_json::from_value(children_value.unwrap_or(json!([]))).unwrap_or_default();
     let existing = children
@@ -75,11 +73,11 @@ pub(crate) async fn run(agent_id: &str, input: SubAgentInput) -> Result<Value, S
             .ok_or("a child without an id")?
             .to_string(),
         None => {
-            let created = ops(AgentOpsRequest::CreateSubAgent {
+            let created = ops(AgentOpsRequest::CreateSubAgent(CreateSubAgentOp {
                 parent_id: owner.clone(),
                 name: Some(requested.clone()),
                 model: input.model.clone(),
-            })
+            }))
             .await?
             .ok_or("the sub-agent was not created")?;
             created
@@ -96,12 +94,12 @@ pub(crate) async fn run(agent_id: &str, input: SubAgentInput) -> Result<Value, S
         Value::String(format!("agent:{owner_name}")),
     );
     extra.insert("kind".into(), Value::String("task".into()));
-    let posted = ops(AgentOpsRequest::PostToAgent {
+    let posted = ops(AgentOpsRequest::PostToAgent(PostToAgentOp {
         agent_id: child_id.clone(),
-        content: vec![ContentBlock::Text { text: input.prompt }],
-        extra,
+        content: vec![ContentBlock::Text(input.prompt)],
+        extra_json: (!extra.is_empty()).then(|| serde_json::to_string(&extra).unwrap_or_default()),
         notification: false,
-    })
+    }))
     .await?
     .ok_or("the task was not delivered")?;
     let item_id = posted
@@ -111,11 +109,11 @@ pub(crate) async fn run(agent_id: &str, input: SubAgentInput) -> Result<Value, S
         .to_string();
 
     // Watch before returning: the event carries how the task ended.
-    ops(AgentOpsRequest::WatchSubAgentFinish {
+    ops(AgentOpsRequest::WatchSubAgentFinish(WatchSubAgentOp {
         agent_id: child_id,
         item_id,
         sink_channel: crate::FINISH_CHANNEL.to_string(),
-    })
+    }))
     .await?;
 
     Ok(json!({

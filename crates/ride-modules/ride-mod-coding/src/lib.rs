@@ -7,17 +7,16 @@ mod rt;
 mod tools;
 mod tools_contract;
 
+use crate::ride::std_protocol::ext::{CompactionFactsFrame, ToolCatalogFrame, ToolExecuteFrame};
+use crate::ride::std_protocol::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle};
+use crate::tools_contract::ToolEvent;
 use futures::StreamExt;
 use ride_std_core::channels::{EXT_COMPACTION_FACTS, EXT_TOOL_CATALOG, EXT_TOOL_EXECUTE};
 use ride_std_core::frame::unwind_chain;
-use ride_std_core::types::{Caller, ToolEvent};
-use ride_std_core::types::{
-    CompactionFactsFrame, ContentBlock, ToolCatalogFrame, ToolDisplayMeta, ToolDisplayStyle,
-};
 use serde_json::{Value, json};
 
 wit_bindgen::generate!({
-    path: ["../../ride-kernel/wit", "../../ride-std/wit/wasi/clocks.wit", "wit"],
+    path: ["../../ride-kernel/wit", "../../ride-std/wit/protocol.wit", "../../ride-std/wit/wasi/clocks.wit", "wit"],
     world: "ride:mod-coding/coding-guest@0.1.0",
     generate_all,
     generate_unused_types: true,
@@ -90,24 +89,15 @@ fn display_for(name: &str) -> ToolDisplayMeta {
     }
 }
 
-fn caller(agent_id: String, vision: bool, subagent: bool, cwd: Option<String>) -> Caller {
-    Caller {
-        agent_id,
-        vision,
-        subagent,
-        cwd: cwd.map(std::path::PathBuf::from),
-    }
-}
-
 async fn catalog(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
     unwind_chain::<ToolCatalogFrame, _>(ctx, |frame| {
-        let who = caller(
-            frame.agent_id.clone(),
+        for mut spec in tools::tools(
             frame.vision,
-            frame.subagent,
-            frame.cwd.clone(),
-        );
-        for mut spec in tools::tools(&who).into_iter().map(|tool| tool.spec()) {
+            frame.cwd.clone().map(std::path::PathBuf::from),
+        )
+        .into_iter()
+        .map(|tool| tool.spec())
+        {
             // The tool table carries schemas only; presentation is owned here
             // so no shell has to guess a verb from a tool name.
             spec.display = Some(display_for(&spec.name));
@@ -120,7 +110,6 @@ async fn catalog(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
 }
 
 async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
-    use ride_std_core::channel::ToolExecuteFrame;
     let raw = ctx.get_value("frame").unwrap_or_default();
     let frame: ToolExecuteFrame = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
     // Never claim a tool this bundle does not own: the rest of the onion has
@@ -129,16 +118,13 @@ async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
         return ctx.next().await;
     }
 
-    let who = caller(
-        frame.agent_id.clone(),
+    let tool = tools::tools(
         frame.vision,
-        frame.subagent,
-        frame.cwd.clone(),
-    );
-    let tool = tools::tools(&who)
-        .into_iter()
-        .find(|tool| tool.spec().name == frame.tool_name)
-        .ok_or_else(|| format!("unknown tool `{}`", frame.tool_name))?;
+        frame.cwd.clone().map(std::path::PathBuf::from),
+    )
+    .into_iter()
+    .find(|tool| tool.spec().name == frame.tool_name)
+    .ok_or_else(|| format!("unknown tool `{}`", frame.tool_name))?;
     let input: Value = serde_json::from_str(&frame.arguments_json).unwrap_or(Value::Null);
     let mut content = Vec::new();
     let mut is_error = false;
@@ -161,9 +147,7 @@ async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
                 Ok(blocks) => content = blocks,
                 Err(err) => {
                     is_error = true;
-                    content = vec![ContentBlock::Text {
-                        text: err.to_string(),
-                    }];
+                    content = vec![ContentBlock::Text(err.to_string())];
                 }
             },
         }
@@ -182,12 +166,17 @@ async fn facts(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<
         let writes = frame
             .entries
             .iter()
-            .flat_map(|prompt| prompt.tool_calls())
+            .flat_map(|prompt| &prompt.content)
+            .filter_map(|block| match block {
+                ContentBlock::ToolCall(call) => Some(call),
+                _ => None,
+            })
             .filter(|call| matches!(call.name.as_str(), "write" | "edit"))
             .filter_map(|call| {
-                call.input
+                let input: Value = serde_json::from_str(&call.input_json).unwrap_or_default();
+                input
                     .get("path")
-                    .and_then(|v| v.as_str())
+                    .and_then(Value::as_str)
                     .map(str::to_string)
             })
             .collect::<Vec<_>>();

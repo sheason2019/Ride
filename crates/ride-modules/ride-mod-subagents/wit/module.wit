@@ -4,6 +4,8 @@ package ride:mod-subagents@0.1.0;
 /// permissions: every operation goes through `CORE_AGENT_OPS`.
 world subagents-guest {
     import ride:kernel/types@0.1.0;
+    import ride:std-protocol/types@0.1.0;
+    import ride:std-protocol/ext@0.1.0;
     import ride:kernel/ride-network-host@0.1.0;
     import wasi:clocks/monotonic-clock@0.3.0;
     export ride:kernel/ride-network-guest@0.1.0;

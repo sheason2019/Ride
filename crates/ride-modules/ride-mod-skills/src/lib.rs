@@ -7,15 +7,15 @@
 mod docs;
 mod instructions;
 
+use crate::ride::std_protocol::ext::{
+    InstructionFrame, InstructionSection, ToolCatalogFrame, ToolExecuteFrame,
+};
+use crate::ride::std_protocol::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
 use ride_std_core::channels::{EXT_INSTRUCTION, EXT_TOOL_CATALOG, EXT_TOOL_EXECUTE};
 use ride_std_core::frame::unwind_chain;
-use ride_std_core::types::{
-    ContentBlock, InstructionFrame, InstructionSection, ToolCatalogFrame, ToolDisplayMeta,
-    ToolDisplayStyle, ToolSpec,
-};
 
 wit_bindgen::generate!({
-    path: ["../../ride-kernel/wit", "../../ride-std/wit/wasi/clocks.wit", "wit"],
+    path: ["../../ride-kernel/wit", "../../ride-std/wit/protocol.wit", "../../ride-std/wit/wasi/clocks.wit", "wit"],
     world: "ride:mod-skills/skills-guest@0.1.0",
     generate_all,
     generate_unused_types: true,
@@ -72,11 +72,14 @@ fn instructions_spec() -> ToolSpec {
     ToolSpec {
         name: instructions::INSTRUCTIONS_TOOL.into(),
         description: instructions::DESCRIPTION.into(),
-        input_schema: schemars::schema::Schema::Object(schema.schema),
+        input_schema_json: serde_json::to_string(&schemars::schema::Schema::Object(schema.schema))
+            .expect("a JSON schema is serializable"),
         display: Some(ToolDisplayMeta {
             verb: Some("instructions".into()),
             style: ToolDisplayStyle::Prose,
-            ..ToolDisplayMeta::default()
+            tail_preview: false,
+            summary_key: None,
+            location_key: None,
         }),
     }
 }
@@ -87,7 +90,7 @@ async fn instruction(ctx: &crate::ride::kernel::ride_network_host::Context) -> R
         let text = blocks
             .into_iter()
             .map(|block| match block {
-                ContentBlock::Text { text } => text,
+                ContentBlock::Text(text) => text,
                 other => serde_json::to_string(&other).unwrap_or_default(),
             })
             .collect::<Vec<_>>()
@@ -116,7 +119,6 @@ async fn catalog(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
 }
 
 async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
-    use ride_std_core::channel::ToolExecuteFrame;
     let raw = ctx.get_value("frame").unwrap_or_default();
     let mut frame: ToolExecuteFrame =
         serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
@@ -134,7 +136,7 @@ async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
         }
         Err(err) => {
             frame.is_error = true;
-            frame.content_json = serde_json::to_string(&vec![ContentBlock::Text { text: err }])
+            frame.content_json = serde_json::to_string(&vec![ContentBlock::Text(err)])
                 .map_err(|err| err.to_string())?;
             frame.handled = true;
         }

@@ -4,21 +4,23 @@
 //! opens a document or a file — `CORE_EXT_STATE` and `CORE_AGENT_OPS` are the
 //! only doors, which is why this bundle needs no dangerous permission.
 
+use crate::ride::std_protocol::ext::{
+    AgentOpsRequest, AgentOpsResponse, AgentProfileSetOp, ExtHttpRequest, ExtHttpResponse,
+    ExtStateKey, ExtStateRequest, ExtStateResponse, ExtStateWrite, InstructionFrame,
+    InstructionSection, ReadHistoryPageOp, ToolCatalogFrame, ToolExecuteFrame,
+};
+use crate::ride::std_protocol::types::{
+    AgentSelf, ContentBlock, PersonaState, ToolDisplayMeta, ToolDisplayStyle, ToolSpec,
+};
 use ride_std_core::channels::{
     CORE_AGENT_OPS, CORE_EXT_STATE, EXT_HTTP, EXT_INSTRUCTION, EXT_TOOL_CATALOG, EXT_TOOL_EXECUTE,
 };
 use ride_std_core::frame::unwind_chain;
-use ride_std_core::status::{AgentSelf, PersonaState};
-use ride_std_core::types::{
-    AgentOpsRequest, AgentOpsResponse, ContentBlock, ExtHttpRequest, ExtHttpResponse,
-    ExtStateRequest, ExtStateResponse, InstructionFrame, InstructionSection, ToolCatalogFrame,
-    ToolDisplayMeta, ToolDisplayStyle, ToolSpec,
-};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
 wit_bindgen::generate!({
-    path: ["../../ride-kernel/wit", "../../ride-std/wit/wasi/clocks.wit", "wit"],
+    path: ["../../ride-kernel/wit", "../../ride-std/wit/protocol.wit", "../../ride-std/wit/wasi/clocks.wit", "wit"],
     world: "ride:mod-persona/persona-guest@0.1.0",
     generate_all,
     generate_unused_types: true,
@@ -115,31 +117,32 @@ fn given(field: Option<String>) -> Option<String> {
 async fn persona_of(agent_id: &str) -> Option<PersonaState> {
     let raw = call(
         CORE_EXT_STATE,
-        serde_json::to_value(ExtStateRequest::Get {
+        serde_json::to_value(ExtStateRequest::Get(ExtStateKey {
             agent_id: agent_id.to_string(),
             namespace: "persona".into(),
-        })
+        }))
         .ok()?,
     )
     .await
     .ok()?;
     let answer: ExtStateResponse = serde_json::from_value(raw).ok()?;
     answer
-        .value
-        .and_then(|value| serde_json::from_value(value).ok())
+        .value_json
+        .and_then(|text| serde_json::from_str(&text).ok())
 }
 
 async fn profile(agent_id: &str) -> Result<serde_json::Value, String> {
     let raw = call(
         CORE_AGENT_OPS,
-        serde_json::to_value(AgentOpsRequest::AgentProfileGet {
-            agent_id: agent_id.to_string(),
-        })
-        .map_err(|err| err.to_string())?,
+        serde_json::to_value(AgentOpsRequest::AgentProfileGet(agent_id.to_string()))
+            .map_err(|err| err.to_string())?,
     )
     .await?;
     let answer: AgentOpsResponse = serde_json::from_value(raw).map_err(|err| err.to_string())?;
-    Ok(answer.value.unwrap_or(serde_json::Value::Null))
+    match answer.value_json {
+        Some(text) => serde_json::from_str(&text).map_err(|err| err.to_string()),
+        None => Ok(serde_json::Value::Null),
+    }
 }
 
 async fn agent_self(agent_id: &str) -> Result<AgentSelf, String> {
@@ -168,20 +171,19 @@ async fn agent_self(agent_id: &str) -> Result<AgentSelf, String> {
 async fn latest_images(agent_id: &str) -> Result<Vec<String>, String> {
     let raw = call(
         CORE_AGENT_OPS,
-        serde_json::to_value(AgentOpsRequest::ReadHistoryPage {
+        serde_json::to_value(AgentOpsRequest::ReadHistoryPage(ReadHistoryPageOp {
             agent_id: agent_id.to_string(),
             before: None,
-            limit: LATEST_IMAGES_PAGE as usize,
-        })
+            limit: LATEST_IMAGES_PAGE,
+        }))
         .map_err(|err| err.to_string())?,
     )
     .await?;
     let answer: AgentOpsResponse = serde_json::from_value(raw).map_err(|err| err.to_string())?;
     let rows: Vec<serde_json::Value> = answer
-        .value
-        .map(serde_json::from_value)
-        .transpose()
-        .map_err(|err| err.to_string())?
+        .value_json
+        .map(|text| serde_json::from_str(&text).map_err(|err| err.to_string()))
+        .transpose()?
         .unwrap_or_default();
     for entry in rows.into_iter().rev() {
         let extra = entry.get("extra");
@@ -267,11 +269,11 @@ async fn set_profile(
     fields: serde_json::Value,
     avatar_image: Option<String>,
 ) -> Result<(), String> {
-    let request = AgentOpsRequest::AgentProfileSet {
+    let request = AgentOpsRequest::AgentProfileSet(AgentProfileSetOp {
         agent_id: agent_id.to_string(),
-        profile: fields,
+        profile_json: serde_json::to_string(&fields).map_err(|err| err.to_string())?,
         avatar_image,
-    };
+    });
     call(
         CORE_AGENT_OPS,
         serde_json::to_value(request).map_err(|e| e.to_string())?,
@@ -289,16 +291,16 @@ async fn set_persona(agent_id: &str, text: &str) -> Result<PersonaState, String>
     }
     let state = PersonaState {
         text,
-        updated_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now().to_rfc3339(),
     };
-    let value = serde_json::to_value(&state).map_err(|err| err.to_string())?;
+    let value_json = serde_json::to_string(&state).map_err(|err| err.to_string())?;
     call(
         CORE_EXT_STATE,
-        serde_json::to_value(ExtStateRequest::Set {
+        serde_json::to_value(ExtStateRequest::Set(ExtStateWrite {
             agent_id: agent_id.to_string(),
             namespace: "persona".into(),
-            value,
-        })
+            value_json,
+        }))
         .map_err(|err| err.to_string())?,
     )
     .await?;
@@ -310,11 +312,14 @@ fn persona_spec() -> ToolSpec {
     ToolSpec {
         name: PERSONA_TOOL.into(),
         description: DESCRIPTION.into(),
-        input_schema: schemars::schema::Schema::Object(schema.schema),
+        input_schema_json: serde_json::to_string(&schemars::schema::Schema::Object(schema.schema))
+            .expect("a JSON schema is serializable"),
         display: Some(ToolDisplayMeta {
             verb: Some("persona".into()),
             style: ToolDisplayStyle::Prose,
-            ..ToolDisplayMeta::default()
+            tail_preview: false,
+            summary_key: None,
+            location_key: None,
         }),
     }
 }
@@ -348,7 +353,6 @@ async fn catalog(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
 }
 
 async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
-    use ride_std_core::channel::ToolExecuteFrame;
     let raw = ctx.get_value("frame").unwrap_or_default();
     let mut frame: ToolExecuteFrame =
         serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
@@ -390,14 +394,14 @@ async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
             // `content_json` is a Vec<ContentBlock> on the wire, never a bare
             // object: the workspace decodes it before folding it into history.
             let text = serde_json::to_string(&current).map_err(|e| e.to_string())?;
-            frame.content_json = serde_json::to_string(&vec![ContentBlock::Text { text }])
+            frame.content_json = serde_json::to_string(&vec![ContentBlock::Text(text)])
                 .map_err(|e| e.to_string())?;
             frame.handled = true;
         }
         Err(err) => {
             frame.is_error = true;
-            frame.content_json = serde_json::to_string(&vec![ContentBlock::Text { text: err }])
-                .map_err(|e| e.to_string())?;
+            frame.content_json =
+                serde_json::to_string(&vec![ContentBlock::Text(err)]).map_err(|e| e.to_string())?;
             frame.handled = true;
         }
     }

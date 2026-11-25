@@ -2,21 +2,24 @@
 //! `AttachInput` schemas are the ones from the workspace's original tools;
 //! the noisy third-party vision note was replaced by a generic one.
 
+use crate::ride::std_protocol::ext::{
+    AgentOpsRequest, AgentOpsResponse, ConfigValidateFrame, ExtConfigPatch, ExtConfigRequest,
+    ExtConfigResponse, InstructionFrame, InstructionSection, MediaStoreOp, ToolCatalogFrame,
+    ToolExecuteFrame,
+};
+use crate::ride::std_protocol::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
 use ride_std_core::channels::{
     CORE_EXT_CONFIG, EXT_CONFIG_VALIDATE, EXT_HTTP, EXT_INSTRUCTION, EXT_TOOL_CATALOG,
     EXT_TOOL_EXECUTE,
 };
 use ride_std_core::frame::unwind_chain;
-use ride_std_core::types::{
-    ConfigValidateFrame, ContentBlock, ExtConfigRequest, ExtConfigResponse, InstructionFrame,
-    InstructionSection, ToolCatalogFrame, ToolDisplayMeta, ToolDisplayStyle, ToolSpec,
-};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 wit_bindgen::generate!({
-    path: ["../../ride-kernel/wit", "../../ride-std/wit/wasi/clocks.wit", "wit"],
+    path: ["../../ride-kernel/wit", "../../ride-std/wit/protocol.wit", "../../ride-std/wit/wasi/clocks.wit", "wit"],
     world: "ride:mod-media/media-guest@0.1.0",
     generate_all,
     generate_unused_types: true,
@@ -35,6 +38,17 @@ pub struct MediaComponent;
 
 const MAX_MEDIA_BYTES: usize = 32 * 1024 * 1024;
 const VISION_NOTE: &str = "This model cannot view images directly; inspect the image file path using an available vision tool if needed.";
+
+/// A caller-named attachment path stays inside the host mount: no drive
+/// prefix, no NUL, no absolute path and no step above its own directory.
+fn safe_relative(path: &str) -> bool {
+    let flat = path.trim().replace('\\', "/");
+    if flat.is_empty() || flat.starts_with('/') || flat.contains('\0') || flat.contains(':') {
+        return false;
+    }
+    flat.split('/')
+        .all(|part| !part.is_empty() && part != "." && part != "..")
+}
 
 impl exports::ride::kernel::ride_network_guest::Guest for MediaComponent {
     async fn handle(
@@ -98,13 +112,16 @@ fn spec(
     input: schemars::schema::RootSchema,
 ) -> ToolSpec {
     ToolSpec {
-        name: name.to_string().into(),
-        description: description.to_string().into(),
-        input_schema: schemars::schema::Schema::Object(input.schema),
+        name: name.to_string(),
+        description: description.to_string(),
+        input_schema_json: serde_json::to_string(&schemars::schema::Schema::Object(input.schema))
+            .expect("a JSON schema is serializable"),
         display: Some(ToolDisplayMeta {
             verb: Some(verb.into()),
             style: ToolDisplayStyle::Prose,
-            ..ToolDisplayMeta::default()
+            tail_preview: false,
+            summary_key: None,
+            location_key: None,
         }),
     }
 }
@@ -120,7 +137,7 @@ async fn config(request: ExtConfigRequest) -> Result<ExtConfigResponse, String> 
     }
     match ctx.get_value("response") {
         Some(raw) => serde_json::from_slice(&raw).map_err(|err| err.to_string()),
-        None => Ok(ExtConfigResponse::default()),
+        None => Ok(ExtConfigResponse { value_json: None }),
     }
 }
 
@@ -146,7 +163,6 @@ async fn catalog(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
 }
 
 async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
-    use ride_std_core::channel::ToolExecuteFrame;
     let raw = ctx.get_value("frame").unwrap_or_default();
     let mut frame: ToolExecuteFrame =
         serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
@@ -165,13 +181,13 @@ async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
     };
     match done {
         Ok(text) => {
-            frame.content_json = serde_json::to_string(&vec![ContentBlock::Text { text }])
+            frame.content_json = serde_json::to_string(&vec![ContentBlock::Text(text)])
                 .map_err(|err| err.to_string())?;
             frame.handled = true;
         }
         Err(err) => {
             frame.is_error = true;
-            frame.content_json = serde_json::to_string(&vec![ContentBlock::Text { text: err }])
+            frame.content_json = serde_json::to_string(&vec![ContentBlock::Text(err)])
                 .map_err(|err| err.to_string())?;
             frame.handled = true;
         }
@@ -183,12 +199,11 @@ async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
 
 async fn run_media(agent_id: &str, input: MediaInput) -> Result<String, String> {
     let changed = input.enabled.is_some() || input.flow.is_some();
-    let mut current = config(ExtConfigRequest::Get {
-        namespace: "media".into(),
-    })
-    .await?
-    .value
-    .unwrap_or(json!({ "enabled": false, "flow": "" }));
+    let mut current: Value = config(ExtConfigRequest::Get("media".into()))
+        .await?
+        .value_json
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or(json!({ "enabled": false, "flow": "" }));
     if let Some(enabled) = input.enabled {
         current["enabled"] = Value::Bool(enabled);
     }
@@ -204,26 +219,24 @@ async fn run_media(agent_id: &str, input: MediaInput) -> Result<String, String> 
         return Err("media generation is on but has no flow".into());
     }
     if changed {
-        config(ExtConfigRequest::Patch {
+        config(ExtConfigRequest::Patch(ExtConfigPatch {
             namespace: "media".into(),
-            value: current.clone(),
-        })
+            value_json: serde_json::to_string(&current).map_err(|err| err.to_string())?,
+        }))
         .await?;
     }
-    let root = core_op(ride_std_core::types::AgentOpsRequest::MediaRoot {
-        agent_id: agent_id.to_string(),
-    })
-    .await?
-    .get("root")
-    .and_then(Value::as_str)
-    .unwrap_or("")
-    .to_string();
+    let root = core_op(AgentOpsRequest::MediaRoot(agent_id.to_string()))
+        .await?
+        .get("root")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     current["root"] = Value::String(root);
     serde_json::to_string_pretty(&current).map_err(|err| err.to_string())
 }
 
 /// One controlled agent operation over `CORE_AGENT_OPS`.
-async fn core_op(request: ride_std_core::types::AgentOpsRequest) -> Result<Value, String> {
+async fn core_op(request: AgentOpsRequest) -> Result<Value, String> {
     use crate::ride::kernel::ride_network_host::{self, Context};
     let ctx = Context::new();
     let frame = serde_json::to_vec(&request).map_err(|err| err.to_string())?;
@@ -234,9 +247,12 @@ async fn core_op(request: ride_std_core::types::AgentOpsRequest) -> Result<Value
     }
     match ctx.get_value("response") {
         Some(raw) => {
-            let answer: ride_std_core::types::AgentOpsResponse =
+            let answer: AgentOpsResponse =
                 serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
-            Ok(answer.value.unwrap_or(Value::Null))
+            match answer.value_json {
+                Some(text) => serde_json::from_str(&text).map_err(|err| err.to_string()),
+                None => Ok(Value::Null),
+            }
         }
         None => Ok(Value::Null),
     }
@@ -246,9 +262,7 @@ async fn run_attach(agent_id: &str, input: AttachInput) -> Result<String, String
     let raw = std::path::Path::new(&input.path);
     // Never let a caller-supplied path escape the host mount with `..` or an
     // absolute guest path; the host filesystem is mounted under /host.
-    if !ride_std_core::media::is_safe_relative(&input.path)
-        && !input.path.starts_with(ride_std_core::fsmap::HOST_ROOT)
-    {
+    if !safe_relative(&input.path) && !input.path.starts_with(ride_std_core::fsmap::HOST_ROOT) {
         return Err("an attachment path must stay inside the host mount".into());
     }
     let source = ride_std_core::fsmap::host_fs_path(raw);
@@ -265,12 +279,13 @@ async fn run_attach(agent_id: &str, input: AttachInput) -> Result<String, String
         ));
     }
     let bytes = std::fs::read(&source).map_err(|err| err.to_string())?;
-    let relative = ride_std_core::media::content_path(&bytes);
-    let stored = core_op(ride_std_core::types::AgentOpsRequest::MediaStore {
+    // The workspace owns the media directory: it derives the stored path
+    // from the bytes, so this bundle neither names nor creates it.
+    let stored = core_op(AgentOpsRequest::MediaStore(MediaStoreOp {
         agent_id: agent_id.to_string(),
-        relative: relative.clone(),
+        relative: None,
         bytes,
-    })
+    }))
     .await?;
     let asset = stored
         .get("asset")
@@ -295,7 +310,9 @@ async fn instruction(ctx: &crate::ride::kernel::ride_network_host::Context) -> R
 
 async fn validate(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
     unwind_chain::<ConfigValidateFrame, _>(ctx, |frame| {
-        let Some(media) = frame.extensions.get("media") else {
+        let extensions: BTreeMap<String, Value> =
+            serde_json::from_str(&frame.extensions_json).unwrap_or_default();
+        let Some(media) = extensions.get("media") else {
             return;
         };
         let enabled = media

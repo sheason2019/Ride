@@ -4,6 +4,8 @@ package ride:mod-coding@0.1.0;
 /// They run where they are mounted: get/set env, host_fs and host_exec.
 world coding-guest {
     import ride:kernel/types@0.1.0;
+    import ride:std-protocol/types@0.1.0;
+    import ride:std-protocol/ext@0.1.0;
     import ride:kernel/sys@0.1.0;
     import ride:kernel/process@0.1.0;
     import ride:kernel/ride-network-host@0.1.0;

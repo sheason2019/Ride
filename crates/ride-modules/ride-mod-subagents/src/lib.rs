@@ -7,18 +7,19 @@ mod report;
 mod sub_agent;
 mod sub_agents;
 
+use crate::ride::std_protocol::ext::{
+    AgentOpsRequest, AgentOpsResponse, CompactionFactsFrame, InstructionFrame, InstructionSection,
+    ToolCatalogFrame, ToolExecuteFrame,
+};
+use crate::ride::std_protocol::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle};
 use ride_std_core::channels::{
     CORE_AGENT_OPS, EXT_COMPACTION_FACTS, EXT_INSTRUCTION, EXT_TOOL_CATALOG, EXT_TOOL_EXECUTE,
 };
 use ride_std_core::frame::unwind_chain;
-use ride_std_core::types::{
-    AgentOpsRequest, AgentOpsResponse, CompactionFactsFrame, ContentBlock, InstructionFrame,
-    InstructionSection, ToolCatalogFrame,
-};
 use serde_json::Value;
 
 wit_bindgen::generate!({
-    path: ["../../ride-kernel/wit", "../../ride-std/wit/wasi/clocks.wit", "wit"],
+    path: ["../../ride-kernel/wit", "../../ride-std/wit/protocol.wit", "../../ride-std/wit/wasi/clocks.wit", "wit"],
     world: "ride:mod-subagents/subagents-guest@0.1.0",
     generate_all,
     generate_unused_types: true,
@@ -36,6 +37,18 @@ ride_std_core::impl_frame_chain!(
 pub struct SubagentsComponent;
 
 const FINISH_CHANNEL: &str = "ride-mod-subagents::finish";
+
+/// The four shared display fields, filled once for every tool this bundle
+/// exposes. The generated record carries no `Default`, so build it here.
+pub(crate) fn display(verb: &str, style: ToolDisplayStyle) -> Option<ToolDisplayMeta> {
+    Some(ToolDisplayMeta {
+        verb: Some(verb.into()),
+        style,
+        tail_preview: false,
+        summary_key: None,
+        location_key: None,
+    })
+}
 
 impl exports::ride::kernel::ride_network_guest::Guest for SubagentsComponent {
     async fn handle(
@@ -78,18 +91,21 @@ async fn ops(request: AgentOpsRequest) -> Result<Option<Value>, String> {
         Some(raw) => {
             let answer: AgentOpsResponse =
                 serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
-            Ok(answer.value)
+            match answer.value_json {
+                Some(text) => Ok(Some(
+                    serde_json::from_str(&text).map_err(|err| err.to_string())?,
+                )),
+                None => Ok(None),
+            }
         }
         None => Ok(None),
     }
 }
 
 async fn profile(agent_id: &str) -> Result<Value, String> {
-    ops(AgentOpsRequest::AgentProfileGet {
-        agent_id: agent_id.to_string(),
-    })
-    .await?
-    .ok_or_else(|| "agent not found".to_string())
+    ops(AgentOpsRequest::AgentProfileGet(agent_id.to_string()))
+        .await?
+        .ok_or_else(|| "agent not found".to_string())
 }
 
 async fn instruction(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
@@ -116,7 +132,6 @@ async fn catalog(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
 }
 
 async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
-    use ride_std_core::channel::ToolExecuteFrame;
     let raw = ctx.get_value("frame").unwrap_or_default();
     let mut frame: ToolExecuteFrame =
         serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
@@ -145,16 +160,15 @@ async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
     };
     match done {
         Ok(value) => {
-            frame.content_json = serde_json::to_string(&vec![ContentBlock::Text {
-                text: serde_json::to_string(&value).map_err(|e| e.to_string())?,
-            }])
-            .map_err(|e| e.to_string())?;
+            let text = serde_json::to_string(&value).map_err(|e| e.to_string())?;
+            frame.content_json = serde_json::to_string(&vec![ContentBlock::Text(text)])
+                .map_err(|e| e.to_string())?;
             frame.handled = true;
         }
         Err(err) => {
             frame.is_error = true;
-            frame.content_json = serde_json::to_string(&vec![ContentBlock::Text { text: err }])
-                .map_err(|e| e.to_string())?;
+            frame.content_json =
+                serde_json::to_string(&vec![ContentBlock::Text(err)]).map_err(|e| e.to_string())?;
             frame.handled = true;
         }
     }
@@ -168,7 +182,12 @@ async fn facts(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<
         let agents = frame
             .entries
             .iter()
-            .flat_map(|prompt| prompt.tool_calls())
+            .flat_map(|prompt| {
+                prompt.content.iter().filter_map(|block| match block {
+                    ContentBlock::ToolCall(call) => Some(call),
+                    _ => None,
+                })
+            })
             .filter(|call| call.name == "sub_agent" || call.name == "report")
             .count();
         if agents > 0 {

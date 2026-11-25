@@ -6,21 +6,22 @@
 mod config;
 mod supervisor;
 
+use crate::ride::std_protocol::ext::{
+    AgentOpsRequest, AgentOpsResponse, ConfigValidateFrame, InstructionFrame, InstructionSection,
+    ToolCatalogFrame, ToolExecuteFrame,
+};
+use crate::ride::std_protocol::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
 use ride_std_core::channels::{
     CORE_AGENT_OPS, EXT_CONFIG_VALIDATE, EXT_INSTRUCTION, EXT_TOOL_CATALOG, EXT_TOOL_EXECUTE,
 };
 use ride_std_core::frame::unwind_chain;
-use ride_std_core::types::{
-    AgentOpsRequest, AgentOpsResponse, ConfigValidateFrame, ContentBlock, InstructionFrame,
-    InstructionSection, ToolCatalogFrame, ToolDisplayMeta, ToolDisplayStyle, ToolSpec,
-};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 wit_bindgen::generate!({
-    path: ["../../ride-kernel/wit", "../../ride-std/wit/wasi/clocks.wit", "wit"],
+    path: ["../../ride-kernel/wit", "../../ride-std/wit/protocol.wit", "../../ride-std/wit/wasi/clocks.wit", "wit"],
     world: "ride:mod-sources/sources-guest@0.1.0",
     generate_all,
     generate_unused_types: true,
@@ -99,7 +100,12 @@ pub(crate) async fn ops(request: AgentOpsRequest) -> Result<Option<Value>, Strin
         Some(raw) => {
             let answer: AgentOpsResponse =
                 serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
-            Ok(answer.value)
+            match answer.value_json {
+                Some(text) => Ok(Some(
+                    serde_json::from_str(&text).map_err(|err| err.to_string())?,
+                )),
+                None => Ok(None),
+            }
         }
         None => Ok(None),
     }
@@ -144,14 +150,17 @@ const DESCRIPTION: &str = "读取、增加/修改或删除工作区的外部信�
     信息源，否则不要改。注意：`command`/`args` 会被当成进程执行。";
 
 fn sources_spec() -> ToolSpec {
+    let schema = schemars::schema::Schema::Object(schemars::schema_for!(SourcesInput).schema);
     ToolSpec {
         name: SOURCES_TOOL.into(),
         description: DESCRIPTION.into(),
-        input_schema: schemars::schema::Schema::Object(schemars::schema_for!(SourcesInput).schema),
+        input_schema_json: serde_json::to_string(&schema).unwrap_or_default(),
         display: Some(ToolDisplayMeta {
             verb: Some("sources".into()),
             style: ToolDisplayStyle::Code,
-            ..ToolDisplayMeta::default()
+            tail_preview: false,
+            summary_key: None,
+            location_key: None,
         }),
     }
 }
@@ -166,7 +175,6 @@ async fn catalog(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
 }
 
 async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
-    use ride_std_core::channel::ToolExecuteFrame;
     let raw = ctx.get_value("frame").unwrap_or_default();
     let mut frame: ToolExecuteFrame =
         serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
@@ -178,13 +186,13 @@ async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
     let result = apply(input).await;
     match result {
         Ok(text) => {
-            frame.content_json = serde_json::to_string(&vec![ContentBlock::Text { text }])
+            frame.content_json = serde_json::to_string(&vec![ContentBlock::Text(text)])
                 .map_err(|err| err.to_string())?;
             frame.handled = true;
         }
         Err(err) => {
             frame.is_error = true;
-            frame.content_json = serde_json::to_string(&vec![ContentBlock::Text { text: err }])
+            frame.content_json = serde_json::to_string(&vec![ContentBlock::Text(err)])
                 .map_err(|err| err.to_string())?;
             frame.handled = true;
         }
@@ -265,7 +273,9 @@ async fn apply(input: SourcesInput) -> Result<String, String> {
 
 async fn validate(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
     unwind_chain::<ConfigValidateFrame, _>(ctx, |frame| {
-        if let Some(sources) = frame.extensions.get("sources").and_then(|v| v.as_object()) {
+        let extensions: BTreeMap<String, Value> =
+            serde_json::from_str(&frame.extensions_json).unwrap_or_default();
+        if let Some(sources) = extensions.get("sources").and_then(|v| v.as_object()) {
             for (name, value) in sources {
                 if value
                     .get("command")

@@ -6,7 +6,7 @@
 //! overruled by everything under it.
 
 use crate::docs::{skills_at, skills_catalog};
-use ride_std_core::types::ContentBlock;
+use crate::ride::std_protocol::types::ContentBlock;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -41,9 +41,11 @@ pub(crate) fn instructions(cwd: Option<PathBuf>) -> Result<Vec<ContentBlock>, St
         skill.path = ride_std_core::fsmap::unmap_host_path(&skill.path);
     }
     let shown = ride_std_core::fsmap::unmap_host_path(&fs_cwd);
-    Ok(vec![ContentBlock::Text {
-        text: render(&shown, &files, &skills_catalog(&skills)),
-    }])
+    Ok(vec![ContentBlock::Text(render(
+        &shown,
+        &files,
+        &skills_catalog(&skills),
+    ))])
 }
 
 struct Read {
