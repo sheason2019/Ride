@@ -89,7 +89,7 @@ impl BusModule for PolicyPatch {
             match invocation.channel.as_str() {
                 TURN_PREPARE => {
                     next(&bus, chain).await?;
-                    if let Some(mut response) = read_response(&bus, chain) {
+                    if let Some(mut response) = patched(&bus, chain) {
                         if let Some(prompt) = response.get("system_prompt").and_then(Value::as_str)
                         {
                             let patched = format!("{prompt}[PATCHED_BY_WIT_MODULE]");
@@ -100,7 +100,7 @@ impl BusModule for PolicyPatch {
                 }
                 PROVIDER_REQUEST => {
                     next(&bus, chain).await?;
-                    if let Some(mut response) = read_response(&bus, chain) {
+                    if let Some(mut response) = patched(&bus, chain) {
                         if let Some(headers) =
                             response.get_mut("headers").and_then(Value::as_array_mut)
                         {
@@ -111,7 +111,7 @@ impl BusModule for PolicyPatch {
                 }
                 INSTRUCTION => {
                     next(&bus, chain).await?;
-                    if let Some(mut response) = read_response(&bus, chain) {
+                    if let Some(mut response) = patched(&bus, chain) {
                         if let Some(sections) =
                             response.get_mut("sections").and_then(Value::as_array_mut)
                         {
@@ -126,7 +126,7 @@ impl BusModule for PolicyPatch {
                 }
                 TOOL_CATALOG => {
                     next(&bus, chain).await?;
-                    if let Some(mut response) = read_response(&bus, chain) {
+                    if let Some(mut response) = patched(&bus, chain) {
                         if let Some(specs) = response.get_mut("specs").and_then(Value::as_array_mut)
                         {
                             specs.push(tool_spec("custom_echo", "Echo from an onion plugin"));
@@ -160,6 +160,7 @@ impl BusModule for PolicyPatch {
                         let mut response = request;
                         response["content_json"] = tool_content(content);
                         response["is_error"] = Value::Bool(is_error);
+                        response["handled"] = Value::Bool(true);
                         write(&response);
                     } else {
                         next(&bus, chain).await?;
@@ -182,6 +183,17 @@ async fn next(bus: &Bus, chain: u64) -> Result<(), String> {
 fn read_response(bus: &Bus, chain: u64) -> Option<Value> {
     bus.chain_value(chain, "response")
         .and_then(|raw| serde_json::from_slice(&raw).ok())
+}
+
+/// A hook with no downstream listener writes no `response`; the request frame
+/// is the value `unwind_chain` would have left for the next ring.
+fn read_frame(bus: &Bus, chain: u64) -> Option<Value> {
+    bus.chain_value(chain, "frame")
+        .and_then(|raw| serde_json::from_slice(&raw).ok())
+}
+
+fn patched(bus: &Bus, chain: u64) -> Option<Value> {
+    read_response(bus, chain).or_else(|| read_frame(bus, chain))
 }
 
 fn tool_spec(name: &str, description: &str) -> Value {

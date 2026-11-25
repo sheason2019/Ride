@@ -14,10 +14,8 @@ pub use agent_ops::agent_ops;
 
 use crate::BusError;
 use crate::ride::kernel::ride_network_host::Context;
-use ride_std_core::channel::ToolExecuteFrame;
 use ride_std_core::channels::{
     EXT_COMPACTION_FACTS, EXT_CONFIG_VALIDATE, EXT_HTTP, EXT_INSTRUCTION, EXT_TOOL_CATALOG,
-    EXT_TOOL_EXECUTE,
 };
 use ride_std_core::frame::{call_as, emit_optional_as, emit_optional_slice};
 use ride_std_core::types::{
@@ -52,13 +50,6 @@ pub async fn extend_catalog(frame: &ToolCatalogFrame) -> ToolCatalogFrame {
     emit_optional_slice::<ToolCatalogFrame, BusError>(EXT_TOOL_CATALOG, frame, &chain)
         .await
         .unwrap_or_else(|_| frame.clone())
-}
-
-/// Let extensions handle a tool call. The frame's `handled` flag tells the
-/// core's chain tail whether it still has to run one of its own tools.
-pub async fn extend_tool_execute(frame: &ToolExecuteFrame) -> Result<ToolExecuteFrame, BusError> {
-    let chain = Context::new();
-    emit_optional_slice::<ToolExecuteFrame, BusError>(EXT_TOOL_EXECUTE, frame, &chain).await
 }
 
 /// Extra facts a compaction should carry forward, from every extension that

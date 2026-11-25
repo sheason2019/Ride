@@ -1,10 +1,11 @@
-//! The turn loop.s tool-call wire: the one frame it still sends as a
-//! caller. A tool call goes out on `ride-std::core::tool-execute` with the
+//! The turn loop's tool-call wire: the one frame it still sends as a
+//! caller. A tool call goes out on `ride-std::ext::tool-execute` with the
 //! `CONTINUE` mark, so a swap routes it back to the instance that built the
-//! tools; whoever owns the tool answers with the call's outcome. Everything
-//! else the old loop asked the workspace for — history writes, live events,
-//! configuration, image work — is now folded locally by the workspace before
-//! a run or reported back on the caller-named sink.
+//! tools, and `OPTIONAL`, so a kernel without any tool module still completes
+//! and the workspace's local fallback answers. Everything else the old loop
+//! asked the workspace for — history writes, live events, configuration, image
+//! work — is now folded locally by the workspace before a run or reported back
+//! on the caller-named sink.
 
 use ride_std_core::channel::ToolExecuteFrame;
 use ride_std_core::types::{ContentBlock, ToolCall, ToolResult};
@@ -22,6 +23,9 @@ async fn call(channel: &str, frame: &[u8]) -> Result<Option<Vec<u8>>, String> {
     let ctx = Context::new();
     ctx.set_value(FRAME, frame);
     ctx.set_value(CONTINUE, b"1".as_slice());
+    // With no tool module mounted the emit is a no-op, not a "no listener"
+    // refusal — the local unknown-tool fallback below then answers the call.
+    ctx.set_value(ride_std_core::frame::OPTIONAL, b"1".as_slice());
     ride_network_host::emit(channel.to_string(), &ctx).await?;
     if let Some(err) = ctx.get_value(ERROR) {
         return Err(String::from_utf8(err).unwrap_or_else(|_| "refused".into()));
@@ -54,7 +58,7 @@ pub(crate) async fn tool_execute(frame: &ToolExecuteFrame) -> Result<ToolExecute
     Ok(outcome)
 }
 
-/// Run one tool call on `ride-std::core::tool-execute` and read its result.
+/// Run one tool call on `ride-std::ext::tool-execute` and read its result.
 pub(crate) async fn call_tool(
     session: &str,
     call: ToolCall,
