@@ -4,20 +4,13 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Pure shared DTOs, channel envelopes, wire helpers, and the native task pump behind every ride-std module — no clock trait."
+description = "Channel envelopes, wire frames and the native task pump behind every ride-std module — no business DTOs."
 
 [dependencies]
-base64 = "0.22"
-async-stream = "0.3"
-chrono = { workspace = true }
 futures = "0.3"
-schemars = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-thiserror = "2"
-sha2 = "0.10"
 tokio = { version = "1", default-features = false, features = ["rt", "sync"] }
-url = "2"
 uuid = { version = "1", features = ["serde", "v4", "v7"] }
 
 [lints]

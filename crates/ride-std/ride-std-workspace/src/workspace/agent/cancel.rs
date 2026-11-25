@@ -3,7 +3,15 @@
 //! let the loop watch for a stop, and tell every loop on teardown why it is
 //! going. Keeping it in one place stops the two copies drifting.
 
-use ride_std_core::frame::CancelReason;
+/// Why an in-flight run or compaction was told to stop. `Cancelled` is a
+/// person's stop, written into the document; `Detached` is this process going
+/// away, which leaves the document saying `answering` for a restart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CancelReason {
+    Cancelled,
+    Detached,
+}
+
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use tokio::sync::watch;

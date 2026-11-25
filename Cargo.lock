@@ -3847,7 +3847,6 @@ dependencies = [
 name = "ride-mod-media"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "ride-std-core",
  "schemars",
  "serde",
@@ -3864,7 +3863,6 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
- "uuid",
  "wit-bindgen 0.63.0",
 ]
 
@@ -3952,7 +3950,6 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.18",
  "tokio",
- "url",
  "uuid",
  "wit-bindgen 0.63.0",
 ]
@@ -3979,17 +3976,10 @@ dependencies = [
 name = "ride-std-core"
 version = "0.1.0"
 dependencies = [
- "async-stream",
- "base64",
- "chrono",
  "futures",
- "schemars",
  "serde",
  "serde_json",
- "sha2",
- "thiserror 2.0.18",
  "tokio",
- "url",
  "uuid",
 ]
 
@@ -4018,6 +4008,7 @@ dependencies = [
  "loro",
  "reqwest",
  "ride-kernel",
+ "ride-std-conversation",
  "ride-std-core",
  "serde",
  "serde_json",
@@ -4038,7 +4029,6 @@ dependencies = [
  "chrono",
  "form_urlencoded",
  "futures",
- "image",
  "loro",
  "ride-std-conversation",
  "ride-std-core",

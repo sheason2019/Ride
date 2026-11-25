@@ -85,22 +85,3 @@ macro_rules! impl_bus_error {
         }
     };
 }
-
-/// The `ride:std/view` names every module re-exports, written once.
-///
-/// The records are generated per crate (each has its own binding of the same
-/// WIT package), so no `use` can be shared — but the list of names every
-/// module re-exports is the same, and a module that quietly stopped
-/// re-exporting one would compile while its callers stopped seeing it.
-#[macro_export]
-macro_rules! export_view_types {
-    ($view:path) => {
-        pub use $view::{
-            AgentSelf, AgentState, AgentView, ChatPart, CommandAction, CommandScope, ContentPart,
-            FilePart, ImageAttachment, ImageDimension, ImportSummary, ImportedAgent, MessageDraft,
-            ModelView, NoticePart, PersonaView, PromptRole, PromptStatus, PromptView, SenderView,
-            SlashCommand, ThinkingPart, TokenMeter, ToolDisplayStyle, ToolPart, ToolStatus,
-            VideoPart,
-        };
-    };
-}

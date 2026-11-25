@@ -106,7 +106,7 @@ async fn a_picture_is_kept_as_a_file_the_document_names() {
     .await
     .expect("the inbox arrives");
     assert_eq!(named.len(), 1, "{named:?}");
-    let relative = ride_std_core::media::content_path(png);
+    let relative = ride_std_conversation::media::content_path(png);
     // A picture alone is one line on a screen, and its draft holds no words:
     // the `[image]` is the screen's reading of `media`, so a draft of one
     // picture reads as one stand-in — not one from the words it never had

@@ -45,7 +45,7 @@ impl Agents {
     pub async fn self_state(
         &self,
         id: &str,
-    ) -> Result<ride_std_conversation::status::AgentSelf, ApiError> {
+    ) -> Result<ride_std_conversation::wit::ride::std_protocol::types::AgentSelf, ApiError> {
         self.session
             .send("GET", &format!("/api/agents/{id}/self"), &())
             .await

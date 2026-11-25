@@ -201,13 +201,13 @@ fn tool_spec(name: &str, description: &str) -> Value {
         "name": name,
         "description": description,
         "input_schema_json": r#"{"type":"object"}"#,
+        "display": null,
     })
 }
 
 fn tool_content(content: &str) -> Value {
     Value::String(
-        serde_json::to_string(&vec![json!({ "type": "text", "text": content })])
-            .unwrap_or_else(|_| "[]".into()),
+        serde_json::to_string(&vec![json!({ "Text": content })]).unwrap_or_else(|_| "[]".into()),
     )
 }
 
@@ -498,6 +498,12 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
                 "arguments_json": r#"{"command":"FORBIDDEN"}"#,
                 "content_json": "[]",
                 "is_error": false,
+                "vision": false,
+                "subagent": false,
+                "output_sink": null,
+                "cwd": null,
+                "handled": false,
+                "display": null,
             }),
         )
         .await
@@ -519,6 +525,12 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
                 "arguments_json": "{}",
                 "content_json": "[]",
                 "is_error": false,
+                "vision": false,
+                "subagent": false,
+                "output_sink": null,
+                "cwd": null,
+                "handled": false,
+                "display": null,
             }),
         )
         .await

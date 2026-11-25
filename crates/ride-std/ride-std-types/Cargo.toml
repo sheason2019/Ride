@@ -17,6 +17,7 @@ wasmtime = { version = "50", default-features = false, features = ["runtime", "c
 
 [dev-dependencies]
 base64 = "0.22"
+ride-std-conversation = { path = "../ride-std-conversation" }
 ride-std-core = { path = "../ride-std-core" }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 axum = { version = "0.8", features = ["ws"] }

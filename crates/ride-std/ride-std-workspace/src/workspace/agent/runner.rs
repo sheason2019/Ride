@@ -3,6 +3,7 @@
 //! host, so no run state travels by id over a bus. It still calls tools through
 //! the extension chain, since that is a real component boundary.
 
+use super::cancel::CancelReason;
 use super::types::{AgentRunEvent, AgentRunOutcome, AgentRunRequest};
 use crate::ride::kernel::types::BusError;
 use crate::workspace::conversation::RuntimeHost;
@@ -10,7 +11,6 @@ use futures::FutureExt;
 use ride_std_conversation::wit::ride::std_protocol::types::{
     ContentBlock, PromptDelta, ToolCall, Usage,
 };
-use ride_std_core::frame::CancelReason;
 use tokio::sync::watch;
 
 /// Fold one event into the document. The await is the order: the next event

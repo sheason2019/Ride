@@ -383,7 +383,9 @@ fn draft_blocks(draft: &MessageDraft) -> Vec<ContentBlock> {
     blocks
 }
 
-fn agent_self(state: ride_std_conversation::status::AgentSelf) -> AgentSelf {
+fn agent_self(
+    state: ride_std_conversation::wit::ride::std_protocol::types::AgentSelf,
+) -> AgentSelf {
     AgentSelf {
         agent_id: state.agent_id,
         name: state.name,
@@ -392,7 +394,7 @@ fn agent_self(state: ride_std_conversation::status::AgentSelf) -> AgentSelf {
         persona: state.persona.map(
             |persona| crate::exports::ride::std_client::view::PersonaView {
                 text: persona.text,
-                updated_at: persona.updated_at.to_rfc3339(),
+                updated_at: persona.updated_at,
             },
         ),
     }

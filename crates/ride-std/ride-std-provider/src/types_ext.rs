@@ -22,25 +22,21 @@ impl Default for AuthStyle {
 impl Effort {
     pub const ALL: [Self; 5] = [Self::Low, Self::Medium, Self::High, Self::Xhigh, Self::Max];
 
+    const NAMES: [&'static str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "low" => Some(Self::Low),
-            "medium" => Some(Self::Medium),
-            "high" => Some(Self::High),
-            "xhigh" => Some(Self::Xhigh),
-            "max" => Some(Self::Max),
-            _ => None,
-        }
+        Self::NAMES
+            .iter()
+            .position(|candidate| *candidate == name)
+            .map(|at| Self::ALL[at])
     }
 
     pub fn name(self) -> &'static str {
-        match self {
-            Self::Low => "low",
-            Self::Medium => "medium",
-            Self::High => "high",
-            Self::Xhigh => "xhigh",
-            Self::Max => "max",
-        }
+        Self::NAMES
+            .iter()
+            .position(|candidate| Self::from_name(candidate) == Some(self))
+            .map(|at| Self::NAMES[at])
+            .unwrap_or("low")
     }
 }
 
@@ -51,11 +47,17 @@ impl ApiType {
         Self::AnthropicMessages,
     ];
 
+    const NAMES: [&'static str; 3] = [
+        "openai_chat_complete",
+        "openai_responses",
+        "anthropic_messages",
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
-            Self::OpenaiChatComplete => "openai_chat_complete",
-            Self::OpenaiResponses => "openai_responses",
-            Self::AnthropicMessages => "anthropic_messages",
+            Self::OpenaiChatComplete => Self::NAMES[0],
+            Self::OpenaiResponses => Self::NAMES[1],
+            Self::AnthropicMessages => Self::NAMES[2],
         }
     }
 }
@@ -72,22 +74,30 @@ impl Prompt {
 
 impl PromptDelta {
     pub fn fold_into(self, answer: &mut Vec<ContentBlock>) {
-        match self {
-            Self::Text(more) => match answer.last_mut() {
-                Some(ContentBlock::Text(text)) => text.push_str(&more),
-                _ => answer.push(ContentBlock::Text(more)),
-            },
-            Self::Thinking(more) => match answer.last_mut() {
-                Some(ContentBlock::Thinking(kept)) => {
-                    kept.text.push_str(&more.text);
-                    if kept.signature.is_none() {
-                        kept.signature = more.signature;
+        // Build text and thinking runs by appending to the tail, and ignore
+        // the bookkeeping deltas that do not become content.
+        if let Self::Text(more) = self {
+            if let Some(ContentBlock::Text(held)) = answer.last_mut() {
+                held.push_str(&more);
+            } else {
+                answer.push(ContentBlock::Text(more));
+            }
+            return;
+        }
+        if let Self::Thinking(more) = self {
+            match answer.last_mut() {
+                Some(ContentBlock::Thinking(held)) => {
+                    held.text.push_str(&more.text);
+                    if held.signature.is_none() {
+                        held.signature = more.signature;
                     }
                 }
                 _ => answer.push(ContentBlock::Thinking(more)),
-            },
-            Self::ToolCallStop(call) => answer.push(ContentBlock::ToolCall(call)),
-            _ => {}
+            }
+            return;
+        }
+        if let Self::ToolCallStop(call) = self {
+            answer.push(ContentBlock::ToolCall(call));
         }
     }
 }

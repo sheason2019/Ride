@@ -305,15 +305,6 @@ where
     Ok(())
 }
 
-/// Why an in-flight run or compaction was told to stop. `Cancelled` is a
-/// person's stop, written into the document; `Detached` is this process going
-/// away, which leaves the document saying `answering` for a restart.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CancelReason {
-    Cancelled,
-    Detached,
-}
-
 /// Write a frame out of the process: `channel` and `frame` on the chain,
 /// addressed to `to` when it names a peer, and answer whether it reached a
 /// wire.
@@ -403,35 +394,59 @@ macro_rules! impl_frame_chain {
     };
 }
 
-/// The workspace-side `BusError` is the core type itself, not a WIT binding;
-/// let it speak the same refusal rule the generated bindings do.
-impl Refusal for crate::types::BusError {
-    fn invalid_request(message: String) -> Self {
-        Self::new("invalid_request", message)
-    }
-
-    fn internal(message: String) -> Self {
-        Self::internal(message)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::BusError;
+    #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    struct TestRefusal {
+        code: String,
+        message: String,
+        status: Option<u16>,
+        detail: Option<String>,
+    }
+
+    impl Refusal for TestRefusal {
+        fn invalid_request(message: String) -> Self {
+            Self {
+                code: "invalid_request".into(),
+                message,
+                status: None,
+                detail: None,
+            }
+        }
+        fn internal(message: String) -> Self {
+            Self {
+                code: "internal".into(),
+                message,
+                status: None,
+                detail: None,
+            }
+        }
+    }
+
+    impl TestRefusal {
+        fn new(code: &str, message: &str) -> Self {
+            Self {
+                code: code.into(),
+                message: message.into(),
+                status: None,
+                detail: None,
+            }
+        }
+    }
 
     #[test]
     fn a_refusal_is_read_as_the_error_it_is_not_a_successful_reply() {
         // A listener refused with a real 401 BusError. `answer` must hand that
         // error back intact — not try to decode it as the success type `C`.
-        let refused = BusError {
+        let refused = TestRefusal {
             code: "unauthorized".into(),
             message: "no token".into(),
             status: Some(401),
             detail: None,
         };
         let bytes = refuse(&refused).unwrap();
-        let outcome: Result<serde_json::Value, BusError> =
+        let outcome: Result<serde_json::Value, TestRefusal> =
             answer("ride-std::core::whatever", Some(bytes), None);
         match outcome {
             Err(err) => {
@@ -445,7 +460,7 @@ mod tests {
     #[test]
     fn a_valid_reply_is_decoded_as_the_success_type() {
         let bytes = serde_json::to_vec(&serde_json::json!({"ok": true})).unwrap();
-        let outcome: Result<serde_json::Value, BusError> =
+        let outcome: Result<serde_json::Value, TestRefusal> =
             answer("ride-std::core::whatever", None, Some(bytes));
         assert_eq!(outcome.unwrap()["ok"], true);
     }
@@ -482,9 +497,9 @@ mod tests {
     #[test]
     fn an_optional_slice_reports_a_listener_refusal() {
         let chain = TestChain::default();
-        let refused = BusError::new("unauthorized", "no token");
+        let refused = TestRefusal::new("unauthorized", "no token");
         chain.set(ERROR, &refuse(&refused).unwrap());
-        let outcome: Result<Frame, BusError> = futures::executor::block_on(emit_optional_slice(
+        let outcome: Result<Frame, TestRefusal> = futures::executor::block_on(emit_optional_slice(
             "ride-std::ext::thing",
             &Frame {
                 instructions: vec![],

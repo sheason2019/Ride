@@ -416,8 +416,7 @@ async fn a_call_dispatched_to_a_peer_travels_to_it_and_its_answer_completes_the_
         "task_id": task_id,
         "frame": {
             "done": [{
-                "type": "text",
-                "text": json!({ "exit_code": 0, "stdout": "on-the-peer\\n", "stderr": "" }).to_string()
+                "Text": json!({ "exit_code": 0, "stdout": "on-the-peer\\n", "stderr": "", "cut": null }).to_string()
             }]
         }
     });

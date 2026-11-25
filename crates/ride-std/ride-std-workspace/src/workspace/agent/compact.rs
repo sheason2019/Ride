@@ -4,6 +4,7 @@
 //! the window. It owns no sender rendering and no images — the driver resolved
 //! those before handing it the prompts.
 
+use super::cancel::CancelReason;
 use super::types::{AgentCompactOutcome, AgentCompactRequest};
 use crate::ride::kernel::types::BusError;
 use futures::{FutureExt, StreamExt};
@@ -13,7 +14,6 @@ use ride_std_conversation::engine::{
 use ride_std_conversation::wit::ride::std_protocol::types::{
     ContentBlock, FinishReason, Prompt, PromptDelta, Role, ToolResultBlock, ToolSpec, Usage,
 };
-use ride_std_core::frame::CancelReason;
 use tokio::sync::watch;
 
 /// Fold one history into a summary and answer how it went. The run id is the

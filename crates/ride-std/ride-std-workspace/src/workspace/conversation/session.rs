@@ -9,9 +9,7 @@ use crate::workspace::engine::{
     AgentError, Ask, Body, BootMode, Entry, Notice, Queued, RecoveryAction,
 };
 use ride_std_conversation::engine;
-use ride_std_conversation::wit::ride::std_protocol::types::{
-    ContentBlock, Prompt, Role, ToolResultBlock,
-};
+use ride_std_conversation::wit::ride::std_protocol::types::{ContentBlock, Prompt, Role};
 use std::collections::VecDeque;
 use uuid::Uuid;
 
@@ -352,7 +350,9 @@ impl Session {
 mod tests {
     use super::*;
     use crate::workspace::engine::{BootMode, State};
-    use ride_std_conversation::wit::ride::std_protocol::types::{ContentBlock, Prompt, Role};
+    use ride_std_conversation::wit::ride::std_protocol::types::{
+        ContentBlock, Prompt, Role, ToolResultBlock,
+    };
 
     fn entry(body: Body, state: State) -> ride_std_conversation::engine::Entry {
         let mut e = Entry::new(body);
