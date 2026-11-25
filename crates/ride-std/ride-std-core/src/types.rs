@@ -374,6 +374,23 @@ pub enum ToolOutputDelta {
     Stderr(String),
 }
 
+/// Who a tool call runs for: the agent that made it, and what its model takes in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Caller {
+    pub agent_id: String,
+    pub vision: bool,
+    #[serde(default)]
+    pub subagent: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<std::path::PathBuf>,
+}
+
+/// What a call streams: its output as it runs, then its answer.
+pub enum ToolEvent {
+    OutputDelta(ToolOutputDelta),
+    Done(Result<Vec<ContentBlock>, Box<dyn std::error::Error + Send + Sync>>),
+}
+
 /// The bus error record, as wire data.
 ///
 /// `ride-kernel` and every wasm module hold a WIT-generated copy of this

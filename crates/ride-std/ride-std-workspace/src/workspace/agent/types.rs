@@ -5,7 +5,7 @@
 //! of this crate now, so the types are plain Rust: no wire tags, no run ids on
 //! events that go straight to a host, no serialization to disagree about.
 
-use ride_std_core::engine::CompactionConfig;
+use crate::workspace::engine::CompactionConfig;
 use ride_std_core::types::{
     BusError, ContentBlock, ModelConfig, Prompt, PromptDelta, ProviderConfig, ToolCall, ToolResult,
     ToolSpec, Usage,

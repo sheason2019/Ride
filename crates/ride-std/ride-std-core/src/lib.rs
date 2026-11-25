@@ -25,6 +25,5 @@ pub mod media;
 pub mod paths;
 pub mod rt;
 pub mod status;
-pub mod tools;
 pub mod types;
 pub mod wire;

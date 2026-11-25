@@ -5,7 +5,8 @@
 //! The agent runner consumes the resulting pure `Vec<Prompt>` and never
 //! reaches back into a document or a filesystem.
 
-use ride_std_core::engine::{Entry, PlaceImage, ResolveImage, render};
+use crate::workspace::engine::{PlaceImage, ResolveImage};
+use ride_std_core::engine::{Entry, render};
 use ride_std_core::types::{ContentBlock, Extra, ImageSource, Prompt, Role};
 use serde_json::json;
 

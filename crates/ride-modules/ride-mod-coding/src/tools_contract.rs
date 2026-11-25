@@ -1,68 +1,38 @@
-//! A tool as it runs, wherever that is, and what a call streams back: the
-//! contract shared by ride-std and the machine module.
+//! The tool contract this bundle owns: a typed tool, its schema validation,
+//! and the answer a call produces. Only this bundle needs `jsonschema`, so it
+//! lives here rather than in the shared DTO crate.
 
-//! A tool as it runs, wherever that is, and what a call streams back.
-
-use crate::types::ContentBlock;
 use futures::stream::{self, BoxStream, StreamExt};
+use ride_std_core::types::{ContentBlock, ToolDisplayMeta, ToolEvent, ToolSpec};
 use schemars::JsonSchema;
 use schemars::r#gen::SchemaSettings;
 use schemars::schema::Schema;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-// The streamed-output shape moved to `ride-std-core` with the rest of the
-// pure DTOs; this re-export keeps `tool::ToolOutputDelta` the path it was.
-pub use crate::types::ToolOutputDelta;
-
-/// What a call answers with: its content blocks, or the failure. The engine's
-/// `Answer`, shared so the tool contract is one type everywhere.
 pub type Answer = Result<Vec<ContentBlock>, Box<dyn std::error::Error + Send + Sync>>;
 
-/// Who a call runs for: the agent that made it, and what its model takes in.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Caller {
-    pub agent_id: String,
-    /// Whether the agent's model takes image input.
-    pub vision: bool,
-    /// Whether the agent is a sub-agent: some tools are a person's own.
-    #[serde(default)]
-    pub subagent: bool,
-    /// The directory this call runs in on its machine. A dispatcher replaces
-    /// it with the agent's current tool context.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cwd: Option<std::path::PathBuf>,
-}
-
 pub trait Tool: Send + Sync {
-    /// The tool as the model sees it.
-    fn spec(&self) -> crate::types::ToolSpec;
-
-    /// Runs one call. The stream ends with `ToolEvent::Done`.
+    fn spec(&self) -> ToolSpec;
     fn call(&self, input: Value) -> BoxStream<'_, ToolEvent>;
 }
 
-/// A tool with a typed input. Its spec is drawn from the input's schema, and a
-/// call whose input does not parse fails before it reaches the tool.
 pub trait TypedTool: Send + Sync {
     const NAME: &'static str;
     const DESCRIPTION: &'static str;
-    /// Presentation hints the shells read; a tool that names none keeps the
-    /// plain rendering it always had.
-    const DISPLAY: Option<crate::types::ToolDisplayMeta> = None;
+    const DISPLAY: Option<ToolDisplayMeta> = None;
     type Input: DeserializeOwned + JsonSchema;
 
     fn execute(&self, input: Self::Input) -> BoxStream<'_, ToolEvent>;
 }
 
 impl<T: TypedTool> Tool for T {
-    fn spec(&self) -> crate::types::ToolSpec {
+    fn spec(&self) -> ToolSpec {
         let schema = SchemaSettings::draft07()
             .with(|settings| settings.inline_subschemas = true)
             .into_generator()
             .into_root_schema_for::<T::Input>();
-        crate::types::ToolSpec {
+        ToolSpec {
             name: T::NAME.into(),
             description: T::DESCRIPTION.into(),
             input_schema: Schema::Object(schema.schema),
@@ -71,10 +41,6 @@ impl<T: TypedTool> Tool for T {
     }
 
     fn call(&self, input: Value) -> BoxStream<'_, ToolEvent> {
-        // The schema reads the arguments field by field: a wrong shape
-        // fails with each field named — what it was expected to be, what
-        // came instead — so the model knows exactly what to mend, not
-        // merely that the call was refused.
         let schema = SchemaSettings::draft07()
             .with(|settings| settings.inline_subschemas = true)
             .into_generator()
@@ -113,8 +79,6 @@ impl<T: TypedTool> Tool for T {
     }
 }
 
-/// One field's failure, in the model's own terms: what the field was
-/// expected to be, and what it came as.
 fn field_error(err: &jsonschema::ValidationError<'_>) -> String {
     let field = err.instance_path.to_string();
     let field = field.trim_start_matches('/').replace('/', ".");
@@ -136,7 +100,6 @@ fn field_error(err: &jsonschema::ValidationError<'_>) -> String {
     }
 }
 
-/// The JSON value's kind, in the model's own words.
 fn type_of(value: &Value) -> &'static str {
     match value {
         Value::Null => "null",
@@ -146,12 +109,4 @@ fn type_of(value: &Value) -> &'static str {
         Value::Array(_) => "array",
         Value::Object(_) => "object",
     }
-}
-
-/// What a call streams: its output as it runs, then its answer.
-pub enum ToolEvent {
-    /// An increment of its output, for whoever watches. It never reaches the
-    /// model.
-    OutputDelta(ToolOutputDelta),
-    Done(Answer),
 }

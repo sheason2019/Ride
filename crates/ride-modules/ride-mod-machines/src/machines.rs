@@ -11,7 +11,7 @@ use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use uuid::Uuid;
 
-use ride_std_core::tools::{Caller, ToolEvent};
+use ride_std_core::types::{Caller, ToolEvent};
 use ride_std_core::types::{ContentBlock, ToolOutputDelta};
 
 /// A tool call as it travels to a machine: who runs it, what runs, and what

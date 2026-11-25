@@ -5,11 +5,12 @@
 mod rt;
 #[path = "tools_mod.rs"]
 mod tools;
+mod tools_contract;
 
 use futures::StreamExt;
 use ride_std_core::channels::{EXT_COMPACTION_FACTS, EXT_TOOL_CATALOG, EXT_TOOL_EXECUTE};
 use ride_std_core::frame::unwind_chain;
-use ride_std_core::tools::{Caller, ToolEvent};
+use ride_std_core::types::{Caller, ToolEvent};
 use ride_std_core::types::{
     CompactionFactsFrame, ContentBlock, ToolCatalogFrame, ToolDisplayMeta, ToolDisplayStyle,
 };

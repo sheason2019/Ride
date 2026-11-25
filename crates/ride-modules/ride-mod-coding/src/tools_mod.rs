@@ -4,10 +4,10 @@
 mod tools_bash;
 mod tools_files;
 
+use crate::tools_contract::{Answer, Tool, TypedTool};
 use futures::stream::{self, BoxStream, StreamExt};
 use ride_std_core::fsmap::host_fs_path;
-use ride_std_core::tools::Answer;
-use ride_std_core::tools::{Caller, Tool, ToolEvent, TypedTool};
+use ride_std_core::types::{Caller, ToolEvent};
 use ride_std_core::types::{ContentBlock, ImageSource};
 use serde::{Deserialize, Serialize};
 use std::future::Future;

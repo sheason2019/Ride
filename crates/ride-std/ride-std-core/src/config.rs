@@ -12,9 +12,6 @@ use std::collections::BTreeMap;
 /// The answer budget of a model whose config names none.
 const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 8192;
 
-/// How much a workspace's media flow may hold.
-const MAX_MEDIA_FLOW: usize = 64 * 1024;
-
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RideConfig {
     /// Keyed by the name the config gives each provider.
@@ -150,70 +147,6 @@ impl RideConfig {
         }
         issues
     }
-}
-
-/// An external source the workspace runs: a process fed by some input (an IM
-/// bot, a feed) that speaks the inbox JSON-RPC over its stdio. It pushes
-/// messages into its subscribers' inboxes; when a subscriber finishes the
-/// turn that took a message in, its answer is written back as `inbox/reply`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SourceConfig {
-    /// Whether the workspace runs this source. Off keeps the entry idle.
-    #[serde(default = "yes")]
-    pub enabled: bool,
-    /// The agents every inbound message is delivered to. An IM bot that answers
-    /// should name one, so the conversation is not answered twice.
-    #[serde(default)]
-    pub subscribers: Vec<String>,
-    /// What to tell the agent about this source when a message from it arrives:
-    /// how to reply, and any caveats. Carried in that message's info line.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tips: Option<String>,
-    pub command: String,
-    #[serde(default)]
-    pub args: Vec<String>,
-    #[serde(default)]
-    pub env: BTreeMap<String, String>,
-}
-
-fn yes() -> bool {
-    true
-}
-
-/// The media generation a workspace offers its agents: whether it is on, and
-/// the flow an agent follows to make media.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct MediaConfig {
-    /// Whether agents may generate media in this workspace.
-    #[serde(default)]
-    pub enabled: bool,
-    /// The steps an agent follows, written and tested by the user.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub flow: Option<String>,
-}
-
-impl MediaConfig {
-    /// Refuses to turn media on without a flow, or to hold an over-long one.
-    pub fn check(&self) -> Result<(), String> {
-        match media_issues(self).first() {
-            Some(issue) => Err(issue.clone()),
-            None => Ok(()),
-        }
-    }
-}
-
-fn media_issues(media: &MediaConfig) -> Vec<String> {
-    let flow = media.flow.as_deref().map(str::trim).unwrap_or("");
-    let mut issues = Vec::new();
-    if media.enabled && flow.is_empty() {
-        issues.push("media generation is on but has no flow".to_string());
-    }
-    if flow.chars().count() > MAX_MEDIA_FLOW {
-        issues.push(format!(
-            "a media flow is at most {MAX_MEDIA_FLOW} characters"
-        ));
-    }
-    issues
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

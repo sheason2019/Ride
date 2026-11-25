@@ -101,7 +101,7 @@ fn shell_for(command: &str) -> (&'static str, Vec<String>) {
 pub(crate) fn execute(
     cwd: Option<std::path::PathBuf>,
     input: BashInput,
-) -> futures::stream::BoxStream<'static, crate::tools::ToolEvent> {
+) -> futures::stream::BoxStream<'static, ride_std_core::types::ToolEvent> {
     async_stream::stream! {
         let fs_cwd = cwd.as_deref().map(ride_std_core::fsmap::host_fs_path);
         if let Some(fs_cwd) = &fs_cwd
@@ -110,7 +110,7 @@ pub(crate) fn execute(
             let shown = ride_std_core::fsmap::unmap_host_path(fs_cwd.as_path())
                 .display()
                 .to_string();
-            yield crate::tools::ToolEvent::Done(Err(format!(
+            yield ride_std_core::types::ToolEvent::Done(Err(format!(
                 "directory {shown} does not exist"
             )
             .into()));
@@ -137,7 +137,7 @@ pub(crate) fn execute(
         {
             Ok(stream) => stream,
             Err(err) => {
-                yield crate::tools::ToolEvent::Done(Err(err.to_string().into()));
+                yield ride_std_core::types::ToolEvent::Done(Err(err.to_string().into()));
                 return;
             }
         };
@@ -161,7 +161,7 @@ pub(crate) fn execute(
                     if out_kept < MAX_STREAM_BYTES {
                         out_kept += text.len();
                         stdout.push_str(&text);
-                        yield crate::tools::ToolEvent::OutputDelta(
+                        yield ride_std_core::types::ToolEvent::OutputDelta(
                             ToolOutputDelta::Stdout(text),
                         );
                     }
@@ -170,7 +170,7 @@ pub(crate) fn execute(
                     if err_kept < MAX_STREAM_BYTES {
                         err_kept += text.len();
                         stderr.push_str(&text);
-                        yield crate::tools::ToolEvent::OutputDelta(
+                        yield ride_std_core::types::ToolEvent::OutputDelta(
                             ToolOutputDelta::Stderr(text),
                         );
                     }
@@ -189,11 +189,11 @@ pub(crate) fn execute(
         };
         let envelope = serde_json::to_string(&outcome).unwrap_or_else(|_| "[]".into());
         if outcome.exit_code == 0 && !outcome.cut {
-            yield crate::tools::ToolEvent::Done(Ok(vec![
+            yield ride_std_core::types::ToolEvent::Done(Ok(vec![
                 ride_std_core::types::ContentBlock::Text { text: envelope },
             ]));
         } else {
-            yield crate::tools::ToolEvent::Done(Err(envelope.into()));
+            yield ride_std_core::types::ToolEvent::Done(Err(envelope.into()));
         }
     }
     .boxed()

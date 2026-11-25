@@ -668,7 +668,7 @@ impl Configure {
             .ok_or_else(|| RideError::UnknownModel {
                 model: patched.model.clone(),
             })?;
-        let caller = ride_std_core::tools::Caller {
+        let caller = ride_std_core::types::Caller {
             agent_id: self.id.clone(),
             vision: model.sees_images(),
             subagent,
@@ -707,7 +707,7 @@ impl Configure {
             session: self.id.clone(),
             system_prompt: Some(patched.system_prompt),
             tool_specs,
-            compaction: ride_std_core::engine::CompactionConfig {
+            compaction: crate::workspace::engine::CompactionConfig {
                 instructions: prompts::COMPACTION.to_string(),
                 context_window: model.context_length,
                 // Only ask for an effort this model accepts; never guess.
