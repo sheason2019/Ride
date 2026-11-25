@@ -13,11 +13,6 @@
 
 use crate::ride::kernel::ride_network_host::Context;
 
-/// The frame shapes and the moves on them are `ride-std-core`'s: every module
-/// that speaks a chain reads a request, writes a reply, and treats a refusal
-/// the same way, and one copy of those rules is the one that cannot drift.
-use ride_std_core::frame::{call, emit_slice as emit_slice_via};
-
 /// Read the `frame`, route to the matching `core_*`, and write `response`.
 /// Called from the single `ride-network-guest::handle` export. `handle` and
 /// every `core_*` are async, so we `await` directly — never `block_on`
@@ -42,9 +37,12 @@ pub async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String> {
         // Controlled host APIs for optional bundles. The core stays the only
         // holder of the document and the config file; a bundle asks, it does
         // not reach in.
-        "ride-std::core::ext-state" => call(request, crate::ext_host::ext_state).await.map(Some),
-        "ride-std::core::ext-config" => call(request, crate::ext_host::ext_config).await.map(Some),
-        "ride-std::core::agent-ops" => call(request, crate::ext_host::agent_ops).await.map(Some),
+        // These three take the frame's bytes as-is: each one decodes its own
+        // typed request and encodes its own reply. Wrapping them in another
+        // JSON layer here would hand them a `Vec<u8>` they never asked for.
+        "ride-std::core::ext-state" => crate::ext_host::ext_state(request).await.map(Some),
+        "ride-std::core::ext-config" => crate::ext_host::ext_config(request).await.map(Some),
+        "ride-std::core::agent-ops" => crate::ext_host::agent_ops(request).await.map(Some),
         other => return Err(format!("no slice channel `{other}`")),
     };
     match outcome {
@@ -67,19 +65,4 @@ pub fn is_slice(name: &str) -> bool {
     name.starts_with("ride-std::core::")
         || name.starts_with("ride-std::workspace::")
         || name.starts_with("ride-std::ext::")
-}
-
-/// Ask one of this crate's own slices, over the bus.
-///
-/// The frame goes out through `emit` and the answer comes back off the same
-/// chain, so every listener between here and the slice sees it — which is the
-/// point: an interceptor that patches a turn's model, or the prompt a turn
-/// carries, can only patch what travels. A call made in process would open no
-/// chain and reach no middleware.
-pub async fn emit_slice<C>(channel: &str, ctx: C) -> Result<C, String>
-where
-    C: serde::de::DeserializeOwned + serde::Serialize,
-{
-    let chain = Context::new();
-    emit_slice_via(channel, &ctx, &chain).await
 }

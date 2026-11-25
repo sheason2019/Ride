@@ -2,11 +2,7 @@
 //! handed to the streams it serves (`server::take_frame`), and every frame a
 //! stream writes goes out on `egress`.
 
-use crate::ride::kernel::ride_network_host::Context;
-
-/// The values a frame is made of, and the write that puts it on a wire:
-/// both are `ride-std-core`'s, so a module cannot spell a frame another way.
-use ride_std_core::frame::{arrived, emit_via};
+use crate::ride::kernel::ride_network_host::{self, Context};
 
 /// The channel the host announces a dropped link on: `peer` names who left.
 /// The goodbye a stream's goodbye-keeping handlers read.
@@ -20,13 +16,28 @@ pub(crate) const LINK_ERROR: &str = "link-error";
 /// whether it reached a wire: a peer that is gone says `false`, which is how
 /// the stream serving it learns to stop.
 pub(crate) async fn emit(channel: &str, to: Option<&str>, frame: String) -> bool {
-    emit_via(channel, to, &frame, &Context::new()).await
+    let ctx = Context::new();
+    ctx.set_value("channel", channel.as_bytes());
+    ctx.set_value("frame", frame.as_bytes());
+    if let Some(to) = to {
+        ctx.set_value("to", to.as_bytes());
+    }
+    ride_network_host::emit("egress".to_string(), &ctx)
+        .await
+        .is_ok()
 }
 
 /// The `handle` every channel in `listens` arrives at: read the chain and
 /// route the frame.
 pub(crate) async fn handle(channel: &str, ctx: &Context) {
-    let (text, peer) = arrived(ctx);
+    let text = ctx
+        .get_value("frame")
+        .and_then(|value| String::from_utf8(value).ok())
+        .unwrap_or_default();
+    let peer = ctx
+        .get_value("peer")
+        .and_then(|value| String::from_utf8(value).ok())
+        .unwrap_or_default();
     route(channel, &peer, text).await;
 }
 

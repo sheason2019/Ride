@@ -1,6 +1,6 @@
 //! The messages the turn loop exchanges with its caller, all in process.
 //!
-//! These used to be DTOs in `ride-std-core` with serde derives, because the
+//! These used to be DTOs in the shared core with serde derives, because the
 //! loop lived in another wasm and every field crossed as JSON. It is a module
 //! of this crate now, so the types are plain Rust: no wire tags, no run ids on
 //! events that go straight to a host, no serialization to disagree about.

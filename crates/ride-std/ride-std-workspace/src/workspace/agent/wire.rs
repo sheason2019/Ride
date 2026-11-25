@@ -26,7 +26,7 @@ async fn call(channel: &str, frame: &[u8]) -> Result<Option<Vec<u8>>, String> {
     ctx.set_value(CONTINUE, b"1".as_slice());
     // With no tool module mounted the emit is a no-op, not a "no listener"
     // refusal — the local unknown-tool fallback below then answers the call.
-    ctx.set_value(ride_std_core::frame::OPTIONAL, b"1".as_slice());
+    ctx.set_value("optional", b"1".as_slice());
     ride_network_host::emit(channel.to_string(), &ctx).await?;
     Ok(ctx.get_value(RESPONSE))
 }

@@ -1,5 +1,5 @@
 //! The agent engine's contracts, as the workspace spells them. The shared
-//! row vocabulary stays in `ride-std-core`; the recovery types this crate owns
+//! row vocabulary used to stay in the shared core; the types this crate owns
 //! live here with the loop that runs them.
 
 use chrono::{DateTime, Utc};

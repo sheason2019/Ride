@@ -13,7 +13,6 @@ use crate::workspace::store::AGENT;
 use crate::workspace::store::model::agents::Model as AgentRow;
 use ride_std_conversation::wit::ride::std_protocol::types::{ContentBlock, Role};
 use ride_std_conversation::{Prompt, State};
-use ride_std_core::frame::{call_as, emit_event};
 use serde_json::{Value, json};
 
 /// The media type and bytes of a base64 data URL, as the persona tool sends
@@ -41,28 +40,28 @@ fn fail(err: impl std::fmt::Display) -> String {
 /// The fixed operation set, each answered from the one workspace that owns
 /// the agent rows and their conversations.
 pub async fn agent_ops(request: Vec<u8>) -> Result<Vec<u8>, String> {
-    call_as::<AgentOpsRequest, AgentOpsResponse, _, _>(request, |request| async move {
-        let workspace = crate::server::workspace().map_err(|err| err.message)?;
-        let value = match request {
-            AgentOpsRequest::MediaRoot(_)
-            | AgentOpsRequest::MediaStore(_)
-            | AgentOpsRequest::AgentProfileGet(_)
-            | AgentOpsRequest::AgentProfileSet(_) => profile(&workspace, request).await?,
-            AgentOpsRequest::CreateSubAgent(_) | AgentOpsRequest::ListDescendants(_) => {
-                agents(&workspace, request).await?
-            }
-            AgentOpsRequest::ReadHistoryPage(_)
-            | AgentOpsRequest::ReadRecord(_)
-            | AgentOpsRequest::SearchHistory(_) => history(&workspace, request).await?,
-            AgentOpsRequest::PostToAgent(_) | AgentOpsRequest::WatchSubAgentFinish(_) => {
-                post_and_watch(&workspace, request).await?
-            }
-        };
-        Ok(AgentOpsResponse {
-            value_json: value.map(|v| serde_json::to_string(&v).unwrap_or_default()),
-        })
-    })
-    .await
+    let request: AgentOpsRequest =
+        serde_json::from_slice(&request).map_err(|err| err.to_string())?;
+    let workspace = crate::server::workspace().map_err(|err| err.message)?;
+    let value = match request {
+        AgentOpsRequest::MediaRoot(_)
+        | AgentOpsRequest::MediaStore(_)
+        | AgentOpsRequest::AgentProfileGet(_)
+        | AgentOpsRequest::AgentProfileSet(_) => profile(&workspace, request).await?,
+        AgentOpsRequest::CreateSubAgent(_) | AgentOpsRequest::ListDescendants(_) => {
+            agents(&workspace, request).await?
+        }
+        AgentOpsRequest::ReadHistoryPage(_)
+        | AgentOpsRequest::ReadRecord(_)
+        | AgentOpsRequest::SearchHistory(_) => history(&workspace, request).await?,
+        AgentOpsRequest::PostToAgent(_) | AgentOpsRequest::WatchSubAgentFinish(_) => {
+            post_and_watch(&workspace, request).await?
+        }
+    };
+    let response = AgentOpsResponse {
+        value_json: value.map(|v| serde_json::to_string(&v).unwrap_or_default()),
+    };
+    serde_json::to_vec(&response).map_err(|err| err.to_string())
 }
 
 async fn profile(workspace: &Arc<Ride>, request: AgentOpsRequest) -> Result<Option<Value>, String> {
@@ -427,18 +426,22 @@ async fn post_and_watch(
                     Ok(Ending::Failed(_)) | Err(_) => "failed",
                 };
                 drop(agent);
-                let _ = emit_event(
-                    &sink_channel,
-                    &json!({
-                        "agent_id": agent_id,
-                        "item_id": item_id,
-                        "status": status,
-                        "answer": answer,
-                        "error": error,
-                    }),
-                    &Context::new(),
-                )
-                .await;
+                // A callback goes out on its own context: writing it onto the
+                // inbound one would overwrite the frame this listener arrived
+                // with. The `callback` mark keeps it routed to the stream's
+                // owner even across a swap.
+                if let Ok(frame) = serde_json::to_vec(&json!({
+                    "agent_id": agent_id,
+                    "item_id": item_id,
+                    "status": status,
+                    "answer": answer,
+                    "error": error,
+                })) {
+                    let out = Context::new();
+                    out.set_value("frame", &frame);
+                    out.set_value("callback", b"1".as_slice());
+                    let _ = crate::ride::kernel::ride_network_host::emit(sink_channel, &out).await;
+                }
             }));
             Ok(None)
         }

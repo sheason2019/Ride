@@ -179,10 +179,10 @@ async fn take_in(
         extra_json: serde_json::to_string(&extra).unwrap_or_else(|_| "{}".into()),
         accepted: true,
     };
-    let chain = crate::ride::kernel::ride_network_host::Context::new();
-    match ride_std_core::frame::emit_optional_slice::<
-        crate::ride::std_protocol::ext::PromptIngestFrame,
-    >("ride-std::ext::prompt-ingest", &frame, &chain)
+    match crate::ext_host::emit_optional::<crate::ride::std_protocol::ext::PromptIngestFrame>(
+        "ride-std::ext::prompt-ingest",
+        &frame,
+    )
     .await
     {
         Ok(answer) if !answer.accepted => {

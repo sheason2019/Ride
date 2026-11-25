@@ -40,13 +40,6 @@ wit_bindgen::generate!({
     ],
 });
 
-// The chain this crate's generated context is. Failures travel on `emit`'s
-// `Result<_, String>`, so there is no error type to bind beside it.
-ride_std_core::impl_frame_chain!(
-    crate::ride::kernel::ride_network_host::Context,
-    crate::ride::kernel::ride_network_host::emit
-);
-
 pub struct WorkspaceComponent;
 
 impl exports::ride::kernel::ride_network_guest::Guest for WorkspaceComponent {

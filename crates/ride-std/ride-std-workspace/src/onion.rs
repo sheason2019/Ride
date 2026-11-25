@@ -1,20 +1,16 @@
-use crate::ride::kernel::ride_network_host::Context;
 use crate::ride::std_protocol::ext::{MakeInstructionFrame, ToolExecuteFrame};
 use crate::ride::std_protocol::ext::{PromptIngestFrame, TurnPrepareFrame};
 use crate::workspace::conversation::History;
 use ride_std_conversation::wit::ride::std_protocol::types::ContentBlock;
-use ride_std_core::frame::emit_optional_slice;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
 pub(crate) async fn prompt_ingest(ctx: PromptIngestFrame) -> Result<PromptIngestFrame, String> {
-    let chain = Context::new();
-    emit_optional_slice("ride-std::ext::prompt-ingest", &ctx, &chain).await
+    crate::ext_host::emit_optional("ride-std::ext::prompt-ingest", &ctx).await
 }
 
 pub(crate) async fn turn_prepare(ctx: TurnPrepareFrame) -> Result<TurnPrepareFrame, String> {
-    let chain = Context::new();
-    emit_optional_slice("ride-std::ext::turn-prepare", &ctx, &chain).await
+    crate::ext_host::emit_optional("ride-std::ext::turn-prepare", &ctx).await
 }
 
 pub(crate) fn outcome_error(message: String) -> (String, bool) {

@@ -162,13 +162,20 @@ async fn handle_http(req: HttpRequest) -> Result<HttpResponse, Failure> {
             tail: (!tail.is_empty()).then_some(tail),
         };
         {
-            use crate::ride::kernel::ride_network_host::Context;
-            use ride_std_core::frame::call_channel;
+            use crate::ride::kernel::ride_network_host::{self, Context};
+            let channel = "ride-std::machine::deliver-result";
+            let frame =
+                serde_json::to_vec(&request).map_err(|err| Failure::new("rpc", err.to_string()))?;
             let ctx = Context::new();
+            ctx.set_value("frame", &frame);
+            if let Err(err) = ride_network_host::emit(channel.to_string(), &ctx).await {
+                return Err(Failure::new("rpc", err));
+            }
+            let raw = ctx.get_value("response").ok_or_else(|| {
+                Failure::new("rpc", format!("channel `{channel}` wrote no response"))
+            })?;
             let answer: crate::ride::std_protocol::ext::MachineDeliverResponse =
-                call_channel::<_, _>("ride-std::machine::deliver-result", &request, &ctx)
-                    .await
-                    .map_err(|err| Failure::new("rpc", err))?;
+                serde_json::from_slice(&raw).map_err(|err| Failure::new("rpc", err.to_string()))?;
             if answer.accepted {
                 return Ok(HttpResponse::json(
                     200,
