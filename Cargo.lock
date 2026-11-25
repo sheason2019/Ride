@@ -3816,7 +3816,6 @@ dependencies = [
  "image",
  "jsonschema",
  "regex",
- "ride-std-core",
  "schemars",
  "serde",
  "serde_json",
@@ -3833,7 +3832,6 @@ dependencies = [
  "chrono",
  "form_urlencoded",
  "futures",
- "ride-std-core",
  "schemars",
  "serde",
  "serde_json",
@@ -3847,7 +3845,6 @@ dependencies = [
 name = "ride-mod-media"
 version = "0.1.0"
 dependencies = [
- "ride-std-core",
  "schemars",
  "serde",
  "serde_json",
@@ -3859,7 +3856,6 @@ name = "ride-mod-persona"
 version = "0.1.0"
 dependencies = [
  "chrono",
- "ride-std-core",
  "schemars",
  "serde",
  "serde_json",
@@ -3870,7 +3866,6 @@ dependencies = [
 name = "ride-mod-skills"
 version = "0.1.0"
 dependencies = [
- "ride-std-core",
  "schemars",
  "serde",
  "serde_json",
@@ -3886,7 +3881,6 @@ dependencies = [
  "async-stream",
  "chrono",
  "futures",
- "ride-std-core",
  "schemars",
  "serde",
  "serde_json",
@@ -3899,7 +3893,6 @@ dependencies = [
 name = "ride-mod-subagents"
 version = "0.1.0"
 dependencies = [
- "ride-std-core",
  "schemars",
  "serde",
  "serde_json",
@@ -3944,7 +3937,6 @@ dependencies = [
  "image",
  "loro",
  "ride-std-conversation",
- "ride-std-core",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
@@ -3972,21 +3964,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "ride-std-core"
-version = "0.1.0"
-dependencies = [
- "futures",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "ride-std-provider"
 version = "0.1.0"
 dependencies = [
  "async-stream",
  "futures",
- "ride-std-core",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
@@ -4027,7 +4009,6 @@ dependencies = [
  "futures",
  "loro",
  "ride-std-conversation",
- "ride-std-core",
  "serde",
  "serde_json",
  "sha2",

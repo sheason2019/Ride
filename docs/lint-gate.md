@@ -55,14 +55,14 @@
 
 ## 重复代码扫描覆盖哪些目录（第 3 道）
 
-`crates/ride-kernel/src`、`crates/ride-std/ride-std-core/src`、
-`crates/ride-std/ride-std-conversation/src`、`crates/ride-std/ride-std-types/src`、十个 wasm crate 的 `src`，加上
+`crates/ride-kernel/src`、`crates/ride-std/ride-std-conversation/src`、
+`crates/ride-std/ride-std-types/src`、十个 wasm crate 的 `src`，加上
 `crates/ride-ratatui/src`、`crates/ride-cli/src`、`crates/ride-flutter/{lib,rust/src}`。
+`ride-std-core` 已删除，不再扫描。
 
-`ride-std-core` 和 `ride-std-conversation` 虽然只是普通 rlib，但它们是四个模块
-**共享代码真正住的地方**：从那里开始的重复会同时扩散到四个模块，所以最值得扫。
-把 `ride-std-core/src` 补进扫描范围时就抓到一处真实重复，说明「只扫 wasm crate
-的 src」是漏的：
+`ride-std-conversation` 虽然只是普通 rlib，但它是模块**共享代码真正住的地方**：
+从那里开始的重复会同时扩散到多个模块，所以最值得扫。历史上把 `ride-std-core/src`
+补进扫描范围时抓到过一处真实重复，说明「只扫 wasm crate 的 src」是漏的：
 
 **`impl BusError` 有四份。** `ride-std-core/src/types.rs` 里那份纯数据孪生，与
 `ride-std-client/src/lib.rs`、`ride-std-workspace/src/lib.rs`（各自是 WIT 生成
@@ -71,13 +71,13 @@
 各 58 行、`identical: True`），已经进过基线；拆开后一个 crate 变成三个，于是
 「新」的那一对出现了。
 
-处理方式是**删掉不是复制**：`ride-std-core` 那份只被 `channel.rs`、`provider`、
-`agent` 用到 `new` 与 `internal` 两个构造器，其余 `invalid` / `unauthorized` /
-`not_found` / `trapped` / `with_status` / `with_detail` 全是**从未被调用的死代码**
-——正是这六段死代码与 WIT 那份重叠成了 clone。删到只留两个构造器后，
-`crates/ride-std/ride-std-core/src` 进扫描范围 **0 new**（30 clones，与不含 core 时同数）。
-kernel 侧保留自己的 `impl`：`ride-kernel` 不依赖 `ride-std-core`（host 不该依赖
-guest 词汇），那一对是基线的既有条目，也是「两种拼写天然一样」的合理重复。
+处理方式是**删掉不是复制**：`ride-std-core` 那份只被用到 `new` 与 `internal`
+两个构造器，其余 `invalid` / `unauthorized` / `not_found` / `trapped` /
+`with_status` / `with_detail` 全是**从未被调用的死代码**——正是这六段死代码与
+WIT 那份重叠成了 clone。删到只留两个构造器后，`crates/ride-std/ride-std-core/src`
+进扫描范围 **0 new**（30 clones，与不含 core 时同数）。后来整个 crate 被删除，
+这一项随之退出扫描目录清单。kernel 侧保留自己的 `impl`：`ride-kernel` 从不依赖
+guest 词汇，那一对是基线的既有条目，也是「两种拼写天然一样」的合理重复。
 
 ## Rust：启用了哪些 lint，为什么
 
@@ -211,7 +211,7 @@ jscpd --min-tokens 100 --format rust,dart \
   --ignore '**/frb_generated.rs,**/l10n/generated/**,**/lib/src/rust/**,**/build/**,**/.dart_tool/**,**/ephemeral/**,**/rust_builder/**' \
   --baseline .jscpd-baseline.json --update-baseline \
   crates/ride-kernel/src \
-  crates/ride-std/ride-std-core/src crates/ride-std/ride-std-conversation/src \
+  crates/ride-std/ride-std-conversation/src \
   crates/ride-std/ride-std-types/src \
   crates/ride-std/ride-std-provider/src crates/ride-std/ride-mod-machines/src \
   crates/ride-std/ride-std-workspace/src \
@@ -318,7 +318,7 @@ Dart 没有与 Rust `too_many_lines` 对等的成熟 lint（`cyclomatic_complexi
 | `ride-std-client/src/platform/rt.rs` | `result_unit_err` | 超时的唯一失败形态就是超时，`()` 已说清 |
 | `ride-mod-machines/src/rt.rs` | `result_unit_err` | 同上（每个模块自带一份 `rt`，是刻意的：模块不共享平台层） |
 | `ride-std-workspace/src/platform/rt.rs` | `result_unit_err` | 同上 |
-| `ride-std-core/src/engine.rs`（`Busy`） | `dead_code` | 每个变体都带着它，暂时有未被读到的 |
+| ~~`ride-std-core/src/engine.rs`（`Busy`）~~ | ~~`dead_code`~~ | 随 crate 删除，此豁免已不存在 |
 | `ride-std-workspace/src/workspace/conversation/mod.rs`（`open`） | `too_many_arguments` | 打开一个 runtime 需要的就是这些，收成 struct 只是给同样这些字段起名字 |
 | `ride-ratatui/src/bus.rs`（×2） | `large_enum_variant` | 事件每次只移动一次、随即丢弃，装箱无收益 |
 | `ride-ratatui/src/app.rs`（`Wake`） | `large_enum_variant` | 同上，Wake 是栈上 token |
