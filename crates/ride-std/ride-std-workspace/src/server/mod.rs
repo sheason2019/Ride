@@ -78,7 +78,7 @@ pub async fn open_workspace() -> Result<(), Failure> {
         std::env::var("RIDE_BUNDLE_HOST_DIR")
             .map_err(|err| Failure::new("internal", format!("RIDE_BUNDLE_HOST_DIR: {err}")))?,
     );
-    let env = crate::ride::kernel::sys::env().await;
+    let env = crate::ride::kernel::sys::env();
     let connect_id = env.connect_id.clone();
     let cold = crate::platform::config::is_cold_boot(&connect_id);
     // Mark the rebuild window before touching the document: a lazy open during
@@ -308,21 +308,15 @@ async fn open_workspace_inner(
     bundle_host_dir: std::path::PathBuf,
     env: crate::ride::kernel::sys::SysEnv,
 ) -> Result<(), Failure> {
-    ride_std_core::identity::set_host_identity(
-        env.machine_code.clone(),
-        env.os.clone(),
-        env.arch.clone(),
-    );
     // The documents' persistence lives in the workspace and reads this
     // component's clock directly, so no sleeper hook needs setting here.
-    crate::platform::fs::set_bundle_host_dir(bundle_host_dir.clone());
     crate::platform::config::set_config_home(home.clone());
     // Read the config the disk holds: a missing file is a first boot and is
     // created with a default; a broken one refuses this instance's init.
     let config = crate::platform::config::load_config()
         .await
         .map_err(|err| Failure::new("internal", err.to_string()))?;
-    let root = std::path::PathBuf::from(crate::platform::fs::BUNDLE_ROOT);
+    let root = std::path::PathBuf::from("/bundle");
     std::fs::create_dir_all(&root).map_err(|e| Failure::new("internal", e.to_string()))?;
 
     let workspace = Ride::open(&root, config)

@@ -1,5 +1,4 @@
-//! The WIT-backed process spawn the tools run on, and the host identity this
-//! module reads once at init.
+//! The WIT-backed process spawn the tools run on.
 
 use crate::ride::kernel::process;
 
@@ -17,17 +16,4 @@ pub async fn spawn_process(
         }
     };
     Ok(Box::pin(stream))
-}
-
-/// What the host says this machine is: read once, so the identity statics
-/// hold the same facts every other view of this machine holds.
-pub async fn refresh_host_env() {
-    let env = crate::ride::kernel::sys::env().await;
-    ride_std_core::identity::set_host_env(
-        env.machine_code,
-        env.cwd,
-        env.os,
-        env.arch,
-        env.connect_id,
-    );
 }

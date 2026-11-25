@@ -271,14 +271,7 @@ impl HostState {
         // host paths, so a guest-local /tmp would be invisible to them.
         // Point TMPDIR at the host's own temp dir through the /host mount.
         let host_tmp = std::env::temp_dir();
-        #[cfg(windows)]
-        let guest_tmp = {
-            let raw = host_tmp.to_string_lossy().replace('\\', "/");
-            let drive = raw.chars().next().unwrap_or('C');
-            format!("/host/{}{}", drive, &raw[2..])
-        };
-        #[cfg(unix)]
-        let guest_tmp = format!("/host{}", host_tmp.display());
+        let guest_tmp = sys_env::host_fs_path_of(&host_tmp.to_string_lossy());
         builder.env("TMPDIR", &guest_tmp);
         if bundle_ctx.allows(DangerousPermission::HostFs) {
             // A bundle with the host filesystem may run the workspace: tell
@@ -326,7 +319,6 @@ impl HostState {
     }
 }
 
-impl bindings::ride::kernel::sys::Host for HostState {}
 impl bindings::ride::kernel::process::Host for HostState {}
 impl bindings::ride::kernel::ride_network_host::Host for HostState {}
 

@@ -26,7 +26,9 @@ fn config_file() -> Result<std::path::PathBuf, String> {
         .unwrap_or_else(|e| e.into_inner())
         .clone()
         .ok_or("the workspace config home is not set")?;
-    Ok(crate::platform::fs::host_fs_path(&home.join("config.json")))
+    Ok(std::path::PathBuf::from(
+        crate::ride::kernel::sys::host_fs_path(&home.join("config.json").to_string_lossy()),
+    ))
 }
 
 /// Reads the workspace's config from `<ride_home>/config.json` over `host_fs`.

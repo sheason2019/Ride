@@ -28,7 +28,6 @@ fn sh_available() -> bool {
                 return false;
             };
             std::env::split_paths(&path).any(|dir| {
-                let dir = ride_std_core::fsmap::host_fs_path(&dir);
                 if !dir.is_absolute() {
                     return false;
                 }
@@ -81,7 +80,7 @@ fn truncate(text: String) -> String {
 fn shell_for(command: &str) -> (&'static str, Vec<String>) {
     if sh_available() {
         ("sh", vec!["-c".to_string(), command.to_string()])
-    } else if ride_std_core::identity::host_os_arch().0 == "windows" {
+    } else if crate::ride::kernel::sys::env().os == "windows" {
         (
             "powershell",
             vec![
@@ -104,11 +103,11 @@ pub(crate) fn execute(
     input: BashInput,
 ) -> futures::stream::BoxStream<'static, ToolEvent> {
     async_stream::stream! {
-        let fs_cwd = cwd.as_deref().map(ride_std_core::fsmap::host_fs_path);
+        let fs_cwd = cwd.as_deref().map(super::host_fs_path);
         if let Some(fs_cwd) = &fs_cwd
             && !fs_cwd.is_dir()
         {
-            let shown = ride_std_core::fsmap::unmap_host_path(fs_cwd.as_path())
+            let shown = super::tools_files::unmap_host_path(fs_cwd.as_path())
                 .display()
                 .to_string();
             yield ToolEvent::Done(Err(format!(
@@ -129,7 +128,7 @@ pub(crate) fn execute(
                 args,
                 env: Vec::new(),
                 cwd: cwd.as_deref().map(|cwd| {
-                    ride_std_core::fsmap::unmap_host_path(cwd).display().to_string()
+                    super::tools_files::unmap_host_path(cwd).display().to_string()
                 }),
             },
             None,

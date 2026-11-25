@@ -67,10 +67,8 @@ impl exports::ride::kernel::ride_network_guest::Guest for ClientComponent {
 impl exports::ride::kernel::ride_module_guest::Guest for ClientComponent {
     /// A client rebuilds nothing: its routing tables refill as subscribers
     /// ask again, and everything it knows of the workspace arrives over the
-    /// link. The host environment is all it needs — a client keeps no host
-    /// paths, and must not read the daemon's own.
+    /// link. A client keeps no host paths and must not read the daemon's own.
     async fn init() -> Result<(), String> {
-        crate::platform::rt::refresh_host_env().await;
         Ok(())
     }
 

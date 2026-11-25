@@ -76,14 +76,7 @@ impl exports::ride::kernel::ride_network_guest::Guest for MachinesComponent {
 
 impl exports::ride::kernel::ride_module_guest::Guest for MachinesComponent {
     async fn init() -> Result<(), String> {
-        let env = crate::ride::kernel::sys::env().await;
-        ride_std_core::identity::set_host_env(
-            env.machine_code.clone(),
-            env.cwd.clone(),
-            env.os.clone(),
-            env.arch.clone(),
-            env.connect_id.clone(),
-        );
+        let env = crate::ride::kernel::sys::env();
         // Register this instance so `list()` and `dispatch()` have a real link.
         let (attachment, mut rx) = MACHINES.attach(
             &env.connect_id,
@@ -258,14 +251,9 @@ async fn prompt_extra(ctx: &crate::ride::kernel::ride_network_host::Context) -> 
         extra
             .entry("source".into())
             .or_insert_with(|| Value::String("user".into()));
-        let code = ride_std_core::identity::machine_code();
-        if !code.is_empty() {
-            let machine = format!(
-                "{}@{}:{}",
-                code,
-                ride_std_core::identity::connect_id(),
-                ride_std_core::identity::host_cwd()
-            );
+        let env = crate::ride::kernel::sys::env();
+        if !env.machine_code.is_empty() {
+            let machine = format!("{}@{}:{}", env.machine_code, env.connect_id, env.cwd);
             extra
                 .entry("machine".into())
                 .or_insert_with(|| Value::String(machine));

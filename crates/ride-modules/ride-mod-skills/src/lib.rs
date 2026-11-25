@@ -45,16 +45,6 @@ impl exports::ride::kernel::ride_network_guest::Guest for SkillsComponent {
 
 impl exports::ride::kernel::ride_module_guest::Guest for SkillsComponent {
     async fn init() -> Result<(), String> {
-        // The same host identity the machine module used: without it
-        // `identity::host_cwd()` would be empty and no rules could be found.
-        let env = crate::ride::kernel::sys::env().await;
-        ride_std_core::identity::set_host_env(
-            env.machine_code,
-            env.cwd,
-            env.os,
-            env.arch,
-            env.connect_id,
-        );
         Ok(())
     }
     async fn teardown() -> Result<(), String> {

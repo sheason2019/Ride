@@ -15,12 +15,12 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::{ApiError, Failure};
-use ride_std_core::identity::{CONNECT_ID_HEADER, connect_id};
 
 pub use ride_std_conversation::wire::MAX_SOCKET_FRAME_BYTES;
 
 /// One stream of endpoint events, as every domain reads it.
 pub type SseStream<T> = BoxStream<'static, Result<T, ApiError>>;
+const CONNECT_ID_HEADER: &str = "x-ride-connect-id";
 const ZIP: &str = "application/zip";
 const STEADY: Duration = Duration::from_secs(10);
 /// How long one daemon call may take to come back. An ask that outruns it has
@@ -157,7 +157,10 @@ impl Session {
     }
 
     fn request_headers() -> Vec<(String, String)> {
-        vec![(CONNECT_ID_HEADER.into(), connect_id().to_string())]
+        vec![(
+            CONNECT_ID_HEADER.into(),
+            crate::ride::kernel::sys::env().connect_id,
+        )]
     }
 
     async fn raw_request(

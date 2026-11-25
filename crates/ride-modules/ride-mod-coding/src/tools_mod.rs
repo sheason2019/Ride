@@ -7,13 +7,20 @@ mod tools_files;
 use crate::ride::std_protocol::types::{Base64Image, ContentBlock, ImageSource};
 use crate::tools_contract::{Answer, Tool, ToolEvent, TypedTool};
 use futures::stream::{self, BoxStream, StreamExt};
-use ride_std_core::fsmap::host_fs_path;
 use serde::{Deserialize, Serialize};
 use std::future::Future;
+use std::path::{Path, PathBuf};
 use tools_bash::BashInput;
 use tools_files::{
     EditInput, FileError, GlobInput, GrepInput, ImagePayload, ReadInput, ReadOutcome, WriteInput,
 };
+
+/// A host path as this guest names it, under `/host`.
+fn host_fs_path(path: &Path) -> PathBuf {
+    PathBuf::from(crate::ride::kernel::sys::host_fs_path(
+        &path.to_string_lossy(),
+    ))
+}
 
 /// What `read` tells a model without image input in place of the image.
 const TEXT_ONLY_IMAGE_NOTE: &str =
@@ -112,7 +119,7 @@ impl TypedTool for Read {
         once(async move {
             let mut input = input;
             let resolved = tools_files::resolve(cwd.as_deref(), &input.path)?;
-            let path = ride_std_core::fsmap::unmap_host_path(&resolved)
+            let path = tools_files::unmap_host_path(&resolved)
                 .display()
                 .to_string();
             input.path = host_fs_path(&resolved).display().to_string();

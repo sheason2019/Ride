@@ -241,13 +241,12 @@ async fn core_op(request: AgentOpsRequest) -> Result<Value, String> {
 }
 
 async fn run_attach(agent_id: &str, input: AttachInput) -> Result<String, String> {
-    let raw = std::path::Path::new(&input.path);
     // Never let a caller-supplied path escape the host mount with `..` or an
     // absolute guest path; the host filesystem is mounted under /host.
-    if !safe_relative(&input.path) && !input.path.starts_with(ride_std_core::fsmap::HOST_ROOT) {
+    if !safe_relative(&input.path) && !input.path.starts_with("/host/") {
         return Err("an attachment path must stay inside the host mount".into());
     }
-    let source = ride_std_core::fsmap::host_fs_path(raw);
+    let source = std::path::PathBuf::from(crate::ride::kernel::sys::host_fs_path(&input.path));
     let meta = std::fs::metadata(&source)
         .map_err(|err| format!("cannot read {}: {err}", source.display()))?;
     if !meta.is_file() {

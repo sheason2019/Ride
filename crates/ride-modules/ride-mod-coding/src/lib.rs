@@ -48,7 +48,6 @@ impl exports::ride::kernel::ride_network_guest::Guest for CodingComponent {
 
 impl exports::ride::kernel::ride_module_guest::Guest for CodingComponent {
     async fn init() -> Result<(), String> {
-        rt::refresh_host_env().await;
         Ok(())
     }
     async fn teardown() -> Result<(), String> {

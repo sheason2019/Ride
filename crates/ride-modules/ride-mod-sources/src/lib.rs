@@ -61,14 +61,6 @@ impl exports::ride::kernel::ride_network_guest::Guest for SourcesComponent {
 
 impl exports::ride::kernel::ride_module_guest::Guest for SourcesComponent {
     async fn init() -> Result<(), String> {
-        let env = crate::ride::kernel::sys::env().await;
-        ride_std_core::identity::set_host_env(
-            env.machine_code,
-            env.cwd,
-            env.os,
-            env.arch,
-            env.connect_id,
-        );
         supervisor::reconcile(config::load().await?);
         Ok(())
     }

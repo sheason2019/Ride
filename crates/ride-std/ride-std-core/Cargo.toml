@@ -4,12 +4,11 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Channel envelopes, wire frames and the identity/Tracing helpers behind every ride-std module — no business DTOs."
+description = "Channel envelopes and wire frames behind every ride-std module — no business DTOs."
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-uuid = { version = "1", features = ["serde", "v4", "v7"] }
 
 [dev-dependencies]
 futures = "0.3"

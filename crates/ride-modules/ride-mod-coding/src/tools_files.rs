@@ -2,11 +2,17 @@
 //! its outcome.
 
 use base64::Engine;
-use ride_std_core::fsmap::unmap_host_path;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+
+/// A guest path as the host names it, without the `/host` prefix.
+pub(crate) fn unmap_host_path(path: &Path) -> PathBuf {
+    PathBuf::from(crate::ride::kernel::sys::unmap_host_path(
+        &path.to_string_lossy(),
+    ))
+}
 
 /// The most lines one read of a text file returns, and the most characters a
 /// single line or total page may contain before truncation.

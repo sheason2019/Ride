@@ -80,9 +80,11 @@ pub(crate) fn skills_at(root: &Path) -> Vec<Doc> {
     if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
         // The guest sees the host's tree under /host; a raw HOME would be
         // ENOENT inside the WASI sandbox.
-        let home = ride_std_core::fsmap::host_fs_path(&PathBuf::from(home))
-            .join(AGENTS_DIR)
-            .join("skills");
+        let home = PathBuf::from(crate::ride::kernel::sys::host_fs_path(
+            &home.to_string_lossy(),
+        ))
+        .join(AGENTS_DIR)
+        .join("skills");
         if !dirs.contains(&home) {
             dirs.push(home);
         }

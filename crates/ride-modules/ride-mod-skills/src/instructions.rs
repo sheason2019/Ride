@@ -30,17 +30,25 @@ pub(crate) const DESCRIPTION: &str = "读取执行目录及其上级目录里的
 
 /// The instructions at `cwd`, rendered exactly as the old tool rendered them.
 pub(crate) fn instructions(cwd: Option<PathBuf>) -> Result<Vec<ContentBlock>, String> {
-    let cwd = cwd.unwrap_or_else(|| PathBuf::from(ride_std_core::identity::host_cwd()));
-    let fs_cwd = ride_std_core::fsmap::host_fs_path(&cwd);
+    let cwd = cwd.unwrap_or_else(|| PathBuf::from(crate::ride::kernel::sys::env().cwd));
+    let fs_cwd = PathBuf::from(crate::ride::kernel::sys::host_fs_path(
+        &cwd.to_string_lossy(),
+    ));
     if !std::fs::metadata(&fs_cwd).is_ok_and(|meta| meta.is_dir()) {
-        let shown = ride_std_core::fsmap::unmap_host_path(&fs_cwd);
+        let shown = PathBuf::from(crate::ride::kernel::sys::unmap_host_path(
+            &fs_cwd.to_string_lossy(),
+        ));
         return Err(format!("directory {} does not exist", shown.display()));
     }
     let (files, mut skills) = (agent_files(&fs_cwd), skills_at(&fs_cwd));
     for skill in &mut skills {
-        skill.path = ride_std_core::fsmap::unmap_host_path(&skill.path);
+        skill.path = PathBuf::from(crate::ride::kernel::sys::unmap_host_path(
+            &skill.path.to_string_lossy(),
+        ));
     }
-    let shown = ride_std_core::fsmap::unmap_host_path(&fs_cwd);
+    let shown = PathBuf::from(crate::ride::kernel::sys::unmap_host_path(
+        &fs_cwd.to_string_lossy(),
+    ));
     Ok(vec![ContentBlock::Text(render(
         &shown,
         &files,
@@ -56,7 +64,7 @@ struct Read {
 fn agent_files(cwd: &Path) -> Vec<Read> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     for dir in cwd.ancestors() {
-        if dir == Path::new(ride_std_core::fsmap::HOST_ROOT) {
+        if dir == Path::new("/host") {
             break;
         }
         dirs.push(dir.to_path_buf());
@@ -64,9 +72,11 @@ fn agent_files(cwd: &Path) -> Vec<Read> {
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(|home| {
-            ride_std_core::fsmap::host_fs_path(&PathBuf::from(home))
-                .join(".agents")
-                .join("AGENTS.md")
+            PathBuf::from(crate::ride::kernel::sys::host_fs_path(
+                &home.to_string_lossy(),
+            ))
+            .join(".agents")
+            .join("AGENTS.md")
         });
     let mut files: Vec<Read> = Vec::new();
     if let Some(home) = home
@@ -106,7 +116,10 @@ fn render(cwd: &Path, files: &[Read], skills: &str) -> String {
     for read in files {
         text.push_str(&format!(
             "\n{}:\n{}\n",
-            ride_std_core::fsmap::unmap_host_path(&read.path).display(),
+            PathBuf::from(crate::ride::kernel::sys::unmap_host_path(
+                &read.path.to_string_lossy(),
+            ))
+            .display(),
             read.body
         ));
     }

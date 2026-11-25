@@ -10,7 +10,9 @@ interface sys {
         connect-id: string,
     }
 
-    env: async func() -> sys-env;
+    env: func() -> sys-env;
+    host-fs-path: func(path: string) -> string;
+    unmap-host-path: func(path: string) -> string;
 }
 
 /// Host child-process execution (`host_exec` permission required; WASI 0.3 has

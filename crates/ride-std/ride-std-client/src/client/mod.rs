@@ -148,7 +148,6 @@ pub fn config_issues(raw_config: String) -> Result<Vec<String>, ClientError> {
 }
 
 pub async fn init(mode: InitMode, url: Option<String>) -> Result<String, ClientError> {
-    crate::platform::rt::refresh_host_env().await;
     // All three modes open the same client: the URL is the only difference,
     // and a connect with no URL falls back to this machine's daemon port.
     let url = match mode {
@@ -586,7 +585,7 @@ pub async fn upload_media_bytes(scope: String, bytes: Vec<u8>) -> Result<String,
 }
 
 async fn upload_media(scope: String, source_path: String) -> Result<String, ClientError> {
-    let path = ride_std_core::fsmap::host_fs_path(std::path::Path::new(&source_path));
+    let path = std::path::PathBuf::from(crate::ride::kernel::sys::host_fs_path(&source_path));
     current_client()?
         .media
         .upload(&scope, &path)
