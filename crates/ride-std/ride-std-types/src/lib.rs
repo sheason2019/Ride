@@ -118,6 +118,7 @@ impl From<KernelError> for ClientError {
                 message: err.reason(),
             }),
             KernelError::Invalid(_) => ClientError::InvalidRequest(err.reason()),
+            KernelError::Transport(_) => ClientError::Transport(err.reason()),
             _ => ClientError::Other(ExternalError {
                 code: err.code().into(),
                 message: err.reason(),
@@ -774,4 +775,51 @@ pub fn parse_slash(line: &str) -> Option<(String, &str)> {
 }
 pub fn line_of(name: &str, args: &str) -> String {
     Client::line_of(name, args)
+}
+
+#[cfg(test)]
+mod error_mapping_tests {
+    use super::*;
+
+    #[test]
+    fn kernel_errors_keep_their_variant_message_status_and_detail() {
+        let auth: ClientError = KernelError::Unauthorized("no token".into()).into();
+        assert_eq!(auth, ClientError::Unauthorized("no token".into()));
+        assert_eq!(auth.message(), "no token");
+        assert_eq!(auth.status(), Some(401));
+        assert!(auth.is_unauthorized());
+
+        let transport: ClientError = KernelError::Transport("link closed".into()).into();
+        assert_eq!(transport, ClientError::Transport("link closed".into()));
+        assert_eq!(transport.message(), "link closed");
+        assert_eq!(transport.status(), None);
+
+        let api: ClientError = KernelError::Http {
+            status: 502,
+            message: "bad gateway".into(),
+        }
+        .into();
+        assert_eq!(
+            api,
+            ClientError::Api(ViewApiError {
+                status: 502,
+                message: "bad gateway".into(),
+            })
+        );
+        assert_eq!(api.message(), "bad gateway");
+        assert_eq!(api.status(), Some(502));
+
+        let invalid: ClientError = KernelError::Invalid("bad id".into()).into();
+        assert_eq!(invalid, ClientError::InvalidRequest("bad id".into()));
+        assert_eq!(invalid.status(), Some(400));
+
+        let trapped: ClientError = KernelError::trapped("ride-mod-media", "boom").into();
+        assert_eq!(trapped.message(), "boom");
+        assert_eq!(trapped.status(), Some(500));
+        let ClientError::Other(external) = trapped else {
+            panic!("a trap has no client variant; it must keep its code and detail");
+        };
+        assert_eq!(external.code, "module_trapped");
+        assert_eq!(external.detail.as_deref(), Some("ride-mod-media"));
+    }
 }

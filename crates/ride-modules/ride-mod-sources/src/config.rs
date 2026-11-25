@@ -28,13 +28,8 @@ fn yes() -> bool {
 
 async fn call(request: ExtConfigRequest) -> Result<ExtConfigResponse, String> {
     let chain = crate::ride::kernel::ride_network_host::Context::new();
-    ride_std_core::frame::emit_optional_as::<_, ExtConfigResponse>(
-        ride_std_core::channels::CORE_EXT_CONFIG,
-        &request,
-        ExtConfigResponse { value_json: None },
-        &chain,
-    )
-    .await
+    ride_std_core::frame::call_channel(ride_std_core::channels::CORE_EXT_CONFIG, &request, &chain)
+        .await
 }
 
 pub(crate) async fn load() -> Result<BTreeMap<String, SourceConfig>, String> {

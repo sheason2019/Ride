@@ -951,7 +951,7 @@ fn request_reconnect(app: &mut App, url: String, secret: Option<String>, bus: &B
                 Err(err) => {
                     return ActionResult::Reconnected(ReconnectOutcome::Failed {
                         url,
-                        reason: err.to_string(),
+                        reason: err.message(),
                     });
                 }
             },
@@ -963,7 +963,7 @@ fn request_reconnect(app: &mut App, url: String, secret: Option<String>, bus: &B
                 Err(err) => {
                     return ActionResult::Reconnected(ReconnectOutcome::Failed {
                         url,
-                        reason: err.to_string(),
+                        reason: err.message(),
                     });
                 }
             },

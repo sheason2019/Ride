@@ -103,8 +103,24 @@ impl KernelError {
     }
 
     /// The message alone, for callers that only report text.
+    ///
+    /// `Display` adds a human-readable prefix; this is the original message
+    /// the producer wrote, which is what wire frames and tests compare.
     pub fn reason(&self) -> String {
-        self.to_string()
+        match self {
+            Self::NotFound(message)
+            | Self::Invalid(message)
+            | Self::Unauthorized(message)
+            | Self::Unavailable(message)
+            | Self::Transport(message)
+            | Self::Timeout(message)
+            | Self::Refused(message)
+            | Self::Stopped(message)
+            | Self::Cancelled(message)
+            | Self::Internal(message)
+            | Self::Http { message, .. }
+            | Self::Trapped { message, .. } => message.clone(),
+        }
     }
 }
 
@@ -146,5 +162,30 @@ mod tests {
         assert_eq!(err.code(), "module_trapped");
         assert_eq!(err.detail(), Some("ride-mod-media"));
         assert_eq!(err.status(), Some(500));
+        assert_eq!(err.reason(), "boom");
+    }
+
+    #[test]
+    fn reason_is_the_raw_message_without_a_display_prefix() {
+        let cases = [
+            (KernelError::Unauthorized("no token".into()), "no token"),
+            (
+                KernelError::Http {
+                    status: 401,
+                    message: "no token".into(),
+                },
+                "no token",
+            ),
+            (
+                KernelError::Unavailable("the chain is finished".into()),
+                "the chain is finished",
+            ),
+            (KernelError::trapped("ride-mod-media", "boom"), "boom"),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(error.reason(), expected);
+            // Display is allowed to be more verbose; reason must not be.
+            assert!(error.to_string().contains(expected));
+        }
     }
 }

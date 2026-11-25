@@ -478,9 +478,10 @@ impl BundleChannel {
             Ok(Err(_)) => Err(KernelError::Unavailable(
                 "the daemon link closed before it answered".to_string(),
             )),
-            Err(_) => Err(KernelError::Timeout(
-                format!("the daemon did not answer in {}s", RPC_TIMEOUT.as_secs()).to_string(),
-            )),
+            Err(_) => Err(KernelError::Timeout(format!(
+                "the daemon did not answer in {}s",
+                RPC_TIMEOUT.as_secs()
+            ))),
         }
     }
 

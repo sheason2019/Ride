@@ -64,7 +64,7 @@ impl KernelHttpClient {
         let token = self
             .credential
             .token()
-            .map_err(|err| KernelError::Unauthorized(err.to_string().to_string()))?;
+            .map_err(|err| KernelError::Unauthorized(err.to_string()))?;
         let uid = format!(
             "{}@{}",
             crate::host::host_machine_code(),
@@ -229,7 +229,7 @@ pub async fn probe(url: &str, token: Option<&str>) -> Result<(), KernelError> {
                 target = resolved;
             }
             ClientCredential::key(&paths)
-                .map_err(|err| KernelError::Unauthorized(err.to_string().to_string()))?
+                .map_err(|err| KernelError::Unauthorized(err.to_string()))?
         }
     };
     KernelHttpClient::new(target, credential)
@@ -239,6 +239,15 @@ pub async fn probe(url: &str, token: Option<&str>) -> Result<(), KernelError> {
 }
 
 /// Ask the daemon for a session token, proving a shared secret.
+/// A rejected HTTP response keeps its status: a wrong secret is a 401, not a
+/// lost connection.
+fn rejected_http_response(err: reqwest::Error) -> KernelError {
+    KernelError::Http {
+        status: err.status().map_or(500, |status| status.as_u16()),
+        message: err.to_string(),
+    }
+}
+
 pub async fn login(url: &str, secret: &str) -> Result<String, KernelError> {
     #[derive(Deserialize)]
     struct Challenge {
@@ -256,16 +265,16 @@ pub async fn login(url: &str, secret: &str) -> Result<String, KernelError> {
         .json(&json!({}))
         .send()
         .await
-        .map_err(|err| KernelError::Transport(err.to_string().to_string()))?
+        .map_err(|err| KernelError::Transport(err.to_string()))?
         .error_for_status()
-        .map_err(|err| KernelError::Transport(err.to_string().to_string()))?
+        .map_err(rejected_http_response)?
         .json()
         .await
-        .map_err(|err| KernelError::Internal(err.to_string().to_string()))?;
+        .map_err(|err| KernelError::Internal(err.to_string()))?;
     let key = challenge
         .stretch
         .key(secret)
-        .map_err(|err| KernelError::Unauthorized(err.to_string().to_string()))?;
+        .map_err(|err| KernelError::Unauthorized(err.to_string()))?;
     let nonce = challenge.nonce;
     let answer = json!({ "nonce": nonce, "proof": proof(&key, &nonce) });
     let issued: Issued = client
@@ -273,12 +282,12 @@ pub async fn login(url: &str, secret: &str) -> Result<String, KernelError> {
         .json(&answer)
         .send()
         .await
-        .map_err(|err| KernelError::Transport(err.to_string().to_string()))?
+        .map_err(|err| KernelError::Transport(err.to_string()))?
         .error_for_status()
-        .map_err(|err| KernelError::Transport(err.to_string().to_string()))?
+        .map_err(rejected_http_response)?
         .json()
         .await
-        .map_err(|err| KernelError::Internal(err.to_string().to_string()))?;
+        .map_err(|err| KernelError::Internal(err.to_string()))?;
     Ok(issued.token)
 }
 
@@ -290,7 +299,7 @@ pub fn stored_token(home: &Path, url: &str) -> Option<String> {
 /// Remember a session token for `url` in `home`.
 pub fn remember_token(home: &Path, url: &str, token: &str) -> Result<(), KernelError> {
     crate::auth::remember_token(home, url, token)
-        .map_err(|err| KernelError::Internal(err.to_string().to_string()))
+        .map_err(|err| KernelError::Internal(err.to_string()))
 }
 
 /// Resolve a daemon URL and build a client for `home`: an explicit URL is
@@ -307,8 +316,8 @@ pub fn for_home(
         None => crate::host::Daemon::running_url(paths)
             .unwrap_or_else(|| crate::host::local_url(crate::host::DEFAULT_PORT)),
     };
-    let credential = ClientCredential::key(paths)
-        .map_err(|err| KernelError::Unauthorized(err.to_string().to_string()))?;
+    let credential =
+        ClientCredential::key(paths).map_err(|err| KernelError::Unauthorized(err.to_string()))?;
     Ok(KernelHttpClient::new(url, credential))
 }
 
@@ -319,7 +328,7 @@ impl KernelHttpClient {
         let token = self
             .credential
             .token()
-            .map_err(|err| KernelError::Unauthorized(err.to_string().to_string()))?;
+            .map_err(|err| KernelError::Unauthorized(err.to_string()))?;
         let response = Self::http()
             .post(format!("{}/api/config/reload", self.url))
             .header("cookie", format!("{SESSION_COOKIE}={token}"))

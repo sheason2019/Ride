@@ -303,7 +303,7 @@ impl ConnectionHub {
         }
         let token = auth
             .token()
-            .map_err(|err| KernelError::Unauthorized(err.to_string().to_string()))?;
+            .map_err(|err| KernelError::Unauthorized(err.to_string()))?;
         headers.push((
             "Cookie".into(),
             format!("{}={token}", crate::auth::SESSION_COOKIE),

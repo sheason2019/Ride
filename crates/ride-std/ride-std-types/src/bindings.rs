@@ -1,7 +1,6 @@
 use futures::future::BoxFuture;
 use futures::stream::{BoxStream, StreamExt};
 use ride_kernel::KernelError;
-use ride_kernel::bindings::ride::kernel::process::SpawnError as KernelSpawnError;
 use ride_kernel::wasm::{Bus, HostState, pipe_stream};
 use std::any::Any;
 pub type Fut<T> = BoxFuture<'static, Result<T, ClientError>>;
@@ -17,15 +16,6 @@ wasmtime::component::bindgen!({
 });
 pub use self::exports::ride::std_client::view::*;
 
-/// The host's stream setup can only fail while opening a guest stream; that
-/// failure is a transport failure from the client's point of view.
-fn spawn_error(err: KernelSpawnError) -> KernelError {
-    match err {
-        KernelSpawnError::Forbidden(message) | KernelSpawnError::Failed(message) => {
-            KernelError::Transport(message)
-        }
-    }
-}
 const API: &str = "ride:std-client/api@0.1.0";
 const SESSION: &str = "ride:std-client/session@0.1.0";
 fn api_guest(
@@ -92,44 +82,64 @@ pub fn unselect(bus: &Bus) -> BoxFuture<'_, Result<(), ClientError>> {
 pub fn watch(bus: &Bus) -> Fut<BoxStream<'static, Result<WatchEvent, ClientError>>> {
     let bus = bus.clone();
     Box::pin(async move {
-        bus.run_instance(
-            SESSION,
-            Box::new(move |acc, instance| {
-                Box::pin(async move {
-                    let guest = session_guest(acc, instance)
-                        .ok_or_else(|| KernelError::not_found(SESSION))?;
-                    let reader = call_typed(guest.call_watch(acc).await)
-                        .map_err(|err| KernelError::Transport(err.message()))?;
-                    let stream = pipe_stream(acc, reader).map_err(spawn_error)?;
-                    Ok(Box::new(stream) as Box<dyn Any + Send>)
-                })
-            }),
-        )
-        .await
-        .map_err(ClientError::from)
+        let outcome: Result<
+            Result<BoxStream<'static, Result<WatchEvent, ClientError>>, ClientError>,
+            KernelError,
+        > = bus
+            .run_instance(
+                SESSION,
+                Box::new(move |acc, instance| {
+                    Box::pin(async move {
+                        // The guest's own error is boxed into the result, not
+                        // turned into a host error: an auth refusal must reach
+                        // the screen as `Unauthorized`, not a transport string.
+                        let result: Result<
+                            BoxStream<'static, Result<WatchEvent, ClientError>>,
+                            ClientError,
+                        > = match session_guest(acc, instance) {
+                            Some(guest) => match call_typed(guest.call_watch(acc).await) {
+                                Ok(reader) => pipe_stream(acc, reader).map_err(ClientError::from),
+                                Err(err) => Err(err),
+                            },
+                            None => Err(ClientError::from(KernelError::not_found(SESSION))),
+                        };
+                        Ok(Box::new(result) as Box<dyn Any + Send>)
+                    })
+                }),
+            )
+            .await;
+        outcome.unwrap_or_else(|err| Err(ClientError::from(err)))
     })
 }
 pub fn watch_row(bus: &Bus, agent_id: String, index: u64) -> Fut<BoxStream<'static, ()>> {
     let bus = bus.clone();
     Box::pin(async move {
-        bus.run_instance(
-            SESSION,
-            Box::new(move |acc, instance| {
-                Box::pin(async move {
-                    let guest = session_guest(acc, instance)
-                        .ok_or_else(|| KernelError::not_found(SESSION))?;
-                    let reader = call_typed(guest.call_watch_row(acc, agent_id, index).await)
-                        .map_err(|err| KernelError::Transport(err.message()))?;
-                    let ticks = pipe_stream(acc, reader)
-                        .map_err(spawn_error)?
-                        .map(|_| ())
-                        .boxed();
-                    Ok(Box::new(ticks) as Box<dyn Any + Send>)
-                })
-            }),
-        )
-        .await
-        .map_err(ClientError::from)
+        let outcome: Result<Result<BoxStream<'static, ()>, ClientError>, KernelError> = bus
+            .run_instance(
+                SESSION,
+                Box::new(move |acc, instance| {
+                    Box::pin(async move {
+                        let result: Result<BoxStream<'static, ()>, ClientError> =
+                            match session_guest(acc, instance) {
+                                Some(guest) => {
+                                    match call_typed(
+                                        guest.call_watch_row(acc, agent_id, index).await,
+                                    ) {
+                                        Ok(reader) => match pipe_stream(acc, reader) {
+                                            Ok(stream) => Ok(stream.map(|_| ()).boxed()),
+                                            Err(err) => Err(ClientError::from(err)),
+                                        },
+                                        Err(err) => Err(err),
+                                    }
+                                }
+                                None => Err(ClientError::from(KernelError::not_found(SESSION))),
+                            };
+                        Ok(Box::new(result) as Box<dyn Any + Send>)
+                    })
+                }),
+            )
+            .await;
+        outcome.unwrap_or_else(|err| Err(ClientError::from(err)))
     })
 }
 pub fn send_chat(

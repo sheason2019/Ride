@@ -24,8 +24,8 @@ pub use runtime::WasmRuntime;
 use std::pin::Pin;
 use std::sync::atomic::AtomicBool;
 use std::task::{Context, Poll};
+pub(crate) use stream::TypedProducer;
 pub use stream::pipe_stream;
-pub(crate) use stream::{TypedProducer, typed_internal};
 use wasmtime::component::{
     Accessor, Component, Destination, HasSelf, Instance, Linker, ResourceTable, Source,
     StreamConsumer, StreamProducer, StreamReader, StreamResult, TaskGroupHook, TaskGroupId,
@@ -404,12 +404,13 @@ impl<T: 'static> bindings::ride::kernel::process::HostWithStore<T> for HasSelf<H
         }
         let stdin = match stdin {
             None => None,
-            Some(reader) => {
-                Some(pipe_stream(accessor, reader).map_err(|err| typed_internal(err.to_string()))?)
-            }
+            Some(reader) => Some(
+                pipe_stream(accessor, reader)
+                    .map_err(|err| process::SpawnError::Failed(err.reason()))?,
+            ),
         };
         let stream = crate::host::spawn_process(req, stdin)
-            .map_err(|err| typed_internal(err.to_string()))?;
+            .map_err(|err| process::SpawnError::Failed(err.reason()))?;
         accessor
             .with(|mut access| {
                 StreamReader::new(
@@ -420,7 +421,7 @@ impl<T: 'static> bindings::ride::kernel::process::HostWithStore<T> for HasSelf<H
                     },
                 )
             })
-            .map_err(|err| typed_internal(err.to_string()))
+            .map_err(|err| process::SpawnError::Failed(err.to_string()))
     }
 }
 
