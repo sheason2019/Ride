@@ -28,12 +28,14 @@ use crate::view::slash::catalog;
 use crate::view::slash::parse as slash;
 use crate::view::{AgentInfo, ModelEntry, agent_state};
 use crate::{BusError, wit_stream};
-use ride_std_core::config::{RideConfig, RideConfigPatch};
-use ride_std_core::status::{
+use ride_std_conversation::config::{RideConfig, RideConfigPatch};
+use ride_std_conversation::status::{
     is_busy as status_is_busy, run_state, state_label as status_state_label,
 };
-use ride_std_core::types::{ApiType, ContentBlock, Effort, ImageSource};
-use ride_std_core::wire::Failure;
+use ride_std_conversation::wire::Failure;
+use ride_std_conversation::wit::ride::std_protocol::types::{
+    ApiType, ContentBlock, Effort, ImageSource,
+};
 use std::sync::{LazyLock, Mutex, RwLock};
 
 static CLIENT: LazyLock<RwLock<Option<DaemonClient>>> = LazyLock::new(|| RwLock::new(None));
@@ -115,8 +117,7 @@ pub async fn init(mode: InitMode, url: Option<String>) -> Result<String, BusErro
     // All three modes open the same client: the URL is the only difference,
     // and a connect with no URL falls back to this machine's daemon port.
     let url = match mode {
-        InitMode::Connect => url
-            .unwrap_or_else(|| ride_std_core::paths::local_url(ride_std_core::paths::DEFAULT_PORT)),
+        InitMode::Connect => url.unwrap_or_else(|| "http://127.0.0.1:17433".to_string()),
         InitMode::Files | InitMode::Token => url.unwrap_or_default(),
     };
     let client = DaemonClient::new(url);
@@ -374,19 +375,15 @@ fn draft_blocks(draft: &MessageDraft) -> Vec<ContentBlock> {
     let mut blocks = Vec::new();
     let text = draft.text.trim();
     if !text.is_empty() {
-        blocks.push(ContentBlock::Text {
-            text: text.to_string(),
-        });
+        blocks.push(ContentBlock::Text(text.to_string()));
     }
     for url in &draft.media {
-        blocks.push(ContentBlock::Image {
-            source: ImageSource::Url { url: url.clone() },
-        });
+        blocks.push(ContentBlock::Image(ImageSource::Url(url.clone())));
     }
     blocks
 }
 
-fn agent_self(state: ride_std_core::status::AgentSelf) -> AgentSelf {
+fn agent_self(state: ride_std_conversation::status::AgentSelf) -> AgentSelf {
     AgentSelf {
         agent_id: state.agent_id,
         name: state.name,

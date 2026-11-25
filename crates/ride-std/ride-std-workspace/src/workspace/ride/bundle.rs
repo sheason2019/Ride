@@ -7,7 +7,7 @@ use crate::workspace::conversation::History;
 use crate::workspace::store::{AGENT, model::agents};
 use base64::Engine;
 use chrono::{DateTime, Utc};
-use ride_std_core::error::RideError;
+use ride_std_conversation::error::RideError;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{Cursor, Read, Write};

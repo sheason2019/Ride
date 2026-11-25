@@ -4,13 +4,17 @@
 
 use crate::BusError;
 use crate::ride::kernel::ride_network_host::Context;
+use crate::ride::std_protocol::ext::{
+    AgentOpsRequest, AgentOpsResponse, AgentProfileSetOp, CreateSubAgentOp, MediaStoreOp,
+    PostToAgentOp, ReadHistoryPageOp, ReadRecordOp, SearchHistoryOp, WatchSubAgentOp,
+};
 use crate::workspace::InboxItem;
 use crate::workspace::conversation::{Ending, wait_for_item};
 use crate::workspace::store::AGENT;
 use crate::workspace::store::model::agents::Model as AgentRow;
+use ride_std_conversation::wit::ride::std_protocol::types::{ContentBlock, Role};
 use ride_std_conversation::{Prompt, State};
 use ride_std_core::frame::{call_as, emit_event};
-use ride_std_core::types::{AgentOpsRequest, AgentOpsResponse, ContentBlock, Role};
 use serde_json::{Value, json};
 
 /// The media type and bytes of a base64 data URL, as the persona tool sends
@@ -41,21 +45,23 @@ pub async fn agent_ops(request: Vec<u8>) -> Result<Vec<u8>, BusError> {
     call_as::<AgentOpsRequest, AgentOpsResponse, _, _, BusError>(request, |request| async move {
         let workspace = crate::server::workspace()?;
         let value = match request {
-            AgentOpsRequest::MediaRoot { .. }
-            | AgentOpsRequest::MediaStore { .. }
-            | AgentOpsRequest::AgentProfileGet { .. }
-            | AgentOpsRequest::AgentProfileSet { .. } => profile(&workspace, request).await?,
-            AgentOpsRequest::CreateSubAgent { .. } | AgentOpsRequest::ListDescendants { .. } => {
+            AgentOpsRequest::MediaRoot(_)
+            | AgentOpsRequest::MediaStore(_)
+            | AgentOpsRequest::AgentProfileGet(_)
+            | AgentOpsRequest::AgentProfileSet(_) => profile(&workspace, request).await?,
+            AgentOpsRequest::CreateSubAgent(_) | AgentOpsRequest::ListDescendants(_) => {
                 agents(&workspace, request).await?
             }
-            AgentOpsRequest::ReadHistoryPage { .. }
-            | AgentOpsRequest::ReadRecord { .. }
-            | AgentOpsRequest::SearchHistory { .. } => history(&workspace, request).await?,
-            AgentOpsRequest::PostToAgent { .. } | AgentOpsRequest::WatchSubAgentFinish { .. } => {
+            AgentOpsRequest::ReadHistoryPage(_)
+            | AgentOpsRequest::ReadRecord(_)
+            | AgentOpsRequest::SearchHistory(_) => history(&workspace, request).await?,
+            AgentOpsRequest::PostToAgent(_) | AgentOpsRequest::WatchSubAgentFinish(_) => {
                 post_and_watch(&workspace, request).await?
             }
         };
-        Ok(AgentOpsResponse { value })
+        Ok(AgentOpsResponse {
+            value_json: value.map(|v| serde_json::to_string(&v).unwrap_or_default()),
+        })
     })
     .await
 }
@@ -65,17 +71,19 @@ async fn profile(
     request: AgentOpsRequest,
 ) -> Result<Option<Value>, BusError> {
     match request {
-        AgentOpsRequest::MediaRoot { agent_id } => {
+        AgentOpsRequest::MediaRoot(agent_id) => {
             let owner = workspace.media_owner(&agent_id).await.map_err(fail)?;
             let root = workspace.media_dir(&owner).await.map_err(fail)?;
             Ok(Some(json!({ "root": root.display().to_string() })))
         }
-        AgentOpsRequest::MediaStore {
+        AgentOpsRequest::MediaStore(MediaStoreOp {
             agent_id,
             relative,
             bytes,
-        } => {
-            if !ride_std_core::media::is_safe_relative(&relative) {
+        }) => {
+            let relative =
+                relative.unwrap_or_else(|| ride_std_conversation::media::content_path(&bytes));
+            if !ride_std_conversation::media::is_safe_relative(&relative) {
                 return Err(BusError::new("invalid_request", "unsafe media path"));
             }
             let owner = workspace.media_owner(&agent_id).await.map_err(fail)?;
@@ -85,7 +93,7 @@ async fn profile(
                 .map_err(fail)?;
             Ok(Some(json!({ "asset": format!("asset:{relative}") })))
         }
-        AgentOpsRequest::AgentProfileGet { agent_id } => {
+        AgentOpsRequest::AgentProfileGet(agent_id) => {
             let home = workspace.agent_home(&agent_id).await.map_err(fail)?;
             let record: AgentRow = workspace
                 .store
@@ -117,15 +125,15 @@ async fn profile(
                 "top_agent_id": top,
             })))
         }
-        AgentOpsRequest::AgentProfileSet {
+        AgentOpsRequest::AgentProfileSet(AgentProfileSetOp {
             agent_id,
-            profile,
+            profile_json,
             avatar_image,
-        } => {
+        }) => {
+            let mut profile: Value = serde_json::from_str(&profile_json).map_err(fail)?;
             // The guest picked an image out of the history but cannot touch a
             // file: the core stores its bytes (or validates an asset handle)
             // under the agent's own media directory.
-            let mut profile = profile;
             if let Some(handle) = avatar_image {
                 let owner = workspace.media_owner(&agent_id).await.map_err(fail)?;
                 let stored = if let Some(relative) = handle.strip_prefix("asset:") {
@@ -222,11 +230,11 @@ async fn agents(
     request: AgentOpsRequest,
 ) -> Result<Option<Value>, BusError> {
     match request {
-        AgentOpsRequest::CreateSubAgent {
+        AgentOpsRequest::CreateSubAgent(CreateSubAgentOp {
             parent_id,
             name,
             model,
-        } => {
+        }) => {
             let inherited;
             let model = match model {
                 Some(model) => Some(model),
@@ -250,7 +258,7 @@ async fn agents(
                 .map_err(fail)?;
             Ok(Some(json!({ "agent_id": record.id, "name": record.name })))
         }
-        AgentOpsRequest::ListDescendants { agent_id } => {
+        AgentOpsRequest::ListDescendants(agent_id) => {
             let all = workspace.agents().await.map_err(fail)?;
             let mut descendants = vec![agent_id.clone()];
             loop {
@@ -281,7 +289,7 @@ async fn agents(
                     "description": record.and_then(|row| row.description.clone()),
                     "status": live
                         .map(|agent| agent.status())
-                        .unwrap_or(ride_std_core::engine::Status::Idle),
+                        .unwrap_or(ride_std_conversation::wit::ride::std_protocol::types::Status::Idle),
                     "seen_at": match live {
                         Some(agent) => agent.last_active().await.ok().flatten(),
                         None => record
@@ -302,11 +310,11 @@ async fn history(
     request: AgentOpsRequest,
 ) -> Result<Option<Value>, BusError> {
     match request {
-        AgentOpsRequest::ReadHistoryPage {
+        AgentOpsRequest::ReadHistoryPage(ReadHistoryPageOp {
             agent_id,
             before,
             limit,
-        } => {
+        }) => {
             let agent = workspace.agent(&agent_id).await.map_err(fail)?;
             let history = agent.history();
             // The same cursor the `audit` tool uses: a record id, not an
@@ -319,7 +327,7 @@ async fn history(
                     None => None,
                 };
             let page = history
-                .page(cursor, limit.min(u32::MAX as usize) as u32)
+                .page(cursor, limit)
                 .await
                 .map_err(fail)?
                 .into_iter()
@@ -327,7 +335,7 @@ async fn history(
                 .collect::<Vec<_>>();
             Ok(Some(serde_json::to_value(page).map_err(fail)?))
         }
-        AgentOpsRequest::ReadRecord { agent_id, id } => {
+        AgentOpsRequest::ReadRecord(ReadRecordOp { agent_id, id }) => {
             let agent = workspace.agent(&agent_id).await.map_err(fail)?;
             let uuid = id
                 .parse()
@@ -339,11 +347,11 @@ async fn history(
                 .ok_or_else(|| BusError::new("not_found", "record not found"))?;
             Ok(Some(serde_json::to_value(record).map_err(fail)?))
         }
-        AgentOpsRequest::SearchHistory {
+        AgentOpsRequest::SearchHistory(SearchHistoryOp {
             agent_id,
             query,
             limit,
-        } => {
+        }) => {
             let agent = workspace.agent(&agent_id).await.map_err(fail)?;
             let history = agent.history();
             let mut hits = Vec::new();
@@ -356,7 +364,7 @@ async fn history(
                 let needle = query.to_lowercase();
                 if text.to_lowercase().contains(&needle) {
                     hits.push(entry);
-                    if hits.len() >= limit {
+                    if hits.len() >= limit as usize {
                         break;
                     }
                 }
@@ -372,12 +380,14 @@ async fn post_and_watch(
     request: AgentOpsRequest,
 ) -> Result<Option<Value>, BusError> {
     match request {
-        AgentOpsRequest::PostToAgent {
+        AgentOpsRequest::PostToAgent(PostToAgentOp {
             agent_id,
             content,
-            extra,
+            extra_json,
             notification,
-        } => {
+        }) => {
+            let extra: ride_std_conversation::types_ext::Extra =
+                serde_json::from_str(&extra_json.unwrap_or_else(|| "{}".into())).map_err(fail)?;
             let agent = workspace.agent(&agent_id).await.map_err(fail)?;
             let (content, extra) = if notification {
                 (content, extra)
@@ -402,11 +412,11 @@ async fn post_and_watch(
             };
             Ok(Some(json!({ "item_id": id })))
         }
-        AgentOpsRequest::WatchSubAgentFinish {
+        AgentOpsRequest::WatchSubAgentFinish(WatchSubAgentOp {
             agent_id,
             item_id,
             sink_channel,
-        } => {
+        }) => {
             let agent = workspace.agent(&agent_id).await.map_err(fail)?;
             let updates = agent.watch().await.map_err(fail)?;
             crate::platform::rt::spawn(async move {
@@ -464,7 +474,7 @@ fn last_answer(history: &crate::workspace::conversation::History) -> Option<Stri
                     .content
                     .iter()
                     .filter_map(|block| match block {
-                        ContentBlock::Text { text } => Some(text.as_str()),
+                        ContentBlock::Text(text) => Some(text.as_str()),
                         _ => None,
                     })
                     .collect::<Vec<_>>()

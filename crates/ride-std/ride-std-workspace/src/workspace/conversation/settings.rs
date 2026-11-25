@@ -3,9 +3,9 @@
 //! longer assembled here — each module contributes its part on the
 //! `ride-std::core::make-instruction` chain.
 
-use ride_std_core::config::RideConfig;
-use ride_std_core::error::RideError;
-use ride_std_core::types::Effort;
+use ride_std_conversation::config::RideConfig;
+use ride_std_conversation::error::RideError;
+use ride_std_conversation::wit::ride::std_protocol::types::Effort;
 use std::sync::{Arc, RwLock};
 
 pub struct Settings {

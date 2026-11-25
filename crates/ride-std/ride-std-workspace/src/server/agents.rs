@@ -47,7 +47,7 @@ pub(crate) async fn read_agent_info(
                 .map(|at| at.with_timezone(&chrono::Utc))
                 .unwrap_or_else(|| record.created_at.with_timezone(&chrono::Utc));
             (
-                ride_std_core::engine::Status::Idle,
+                ride_std_conversation::wit::ride::std_protocol::types::Status::Idle,
                 None,
                 record.cached_spent,
                 seen_at,
@@ -138,11 +138,11 @@ pub(crate) async fn handle_create(
 pub(crate) async fn handle_self_state(id: &str) -> Result<ServerResponse, ServeError> {
     // The persona bundle owns the self route now; the old URL keeps working
     // by forwarding onto the extension channel.
-    let response = crate::ext_host::ext_http(&ride_std_core::types::ExtHttpRequest {
+    let response = crate::ext_host::ext_http(&crate::ride::std_protocol::ext::ExtHttpRequest {
         module: "persona".into(),
         method: "GET".into(),
         path: format!("/agents/{id}/self"),
-        query: std::collections::BTreeMap::new(),
+        query: Vec::new(),
         body: Vec::new(),
     })
     .await;
@@ -212,8 +212,8 @@ pub(crate) async fn validate_config(config: &RideConfig) -> Result<(), ServeErro
     // Extensions that own a namespace get the last word on its shape. With
     // none mounted the hook is a no-op and this check is the core's own.
     let from_extensions =
-        crate::ext_host::config_issues(&ride_std_core::types::ConfigValidateFrame {
-            extensions: config.extensions.clone(),
+        crate::ext_host::config_issues(&crate::ride::std_protocol::ext::ConfigValidateFrame {
+            extensions_json: serde_json::to_string(&config.extensions).unwrap_or_default(),
             issues: Vec::new(),
         })
         .await;

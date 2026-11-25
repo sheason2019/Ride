@@ -15,7 +15,7 @@ use base64::Engine;
 use chrono::Utc;
 use futures::stream::BoxStream;
 use ride_std_conversation::SyncFrame;
-use ride_std_core::types::{ContentBlock, ImageSource};
+use ride_std_conversation::wit::ride::std_protocol::types::{ContentBlock, ImageSource};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -142,7 +142,7 @@ async fn take_in(
         return true;
     }
     let item = match entry.role {
-        ride_std_core::types::Role::User => {
+        ride_std_conversation::wit::ride::std_protocol::types::Role::User => {
             crate::workspace::InboxItem::Prompt(entry.content.clone())
         }
         role => {
@@ -173,7 +173,7 @@ async fn take_in(
     // Extensions that know where a message came from may enrich its metadata
     // before the workspace supplies its own fallbacks. The chain is optional:
     // with no extension mounted, the caller's value stands unchanged.
-    let frame = ride_std_core::types::PromptIngestFrame {
+    let frame = crate::ride::std_protocol::ext::PromptIngestFrame {
         agent_id: agent_id.to_string(),
         entry_id: id.clone(),
         content_json: serde_json::to_string(&content).unwrap_or_else(|_| "[]".into()),
@@ -182,7 +182,7 @@ async fn take_in(
     };
     let chain = crate::ride::kernel::ride_network_host::Context::new();
     match ride_std_core::frame::emit_optional_slice::<
-        ride_std_core::types::PromptIngestFrame,
+        crate::ride::std_protocol::ext::PromptIngestFrame,
         BusError,
     >(ride_std_core::channels::EXT_PROMPT_INGEST, &frame, &chain)
     .await
@@ -629,25 +629,22 @@ pub(crate) async fn ws_stream(
 /// An attached image must be base64 that decodes, under a MIME type.
 fn check_images(content: &[ContentBlock]) -> Result<(), ServeError> {
     for (i, block) in content.iter().enumerate() {
-        let ContentBlock::Image {
-            source: ImageSource::Base64 { media_type, data },
-        } = block
-        else {
+        let ContentBlock::Image(ImageSource::Base64(image)) = block else {
             continue;
         };
-        let media_type = media_type.trim();
+        let media_type = image.media_type.trim();
         if media_type.is_empty() || !media_type.contains('/') {
             return Err(ServeError::InvalidRequest(format!(
                 "block #{i}: media_type must be a non-empty MIME type, got {media_type:?}"
             )));
         }
-        if data.is_empty() {
+        if image.data.is_empty() {
             return Err(ServeError::InvalidRequest(format!(
                 "block #{i}: empty base64 data"
             )));
         }
         base64::engine::general_purpose::STANDARD
-            .decode(data.as_bytes())
+            .decode(image.data.as_bytes())
             .map_err(|e| ServeError::InvalidRequest(format!("block #{i}: invalid base64 ({e})")))?;
     }
     Ok(())

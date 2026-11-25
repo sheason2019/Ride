@@ -14,15 +14,15 @@ pub use agent_ops::agent_ops;
 
 use crate::BusError;
 use crate::ride::kernel::ride_network_host::Context;
-use ride_std_core::channels::{
-    EXT_COMPACTION_FACTS, EXT_CONFIG_VALIDATE, EXT_HTTP, EXT_INSTRUCTION, EXT_TOOL_CATALOG,
-};
-use ride_std_core::frame::{call_as, emit_optional_as, emit_optional_slice};
-use ride_std_core::types::{
+use crate::ride::std_protocol::ext::{
     CompactionFactsFrame, ConfigValidateFrame, ExtConfigRequest, ExtConfigResponse, ExtHttpRequest,
     ExtHttpResponse, ExtStateRequest, ExtStateResponse, InstructionFrame, InstructionSection,
     ToolCatalogFrame,
 };
+use ride_std_core::channels::{
+    EXT_COMPACTION_FACTS, EXT_CONFIG_VALIDATE, EXT_HTTP, EXT_INSTRUCTION, EXT_TOOL_CATALOG,
+};
+use ride_std_core::frame::{call_as, emit_optional_as, emit_optional_slice};
 
 /// The instruction sections every extension contributed, in a deterministic
 /// order: an extension cannot race another for a position in the system prompt.
@@ -78,9 +78,8 @@ pub async fn ext_state(request: Vec<u8>) -> Result<Vec<u8>, BusError> {
     call_as::<ExtStateRequest, ExtStateResponse, _, _, BusError>(request, |request| async move {
         let workspace = crate::server::workspace()?;
         let agent_id = match &request {
-            ExtStateRequest::Get { agent_id, .. }
-            | ExtStateRequest::Set { agent_id, .. }
-            | ExtStateRequest::Delete { agent_id, .. } => agent_id.clone(),
+            ExtStateRequest::Get(key) | ExtStateRequest::Delete(key) => key.agent_id.clone(),
+            ExtStateRequest::Set(write) => write.agent_id.clone(),
         };
         let agent = workspace
             .agent(&agent_id)
@@ -88,22 +87,24 @@ pub async fn ext_state(request: Vec<u8>) -> Result<Vec<u8>, BusError> {
             .map_err(|err| BusError::internal(err.to_string()))?;
         let history = agent.history();
         let response = match request {
-            ExtStateRequest::Get { namespace, .. } => ExtStateResponse {
-                value: history.ext_get(&namespace),
+            ExtStateRequest::Get(key) => ExtStateResponse {
+                value_json: history.ext_get(&key.namespace).map(|v| v.to_string()),
             },
-            ExtStateRequest::Set {
-                namespace, value, ..
-            } => {
+            ExtStateRequest::Set(write) => {
+                let value: serde_json::Value = serde_json::from_str(&write.value_json)
+                    .map_err(|e| BusError::internal(e.to_string()))?;
                 history
-                    .ext_set(&namespace, &value)
+                    .ext_set(&write.namespace, &value)
                     .map_err(BusError::internal)?;
                 history.persisted().await;
-                ExtStateResponse::default()
+                ExtStateResponse { value_json: None }
             }
-            ExtStateRequest::Delete { namespace, .. } => {
-                history.ext_delete(&namespace).map_err(BusError::internal)?;
+            ExtStateRequest::Delete(key) => {
+                history
+                    .ext_delete(&key.namespace)
+                    .map_err(BusError::internal)?;
                 history.persisted().await;
-                ExtStateResponse::default()
+                ExtStateResponse { value_json: None }
             }
         };
         Ok(response)
@@ -120,14 +121,16 @@ pub async fn ext_config(request: Vec<u8>) -> Result<Vec<u8>, BusError> {
             .await
             .map_err(BusError::internal)?;
         let response = match &request {
-            ExtConfigRequest::Get { namespace } => ExtConfigResponse {
-                value: config.extensions.get(namespace).cloned(),
+            ExtConfigRequest::Get(namespace) => ExtConfigResponse {
+                value_json: config.extensions.get(namespace).map(|v| v.to_string()),
             },
-            ExtConfigRequest::Patch { namespace, value } => {
+            ExtConfigRequest::Patch(patch) => {
+                let value: serde_json::Value = serde_json::from_str(&patch.value_json)
+                    .map_err(|e| BusError::internal(e.to_string()))?;
                 if value.is_null() {
-                    config.extensions.remove(namespace);
+                    config.extensions.remove(&patch.namespace);
                 } else {
-                    config.extensions.insert(namespace.clone(), value.clone());
+                    config.extensions.insert(patch.namespace.clone(), value);
                 }
                 crate::server::agents::validate_config(&config)
                     .await
@@ -136,7 +139,7 @@ pub async fn ext_config(request: Vec<u8>) -> Result<Vec<u8>, BusError> {
                     .await
                     .map_err(BusError::internal)?;
                 workspace.reload(config);
-                ExtConfigResponse::default()
+                ExtConfigResponse { value_json: None }
             }
         };
         Ok(response)
@@ -170,7 +173,7 @@ pub async fn ext_http(request: &ExtHttpRequest) -> ExtHttpResponse {
 
 #[cfg(test)]
 mod tests {
-    use ride_std_core::config::{RideConfig, RideConfigPatch};
+    use ride_std_conversation::config::{RideConfig, RideConfigPatch};
 
     #[test]
     fn a_config_patch_persists_one_namespace_without_touching_others() {

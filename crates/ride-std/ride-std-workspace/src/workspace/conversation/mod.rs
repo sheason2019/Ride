@@ -20,11 +20,11 @@ mod settings;
 pub(crate) use journal::{LiveContext, LiveStatus, RuntimeHost};
 
 pub use history::History;
+pub use ride_std_conversation::status::Spent;
 pub use ride_std_conversation::{
     Compaction, Conversation, Extra, InboxEntry, Notice, Prompt, RECOVERY_MAX_ATTEMPTS,
     RECOVERY_WINDOW_SECS, State,
 };
-pub use ride_std_core::status::Spent;
 pub use settings::Settings;
 
 use crate::workspace::agent::types::AgentConfigData;
@@ -33,8 +33,8 @@ use crate::workspace::ride::Ride;
 use crate::workspace::store::model::agents;
 use crate::workspace::store::{AGENT, Store};
 use chrono::{DateTime, Utc};
-use ride_std_core::error::RideError;
-use ride_std_core::types::{ContentBlock, Effort, Usage};
+use ride_std_conversation::error::RideError;
+use ride_std_conversation::wit::ride::std_protocol::types::{ContentBlock, Effort, Usage};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::broadcast;
@@ -635,7 +635,7 @@ impl Configure {
     /// them.
     pub(crate) async fn config_data(
         &self,
-    ) -> Result<AgentConfigData, ride_std_core::error::RideError> {
+    ) -> Result<AgentConfigData, ride_std_conversation::error::RideError> {
         let row = record_at(&self.store, &self.home).await?;
         let subagent = row.parent_id.is_some();
         let model_name = row.model.clone().ok_or_else(|| RideError::NoModel {
@@ -643,7 +643,7 @@ impl Configure {
         })?;
         // The system prompt is recalled from every module that owns part of
         // it, on the make-instruction onion, then joined in chain order.
-        use ride_std_core::channel::MakeInstructionFrame;
+        use crate::ride::std_protocol::ext::MakeInstructionFrame;
         let recalled = crate::onion::build_instructions(MakeInstructionFrame {
             agent_id: self.id.clone(),
             subagent,
@@ -653,27 +653,22 @@ impl Configure {
         })
         .await;
         let system_prompt = recalled.instructions.join("\n\n");
-        let patched = crate::onion::turn_prepare(ride_std_core::types::TurnPrepareFrame {
-            agent_id: self.id.clone(),
-            subagent,
-            model: model_name.clone(),
-            effort: row.effort.clone(),
-            system_prompt,
-        })
-        .await
-        .map_err(|err| crate::workspace::engine::AgentError::Unconfigured(err.message))?;
+        let patched =
+            crate::onion::turn_prepare(crate::ride::std_protocol::ext::TurnPrepareFrame {
+                agent_id: self.id.clone(),
+                subagent,
+                model: model_name.clone(),
+                effort: row.effort.clone(),
+                system_prompt,
+            })
+            .await
+            .map_err(|err| crate::workspace::engine::AgentError::Unconfigured(err.message))?;
         let config = self.settings.config();
         let (_provider_name, provider_cfg, model) = config
             .model_with_provider_name(&patched.model)
             .ok_or_else(|| RideError::UnknownModel {
                 model: patched.model.clone(),
             })?;
-        let caller = ride_std_core::types::Caller {
-            agent_id: self.id.clone(),
-            vision: model.sees_images(),
-            subagent,
-            cwd: None,
-        };
         crate::onion::register_agent_history(&self.id, self.history.clone());
         let resolve = self.image_resolver();
         let place = (!model.sees_images()).then(|| self.image_placer());
@@ -682,21 +677,19 @@ impl Configure {
         // machine module's listener appends its tools on the same chain, and
         // an interceptor between them sees one catalog rather than two
         // halves passed out of band.
-        let catalog = crate::ext_host::extend_catalog(&ride_std_core::types::ToolCatalogFrame {
-            agent_id: caller.agent_id.clone(),
-            vision: caller.vision,
-            subagent: caller.subagent,
-            cwd: caller
-                .cwd
-                .as_ref()
-                .map(|path| path.to_string_lossy().into_owned()),
-            specs: Vec::new(),
-        })
-        .await;
+        let catalog =
+            crate::ext_host::extend_catalog(&crate::ride::std_protocol::ext::ToolCatalogFrame {
+                agent_id: self.id.clone(),
+                vision: model.sees_images(),
+                subagent,
+                cwd: None,
+                specs: Vec::new(),
+            })
+            .await;
         let tool_specs = catalog.specs;
         Ok(AgentConfigData {
             provider: provider_cfg.endpoint.clone(),
-            model: ride_std_core::types::ModelConfig {
+            model: ride_std_conversation::wit::ride::std_protocol::types::ModelConfig {
                 effort: patched
                     .effort
                     .as_deref()

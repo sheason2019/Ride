@@ -9,7 +9,9 @@ use crate::workspace::agent::types::{
 };
 use crate::workspace::engine::{Ask, Body, Compaction, Entry};
 
-use ride_std_core::types::{ContentBlock, Prompt as CorePrompt, Role};
+use ride_std_conversation::wit::ride::std_protocol::types::{
+    ContentBlock, Prompt as CorePrompt, Role,
+};
 use std::sync::Arc;
 use tokio::sync::broadcast;
 use uuid::Uuid;
@@ -271,7 +273,7 @@ async fn settle_outcome(
 /// Settle a stopped run's document: cut what was being written, answer the
 /// calls the round never reached, and note the interruption.
 async fn settle_cancelled(history: &super::History) {
-    use ride_std_core::engine::{Notice, State, UNANSWERED};
+    use ride_std_conversation::engine::{Notice, State, UNANSWERED};
     let entries = {
         let ctx = history.context().await.unwrap_or_default();
         super::prompt::entries(&ctx)
@@ -286,10 +288,14 @@ async fn settle_cancelled(history: &super::History) {
         }
         // A call the stop caught mid-flight keeps what it printed and is
         // marked errored, so a reader never sees it as a clean, empty answer.
-        if matches!(&cut.body, Body::Provider(p) if p.role == ride_std_core::types::Role::ToolResult)
+        if matches!(&cut.body, Body::Provider(p) if p.role == ride_std_conversation::wit::ride::std_protocol::types::Role::ToolResult)
         {
-            let result = ride_std_core::engine::interrupted(&cut);
-            cut.body = Body::Provider(ride_std_core::types::Prompt::tool_results(vec![result]));
+            let result = ride_std_conversation::engine::interrupted(&cut);
+            cut.body = Body::Provider(
+                ride_std_conversation::wit::ride::std_protocol::types::Prompt::tool_results(vec![
+                    result,
+                ]),
+            );
         }
         cut.state = State::Cut;
         let _ = history.rewrite(super::prompt::record(&cut, None)).await;
@@ -298,7 +304,8 @@ async fn settle_cancelled(history: &super::History) {
         let ctx = history.context().await.unwrap_or_default();
         super::prompt::entries(&ctx)
     };
-    if let Some(owed) = ride_std_core::engine::owed_after_tool_results(&entries, UNANSWERED) {
+    if let Some(owed) = ride_std_conversation::engine::owed_after_tool_results(&entries, UNANSWERED)
+    {
         let entry =
             crate::workspace::engine::Entry::new(crate::workspace::engine::Body::Provider(owed));
         let _ = history
@@ -342,7 +349,7 @@ async fn compact_and_maybe_continue(
     // Nothing new to fold (a summary already ended the conversation): skip
     // the request instead of paying for a summary of a summary. Say nothing
     // about compacting — a state write here would only re-ask for a fold.
-    if !ride_std_core::engine::any_read(&entries) {
+    if !ride_std_conversation::engine::any_read(&entries) {
         settle_nothing_to_compact(session, configure, events, agent_id).await;
         return;
     }
@@ -490,27 +497,27 @@ async fn settle_compacted(
     entries: &[Entry],
     split: &super::compaction::TailSplit,
     mut summary: Vec<ContentBlock>,
-    usage: ride_std_core::types::Usage,
+    usage: ride_std_conversation::wit::ride::std_protocol::types::Usage,
 ) {
     // The facts the model should not have to infer, appended where they read
     // as part of the hand-off.
     if let Some(facts) = super::compaction::extract_facts_appendix(entries) {
         match summary.last_mut() {
-            Some(ContentBlock::Text { text }) => {
+            Some(ContentBlock::Text(text)) => {
                 text.push_str("\n\n");
                 text.push_str(&facts);
             }
-            _ => summary.push(ContentBlock::Text { text: facts }),
+            _ => summary.push(ContentBlock::Text(facts)),
         }
     }
     // Optional bundles that own tools or sub-agents contribute their own facts
     // through the extension hook; with none mounted, this is a no-op.
     let contributed =
-        crate::ext_host::compaction_facts(&ride_std_core::types::CompactionFactsFrame {
+        crate::ext_host::compaction_facts(&crate::ride::std_protocol::ext::CompactionFactsFrame {
             agent_id: agent_id.to_string(),
             entries: entries
                 .iter()
-                .filter_map(ride_std_core::engine::render)
+                .filter_map(ride_std_conversation::engine::render)
                 .collect(),
             facts: Vec::new(),
         })
@@ -518,11 +525,11 @@ async fn settle_compacted(
     if !contributed.is_empty() {
         let text = contributed.join("\n");
         match summary.last_mut() {
-            Some(ContentBlock::Text { text: tail }) => {
+            Some(ContentBlock::Text(tail)) => {
                 tail.push_str("\n\n");
                 tail.push_str(&text);
             }
-            _ => summary.push(ContentBlock::Text { text }),
+            _ => summary.push(ContentBlock::Text(text)),
         }
     }
     // The run flag stays set until the summary is on disk: releasing it first

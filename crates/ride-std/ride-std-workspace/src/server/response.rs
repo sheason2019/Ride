@@ -14,7 +14,7 @@ pub struct ServerResponse {
 
 /// An optional bundle's answer to `/api/ext/…`, as the gateway serves it.
 /// One place decides the default content type for every such route.
-pub fn ext_http(response: ride_std_core::types::ExtHttpResponse) -> ServerResponse {
+pub fn ext_http(response: crate::ride::std_protocol::ext::ExtHttpResponse) -> ServerResponse {
     let content_type = if response.content_type.is_empty() {
         "application/json"
     } else {

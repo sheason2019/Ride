@@ -4,6 +4,9 @@ package ride:std-workspace@0.1.0;
 /// they run — the store a ride keeps and the daemon that serves it.
 world workspace-guest {
     import ride:kernel/types@0.1.0;
+    import ride:std-protocol/types@0.1.0;
+    import ride:std-protocol/provider@0.1.0;
+    import ride:std-protocol/ext@0.1.0;
     import ride:kernel/sys@0.1.0;
     import ride:kernel/ride-network-host@0.1.0;
     import wasi:clocks/monotonic-clock@0.3.0;

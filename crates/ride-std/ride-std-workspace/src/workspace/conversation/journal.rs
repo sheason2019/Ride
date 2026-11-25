@@ -7,7 +7,9 @@ use super::prompt;
 use super::{AgentRuntimeEvent, History};
 use crate::workspace::agent::types::AgentRunEvent;
 use crate::workspace::engine::{Body, Entry, State, Status};
-use ride_std_core::types::{Prompt, PromptDelta, Role, ToolResult};
+use ride_std_conversation::wit::ride::std_protocol::types::{
+    ContentBlock, Prompt, PromptDelta, Role, ToolResult, ToolResultBlock,
+};
 use std::sync::Mutex;
 use tokio::sync::broadcast;
 use uuid::Uuid;
@@ -131,7 +133,7 @@ impl RuntimeHost {
                     name: call.name.clone(),
                     content: Vec::new(),
                     is_error: false,
-                    started_at: Some(*at),
+                    started_at: Some(at.to_rfc3339()),
                     ended_at: None,
                 };
                 let mut entry = Entry::new(Body::Provider(Prompt::tool_results(vec![result])));
@@ -166,9 +168,24 @@ impl RuntimeHost {
                 // back into Base64 for the model — and must never run on the
                 // way into the shared document, or the snapshot balloons.
                 if let Ok(workspace) = crate::server::workspace() {
+                    let blocks: Vec<ContentBlock> = result
+                        .content
+                        .into_iter()
+                        .map(|block| match block {
+                            ToolResultBlock::Text(text) => ContentBlock::Text(text),
+                            ToolResultBlock::Image(source) => ContentBlock::Image(source),
+                        })
+                        .collect();
                     result.content = workspace
-                        .externalize_images(&self.agent_id, result.content)
-                        .await;
+                        .externalize_images(&self.agent_id, blocks)
+                        .await
+                        .into_iter()
+                        .filter_map(|block| match block {
+                            ContentBlock::Text(text) => Some(ToolResultBlock::Text(text)),
+                            ContentBlock::Image(source) => Some(ToolResultBlock::Image(source)),
+                            _ => None,
+                        })
+                        .collect();
                 }
                 entry.body = Body::Provider(Prompt::tool_results(vec![result]));
                 entry.state = State::Done;
@@ -233,4 +250,5 @@ impl RuntimeHost {
 pub(crate) type LiveStatus = std::sync::Arc<Mutex<crate::workspace::engine::Status>>;
 
 /// What a run last counted of the history: what `context` reads.
-pub(crate) type LiveContext = std::sync::Arc<Mutex<Option<ride_std_core::types::Usage>>>;
+pub(crate) type LiveContext =
+    std::sync::Arc<Mutex<Option<ride_std_conversation::wit::ride::std_protocol::types::Usage>>>;

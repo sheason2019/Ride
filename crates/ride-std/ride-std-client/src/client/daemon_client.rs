@@ -19,8 +19,8 @@ use crate::client::session::Session;
 use crate::client::session::SseStream;
 use crate::platform::rt::{AbortGuard, sleep, spawn, spawn_abortable};
 use crate::view::{AgentChange, AgentInfo, ModelEntry};
+use ride_std_conversation::wire::{Failure, decode_bytes as decode};
 use ride_std_conversation::{Conversation, SyncFrame};
-use ride_std_core::wire::{Failure, decode_bytes as decode};
 
 /// How long a row's bytes wait before the disk sees them: a burst of listing
 /// changes shares one write, carrying the last word any of them said.
@@ -277,7 +277,7 @@ impl State {
         for owner in cache.owners() {
             let dir = cache.owner(&owner);
             if let Some(mut info) = read_row::<AgentInfo>(&dir.join("agent.json")) {
-                info.status = ride_std_core::engine::Status::Idle;
+                info.status = ride_std_conversation::wit::ride::std_protocol::types::Status::Idle;
                 agents.push(info);
             }
         }
@@ -817,7 +817,7 @@ mod tests {
     use super::*;
     use ride_std_conversation::Prompt;
     use ride_std_conversation::store::model::prompts;
-    use ride_std_core::types::{ContentBlock, Role};
+    use ride_std_conversation::wit::ride::std_protocol::types::{ContentBlock, Role};
 
     /// A conversation holding one message: the copy a client that opened this
     /// agent before already has.
@@ -826,13 +826,13 @@ mod tests {
             id: Uuid::now_v7(),
             parent_id: None,
             created_at: chrono::Utc::now(),
-            prompt: Prompt::Provider(ride_std_core::types::Prompt {
-                role: Role::User,
-                content: vec![ContentBlock::Text {
-                    text: "hello".into(),
-                }],
-                extra: Default::default(),
-            }),
+            prompt: Prompt::Provider(
+                ride_std_conversation::wit::ride::std_protocol::types::Prompt {
+                    role: Role::User,
+                    content: vec![ContentBlock::Text("hello".into())],
+                    extra_json: None,
+                },
+            ),
             input_tokens: None,
             output_tokens: None,
             cache_read_tokens: None,

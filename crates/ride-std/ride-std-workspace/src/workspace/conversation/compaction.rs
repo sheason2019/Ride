@@ -4,8 +4,8 @@
 
 use crate::workspace::agent::compact::DEFAULT_WINDOW;
 use crate::workspace::engine::{Body, Entry, render};
-use ride_std_core::engine::estimate_prompt_tokens;
-use ride_std_core::types::{ContentBlock, Role};
+use ride_std_conversation::engine::estimate_prompt_tokens;
+use ride_std_conversation::wit::ride::std_protocol::types::{ContentBlock, Role};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -148,10 +148,10 @@ pub(crate) fn extract_facts_appendix(entries: &[Entry]) -> Option<String> {
     for entry in entries {
         match &entry.body {
             Body::Provider(prompt) => {
-                if let Some(machine) = prompt.extra.get("machine").and_then(Value::as_str) {
+                if let Some(machine) = prompt.extra().get("machine").and_then(Value::as_str) {
                     push_recent(&mut machines, machine, MACHINE_URLS_MAX);
                 }
-                if let Some(source) = prompt.extra.get("source").and_then(Value::as_str)
+                if let Some(source) = prompt.extra().get("source").and_then(Value::as_str)
                     && let Some(name) = source.strip_prefix("agent:")
                 {
                     push_recent(&mut agents, name, SUB_AGENTS_MAX);
@@ -189,13 +189,13 @@ pub(crate) fn extract_facts_appendix(entries: &[Entry]) -> Option<String> {
 }
 
 fn collect_call(
-    call: &ride_std_core::types::ToolCall,
+    call: &ride_std_conversation::wit::ride::std_protocol::types::ToolCall,
     machines: &mut Vec<String>,
     written: &mut Vec<String>,
     read: &mut Vec<String>,
     agents: &mut Vec<String>,
 ) {
-    if let Some(machine) = call.input.get("machine").and_then(Value::as_str) {
+    if let Some(machine) = call.input().get("machine").and_then(Value::as_str) {
         push_recent(machines, machine, MACHINE_URLS_MAX);
     }
     // Tool-specific facts now come from `ride-mod-coding` and
@@ -237,22 +237,23 @@ pub(crate) fn compaction_instructions(base: &str, kept_entry_count: usize) -> St
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ride_std_core::types::{Extra, Prompt, ToolCall, ToolResult};
+    use ride_std_conversation::types_ext::Extra;
+    use ride_std_conversation::wit::ride::std_protocol::types::{
+        Prompt, ToolCall, ToolResult, ToolResultBlock,
+    };
     use serde_json::json;
 
     fn message(role: Role, text: &str) -> Entry {
         Entry::new(Body::Provider(Prompt::new(
             role,
-            vec![ContentBlock::Text { text: text.into() }],
+            vec![ContentBlock::Text(text.into())],
         )))
     }
 
     fn with_extra(extra: Extra) -> Entry {
         Entry::new(Body::Provider(Prompt::with_extra(
             Role::User,
-            vec![ContentBlock::Text {
-                text: "from someone".into(),
-            }],
+            vec![ContentBlock::Text("from someone".into())],
             extra,
         )))
     }
@@ -263,7 +264,7 @@ mod tests {
             vec![ContentBlock::ToolCall(ToolCall {
                 id: format!("call-{name}"),
                 name: name.into(),
-                input,
+                input_json: serde_json::to_string(&input).unwrap(),
                 display: None,
             })],
         )))
@@ -273,7 +274,7 @@ mod tests {
         Entry::new(Body::Provider(Prompt::tool_results(vec![ToolResult {
             tool_use_id: "call-bash".into(),
             name: "bash".into(),
-            content: vec![ContentBlock::Text { text: text.into() }],
+            content: vec![ToolResultBlock::Text(text.into())],
             is_error: false,
             ..Default::default()
         }])))

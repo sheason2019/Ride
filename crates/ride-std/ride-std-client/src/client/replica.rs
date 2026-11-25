@@ -8,12 +8,12 @@ use crate::client::session::SseStream;
 use crate::view::row::{MediaStat as AssetStat, PromptView, media_paths};
 use base64::Engine;
 use ride_std_conversation::SyncFrame;
+use ride_std_conversation::error::RideError;
 use ride_std_conversation::store::model::prompts;
+use ride_std_conversation::wire::{decode_bytes as decode, encode_bytes as encode, media_route};
+use ride_std_conversation::wit::ride::std_protocol::types::{ContentBlock, Role};
 use ride_std_conversation::{Conversation, InboxItem, Prompt as WorkspacePrompt};
 use ride_std_conversation::{decode_vv, encode_vv};
-use ride_std_core::error::RideError;
-use ride_std_core::types::{ContentBlock, Role};
-use ride_std_core::wire::{decode_bytes as decode, encode_bytes as encode, media_route};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -21,8 +21,10 @@ use uuid::Uuid;
 
 /// The status name a live stamp carries: unlike `is_busy`, it tells an answer
 /// from a compaction of the same conversation.
-fn status_tag(status: &ride_std_core::engine::Status) -> &'static str {
-    use ride_std_core::engine::Status;
+fn status_tag(
+    status: &ride_std_conversation::wit::ride::std_protocol::types::Status,
+) -> &'static str {
+    use ride_std_conversation::wit::ride::std_protocol::types::Status;
     match status {
         Status::Idle => "idle",
         Status::Answering => "answering",
@@ -72,10 +74,10 @@ impl Replica {
     /// What the document says the agent is doing, and what this client last
     /// asked for when that is newer: a wish is written into the document too,
     /// so the two are one value and this reads the one that stands.
-    fn status(&self) -> ride_std_core::engine::Status {
+    fn status(&self) -> ride_std_conversation::wit::ride::std_protocol::types::Status {
         self.view
             .state()
-            .unwrap_or(ride_std_core::engine::Status::Idle)
+            .unwrap_or(ride_std_conversation::wit::ride::std_protocol::types::Status::Idle)
     }
 
     /// A cheap stamp of the state: everything that would make
@@ -128,11 +130,13 @@ impl Prompts {
     async fn keep_images(
         &self,
         agent_id: &str,
-        content: &[ride_std_core::types::ContentBlock],
-    ) -> Vec<ride_std_core::types::ContentBlock> {
+        content: &[ride_std_conversation::wit::ride::std_protocol::types::ContentBlock],
+    ) -> Vec<ride_std_conversation::wit::ride::std_protocol::types::ContentBlock> {
         let mut kept = content.to_vec();
         for block in &mut kept {
-            if let ride_std_core::types::ContentBlock::Image { source } = block
+            if let ride_std_conversation::wit::ride::std_protocol::types::ContentBlock::Image(
+                source,
+            ) = block
                 && let Some(reference) = self.keep_image(agent_id, source).await
             {
                 *source = reference;
@@ -151,23 +155,27 @@ impl Prompts {
     async fn keep_image(
         &self,
         agent_id: &str,
-        source: &ride_std_core::types::ImageSource,
-    ) -> Option<ride_std_core::types::ImageSource> {
-        let ride_std_core::types::ImageSource::Base64 { data, .. } = source else {
+        source: &ride_std_conversation::wit::ride::std_protocol::types::ImageSource,
+    ) -> Option<ride_std_conversation::wit::ride::std_protocol::types::ImageSource> {
+        let ride_std_conversation::wit::ride::std_protocol::types::ImageSource::Base64(image) =
+            source
+        else {
             return None;
         };
         let bytes = base64::engine::general_purpose::STANDARD
-            .decode(data.as_bytes())
+            .decode(image.data.as_bytes())
             .ok()?;
-        let relative = ride_std_core::media::content_path(&bytes);
+        let relative = ride_std_conversation::media::content_path(&bytes);
         let route = media_route(agent_id, &relative);
         self.session
-            .post_bytes::<ride_std_core::wire::Kept>(&route, bytes)
+            .post_bytes::<ride_std_conversation::wire::Kept>(&route, bytes)
             .await
             .ok()?;
-        Some(ride_std_core::types::ImageSource::Url {
-            url: format!("asset:{relative}"),
-        })
+        Some(
+            ride_std_conversation::wit::ride::std_protocol::types::ImageSource::Url(format!(
+                "asset:{relative}"
+            )),
+        )
     }
 }
 
@@ -535,7 +543,7 @@ impl Prompts {
         let kind = std::fs::File::open(&kept).ok().and_then(|mut file| {
             let mut head = [0u8; 256];
             let read = std::io::Read::read(&mut file, &mut head).ok()?;
-            ride_std_core::media::media_type(&head[..read])
+            ride_std_conversation::media::media_type(&head[..read])
         });
         Some(KeptMedia {
             bytes,
@@ -660,7 +668,7 @@ impl Prompts {
     pub async fn chat(
         &self,
         agent_id: &str,
-        content: &[ride_std_core::types::ContentBlock],
+        content: &[ride_std_conversation::wit::ride::std_protocol::types::ContentBlock],
     ) -> Result<(), ApiError> {
         self.ensure(agent_id).await?;
         // The pictures a message carries are kept as files here, and the
@@ -669,14 +677,17 @@ impl Prompts {
         // kept; a reference is one line, and the file behind it is written
         // once because its name is its hash.
         let content = self.keep_images(agent_id, content).await;
-        let mut entry = self.entry(ride_std_core::types::Role::User, content);
+        let mut entry = self.entry(
+            ride_std_conversation::wit::ride::std_protocol::types::Role::User,
+            content,
+        );
         // Enrich the entry's metadata on the client bus: the machine module
         // there fills in `source`, this machine's URL and the time. Going out
         // through the chain is what lets a listener see and patch the frame.
-        let frame = ride_std_core::channel::PromptExtraFrame {
+        let frame = crate::ride::std_protocol::ext::PromptExtraFrame {
             agent_id: agent_id.to_string(),
             entry_id: entry.id.to_string(),
-            extra: entry.extra.clone(),
+            extra_json: Some(serde_json::to_string(&entry.extra).unwrap_or_default()),
         };
         let chain = crate::ride::kernel::ride_network_host::Context::new();
         if let Ok(enriched) = ride_std_core::frame::emit_optional_slice::<_, crate::BusError>(
@@ -686,7 +697,8 @@ impl Prompts {
         )
         .await
         {
-            entry.extra = enriched.extra;
+            entry.extra =
+                serde_json::from_str(&enriched.extra_json.unwrap_or_default()).unwrap_or_default();
         }
         self.ask_with_turn(agent_id, entry).await?;
         Ok(())
@@ -739,7 +751,7 @@ impl Prompts {
     ) -> Result<Uuid, ApiError> {
         self.ensure(agent_id).await?;
         let view = self.on_copy(agent_id, |replica| Ok(replica.view.clone()))?;
-        view.set_state(&ride_std_core::engine::Status::Answering)
+        view.set_state(&ride_std_conversation::wit::ride::std_protocol::types::Status::Answering)
             .map_err(settle)?;
         view.inbox_append(&entry).map_err(settle)?;
         self.send_doc_update(agent_id);
@@ -750,7 +762,7 @@ impl Prompts {
     /// the role it says and whatever that role carries.
     fn entry(
         &self,
-        role: ride_std_core::types::Role,
+        role: ride_std_conversation::wit::ride::std_protocol::types::Role,
         content: Vec<ContentBlock>,
     ) -> ride_std_conversation::InboxEntry {
         ride_std_conversation::InboxEntry {
@@ -759,7 +771,7 @@ impl Prompts {
             content,
             sent_at: chrono::Utc::now(),
             taken: None,
-            extra: ride_std_core::types::Extra::new(),
+            extra: ride_std_conversation::types_ext::Extra::new(),
             notification: false,
         }
     }
@@ -820,15 +832,21 @@ impl Prompts {
     /// the store as somebody else's write, settles the run, and the status
     /// it writes next is what the agent is.
     pub async fn interrupt(&self, agent_id: &str) -> Result<(), ApiError> {
-        self.want(agent_id, ride_std_core::engine::Status::Interrupted)
-            .await
+        self.want(
+            agent_id,
+            ride_std_conversation::wit::ride::std_protocol::types::Status::Interrupted,
+        )
+        .await
     }
 
     /// Asks the agent to summarise its context, the same way: the status a
     /// client writes is what it wants, and `compacting` is the move.
     pub async fn compact(&self, agent_id: &str) -> Result<(), ApiError> {
-        self.want(agent_id, ride_std_core::engine::Status::Compacting)
-            .await
+        self.want(
+            agent_id,
+            ride_std_conversation::wit::ride::std_protocol::types::Status::Compacting,
+        )
+        .await
     }
 
     /// Writes `status` as the client's wish on the live store it holds, and
@@ -837,7 +855,7 @@ impl Prompts {
     async fn want(
         &self,
         agent_id: &str,
-        status: ride_std_core::engine::Status,
+        status: ride_std_conversation::wit::ride::std_protocol::types::Status,
     ) -> Result<(), ApiError> {
         self.ensure(agent_id).await?;
         let view = self.on_copy(agent_id, |replica| Ok(replica.view.clone()))?;
@@ -956,7 +974,7 @@ pub fn history_of(records: &[prompts::Model]) -> Replica {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ride_std_core::engine::Status;
+    use ride_std_conversation::wit::ride::std_protocol::types::Status;
 
     #[test]
     fn answering_and_compacting_stamp_differently() {

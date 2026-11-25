@@ -28,8 +28,9 @@ pub mod server;
 pub mod workspace;
 
 wit_bindgen::generate!({
-    path: ["../../ride-kernel/wit", "../wit/wasi/clocks.wit", "wit"],
+    path: ["../../ride-kernel/wit", "../wit/protocol.wit", "../wit/wasi/clocks.wit", "wit"],
     world: "ride:std-workspace/workspace-guest@0.1.0",
+    with: { "ride:std-protocol/types@0.1.0": ride_std_conversation::wit::ride::std_protocol::types },
     generate_all,
     generate_unused_types: true,
     additional_derives: [

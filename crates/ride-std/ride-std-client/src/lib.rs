@@ -9,8 +9,9 @@ pub mod platform;
 pub mod view;
 
 wit_bindgen::generate!({
-    path: ["../../ride-kernel/wit", "../wit/wasi/clocks.wit", "wit"],
+    path: ["../../ride-kernel/wit", "../wit/protocol.wit", "../wit/wasi/clocks.wit", "wit"],
     world: "ride:std-client/client-guest@0.1.0",
+    with: { "ride:std-protocol/types@0.1.0": ride_std_conversation::wit::ride::std_protocol::types },
     generate_all,
     generate_unused_types: true,
     additional_derives: [
@@ -22,9 +23,22 @@ wit_bindgen::generate!({
 
 pub use ride::kernel::types::BusError;
 
+/// Re-export the view records this module's binding generated.
+macro_rules! export_view_types {
+    ($view:path) => {
+        pub use $view::{
+            AgentSelf, AgentState, AgentView, ChatPart, CommandAction, CommandScope, ContentPart,
+            FilePart, ImageAttachment, ImageDimension, ImportSummary, ImportedAgent, MessageDraft,
+            ModelView, NoticePart, PersonaView, PromptRole, PromptStatus, PromptView, SenderView,
+            SlashCommand, ThinkingPart, TokenMeter, ToolDisplayStyle, ToolPart, ToolStatus,
+            VideoPart,
+        };
+    };
+}
+
 // The view vocabulary is generated here, from the native client contract, and
 // re-exported at the crate root so the projection macro can place rows into it.
-ride_std_core::export_view_types!(crate::exports::ride::std_client::view);
+export_view_types!(crate::exports::ride::std_client::view);
 
 // What every module of the split has to bind for itself — its own `BusError`,
 // and the chain its context is — is one call, so a module cannot spell a frame

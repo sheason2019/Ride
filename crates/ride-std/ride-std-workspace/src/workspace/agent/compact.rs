@@ -5,12 +5,15 @@
 //! those before handing it the prompts.
 
 use super::types::{AgentCompactOutcome, AgentCompactRequest};
+use crate::ride::kernel::types::BusError;
 use futures::{FutureExt, StreamExt};
-use ride_std_core::engine::{estimate_block_tokens, estimate_prompt_tokens, estimate_text_tokens};
-use ride_std_core::frame::CancelReason;
-use ride_std_core::types::{
-    BusError, ContentBlock, FinishReason, Prompt, PromptDelta, Role, ToolSpec, Usage,
+use ride_std_conversation::engine::{
+    estimate_block_tokens, estimate_prompt_tokens, estimate_text_tokens,
 };
+use ride_std_conversation::wit::ride::std_protocol::types::{
+    ContentBlock, FinishReason, Prompt, PromptDelta, Role, ToolResultBlock, ToolSpec, Usage,
+};
+use ride_std_core::frame::CancelReason;
 use tokio::sync::watch;
 
 /// Fold one history into a summary and answer how it went. The run id is the
@@ -120,7 +123,7 @@ async fn fold_pieces(
         match stream_once(request, prompts, Vec::new(), cancel).await {
             Ok((text, counted)) => {
                 add_usage(&mut usage, counted);
-                summary = Some(vec![ContentBlock::Text { text }]);
+                summary = Some(vec![ContentBlock::Text(text)]);
             }
             Err(outcome) => return outcome,
         }
@@ -275,21 +278,15 @@ fn fast_messages(mut system: Vec<Prompt>, history: Vec<Prompt>, instructions: &s
 fn instructions_prompt(instructions: &str) -> Prompt {
     Prompt::new(
         Role::User,
-        vec![ContentBlock::Text {
-            text: instructions.to_string(),
-        }],
+        vec![ContentBlock::Text(instructions.to_string())],
     )
 }
 
 fn previous_summary(summary: &[ContentBlock]) -> Prompt {
     let mut content = Vec::with_capacity(summary.len() + 2);
-    content.push(ContentBlock::Text {
-        text: "<previous_compaction_summary>".into(),
-    });
+    content.push(ContentBlock::Text("<previous_compaction_summary>".into()));
     content.extend(summary.iter().cloned());
-    content.push(ContentBlock::Text {
-        text: "</previous_compaction_summary>".into(),
-    });
+    content.push(ContentBlock::Text("</previous_compaction_summary>".into()));
     Prompt::new(Role::User, content)
 }
 
@@ -299,8 +296,7 @@ fn estimate_tools_tokens(tools: &[ToolSpec]) -> u64 {
         .map(|tool| {
             estimate_text_tokens(&tool.name)
                 + estimate_text_tokens(&tool.description)
-                + serde_json::to_string(&tool.input_schema)
-                    .map_or(0, |schema| estimate_text_tokens(&schema))
+                + estimate_text_tokens(&tool.input_schema_json)
         })
         .sum()
 }
@@ -319,11 +315,9 @@ fn strip_blocks(blocks: &mut Vec<ContentBlock>) {
     for block in blocks.drain(..) {
         match block {
             ContentBlock::Thinking(_) => {}
-            ContentBlock::Image { .. } => kept.push(ContentBlock::Text {
-                text: IMAGE_PLACEHOLDER.into(),
-            }),
+            ContentBlock::Image(_) => kept.push(ContentBlock::Text(IMAGE_PLACEHOLDER.into())),
             ContentBlock::ToolResult(mut result) => {
-                strip_blocks(&mut result.content);
+                strip_result_blocks(&mut result.content);
                 kept.push(ContentBlock::ToolResult(result));
             }
             other => kept.push(other),
@@ -367,7 +361,7 @@ fn shrink_tool_result(block: &mut ContentBlock) -> u64 {
     let ContentBlock::ToolResult(result) = block else {
         return 0;
     };
-    let text = text_of(&result.content);
+    let text = result_text_of(&result.content);
     let chars = text.chars().count();
     if chars <= TOOL_RESULT_PRUNE_MIN_CHARS {
         return estimate_block_tokens(block);
@@ -378,25 +372,10 @@ fn shrink_tool_result(block: &mut ContentBlock) -> u64 {
         .skip(chars - TOOL_RESULT_PRUNE_KEEP_TAIL)
         .collect();
     let omitted = chars - TOOL_RESULT_PRUNE_KEEP_HEAD - TOOL_RESULT_PRUNE_KEEP_TAIL;
-    result.content = vec![ContentBlock::Text {
-        text: format!(
-            "{head}\n[... tool output truncated for compaction ({omitted} chars omitted) ...]\n{tail}"
-        ),
-    }];
+    result.content = vec![ToolResultBlock::Text(format!(
+        "{head}\n[... tool output truncated for compaction ({omitted} chars omitted) ...]\n{tail}"
+    ))];
     estimate_block_tokens(block)
-}
-
-fn text_of(blocks: &[ContentBlock]) -> String {
-    let mut text = String::new();
-    for block in blocks {
-        if let ContentBlock::Text { text: more } = block {
-            if !text.is_empty() {
-                text.push('\n');
-            }
-            text.push_str(more);
-        }
-    }
-    text
 }
 
 struct Group {
@@ -493,8 +472,8 @@ fn text_blocks(blocks: &[ContentBlock]) -> usize {
     blocks
         .iter()
         .map(|block| match block {
-            ContentBlock::Text { .. } => 1,
-            ContentBlock::ToolResult(result) => text_blocks(&result.content),
+            ContentBlock::Text(_) => 1,
+            ContentBlock::ToolResult(result) => result_text_blocks(&result.content),
             _ => 0,
         })
         .sum()
@@ -503,8 +482,8 @@ fn text_blocks(blocks: &[ContentBlock]) -> usize {
 fn cut_blocks(blocks: &mut [ContentBlock], each: u64) {
     for block in blocks {
         match block {
-            ContentBlock::Text { text } => cut_text(text, each),
-            ContentBlock::ToolResult(result) => cut_blocks(&mut result.content, each),
+            ContentBlock::Text(text) => cut_text(text, each),
+            ContentBlock::ToolResult(result) => cut_result_blocks(&mut result.content, each),
             _ => {}
         }
     }
@@ -526,7 +505,7 @@ fn cut_text(text: &mut String, tokens: u64) {
 
 fn compacted(text: String, usage: Usage) -> AgentCompactOutcome {
     AgentCompactOutcome::Compacted {
-        summary: vec![ContentBlock::Text { text }],
+        summary: vec![ContentBlock::Text(text)],
         usage,
     }
 }
@@ -544,13 +523,51 @@ fn outcome_for(reason: CancelReason) -> AgentCompactOutcome {
     }
 }
 
+fn strip_result_blocks(blocks: &mut Vec<ToolResultBlock>) {
+    let mut kept = Vec::with_capacity(blocks.len());
+    for block in blocks.drain(..) {
+        match block {
+            ToolResultBlock::Image(_) => kept.push(ToolResultBlock::Text(IMAGE_PLACEHOLDER.into())),
+            other => kept.push(other),
+        }
+    }
+    *blocks = kept;
+}
+
+fn result_text_of(blocks: &[ToolResultBlock]) -> String {
+    blocks
+        .iter()
+        .filter_map(|block| match block {
+            ToolResultBlock::Text(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn result_text_blocks(blocks: &[ToolResultBlock]) -> usize {
+    blocks
+        .iter()
+        .filter(|block| matches!(block, ToolResultBlock::Text(_)))
+        .count()
+}
+
+fn cut_result_blocks(blocks: &mut [ToolResultBlock], each: u64) {
+    for block in blocks {
+        if let ToolResultBlock::Text(text) = block {
+            cut_text(text, each);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ride_std_core::types::{ImageSource, Thinking, ToolCall, ToolResult};
+    use ride_std_conversation::wit::ride::std_protocol::types::{
+        ImageSource, Thinking, ToolCall, ToolResult,
+    };
 
     fn text(role: Role, body: &str) -> Prompt {
-        Prompt::new(role, vec![ContentBlock::Text { text: body.into() }])
+        Prompt::new(role, vec![ContentBlock::Text(body.into())])
     }
 
     fn huge_tool_result(chars: usize) -> Prompt {
@@ -559,9 +576,7 @@ mod tests {
             vec![ContentBlock::ToolResult(ToolResult {
                 tool_use_id: "call-1".into(),
                 name: "bash".into(),
-                content: vec![ContentBlock::Text {
-                    text: "x".repeat(chars),
-                }],
+                content: vec![ToolResultBlock::Text("x".repeat(chars))],
                 is_error: false,
                 ..Default::default()
             })],
@@ -596,9 +611,7 @@ mod tests {
                         text: "thought".into(),
                         signature: Some("sig".into()),
                     }),
-                    ContentBlock::Text {
-                        text: "answer".into(),
-                    },
+                    ContentBlock::Text("answer".into()),
                 ],
             ),
             text(Role::User, "next"),
@@ -610,7 +623,7 @@ mod tests {
         assert_eq!(prompts.last().map(|prompt| prompt.role), Some(Role::User));
         assert!(matches!(
             prompts.last().and_then(|prompt| prompt.content.first()),
-            Some(ContentBlock::Text { text }) if text == "compact now"
+            Some(ContentBlock::Text(text)) if text == "compact now"
         ));
     }
 
@@ -624,29 +637,25 @@ mod tests {
                         text: "thought".into(),
                         signature: None,
                     }),
-                    ContentBlock::Text {
-                        text: "answer".into(),
-                    },
+                    ContentBlock::Text("answer".into()),
                 ],
             ),
             Prompt::new(
                 Role::User,
-                vec![ContentBlock::Image {
-                    source: ImageSource::Url {
-                        url: "https://example.test/a.png".into(),
-                    },
-                }],
+                vec![ContentBlock::Image(ImageSource::Url(
+                    "https://example.test/a.png".into(),
+                ))],
             ),
         ];
         strip_heavy(&mut history);
         assert_eq!(history.len(), 2, "the image message keeps its placeholder");
         assert!(matches!(
             history[0].content.as_slice(),
-            [ContentBlock::Text { text }] if text == "answer"
+            [ContentBlock::Text(text)] if text == "answer"
         ));
         assert!(matches!(
             history[1].content.as_slice(),
-            [ContentBlock::Text { text }] if text == IMAGE_PLACEHOLDER
+            [ContentBlock::Text(text)] if text == IMAGE_PLACEHOLDER
         ));
     }
 
@@ -660,7 +669,7 @@ mod tests {
                 vec![ContentBlock::ToolCall(ToolCall {
                     id: "call-1".into(),
                     name: "bash".into(),
-                    input: serde_json::json!({}),
+                    input_json: "{}".into(),
                     display: None,
                 })],
             ),
@@ -672,7 +681,7 @@ mod tests {
         let ContentBlock::ToolResult(result) = &history[2].content[0] else {
             panic!("still a tool result");
         };
-        let ContentBlock::Text { text } = &result.content[0] else {
+        let ToolResultBlock::Text(text) = &result.content[0] else {
             panic!("its text is folded");
         };
         assert!(text.contains("tool output truncated for compaction"));
@@ -736,9 +745,9 @@ mod tests {
         let history = vec![Prompt::new(
             Role::Assistant,
             vec![
-                ContentBlock::Text { text: long.clone() },
-                ContentBlock::Text { text: long.clone() },
-                ContentBlock::Text { text: long },
+                ContentBlock::Text(long.clone()),
+                ContentBlock::Text(long.clone()),
+                ContentBlock::Text(long),
             ],
         )];
         let mut groups = group_prompts(&history);
@@ -756,7 +765,7 @@ mod tests {
                 vec![ContentBlock::ToolCall(ToolCall {
                     id: "call-1".into(),
                     name: "bash".into(),
-                    input: serde_json::json!({}),
+                    input_json: "{}".into(),
                     display: None,
                 })],
             ),

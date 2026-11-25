@@ -270,3 +270,15 @@ impl Status {
         matches!(self, Status::Interrupted | Status::Failed(_))
     }
 }
+
+impl Default for AuthStyle {
+    fn default() -> Self {
+        Self::XApiKey
+    }
+}
+
+impl Default for ApiType {
+    fn default() -> Self {
+        Self::OpenaiChatComplete
+    }
+}

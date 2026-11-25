@@ -10,13 +10,13 @@
 /// The shapes a workspace's files hold.
 pub mod model {
     pub mod agents {
-        pub use ride_std_core::status::AgentRecord as Model;
+        pub use ride_std_conversation::status::AgentRecord as Model;
     }
     pub use ride_std_conversation::store::model::prompts;
 }
 
 use model::agents;
-use ride_std_core::error::RideError;
+use ride_std_conversation::error::RideError;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::HashMap;

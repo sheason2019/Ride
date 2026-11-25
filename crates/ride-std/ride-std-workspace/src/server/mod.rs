@@ -17,7 +17,7 @@ use crate::BusError;
 // The sync frames both ends of a conversation's link speak. View projections
 // belong to the client's native contract; the workspace only serves the data.
 pub use ride_std_conversation::frame::SyncFrame;
-pub use ride_std_core::status::{AgentChange, AgentInfo, CreateAgent, ModelEntry};
+pub use ride_std_conversation::status::{AgentChange, AgentInfo, CreateAgent, ModelEntry};
 
 use crate::server::response::{ServeError, ServerResponse};
 pub mod bundles;
@@ -156,7 +156,7 @@ async fn handle_http(req: HttpRequest) -> Result<HttpResponse, BusError> {
             }
         }
         let tail = String::from_utf8_lossy(&req.body[start..]).into_owned();
-        let request = ride_std_core::channel::MachineDeliverRequest {
+        let request = crate::ride::std_protocol::ext::MachineDeliverRequest {
             task_id: task_id.to_string(),
             lines,
             tail: (!tail.is_empty()).then_some(tail),
@@ -165,7 +165,7 @@ async fn handle_http(req: HttpRequest) -> Result<HttpResponse, BusError> {
             use crate::ride::kernel::ride_network_host::Context;
             use ride_std_core::frame::call_channel;
             let ctx = Context::new();
-            let answer: ride_std_core::channel::MachineDeliverResponse =
+            let answer: crate::ride::std_protocol::ext::MachineDeliverResponse =
                 call_channel::<_, _, crate::BusError>(
                     "ride-std::machine::deliver-result",
                     &request,
@@ -335,7 +335,7 @@ async fn open_workspace_inner(
     // Fire and forget: the machine module's init writes no response.
     {
         use crate::ride::kernel::ride_network_host::{self, Context};
-        let request = ride_std_core::channel::MachineInitRequest {
+        let request = crate::ride::std_protocol::ext::MachineInitRequest {
             bundle_host_dir: bundle_host_dir.display().to_string(),
             machine_code: env.machine_code.clone(),
             host_os: env.os.clone(),
@@ -377,7 +377,7 @@ async fn dispatch_http(req: &HttpRequest) -> ServerResponse {
             .filter_map(|pair| pair.split_once('='))
             .map(|(key, value)| (percent_decode(key), percent_decode(value)))
             .collect();
-        let response = crate::ext_host::ext_http(&ride_std_core::types::ExtHttpRequest {
+        let response = crate::ext_host::ext_http(&crate::ride::std_protocol::ext::ExtHttpRequest {
             module: percent_decode(module),
             method: method.to_string(),
             path: format!("/{path_part}"),

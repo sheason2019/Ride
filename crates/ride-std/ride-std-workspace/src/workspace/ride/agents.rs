@@ -10,7 +10,7 @@ use super::Ride;
 use crate::workspace::conversation::{AgentRuntime, History};
 use crate::workspace::store::{AGENT, Store, model::agents};
 use chrono::Utc;
-use ride_std_core::error::RideError;
+use ride_std_conversation::error::RideError;
 use std::sync::Arc;
 use uuid::Uuid;
 

@@ -1,10 +1,11 @@
 use crate::BusError;
 use crate::ride::kernel::ride_network_host::Context;
+use crate::ride::std_protocol::ext::{MakeInstructionFrame, ToolExecuteFrame};
+use crate::ride::std_protocol::ext::{PromptIngestFrame, TurnPrepareFrame};
 use crate::workspace::conversation::History;
-use ride_std_core::channel::{MakeInstructionFrame, ToolExecuteFrame};
+use ride_std_conversation::wit::ride::std_protocol::types::ContentBlock;
 use ride_std_core::channels::{EXT_PROMPT_INGEST, EXT_TURN_PREPARE};
 use ride_std_core::frame::emit_optional_slice;
-use ride_std_core::types::{ContentBlock, PromptIngestFrame, TurnPrepareFrame};
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
@@ -19,7 +20,7 @@ pub(crate) async fn turn_prepare(ctx: TurnPrepareFrame) -> Result<TurnPrepareFra
 }
 
 pub(crate) fn outcome_error(message: String) -> (String, bool) {
-    let content = vec![ContentBlock::Text { text: message }];
+    let content = vec![ContentBlock::Text(message)];
     (
         serde_json::to_string(&content).unwrap_or_else(|_| "[]".into()),
         true,
@@ -66,8 +67,8 @@ pub(crate) async fn ingest_prompt(
     agent_id: &str,
     entry_id: String,
     content: Vec<ContentBlock>,
-    extra: ride_std_core::types::Extra,
-) -> Result<Option<(Vec<ContentBlock>, ride_std_core::types::Extra)>, BusError> {
+    extra: ride_std_conversation::types_ext::Extra,
+) -> Result<Option<(Vec<ContentBlock>, ride_std_conversation::types_ext::Extra)>, BusError> {
     let ingest = prompt_ingest(PromptIngestFrame {
         agent_id: agent_id.to_string(),
         entry_id,
@@ -100,7 +101,7 @@ pub(crate) fn register_agent_history(agent_id: &str, history: History) {
 /// increment of a dispatched call, folded into its conversation's document
 /// while the call still runs.
 pub(crate) async fn tool_output(frame: &[u8]) {
-    use ride_std_core::channel::ToolOutputEvent;
+    use crate::ride::std_protocol::ext::ToolOutputEvent;
     let Ok(event) = serde_json::from_slice::<ToolOutputEvent>(frame) else {
         return;
     };
@@ -111,8 +112,12 @@ pub(crate) async fn tool_output(frame: &[u8]) {
         .cloned();
     if let Some(history) = history {
         let chunk = match &event.delta {
-            ride_std_core::types::ToolOutputDelta::Stdout(chunk)
-            | ride_std_core::types::ToolOutputDelta::Stderr(chunk) => chunk,
+            ride_std_conversation::wit::ride::std_protocol::types::ToolOutputDelta::Stdout(
+                chunk,
+            )
+            | ride_std_conversation::wit::ride::std_protocol::types::ToolOutputDelta::Stderr(
+                chunk,
+            ) => chunk,
         };
         let _ = history.draft_output(&event.call_id, chunk);
     }

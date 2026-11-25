@@ -15,9 +15,9 @@ use std::error::Error;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
+use crate::ride::kernel::types::BusError;
+use crate::ride::std_protocol::provider::{ProviderCancelRequest, ProviderStreamEvent};
 use futures::stream::BoxStream;
-use ride_std_core::channel::{ProviderCancelRequest, ProviderStreamEvent};
-use ride_std_core::types::BusError;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use uuid::Uuid;
 
@@ -25,7 +25,9 @@ use crate::ride::kernel::ride_network_host::{self, Context};
 
 // The pure DTOs live in `ride-std-core`; these re-exports keep every
 // `crate::ai::*` name the rest of this crate spells.
-use ride_std_core::types::{ModelConfig, Prompt, PromptDelta, ProviderConfig, ToolSpec};
+use ride_std_conversation::wit::ride::std_protocol::types::{
+    ModelConfig, Prompt, PromptDelta, ProviderConfig, ToolSpec,
+};
 
 /// Ask the provider module for one stream.
 const STREAM_CHANNEL: &str = ride_std_core::channels::PROVIDER_STREAM;
@@ -231,7 +233,7 @@ pub(crate) async fn provider_delta(frame: &[u8]) {
             let items = packets.into_iter().map(|packet| Ok(packet.delta)).collect();
             (stream_id, items, done)
         }
-        ProviderStreamEvent::Failed { stream_id, error } => (stream_id, vec![Err(error)], true),
+        ProviderStreamEvent::Failed(failure) => (failure.stream_id, vec![Err(failure.error)], true),
     };
     {
         let mut streams = STREAMS
@@ -254,8 +256,8 @@ pub(crate) async fn provider_delta(frame: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ride_std_core::channel::ProviderStreamRequest;
-    use ride_std_core::types::{ApiType, Role};
+    use crate::ride::std_protocol::provider::ProviderStreamRequest;
+    use ride_std_conversation::wit::ride::std_protocol::types::{ApiType, Role};
 
     /// The borrowed frame is the request the provider reads: a field added to
     /// one side without the other would otherwise compile on both and be
@@ -266,7 +268,7 @@ mod tests {
             api_type: ApiType::AnthropicMessages,
             base_url: "http://example.invalid".into(),
             api_key: "key".into(),
-            auth_style: ride_std_core::types::AuthStyle::default(),
+            auth_style: ride_std_conversation::wit::ride::std_protocol::types::AuthStyle::default(),
         };
         let model = ModelConfig {
             id: "m".into(),

@@ -9,9 +9,9 @@ pub mod row;
 pub mod slash;
 
 pub use ride_std_conversation::frame::SyncFrame;
-pub use ride_std_core::status::{
+pub use ride_std_conversation::status::{
     AgentChange, AgentInfo, CreateAgent, ListChange, ModelEntry, apply_list_change, listing_order,
 };
 // The projections a screen reads are computed in `ride-std-core`; this only
 // places them into the generated view records.
-ride_std_core::impl_view_projections!(crate);
+ride_std_conversation::impl_view_projections!(crate);

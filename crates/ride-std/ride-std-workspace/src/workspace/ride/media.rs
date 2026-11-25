@@ -6,9 +6,11 @@ use super::Ride;
 use crate::workspace::store::{AGENT, Store, model::agents};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use ride_std_core::error::RideError;
-pub use ride_std_core::media::{MAX_MEDIA_BYTES, MAX_VIDEO_BYTES};
-use ride_std_core::types::{ContentBlock, ImageSource};
+use ride_std_conversation::error::RideError;
+pub use ride_std_conversation::media::{MAX_MEDIA_BYTES, MAX_VIDEO_BYTES};
+use ride_std_conversation::wit::ride::std_protocol::types::{
+    Base64Image, ContentBlock, ImageSource, ToolResultBlock,
+};
 use std::path::{Path, PathBuf};
 
 /// Reads a media file's bytes and type, refusing anything over its cap: a
@@ -16,9 +18,10 @@ use std::path::{Path, PathBuf};
 pub async fn read_file(path: &Path) -> Result<(Vec<u8>, &'static str), RideError> {
     let meta = std::fs::metadata(path)?;
     let head = read_head(path).await?;
-    let media_type = ride_std_core::media::media_type(&head).ok_or_else(|| RideError::Usage {
-        usage: "media must be an image or a video".into(),
-    })?;
+    let media_type =
+        ride_std_conversation::media::media_type(&head).ok_or_else(|| RideError::Usage {
+            usage: "media must be an image or a video".into(),
+        })?;
     let limit = if media_type.starts_with("video/") {
         MAX_VIDEO_BYTES
     } else {
@@ -170,7 +173,7 @@ impl Ride {
         // be kept at all, and an inline image left here is one the document
         // carries for good — so the pictures go, and the words stay.
         let Ok(owner) = self.media_owner(agent_id).await else {
-            return ride_std_core::media::drop_inline_images(&content);
+            return ride_std_conversation::media::drop_inline_images(&content);
         };
         let mut content = content;
         externalize_blocks(self, &owner, &mut content).await;
@@ -204,10 +207,10 @@ impl Ride {
         if !media_type.starts_with("image/") {
             return None;
         }
-        Some(ImageSource::Base64 {
+        Some(ImageSource::Base64(Base64Image {
             media_type: media_type.to_string(),
             data: STANDARD.encode(bytes),
-        })
+        }))
     }
 }
 
@@ -223,9 +226,9 @@ async fn externalize_blocks(ride: &Ride, owner: &str, blocks: &mut Vec<ContentBl
         match block {
             // The bytes may not be written. Then the picture is lost and the
             // conversation keeps its words.
-            ContentBlock::Image { source } => {
+            ContentBlock::Image(source) => {
                 if let Some(reference) = externalize_image(ride, owner, source).await {
-                    kept.push(ContentBlock::Image { source: reference });
+                    kept.push(ContentBlock::Image(reference));
                 }
             }
             ContentBlock::ToolResult(mut result) => {
@@ -234,9 +237,9 @@ async fn externalize_blocks(ride: &Ride, owner: &str, blocks: &mut Vec<ContentBl
                 // handed back to this function, which would need boxing.
                 let mut inner = Vec::with_capacity(result.content.len());
                 for block in std::mem::take(&mut result.content) {
-                    if let ContentBlock::Image { source } = block {
+                    if let ToolResultBlock::Image(source) = block {
                         if let Some(reference) = externalize_image(ride, owner, source).await {
-                            inner.push(ContentBlock::Image { source: reference });
+                            inner.push(ToolResultBlock::Image(reference));
                         }
                         continue;
                     }
@@ -257,23 +260,21 @@ async fn externalize_blocks(ride: &Ride, owner: &str, blocks: &mut Vec<ContentBl
 /// bytes cannot be read or written: an inline image is never handed back, so
 /// the document cannot keep the bytes.
 async fn externalize_image(ride: &Ride, owner: &str, source: ImageSource) -> Option<ImageSource> {
-    let ImageSource::Base64 { data, .. } = source else {
+    let ImageSource::Base64(image) = source else {
         return Some(source);
     };
-    let bytes = STANDARD.decode(data.as_bytes()).ok()?;
+    let bytes = STANDARD.decode(image.data.as_bytes()).ok()?;
     let relative = content_path(&bytes);
     ride.media_write(owner, &relative, &bytes).await.ok()?;
-    Some(ImageSource::Url {
-        url: format!("asset:{relative}"),
-    })
+    Some(ImageSource::Url(format!("asset:{relative}")))
 }
 
-pub use ride_std_core::media::content_path;
+pub use ride_std_conversation::media::content_path;
 
 // The kinds a media file can be are the conversation crate's: a client names
 // an image by the same sniffing a write here does, and two sniffs are two
 // answers waiting to disagree.
-pub use ride_std_core::media::media_type;
+pub use ride_std_conversation::media::media_type;
 
 fn safe_owner(owner: &str) -> Result<&str, RideError> {
     let owner = owner.trim();

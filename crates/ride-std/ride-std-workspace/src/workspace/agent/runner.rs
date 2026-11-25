@@ -4,10 +4,13 @@
 //! the extension chain, since that is a real component boundary.
 
 use super::types::{AgentRunEvent, AgentRunOutcome, AgentRunRequest};
+use crate::ride::kernel::types::BusError;
 use crate::workspace::conversation::RuntimeHost;
 use futures::FutureExt;
+use ride_std_conversation::wit::ride::std_protocol::types::{
+    ContentBlock, PromptDelta, ToolCall, Usage,
+};
 use ride_std_core::frame::CancelReason;
-use ride_std_core::types::{BusError, ContentBlock, PromptDelta, ToolCall, Usage};
 use tokio::sync::watch;
 
 /// Fold one event into the document. The await is the order: the next event
@@ -38,7 +41,7 @@ async fn run_inner(
     cancel: &mut watch::Receiver<CancelReason>,
     host: &RuntimeHost,
 ) -> AgentRunOutcome {
-    use ride_std_core::types::{Prompt, Role};
+    use ride_std_conversation::wit::ride::std_protocol::types::{Prompt, Role};
     // The request is taken apart here: the messages the turn grows are the
     // ones it reads, so no round clones the whole conversation to send it.
     let AgentRunRequest {

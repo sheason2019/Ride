@@ -6,9 +6,9 @@ use crate::client::cache::Cache;
 use crate::client::session::Session;
 use crate::client::session::SseStream;
 use crate::view::{AgentChange, AgentInfo, CreateAgent, ModelEntry};
-use ride_std_core::config::SettingsFile;
-use ride_std_core::config::{RideConfig, RideConfigPatch};
-use ride_std_core::wire::media_route;
+use ride_std_conversation::config::SettingsFile;
+use ride_std_conversation::config::{RideConfig, RideConfigPatch};
+use ride_std_conversation::wire::media_route;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -42,7 +42,10 @@ impl Agents {
             .await
     }
 
-    pub async fn self_state(&self, id: &str) -> Result<ride_std_core::status::AgentSelf, ApiError> {
+    pub async fn self_state(
+        &self,
+        id: &str,
+    ) -> Result<ride_std_conversation::status::AgentSelf, ApiError> {
         self.session
             .send("GET", &format!("/api/agents/{id}/self"), &())
             .await
@@ -127,10 +130,10 @@ impl Media {
     pub async fn upload(&self, scope: &str, source: &std::path::Path) -> Result<String, ApiError> {
         let bytes = std::fs::read(source)
             .map_err(|err| ApiError::Other(format!("{}: {err}", source.display())))?;
-        let relative = ride_std_core::media::content_path(&bytes);
+        let relative = ride_std_conversation::media::content_path(&bytes);
         let route = media_route(scope, &relative);
         self.session
-            .post_bytes::<ride_std_core::wire::Kept>(&route, bytes)
+            .post_bytes::<ride_std_conversation::wire::Kept>(&route, bytes)
             .await?;
         Ok(format!("asset:{relative}"))
     }
@@ -138,10 +141,10 @@ impl Media {
     /// Stage bytes already in memory. A shell uses this instead of writing a
     /// decoded attachment to a host temp file just to upload it.
     pub async fn upload_bytes(&self, scope: &str, bytes: Vec<u8>) -> Result<String, ApiError> {
-        let relative = ride_std_core::media::content_path(&bytes);
+        let relative = ride_std_conversation::media::content_path(&bytes);
         let route = media_route(scope, &relative);
         self.session
-            .post_bytes::<ride_std_core::wire::Kept>(&route, bytes)
+            .post_bytes::<ride_std_conversation::wire::Kept>(&route, bytes)
             .await?;
         Ok(format!("asset:{relative}"))
     }

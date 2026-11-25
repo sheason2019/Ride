@@ -7,12 +7,12 @@ mod agents;
 mod bundle;
 pub(crate) mod media;
 pub use bundle::ImportSummary;
-pub use ride_std_core::status::{AgentSelf, PersonaState};
+pub use ride_std_conversation::status::{AgentSelf, PersonaState};
 
 use crate::workspace::conversation::{AgentRuntime, Settings};
 use crate::workspace::store::Store;
-use ride_std_core::config::RideConfig;
-use ride_std_core::error::RideError;
+use ride_std_conversation::config::RideConfig;
+use ride_std_conversation::error::RideError;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};

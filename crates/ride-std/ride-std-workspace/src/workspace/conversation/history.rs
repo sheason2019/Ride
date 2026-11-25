@@ -13,8 +13,8 @@
 use crate::platform::rt::{sleep, spawn};
 use chrono::{DateTime, Utc};
 use ride_std_conversation::Conversation;
+use ride_std_conversation::error::RideError;
 use ride_std_conversation::store::model::prompts;
-use ride_std_core::error::RideError;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -363,7 +363,10 @@ mod tests {
 
     /// A conversation kept under `home` whose state says `status`: exactly
     /// what a boot reads off the snapshot a dead process left.
-    fn kept_saying(home: &Path, status: ride_std_core::engine::Status) {
+    fn kept_saying(
+        home: &Path,
+        status: ride_std_conversation::wit::ride::std_protocol::types::Status,
+    ) {
         let conversation = Conversation::from_records(&[]).expect("a conversation");
         conversation
             .set_state(&status)
@@ -377,8 +380,8 @@ mod tests {
     #[test]
     fn a_run_a_dead_process_left_busy_is_one_to_recover() {
         for status in [
-            ride_std_core::engine::Status::Answering,
-            ride_std_core::engine::Status::Compacting,
+            ride_std_conversation::wit::ride::std_protocol::types::Status::Answering,
+            ride_std_conversation::wit::ride::std_protocol::types::Status::Compacting,
         ] {
             let home = Scratch::new();
             kept_saying(home.path(), status.clone());
@@ -392,8 +395,8 @@ mod tests {
     #[test]
     fn a_run_that_ended_is_not_one_to_recover() {
         for status in [
-            ride_std_core::engine::Status::Idle,
-            ride_std_core::engine::Status::Interrupted,
+            ride_std_conversation::wit::ride::std_protocol::types::Status::Idle,
+            ride_std_conversation::wit::ride::std_protocol::types::Status::Interrupted,
         ] {
             let home = Scratch::new();
             kept_saying(home.path(), status.clone());

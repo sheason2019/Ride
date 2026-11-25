@@ -7,8 +7,10 @@
 //! work — is now folded locally by the workspace before a run or reported back
 //! on the caller-named sink.
 
-use ride_std_core::channel::ToolExecuteFrame;
-use ride_std_core::types::{ContentBlock, ToolCall, ToolResult};
+use crate::ride::std_protocol::ext::ToolExecuteFrame;
+use ride_std_conversation::wit::ride::std_protocol::types::{
+    ContentBlock, ToolCall, ToolResult, ToolResultBlock,
+};
 
 /// Where the host reads what a call carries, and writes what answers it.
 const FRAME: &str = "frame";
@@ -72,7 +74,7 @@ pub(crate) async fn call_tool(
         agent_id: session.to_string(),
         call_id: call.id.clone(),
         tool_name: call.name.clone(),
-        arguments_json: call.input.to_string(),
+        arguments_json: call.input_json.clone(),
         content_json: String::new(),
         is_error: false,
         vision,
@@ -85,25 +87,28 @@ pub(crate) async fn call_tool(
     let outcome = tool_execute(&frame)
         .await
         .unwrap_or_else(|message| ToolExecuteFrame {
-            content_json: serde_json::to_string(&vec![ContentBlock::Text { text: message }])
+            content_json: serde_json::to_string(&vec![ContentBlock::Text(message)])
                 .unwrap_or_else(|_| "[]".into()),
             is_error: true,
             ..frame
         });
     let is_error = outcome.is_error;
-    let content =
-        serde_json::from_str::<Vec<ContentBlock>>(&outcome.content_json).unwrap_or_else(|_| {
-            vec![ContentBlock::Text {
-                text: outcome.content_json,
-            }]
-        });
+    let content = serde_json::from_str::<Vec<ContentBlock>>(&outcome.content_json)
+        .unwrap_or_else(|_| vec![ContentBlock::Text(outcome.content_json)]);
     ToolResult {
         tool_use_id: call.id,
         name: call.name,
-        content,
+        content: content
+            .into_iter()
+            .filter_map(|block| match block {
+                ContentBlock::Text(text) => Some(ToolResultBlock::Text(text)),
+                ContentBlock::Image(source) => Some(ToolResultBlock::Image(source)),
+                _ => None,
+            })
+            .collect(),
         is_error,
-        started_at: Some(started_at),
-        ended_at: Some(chrono::Utc::now()),
+        started_at: Some(started_at.to_rfc3339()),
+        ended_at: Some(chrono::Utc::now().to_rfc3339()),
     }
 }
 

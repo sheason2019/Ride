@@ -14,8 +14,9 @@ use super::markdown::{file_name, media_kind, media_path, place_markdown};
 
 use ride_std_conversation::Prompt as WorkspacePrompt;
 use ride_std_conversation::store::model::prompts;
-use ride_std_core::types::{
+use ride_std_conversation::wit::ride::std_protocol::types::{
     ContentBlock, ImageSource, Role as CoreRole, ToolDisplayStyle as CoreDisplayStyle, ToolResult,
+    ToolResultBlock,
 };
 
 pub use crate::{
@@ -31,7 +32,7 @@ pub fn draft_of(content: &[ContentBlock]) -> MessageDraft {
     let text = content
         .iter()
         .filter_map(|block| match block {
-            ContentBlock::Text { text } => Some(text.as_str()),
+            ContentBlock::Text(text) => Some(text.as_str()),
             _ => None,
         })
         .collect::<Vec<_>>()
@@ -39,7 +40,7 @@ pub fn draft_of(content: &[ContentBlock]) -> MessageDraft {
     let media: Vec<String> = content
         .iter()
         .filter_map(|block| match block {
-            ContentBlock::Image { source } => image_source_url(source),
+            ContentBlock::Image(source) => image_source_url(source),
             _ => None,
         })
         .collect();
@@ -146,7 +147,7 @@ pub fn row(
         content
             .iter()
             .filter_map(|block| match block {
-                ContentBlock::Image { source } => {
+                ContentBlock::Image(source) => {
                     image_source_url(source).map(|url| ImageAttachment {
                         width: sizes.get(media_path(&url)).and_then(|size| size.width),
                         height: sizes.get(media_path(&url)).and_then(|size| size.height),
@@ -186,7 +187,7 @@ fn answer_parts(
     let mut thinking_shown = false;
     for (at, block) in content.iter().enumerate() {
         match block {
-            ContentBlock::Text { text } => place_markdown(&mut parts, text, kinds, sizes),
+            ContentBlock::Text(text) => place_markdown(&mut parts, text, kinds, sizes),
             ContentBlock::Thinking(thought) => {
                 if thought.text.trim().is_empty() {
                     continue;
@@ -216,9 +217,9 @@ fn answer_parts(
                     location: None,
                     display_style: ToolDisplayStyle::Code,
                     tail_preview: false,
-                    arguments: tool_arguments(&call.name, &call.input),
+                    arguments: tool_arguments(&call.name, &call.input()),
                     media: call
-                        .input
+                        .input()
                         .get("attachments")
                         .and_then(Value::as_array)
                         .into_iter()
@@ -253,25 +254,25 @@ fn answer_parts(
                         part.location = display
                             .location_key
                             .as_ref()
-                            .and_then(|key| field(&call.input, key));
+                            .and_then(|key| field(&call.input(), key));
                         part.summary = display
                             .summary_key
                             .as_ref()
-                            .and_then(|key| field(&call.input, key));
+                            .and_then(|key| field(&call.input(), key));
                     }
                     None => {
                         // Legacy records carry no display metadata. One table
                         // keeps their cards readable; new tools carry their own.
-                        let (verb, summary, style, tail) = legacy(&call.name, &call.input);
+                        let (verb, summary, style, tail) = legacy(&call.name, &call.input());
                         part.verb = verb.map(str::to_string);
                         part.summary = summary;
                         part.display_style = style;
                         part.tail_preview = tail;
-                        part.location = field(&call.input, "path");
+                        part.location = field(&call.input(), "path");
                     }
                 }
                 if let Some(result) = result {
-                    let answer = text_of(&result.content);
+                    let answer = result_text_of(&result.content);
                     if call.name == "bash" {
                         bash_answer(&answer, &mut part);
                     } else if !answer.is_empty() {
@@ -284,7 +285,7 @@ fn answer_parts(
                     parts.extend(result_media(result, sizes, kinds));
                 }
             }
-            ContentBlock::ToolResult(_) | ContentBlock::Image { .. } => {}
+            ContentBlock::ToolResult(_) | ContentBlock::Image(_) => {}
         }
     }
     parts
@@ -303,10 +304,7 @@ fn result_media(
     };
     let mut parts = Vec::new();
     for block in &result.content {
-        let ContentBlock::Image {
-            source: ImageSource::Url { url },
-        } = block
-        else {
+        let ToolResultBlock::Image(ImageSource::Url(url)) = block else {
             continue;
         };
         let size = sizes.get(media_path(url));
@@ -336,10 +334,18 @@ fn result_media(
 /// Adds to `part` how long its call took. The moments are the result's,
 /// whether it answered or is still being written.
 fn timed(part: &mut ToolPart, result: Option<&ToolResult>) {
-    let Some(started) = result.and_then(|result| result.started_at) else {
+    let Some(started) = result
+        .and_then(|result| result.started_at.as_deref())
+        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+        .map(|at| at.with_timezone(&Utc))
+    else {
         return;
     };
-    if let Some(ended) = result.and_then(|result| result.ended_at) {
+    if let Some(ended) = result
+        .and_then(|result| result.ended_at.as_deref())
+        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+        .map(|at| at.with_timezone(&Utc))
+    {
         let ms = ended.signed_duration_since(started).num_milliseconds();
         if ms >= 0 {
             part.elapsed_ms = Some(ms as u64);
@@ -417,7 +423,10 @@ fn tool_arguments(name: &str, input: &Value) -> Option<String> {
 
 fn bash_answer(answer: &str, part: &mut ToolPart) {
     let text = answer.trim_end();
-    if let Ok(outcome) = serde_json::from_str::<ride_std_core::channel::BashOutcome>(text) {
+    if let Ok(outcome) = serde_json::from_str::<
+        ride_std_conversation::wit::ride::std_protocol::types::BashOutcome,
+    >(text)
+    {
         let stdout = outcome.stdout.trim_end();
         if !stdout.is_empty() {
             part.output = Some(stdout.to_string());
@@ -427,7 +436,7 @@ fn bash_answer(answer: &str, part: &mut ToolPart) {
             part.stderr = Some(stderr.to_string());
         }
         part.exit_code = Some(outcome.exit_code);
-        if outcome.cut {
+        if outcome.cut.unwrap_or(false) {
             part.status = ToolStatus::TimedOut;
         }
         return;
@@ -441,7 +450,7 @@ fn text_of(content: &[ContentBlock]) -> String {
     content
         .iter()
         .filter_map(|block| match block {
-            ContentBlock::Text { text } => Some(text.as_str()),
+            ContentBlock::Text(text) => Some(text.as_str()),
             _ => None,
         })
         .collect::<Vec<_>>()
@@ -450,7 +459,7 @@ fn text_of(content: &[ContentBlock]) -> String {
 
 fn image_source_url(source: &ImageSource) -> Option<String> {
     match source {
-        ImageSource::Url { url } => Some(url.clone()),
+        ImageSource::Url(url) => Some(url.clone()),
         ImageSource::Base64 { .. } => None,
     }
 }
@@ -509,18 +518,17 @@ pub(crate) fn media_paths(records: &[prompts::Model]) -> Vec<String> {
         if let WorkspacePrompt::Provider(prompt) = &record.prompt {
             for block in &prompt.content {
                 match block {
-                    ContentBlock::Text { text } => collect_media_paths(text, &mut paths),
-                    ContentBlock::Image { source } => collect_image_path(source, &mut paths),
+                    ContentBlock::Text(text) => collect_media_paths(text, &mut paths),
+                    ContentBlock::Image(source) => collect_image_path(source, &mut paths),
                     ContentBlock::ToolResult(result) => {
                         for inner in &result.content {
                             match inner {
-                                ContentBlock::Text { text } => {
+                                ToolResultBlock::Text(text) => {
                                     collect_media_paths(text, &mut paths)
                                 }
-                                ContentBlock::Image { source } => {
+                                ToolResultBlock::Image(source) => {
                                     collect_image_path(source, &mut paths)
                                 }
-                                _ => {}
                             }
                         }
                     }
@@ -533,7 +541,7 @@ pub(crate) fn media_paths(records: &[prompts::Model]) -> Vec<String> {
 }
 
 fn collect_image_path(source: &ImageSource, paths: &mut std::collections::HashSet<String>) {
-    if let ImageSource::Url { url } = source
+    if let ImageSource::Url(url) = source
         && let Some(relative) = url.strip_prefix("asset:")
     {
         paths.insert(relative.trim_start_matches('/').to_string());
@@ -554,10 +562,23 @@ fn collect_media_paths(text: &str, paths: &mut std::collections::HashSet<String>
     }
 }
 
+/// The text of a result's non-recursive blocks, joined with newlines.
+fn result_text_of(blocks: &[ToolResultBlock]) -> String {
+    blocks
+        .iter()
+        .filter_map(|block| match block {
+            ToolResultBlock::Text(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ride_std_core::types::{Extra, Prompt as CorePrompt};
+    use ride_std_conversation::types_ext::Extra;
+    use ride_std_conversation::wit::ride::std_protocol::types::Prompt as CorePrompt;
 
     fn record_with(extra: Extra) -> prompts::Model {
         prompts::Model {

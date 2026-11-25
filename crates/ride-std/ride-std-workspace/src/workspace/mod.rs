@@ -15,8 +15,8 @@ pub use conversation::{
 };
 pub use engine::{AgentError, Status};
 pub use ride::{AgentSelf, ImportSummary, PersonaState, Ride};
-pub use ride_std_core::config::{RideConfig, RideConfigPatch};
-pub use ride_std_core::error::RideError;
-pub use ride_std_core::media::{
+pub use ride_std_conversation::config::{RideConfig, RideConfigPatch};
+pub use ride_std_conversation::error::RideError;
+pub use ride_std_conversation::media::{
     MAX_MEDIA_BYTES, MAX_VIDEO_BYTES, content_path, image_type, is_safe_relative, media_type,
 };

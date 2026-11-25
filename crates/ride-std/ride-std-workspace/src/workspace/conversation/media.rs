@@ -6,8 +6,11 @@
 //! reaches back into a document or a filesystem.
 
 use crate::workspace::engine::{PlaceImage, ResolveImage};
-use ride_std_core::engine::{Entry, render};
-use ride_std_core::types::{ContentBlock, Extra, ImageSource, Prompt, Role};
+use ride_std_conversation::engine::{Entry, render};
+use ride_std_conversation::types_ext::Extra;
+use ride_std_conversation::wit::ride::std_protocol::types::{
+    ContentBlock, ImageSource, Prompt, Role, ToolResultBlock,
+};
 use serde_json::json;
 
 /// The time a prompt crossed the wire, in the one format every side reads.
@@ -33,19 +36,16 @@ pub(crate) fn normalize_ingest_extra(extra: &mut Extra, time: String) {
 fn render_info_lines(prompts: &mut [Prompt]) -> bool {
     let mut rendered = false;
     for prompt in prompts.iter_mut() {
-        if prompt.role == Role::System || prompt.extra.is_empty() {
+        if prompt.role == Role::System || prompt.extra().is_empty() {
             continue;
         }
-        let Ok(json_text) = serde_json::to_string(&prompt.extra) else {
+        let Ok(json_text) = serde_json::to_string(&prompt.extra()) else {
             continue;
         };
-        prompt.content.insert(
-            0,
-            ContentBlock::Text {
-                text: format!("#[info({json_text})]"),
-            },
-        );
-        prompt.extra.clear();
+        prompt
+            .content
+            .insert(0, ContentBlock::Text(format!("#[info({json_text})]")));
+        prompt.set_extra(&ride_std_conversation::types_ext::Extra::new());
         rendered = true;
     }
     rendered
@@ -64,9 +64,7 @@ pub(crate) async fn prepare_prompts(
     if let Some(system) = system_prompt {
         out.push(Prompt::new(
             Role::System,
-            vec![ContentBlock::Text {
-                text: system.to_string(),
-            }],
+            vec![ContentBlock::Text(system.to_string())],
         ));
     }
     for entry in entries {
@@ -94,11 +92,25 @@ pub(crate) async fn normalize_content(
 ) {
     for block in content.iter_mut() {
         match block {
-            ContentBlock::Image { source } => {
+            ContentBlock::Image(source) => {
                 *block = adapt_image(source.clone(), resolve, place).await;
             }
             ContentBlock::ToolResult(result) => {
-                Box::pin(normalize_content(&mut result.content, resolve, place)).await;
+                for block in result.content.iter_mut() {
+                    let ToolResultBlock::Image(source) = block else {
+                        continue;
+                    };
+                    let mut wrapper = ContentBlock::Image(source.clone());
+                    Box::pin(normalize_content(
+                        std::slice::from_mut(&mut wrapper),
+                        resolve,
+                        place,
+                    ))
+                    .await;
+                    if let ContentBlock::Image(replacement) = wrapper {
+                        *source = replacement;
+                    }
+                }
             }
             _ => {}
         }
@@ -118,16 +130,16 @@ async fn adapt_image(
     if let Some(resolve) = resolve
         && let Some(source) = resolve(image_url(&source).to_string()).await
     {
-        return ContentBlock::Image { source };
+        return ContentBlock::Image(source);
     }
     // No resolver for this image: keep the reference so the model still sees
     // that one was there.
-    ContentBlock::Image { source }
+    ContentBlock::Image(source)
 }
 
 fn image_url(source: &ImageSource) -> &str {
     match source {
-        ImageSource::Url { url } => url,
+        ImageSource::Url(url) => url,
         ImageSource::Base64 { .. } => "",
     }
 }
@@ -136,7 +148,7 @@ fn image_url(source: &ImageSource) -> &str {
 /// kept, and how a tool that reads images can be pointed at it.
 async fn note_of(place: &PlaceImage, source: ImageSource) -> ContentBlock {
     let text = match &source {
-        ImageSource::Url { url } => match place(url.clone()).await {
+        ImageSource::Url(url) => match place(url.clone()).await {
             Some(path) => format!(
                 "（一张图片，保存在服务器：{path}）\n\
                  此模型不接收图片输入。如需了解图片内容，请用图片分析工具 \
@@ -146,12 +158,13 @@ async fn note_of(place: &PlaceImage, source: ImageSource) -> ContentBlock {
                 format!("（一张图片，句柄 {url}）\n此模型不接收图片输入，且该句柄未能定位到文件。")
             }
         },
-        ImageSource::Base64 { media_type, .. } => format!(
-            "（一张内嵌的 {media_type} 图片）\n\
-             此模型不接收图片输入，且该图片未外置为文件，无法引用。"
+        ImageSource::Base64(image) => format!(
+            "（一张内嵌的 {} 图片）\n\
+             此模型不接收图片输入，且该图片未外置为文件，无法引用。",
+            image.media_type
         ),
     };
-    ContentBlock::Text { text }
+    ContentBlock::Text(text)
 }
 
 #[cfg(test)]
@@ -161,10 +174,8 @@ mod tests {
     fn prompt(role: Role, extra: Extra) -> Prompt {
         Prompt {
             role,
-            content: vec![ContentBlock::Text {
-                text: "hello".into(),
-            }],
-            extra,
+            content: vec![ContentBlock::Text("hello".into())],
+            extra_json: Some(serde_json::to_string(&extra).unwrap()),
         }
     }
 
@@ -179,14 +190,14 @@ mod tests {
         let mut prompts = vec![prompt(Role::User, extra)];
         assert!(render_info_lines(&mut prompts));
         let first = match &prompts[0].content.first() {
-            Some(ContentBlock::Text { text }) => text.clone(),
+            Some(ContentBlock::Text(text)) => text.clone(),
             other => panic!("expected an info text block, got {other:?}"),
         };
         assert_eq!(
             first,
             r#"#[info({"source":"user","time":"2026-01-01T00:00:00Z"})]"#
         );
-        assert!(prompts[0].extra.is_empty());
+        assert!(prompts[0].extra().is_empty());
         assert!(
             !render_info_lines(&mut prompts),
             "a second pass renders nothing"
