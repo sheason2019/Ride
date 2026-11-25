@@ -12,11 +12,13 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use futures::{FutureExt, StreamExt};
-use ride_std_core::channel::{
-    ProviderCancelRequest, ProviderDeltaPacket, ProviderStreamEvent, ProviderStreamRequest,
+use crate::BusError;
+use crate::ride::std_protocol::provider::{
+    ProviderCancelRequest, ProviderDeltaPacket, ProviderStreamEvent, ProviderStreamFailure,
+    ProviderStreamRequest,
 };
-use ride_std_core::types::{BusError, FinishReason, PromptDelta};
+use crate::ride::std_protocol::types::{FinishReason, PromptDelta};
+use futures::{FutureExt, StreamExt};
 use serde::de::DeserializeOwned;
 
 use crate::http::HttpSseRequest;
@@ -128,7 +130,7 @@ pub(crate) fn cancel_all() {
 async fn stream(ctx: &Context) -> Result<(), String> {
     let request: ProviderStreamRequest = frame_request(ctx)?;
     if request.sink_channel.is_empty() {
-        let refused = ride_std_core::types::BusError::new(
+        let refused = crate::ride::kernel::types::BusError::new(
             "invalid_request",
             "a provider stream must name its sink channel",
         );
@@ -362,10 +364,10 @@ async fn emit_packet(
 /// A turn that cannot continue: one failure event on the sink, naming the
 /// stream, and the reader stops with the reason.
 async fn refused(request: &ProviderStreamRequest, error: BusError) {
-    let event = ProviderStreamEvent::Failed {
+    let event = ProviderStreamEvent::Failed(ProviderStreamFailure {
         stream_id: request.stream_id.clone(),
         error,
-    };
+    });
     emit_event(&event, sink_of(request)).await;
 }
 

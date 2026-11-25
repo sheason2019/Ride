@@ -5,11 +5,25 @@ mod anthropic;
 mod openai;
 mod responses;
 
-use ride_std_core::error::ProviderError;
-use ride_std_core::types::{ApiType, ModelConfig, ProviderConfig, Role};
-use ride_std_core::types::{
-    ContentBlock, ImageSource, Prompt, PromptDelta, Tool, ToolCall, ToolCallArgument, ToolCallStart,
+use crate::ride::std_protocol::types::{ApiType, ModelConfig, ProviderConfig, Role};
+use crate::ride::std_protocol::types::{
+    ContentBlock, ImageSource, Prompt, PromptDelta, ToolCall, ToolCallArgument, ToolCallStart,
+    ToolSpec,
 };
+
+/// The provider's own alias for a tool it offers to the model.
+pub type Tool = ToolSpec;
+use thiserror::Error;
+
+/// A transport or parse failure reported by a wire-protocol endpoint.
+#[derive(Error, Debug)]
+pub enum ProviderError {
+    #[error("unparsable event: {0}")]
+    Parse(#[from] serde_json::Error),
+    #[error("{kind}: {message}")]
+    Api { kind: String, message: String },
+}
+
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
@@ -43,7 +57,7 @@ impl Protocol {
         // protocol renders them into its own wire shape.
         let prompts = mend_prompts(prompts.to_vec());
         match endpoint.api_type {
-            ApiType::OpenAiChatComplete => (
+            ApiType::OpenaiChatComplete => (
                 format!("{}/chat/completions", endpoint.base_url),
                 vec![(
                     "authorization".into(),
@@ -51,7 +65,7 @@ impl Protocol {
                 )],
                 openai::body(model, &prompts, tools, disable_tools),
             ),
-            ApiType::OpenAiResponses => (
+            ApiType::OpenaiResponses => (
                 format!("{}/responses", endpoint.base_url),
                 vec![(
                     "authorization".into(),
@@ -71,8 +85,8 @@ impl Protocol {
     /// produced, and whether the protocol ends the stream with this frame.
     pub fn step_frame(&self, calls: &mut ToolCalls, data: &str) -> Result<Step, ProviderError> {
         match self.endpoint.api_type {
-            ApiType::OpenAiChatComplete => openai::step(calls, data),
-            ApiType::OpenAiResponses => responses::step(calls, data),
+            ApiType::OpenaiChatComplete => openai::step(calls, data),
+            ApiType::OpenaiResponses => responses::step(calls, data),
             ApiType::AnthropicMessages => anthropic::step(calls, data),
         }
     }
@@ -120,7 +134,7 @@ pub(super) fn mend_prompts(prompts: Vec<Prompt>) -> Vec<Prompt> {
     for prompt in &prompts {
         for block in &prompt.content {
             if let ContentBlock::ToolCall(call) = block
-                && !call.input.is_object()
+                && !call.input().is_object()
             {
                 broken.insert(call.id.clone());
             }
@@ -131,25 +145,24 @@ pub(super) fn mend_prompts(prompts: Vec<Prompt>) -> Vec<Prompt> {
     }
     let mut mended = Vec::with_capacity(prompts.len());
     for prompt in prompts {
+        let role = prompt.role;
+        let extra = prompt.extra();
         let mut content = Vec::with_capacity(prompt.content.len());
         let mut notes = Vec::new();
         for block in prompt.content {
             match block {
                 ContentBlock::ToolCall(call) if broken.contains(&call.id) => {
-                    notes.push(mend_note(&call.name, &call.input));
+                    notes.push(mend_note(&call.name, &call.input()));
                 }
                 ContentBlock::ToolResult(result) if broken.contains(&result.tool_use_id) => {}
                 other => content.push(other),
             }
         }
         if !content.is_empty() {
-            mended.push(Prompt::with_extra(prompt.role, content, prompt.extra));
+            mended.push(Prompt::with_extra(role, content, extra));
         }
         for note in notes {
-            mended.push(Prompt::new(
-                Role::User,
-                vec![ContentBlock::Text { text: note }],
-            ));
+            mended.push(Prompt::new(Role::User, vec![ContentBlock::Text(note)]));
         }
     }
     mended
@@ -189,7 +202,7 @@ fn text(blocks: &[ContentBlock]) -> String {
     blocks
         .iter()
         .filter_map(|b| match b {
-            ContentBlock::Text { text } => Some(text.as_str()),
+            ContentBlock::Text(text) => Some(text.as_str()),
             _ => None,
         })
         .collect()
@@ -198,8 +211,8 @@ fn text(blocks: &[ContentBlock]) -> String {
 /// An image as OpenAI takes it: its URL, or its data as a data URL.
 fn image_url(source: &ImageSource) -> String {
     match source {
-        ImageSource::Url { url } => url.clone(),
-        ImageSource::Base64 { media_type, data } => format!("data:{media_type};base64,{data}"),
+        ImageSource::Url(url) => url.clone(),
+        ImageSource::Base64(image) => format!("data:{};base64,{}", image.media_type, image.data),
     }
 }
 
@@ -281,7 +294,7 @@ impl OpenCall {
         PromptDelta::ToolCallStop(ToolCall {
             id: self.id,
             name: self.name,
-            input,
+            input_json: input.to_string(),
             display: None,
         })
     }
@@ -290,14 +303,14 @@ impl OpenCall {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ride_std_core::types::FinishReason;
+    use crate::ride::std_protocol::types::FinishReason;
 
     fn protocol(api_type: ApiType) -> Protocol {
         Protocol::new(&ProviderConfig {
             api_type,
             base_url: String::new(),
             api_key: String::new(),
-            auth_style: ride_std_core::types::AuthStyle::default(),
+            auth_style: crate::ride::std_protocol::types::AuthStyle::default(),
         })
     }
 
@@ -306,28 +319,23 @@ mod tests {
     /// reported as free text. Its result goes with it.
     #[test]
     fn a_broken_call_becomes_a_note_naming_its_json_kind() {
-        use ride_std_core::types::{ToolCall, ToolResult};
+        use crate::ride::std_protocol::types::{ToolCall, ToolResult};
 
         let prompts = vec![
-            Prompt::new(
-                Role::User,
-                vec![ContentBlock::Text {
-                    text: "do the thing".into(),
-                }],
-            ),
+            Prompt::new(Role::User, vec![ContentBlock::Text("do the thing".into())]),
             Prompt::new(
                 Role::Assistant,
                 vec![
                     ContentBlock::ToolCall(ToolCall {
                         id: "as-string".into(),
                         name: "read".into(),
-                        input: Value::String("{\"path\":\"a\"}".into()),
+                        input_json: "{\"path\":\"a\"}".into(),
                         display: None,
                     }),
                     ContentBlock::ToolCall(ToolCall {
                         id: "as-array".into(),
                         name: "bash".into(),
-                        input: Value::Array(vec![Value::from(1)]),
+                        input_json: "[1]".into(),
                         display: None,
                     }),
                 ],
@@ -348,7 +356,7 @@ mod tests {
             .iter()
             .flat_map(|prompt| &prompt.content)
             .filter_map(|block| match block {
-                ContentBlock::Text { text } if text.contains("工具调用未执行") => {
+                ContentBlock::Text(text) if text.contains("工具调用未执行") => {
                     Some(text.as_str())
                 }
                 _ => None,
@@ -415,7 +423,7 @@ mod tests {
     /// and why it ended — and ends the stream in the same frame.
     #[test]
     fn responses_completed_yields_deltas_and_ends_the_stream() {
-        let protocol = protocol(ApiType::OpenAiResponses);
+        let protocol = protocol(ApiType::OpenaiResponses);
         let mut calls = ToolCalls::default();
         let step = protocol
             .step_frame(
@@ -435,14 +443,14 @@ mod tests {
 #[cfg(test)]
 mod tool_choice_tests {
     use super::*;
-    use ride_std_core::types::{Role, ToolSpec};
+    use crate::ride::std_protocol::types::{Role, ToolSpec};
 
     fn protocol(api_type: ApiType) -> Protocol {
         Protocol::new(&ProviderConfig {
             api_type,
             base_url: String::new(),
             api_key: String::new(),
-            auth_style: ride_std_core::types::AuthStyle::default(),
+            auth_style: crate::ride::std_protocol::types::AuthStyle::default(),
         })
     }
 
@@ -457,7 +465,7 @@ mod tool_choice_tests {
     fn prompts() -> Vec<Prompt> {
         vec![Prompt::new(
             Role::User,
-            vec![ContentBlock::Text { text: "hi".into() }],
+            vec![ContentBlock::Text("hi".into())],
         )]
     }
 
@@ -465,7 +473,7 @@ mod tool_choice_tests {
         vec![ToolSpec {
             name: "read".into(),
             description: "reads a file".into(),
-            input_schema: schemars::schema::Schema::Bool(true),
+            input_schema_json: "true".into(),
             display: None,
         }]
     }
@@ -492,7 +500,7 @@ mod tool_choice_tests {
                     serde_json::json!({ "type": "none" }),
                     "{api_type:?}"
                 ),
-                ApiType::OpenAiChatComplete | ApiType::OpenAiResponses => {
+                ApiType::OpenaiChatComplete | ApiType::OpenaiResponses => {
                     assert_eq!(body["tool_choice"], "none", "{api_type:?}");
                 }
             }

@@ -5,6 +5,8 @@ package ride:std-provider@0.1.0;
 /// onion terminations, and pushes provider deltas back onto the bus.
 world provider-guest {
     import ride:kernel/types@0.1.0;
+    import ride:std-protocol/types@0.1.0;
+    import ride:std-protocol/provider@0.1.0;
     import ride:kernel/ride-network-host@0.1.0;
     import wasi:clocks/monotonic-clock@0.3.0;
     import wasi:http/types@0.3.0;

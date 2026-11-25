@@ -25,9 +25,10 @@ mod http;
 mod protocol;
 pub(crate) mod rt;
 mod streams;
+mod types_ext;
 
 wit_bindgen::generate!({
-    path: ["../../ride-kernel/wit", "../wit/wasi/clocks.wit", "../wit/wasi/random.wit", "../wit/wasi/sockets.wit", "../wit/wasi/filesystem.wit", "../wit/wasi/cli.wit", "../wit/wasi/http.wit", "wit"],
+    path: ["../../ride-kernel/wit", "../wit/protocol.wit", "../wit/wasi/clocks.wit", "../wit/wasi/random.wit", "../wit/wasi/sockets.wit", "../wit/wasi/filesystem.wit", "../wit/wasi/cli.wit", "../wit/wasi/http.wit", "wit"],
     world: "ride:std-provider/provider-guest@0.1.0",
     generate_all,
     generate_unused_types: true,
@@ -38,7 +39,10 @@ wit_bindgen::generate!({
     ],
 });
 
+pub use ride::kernel::types::BusError;
+
 // The provider's context speaks the shared frame protocol.
+ride_std_core::impl_bus_error!(BusError);
 ride_std_core::impl_frame_chain!(
     crate::ride::kernel::ride_network_host::Context,
     crate::ride::kernel::ride_network_host::emit

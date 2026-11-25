@@ -2,14 +2,15 @@
 //! as, and the chunks a reply streams back as. Each wire type sits with the
 //! conversion that makes or reads it.
 
+use crate::protocol::ProviderError;
 use crate::protocol::{StreamEvent, ToolCalls, image_url, text};
-use ride_std_core::error::ProviderError;
-use ride_std_core::types::{
-    ContentBlock, FinishReason, ImageSource, Prompt, PromptDelta, Role, Thinking, Tool, Usage,
+use crate::ride::std_protocol::types::{
+    ContentBlock, FinishReason, ImageSource, Prompt, PromptDelta, Role, Thinking, ToolResultBlock,
+    ToolSpec as Tool, Usage,
 };
-use ride_std_core::types::{Effort, ModelConfig};
-use schemars::schema::Schema;
+use crate::ride::std_protocol::types::{Effort, ModelConfig};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 // ----- request --------------------------------------------------------------
 
@@ -106,7 +107,7 @@ impl<'a> Message<'a> {
                 let mut messages = Vec::with_capacity(blocks.len() + 1);
                 let mut images = Vec::new();
                 for answer in blocks {
-                    let ContentBlock::ToolResult(ride_std_core::types::ToolResult {
+                    let ContentBlock::ToolResult(crate::ride::std_protocol::types::ToolResult {
                         tool_use_id,
                         name,
                         content,
@@ -118,13 +119,13 @@ impl<'a> Message<'a> {
                     messages.push(Message::Tool {
                         tool_call_id: tool_use_id,
                         name,
-                        content: text(content),
+                        content: text_result(content),
                     });
                     images.extend(
                         content
                             .iter()
-                            .filter(|b| matches!(b, ContentBlock::Image { .. }))
-                            .filter_map(Part::from_content),
+                            .filter(|b| matches!(b, ToolResultBlock::Image(_)))
+                            .filter_map(Part::from_result),
                     );
                 }
                 if !images.is_empty() {
@@ -168,11 +169,21 @@ enum Part<'a> {
 }
 
 impl<'a> Part<'a> {
+    /// The part a result block is sent as.
+    fn from_result(block: &'a ToolResultBlock) -> Option<Self> {
+        match block {
+            ToolResultBlock::Text(text) => Some(Part::Text { text }),
+            ToolResultBlock::Image(source) => Some(Part::ImageUrl {
+                image_url: source.into(),
+            }),
+        }
+    }
+
     /// The part a text or image block is sent as. Other blocks are no part.
     fn from_content(block: &'a ContentBlock) -> Option<Self> {
         match block {
-            ContentBlock::Text { text } => Some(Part::Text { text }),
-            ContentBlock::Image { source } => Some(Part::ImageUrl {
+            ContentBlock::Text(text) => Some(Part::Text { text }),
+            ContentBlock::Image(source) => Some(Part::ImageUrl {
                 image_url: source.into(),
             }),
             _ => None,
@@ -211,8 +222,11 @@ struct CallFunction<'a> {
 impl<'a> ToolCall<'a> {
     /// The call a tool call block is sent as. Other blocks are no call.
     fn from_content(block: &'a ContentBlock) -> Option<Self> {
-        let ContentBlock::ToolCall(ride_std_core::types::ToolCall {
-            id, name, input, ..
+        let ContentBlock::ToolCall(crate::ride::std_protocol::types::ToolCall {
+            id,
+            name,
+            input_json,
+            ..
         }) = block
         else {
             return None;
@@ -222,7 +236,7 @@ impl<'a> ToolCall<'a> {
             kind: "function",
             function: CallFunction {
                 name,
-                arguments: input.to_string(),
+                arguments: input_json.clone(),
             },
         })
     }
@@ -287,7 +301,7 @@ struct FunctionTool<'a> {
 struct FunctionSpec<'a> {
     name: &'a str,
     description: &'a str,
-    parameters: &'a Schema,
+    parameters: Value,
 }
 
 impl<'a> From<&'a Tool> for FunctionTool<'a> {
@@ -297,7 +311,7 @@ impl<'a> From<&'a Tool> for FunctionTool<'a> {
             function: FunctionSpec {
                 name: tool.name.as_ref(),
                 description: tool.description.as_ref(),
-                parameters: &tool.input_schema,
+                parameters: serde_json::from_str(&tool.input_schema_json).unwrap_or_default(),
             },
         }
     }
@@ -472,4 +486,15 @@ impl From<WireUsage> for Usage {
             cache_write_tokens: None,
         }
     }
+}
+
+/// The text of a result's non-recursive blocks, concatenated.
+fn text_result(blocks: &[ToolResultBlock]) -> String {
+    blocks
+        .iter()
+        .filter_map(|block| match block {
+            ToolResultBlock::Text(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
 }

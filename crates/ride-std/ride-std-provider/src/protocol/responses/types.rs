@@ -2,15 +2,15 @@
 //! the events a reply streams back as. Each wire type sits with the conversion
 //! that makes or reads it.
 
+use crate::protocol::ProviderError;
 use crate::protocol::{StreamEvent, ToolCalls, image_url, text};
-use ride_std_core::error::ProviderError;
-use ride_std_core::types::{
-    ContentBlock, FinishReason, Prompt, PromptDelta, Role, Thinking, Tool, ToolCall, ToolResult,
-    Usage,
+use crate::ride::std_protocol::types::{
+    ContentBlock, FinishReason, Prompt, PromptDelta, Role, Thinking, ToolCall, ToolResult,
+    ToolResultBlock, ToolSpec as Tool, Usage,
 };
-use ride_std_core::types::{Effort, ModelConfig};
-use schemars::schema::Schema;
+use crate::ride::std_protocol::types::{Effort, ModelConfig};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 // ----- request --------------------------------------------------------------
 
@@ -138,7 +138,7 @@ impl<'a> Item<'a> {
     /// content is none: the API takes reasoning back only as what it issued.
     fn from_answer(block: &'a ContentBlock) -> Option<Self> {
         Some(match block {
-            ContentBlock::Text { text } if !text.is_empty() => Item::Message {
+            ContentBlock::Text(text) if !text.is_empty() => Item::Message {
                 role: WireRole::Assistant,
                 content: Content::Text(text.clone()),
             },
@@ -151,11 +151,14 @@ impl<'a> Item<'a> {
                 encrypted_content: signature.as_deref().filter(|s| !s.trim().is_empty())?,
             },
             ContentBlock::ToolCall(ToolCall {
-                id, name, input, ..
+                id,
+                name,
+                input_json,
+                ..
             }) => Item::FunctionCall {
                 call_id: id,
                 name,
-                arguments: input.to_string(),
+                arguments: input_json.clone(),
             },
             _ => return None,
         })
@@ -176,6 +179,31 @@ enum Content<'a> {
     Parts(Vec<Part<'a>>),
 }
 
+impl<'a> From<&'a [ToolResultBlock]> for Content<'a> {
+    fn from(blocks: &'a [ToolResultBlock]) -> Self {
+        if blocks.iter().all(|b| matches!(b, ToolResultBlock::Text(_))) {
+            let joined = blocks
+                .iter()
+                .filter_map(|b| match b {
+                    ToolResultBlock::Text(text) => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<String>();
+            return Content::Text(joined);
+        }
+        let parts = blocks
+            .iter()
+            .map(|block| match block {
+                ToolResultBlock::Text(text) => Part::InputText { text },
+                ToolResultBlock::Image(source) => Part::InputImage {
+                    image_url: image_url(source),
+                },
+            })
+            .collect();
+        Content::Parts(parts)
+    }
+}
+
 impl<'a> From<&'a [ContentBlock]> for Content<'a> {
     fn from(blocks: &'a [ContentBlock]) -> Self {
         if blocks
@@ -187,8 +215,8 @@ impl<'a> From<&'a [ContentBlock]> for Content<'a> {
         let parts = blocks
             .iter()
             .filter_map(|block| match block {
-                ContentBlock::Text { text } => Some(Part::InputText { text }),
-                ContentBlock::Image { source } => Some(Part::InputImage {
+                ContentBlock::Text(text) => Some(Part::InputText { text }),
+                ContentBlock::Image(source) => Some(Part::InputImage {
                     image_url: image_url(source),
                 }),
                 _ => None,
@@ -211,7 +239,7 @@ struct FunctionTool<'a> {
     kind: &'static str,
     name: &'a str,
     description: &'a str,
-    parameters: &'a Schema,
+    parameters: Value,
     /// Strict is the API's default, and it refuses a schema with an optional
     /// field.
     strict: bool,
@@ -223,7 +251,7 @@ impl<'a> From<&'a Tool> for FunctionTool<'a> {
             kind: "function",
             name: tool.name.as_ref(),
             description: tool.description.as_ref(),
-            parameters: &tool.input_schema,
+            parameters: serde_json::from_str(&tool.input_schema_json).unwrap_or_default(),
             strict: false,
         }
     }

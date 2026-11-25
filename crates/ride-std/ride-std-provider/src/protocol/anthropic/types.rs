@@ -2,14 +2,13 @@
 //! and the events a reply streams back as. Each wire type sits with the
 //! conversion that makes or reads it.
 
+use crate::protocol::ProviderError;
 use crate::protocol::{StreamEvent, ToolCalls};
-use ride_std_core::error::ProviderError;
-use ride_std_core::types::{
-    ContentBlock, FinishReason, ImageSource, Prompt, PromptDelta, Role, Thinking, Tool, ToolCall,
-    ToolResult, Usage,
+use crate::ride::std_protocol::types::{
+    ContentBlock, FinishReason, ImageSource, Prompt, PromptDelta, Role, Thinking, ToolCall,
+    ToolResult, ToolResultBlock, ToolSpec as Tool, Usage,
 };
-use ride_std_core::types::{Effort, ModelConfig};
-use schemars::schema::Schema;
+use crate::ride::std_protocol::types::{Effort, ModelConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -153,7 +152,7 @@ enum Kind<'a> {
     ToolUse {
         id: &'a str,
         name: &'a str,
-        input: &'a Value,
+        input: Value,
     },
     ToolResult {
         tool_use_id: &'a str,
@@ -163,12 +162,26 @@ enum Kind<'a> {
 }
 
 impl<'a> Block<'a> {
+    /// The block a result block is sent as (results hold only text and images).
+    fn from_result(block: &'a ToolResultBlock) -> Option<Self> {
+        let kind = match block {
+            ToolResultBlock::Text(text) => Kind::Text { text },
+            ToolResultBlock::Image(source) => Kind::Image {
+                source: source.into(),
+            },
+        };
+        Some(Block {
+            kind,
+            cache_control: None,
+        })
+    }
+
     /// The block a content block is sent as. Thinking without a signature is
     /// none: the API takes thinking back only under the signature it issued.
     fn from_content(block: &'a ContentBlock) -> Option<Self> {
         let kind = match block {
-            ContentBlock::Text { text } => Kind::Text { text },
-            ContentBlock::Image { source } => Kind::Image {
+            ContentBlock::Text(text) => Kind::Text { text },
+            ContentBlock::Image(source) => Kind::Image {
                 source: source.into(),
             },
             ContentBlock::Thinking(Thinking { text, signature }) => Kind::Thinking {
@@ -176,8 +189,15 @@ impl<'a> Block<'a> {
                 signature: signature.as_deref().filter(|s| !s.trim().is_empty())?,
             },
             ContentBlock::ToolCall(ToolCall {
-                id, name, input, ..
-            }) => Kind::ToolUse { id, name, input },
+                id,
+                name,
+                input_json,
+                ..
+            }) => Kind::ToolUse {
+                id,
+                name,
+                input: serde_json::from_str(input_json).unwrap_or(Value::Null),
+            },
             ContentBlock::ToolResult(ToolResult {
                 tool_use_id,
                 content,
@@ -185,7 +205,7 @@ impl<'a> Block<'a> {
                 ..
             }) => Kind::ToolResult {
                 tool_use_id,
-                content: content.iter().filter_map(Block::from_content).collect(),
+                content: content.iter().filter_map(Block::from_result).collect(),
                 is_error: *is_error,
             },
         };
@@ -206,8 +226,11 @@ enum Source<'a> {
 impl<'a> From<&'a ImageSource> for Source<'a> {
     fn from(source: &'a ImageSource) -> Self {
         match source {
-            ImageSource::Url { url } => Source::Url { url },
-            ImageSource::Base64 { media_type, data } => Source::Base64 { media_type, data },
+            ImageSource::Url(url) => Source::Url { url },
+            ImageSource::Base64(image) => Source::Base64 {
+                media_type: &image.media_type,
+                data: &image.data,
+            },
         }
     }
 }
@@ -216,7 +239,7 @@ impl<'a> From<&'a ImageSource> for Source<'a> {
 struct WireTool<'a> {
     name: &'a str,
     description: &'a str,
-    input_schema: &'a Schema,
+    input_schema: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     cache_control: Option<CacheControl>,
 }
@@ -226,7 +249,7 @@ impl<'a> From<&'a Tool> for WireTool<'a> {
         WireTool {
             name: tool.name.as_ref(),
             description: tool.description.as_ref(),
-            input_schema: &tool.input_schema,
+            input_schema: serde_json::from_str(&tool.input_schema_json).unwrap_or_default(),
             cache_control: None,
         }
     }
