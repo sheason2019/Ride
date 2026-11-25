@@ -11,7 +11,6 @@ crate-type = ["cdylib"]
 
 [dependencies]
 chrono = { workspace = true }
-ride-std-core = { path = "../../ride-std/ride-std-core" }
 wit-bindgen = { version = "0.63", features = ["async-spawn", "futures-stream", "inter-task-wakeup"] }
 schemars = "0.8"
 serde = { version = "1", features = ["derive"] }

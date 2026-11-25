@@ -13,7 +13,6 @@ use crate::ride::std_protocol::types::{
     AgentSelf, ContentBlock, ImageSource, PersonaState, Prompt, Role, ToolDisplayMeta,
     ToolDisplayStyle, ToolSpec,
 };
-use ride_std_core::frame::unwind_chain;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
@@ -25,11 +24,6 @@ wit_bindgen::generate!({
     generate_unused_types: true,
     additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],
 });
-
-ride_std_core::impl_frame_chain!(
-    crate::ride::kernel::ride_network_host::Context,
-    crate::ride::kernel::ride_network_host::emit
-);
 
 pub struct PersonaComponent;
 
@@ -326,31 +320,46 @@ fn persona_spec() -> ToolSpec {
 }
 
 async fn instruction(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
-    let raw = ctx.get_value("frame").unwrap_or_default();
-    let frame: InstructionFrame = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+    let incoming = ctx.get_value("frame").unwrap_or_default();
+    let frame: InstructionFrame =
+        serde_json::from_slice(&incoming).map_err(|err| err.to_string())?;
     if frame.subagent {
         return ctx.next().await;
     }
     let text = persona_of(&frame.agent_id).await.map(|state| state.text);
-    unwind_chain::<InstructionFrame, _>(ctx, |frame| {
-        if let Some(text) = text {
-            frame.sections.push(InstructionSection {
-                id: "persona".into(),
-                priority: 10,
-                content: format!("## 你的自我定义\n{text}"),
-            });
-        }
-    })
-    .await
+    ctx.next().await?;
+    let incoming = ctx
+        .get_value("response")
+        .or_else(|| ctx.get_value("frame"))
+        .ok_or_else(|| "an onion frame carried neither response nor frame".to_string())?;
+    let mut frame: InstructionFrame =
+        serde_json::from_slice(&incoming).map_err(|err| err.to_string())?;
+    if let Some(text) = text {
+        frame.sections.push(InstructionSection {
+            id: "persona".into(),
+            priority: 10,
+            content: format!("## 你的自我定义\n{text}"),
+        });
+    }
+    let wire_bytes = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;
+    ctx.set_value("response", wire_bytes.as_slice());
+    Ok(())
 }
 
 async fn catalog(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
-    unwind_chain::<ToolCatalogFrame, _>(ctx, |frame| {
-        if !frame.subagent && !frame.specs.iter().any(|spec| spec.name == PERSONA_TOOL) {
-            frame.specs.push(persona_spec());
-        }
-    })
-    .await
+    ctx.next().await?;
+    let incoming = ctx
+        .get_value("response")
+        .or_else(|| ctx.get_value("frame"))
+        .ok_or_else(|| "an onion frame carried neither response nor frame".to_string())?;
+    let mut frame: ToolCatalogFrame =
+        serde_json::from_slice(&incoming).map_err(|err| err.to_string())?;
+    if !frame.subagent && !frame.specs.iter().any(|spec| spec.name == PERSONA_TOOL) {
+        frame.specs.push(persona_spec());
+    }
+    let wire_bytes = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;
+    ctx.set_value("response", wire_bytes.as_slice());
+    Ok(())
 }
 
 async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
@@ -406,7 +415,9 @@ async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
             frame.handled = true;
         }
     }
-    ride_std_core::frame::write_response(ctx, &frame)
+    let bytes = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;
+    ctx.set_value("response", bytes.as_slice());
+    Ok(())
 }
 
 async fn http(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {

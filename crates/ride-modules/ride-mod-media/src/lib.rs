@@ -8,7 +8,6 @@ use crate::ride::std_protocol::ext::{
     ToolExecuteFrame,
 };
 use crate::ride::std_protocol::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
-use ride_std_core::frame::unwind_chain;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -21,11 +20,6 @@ wit_bindgen::generate!({
     generate_unused_types: true,
     additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],
 });
-
-ride_std_core::impl_frame_chain!(
-    crate::ride::kernel::ride_network_host::Context,
-    crate::ride::kernel::ride_network_host::emit
-);
 
 pub struct MediaComponent;
 
@@ -120,15 +114,27 @@ fn spec(
 }
 
 async fn config(request: ExtConfigRequest) -> Result<ExtConfigResponse, String> {
-    let chain = crate::ride::kernel::ride_network_host::Context::new();
-    ride_std_core::frame::call_channel("ride-std::core::ext-config", &request, &chain).await
+    use crate::ride::kernel::ride_network_host::{self, Context};
+    let channel = "ride-std::core::ext-config";
+    let frame = serde_json::to_vec(&request).map_err(|err| err.to_string())?;
+    let ctx = Context::new();
+    ctx.set_value("frame", &frame);
+    ride_network_host::emit(channel.to_string(), &ctx).await?;
+    let raw = ctx
+        .get_value("response")
+        .ok_or_else(|| format!("channel `{channel}` wrote no response"))?;
+    serde_json::from_slice(&raw).map_err(|err| err.to_string())
 }
 
 async fn catalog(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
-    unwind_chain::<ToolCatalogFrame, _>(ctx, |frame| {
-        if frame.subagent {
-            return;
-        }
+    ctx.next().await?;
+    let payload = ctx
+        .get_value("response")
+        .or_else(|| ctx.get_value("frame"))
+        .ok_or_else(|| "an onion frame carried neither response nor frame".to_string())?;
+    let mut frame: ToolCatalogFrame =
+        serde_json::from_slice(&payload).map_err(|err| err.to_string())?;
+    if !frame.subagent {
         frame.specs.push(spec(
             "media",
             "media",
@@ -141,14 +147,16 @@ async fn catalog(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
             ATTACH_DESC,
             schemars::schema_for!(AttachInput),
         ));
-    })
-    .await
+    }
+    let out_bytes = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;
+    ctx.set_value("response", out_bytes.as_slice());
+    Ok(())
 }
 
 async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
-    let raw = ctx.get_value("frame").unwrap_or_default();
+    let payload = ctx.get_value("frame").unwrap_or_default();
     let mut frame: ToolExecuteFrame =
-        serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+        serde_json::from_slice(&payload).map_err(|err| err.to_string())?;
     let done = match frame.tool_name.as_str() {
         "media" => {
             let input: MediaInput = serde_json::from_str(&frame.arguments_json)
@@ -175,7 +183,9 @@ async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
             frame.handled = true;
         }
     }
-    ride_std_core::frame::write_response(ctx, &frame)
+    let out_bytes = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;
+    ctx.set_value("response", out_bytes.as_slice());
+    Ok(())
 }
 
 async fn run_media(agent_id: &str, input: MediaInput) -> Result<String, String> {
@@ -273,25 +283,36 @@ async fn run_attach(agent_id: &str, input: AttachInput) -> Result<String, String
 }
 
 async fn instruction(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
-    unwind_chain::<InstructionFrame, _>(ctx, |frame| {
-        if !frame.subagent {
-            frame.sections.push(InstructionSection {
-                id: "media-vision".into(),
-                priority: 15,
-                content: VISION_NOTE.into(),
-            });
-        }
-    })
-    .await
+    ctx.next().await?;
+    let payload = ctx
+        .get_value("response")
+        .or_else(|| ctx.get_value("frame"))
+        .ok_or_else(|| "an onion frame carried neither response nor frame".to_string())?;
+    let mut frame: InstructionFrame =
+        serde_json::from_slice(&payload).map_err(|err| err.to_string())?;
+    if !frame.subagent {
+        frame.sections.push(InstructionSection {
+            id: "media-vision".into(),
+            priority: 15,
+            content: VISION_NOTE.into(),
+        });
+    }
+    let out_bytes = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;
+    ctx.set_value("response", out_bytes.as_slice());
+    Ok(())
 }
 
 async fn validate(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
-    unwind_chain::<ConfigValidateFrame, _>(ctx, |frame| {
-        let extensions: BTreeMap<String, Value> =
-            serde_json::from_str(&frame.extensions_json).unwrap_or_default();
-        let Some(media) = extensions.get("media") else {
-            return;
-        };
+    ctx.next().await?;
+    let payload = ctx
+        .get_value("response")
+        .or_else(|| ctx.get_value("frame"))
+        .ok_or_else(|| "an onion frame carried neither response nor frame".to_string())?;
+    let mut frame: ConfigValidateFrame =
+        serde_json::from_slice(&payload).map_err(|err| err.to_string())?;
+    let extensions: BTreeMap<String, Value> =
+        serde_json::from_str(&frame.extensions_json).unwrap_or_default();
+    if let Some(media) = extensions.get("media") {
         let enabled = media
             .get("enabled")
             .and_then(|v| v.as_bool())
@@ -309,8 +330,10 @@ async fn validate(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resu
         if flow.chars().count() > 64 * 1024 {
             frame.issues.push("a media flow is too long".into());
         }
-    })
-    .await
+    }
+    let out_bytes = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;
+    ctx.set_value("response", out_bytes.as_slice());
+    Ok(())
 }
 
 async fn http(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {

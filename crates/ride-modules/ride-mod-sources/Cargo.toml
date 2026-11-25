@@ -10,7 +10,6 @@ description = "Official optional bundle: external stdio JSON-RPC sources."
 crate-type = ["cdylib"]
 
 [dependencies]
-ride-std-core = { path = "../../ride-std/ride-std-core" }
 wit-bindgen = { version = "0.63", features = ["async-spawn", "futures-stream", "inter-task-wakeup"] }
 async-stream = "0.3"
 chrono = { workspace = true }

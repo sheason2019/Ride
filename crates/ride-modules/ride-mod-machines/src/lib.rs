@@ -14,7 +14,6 @@ use crate::ride::std_protocol::types::{ContentBlock, ToolDisplayMeta, ToolDispla
 use futures::StreamExt;
 use machines::DispatchStream;
 use machines::{Call, Machines};
-use ride_std_core::frame::unwind_chain;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -28,11 +27,6 @@ wit_bindgen::generate!({
     generate_unused_types: true,
     additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],
 });
-
-ride_std_core::impl_frame_chain!(
-    crate::ride::kernel::ride_network_host::Context,
-    crate::ride::kernel::ride_network_host::emit
-);
 
 pub struct MachinesComponent;
 
@@ -48,6 +42,19 @@ static FEEDS: LazyLock<
     >,
 > = LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 const DISPATCH_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Send one machine-dispatch frame out through `egress`. This crate's only
+/// egress shape, so it is spelled once; every call gets a fresh context, never
+/// the inbound chain whose frame it must leave alone.
+async fn send_dispatch(to: Option<&str>, text: &str) {
+    let ctx = Context::new();
+    ctx.set_value("channel", b"dispatch".as_slice());
+    ctx.set_value("frame", text.as_bytes());
+    if let Some(to) = to {
+        ctx.set_value("to", to.as_bytes());
+    }
+    let _ = crate::ride::kernel::ride_network_host::emit("egress".to_string(), &ctx).await;
+}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -87,7 +94,7 @@ impl exports::ride::kernel::ride_module_guest::Guest for MachinesComponent {
         let guard = wit_bindgen::rt::async_support::spawn_local(async move {
             while let Some(message) = rx.recv().await {
                 let text = serde_json::to_string(&message).unwrap_or_default();
-                ride_std_core::frame::emit_via("dispatch", None, &text, &Context::new()).await;
+                send_dispatch(None, &text).await;
             }
         });
         FEEDS
@@ -126,12 +133,12 @@ fn machines_spec() -> ToolSpec {
 async fn catalog(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
     // Let coding add its tools first, then make each addressable by machine.
     ctx.next().await?;
-    let raw = ctx
+    let carried = ctx
         .get_value("response")
         .or_else(|| ctx.get_value("frame"))
         .unwrap_or_default();
     let mut frame: ToolCatalogFrame =
-        serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+        serde_json::from_slice(&carried).map_err(|err| err.to_string())?;
     for spec in &mut frame.specs {
         if let Ok(mut schema) = serde_json::from_str::<Value>(&spec.input_schema_json)
             && let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut)
@@ -143,8 +150,8 @@ async fn catalog(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
     if !frame.specs.iter().any(|spec| spec.name == "machines") {
         frame.specs.push(machines_spec());
     }
-    let bytes = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;
-    ctx.set_value("response", bytes.as_slice());
+    let encoded = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;
+    ctx.set_value("response", encoded.as_slice());
     Ok(())
 }
 
@@ -209,14 +216,21 @@ async fn collect_dispatch(mut stream: DispatchStream, frame: &mut ToolExecuteFra
 }
 
 async fn instruction(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
-    unwind_chain::<InstructionFrame, _>(ctx, |frame| {
-        frame.sections.push(InstructionSection {
-            id: "machines".into(),
-            priority: 20,
-            content: "多机环境下，用 `machines` 查看可用机器；工具参数中的 `machine` 可指定在哪台机器上执行。".into(),
-        });
-    })
-    .await
+    ctx.next().await?;
+    let carried = ctx
+        .get_value("response")
+        .or_else(|| ctx.get_value("frame"))
+        .ok_or_else(|| "an onion frame carried neither response nor frame".to_string())?;
+    let mut frame: InstructionFrame =
+        serde_json::from_slice(&carried).map_err(|err| err.to_string())?;
+    frame.sections.push(InstructionSection {
+        id: "machines".into(),
+        priority: 20,
+        content: "多机环境下，用 `machines` 查看可用机器；工具参数中的 `machine` 可指定在哪台机器上执行。".into(),
+    });
+    let encoded = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;
+    ctx.set_value("response", encoded.as_slice());
+    Ok(())
 }
 
 async fn http(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
@@ -239,28 +253,35 @@ async fn http(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(
 
 async fn prompt_extra(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
     type Extra = std::collections::BTreeMap<String, Value>;
-    unwind_chain::<PromptExtraFrame, _>(ctx, |frame| {
-        let mut extra: Extra = frame
-            .extra_json
-            .as_deref()
-            .and_then(|text| serde_json::from_str(text).ok())
-            .unwrap_or_default();
+    ctx.next().await?;
+    let carried = ctx
+        .get_value("response")
+        .or_else(|| ctx.get_value("frame"))
+        .ok_or_else(|| "an onion frame carried neither response nor frame".to_string())?;
+    let mut frame: PromptExtraFrame =
+        serde_json::from_slice(&carried).map_err(|err| err.to_string())?;
+    let mut extra: Extra = frame
+        .extra_json
+        .as_deref()
+        .and_then(|text| serde_json::from_str(text).ok())
+        .unwrap_or_default();
+    extra
+        .entry("source".into())
+        .or_insert_with(|| Value::String("user".into()));
+    let env = crate::ride::kernel::sys::env();
+    if !env.machine_code.is_empty() {
+        let machine = format!("{}@{}:{}", env.machine_code, env.connect_id, env.cwd);
         extra
-            .entry("source".into())
-            .or_insert_with(|| Value::String("user".into()));
-        let env = crate::ride::kernel::sys::env();
-        if !env.machine_code.is_empty() {
-            let machine = format!("{}@{}:{}", env.machine_code, env.connect_id, env.cwd);
-            extra
-                .entry("machine".into())
-                .or_insert_with(|| Value::String(machine));
-        }
-        extra.entry("time".into()).or_insert_with(|| {
-            Value::String(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
-        });
-        frame.extra_json = serde_json::to_string(&extra).ok();
-    })
-    .await
+            .entry("machine".into())
+            .or_insert_with(|| Value::String(machine));
+    }
+    extra.entry("time".into()).or_insert_with(|| {
+        Value::String(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+    });
+    frame.extra_json = serde_json::to_string(&extra).ok();
+    let encoded = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;
+    ctx.set_value("response", encoded.as_slice());
+    Ok(())
 }
 
 async fn dispatch_frame(
@@ -302,8 +323,7 @@ async fn dispatch_frame(
             let peer = feed_peer;
             while let Some(message) = inbox.recv().await {
                 let line = serde_json::to_string(&message).unwrap_or_default();
-                let chain = crate::ride::kernel::ride_network_host::Context::new();
-                ride_std_core::frame::emit_via("dispatch", Some(&peer), &line, &chain).await;
+                send_dispatch(Some(&peer), &line).await;
             }
         });
         FEEDS
@@ -335,7 +355,7 @@ async fn dispatch_frame(
                 "result": serde_json::to_value(&outcome).unwrap_or_default(),
             });
             let text = serde_json::to_string(&payload).map_err(|err| err.to_string())?;
-            ride_std_core::frame::emit_via("dispatch", None, &text, ctx).await;
+            send_dispatch(None, &text).await;
         }
         return Ok(());
     }

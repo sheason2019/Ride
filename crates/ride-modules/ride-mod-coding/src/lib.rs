@@ -11,7 +11,6 @@ use crate::ride::std_protocol::ext::{CompactionFactsFrame, ToolCatalogFrame, Too
 use crate::ride::std_protocol::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle};
 use crate::tools_contract::ToolEvent;
 use futures::StreamExt;
-use ride_std_core::frame::unwind_chain;
 use serde_json::{Value, json};
 
 wit_bindgen::generate!({
@@ -21,11 +20,6 @@ wit_bindgen::generate!({
     generate_unused_types: true,
     additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],
 });
-
-ride_std_core::impl_frame_chain!(
-    crate::ride::kernel::ride_network_host::Context,
-    crate::ride::kernel::ride_network_host::emit
-);
 
 pub struct CodingComponent;
 
@@ -85,23 +79,30 @@ fn display_for(name: &str) -> ToolDisplayMeta {
 }
 
 async fn catalog(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
-    unwind_chain::<ToolCatalogFrame, _>(ctx, |frame| {
-        for mut spec in tools::tools(
-            frame.vision,
-            frame.cwd.clone().map(std::path::PathBuf::from),
-        )
-        .into_iter()
-        .map(|tool| tool.spec())
-        {
-            // The tool table carries schemas only; presentation is owned here
-            // so no shell has to guess a verb from a tool name.
-            spec.display = Some(display_for(&spec.name));
-            if !frame.specs.iter().any(|held| held.name == spec.name) {
-                frame.specs.push(spec);
-            }
+    ctx.next().await?;
+    let wire = ctx
+        .get_value("response")
+        .or_else(|| ctx.get_value("frame"))
+        .ok_or_else(|| "an onion frame carried neither response nor frame".to_string())?;
+    let mut frame: ToolCatalogFrame =
+        serde_json::from_slice(&wire).map_err(|err| err.to_string())?;
+    for mut spec in tools::tools(
+        frame.vision,
+        frame.cwd.clone().map(std::path::PathBuf::from),
+    )
+    .into_iter()
+    .map(|tool| tool.spec())
+    {
+        // The tool table carries schemas only; presentation is owned here
+        // so no shell has to guess a verb from a tool name.
+        spec.display = Some(display_for(&spec.name));
+        if !frame.specs.iter().any(|held| held.name == spec.name) {
+            frame.specs.push(spec);
         }
-    })
-    .await
+    }
+    let written = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;
+    ctx.set_value("response", written.as_slice());
+    Ok(())
 }
 
 async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
@@ -129,13 +130,17 @@ async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
             ToolEvent::OutputDelta(delta) => {
                 // Streamed output goes to the caller-named sink when one was
                 // given; the terminal content is what this frame carries.
-                if let Some(sink) = &frame.output_sink {
-                    let _ = ride_std_core::frame::emit_event(
-                        sink,
-                        &json!({ "call_id": frame.call_id, "delta": delta }),
-                        ctx,
-                    )
-                    .await;
+                if let Some(sink) = &frame.output_sink
+                    && let Ok(bytes) =
+                        serde_json::to_vec(&json!({ "call_id": frame.call_id, "delta": delta }))
+                {
+                    // A delta belongs on the caller's stream, not on the frame
+                    // this listener is carrying through the onion.
+                    let out = crate::ride::kernel::ride_network_host::Context::new();
+                    out.set_value("frame", &bytes);
+                    out.set_value("callback", b"1".as_slice());
+                    let _ =
+                        crate::ride::kernel::ride_network_host::emit(sink.to_string(), &out).await;
                 }
             }
             ToolEvent::Done(answer) => match answer {
@@ -157,29 +162,36 @@ async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
 }
 
 async fn facts(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
-    unwind_chain::<CompactionFactsFrame, _>(ctx, |frame| {
-        let writes = frame
-            .entries
-            .iter()
-            .flat_map(|prompt| &prompt.content)
-            .filter_map(|block| match block {
-                ContentBlock::ToolCall(call) => Some(call),
-                _ => None,
-            })
-            .filter(|call| matches!(call.name.as_str(), "write" | "edit"))
-            .filter_map(|call| {
-                let input: Value = serde_json::from_str(&call.input_json).unwrap_or_default();
-                input
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
-            .collect::<Vec<_>>();
-        if !writes.is_empty() {
-            frame
-                .facts
-                .push(format!("本次对话修改过文件：{}", writes.join("、")));
-        }
-    })
-    .await
+    ctx.next().await?;
+    let wire = ctx
+        .get_value("response")
+        .or_else(|| ctx.get_value("frame"))
+        .ok_or_else(|| "an onion frame carried neither response nor frame".to_string())?;
+    let mut frame: CompactionFactsFrame =
+        serde_json::from_slice(&wire).map_err(|err| err.to_string())?;
+    let writes = frame
+        .entries
+        .iter()
+        .flat_map(|prompt| &prompt.content)
+        .filter_map(|block| match block {
+            ContentBlock::ToolCall(call) => Some(call),
+            _ => None,
+        })
+        .filter(|call| matches!(call.name.as_str(), "write" | "edit"))
+        .filter_map(|call| {
+            let input: Value = serde_json::from_str(&call.input_json).unwrap_or_default();
+            input
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .collect::<Vec<_>>();
+    if !writes.is_empty() {
+        frame
+            .facts
+            .push(format!("本次对话修改过文件：{}", writes.join("、")));
+    }
+    let written = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;
+    ctx.set_value("response", written.as_slice());
+    Ok(())
 }

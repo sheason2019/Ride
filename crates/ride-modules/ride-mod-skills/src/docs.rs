@@ -1,6 +1,6 @@
 //! What agents read from disk: markdown files under `.agents/`. Moved whole
-//! from `ride-std-core` into this bundle so the core carries no filesystem
-//! vocabulary. Skills are `skills/<name>/SKILL.md` under the directory an
+//! from the old shared core into this bundle, so no shared crate carries
+//! filesystem vocabulary. Skills are `skills/<name>/SKILL.md` under the directory an
 //! agent works in, in each directory above it up to the repository's root,
 //! and then the machine's own. A file opens with YAML frontmatter between two
 //! `---` lines, whose `name` must match its directory and whose `description`

@@ -27,8 +27,15 @@ fn yes() -> bool {
 }
 
 async fn call(request: ExtConfigRequest) -> Result<ExtConfigResponse, String> {
+    let channel = "ride-std::core::ext-config";
+    let wire = serde_json::to_vec(&request).map_err(|err| err.to_string())?;
     let chain = crate::ride::kernel::ride_network_host::Context::new();
-    ride_std_core::frame::call_channel("ride-std::core::ext-config", &request, &chain).await
+    chain.set_value("wire", &wire);
+    crate::ride::kernel::ride_network_host::emit(channel.to_string(), &chain).await?;
+    let answer_bytes = chain
+        .get_value("response")
+        .ok_or_else(|| format!("channel `{channel}` wrote no response"))?;
+    serde_json::from_slice(&answer_bytes).map_err(|err| err.to_string())
 }
 
 pub(crate) async fn load() -> Result<BTreeMap<String, SourceConfig>, String> {

@@ -1,5 +1,5 @@
 //! The server end of machine tool dispatch (`Machines`), and the wire types
-//! that belong to it. These used to live in `ride-std-core`, but no other
+//! that belong to it. These used to live in a shared crate, but no other
 //! module ever read them: a dispatch is this bundle's private protocol.
 
 use std::collections::HashMap;

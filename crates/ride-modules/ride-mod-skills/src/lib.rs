@@ -1,5 +1,5 @@
 //! The skills extension: real project-instruction reading, moved whole out of
-//! `ride-std-core/src/docs.rs` and `ride-std-machine/src/tools/instructions.rs`.
+//! the old shared core's `docs.rs` and `ride-std-machine/src/tools/instructions.rs`.
 //! It contributes the rules to the system prompt, offers the `instructions`
 //! tool with its full schema, and answers only that one tool — every other
 //! call passes down the onion untouched.
@@ -11,7 +11,6 @@ use crate::ride::std_protocol::ext::{
     InstructionFrame, InstructionSection, ToolCatalogFrame, ToolExecuteFrame,
 };
 use crate::ride::std_protocol::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
-use ride_std_core::frame::unwind_chain;
 
 wit_bindgen::generate!({
     path: ["../../ride-kernel/wit", "../../ride-std/wit/protocol.wit", "../../ride-std/wit/wasi/clocks.wit", "wit"],
@@ -20,11 +19,6 @@ wit_bindgen::generate!({
     generate_unused_types: true,
     additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],
 });
-
-ride_std_core::impl_frame_chain!(
-    crate::ride::kernel::ride_network_host::Context,
-    crate::ride::kernel::ride_network_host::emit
-);
 
 pub struct SkillsComponent;
 
@@ -71,7 +65,7 @@ fn instructions_spec() -> ToolSpec {
 }
 
 async fn instruction(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
-    // Read before the unwind: the closure is synchronous.
+    // Read before handing the frame down: this work is synchronous.
     let section = instructions::instructions(None).ok().map(|blocks| {
         let text = blocks
             .into_iter()
@@ -87,21 +81,35 @@ async fn instruction(ctx: &crate::ride::kernel::ride_network_host::Context) -> R
             content: format!("## 本机规则与技能\n{text}"),
         }
     });
-    unwind_chain::<InstructionFrame, _>(ctx, |frame| {
-        if let Some(section) = section {
-            frame.sections.push(section);
-        }
-    })
-    .await
+    ctx.next().await?;
+    let frame_wire = ctx
+        .get_value("response")
+        .or_else(|| ctx.get_value("frame"))
+        .ok_or_else(|| "an onion frame carried neither response nor frame".to_string())?;
+    let mut frame: InstructionFrame =
+        serde_json::from_slice(&frame_wire).map_err(|err| err.to_string())?;
+    if let Some(section) = section {
+        frame.sections.push(section);
+    }
+    let encoded_frame = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;
+    ctx.set_value("response", encoded_frame.as_slice());
+    Ok(())
 }
 
 async fn catalog(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
-    unwind_chain::<ToolCatalogFrame, _>(ctx, |frame| {
-        if !frame.subagent && !frame.specs.iter().any(|spec| spec.name == "instructions") {
-            frame.specs.push(instructions_spec());
-        }
-    })
-    .await
+    ctx.next().await?;
+    let frame_wire = ctx
+        .get_value("response")
+        .or_else(|| ctx.get_value("frame"))
+        .ok_or_else(|| "an onion frame carried neither response nor frame".to_string())?;
+    let mut frame: ToolCatalogFrame =
+        serde_json::from_slice(&frame_wire).map_err(|err| err.to_string())?;
+    if !frame.subagent && !frame.specs.iter().any(|spec| spec.name == "instructions") {
+        frame.specs.push(instructions_spec());
+    }
+    let encoded_frame = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;
+    ctx.set_value("response", encoded_frame.as_slice());
+    Ok(())
 }
 
 async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {

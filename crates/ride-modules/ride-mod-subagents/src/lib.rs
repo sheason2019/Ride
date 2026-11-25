@@ -12,7 +12,6 @@ use crate::ride::std_protocol::ext::{
     ToolCatalogFrame, ToolExecuteFrame,
 };
 use crate::ride::std_protocol::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle};
-use ride_std_core::frame::unwind_chain;
 use serde_json::Value;
 
 wit_bindgen::generate!({
@@ -22,11 +21,6 @@ wit_bindgen::generate!({
     generate_unused_types: true,
     additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],
 });
-
-ride_std_core::impl_frame_chain!(
-    crate::ride::kernel::ride_network_host::Context,
-    crate::ride::kernel::ride_network_host::emit
-);
 
 pub struct SubagentsComponent;
 
@@ -73,13 +67,16 @@ export!(SubagentsComponent);
 
 /// One controlled request/response over `CORE_AGENT_OPS`.
 async fn ops(request: AgentOpsRequest) -> Result<Option<Value>, String> {
-    let chain = crate::ride::kernel::ride_network_host::Context::new();
-    let answer: AgentOpsResponse = ride_std_core::frame::call_channel::<_, AgentOpsResponse>(
-        "ride-std::core::agent-ops",
-        &request,
-        &chain,
-    )
-    .await?;
+    let channel = "ride-std::core::agent-ops";
+    let frame = serde_json::to_vec(&request).map_err(|err| err.to_string())?;
+    let ctx = crate::ride::kernel::ride_network_host::Context::new();
+    ctx.set_value("frame", &frame);
+    crate::ride::kernel::ride_network_host::emit(channel.to_string(), &ctx).await?;
+    let onion_wire = ctx
+        .get_value("response")
+        .ok_or_else(|| format!("channel `{channel}` wrote no response"))?;
+    let answer: AgentOpsResponse =
+        serde_json::from_slice(&onion_wire).map_err(|err| err.to_string())?;
     match answer.value_json {
         Some(text) => Ok(Some(
             serde_json::from_str(&text).map_err(|err| err.to_string())?,
@@ -95,26 +92,40 @@ async fn profile(agent_id: &str) -> Result<Value, String> {
 }
 
 async fn instruction(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
-    unwind_chain::<InstructionFrame, _>(ctx, |frame| {
-        frame.sections.push(InstructionSection {
-            id: "subagents".into(),
-            priority: 20,
-            content: "你可以用 `sub_agent` 把任务交给独立上下文的子 agent，用 `sub_agents` 查看它们。子 agent 用 `report` 向你汇报。".into(),
-        });
-    })
-    .await
+    ctx.next().await?;
+    let onion_wire = ctx
+        .get_value("response")
+        .or_else(|| ctx.get_value("frame"))
+        .ok_or_else(|| "an onion frame carried neither response nor frame".to_string())?;
+    let mut frame: InstructionFrame =
+        serde_json::from_slice(&onion_wire).map_err(|err| err.to_string())?;
+    frame.sections.push(InstructionSection {
+        id: "subagents".into(),
+        priority: 20,
+        content: "你可以用 `sub_agent` 把任务交给独立上下文的子 agent，用 `sub_agents` 查看它们。子 agent 用 `report` 向你汇报。".into(),
+    });
+    let out_wire = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;
+    ctx.set_value("response", out_wire.as_slice());
+    Ok(())
 }
 
 async fn catalog(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
-    unwind_chain::<ToolCatalogFrame, _>(ctx, |frame| {
-        frame.specs.push(sub_agent::spec());
-        frame.specs.push(sub_agents::spec());
-        frame.specs.push(audit::spec());
-        if frame.subagent {
-            frame.specs.push(report::spec());
-        }
-    })
-    .await
+    ctx.next().await?;
+    let onion_wire = ctx
+        .get_value("response")
+        .or_else(|| ctx.get_value("frame"))
+        .ok_or_else(|| "an onion frame carried neither response nor frame".to_string())?;
+    let mut frame: ToolCatalogFrame =
+        serde_json::from_slice(&onion_wire).map_err(|err| err.to_string())?;
+    frame.specs.push(sub_agent::spec());
+    frame.specs.push(sub_agents::spec());
+    frame.specs.push(audit::spec());
+    if frame.subagent {
+        frame.specs.push(report::spec());
+    }
+    let out_wire = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;
+    ctx.set_value("response", out_wire.as_slice());
+    Ok(())
 }
 
 async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
@@ -164,25 +175,32 @@ async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
 }
 
 async fn facts(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
-    unwind_chain::<CompactionFactsFrame, _>(ctx, |frame| {
-        let agents = frame
-            .entries
-            .iter()
-            .flat_map(|prompt| {
-                prompt.content.iter().filter_map(|block| match block {
-                    ContentBlock::ToolCall(call) => Some(call),
-                    _ => None,
-                })
+    ctx.next().await?;
+    let onion_wire = ctx
+        .get_value("response")
+        .or_else(|| ctx.get_value("frame"))
+        .ok_or_else(|| "an onion frame carried neither response nor frame".to_string())?;
+    let mut frame: CompactionFactsFrame =
+        serde_json::from_slice(&onion_wire).map_err(|err| err.to_string())?;
+    let agents = frame
+        .entries
+        .iter()
+        .flat_map(|prompt| {
+            prompt.content.iter().filter_map(|block| match block {
+                ContentBlock::ToolCall(call) => Some(call),
+                _ => None,
             })
-            .filter(|call| call.name == "sub_agent" || call.name == "report")
-            .count();
-        if agents > 0 {
-            frame
-                .facts
-                .push(format!("本次对话委派了 {agents} 次子 agent 任务。"));
-        }
-    })
-    .await
+        })
+        .filter(|call| call.name == "sub_agent" || call.name == "report")
+        .count();
+    if agents > 0 {
+        frame
+            .facts
+            .push(format!("本次对话委派了 {agents} 次子 agent 任务。"));
+    }
+    let out_wire = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;
+    ctx.set_value("response", out_wire.as_slice());
+    Ok(())
 }
 
 /// The callback from `WatchSubAgentFinish`: turn it into a report line to the
