@@ -1,11 +1,7 @@
-//! The guest-local task pump, timers, and the process spawn the tools run
-//! on. The queue, the drain loop, the shapes of a wait, and the runtime a
-//! guest exposes are [`ride_std_core`]'s; what this module adds is its clock —
-//! the WIT-backed time and process calls, which are its own bindings.
+//! The WIT-backed process spawn the tools run on, and the host identity this
+//! module reads once at init.
 
 use crate::ride::kernel::process;
-
-ride_std_core::impl_guest_rt!(crate::wasi::clocks::monotonic_clock::wait_for);
 
 /// Spawns `req` on the host and streams its output as it happens.
 pub async fn spawn_process(

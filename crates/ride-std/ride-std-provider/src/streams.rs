@@ -74,10 +74,6 @@ static CANCELS: LazyLock<Mutex<HashMap<String, Arc<CancelFlag>>>> =
 
 /// The one entry point: every channel in this bundle's `listens`.
 pub(crate) async fn handle(channel: &str, ctx: &Context) -> Result<(), String> {
-    // A listener is the first thing a fresh instance runs, and it may be the
-    // only export that runs before a turn is served: the pump starts here too,
-    // so no stream depends on `init` having been called first.
-    crate::rt::ensure_pump_started();
     match channel {
         STREAM_CHANNEL => stream(ctx).await,
         CANCEL_CHANNEL => cancel(ctx),

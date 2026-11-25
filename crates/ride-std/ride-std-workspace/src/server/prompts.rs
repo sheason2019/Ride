@@ -241,7 +241,7 @@ async fn take_in(
 ///
 /// 冷 agent 不为订阅而打开：这里只走已打开的。
 pub(crate) fn serve_inboxes(workspace: Arc<Ride>) {
-    crate::platform::rt::spawn(async move {
+    drop(wit_bindgen::rt::async_support::spawn_local(async move {
         let mut watching: HashMap<String, loro::Subscription> = HashMap::new();
         let mut changes = workspace.changes.subscribe();
         watch_open(&workspace, &mut watching).await;
@@ -252,7 +252,7 @@ pub(crate) fn serve_inboxes(workspace: Arc<Ride>) {
                 Err(_) => return,
             }
         }
-    });
+    }));
 }
 
 /// Subscribes every opened agent that is not watched yet.
@@ -283,13 +283,13 @@ async fn watch_open(workspace: &Arc<Ride>, watching: &mut HashMap<String, loro::
         });
         watching.insert(id.clone(), subscription);
         let workspace = workspace.clone();
-        crate::platform::rt::spawn(async move {
+        drop(wit_bindgen::rt::async_support::spawn_local(async move {
             while woken.recv().await.is_some() {
                 if let Ok(found) = workspace.agent(&id).await {
                     consume_inbox(&workspace, &id, &found).await;
                 }
             }
-        });
+        }));
     }
 }
 

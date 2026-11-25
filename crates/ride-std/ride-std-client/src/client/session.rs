@@ -77,7 +77,7 @@ impl Session {
     pub(crate) fn new(base_url: impl Into<String>) -> Self {
         let rpc = Arc::new(RpcPending::default());
         let pending = rpc.clone();
-        crate::platform::rt::spawn(async move {
+        drop(wit_bindgen::rt::async_support::spawn_local(async move {
             use ride_std_conversation::wire::{RPC_CHANNEL, RpcResponse};
             let mut answers = crate::network::read(RPC_CHANNEL);
             // The link coming back is what un-refuses this session: a refusal
@@ -144,7 +144,7 @@ impl Session {
                     }
                 }
             }
-        });
+        }));
         Self {
             base_url: base_url.into().trim_end_matches('/').to_string(),
             egress: Mutex::new(None),
@@ -201,7 +201,12 @@ impl Session {
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(request.id.clone(), tx);
             if crate::network::emit(RPC_CHANNEL, None, frame.clone()).await {
-                break crate::platform::rt::timeout(RPC_TIMEOUT, rx).await;
+                let rx = std::pin::pin!(rx);
+                let timer = std::pin::pin!(crate::platform::rt::sleep(RPC_TIMEOUT));
+                break match futures::future::select(rx, timer).await {
+                    futures::future::Either::Left((reply, _)) => Some(reply),
+                    futures::future::Either::Right(_) => None,
+                };
             }
             // The ask went nowhere. Take the waiter back before hearing
             // whether the door is shut for good, then let the link that is
@@ -237,9 +242,9 @@ impl Session {
             .unwrap_or_else(|e| e.into_inner())
             .remove(&request.id);
         let resp = match answered {
-            Ok(Ok(resp)) => resp,
-            Ok(Err(_)) => return Err(ApiError::Other("rpc response cancelled".into())),
-            Err(()) => return Err(ApiError::Other("rpc timed out".into())),
+            Some(Ok(resp)) => resp,
+            Some(Err(_)) => return Err(ApiError::Other("rpc response cancelled".into())),
+            None => return Err(ApiError::Other("rpc timed out".into())),
         };
         let bytes = decode_bytes(&resp.body).map_err(|err| ApiError::Other(err.to_string()))?;
         Ok((resp.status, bytes))

@@ -33,8 +33,6 @@ ride_std_core::impl_frame_chain!(
     crate::ride::kernel::ride_network_host::emit
 );
 
-ride_std_core::impl_guest_rt_with_tasks!(crate::wasi::clocks::monotonic_clock::wait_for);
-
 pub struct SourcesComponent;
 
 const SOURCES_TOOL: &str = "sources";
@@ -63,7 +61,6 @@ impl exports::ride::kernel::ride_network_guest::Guest for SourcesComponent {
 
 impl exports::ride::kernel::ride_module_guest::Guest for SourcesComponent {
     async fn init() -> Result<(), String> {
-        ensure_pump_started();
         let env = crate::ride::kernel::sys::env().await;
         ride_std_core::identity::set_host_env(
             env.machine_code,

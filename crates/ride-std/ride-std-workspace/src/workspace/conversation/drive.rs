@@ -44,9 +44,9 @@ pub(crate) fn spawn_drive(
         }
         s.set_run(Some(run_id.clone()));
     }
-    crate::platform::rt::spawn(async move {
+    drop(wit_bindgen::rt::async_support::spawn_local(async move {
         drive(session, configure, events, agent_id, run_id).await;
-    });
+    }));
 }
 
 pub(crate) async fn drive(

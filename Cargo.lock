@@ -3978,7 +3978,6 @@ dependencies = [
  "futures",
  "serde",
  "serde_json",
- "tokio",
  "uuid",
 ]
 

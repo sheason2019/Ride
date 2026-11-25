@@ -138,7 +138,7 @@ impl AiProvider {
             }
         };
         let opened = stream_id.clone();
-        crate::platform::rt::spawn(async move {
+        drop(wit_bindgen::rt::async_support::spawn_local(async move {
             let ctx = Context::new();
             ctx.set_value(FRAME, frame.as_slice());
             // The emit returns when the provider's stream handler does —
@@ -159,7 +159,7 @@ impl AiProvider {
                     "the provider stream ended without its goodbye".to_string()
                 ));
             }
-        });
+        }));
         Box::pin(async_stream::try_stream! {
             let _cancel = CancelOnDrop(stream_id, done);
             while let Some(item) = rx.recv().await {
@@ -213,11 +213,11 @@ impl Drop for CancelOnDrop {
         let Ok(frame) = serde_json::to_vec(&request) else {
             return;
         };
-        crate::platform::rt::spawn(async move {
+        drop(wit_bindgen::rt::async_support::spawn_local(async move {
             let ctx = Context::new();
             ctx.set_value(FRAME, frame.as_slice());
             let _ = ride_network_host::emit(CANCEL_CHANNEL.to_string(), &ctx).await;
-        });
+        }));
     }
 }
 

@@ -13,14 +13,13 @@ const MODULE_NAME: &str = "ride-std-workspace";
 impl crate::exports::ride::kernel::ride_module_guest::Guest for crate::WorkspaceComponent {
     /// Rebuild what this instance serves before the table moves. The daemon
     /// reopens its workspace from disk (the host paths it persisted at first
-    /// open); a client only starts its pump — its tables refill when
-    /// subscribers ask again. An `Err` keeps the old instance mounted: this
-    /// is the swap's probe.
+    /// open); a client has no workspace to reopen, so it only refreshes its
+    /// host identity — its tables refill when subscribers ask again. An `Err`
+    /// keeps the old instance mounted: this is the swap's probe.
     async fn init() -> Result<(), String> {
         if std::env::var_os("RIDE_LIFE_LOG").is_some() {
             eprintln!("life: init begin {MODULE_NAME}");
         }
-        crate::platform::rt::ensure_pump_started();
         crate::platform::rt::refresh_host_env().await;
         // The kernel injected the home and sandbox paths into this instance's
         // environment; the config the disk holds is the health probe — a new

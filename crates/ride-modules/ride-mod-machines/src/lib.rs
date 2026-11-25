@@ -4,7 +4,6 @@
 
 mod dispatch;
 mod machines;
-mod rt;
 
 use crate::ride::kernel::ride_network_host::Context;
 use crate::ride::std_protocol::ext::{
@@ -45,9 +44,11 @@ static MACHINES: LazyLock<Machines> = LazyLock::new(Machines::default);
 /// unregisters this Machine before any call can be dispatched to it.
 static OWN: LazyLock<std::sync::Mutex<Option<machines::Attachment>>> =
     LazyLock::new(|| std::sync::Mutex::new(None));
-/// Feeds of live links, aborted when their link goes away or at teardown.
+/// Feeds of live links, cancelled when their link goes away or at teardown.
 static FEEDS: LazyLock<
-    std::sync::Mutex<std::collections::HashMap<String, ride_std_core::rt::AbortGuard>>,
+    std::sync::Mutex<
+        std::collections::HashMap<String, wit_bindgen::rt::async_support::JoinHandle<()>>,
+    >,
 > = LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 const DISPATCH_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -60,7 +61,6 @@ impl exports::ride::kernel::ride_network_guest::Guest for MachinesComponent {
         channel: String,
         ctx: &crate::ride::kernel::ride_network_host::Context,
     ) -> Result<(), String> {
-        rt::ensure_pump_started();
         match channel.as_str() {
             EXT_TOOL_CATALOG => catalog(ctx).await,
             EXT_TOOL_EXECUTE => execute(ctx).await,
@@ -76,7 +76,6 @@ impl exports::ride::kernel::ride_network_guest::Guest for MachinesComponent {
 
 impl exports::ride::kernel::ride_module_guest::Guest for MachinesComponent {
     async fn init() -> Result<(), String> {
-        rt::ensure_pump_started();
         let env = crate::ride::kernel::sys::env().await;
         ride_std_core::identity::set_host_env(
             env.machine_code.clone(),
@@ -95,7 +94,7 @@ impl exports::ride::kernel::ride_module_guest::Guest for MachinesComponent {
         );
         *OWN.lock().unwrap_or_else(|e| e.into_inner()) = Some(attachment);
         // Drain the own feed: frames addressed to a peer leave on `egress`.
-        let guard = ride_std_core::rt::spawn_abortable(async move {
+        let guard = wit_bindgen::rt::async_support::spawn_local(async move {
             while let Some(message) = rx.recv().await {
                 let text = serde_json::to_string(&message).unwrap_or_default();
                 ride_std_core::frame::emit_via("dispatch", None, &text, &Context::new()).await;
@@ -108,8 +107,8 @@ impl exports::ride::kernel::ride_module_guest::Guest for MachinesComponent {
         Ok(())
     }
     async fn teardown() -> Result<(), String> {
-        for (_, guard) in FEEDS.lock().unwrap_or_else(|e| e.into_inner()).drain() {
-            guard.abort();
+        for (_, mut guard) in FEEDS.lock().unwrap_or_else(|e| e.into_inner()).drain() {
+            guard.cancel();
         }
         OWN.lock().unwrap_or_else(|e| e.into_inner()).take();
         Ok(())
@@ -288,7 +287,7 @@ async fn dispatch_frame(
     let raw = ctx.get_value("frame").unwrap_or_default();
     let text = String::from_utf8_lossy(&raw).into_owned();
     // A fresh peer opens the feed with a form-encoded identity line, not
-    // JSON. Register it and pump its dispatch messages out through `egress`
+    // JSON. Register it and send its dispatch messages out through `egress`
     // addressed to that peer, so a remote machine can actually receive work.
     if text.contains('=') && text.contains('&') && !text.trim_start().starts_with('{') {
         let mut fields = std::collections::HashMap::new();
@@ -310,12 +309,12 @@ async fn dispatch_frame(
             fields.get("os").map(String::as_str).unwrap_or(""),
             fields.get("arch").map(String::as_str).unwrap_or(""),
         );
-        // Keep the attachment alive with the pump, then send what the local
-        // registry hands us back to exactly this peer.
-        let pump_peer = peer.clone();
-        let guard = ride_std_core::rt::spawn_abortable(async move {
+        // Keep the attachment alive with its feed task, then send what the
+        // local registry hands us back to exactly this peer.
+        let feed_peer = peer.clone();
+        let guard = wit_bindgen::rt::async_support::spawn_local(async move {
             let _attachment = attachment;
-            let peer = pump_peer;
+            let peer = feed_peer;
             while let Some(message) = inbox.recv().await {
                 let line = serde_json::to_string(&message).unwrap_or_default();
                 let chain = crate::ride::kernel::ride_network_host::Context::new();
@@ -377,15 +376,15 @@ async fn dispatch_frame(
     Ok(())
 }
 
-/// A dropped link: stop its feed pump and forget its machine and owed calls.
+/// A dropped link: stop its feed task and forget its machine and owed calls.
 async fn link_gone(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
     let peer = String::from_utf8(ctx.get_value("peer").unwrap_or_default()).unwrap_or_default();
-    if let Some(guard) = FEEDS
+    if let Some(mut guard) = FEEDS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(&peer)
     {
-        guard.abort();
+        guard.cancel();
     }
     MACHINES.detach(&peer);
     Ok(())

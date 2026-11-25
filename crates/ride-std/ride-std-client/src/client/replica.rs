@@ -460,11 +460,11 @@ impl Prompts {
     fn keep_update(&self, agent_id: &str) {
         let writer = self.disk.get_or_init(|| {
             let (writer, inbox) = tokio::sync::mpsc::unbounded_channel();
-            crate::platform::rt::spawn(keep_updates(
+            drop(wit_bindgen::rt::async_support::spawn_local(keep_updates(
                 self.cache.clone(),
                 Arc::clone(&self.replicas),
                 inbox,
-            ));
+            )));
             writer
         });
         let _ = writer.send(agent_id.to_string());

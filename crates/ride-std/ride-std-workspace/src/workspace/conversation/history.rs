@@ -10,7 +10,7 @@
 //! clone and awaiting `persisted` waits on the same writer, and the watch and
 //! its task stop when the last clone goes away.
 
-use crate::platform::rt::{sleep, spawn};
+use crate::platform::rt::sleep;
 use chrono::{DateTime, Utc};
 use ride_std_conversation::Conversation;
 use ride_std_conversation::error::RideError;
@@ -151,7 +151,7 @@ impl History {
                 PersistMsg::Immediate
             });
         }));
-        spawn(async move {
+        drop(wit_bindgen::rt::async_support::spawn_local(async move {
             let mut dirty = false;
             let mut written: Option<Instant> = None;
             let mut immediate: Option<Instant> = None;
@@ -224,7 +224,7 @@ impl History {
                     let _ = done.send(());
                 }
             }
-        });
+        }));
         Persister { _watch: watch, tx }
     }
 

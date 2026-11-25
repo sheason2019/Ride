@@ -24,9 +24,6 @@ use ride_std_core::frame::{call, emit_slice as emit_slice_via};
 /// (nesting an executor inside an async context is the coop-budget freeze we
 /// fixed in the TUI).
 pub async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String> {
-    // A slice may be the first thing that needs the pump — start it here so
-    // no slice depends on another having run first.
-    crate::platform::rt::ensure_pump_started();
     let request = ctx.get_value("frame").unwrap_or_default();
     let outcome = match channel {
         // Increments of a dispatched call's output, from the machine module:

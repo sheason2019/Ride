@@ -206,11 +206,11 @@ pub fn sse_stream(req: HttpSseRequest) -> BoxStream<'static, Result<String, Stri
         let (mut request, transmitted) =
             Request::new(fields, Some(body_rx), trailers_rx, Some(options));
         configure(&mut request, &req.url, "POST")?;
-        crate::rt::spawn(async move {
+        drop(wit_bindgen::rt::async_support::spawn_local(async move {
             let _ = body_tx.write_all(body).await;
             drop(body_tx);
             let _ = trailers_tx.write(Ok(None)).await;
-        });
+        }));
         let response = client::send(request).await.map_err(error)?;
         let status = response.get_status_code();
         let (res_tx, res_rx) = crate::wit_future::new::<Result<(), ErrorCode>>(|| Ok(()));

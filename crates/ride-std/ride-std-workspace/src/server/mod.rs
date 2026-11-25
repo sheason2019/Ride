@@ -514,7 +514,9 @@ pub(crate) async fn take_frame(channel: &str, peer: &str, text: String) {
     }
     if channel == crate::platform::wire::RPC_CHANNEL {
         let peer = peer.to_string();
-        crate::platform::rt::spawn(async move { answer_rpc(peer, text).await });
+        drop(wit_bindgen::rt::async_support::spawn_local(async move {
+            answer_rpc(peer, text).await
+        }));
         return;
     }
     // A frame carrying a `type` is a write for the stream already serving this
@@ -642,14 +644,14 @@ impl PeerStream {
         drop(streams);
         // An aborted serve resolves as cancelled and drops: the stream it
         // held — an attachment, the calls hanging on it — ends with it.
-        crate::platform::rt::spawn({
+        drop(wit_bindgen::rt::async_support::spawn_local({
             let held = Arc::clone(&held);
             async move {
                 let _ =
                     futures::future::Abortable::new(held.serve(subscribe, incoming), registration)
                         .await;
             }
-        });
+        }));
     }
 
     /// Serve `subscribe` to its end, writing each frame to this peer. A frame

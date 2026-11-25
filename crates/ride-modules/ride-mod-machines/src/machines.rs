@@ -289,10 +289,14 @@ fn relay(
                 yield DispatchFrame::Error(format!("dispatch timed out after {}ms", budget.as_millis()));
                 return;
             }
-            match crate::rt::timeout(remaining, frames.recv()).await {
-                Ok(Some(frame)) => yield frame,
-                Ok(None) => return,
-                Err(()) => {
+            let next = std::pin::pin!(frames.recv());
+            let timer = std::pin::pin!(crate::wasi::clocks::monotonic_clock::wait_for(
+                u64::try_from(remaining.as_nanos()).unwrap_or(u64::MAX)
+            ));
+            match futures::future::select(next, timer).await {
+                futures::future::Either::Left((Some(frame), _)) => yield frame,
+                futures::future::Either::Left((None, _)) => return,
+                futures::future::Either::Right(_) => {
                     yield DispatchFrame::Error(format!("dispatch timed out after {}ms", budget.as_millis()));
                     return;
                 }

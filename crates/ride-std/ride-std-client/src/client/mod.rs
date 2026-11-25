@@ -148,7 +148,6 @@ pub fn config_issues(raw_config: String) -> Result<Vec<String>, ClientError> {
 }
 
 pub async fn init(mode: InitMode, url: Option<String>) -> Result<String, ClientError> {
-    crate::platform::rt::ensure_pump_started();
     crate::platform::rt::refresh_host_env().await;
     // All three modes open the same client: the URL is the only difference,
     // and a connect with no URL falls back to this machine's daemon port.
@@ -206,7 +205,6 @@ pub async fn import_bundle_bytes(bytes: Vec<u8>) -> Result<ImportSummary, Client
 }
 
 pub fn watch() -> Result<wit_bindgen::StreamReader<Result<WatchEvent, ClientError>>, ClientError> {
-    crate::platform::rt::ensure_pump_started();
     let client = current_client()?;
     let (mut writer, reader) = wit_stream::new::<Result<WatchEvent, ClientError>>();
     let mut agents = client.agent_list();
@@ -215,7 +213,7 @@ pub fn watch() -> Result<wit_bindgen::StreamReader<Result<WatchEvent, ClientErro
     let mut history = client.history();
     let mut screens = client.take_screens();
 
-    crate::platform::rt::spawn(async move {
+    drop(wit_bindgen::rt::async_support::spawn_local(async move {
         let init_agents = agents.borrow_and_update().clone();
         if let Some(list) = init_agents
             && write_agents(&mut writer, &list).await.is_err()
@@ -307,7 +305,7 @@ pub fn watch() -> Result<wit_bindgen::StreamReader<Result<WatchEvent, ClientErro
                 else => break,
             }
         }
-    });
+    }));
     Ok(reader)
 }
 
@@ -371,7 +369,6 @@ pub fn watch_row(
     agent_id: String,
     index: u64,
 ) -> Result<wit_bindgen::StreamReader<bool>, ClientError> {
-    crate::platform::rt::ensure_pump_started();
     let client = current_client()?;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
     let tx_row = tx.clone();
@@ -382,7 +379,7 @@ pub fn watch_row(
         });
     let mut history = client.history();
     let (mut writer, reader) = wit_stream::new::<bool>();
-    crate::platform::rt::spawn(async move {
+    drop(wit_bindgen::rt::async_support::spawn_local(async move {
         let _watched = watched;
         if writer.write_one(true).await.is_some() {
             return;
@@ -402,7 +399,7 @@ pub fn watch_row(
                 }
             }
         }
-    });
+    }));
     Ok(reader)
 }
 

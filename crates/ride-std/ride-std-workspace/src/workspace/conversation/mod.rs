@@ -554,7 +554,7 @@ fn wanted(
         let history = history.clone();
         let live = live.clone();
         let cancel = cancel.clone();
-        crate::platform::rt::spawn(async move {
+        drop(wit_bindgen::rt::async_support::spawn_local(async move {
             let Some(state) = history.state() else {
                 return;
             };
@@ -597,7 +597,7 @@ fn wanted(
                 }
                 _ => {}
             }
-        });
+        }));
     })
 }
 
@@ -807,7 +807,7 @@ fn resume(
     let history = history.clone();
     let events = events.clone();
     let cancel = cancel.clone();
-    crate::platform::rt::spawn(async move {
+    drop(wit_bindgen::rt::async_support::spawn_local(async move {
         crate::platform::rt::sleep(std::time::Duration::from_millis(recovery_delay_ms())).await;
         if cancel.load(std::sync::atomic::Ordering::Acquire)
             || matches!(history.state(), Some(Status::Interrupted))
@@ -837,5 +837,5 @@ fn resume(
             events.clone(),
             configure.id.clone(),
         );
-    });
+    }));
 }

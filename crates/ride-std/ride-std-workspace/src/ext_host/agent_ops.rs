@@ -408,7 +408,7 @@ async fn post_and_watch(
         }) => {
             let agent = workspace.agent(&agent_id).await.map_err(fail)?;
             let updates = agent.watch().await.map_err(fail)?;
-            crate::platform::rt::spawn(async move {
+            drop(wit_bindgen::rt::async_support::spawn_local(async move {
                 // Keep the runtime alive for the whole wait: dropping it here
                 // would unload the very agent whose ending we are watching.
                 let ended = wait_for_item(updates, &item_id).await;
@@ -439,7 +439,7 @@ async fn post_and_watch(
                     &Context::new(),
                 )
                 .await;
-            });
+            }));
             Ok(None)
         }
         _ => unreachable!("post_and_watch only handles post and watch"),

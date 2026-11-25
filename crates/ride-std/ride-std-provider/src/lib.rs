@@ -18,12 +18,11 @@
 //!   pass-through that writes the request back as the response the
 //!   interceptors wrap.
 //!
-//! `init` starts the guest task pump; `teardown` cancels every stream still
-//! in flight.
+//! `init` has nothing to rebuild; `teardown` cancels every stream still in
+//! flight.
 
 mod http;
 mod protocol;
-pub(crate) mod rt;
 mod streams;
 mod types_ext;
 
@@ -59,10 +58,7 @@ impl exports::ride::kernel::ride_network_guest::Guest for ProviderComponent {
 impl exports::ride::kernel::ride_module_guest::Guest for ProviderComponent {
     async fn init() -> Result<(), String> {
         // Nothing to rebuild: streams are in flight only while their handler
-        // runs, and every static is born empty with the instance. The pump is
-        // what has to start here — a task spawned now is polled for as long as
-        // the component lives, which a spawn inside a turn is not.
-        crate::rt::ensure_pump_started();
+        // runs, and every static is born empty with the instance.
         Ok(())
     }
 

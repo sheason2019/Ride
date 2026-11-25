@@ -2,19 +2,20 @@
 //! It runs each configured source as a host process, handshakes JSON-RPC on
 //! its stdin, delivers `inbox/submit` into subscribed agents through the
 //! core's controlled agent-ops API, and writes their settled answers back.
-//! Timers and tasks come from the shared guest runtime, not a host shim.
+//! Timers come from this component's WASI clock and tasks from its own task set.
 
 use crate::config::SourceConfig;
 use crate::ride::kernel::process::{self, ProcessEvent, SpawnRequest};
 use crate::ride::std_protocol::ext::{AgentOpsRequest, PostToAgentOp, WatchSubAgentOp};
 use crate::ride::std_protocol::types::ContentBlock;
 use futures::{FutureExt, StreamExt, future::BoxFuture, stream::BoxStream};
-use ride_std_core::rt::{AbortGuard, spawn_abortable};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::future::Future;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
+use wit_bindgen::rt::async_support::{JoinHandle, spawn_local};
 
 pub(crate) const REPLY_CHANNEL: &str = "ride-mod-sources::reply-ready";
 
@@ -28,13 +29,35 @@ const DEDUP: usize = 2048;
 const REPLY_BUFFER: usize = 64;
 const MAX_LINE: usize = 16 * 1024 * 1024;
 
+/// Wait on this component's monotonic clock, without yielding for a zero wait.
+async fn sleep(dur: Duration) {
+    let nanos = u64::try_from(dur.as_nanos()).unwrap_or(u64::MAX);
+    if nanos == 0 {
+        return;
+    }
+    crate::wasi::clocks::monotonic_clock::wait_for(nanos).await;
+}
+
+/// `fut`, or `None` when `dur` passes first.
+async fn wait_within<F: Future>(dur: Duration, fut: F) -> Option<F::Output> {
+    let fut = std::pin::pin!(fut);
+    let timer = std::pin::pin!(sleep(dur));
+    match futures::future::select(fut, timer).await {
+        futures::future::Either::Left((value, _)) => Some(value),
+        futures::future::Either::Right(_) => None,
+    }
+}
+
 /// Source name -> the stdin writer for its process. The reply callback uses it
 /// to write `inbox/reply` back once a delivered turn settles.
 static REPLIES: LazyLock<Mutex<HashMap<String, mpsc::Sender<String>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// One source's config fingerprint and the task supervising it.
+type Supervised = (String, JoinHandle<()>);
+
 /// Source name -> its supervisor task and the config fingerprint it runs.
-static RUNNING: LazyLock<Mutex<HashMap<String, (String, AbortGuard)>>> =
+static RUNNING: LazyLock<Mutex<HashMap<String, Supervised>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// item id -> exactly which source and sender this reply belongs to. Without
@@ -65,12 +88,12 @@ pub(crate) fn reconcile(sources: BTreeMap<String, SourceConfig>) {
             .collect()
     };
     for id in stale {
-        if let Some((_, guard)) = RUNNING
+        if let Some((_, mut guard)) = RUNNING
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&id)
         {
-            guard.abort();
+            guard.cancel();
         }
         REPLIES
             .lock()
@@ -88,7 +111,7 @@ pub(crate) fn reconcile(sources: BTreeMap<String, SourceConfig>) {
         let Some(source) = sources.get(&name).cloned() else {
             continue;
         };
-        let guard = spawn_abortable(supervise(name.clone(), source));
+        let guard = spawn_local(supervise(name.clone(), source));
         RUNNING
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -97,8 +120,8 @@ pub(crate) fn reconcile(sources: BTreeMap<String, SourceConfig>) {
 }
 
 pub(crate) fn stop_all() {
-    for (_, (_, guard)) in RUNNING.lock().unwrap_or_else(|e| e.into_inner()).drain() {
-        guard.abort();
+    for (_, (_, mut guard)) in RUNNING.lock().unwrap_or_else(|e| e.into_inner()).drain() {
+        guard.cancel();
     }
     REPLIES.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
@@ -111,9 +134,9 @@ async fn supervise(name: String, source: SourceConfig) {
     let mut backoff = Backoff::default();
     loop {
         let began = Instant::now();
-        let started = crate::timeout(CONNECT_TIMEOUT, start(&name, &source)).await;
+        let started = wait_within(CONNECT_TIMEOUT, start(&name, &source)).await;
         match started {
-            Ok(Ok(closed)) => {
+            Some(Ok(closed)) => {
                 closed.await;
                 if began.elapsed() >= STABLE {
                     backoff.reset();
@@ -121,11 +144,11 @@ async fn supervise(name: String, source: SourceConfig) {
                     backoff.bump();
                 }
             }
-            Ok(Err(err)) => {
+            Some(Err(err)) => {
                 eprintln!("source `{name}`: {err}");
                 backoff.bump();
             }
-            Err(()) => {
+            None => {
                 eprintln!(
                     "source `{name}`: no answer within {}s",
                     CONNECT_TIMEOUT.as_secs()
@@ -133,7 +156,7 @@ async fn supervise(name: String, source: SourceConfig) {
                 backoff.bump();
             }
         }
-        crate::sleep(backoff.next()).await;
+        sleep(backoff.next()).await;
     }
 }
 
@@ -144,7 +167,7 @@ async fn start(name: &str, source: &SourceConfig) -> Result<BoxFuture<'static, (
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(name.to_string(), replies.clone());
-    wit_bindgen::rt::async_support::spawn_local(async move {
+    spawn_local(async move {
         while let Some(line) = inbox.recv().await {
             if writer.write_one(line).await.is_some() {
                 break;
@@ -180,7 +203,7 @@ async fn start(name: &str, source: &SourceConfig) -> Result<BoxFuture<'static, (
         .send(init.to_string())
         .await
         .map_err(|_| format!("source `{name}`: stdin closed before initialize"))?;
-    let first = crate::timeout(Duration::from_secs(10), async {
+    let first = wait_within(Duration::from_secs(10), async {
         loop {
             match events.next().await? {
                 ProcessEvent::Stdout(line) => return Some(line),
@@ -190,7 +213,7 @@ async fn start(name: &str, source: &SourceConfig) -> Result<BoxFuture<'static, (
         }
     })
     .await
-    .map_err(|_| format!("source `{name}` did not answer initialize"))?
+    .ok_or_else(|| format!("source `{name}` did not answer initialize"))?
     .ok_or_else(|| format!("source `{name}` closed during initialize"))?;
     let reply: Value = serde_json::from_str(&first).map_err(|err| err.to_string())?;
     if reply.get("error").is_some() || reply.get("result").is_none() {

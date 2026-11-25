@@ -17,10 +17,11 @@ use crate::client::domains::{Bundles, Media};
 use crate::client::replica::{Part, Prompts, Replica};
 use crate::client::session::Session;
 use crate::client::session::SseStream;
-use crate::platform::rt::{AbortGuard, sleep, spawn, spawn_abortable};
+use crate::platform::rt::sleep;
 use crate::view::{AgentChange, AgentInfo, ModelEntry};
 use ride_std_conversation::wire::{Failure, decode_bytes as decode};
 use ride_std_conversation::{Conversation, SyncFrame};
+use wit_bindgen::rt::async_support::{JoinHandle, spawn_local};
 
 /// How long a row's bytes wait before the disk sees them: a burst of listing
 /// changes shares one write, carrying the last word any of them said.
@@ -44,12 +45,15 @@ struct Running {
     state: Arc<State>,
     selects: mpsc::UnboundedSender<Option<String>>,
     screens: Mutex<Option<mpsc::UnboundedReceiver<Part>>>,
-    streams: AbortGuard,
+    streams: Mutex<JoinHandle<()>>,
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
-        self.streams.abort();
+        self.streams
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .cancel();
     }
 }
 
@@ -86,7 +90,7 @@ impl DaemonClient {
             state,
             selects,
             screens: Mutex::new(Some(raw_screens)),
-            streams: spawn_abortable(follow),
+            streams: Mutex::new(spawn_local(follow)),
         };
         Self {
             agents,
@@ -130,7 +134,7 @@ impl DaemonClient {
         let prompts = self.prompts.clone();
         let selects = self.running.selects.clone();
         let id = agent_id.to_string();
-        spawn(async move {
+        drop(spawn_local(async move {
             let cached = prompts.load_cached(&id).await;
             if lock(&state.selected).as_deref() != Some(id.as_str()) {
                 return;
@@ -153,7 +157,7 @@ impl DaemonClient {
                 .unwrap_or(0);
             state.publish_moved(&id, (rows > 0).then_some(rows), None);
             state.publish_live(&id);
-        });
+        }));
     }
 
     pub fn rescreen(&self, agent_id: &str) {
@@ -331,13 +335,13 @@ impl State {
         let writes = Arc::clone(&self.row_writes);
         let owed = lock(&writes).insert(key.clone(), json).is_none();
         if owed {
-            spawn(async move {
+            drop(spawn_local(async move {
                 sleep(ROW_WRITE_WINDOW).await;
                 let json = lock(&writes).remove(&key);
                 if let Some(json) = json {
                     let _ = cache.write(&path, &json).await;
                 }
-            });
+            }));
         }
     }
 
@@ -349,7 +353,7 @@ impl State {
         // window would put the row back on the disk after the removal.
         lock(&self.row_writes).retain(|(id, _), _| id != owner);
         let owner = owner.to_string();
-        spawn(async move { cache.remove(&owner).await });
+        drop(spawn_local(async move { cache.remove(&owner).await }));
     }
 
     async fn push(&self, agent_id: &str, prompts: &Prompts) {

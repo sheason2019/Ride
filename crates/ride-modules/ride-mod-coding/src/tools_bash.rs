@@ -153,9 +153,13 @@ pub(crate) fn execute(
             if remaining.is_zero() {
                 break;
             }
-            let item = match crate::rt::timeout(remaining, stream.next()).await {
-                Ok(Some(item)) => item,
-                Ok(None) | Err(()) => break,
+            let next = std::pin::pin!(stream.next());
+            let timer = std::pin::pin!(crate::wasi::clocks::monotonic_clock::wait_for(
+                u64::try_from(remaining.as_nanos()).unwrap_or(u64::MAX)
+            ));
+            let item = match futures::future::select(next, timer).await {
+                futures::future::Either::Left((Some(item), _)) => item,
+                _ => break,
             };
             match item {
                 process::ProcessEvent::Stdout(text) => {
