@@ -14,8 +14,6 @@ const LINK_GONE: &str = "link-gone";
 pub(crate) const LINK_UP_CH: &str = "link-up";
 const LINK_ERROR: &str = "link-error";
 
-use ride_std_core::frame::emit_via;
-
 pub(crate) fn link_up() -> Arc<Notify> {
     static LINK_UP: LazyLock<Arc<Notify>> = LazyLock::new(|| Arc::new(Notify::new()));
     LINK_UP.clone()
@@ -25,7 +23,15 @@ pub(crate) fn link_up() -> Arc<Notify> {
 /// the socket transport answers with is whether the write was carried; a
 /// client that learns a link is gone asks again on the next one.
 pub(crate) async fn emit(channel: &str, to: Option<&str>, frame: String) -> bool {
-    emit_via(channel, to, &frame, &Context::new()).await
+    let ctx = Context::new();
+    ctx.set_value("channel", channel.as_bytes());
+    ctx.set_value("frame", frame.as_bytes());
+    if let Some(to) = to {
+        ctx.set_value("to", to.as_bytes());
+    }
+    crate::ride::kernel::ride_network_host::emit("egress".to_string(), &ctx)
+        .await
+        .is_ok()
 }
 
 /// The frames a session holds a reader for, oldest subscriptions first.
@@ -44,7 +50,14 @@ type Heard = std::collections::HashMap<String, Vec<UnboundedSender<String>>>;
 /// The `handle` every channel in `listens` arrives at: read the chain and
 /// route the frame.
 pub(crate) async fn handle(channel: &str, ctx: &Context) {
-    let (text, peer) = ride_std_core::frame::arrived(ctx);
+    let text = ctx
+        .get_value("frame")
+        .and_then(|value| String::from_utf8(value).ok())
+        .unwrap_or_default();
+    let peer = ctx
+        .get_value("peer")
+        .and_then(|value| String::from_utf8(value).ok())
+        .unwrap_or_default();
     route(channel, &peer, text).await;
 }
 

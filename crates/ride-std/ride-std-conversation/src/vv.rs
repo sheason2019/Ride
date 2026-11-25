@@ -3,8 +3,8 @@
 //!
 //! Base64 over the vector's JSON, URL-safe and unpadded, because the text
 //! rides a query string and a subscribe frame. Its own module rather than
-//! `ride-std-core`'s wire helpers: core is the crate every module links, and
-//! it does not depend on Loro — a version vector is the conversation's, and
+//! the old shared core's wire helpers: that crate did not depend on Loro —
+//! a version vector is the conversation's, and
 //! only the conversation knows what a document's history is numbered by.
 
 use base64::Engine;

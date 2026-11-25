@@ -42,13 +42,6 @@ macro_rules! export_view_types {
 // re-exported at the crate root so the projection macro can place rows into it.
 export_view_types!(crate::exports::ride::std_client::view);
 
-// The chain this crate's generated context is. Client calls are typed WIT
-// exports and carry `ClientError`; the generic bus still uses `String`.
-ride_std_core::impl_frame_chain!(
-    crate::ride::kernel::ride_network_host::Context,
-    crate::ride::kernel::ride_network_host::emit
-);
-
 pub struct ClientComponent;
 
 impl exports::ride::kernel::ride_network_guest::Guest for ClientComponent {

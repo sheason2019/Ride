@@ -12,6 +12,6 @@ pub use ride_std_conversation::frame::SyncFrame;
 pub use ride_std_conversation::status::{
     AgentChange, AgentInfo, CreateAgent, ListChange, ModelEntry, apply_list_change, listing_order,
 };
-// The projections a screen reads are computed in `ride-std-core`; this only
+// The projections a screen reads were computed in the old shared core; this only
 // places them into the generated view records.
 ride_std_conversation::impl_view_projections!(crate);

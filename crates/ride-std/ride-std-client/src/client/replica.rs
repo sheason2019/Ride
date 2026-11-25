@@ -689,13 +689,25 @@ impl Prompts {
             entry_id: entry.id.to_string(),
             extra_json: Some(serde_json::to_string(&entry.extra).unwrap_or_default()),
         };
-        let chain = crate::ride::kernel::ride_network_host::Context::new();
-        if let Ok(enriched) = ride_std_core::frame::emit_optional_slice::<_>(
-            "ride-std::ext::prompt-extra",
-            &frame,
-            &chain,
-        )
-        .await
+        let reply = if let Ok(frame_bytes) = serde_json::to_vec(&frame) {
+            let ctx = crate::ride::kernel::ride_network_host::Context::new();
+            ctx.set_value("frame", &frame_bytes);
+            ctx.set_value("optional", b"1".as_slice());
+            match crate::ride::kernel::ride_network_host::emit(
+                "ride-std::ext::prompt-extra".to_string(),
+                &ctx,
+            )
+            .await
+            {
+                Ok(()) => ctx.get_value("response"),
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+        if let Some(raw) = reply
+            && let Ok(enriched) =
+                serde_json::from_slice::<crate::ride::std_protocol::ext::PromptExtraFrame>(&raw)
         {
             entry.extra =
                 serde_json::from_str(&enriched.extra_json.unwrap_or_default()).unwrap_or_default();

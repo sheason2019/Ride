@@ -38,12 +38,6 @@ wit_bindgen::generate!({
     ],
 });
 
-// The provider's context speaks the shared frame protocol.
-ride_std_core::impl_frame_chain!(
-    crate::ride::kernel::ride_network_host::Context,
-    crate::ride::kernel::ride_network_host::emit
-);
-
 pub struct ProviderComponent;
 
 impl exports::ride::kernel::ride_network_guest::Guest for ProviderComponent {

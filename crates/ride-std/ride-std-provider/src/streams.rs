@@ -3,10 +3,9 @@
 //! flag per stream, so a cancel or a teardown reaches the loop between
 //! frames.
 //!
-//! The wire shapes are `ride-std-core`'s, spoken as bare JSON on the chain:
-//! requests under `frame`, packets on the sink as bare
-//! [`ProviderStreamEvent`] JSON marked `CALLBACK`. No envelope wraps them —
-//! the frame module's encoding is the only one on the bus.
+//! Wire shapes are spoken as bare JSON on the chain: requests under `frame`,
+//! packets on the sink as bare [`ProviderStreamEvent`] JSON marked
+//! `callback`. No envelope wraps them.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -347,12 +346,19 @@ async fn refused(request: &ProviderStreamRequest, error: ProviderError) {
     emit_event(&event, sink_of(request)).await;
 }
 
-/// Push one stream event onto `sink` as bare JSON, marked [`frame::CALLBACK`]
-/// so the host keeps routing it to the instance whose stream it belongs to —
-/// a draining instance across a swap, not the new one.
+/// Push one stream event onto `sink` as bare JSON, marked `callback` so the
+/// host keeps routing it to the instance whose stream it belongs to — a
+/// draining instance across a swap, not the new one. The event gets its own
+/// context: the inbound chain's frame is not ours to overwrite.
 async fn emit_event(event: &ProviderStreamEvent, sink: &str) -> bool {
+    let frame = match serde_json::to_vec(event) {
+        Ok(frame) => frame,
+        Err(_) => return false,
+    };
     let ctx = Context::new();
-    ride_std_core::frame::emit_event(sink, event, &ctx)
+    ctx.set_value("frame", &frame);
+    ctx.set_value("callback", b"1".as_slice());
+    ride_network_host::emit(sink.to_string(), &ctx)
         .await
         .is_ok()
 }
