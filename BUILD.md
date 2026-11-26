@@ -65,6 +65,7 @@ cargo build --release -p ride-std-provider -p ride-mod-machines \
 |---|---|---|
 | 全部 | Rust + `wasm32-wasip2` target | `cargo --version`、`rustup target list --installed`（缺则 `rustup target add wasm32-wasip2`） |
 | 全部 | Python 3（收尾自检，§4） | `python3 -V` / Windows `python --version` |
+| 跑库的 wasm 单元测试（§4.1，可选） | `wasmtime` 命令行，与内核用的 wasmtime 同一版本（现为 50.0.1） | `wasmtime --version`；缺则从 wasmtime 的 GitHub release 取同版本的预编译包，放进 PATH |
 | 手机端 | Flutter + Android SDK | `flutter doctor` |
 | 手机端 | JDK **17+，且必须是 JDK 不是 JRE** | `javac -version`（只有 `java` 不算） |
 
@@ -189,6 +190,32 @@ done
 已安装 bundle，`checks` 全绿即安装成功。开发和测试用 `RIDE_BUNDLE_DIR` 指向构建目录
 可跳过落盘，但发布分发必须真正安装到 home。
 
+### 4.1 在 wasm 里跑库的单元测试（可选）
+
+`.cargo/config.toml` 给 `wasm32-wasip2` 配了 runner：`wasmtime run`。给这个 target 编出来的
+测试二进制由 wasmtime 执行，库是作为 `wasm32-wasip2` 的代码被测的，不是原生编译出来的版本：
+
+```sh
+cargo test --target wasm32-wasip2 -p ride-std-conversation
+```
+
+**实测**（macOS arm64，wasmtime 50.0.1）：冷编译 32s，30 个测试 0.02s 跑完。
+
+只有测试组件**不导入 `wasi:*` 以外任何接口**的 crate 能这么跑。今天是
+`ride-std-conversation` 一个：它没有文件 IO、没有自己的运行时，WIT 只用到类型。十个组件
+crate（`ride-std-client`、`ride-std-workspace`、`ride-std-provider` 和七个 `ride-mod-*`）
+都导入 `ride:kernel/*`，wasmtime 提供不了，报的是：
+
+```
+component imports instance `ride:kernel/sys@0.1.0`, but a matching implementation was not found in the linker
+```
+
+它们的代码要在 wasm 里执行，走 `crates/ride-std/ride-std-types/tests` 下的端到端测试，
+由内核当宿主。
+
+`--target` 必须写出来：这条配置只对 `wasm32-wasip2` 生效，不带 `--target` 的 `cargo test`
+照旧在宿主机上跑。
+
 ## 5. 常见错误速查
 
 | 症状 | 原因 | 修法 |
@@ -200,6 +227,7 @@ done
 | `Toolchain installation '/usr/lib/jvm/java-21-openjdk' does not provide the required capabilities: [JAVA_COMPILER]` | `JAVA_HOME`/`javac` 指向 **JRE** | `export JAVA_HOME=<JDK 17+>`，确认 `$JAVA_HOME/bin/javac -version` |
 | `link.exe not found`（Windows） | 缺 MSVC C++ 生成工具 | 装 Visual Studio Build Tools |
 | `flutter: command not found` | 没进 PATH | `export PATH=$HOME/flutter/bin:$PATH`；Windows 把 flutter `bin` 加进 `PATH`（本体是 `flutter.bat`） |
+| `could not execute process …`，下一条是 `No such file or directory (os error 2)` | 跑 §4.1 时 PATH 上没有 `wasmtime` | 按 §2 装 wasmtime 命令行，确认 `wasmtime --version` 有输出 |
 
 ---
 
