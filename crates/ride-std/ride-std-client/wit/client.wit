@@ -239,8 +239,6 @@ interface view {
         agent-id: string,
         doc-id: u64,
         row-count: u64,
-        writing-id: option<string>,
-        state: option<agent-state>,
         inbox: list<message-draft>,
         state-label: option<string>,
         is-busy: bool,
@@ -279,11 +277,6 @@ interface view {
         commands(list<slash-command>),
         conversation(conversation-step),
     }
-    enum init-mode {
-        connect,
-        files,
-        token,
-    }
     record start-agent-request {
         name: string,
         model: option<string>,
@@ -309,8 +302,10 @@ interface view {
     }
 }
 interface session {
-    use view.{client-error, conversation-snapshot, init-mode, watch-event};
-    init: async func(mode: init-mode, url: option<string>) -> result<string, client-error>;
+    use view.{client-error, conversation-snapshot, watch-event};
+    /// Opens this client on the daemon at `url`. The answer is the URL the
+    /// client holds.
+    init: async func(url: string) -> result<string, client-error>;
     select: async func(agent-id: string) -> result<_, client-error>;
     unselect: async func() -> result<_, client-error>;
     watch: async func() -> result<stream<result<watch-event, client-error>>, client-error>;

@@ -138,23 +138,13 @@ enum BootMode {
     Token { url: String, token: Arc<str> },
 }
 impl BootMode {
-    fn parts(
-        &self,
-    ) -> (
-        RidePaths,
-        String,
-        ClientCredential,
-        bool,
-        view::InitMode,
-        &str,
-    ) {
+    fn parts(&self) -> (RidePaths, String, ClientCredential, bool, &str) {
         match self {
             Self::Files { url, paths } => (
                 paths.clone(),
                 url.clone(),
                 ClientCredential::key(paths).expect("this home's signing key opens"),
                 true,
-                view::InitMode::Files,
                 url,
             ),
             Self::Token { url, token } => (
@@ -162,7 +152,6 @@ impl BootMode {
                 url.clone(),
                 ClientCredential::Token(Arc::clone(token)),
                 false,
-                view::InitMode::Token,
                 url,
             ),
         }
@@ -234,7 +223,7 @@ impl Client {
         })
     }
     fn boot(mode: BootMode) -> Self {
-        let (paths, url, credential, takeover, init_mode, endpoint) = mode.parts();
+        let (paths, url, credential, takeover, endpoint) = mode.parts();
         let orchestrator = block_on_here(boot_client_orchestrator(
             &paths,
             credential,
@@ -242,10 +231,10 @@ impl Client {
             Some(endpoint.to_string()),
             bundle_override_dir().as_deref(),
         ))
-        .expect("ride_std.wasm client orchestrator boots");
+        .expect("the orchestrator hosting ride_std_client.wasm boots");
         let bus = orchestrator.bus();
-        let url = block_on_here(bindings::init(&bus, init_mode, Some(url)))
-            .expect("ride_std.wasm client.init succeeds");
+        let url =
+            block_on_here(bindings::init(&bus, url)).expect("ride_std_client.wasm init succeeds");
         let (agents_tx, agents) = watch::channel(None);
         let (models_tx, models) = watch::channel(None);
         let (commands_tx, commands) = watch::channel(Vec::new());
@@ -348,13 +337,13 @@ impl Client {
     pub fn url(&self) -> &str {
         &self.inner.url
     }
-    pub fn orchestrator(&self) -> &Orchestrator {
+    fn orchestrator(&self) -> &Orchestrator {
         &self.inner.orchestrator
     }
-    pub fn bus(&self) -> &Bus {
+    fn bus(&self) -> &Bus {
         &self.inner.bus
     }
-    pub fn sandbox_dir(&self) -> &Path {
+    fn sandbox_dir(&self) -> &Path {
         &self.inner.sandbox_dir
     }
     pub fn agent_list(&self) -> watch::Receiver<Option<Vec<view::AgentView>>> {
@@ -679,7 +668,7 @@ impl Client {
         )
         .await
     }
-    pub fn default_meta() -> &'static view::ClientMeta {
+    fn default_meta() -> &'static view::ClientMeta {
         static META: OnceLock<view::ClientMeta> = OnceLock::new();
         META.get_or_init(|| view::ClientMeta {
             efforts: Vec::new(),
@@ -734,12 +723,6 @@ impl Client {
         ride_kernel::http_client::login(url, secret)
             .await
             .map_err(ClientError::from)
-    }
-    pub fn stored_token(home: &Path, url: &str) -> Option<String> {
-        ride_kernel::http_client::stored_token(home, url)
-    }
-    pub fn remember_token(home: &Path, url: &str, token: &str) -> Result<(), ClientError> {
-        ride_kernel::http_client::remember_token(home, url, token).map_err(ClientError::from)
     }
     pub fn token_new(home: &Path) -> Result<(), ClientError> {
         ride_kernel::auth::TokenIssuer::new(&RidePaths::new(home).jwt_key())

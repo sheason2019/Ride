@@ -70,8 +70,8 @@ macro_rules! typed_call {
         }) as Fut<$t>
     }};
 }
-pub fn init(bus: &Bus, mode: InitMode, url: Option<String>) -> Fut<String> {
-    typed_call!(bus, SESSION, session_guest, String, call_init(mode, url))
+pub fn init(bus: &Bus, url: String) -> Fut<String> {
+    typed_call!(bus, SESSION, session_guest, String, call_init(url))
 }
 pub fn select(bus: &Bus, id: String) -> BoxFuture<'_, Result<(), ClientError>> {
     typed_call!(bus, SESSION, session_guest, (), call_select(id))

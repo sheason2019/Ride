@@ -1,4 +1,4 @@
-//! End-to-end verification that `ride-kernel` loads the unified `ride_std.wasm`
+//! End-to-end verification that `ride-kernel` loads `ride_std_workspace.wasm`
 //! component over Wasmtime 50 + WASIp3 + WASI and executes the complete Ride
 //! functionality: external `bundle.json` manifest, workspace open, host-owned
 //! JWT auth, agent creation, Loro CRDT WebSocket synchronization, AI SSE
@@ -386,7 +386,7 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     let runtime = WasmRuntime::new().expect("wasmtime 50 runtime initializes");
     let module = runtime
         .prepare_module(module_manifest, context, &wasm_bytes)
-        .expect("ride-kernel lifts and compiles ride_std.wasm");
+        .expect("ride-kernel lifts and compiles ride_std_workspace.wasm");
     let manifest = ride_kernel::BusModule::manifest(&module);
     assert_eq!(manifest.name, "ride-std-workspace");
     assert_eq!(manifest.phase, ride_kernel::ModulePhase::Core);
@@ -430,7 +430,7 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     let llm_addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-    // 3. Boot `ride_std.wasm` inside `ride-kernel::host::serve_wasm_daemon` without touching ride-std server code natively.
+    // 3. Boot `ride_std_workspace.wasm` inside `ride-kernel::host::serve_wasm_daemon` without touching ride-std server code natively.
     let config_json = serde_json::to_string(&json!({
         "home": home.path(),
         "bind": "127.0.0.1",
@@ -457,7 +457,7 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         SocketAddr::from(([127, 0, 0, 1], 0)),
     )
     .await
-    .expect("ride-kernel boots ride_std.wasm daemon");
+    .expect("ride-kernel boots the ride_std_workspace.wasm daemon");
 
     hosted.orchestrator.mount_module(Arc::new(PolicyPatch));
 

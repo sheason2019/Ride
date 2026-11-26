@@ -3985,7 +3985,6 @@ dependencies = [
  "base64",
  "futures",
  "loro",
- "reqwest",
  "ride-kernel",
  "ride-std-conversation",
  "serde",

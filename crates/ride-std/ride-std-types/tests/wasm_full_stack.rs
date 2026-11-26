@@ -1,6 +1,6 @@
 //! End-to-end test proving `Daemon` + `DaemonClient` run the complete AI +
 //! Agent + Runtime + Dispatched Tool (`machines` + `bash` + `write` + `read`) +
-//! Loro CRDT persistence pipeline inside `ride_std.wasm` hosted by `ride-kernel`.
+//! Loro CRDT persistence pipeline inside the `ride-std` wasm modules hosted by `ride-kernel`.
 
 use std::convert::Infallible;
 use std::net::SocketAddr;

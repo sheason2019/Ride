@@ -1,4 +1,4 @@
-//! Pure WIT-backed timers inside `ride_std.wasm` (zero native-mode compatibility
+//! Pure WIT-backed timers inside `ride_std_workspace.wasm` (zero native-mode compatibility
 //! shims). Process spawning moved to `ride-mod-sources`, the only optional
 //! bundle with `host_exec`.
 

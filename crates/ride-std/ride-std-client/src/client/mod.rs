@@ -20,14 +20,14 @@ use crate::client::daemon_client::DaemonClient;
 use crate::client::replica::Replica;
 use crate::exports::ride::std_client::view::{
     AgentSelf, ClientMeta, CommandAction, ConversationMove, ConversationSnapshot, ConversationStep,
-    CreateAgentRequest, EffortAssignment, ImportSummary, InitMode, MediaUploadBytes, MessageDraft,
+    CreateAgentRequest, EffortAssignment, ImportSummary, MediaUploadBytes, MessageDraft,
     ModelAssignment, ModelView, PromptView, ReloadOutcome, SlashAnswer, StartAgentRequest,
     WatchEvent,
 };
 use crate::view::row;
 use crate::view::slash::catalog;
 use crate::view::slash::parse as slash;
-use crate::view::{AgentInfo, ModelEntry, agent_state};
+use crate::view::{AgentInfo, ModelEntry};
 use crate::{ClientApiError, ClientError, ExternalError, wit_stream};
 use ride_std_conversation::config::{RideConfig, RideConfigPatch};
 use ride_std_conversation::status::{
@@ -148,13 +148,7 @@ pub fn config_issues(raw_config: String) -> Result<Vec<String>, ClientError> {
         .collect())
 }
 
-pub async fn init(mode: InitMode, url: Option<String>) -> Result<String, ClientError> {
-    // All three modes open the same client: the URL is the only difference,
-    // and a connect with no URL falls back to this machine's daemon port.
-    let url = match mode {
-        InitMode::Connect => url.unwrap_or_else(|| "http://127.0.0.1:17433".to_string()),
-        InitMode::Files | InitMode::Token => url.unwrap_or_default(),
-    };
+pub async fn init(url: String) -> Result<String, ClientError> {
     let client = DaemonClient::new(url);
     let url = client.url().to_string();
     *CLIENT.write().unwrap_or_else(|e| e.into_inner()) = Some(client);
@@ -331,8 +325,6 @@ fn current_conversation(rep: Option<&Replica>) -> Option<ConversationSnapshot> {
             agent_id: selected_id,
             doc_id: rep.view().doc_id(),
             row_count: rep.row_len() as u64,
-            writing_id: rep.view().writing().map(|id| id.to_string()),
-            state: state.as_ref().map(agent_state),
             inbox: rep.inbox(),
             state_label,
             is_busy,
@@ -592,8 +584,8 @@ async fn upload_media(scope: String, source_path: String) -> Result<String, Clie
 }
 
 impl crate::exports::ride::std_client::session::Guest for crate::ClientComponent {
-    async fn init(mode: InitMode, url: Option<String>) -> Result<String, ClientError> {
-        crate::client::init(mode, url).await
+    async fn init(url: String) -> Result<String, ClientError> {
+        crate::client::init(url).await
     }
 
     async fn select(agent_id: String) -> Result<(), ClientError> {

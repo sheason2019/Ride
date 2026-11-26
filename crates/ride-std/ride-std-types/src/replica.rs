@@ -168,8 +168,6 @@ pub struct ReplicaHandle {
     doc_id: u64,
     cache: Arc<Mutex<PromptCache>>,
     row_count: usize,
-    writing_id: Option<String>,
-    state: Option<AgentState>,
     state_label: Option<String>,
     is_busy: bool,
     inbox: Vec<MessageDraft>,
@@ -196,8 +194,6 @@ impl ReplicaHandle {
             doc_id: 0,
             cache: Arc::default(),
             row_count: rows.len(),
-            writing_id: None,
-            state,
             state_label,
             is_busy,
             inbox,
@@ -207,7 +203,6 @@ impl ReplicaHandle {
     pub fn set_fixture_state(&mut self, state: Option<AgentState>) {
         if matches!(self.source, ReplicaSource::Fixture { .. }) {
             let (label, busy) = fixture_labels(&state);
-            self.state = state;
             self.state_label = label;
             self.is_busy = busy;
         }
@@ -221,35 +216,14 @@ impl ReplicaHandle {
     pub fn started(&self) -> bool {
         self.row_count > 0
     }
-    pub fn writing_id(&self) -> Option<&str> {
-        self.writing_id.as_deref()
-    }
-    pub fn state(&self) -> Option<&AgentState> {
-        self.state.as_ref()
-    }
     pub fn state_label(&self) -> Option<&str> {
         self.state_label.as_deref()
     }
     pub fn is_busy(&self) -> bool {
         self.is_busy
     }
-    pub fn interrupted(&self) -> bool {
-        matches!(self.state, Some(AgentState::Interrupted))
-    }
-    pub fn failed(&self) -> Option<&str> {
-        match &self.state {
-            Some(AgentState::Failed(message)) => Some(message),
-            _ => None,
-        }
-    }
     pub fn inbox(&self) -> &[MessageDraft] {
         &self.inbox
-    }
-    pub fn agent_id(&self) -> Option<&str> {
-        match &self.source {
-            ReplicaSource::Live { agent_id, .. } => Some(agent_id),
-            ReplicaSource::Fixture { .. } => None,
-        }
     }
     pub fn prompt_at(&self, index: usize) -> Option<PromptView> {
         match &self.source {
@@ -306,8 +280,6 @@ pub(crate) async fn conversation_replica(
         doc_id: s.doc_id,
         cache,
         row_count: s.row_count as usize,
-        writing_id: s.writing_id.clone(),
-        state: s.state.clone(),
         state_label: s.state_label.clone(),
         is_busy: s.is_busy,
         inbox: s.inbox.clone(),

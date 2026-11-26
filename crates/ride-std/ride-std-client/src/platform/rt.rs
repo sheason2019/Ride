@@ -1,4 +1,4 @@
-//! Pure WIT-backed timers inside `ride_std.wasm` (zero native-mode compatibility
+//! Pure WIT-backed timers inside `ride_std_client.wasm` (zero native-mode compatibility
 //! shims).
 
 /// Wait on this component's monotonic clock; a zero wait returns at once.

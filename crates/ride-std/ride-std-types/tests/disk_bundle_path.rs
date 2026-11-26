@@ -9,7 +9,6 @@ use std::sync::Arc;
 use ride_kernel::RidePaths;
 use ride_kernel::auth::ClientCredential;
 use ride_kernel::host::boot_client_orchestrator;
-use ride_std_types::bindings::InitMode;
 
 #[path = "common/wasm_engine.rs"]
 mod wasm_engine;
@@ -50,13 +49,9 @@ async fn a_client_from_installed_bundles_receives_its_credential() {
     // The guest's session init needs the credential to admit the connection.
     // If prepare_bundle dropped it, this call fails — which is exactly the
     // production bug this test guards against.
-    let url = ride_std_types::bindings::init(
-        &bus,
-        InitMode::Token,
-        Some("http://127.0.0.1:17433".into()),
-    )
-    .await
-    .expect("the disk-loaded client opens its session with the credential");
+    let url = ride_std_types::bindings::init(&bus, "http://127.0.0.1:17433".into())
+        .await
+        .expect("the disk-loaded client opens its session with the credential");
     assert!(!url.is_empty());
 }
 
