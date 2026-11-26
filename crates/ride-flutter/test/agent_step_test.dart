@@ -66,6 +66,15 @@ void main() {
   // widget tests, but the same code runs.
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('a whole move readies the conversation and reads its live state', () {
+    final ride = Ride()..selected = 'a1';
+    ride.historyReady = false;
+
+    ride.handleEvent('{"type":"step","step":{"kind":"whole"}}');
+
+    expect(ride.historyReady, isTrue);
+  });
+
   test("the writing row is redrawn, and the listing stays the bridge's", () {
     final ride = Ride()..selected = 'a1';
     _state(ride, {

@@ -4,7 +4,7 @@ use futures::StreamExt;
 use ride_kernel::{Daemon, is_loopback};
 use ride_std_types::ClientError;
 use ride_std_types::DaemonClient;
-use ride_std_types::view::{AgentView, ModelView};
+use ride_std_types::view::{AgentView, ModelView, SlashCommand};
 use std::io::Write;
 use std::time::Duration;
 
@@ -498,11 +498,13 @@ async fn run_terminal(
     let mut prompt_ready = app.client.prompt_ready();
     let mut errors = app.client.errors();
     let mut bundles = app.client.bundles_stream();
+    let mut commands = app.client.commands();
     agent_list.mark_changed();
     models.mark_changed();
     history.mark_changed();
     errors.mark_changed();
     bundles.mark_changed();
+    commands.mark_changed();
 
     const FRAME_MIN: Duration = Duration::from_millis(16);
     let mut last_draw = std::time::Instant::now() - FRAME_MIN;
@@ -519,6 +521,7 @@ async fn run_terminal(
         History,
         Errors,
         Bundles,
+        Commands,
         FrameReady,
         Animate,
         Shutdown,
@@ -537,11 +540,13 @@ async fn run_terminal(
             prompt_ready = app.client.prompt_ready();
             errors = app.client.errors();
             bundles = app.client.bundles_stream();
+            commands = app.client.commands();
             agent_list.mark_changed();
             models.mark_changed();
             history.mark_changed();
             errors.mark_changed();
             bundles.mark_changed();
+            commands.mark_changed();
             dirty = true;
         }
 
@@ -582,6 +587,7 @@ async fn run_terminal(
             Ok(()) = prompt_ready.changed() => Wake::History,
             Ok(()) = errors.changed() => Wake::Errors,
             Ok(()) = bundles.changed() => Wake::Bundles,
+            Ok(()) = commands.changed() => Wake::Commands,
             _ = pending.wait_for(|count| *count == 0), if dirty && writer_busy => Wake::FrameReady,
             _ = &mut anim_sleep => Wake::Animate,
             _ = shutdown.wait() => Wake::Shutdown,
@@ -646,6 +652,10 @@ async fn run_terminal(
                 if let Some(list) = bundles.borrow_and_update().clone() {
                     app.bundles.sync(&list);
                 }
+                dirty = true;
+            }
+            Wake::Commands => {
+                show_commands(app, commands.borrow_and_update().clone());
                 dirty = true;
             }
             Wake::FrameReady => dirty = true,
@@ -771,6 +781,12 @@ fn handle_input(app: &mut App, input: InputEvent, bus: &BusHandle) -> bool {
         InputEvent::Resize(_, _) => {}
     }
     false
+}
+
+/// The slash catalog as the engine last pushed it: what the menu offers
+/// and the help card lists.
+fn show_commands(app: &mut App, commands: Vec<SlashCommand>) {
+    app.composer.menu.items = commands;
 }
 
 /// The workspace's agents as they now are: the current one follows its
@@ -1151,13 +1167,10 @@ fn send_slash(app: &App, line: String, bus: &BusHandle) {
     };
     let client = app.client.clone();
     let agent_id = session.id().to_string();
-    let Some((_, answer)) = client.resolve_slash(&line, 0) else {
-        return;
-    };
     bus.push_action(async move {
-        // The catalog's action decides who answers; the shell never matches
+        // The catalog's action decided who answers; the shell never matches
         // on a command's display name.
-        let result = client.run_slash(&agent_id, &answer.line).await;
+        let result = client.run_slash(&agent_id, &line).await;
         ActionResult::Slashed {
             session_id: agent_id,
             result,
@@ -1220,7 +1233,7 @@ fn show_help_card(app: &mut App) {
 /// Runs the line in the composer as a command. Whether the client quits.
 fn dispatch_slash(app: &mut App, bus: &BusHandle) -> bool {
     let raw = app.composer.core.input.clone();
-    let Some(answer) = app.composer.menu.answer(&raw, app.composer.slash_selected) else {
+    let Some((_, answer)) = app.client.resolve_slash(&raw, app.composer.slash_selected) else {
         app.set_client_error("Unknown command. Type /help for the list.");
         app.composer.clear();
         return false;
@@ -1559,6 +1572,44 @@ mod tests {
                 .is_some_and(|e| e.contains("Unknown command"))
         );
         assert_eq!(bus.pending_actions(), 0);
+    }
+
+    /// A command the agent answers is resolved by the engine and handed to
+    /// it, not refused here.
+    #[tokio::test]
+    async fn an_agents_command_is_run_on_the_agent() {
+        let mut app = test_app();
+        let bus = BusHandle::for_test();
+        app.composer.core.input = "/compact".into();
+
+        assert!(!dispatch_slash(&mut app, &bus));
+        assert_eq!(app.last_error, None);
+        assert_eq!(bus.pending_actions(), 1, "the one action is the run");
+    }
+
+    /// The menu holds what the engine pushes, and nothing of this shell's own.
+    #[tokio::test]
+    async fn the_menu_holds_the_commands_the_engine_pushes() {
+        let mut app = test_app();
+        let mut commands = app.client.commands();
+        let pushed = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            commands.wait_for(|list| !list.is_empty()),
+        )
+        .await
+        .expect("the engine pushes its catalog")
+        .expect("the catalog's feed is open");
+
+        show_commands(&mut app, pushed.clone());
+        let names: Vec<&str> = app
+            .composer
+            .menu
+            .items
+            .iter()
+            .map(|command| command.name.as_str())
+            .collect();
+        assert!(names.contains(&"exit"), "this shell's own: {names:?}");
+        assert!(names.contains(&"compact"), "the agent's own: {names:?}");
     }
 
     #[tokio::test]

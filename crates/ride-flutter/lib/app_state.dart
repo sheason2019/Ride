@@ -81,6 +81,8 @@ class Ride extends ChangeNotifier {
   /// Whether the daemon's bundle listing has arrived; an empty list before
   /// then says nothing about what is installed.
   bool bundlesReady = false;
+  /// Every slash command there is, as the engine's stream last pushed the
+  /// catalog.
   List<Map<String, dynamic>> menu = [];
   List<Map<String, dynamic>> inbox = [];
 
@@ -137,8 +139,8 @@ class Ride extends ChangeNotifier {
   bool? _streamBusy;
   String? _streamStateLabel;
 
-  /// The listing length the last move named: what tells a token (the length
-  /// unchanged) from a row joining or a rewind (the length moved).
+  /// The listing length the last move named, when it named one. A move
+  /// that names none left the listing as it was.
   int? _listing;
 
   /// Thinking blocks the user opened, by "row:block".
@@ -435,19 +437,19 @@ class Ride extends ChangeNotifier {
   /// process returns to a link that never failed, so only the shell that knows
   /// it is running again can ask for this; the lifecycle says when.
   void reconnect() => _gui?.reconnect();
-  /// The menu items `input`'s command name matches: the domain's matching,
-  /// rendered as the overlay shows it.
+  /// The commands `input`'s name matches, out of the catalog the engine
+  /// pushed: this composer's own matching, not the engine's.
   List<Map<String, dynamic>> menuMatches(String input) {
-    final gui = _gui;
-    if (gui == null) return const [];
-    final raw = gui.menuMatching(input: input);
-    if (raw.isEmpty) return const [];
-    final list = jsonDecode(raw);
-    if (list is! List) return const [];
-    return list
-        .whereType<Map>()
-        .map((item) => item.cast<String, dynamic>())
-        .toList();
+    final line = input.trimLeft();
+    final named = line.replaceFirst(RegExp(r'^/+'), '');
+    if (!line.startsWith('/') || line.contains('\n') || named.contains(RegExp(r'\s'))) {
+      return const [];
+    }
+    final prefix = named.split(RegExp(r'\s')).first.toLowerCase();
+    return [
+      for (final command in menu)
+        if ('${command['name']}'.startsWith(prefix)) command,
+    ];
   }
 
   /// The command a submitted line names, its arguments and which side
@@ -840,8 +842,10 @@ class Ride extends ChangeNotifier {
     if ('${step['kind']}' != 'moved') return false;
     final data = (step['data'] as Map?) ?? const {};
     if (data['writing'] == null) return false;
+    // A move that names no listing left it where it was: the engine says
+    // so, and nothing here keeps a length to compare.
     final listing = data['listing'];
-    return listing is int && listing == _listing;
+    return listing == null || (listing is int && listing == _listing);
   }
 
   static rust.Failure _asFailure(Object error) {
@@ -860,21 +864,24 @@ class Ride extends ChangeNotifier {
       case 'bundles':
         bundles = _list(event['data']);
         bundlesReady = true;
+      case 'commands':
+        menu = _list(event['data']);
       case 'step':
         _applyStep((event['step'] as Map?) ?? const {});
     }
   }
 
-  /// Applies one part of the selected agent's stream: the conversation moved
-  /// — the rows it lists, and which rows' bodies did — or the live state
-  /// beside them. Nothing derived travels either way: what a part says is
-  /// which half moved, and what a screen draws it reads from the copy this
-  /// client holds.
+  /// Applies one move of the selected agent's stream, as the engine
+  /// classified it: the conversation as a whole, its rows, or the live
+  /// state beside them.
   void _applyStep(Map step) {
     final data = (step['data'] as Map?)?.cast<String, dynamic>() ?? const {};
     switch ('${step['kind']}') {
+      case 'whole':
+        _applyMoved(data);
+        _applyLive();
       case 'moved':
-            _applyMoved(data);
+        _applyMoved(data);
       case 'live':
         _applyLive();
     }
@@ -929,7 +936,6 @@ class Ride extends ChangeNotifier {
     if (live == null) return;
     inbox = _list(live['inbox']);
     started = live['started'] == true;
-    menu = _list((live['menu'] as Map?)?['items']);
     _streamBusy = live['busy'] == true;
     _streamStateLabel = live['state_label'] as String?;
   }

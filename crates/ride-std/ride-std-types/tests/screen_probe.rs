@@ -69,7 +69,7 @@ async fn the_selected_stream_reaches_the_screen_as_the_app_listens() {
     let mut saw_listing = false;
     for _ in 0..32 {
         let part = next_part(&mut screens).await;
-        if matches!(&part, ConversationMove::Rows { .. }) {
+        if matches!(&part, ConversationMove::Rows(_)) {
             saw_listing = true;
             break;
         }
@@ -89,7 +89,7 @@ async fn the_selected_stream_reaches_the_screen_as_the_app_listens() {
     let mut saw_live = false;
     for _ in 0..32 {
         let part = next_part(&mut screens).await;
-        if matches!(part, ConversationMove::State) {
+        if matches!(part, ConversationMove::Live) {
             saw_live = true;
             break;
         }
@@ -151,5 +151,63 @@ async fn the_selected_stream_moves_the_history_a_reader_reads() {
     assert!(
         after.is_some_and(|after| after > before.unwrap_or(0)),
         "the write the daemon heard moved the copy it answered: {before:?} then {after:?}"
+    );
+}
+
+/// A screen that only looks at the history when it draws — borrowing the
+/// receiver and dropping it each time — still sees the copy the stream
+/// rested.
+#[tokio::test]
+async fn a_reader_that_only_peeks_sees_the_copy() {
+    let home = tempfile::tempdir().unwrap();
+    let (addr, _daemon) = start_daemon(home.path()).await;
+    let client = DaemonClient::with_files(RidePaths::new(home.path()), format!("http://{addr}"));
+
+    let agent = client.create_agent("alice", None, None).await.unwrap();
+    client.select(&agent.id);
+
+    // No receiver is held across the wait: each look is a fresh `history()`.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while client.history().borrow().is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the copy reaches a reader that only peeks");
+}
+
+/// A send returns with the message already in the copy a screen reads: the
+/// engine answers with the conversation, and the caller takes it as it is.
+#[tokio::test]
+async fn a_send_returns_with_its_message_in_the_history() {
+    let home = tempfile::tempdir().unwrap();
+    let (addr, _daemon) = start_daemon(home.path()).await;
+    let client = DaemonClient::with_files(RidePaths::new(home.path()), format!("http://{addr}"));
+
+    let agent = client.create_agent("alice", None, None).await.unwrap();
+    client.select(&agent.id);
+    // The selected conversation's copy is open.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while client.history().borrow().is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the copy is open");
+
+    client
+        .send_chat(&agent.id, "already here", &[])
+        .await
+        .expect("the send");
+
+    let held = client
+        .history()
+        .borrow()
+        .as_ref()
+        .map(|replica| replica.inbox().to_vec());
+    assert_eq!(
+        held.as_deref().map(<[_]>::len),
+        Some(1),
+        "the sent message is in the copy the moment the send returns: {held:?}"
     );
 }

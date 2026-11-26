@@ -202,12 +202,14 @@ async fn the_first_opening_tells_the_screen_how_long_the_listing_is() {
     let listed = tokio::time::timeout(WITHIN, async {
         loop {
             match screens.recv().await {
-                Some(ConversationMove::Rows { row_count, .. }) => {
-                    if row_count > 0 {
-                        return row_count;
+                Some(ConversationMove::Rows(rows)) => {
+                    if let Some(listing) = rows.listing
+                        && listing > 0
+                    {
+                        return listing as usize;
                     }
                 }
-                Some(ConversationMove::State) => {}
+                Some(ConversationMove::Whole) | Some(ConversationMove::Live) => {}
                 None => panic!("the feed closed before the listing was said"),
             }
         }
@@ -289,12 +291,14 @@ async fn the_listing_and_the_rows_a_screen_draws_agree() {
     let listed = tokio::time::timeout(WITHIN, async {
         loop {
             match screens.recv().await {
-                Some(ConversationMove::Rows { row_count, .. }) => {
-                    if row_count > 0 {
-                        return row_count;
+                Some(ConversationMove::Rows(rows)) => {
+                    if let Some(listing) = rows.listing
+                        && listing > 0
+                    {
+                        return listing as usize;
                     }
                 }
-                Some(ConversationMove::State) => {}
+                Some(ConversationMove::Whole) | Some(ConversationMove::Live) => {}
                 None => panic!("the feed closed"),
             }
         }

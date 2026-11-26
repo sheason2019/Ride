@@ -230,7 +230,6 @@ interface view {
         efforts: list<string>,
         api-types: list<string>,
         default-api-type: string,
-        commands: list<slash-command>,
     }
     record reload-outcome {
         models: list<model-view>,
@@ -246,11 +245,39 @@ interface view {
         state-label: option<string>,
         is-busy: bool,
     }
+    /// What moved in the selected conversation since the event before it.
+    variant conversation-move {
+        /// The conversation as a whole: another was selected, or this
+        /// stream just opened on one. A screen reads everything.
+        whole,
+        /// Its rows: what `rows-move` carries.
+        rows(rows-move),
+        /// The state beside its rows: what the agent is doing, the inbox,
+        /// the questions and the running calls.
+        live,
+    }
+    /// The two facts about the rows that a move carries: how long the
+    /// listing is now, when that changed, and the record a token moved,
+    /// when one did.
+    record rows-move {
+        listing: option<u64>,
+        writing: option<string>,
+    }
+    /// One thing the selected conversation's stream says: the conversation
+    /// as it stands, and what moved in it. No snapshot: none is selected.
+    record conversation-step {
+        snapshot: option<conversation-snapshot>,
+        moved: conversation-move,
+    }
     variant watch-event {
         agents(list<agent-view>),
         models(list<model-view>),
         errors(option<client-error>),
-        conversation(option<conversation-snapshot>),
+        /// Every slash command there is, as the catalog stands: pushed
+        /// when the stream opens and whenever it changes. A composer
+        /// filters this list itself.
+        commands(list<slash-command>),
+        conversation(conversation-step),
     }
     enum init-mode {
         connect,
@@ -292,17 +319,21 @@ interface session {
 interface api {
     use view.{
         client-error,
-        agent-self, agent-view, client-meta, create-agent-request, effort-assignment,
-        import-summary, media-upload-bytes, message-draft, model-assignment, model-view,
-        prompt-view, reload-outcome, slash-answer, slash-command, start-agent-request,
+        agent-self, agent-view, client-meta, conversation-snapshot, create-agent-request,
+        effort-assignment, import-summary, media-upload-bytes, message-draft, model-assignment,
+        model-view, prompt-view, reload-outcome, slash-answer, start-agent-request,
     };
-    send-chat: async func(agent-id: string, draft: message-draft) -> result<_, client-error>;
+    /// Sends the draft, staging any local file it names. The snapshot is
+    /// the selected conversation as it stands once the message is in this
+    /// client's copy: a screen applies it and waits for no stream. What
+    /// moved in it is the live state — the inbox the message joined, and
+    /// the state the send asked for.
+    send-chat: async func(agent-id: string, draft: message-draft) -> result<option<conversation-snapshot>, client-error>;
     interrupt: async func(agent-id: string) -> result<_, client-error>;
     compact: async func(agent-id: string) -> result<_, client-error>;
     withdraw: async func(agent-id: string) -> result<option<message-draft>, client-error>;
     prompt-at: async func(agent-id: string, index: u64) -> result<option<prompt-view>, client-error>;
     run-slash: async func(agent-id: string, line: string) -> result<_, client-error>;
-    menu-matching: async func(input: string) -> result<list<slash-command>, client-error>;
     resolve-slash: async func(line: string, selected: u32) -> result<option<slash-answer>, client-error>;
     start-agent: async func(req: start-agent-request) -> result<agent-view, client-error>;
     create-agent: async func(req: create-agent-request) -> result<agent-view, client-error>;
@@ -320,10 +351,12 @@ interface api {
     reload-config: async func() -> result<reload-outcome, client-error>;
     export-settings: async func() -> result<string, client-error>;
     import-settings: async func(raw: string) -> result<list<model-view>, client-error>;
-    upload-media: async func(scope: string, source-path: string) -> result<string, client-error>;
     upload-media-bytes: async func(upload: media-upload-bytes, bytes: list<u8>) -> result<string, client-error>;
     media-size: async func(scope: string, path: string) -> result<option<tuple<u32, u32>>, client-error>;
     media-path: async func(scope: string, path: string) -> result<string, client-error>;
+    /// Whether `path` is a media path that stays under its owner: the rule
+    /// every module keeps media by, answered for a screen about to draw one.
+    media-ok: async func(path: string) -> result<bool, client-error>;
 }
 world client-guest {
     import ride:std-protocol/types@0.1.0;

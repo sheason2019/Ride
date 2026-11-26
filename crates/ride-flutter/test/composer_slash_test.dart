@@ -4,31 +4,7 @@ import 'package:ride_gui/app_state.dart';
 import 'package:ride_gui/chat/composer.dart';
 import 'package:ride_gui/l10n/l10n.dart';
 
-/// A box whose menu is the line's: what the domain answers for an input, and
-/// nothing else. The catalog is the daemon's, so a fake stands in for it.
-class _MenuRide extends Ride {
-  _MenuRide(this.catalog);
-
-  final List<Map<String, dynamic>> catalog;
-
-  @override
-  List<Map<String, dynamic>> menuMatches(String input) {
-    if (!input.trimLeft().startsWith('/') ||
-        input.contains('\n') ||
-        input.trimLeft().replaceFirst('/', '').contains(RegExp(r'\s'))) {
-      return const [];
-    }
-    final prefix = input
-        .trimLeft()
-        .replaceFirst('/', '')
-        .toLowerCase();
-    return [
-      for (final command in catalog)
-        if ('${command['name']}'.startsWith(prefix)) command,
-    ];
-  }
-}
-
+/// The catalog as the engine pushes it.
 const _catalog = [
   {
     'name': 'help',
@@ -74,21 +50,21 @@ Future<void> _pump(WidgetTester tester, Ride ride, String writing) async {
 
 void main() {
   testWidgets('an empty box opens no slash menu', (tester) async {
-    await _pump(tester, _MenuRide(_catalog), '');
+    await _pump(tester, (Ride()..menu = _catalog), '');
 
     expect(find.byType(FlyoutContent), findsNothing);
     expect(find.text('/help'), findsNothing);
   });
 
   testWidgets('a message opens no slash menu', (tester) async {
-    await _pump(tester, _MenuRide(_catalog), 'what is this');
+    await _pump(tester, (Ride()..menu = _catalog), 'what is this');
 
     expect(find.byType(FlyoutContent), findsNothing);
     expect(find.text('/help'), findsNothing);
   });
 
   testWidgets('a line naming a command opens the menu', (tester) async {
-    await _pump(tester, _MenuRide(_catalog), '/');
+    await _pump(tester, (Ride()..menu = _catalog), '/');
 
     expect(find.byType(FlyoutContent), findsOneWidget);
     expect(find.text('/help'), findsOneWidget);
@@ -96,7 +72,7 @@ void main() {
   });
 
   testWidgets('typing narrows the menu to the matching name', (tester) async {
-    await _pump(tester, _MenuRide(_catalog), '/re');
+    await _pump(tester, (Ride()..menu = _catalog), '/re');
 
     expect(find.text('/reload'), findsOneWidget);
     expect(find.text('/help'), findsNothing);
@@ -105,7 +81,7 @@ void main() {
   testWidgets('a command that has taken arguments closes the menu', (
     tester,
   ) async {
-    await _pump(tester, _MenuRide(_catalog), '/help now');
+    await _pump(tester, (Ride()..menu = _catalog), '/help now');
 
     expect(find.byType(FlyoutContent), findsNothing);
   });

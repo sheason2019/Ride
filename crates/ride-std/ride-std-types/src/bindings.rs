@@ -142,12 +142,14 @@ pub fn watch_row(bus: &Bus, agent_id: String, index: u64) -> Fut<BoxStream<'stat
         outcome.unwrap_or_else(|err| Err(ClientError::from(err)))
     })
 }
-pub fn send_chat(
-    bus: &Bus,
-    id: String,
-    draft: MessageDraft,
-) -> BoxFuture<'_, Result<(), ClientError>> {
-    typed_call!(bus, API, api_guest, (), call_send_chat(id, draft))
+pub fn send_chat(bus: &Bus, id: String, draft: MessageDraft) -> Fut<Option<ConversationSnapshot>> {
+    typed_call!(
+        bus,
+        API,
+        api_guest,
+        Option<ConversationSnapshot>,
+        call_send_chat(id, draft)
+    )
 }
 pub fn interrupt(bus: &Bus, id: String) -> BoxFuture<'_, Result<(), ClientError>> {
     typed_call!(bus, API, api_guest, (), call_interrupt(id))
@@ -169,15 +171,6 @@ pub fn prompt_at(bus: &Bus, id: String, index: u64) -> Fut<Option<PromptView>> {
 }
 pub fn run_slash(bus: &Bus, id: String, line: String) -> BoxFuture<'_, Result<(), ClientError>> {
     typed_call!(bus, API, api_guest, (), call_run_slash(id, line))
-}
-pub fn menu_matching(bus: &Bus, input: String) -> Fut<Vec<SlashCommand>> {
-    typed_call!(
-        bus,
-        API,
-        api_guest,
-        Vec<SlashCommand>,
-        call_menu_matching(input)
-    )
 }
 pub fn resolve_slash(bus: &Bus, line: String, selected: u32) -> Fut<Option<SlashAnswer>> {
     typed_call!(
@@ -251,9 +244,6 @@ pub fn import_settings(bus: &Bus, raw: String) -> Fut<Vec<ModelView>> {
         call_import_settings(raw)
     )
 }
-pub fn upload_media(bus: &Bus, scope: String, path: String) -> Fut<String> {
-    typed_call!(bus, API, api_guest, String, call_upload_media(scope, path))
-}
 pub fn upload_media_bytes(bus: &Bus, upload: MediaUploadBytes, bytes: Vec<u8>) -> Fut<String> {
     typed_call!(
         bus,
@@ -274,4 +264,7 @@ pub fn media_size(bus: &Bus, scope: String, path: String) -> Fut<Option<(u32, u3
 }
 pub fn media_path(bus: &Bus, scope: String, path: String) -> Fut<String> {
     typed_call!(bus, API, api_guest, String, call_media_path(scope, path))
+}
+pub fn media_ok(bus: &Bus, path: String) -> Fut<bool> {
+    typed_call!(bus, API, api_guest, bool, call_media_ok(path))
 }

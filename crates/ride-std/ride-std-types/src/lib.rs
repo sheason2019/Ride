@@ -38,9 +38,9 @@ pub mod view {
     }
 }
 use bindings::ApiError as ViewApiError;
-pub use bindings::{ClientError, ExternalError};
+pub use bindings::{ClientError, ConversationMove, ExternalError};
 use futures::stream::{BoxStream, StreamExt};
-pub use replica::{ConversationMove, PromptLoad, ReplicaHandle};
+pub use replica::{PromptLoad, ReplicaHandle};
 use ride_kernel::auth::ClientCredential;
 use ride_kernel::bundle::channel::BundleChannel;
 use ride_kernel::bundle::{BundleReport, BundleView};
@@ -130,7 +130,6 @@ impl From<KernelError> for ClientError {
 }
 
 pub type DaemonClient = Client;
-pub type KernelClient = Client;
 pub(crate) fn block_on_here<F: std::future::Future>(future: F) -> F::Output {
     futures::executor::block_on(tokio::task::coop::unconstrained(future))
 }
@@ -183,8 +182,11 @@ struct ClientInner {
     sandbox_dir: PathBuf,
     agents: watch::Receiver<Option<Vec<view::AgentView>>>,
     models: watch::Receiver<Option<Vec<view::ModelView>>>,
+    commands: watch::Receiver<Vec<view::SlashCommand>>,
     errors: watch::Receiver<Option<ClientError>>,
     history: watch::Receiver<Option<ReplicaHandle>>,
+    history_tx: watch::Sender<Option<ReplicaHandle>>,
+    moves_tx: mpsc::UnboundedSender<ConversationMove>,
     prompt_caches: replica::PromptCaches,
     prompt_ready: watch::Sender<u64>,
     selection: watch::Sender<Option<Option<String>>>,
@@ -246,6 +248,7 @@ impl Client {
             .expect("ride_std.wasm client.init succeeds");
         let (agents_tx, agents) = watch::channel(None);
         let (models_tx, models) = watch::channel(None);
+        let (commands_tx, commands) = watch::channel(Vec::new());
         let (errors_tx, errors) = watch::channel(None);
         let (history_tx, history) = watch::channel(None);
         let (moves_tx, moves_rx) = mpsc::unbounded_channel();
@@ -255,12 +258,13 @@ impl Client {
         let inner_caches = Arc::clone(&caches);
         let watch_bus = bus.clone();
         let watch_prompt = prompt_tx.clone();
+        let watch_history = history_tx.clone();
+        let watch_moves = moves_tx.clone();
         let abort = wasm_executor()
             .spawn(async move {
                 let Ok(mut stream) = bindings::watch(&watch_bus).await else {
                     return;
                 };
-                let mut previous = None;
                 while let Some(item) = stream.next().await {
                     let event = match item {
                         Ok(event) => event,
@@ -279,15 +283,21 @@ impl Client {
                         view::WatchEvent::Errors(err) => {
                             let _ = errors_tx.send(err);
                         }
-                        view::WatchEvent::Conversation(snapshot) => {
-                            let _ = history_tx.send(
+                        view::WatchEvent::Commands(list) => {
+                            let _ = commands_tx.send(list);
+                        }
+                        view::WatchEvent::Conversation(view::ConversationStep {
+                            snapshot,
+                            moved,
+                        }) => {
+                            let _ = watch_history.send(
                                 replica::conversation_replica(
                                     &watch_bus,
                                     &caches,
                                     &watch_prompt,
-                                    &moves_tx,
-                                    &mut previous,
+                                    &watch_moves,
                                     snapshot,
+                                    moved,
                                 )
                                 .await,
                             );
@@ -306,8 +316,11 @@ impl Client {
             sandbox_dir,
             agents,
             models,
+            commands,
             errors,
             history,
+            history_tx,
+            moves_tx,
             prompt_caches: inner_caches,
             prompt_ready: prompt_tx,
             selection: selection_tx,
@@ -349,6 +362,9 @@ impl Client {
     }
     pub fn models(&self) -> watch::Receiver<Option<Vec<view::ModelView>>> {
         self.inner.models.clone()
+    }
+    pub fn commands(&self) -> watch::Receiver<Vec<view::SlashCommand>> {
+        self.inner.commands.clone()
     }
     pub fn errors(&self) -> watch::Receiver<Option<ClientError>> {
         self.inner.errors.clone()
@@ -483,41 +499,32 @@ impl Client {
         text: &str,
         media: &[PathBuf],
     ) -> Result<(), ClientError> {
-        let mut urls = Vec::new();
-        for file in media {
-            let name = file.to_string_lossy();
-            if name.starts_with("asset:")
-                || name.starts_with("http://")
-                || name.starts_with("https://")
-            {
-                urls.push(name.into_owned());
-            } else {
-                urls.push(self.upload_media(agent_id, file).await?);
-            }
-        }
         let draft = view::MessageDraft {
             text: text.to_string(),
-            media: urls,
+            media: media
+                .iter()
+                .map(|file| file.to_string_lossy().into_owned())
+                .collect(),
             display_text: text.to_string(),
         };
-        bindings::send_chat(self.bus(), agent_id.to_string(), draft.clone()).await?;
-        // The send returns once the write is in this client's copy; the
-        // optimistic entry arrives on the watch stream. Wait for it to reach
-        // the replica a screen reads so a following inbox read cannot race it.
-        let mut history = self.history();
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            let landed = history.borrow().as_ref().is_some_and(|replica| {
-                replica.agent_id() == Some(agent_id)
-                    && replica.inbox().iter().any(|entry| entry.text == draft.text)
-            });
-            if landed || tokio::time::Instant::now() >= deadline {
-                break;
-            }
-            let _ =
-                tokio::time::timeout(std::time::Duration::from_millis(50), history.changed()).await;
-        }
+        let snapshot = bindings::send_chat(self.bus(), agent_id.to_string(), draft).await?;
+        self.landed(snapshot).await;
         Ok(())
+    }
+
+    /// Takes the conversation the engine answered with as the one a screen
+    /// reads, without waiting for the stream to carry the same news.
+    async fn landed(&self, snapshot: Option<view::ConversationSnapshot>) {
+        let handle = replica::conversation_replica(
+            self.bus(),
+            &self.inner.prompt_caches,
+            &self.inner.prompt_ready,
+            &self.inner.moves_tx,
+            snapshot,
+            ConversationMove::Live,
+        )
+        .await;
+        let _ = self.inner.history_tx.send(handle);
     }
     pub async fn run_slash(&self, agent_id: &str, line: &str) -> Result<(), ClientError> {
         bindings::run_slash(self.bus(), agent_id.to_string(), line.to_string()).await
@@ -632,6 +639,12 @@ impl Client {
             .await
             .map_err(ClientError::from)
     }
+    /// Whether `path` is a media path a screen may draw, by the engine's
+    /// rule. A screen that cannot ask draws nothing, so a failed call is
+    /// `false`.
+    pub fn media_ok(&self, path: &str) -> bool {
+        block_on_here(bindings::media_ok(self.bus(), path.to_string())).unwrap_or(false)
+    }
     pub fn media_size(&self, scope: &str, path: &str) -> Option<(u32, u32)> {
         block_on_here(bindings::media_size(
             self.bus(),
@@ -650,14 +663,6 @@ impl Client {
             Ok(rel) => self.sandbox_dir().join(rel),
             Err(_) => path,
         })
-    }
-    pub async fn upload_media(&self, scope: &str, file: &Path) -> Result<String, ClientError> {
-        bindings::upload_media(
-            self.bus(),
-            scope.to_string(),
-            file.to_string_lossy().into_owned(),
-        )
-        .await
     }
     pub async fn upload_media_bytes(
         &self,
@@ -680,7 +685,6 @@ impl Client {
             efforts: Vec::new(),
             api_types: Vec::new(),
             default_api_type: String::new(),
-            commands: Vec::new(),
         })
     }
     pub fn meta(&self) -> view::ClientMeta {
@@ -694,11 +698,6 @@ impl Client {
             ))?)
             .unwrap_or_default(),
         )
-    }
-    pub fn menu_matching(&self, input: &str) -> (String, Vec<view::SlashCommand>) {
-        let items = block_on_here(bindings::menu_matching(self.bus(), input.to_string()))
-            .unwrap_or_default();
-        (serde_json::to_string(&items).unwrap_or_default(), items)
     }
     pub fn resolve_slash(
         &self,
@@ -725,21 +724,6 @@ impl Client {
             json!({ "name": answer.name, "args": answer.args, "line": answer.line, "kind": kind })
                 .to_string();
         Some((raw, answer))
-    }
-    pub fn line_of(name: &str, args: &str) -> String {
-        if args.is_empty() {
-            format!("/{name}")
-        } else {
-            format!("/{name} {args}")
-        }
-    }
-    pub fn is_safe_relative(path: &str) -> bool {
-        let p = path.trim().replace('\\', "/");
-        !p.is_empty()
-            && !p.starts_with('/')
-            && !p.contains('\0')
-            && p.split('/')
-                .all(|part| !part.is_empty() && part != "." && part != ".." && !part.contains(':'))
     }
     pub async fn probe(url: &str, token: Option<&str>) -> Result<(), ClientError> {
         ride_kernel::http_client::probe(url, token)
@@ -768,15 +752,6 @@ impl Client {
             .map_err(|e| ClientError::Unauthorized(e.to_string()))
     }
 }
-pub fn parse_slash(line: &str) -> Option<(String, &str)> {
-    let rest = line.trim_start().strip_prefix('/')?;
-    let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-    (!name.is_empty()).then(|| (name.to_lowercase(), args.trim()))
-}
-pub fn line_of(name: &str, args: &str) -> String {
-    Client::line_of(name, args)
-}
-
 #[cfg(test)]
 mod error_mapping_tests {
     use super::*;

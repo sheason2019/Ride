@@ -14,9 +14,10 @@ use crate::client::api_error::ApiError;
 use crate::client::cache::Cache;
 use crate::client::domains::Agents;
 use crate::client::domains::{Bundles, Media};
-use crate::client::replica::{Part, Prompts, Replica};
+use crate::client::replica::{Prompts, Replica};
 use crate::client::session::Session;
 use crate::client::session::SseStream;
+use crate::exports::ride::std_client::view::{ConversationMove, RowsMove};
 use crate::platform::rt::sleep;
 use crate::view::{AgentChange, AgentInfo, ModelEntry};
 use ride_std_conversation::wire::{Failure, decode_bytes as decode};
@@ -44,7 +45,6 @@ struct Running {
     url: String,
     state: Arc<State>,
     selects: mpsc::UnboundedSender<Option<String>>,
-    screens: Mutex<Option<mpsc::UnboundedReceiver<Part>>>,
     streams: Mutex<JoinHandle<()>>,
 }
 
@@ -75,8 +75,6 @@ impl DaemonClient {
         state.seed();
         let state = Arc::new(state);
         let (selects, selected) = mpsc::unbounded_channel();
-        let (screens, raw_screens) = mpsc::unbounded_channel();
-        *lock(&state.screens) = Some(screens);
         let follow = follow(
             state.clone(),
             Followed {
@@ -89,7 +87,6 @@ impl DaemonClient {
             url,
             state,
             selects,
-            screens: Mutex::new(Some(raw_screens)),
             streams: Mutex::new(spawn_local(follow)),
         };
         Self {
@@ -149,23 +146,10 @@ impl DaemonClient {
             let _ = selects.send(Some(id.clone()));
             let copy = prompts.replica_of(&id);
             state.history.send_modify(|h| *h = copy);
-            let rows = state
-                .history
-                .borrow()
-                .as_ref()
-                .map(|replica| replica.row_len())
-                .unwrap_or(0);
-            state.publish_moved(&id, (rows > 0).then_some(rows), None);
-            state.publish_live(&id);
+            // Another conversation stands here: said whole, since every
+            // half of it is news to the screen.
+            state.publish_whole(&id);
         }));
-    }
-
-    pub fn rescreen(&self, agent_id: &str) {
-        *lock(&self.running.state.sent) = Sent::default();
-        self.running
-            .state
-            .publish_moved(agent_id, Some(listing_len(&self.running.state)), None);
-        self.running.state.publish_live(agent_id);
     }
 
     pub fn unselect(&self) {
@@ -173,8 +157,10 @@ impl DaemonClient {
         let _ = self.running.selects.send(None);
     }
 
-    pub fn take_screens(&self) -> Option<mpsc::UnboundedReceiver<Part>> {
-        lock(&self.running.screens).take()
+    /// Every move the engine publishes for the selected conversation, as
+    /// this stream's own copy of it: each reader is told each move.
+    pub fn watch_moves(&self) -> tokio::sync::broadcast::Receiver<ConversationMove> {
+        self.running.state.moves.subscribe()
     }
 }
 
@@ -209,7 +195,7 @@ struct State {
     errors: watch::Sender<StreamErrors>,
     resync: watch::Sender<u64>,
     selected: Mutex<Option<String>>,
-    screens: Mutex<Option<mpsc::UnboundedSender<Part>>>,
+    moves: tokio::sync::broadcast::Sender<ConversationMove>,
     sent: Mutex<Sent>,
     server_vv: std::sync::Arc<Mutex<Option<loro::VersionVector>>>,
     /// A chunked update this reader is in the middle of: which update it is,
@@ -236,7 +222,7 @@ impl Default for State {
             errors: watch::channel(StreamErrors::default()).0,
             resync: watch::channel(0).0,
             selected: Mutex::new(None),
-            screens: Mutex::new(None),
+            moves: tokio::sync::broadcast::channel(1024).0,
             sent: Mutex::new(Sent::default()),
             server_vv: std::sync::Arc::new(Mutex::new(None)),
             pending: Mutex::new(None),
@@ -255,6 +241,8 @@ impl State {
         self.forget_server_vv();
         *lock(&self.pending) = None;
         self.set_error(|e| &mut e.agent, None);
+        // No conversation stands here now: said whole, as a screen reads it.
+        self.deliver(ConversationMove::Whole);
     }
 
     /// Takes what this client already holds of the conversation as the version
@@ -393,7 +381,9 @@ impl State {
             lock(&self.sent).listing = Some(rows);
             self.history.send_modify(|h| *h = held);
         }
-        self.publish_moved(agent_id, Some(rows), writing);
+        // A pure token names no listing: nothing joined, the same document
+        // is being written. Every other move says how long the listing is.
+        self.publish_moved(agent_id, (!pure_token).then_some(rows), writing);
         self.publish_live(agent_id);
     }
 
@@ -502,7 +492,6 @@ impl State {
                 }
                 state.set_error(|e| &mut e.agent, None);
                 state.land(agent_id, prompts);
-                state.publish_moved(agent_id, Some(listing_len(&state)), None);
                 state.push(agent_id, prompts).await;
             }
             SyncFrame::Error { failure } => {
@@ -542,11 +531,23 @@ impl State {
         state.land(agent_id, prompts);
     }
 
+    /// The conversation was replaced under the screen, or opened on it:
+    /// every half of it is news.
+    fn publish_whole(&self, agent_id: &str) {
+        if !self.listening(agent_id) {
+            return;
+        }
+        self.deliver(ConversationMove::Whole);
+    }
+
     fn publish_moved(&self, agent_id: &str, listing: Option<usize>, writing: Option<Uuid>) {
         if !self.listening(agent_id) {
             return;
         }
-        self.deliver(Part::Moved { listing, writing });
+        self.deliver(ConversationMove::Rows(RowsMove {
+            listing: listing.map(|listing| listing as u64),
+            writing: writing.map(|id| id.to_string()),
+        }));
     }
 
     fn publish_live(&self, agent_id: &str) {
@@ -566,17 +567,15 @@ impl State {
             }
             sent.live_stamp = Some(stamp);
         }
-        self.deliver(Part::Live);
+        self.deliver(ConversationMove::Live);
     }
 
     fn listening(&self, agent_id: &str) -> bool {
         lock(&self.selected).as_deref() == Some(agent_id)
     }
 
-    fn deliver(&self, part: Part) -> bool {
-        let delivered = lock(&self.screens)
-            .as_ref()
-            .is_some_and(|screens| screens.send(part).is_ok());
+    fn deliver(&self, moved: ConversationMove) -> bool {
+        let delivered = self.moves.send(moved).is_ok();
         if !delivered {
             *lock(&self.sent) = Sent::default();
         }
@@ -672,15 +671,6 @@ impl State {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-fn listing_len(state: &State) -> usize {
-    state
-        .history
-        .borrow()
-        .as_ref()
-        .map(|replica| replica.row_len())
-        .unwrap_or(0)
 }
 
 struct Followed {

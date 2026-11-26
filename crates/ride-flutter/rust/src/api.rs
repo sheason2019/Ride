@@ -12,7 +12,7 @@ use ride_std_types::ConversationMove;
 use ride_std_types::DaemonClient;
 use ride_std_types::view::{
     ChatPart, ImageAttachment, ModelView, NoticePart, PromptRole, PromptView, SenderView,
-    ThinkingPart, ToolPart, ToolStatus, VideoPart,
+    SlashCommand, ThinkingPart, ToolPart, ToolStatus, VideoPart,
 };
 use serde_json::{Value, json};
 use tokio::runtime::Handle;
@@ -336,14 +336,7 @@ impl Gui {
     /// Whether `path` is a media path that stays under its owner.
     #[frb(sync)]
     pub fn media_ok(&self, path: String) -> bool {
-        DaemonClient::is_safe_relative(&path)
-    }
-
-    /// The menu items `input`'s command name matches, as JSON: the list a
-    /// screen offers while the name is being typed.
-    #[frb(sync)]
-    pub fn menu_matching(&self, input: String) -> String {
-        self.inner.client.menu_matching(&input).0
+        self.inner.client.media_ok(&path)
     }
 
     /// The command a submitted line names and which side answers it, as
@@ -388,20 +381,17 @@ impl Gui {
     pub fn live_state(&self) -> String {
         let history = self.inner.client.history();
         let held = history.borrow();
-        let menu = json!({ "items": self.inner.client.meta().commands });
         match held.as_ref() {
             Some(replica) => json!({
                 "inbox": inbox_json(replica.inbox()),
                 "busy": replica.is_busy(), "state_label": replica.state_label(),
                 "started": replica.started(),
-                "menu": menu,
             })
             .to_string(),
             None => json!({
                 "inbox": [],
                 "busy": false, "state_label": serde_json::Value::Null,
                 "started": false,
-                "menu": menu,
             })
             .to_string(),
         }
@@ -463,6 +453,13 @@ impl Gui {
                 .map(|models| Value::Array(models.iter().map(model_json).collect()))
                 .unwrap_or(Value::Null)
         });
+        forward(
+            &handle,
+            &inner,
+            inner.client.commands(),
+            "commands",
+            |list| Value::Array(list.iter().map(command_json).collect()),
+        );
         crate::bundles::watch_bundles(&handle, &inner);
     }
 
@@ -680,7 +677,7 @@ fn inbox_json(inbox: &[ride_std_types::view::MessageDraft]) -> Value {
 /// client's media store. No file is staged on the host just to cross a WIT
 /// boundary: the chain carries the bytes.
 async fn attachments(
-    client: &ride_std_types::KernelClient,
+    client: &DaemonClient,
     scope: &str,
     command: &Value,
 ) -> Vec<std::path::PathBuf> {
@@ -701,6 +698,18 @@ async fn attachments(
     out
 }
 
+/// A slash command as a composer reads it, from the catalog the engine
+/// pushed.
+fn command_json(command: &SlashCommand) -> Value {
+    json!({
+        "name": command.name,
+        "usage": command.usage,
+        "description": command.description,
+        "scope": command.scope,
+        "action": command.action,
+    })
+}
+
 fn model_json(model: &ModelView) -> Value {
     json!({
         "name": model.name,
@@ -714,19 +723,15 @@ fn model_json(model: &ModelView) -> Value {
     })
 }
 
+/// A move as the engine classified it, passed on as it came.
 fn move_json(moved: ConversationMove) -> Value {
     match moved {
-        ConversationMove::State => json!({ "kind": "live" }),
-        ConversationMove::Rows {
-            row_count,
-            writing_id,
-        } => json!({
+        ConversationMove::Whole => json!({ "kind": "whole" }),
+        ConversationMove::Rows(rows) => json!({
             "kind": "moved",
-            "data": {
-                "listing": row_count,
-                "writing": writing_id,
-            },
+            "data": { "listing": rows.listing, "writing": rows.writing },
         }),
+        ConversationMove::Live => json!({ "kind": "live" }),
     }
 }
 

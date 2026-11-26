@@ -11,8 +11,6 @@ use crate::paste_burst::CharDecision;
 use crate::theme::*;
 use crate::ui;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ride_std_types::parse_slash;
-use ride_std_types::view::SlashAnswer;
 use ride_std_types::view::{MessageDraft, SlashCommand};
 use std::time::Instant;
 use unicode_width::UnicodeWidthStr;
@@ -32,20 +30,12 @@ const SLASH_MARGIN: usize = 1;
 /// The width of the slash menu's name column.
 const SLASH_NAME_WIDTH: usize = 32;
 
-/// Local slash completion state populated from `ride_std.wasm`'s `ClientMeta`.
-#[derive(Debug, Clone, PartialEq)]
+/// Local slash completion state: the commands the engine's stream last
+/// pushed, and the matching this composer does over them. Empty until the
+/// stream says otherwise.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Menu {
     pub items: Vec<SlashCommand>,
-}
-
-impl Default for Menu {
-    fn default() -> Self {
-        Self {
-            items: ride_std_types::KernelClient::default_meta()
-                .commands
-                .clone(),
-        }
-    }
 }
 
 impl Menu {
@@ -64,31 +54,6 @@ impl Menu {
         let rest = input.trim_start().trim_start_matches('/');
         let typed = rest.split_whitespace().next().unwrap_or("");
         self.filter(typed)
-    }
-
-    pub fn answer(&self, line: &str, selected: usize) -> Option<SlashAnswer> {
-        let (name, args) = parse_slash(line)?;
-        let item = self
-            .items
-            .iter()
-            .find(|item| item.name == name)
-            .or_else(|| self.filter(&name).get(selected).copied());
-        Some(match item {
-            Some(item) => SlashAnswer {
-                name: item.name.clone(),
-                args: args.to_string(),
-                line: line_of(&item.name, args),
-                scope: Some(item.scope),
-                action: item.action,
-            },
-            None => SlashAnswer {
-                line: line_of(&name, args),
-                name,
-                args: args.to_string(),
-                scope: None,
-                action: ride_std_types::view::CommandAction::Agent,
-            },
-        })
     }
 }
 

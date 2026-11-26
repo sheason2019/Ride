@@ -1,5 +1,5 @@
 use crate::bindings;
-use crate::view::{AgentState, ConversationSnapshot, MessageDraft, PromptView};
+use crate::view::{AgentState, ConversationMove, ConversationSnapshot, MessageDraft, PromptView};
 use ride_kernel::Bus;
 use ride_kernel::wasm::wasm_executor;
 use std::collections::{BTreeSet, HashMap};
@@ -9,14 +9,6 @@ use tokio::sync::{mpsc, watch};
 pub enum PromptLoad {
     Ready(Option<PromptView>),
     Pending,
-}
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConversationMove {
-    Rows {
-        row_count: usize,
-        writing_id: Option<String>,
-    },
-    State,
 }
 pub(crate) type PromptCaches = Arc<Mutex<HashMap<String, Arc<Mutex<PromptCache>>>>>;
 #[derive(Default)]
@@ -283,8 +275,8 @@ pub(crate) async fn conversation_replica(
     caches: &PromptCaches,
     ready: &watch::Sender<u64>,
     moves: &mpsc::UnboundedSender<ConversationMove>,
-    previous: &mut Option<(usize, Option<String>, Option<AgentState>)>,
     snapshot: Option<ConversationSnapshot>,
+    moved: ConversationMove,
 ) -> Option<ReplicaHandle> {
     let s = snapshot?;
     let cache = caches
@@ -320,26 +312,8 @@ pub(crate) async fn conversation_replica(
         is_busy: s.is_busy,
         inbox: s.inbox.clone(),
     };
-    let current = (
-        handle.row_count,
-        handle.writing_id.clone(),
-        handle.state.clone(),
-    );
-    let rows_moved = previous
-        .as_ref()
-        .is_none_or(|(rows, writing, _)| *rows != current.0 || *writing != current.1);
-    let state_moved = previous
-        .as_ref()
-        .is_none_or(|(_, _, state)| *state != current.2);
-    if rows_moved || current.1.is_some() {
-        let _ = moves.send(ConversationMove::Rows {
-            row_count: current.0,
-            writing_id: current.1.clone(),
-        });
-    }
-    if state_moved || (!rows_moved && current.1.is_none()) {
-        let _ = moves.send(ConversationMove::State);
-    }
-    *previous = Some(current);
+    // What moved is the engine's word, carried by the stream: it is passed
+    // on as it came, not worked out here.
+    let _ = moves.send(moved);
     Some(handle)
 }

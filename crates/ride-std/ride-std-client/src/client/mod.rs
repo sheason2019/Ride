@@ -19,9 +19,10 @@ use crate::client::api_error::ApiError;
 use crate::client::daemon_client::DaemonClient;
 use crate::client::replica::Replica;
 use crate::exports::ride::std_client::view::{
-    AgentSelf, ClientMeta, CommandAction, ConversationSnapshot, CreateAgentRequest,
-    EffortAssignment, ImportSummary, InitMode, MediaUploadBytes, MessageDraft, ModelAssignment,
-    ModelView, PromptView, ReloadOutcome, SlashAnswer, SlashCommand, StartAgentRequest, WatchEvent,
+    AgentSelf, ClientMeta, CommandAction, ConversationMove, ConversationSnapshot, ConversationStep,
+    CreateAgentRequest, EffortAssignment, ImportSummary, InitMode, MediaUploadBytes, MessageDraft,
+    ModelAssignment, ModelView, PromptView, ReloadOutcome, SlashAnswer, StartAgentRequest,
+    WatchEvent,
 };
 use crate::view::row;
 use crate::view::slash::catalog;
@@ -210,7 +211,7 @@ pub fn watch() -> Result<wit_bindgen::StreamReader<Result<WatchEvent, ClientErro
     let mut models = client.models();
     let mut errors = client.errors();
     let mut history = client.history();
-    let mut screens = client.take_screens();
+    let mut moves = client.watch_moves();
 
     drop(wit_bindgen::rt::async_support::spawn_local(async move {
         let init_agents = agents.borrow_and_update().clone();
@@ -226,10 +227,24 @@ pub fn watch() -> Result<wit_bindgen::StreamReader<Result<WatchEvent, ClientErro
             return;
         }
 
-        let initial = current_conversation(history.borrow_and_update().as_ref());
-        if let Some(snapshot) = initial
+        // The catalog as it stands when the stream opens, pushed again
+        // whenever it changes: a composer filters what it is given.
+        if writer
+            .write_one(Ok(WatchEvent::Commands(catalog())))
+            .await
+            .is_some()
+        {
+            return;
+        }
+
+        // The conversation as it stands when the stream opens, said whole:
+        // this reader has seen none of it yet.
+        if let Some(snapshot) = current_conversation(history.borrow_and_update().as_ref())
             && writer
-                .write_one(Ok(WatchEvent::Conversation(Some(snapshot))))
+                .write_one(Ok(WatchEvent::Conversation(ConversationStep {
+                    snapshot: Some(snapshot),
+                    moved: ConversationMove::Whole,
+                })))
                 .await
                 .is_some()
         {
@@ -269,39 +284,33 @@ pub fn watch() -> Result<wit_bindgen::StreamReader<Result<WatchEvent, ClientErro
                         break;
                     }
                 }
-                Ok(()) = history.changed() => {
-                    let snapshot = current_conversation(history.borrow_and_update().as_ref());
-                    if writer
-                        .write_one(Ok(WatchEvent::Conversation(snapshot)))
-                        .await
-                        .is_some()
-                    {
-                        break;
-                    }
-                }
-                Some(_) = async {
-                    match screens.as_mut() {
-                        Some(rx) => rx.recv().await,
-                        None => futures::future::pending().await,
-                    }
-                } => {
-                    // The queued moves behind the first are older views of
-                    // the same conversation: drain them, and the host is
-                    // told once about where things stand, not once per
-                    // notification that piled up.
-                    if let Some(rx) = screens.as_mut() {
-                        while rx.try_recv().is_ok() {}
-                    }
+                moved = moves.recv() => {
+                    // Each move is said as it happened: a row that moved
+                    // and the live state beside it are two things a screen
+                    // reads apart, and neither stands for the other.
+                    let moved = match moved {
+                        Ok(moved) => moved,
+                        // Behind more moves than the channel holds: one
+                        // look at where things stand says what they came
+                        // to.
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            ConversationMove::Whole
+                        }
+                        // The client is gone, and with it its conversation.
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    };
                     let snapshot = current_conversation(history.borrow().as_ref());
                     if writer
-                        .write_one(Ok(WatchEvent::Conversation(snapshot)))
+                        .write_one(Ok(WatchEvent::Conversation(ConversationStep {
+                            snapshot,
+                            moved,
+                        })))
                         .await
                         .is_some()
                     {
                         break;
                     }
                 }
-                else => break,
             }
         }
     }));
@@ -432,29 +441,6 @@ fn agent_self(
     }
 }
 
-/// The catalog filtered by the command name being typed, with no JSON: one
-/// typed list the shell can render directly as a menu.
-fn menu_matching(input: &str) -> Vec<SlashCommand> {
-    let line = input.trim_start();
-    if !line.starts_with('/')
-        || line.contains('\n')
-        || line.trim_start_matches('/').contains(char::is_whitespace)
-    {
-        return Vec::new();
-    }
-    let prefix = input
-        .trim()
-        .trim_start_matches('/')
-        .split_whitespace()
-        .next()
-        .unwrap_or_default()
-        .to_lowercase();
-    catalog()
-        .into_iter()
-        .filter(|command| command.name.starts_with(&prefix))
-        .collect()
-}
-
 /// The command a submitted line names, its arguments and which side answers
 /// it. `None` when the line is not a command line.
 fn resolve_slash(line: &str, selected: u32) -> Option<SlashAnswer> {
@@ -543,17 +529,7 @@ async fn start_agent(
         .await
         .map_err(from_api_err)?;
     let agent = crate::view::agent_view(&info);
-    let mut draft = req.draft;
-    let mut urls = Vec::with_capacity(draft.media.len());
-    for item in draft.media {
-        if item.starts_with("asset:") || item.starts_with("http://") || item.starts_with("https://")
-        {
-            urls.push(item);
-        } else {
-            urls.push(upload_media(agent.id.clone(), item).await?);
-        }
-    }
-    draft.media = urls;
+    let draft = staged(&agent.id, req.draft).await?;
     if (!draft.text.trim().is_empty() || !draft.media.is_empty())
         && let Err(err) = send_chat(agent.id.clone(), draft).await
     {
@@ -563,8 +539,14 @@ async fn start_agent(
     Ok(agent)
 }
 
-async fn send_chat(agent_id: String, draft: MessageDraft) -> Result<(), ClientError> {
+/// Sends the draft and answers the selected conversation as it stands once
+/// the message is in this client's copy.
+async fn send_chat(
+    agent_id: String,
+    draft: MessageDraft,
+) -> Result<Option<ConversationSnapshot>, ClientError> {
     let client = current_client()?;
+    let draft = staged(&agent_id, draft).await?;
     let content = draft_blocks(&draft);
     client
         .prompts
@@ -572,7 +554,23 @@ async fn send_chat(agent_id: String, draft: MessageDraft) -> Result<(), ClientEr
         .await
         .map_err(from_api_err)?;
     client.refresh_pending(&agent_id);
-    Ok(())
+    Ok(current_conversation(client.history().borrow().as_ref()))
+}
+
+/// The draft with every local file it names staged under `agent_id`: a
+/// reference or a remote URL is sent as it is, a path is uploaded first.
+async fn staged(agent_id: &str, mut draft: MessageDraft) -> Result<MessageDraft, ClientError> {
+    let mut urls = Vec::with_capacity(draft.media.len());
+    for item in draft.media {
+        if item.starts_with("asset:") || item.starts_with("http://") || item.starts_with("https://")
+        {
+            urls.push(item);
+        } else {
+            urls.push(upload_media(agent_id.to_string(), item).await?);
+        }
+    }
+    draft.media = urls;
+    Ok(draft)
 }
 
 /// Stage bytes that arrived with the call, not through a host temp file.
@@ -620,7 +618,10 @@ impl crate::exports::ride::std_client::session::Guest for crate::ClientComponent
 }
 
 impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
-    async fn send_chat(agent_id: String, draft: MessageDraft) -> Result<(), ClientError> {
+    async fn send_chat(
+        agent_id: String,
+        draft: MessageDraft,
+    ) -> Result<Option<ConversationSnapshot>, ClientError> {
         crate::client::send_chat(agent_id, draft).await
     }
 
@@ -658,10 +659,6 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
 
     async fn run_slash(agent_id: String, line: String) -> Result<(), ClientError> {
         crate::client::run_slash(agent_id, line).await
-    }
-
-    async fn menu_matching(input: String) -> Result<Vec<SlashCommand>, ClientError> {
-        Ok(crate::client::menu_matching(&input))
     }
 
     async fn resolve_slash(
@@ -745,7 +742,6 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
             efforts: Effort::ALL.iter().map(|e| e.name().to_string()).collect(),
             api_types: ApiType::ALL.iter().map(|a| a.name().to_string()).collect(),
             default_api_type: ApiType::default().name().to_string(),
-            commands: catalog(),
         })
     }
 
@@ -802,10 +798,6 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
         Ok(models.iter().map(crate::view::model_view).collect())
     }
 
-    async fn upload_media(scope: String, source_path: String) -> Result<String, ClientError> {
-        crate::client::upload_media(scope, source_path).await
-    }
-
     async fn upload_media_bytes(
         upload: MediaUploadBytes,
         bytes: Vec<u8>,
@@ -819,6 +811,10 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
 
     async fn media_path(scope: String, path: String) -> Result<String, ClientError> {
         crate::client::media_path(scope, path).await
+    }
+
+    async fn media_ok(path: String) -> Result<bool, ClientError> {
+        Ok(ride_std_conversation::media::is_safe_relative(&path))
     }
 }
 

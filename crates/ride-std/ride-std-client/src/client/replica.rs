@@ -14,7 +14,6 @@ use ride_std_conversation::wire::{decode_bytes as decode, encode_bytes as encode
 use ride_std_conversation::wit::ride::std_protocol::types::{ContentBlock, Role};
 use ride_std_conversation::{Conversation, InboxItem, Prompt as WorkspacePrompt};
 use ride_std_conversation::{decode_vv, encode_vv};
-use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -299,37 +298,6 @@ async fn maybe_sleep(until: Option<std::time::Instant>) {
         }
         None => std::future::pending().await,
     }
-}
-
-/// What a screen is told about the conversation it draws: that it moved, and
-/// what of it. The document is the screen's own to read — the rows it lists,
-/// the row being written, the live state beside them are all in the copy this
-/// client holds — so nothing derived travels here. What travels is what a copy
-/// cannot work out by itself: which of the two halves moved, and which rows,
-/// so a screen reads those and no others.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(tag = "kind", content = "data", rename_all = "snake_case")]
-pub enum Part {
-    /// The conversation moved.
-    ///
-    /// `listing` is how long the listing is, when that changed. A screen keys
-    /// its rows by place, so the length is what it draws; the side that
-    /// counted it says the number rather than saying "it moved" and letting
-    /// the screen ask.
-    ///
-    /// `writing` is the record whose body a token moved, when one did. A
-    /// token is the answer being written, and a row that is not that answer
-    /// is not told anything.
-    Moved {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        listing: Option<usize>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        writing: Option<Uuid>,
-    },
-    /// The live state beside the rows moved: what the agent is doing, the
-    /// inbox, the questions and the running calls. What it comes to is read
-    /// from the store that holds it, where the screen asks for it.
-    Live,
 }
 
 /// The prompts of a daemon's agents. Built by the client and held as one of
