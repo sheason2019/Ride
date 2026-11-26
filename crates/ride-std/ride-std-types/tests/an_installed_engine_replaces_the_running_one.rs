@@ -16,7 +16,7 @@
 //!   removed — are refused, and the daemon goes on answering.
 //!
 //! The wasm under test is this checkout's own build
-//! (`target/wasm32-wasip2/release/ride_std.wasm`), read fresh: an engine
+//! (`target/wasm32-wasip2/release/ride_std_workspace.wasm`), read fresh: an engine
 //! install is exactly the case where a stale component would look like a
 //! working one, because the manifest and the bytes come from different places.
 

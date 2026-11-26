@@ -26,7 +26,7 @@
 2. **追通道（How does it travel?）**：它走的是 Loro 文档、WebSocket 还是内存 Channel？
 3. **追消费（Who reads/subscribes?）**：谁订阅了这个变化？
    - **警惕订阅自激死循环**：例如 `history.subscribe(...)` 底层是 `doc.subscribe_root`，**文档里任何字段变化（包括流式写入一个 token）都会触发它**！如果你在订阅回调里根据某个状态（如 `Status::Compacting`）触发动作，必须在触发瞬间消费/改写该状态，并确保下游具备幂等去重，否则每次文档写入都会无限重入。
-4. **追上下游展示（How is it viewed?）**：`ride-daemon/src/view.rs` 是如何把它转换成 `ChatRow` / `ChatPart` 的？TUI（`ride-ratatui`）和 GUI（`ride-flutter`）是否已经复用了 `view.rs`？
+4. **追上下游展示（How is it viewed?）**：`crates/ride-std/ride-std-client/src/view/row.rs` 的 `row` 是如何把记录转换成 `PromptView` / `ChatPart` 的？TUI（`ride-ratatui`）和 GUI（`ride-flutter`）是否都只经 `ride-std-types` 读这些类型？
 
 ### Step 3：减法优先编码（Subtraction Over Addition）
 写代码前先问自己：**“能不能通过删除冗余代码、合并状态、复用现有函数解决这个问题？”**
@@ -106,8 +106,8 @@
 - **所有事件流统一走 WebSocket（`http::sse::ws` 与 `Session::live` / `live_duplex`）**：
   - WebSocket 底层已内置 10 秒心跳（`PING_EVERY`）与 30 秒超时断连（`QUIET_AFTER`）以及自动重连退避。
   - **严禁**添加 HTTP `/ping` 路由、手动 `last_seen` 定时清扫协程（sweeper）或 SSE（`eventsource-stream`）流。
-- **视图语义统一在 `ride-daemon/src/view.rs` 计算**：
-  - 消息如何拆分为 `ChatRow` / `ChatPart`、工具调用显示什么动词（`verb`）和标题（`target`）、耗时如何计算，统一由 `ride_daemon::view::row` 决定。TUI（`ride-ratatui`）和 GUI（`ride-flutter`）只负责把 `ChatRow` 画出来，**严禁在客户端各自解析工具 JSON 参数去猜视图状态**。
+- **视图语义统一在 wasm 侧 `crates/ride-std/ride-std-client/src/view/row.rs` 计算**：
+  - 一条记录如何变成 `PromptView`、它的内容如何拆成 `ChatPart`、工具调用显示什么动词（`verb`）、摘要（`summary`）和位置（`location`）、耗时如何计算，统一由 `ride_std_client::view::row::row` 决定，结果以 WIT 记录经 `ride-std-types` 交给两端。TUI（`ride-ratatui`）和 GUI（`ride-flutter`）只负责把 `PromptView` 画出来，**严禁在客户端各自解析工具 JSON 参数去猜视图状态**。
 
 ---
 

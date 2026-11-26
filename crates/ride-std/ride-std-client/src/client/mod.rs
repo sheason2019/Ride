@@ -3,8 +3,8 @@
 //!
 //! Hosts `DaemonClient`, Loro CRDT `Replica`s, `Cache`, `row::row` semantic
 //! projection, `/slash` command resolution, and client-side tool dispatch
-//! without any native linkage in TUI (`ride-ratatui`), GUI (`ride-flutter`),
-//! or CLI (`ride-cli`). A screen drives all of it through the typed
+//! without any native linkage in TUI (`ride-ratatui`) or GUI
+//! (`ride-flutter`). A screen drives all of it through the typed
 //! `ride:std-client/{session,api,view}` interfaces — no JSON envelope, no
 //! slice channel.
 

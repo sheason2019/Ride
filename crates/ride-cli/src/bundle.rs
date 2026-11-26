@@ -7,7 +7,7 @@
 //! a conversation; the CLI is what covers the case where no conversation is
 //! open.
 //!
-//! Every call goes through the daemon (`KernelClient`), never to a port
+//! Every call goes through the daemon (`KernelHttpClient`), never to a port
 //! directly: the daemon's routing, authentication, and reconnection are what a
 //! client here already has.
 

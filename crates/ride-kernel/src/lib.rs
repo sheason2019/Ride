@@ -1,7 +1,8 @@
 //! The pure WASIp3 microkernel (`ride:kernel@0.1.0`): declarative [`BusModule`] /
 //! [`Orchestrator`] routing, Wasmtime 50 Component Model execution,
-//! native host OS/HTTP/WebSocket capabilities ([`host`]), and the Wasm-backed
-//! [`KernelClient`] / [`DaemonClient`] ([`client`]).
+//! native host OS/HTTP/WebSocket capabilities ([`host`]), and the
+//! orchestrator a UI shell boots for the `ride-std` client module
+//! ([`host::boot_client_orchestrator`]).
 
 pub mod auth;
 pub mod bundle;

@@ -36,7 +36,8 @@ pub fn engine_wasm_modules() -> HashMap<String, Vec<u8>> {
         let bytes = std::fs::read(&path).unwrap_or_else(|err| {
             panic!(
                 "{}: {err}; build every declared component from THIS checkout first \
-                 (cargo build --release -p ride-std -p ride-std-provider --target wasm32-wasip2)",
+                 (cargo build --release -p ride-std-provider -p ride-mod-machines \
+                 -p ride-std-workspace -p ride-std-client --target wasm32-wasip2)",
                 path.display()
             )
         });

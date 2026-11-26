@@ -90,7 +90,7 @@ impl ModelSelector {
 **加一个全屏页面**：同上，另外给 `AppMode` 加变体。离开时返回 `Outcome::LeavePicker(AppMode::Chat)`。
 
 **加一种聊天行或内容块**
-1. 在 `ride_daemon::view::row` 中把记录加工为 `ChatRow` / `ChatPart`（视图语义统一在 `ride-daemon/src/view.rs` 决定，不在客户端各自猜）。
+1. 在 `crates/ride-std/ride-std-client/src/view/row.rs` 的 `row` 中把记录加工为 `PromptView` / `ChatPart`（视图语义统一在 wasm 侧决定，不在客户端各自猜）。
 2. 新建或更新 `chat/xxx.rs`，提供 `lines(.., width) -> Vec<Line<'static>>`。
 3. 在 `history_list.rs` 的 `row_lines` / `answer_lines` 中加分支。
 

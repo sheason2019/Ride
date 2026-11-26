@@ -250,11 +250,11 @@ pub struct CreateAgent {
 /// An agent's listing row, computed: everything a screen draws, with nothing
 /// of it left as the caller's own record.
 ///
-/// The rows exist because the view records are generated per module — each
-/// wasm module binds `ride:std/view` for itself — so the arithmetic (which
-/// counts make up a context, which state a status is) and the field mapping
-/// are written once here and only *copied* where a module's own record is
-/// built. That last copy is the macro's, not a writer's.
+/// The rows exist because the view records are generated per binding — the
+/// wasm module that binds `ride:std-client/view` generates its own — so the
+/// arithmetic (which counts make up a context, which state a status is) and
+/// the field mapping are written once here and only *copied* where a module's
+/// own record is built. That last copy is the macro's, not a writer's.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AgentRow {
     pub id: String,
@@ -478,12 +478,13 @@ pub fn model_context_label(context_length: Option<u32>) -> Option<String> {
 
 /// The projections from a computed row onto a module's own view records.
 ///
-/// The records are generated per module — every wasm module binds
-/// `ride:std/view` for itself — so the three functions that build them cannot
-/// be shared by name. What they do can be: the arithmetic is [`agent_row`]'s
-/// and [`model_row`]'s, and all that is left is putting the answers in the
-/// fields this module's binding generated. That is what this writes, once, so
-/// two modules cannot draw one agent two ways.
+/// The records are generated per binding — a module binds the view interface
+/// for itself, and `ride-std-client` is the one module that binds
+/// `ride:std-client/view` today — so the three functions that build them
+/// cannot be shared by name. What they do can be: the arithmetic is
+/// [`agent_row`]'s and [`model_row`]'s, and all that is left is putting the
+/// answers in the fields the calling crate's binding generated. That is what
+/// this writes, once, so no module draws one agent its own way.
 ///
 /// The one argument is the calling crate's own root, spelled `crate`: the
 /// records this builds (`AgentView`, `AgentState`, `TokenMeter`, `ModelView`)
