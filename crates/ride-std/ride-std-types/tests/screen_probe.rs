@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use ride_kernel::RidePaths;
 
-use ride_std_types::{ConversationMove, DaemonClient, ReplicaHandle};
+use ride_std_types::{ConversationMove, ConversationSnapshot, DaemonClient};
 
 async fn start_daemon(home: &Path) -> (SocketAddr, ride_kernel::Daemon) {
     let daemon = ride_kernel::Daemon::new(ride_kernel::DaemonConfig {
@@ -33,7 +33,7 @@ async fn next_part(
         .expect("the feed is open")
 }
 
-async fn until_history_moves(history: &tokio::sync::watch::Receiver<Option<ReplicaHandle>>) {
+async fn until_history_moves(history: &tokio::sync::watch::Receiver<Option<ConversationSnapshot>>) {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if history.has_changed().unwrap_or(false) {
@@ -119,7 +119,7 @@ async fn the_selected_stream_moves_the_history_a_reader_reads() {
     let agent = client.create_agent("alice", None, None).await.unwrap();
     let id = agent.id;
 
-    let mut history = client.history();
+    let mut history = client.conversation();
     client.select(&id);
 
     // The stream opens, and the copy it rests is one a row reads. The watch
@@ -127,7 +127,7 @@ async fn the_selected_stream_moves_the_history_a_reader_reads() {
     // this waits for is the copy, not the news.
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if client.history().borrow().is_some() {
+            if client.conversation().borrow().is_some() {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -143,18 +143,18 @@ async fn the_selected_stream_moves_the_history_a_reader_reads() {
     // on, so nothing takes it in and it stays where it landed — and what the
     // stream has to carry is that arrival.
     let before = client
-        .history()
+        .conversation()
         .borrow()
         .as_ref()
-        .map(|replica| replica.inbox().len());
+        .map(|snapshot| snapshot.inbox.len());
     client.send_chat(&id, "hi", &[]).await.expect("the send");
 
     until_history_moves(&history).await;
     let after = client
-        .history()
+        .conversation()
         .borrow()
         .as_ref()
-        .map(|replica| replica.inbox().len());
+        .map(|snapshot| snapshot.inbox.len());
     assert!(
         after.is_some_and(|after| after > before.unwrap_or(0)),
         "the write the daemon heard moved the copy it answered: {before:?} then {after:?}"
@@ -175,7 +175,7 @@ async fn a_reader_that_only_peeks_sees_the_copy() {
 
     // No receiver is held across the wait: each look is a fresh `history()`.
     tokio::time::timeout(Duration::from_secs(5), async {
-        while client.history().borrow().is_none() {
+        while client.conversation().borrow().is_none() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -195,7 +195,7 @@ async fn a_send_returns_with_its_message_in_the_history() {
     client.select(&agent.id);
     // The selected conversation's copy is open.
     tokio::time::timeout(Duration::from_secs(5), async {
-        while client.history().borrow().is_none() {
+        while client.conversation().borrow().is_none() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -208,10 +208,10 @@ async fn a_send_returns_with_its_message_in_the_history() {
         .expect("the send");
 
     let held = client
-        .history()
+        .conversation()
         .borrow()
         .as_ref()
-        .map(|replica| replica.inbox().to_vec());
+        .map(|snapshot| snapshot.inbox.to_vec());
     assert_eq!(
         held.as_deref().map(<[_]>::len),
         Some(1),

@@ -145,19 +145,19 @@ impl Held {
     /// How many records the copy holds.
     fn rows(&self) -> usize {
         self.client
-            .history()
+            .conversation()
             .borrow()
             .as_ref()
-            .map(|replica| replica.row_len())
+            .map(|snapshot| snapshot.row_count as usize)
             .unwrap_or(0)
     }
 
     fn busy(&self) -> bool {
         self.client
-            .history()
+            .conversation()
             .borrow()
             .as_ref()
-            .is_some_and(|replica| replica.is_busy())
+            .is_some_and(|snapshot| snapshot.is_busy)
     }
 
     /// Waits until the copy holds `rows` records, then until what they made

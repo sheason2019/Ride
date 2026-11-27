@@ -21,7 +21,7 @@ use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
 use ride_kernel::{Daemon, DaemonConfig, RidePaths};
-use ride_std_types::DaemonClient;
+use ride_std_types::{ConversationSnapshot, DaemonClient};
 use serde_json::{Value, json};
 
 const WITHIN: Duration = Duration::from_secs(20);
@@ -80,12 +80,16 @@ async fn start(home: &Path, config: Value) -> (SocketAddr, Daemon) {
 }
 
 async fn wait_rows(
-    history: &mut tokio::sync::watch::Receiver<Option<ride_std_types::ReplicaHandle>>,
+    history: &mut tokio::sync::watch::Receiver<Option<ConversationSnapshot>>,
     want: usize,
 ) -> usize {
     tokio::time::timeout(WITHIN, async {
         loop {
-            let rows = history.borrow().as_ref().map(|r| r.row_len()).unwrap_or(0);
+            let rows = history
+                .borrow()
+                .as_ref()
+                .map(|snapshot| snapshot.row_count as usize)
+                .unwrap_or(0);
             if rows >= want {
                 return rows;
             }
@@ -113,7 +117,7 @@ async fn a_warm_copy_opens_from_its_own_version_and_converges() {
     let created = writer.create_agent("alice", None, None).await.unwrap();
     let id = created.id;
     writer.select(&id);
-    let mut wh = writer.history();
+    let mut wh = writer.conversation();
     // A new conversation opens an empty copy to write in; wait for the copy,
     // not for rows (there are none until a message is sent).
     tokio::time::timeout(WITHIN, async {
@@ -139,7 +143,7 @@ async fn a_warm_copy_opens_from_its_own_version_and_converges() {
     // A fresh reader of the same home: its cache holds the conversation the
     // writer left. select must seed server_vv from that copy.
     let reader = DaemonClient::with_files(RidePaths::new(home.path()), format!("http://{addr}"));
-    let mut rh = reader.history();
+    let mut rh = reader.conversation();
     reader.select(&id);
     let rows = wait_rows(&mut rh, 3).await;
     assert!(rows >= 3, "a warm opening draws the rows the cache held");
@@ -147,7 +151,7 @@ async fn a_warm_copy_opens_from_its_own_version_and_converges() {
     // The writer adds one more; the warm reader's delta path must pick it up.
     let writer2 = DaemonClient::with_files(RidePaths::new(home.path()), format!("http://{addr}"));
     writer2.select(&id);
-    let mut w2h = writer2.history();
+    let mut w2h = writer2.conversation();
     wait_rows(&mut w2h, 3).await;
     writer2.send_chat(&id, "third", &[]).await.unwrap();
     wait_rows(&mut w2h, 4).await;

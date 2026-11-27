@@ -136,9 +136,9 @@ pub fn route(app: &mut App, key: KeyEvent) -> Outcome {
                 && app.composer.core.input.is_empty()
                 && !app
                     .chat
-                    .replica()
+                    .conversation()
                     .as_ref()
-                    .map(|r| r.inbox())
+                    .map(|snapshot| snapshot.inbox.as_slice())
                     .unwrap_or_default()
                     .is_empty() =>
         {
@@ -197,13 +197,13 @@ mod tests {
     /// An app whose chat holds more lines than its viewport shows.
     fn scrollable_app() -> App {
         let mut app = test_app();
-        let history = fixtures::history_of(&[
+        let (screen, chat) = fixtures::Screen::chat();
+        app.chat = chat;
+        screen.show(&[
             fixtures::user(1, "first message"),
             fixtures::user(2, "second message"),
             fixtures::user(3, "third message"),
         ]);
-        let (_, rx) = tokio::sync::watch::channel(Some(history));
-        app.chat = crate::chat::Chat::new(rx);
         app.chat.set_viewport(2, 80);
         app.chat.rebuild_buffer();
         assert!(app.chat.scrollable());
@@ -477,7 +477,7 @@ mod tests {
     async fn up_takes_back_a_waiting_message() {
         let mut app = test_app();
         use ride_std_types::view::{
-            AgentState, ChatPart, ContentPart, MessageDraft, PromptRole, PromptStatus, PromptView,
+            ChatPart, ContentPart, MessageDraft, PromptRole, PromptStatus, PromptView,
         };
 
         let id = uuid::Uuid::from_u128(1).to_string();
@@ -492,17 +492,20 @@ mod tests {
                 image_sizes: Vec::new(),
             })],
         };
-        let replica = ride_std_types::ReplicaHandle::fixture_of(
+        let (screen, chat) = fixtures::Screen::chat();
+        app.chat = chat;
+        screen.tell(fixtures::Held::holding(
+            fixtures::snapshot_of(
+                1,
+                None,
+                vec![MessageDraft {
+                    text: "waiting".into(),
+                    media: Vec::new(),
+                    display_text: "waiting".into(),
+                }],
+            ),
             vec![row],
-            None::<AgentState>,
-            vec![MessageDraft {
-                text: "waiting".into(),
-                media: Vec::new(),
-                display_text: "waiting".into(),
-            }],
-        );
-        let (_, rx) = tokio::sync::watch::channel(Some(replica));
-        app.chat = crate::chat::Chat::new(rx);
+        ));
 
         assert_eq!(app.chat.inbox().len(), 1, "the copy holds the entry");
         assert_eq!(route(&mut app, bare(KeyCode::Up)), Outcome::TakeBack);

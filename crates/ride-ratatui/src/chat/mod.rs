@@ -10,14 +10,20 @@ pub mod user_prompt;
 use crate::chat::help_card::HelpCard;
 use crate::chat::history_list::Rows;
 use crate::chat::{chat_scroll::ChatScroll, history_list::HistoryList};
-use ride_std_types::view::MessageDraft;
-use ride_std_types::{ConversationMove, ReplicaHandle};
+use ride_std_types::ConversationMove;
+use ride_std_types::view::{ConversationSnapshot, MessageDraft, PromptView};
+use std::sync::Arc;
 use tokio::sync::watch;
 
-/// One agent's chat, drawn from its history as the client holds it: the
+/// How a row of a conversation is read: by the agent's id and the row's place.
+pub type ReadRow = Arc<dyn Fn(&str, usize) -> Option<PromptView> + Send + Sync>;
+
+/// One agent's chat, drawn from the conversation the engine describes: the
 /// help card, and how far back it is scrolled.
 pub struct Chat {
-    history: watch::Receiver<Option<ReplicaHandle>>,
+    history: watch::Receiver<Option<ConversationSnapshot>>,
+    /// One row of the selected conversation, read as asked.
+    read_row: ReadRow,
     /// The help card, and how many rows the conversation held when it was
     /// shown: the next row hides it.
     help: Option<(HelpCard, usize)>,
@@ -28,9 +34,10 @@ pub struct Chat {
 }
 
 impl Chat {
-    pub fn new(history: watch::Receiver<Option<ReplicaHandle>>) -> Self {
+    pub fn new(history: watch::Receiver<Option<ConversationSnapshot>>, read_row: ReadRow) -> Self {
         Self {
             history,
+            read_row,
             help: None,
             history_list: HistoryList::default(),
             chat_scroll: ChatScroll::default(),
@@ -40,12 +47,12 @@ impl Chat {
     }
 
     pub fn reset(&mut self) {
-        *self = Self::new(self.history.clone());
+        *self = Self::new(self.history.clone(), Arc::clone(&self.read_row));
     }
 
-    /// The copy a screen draws from, when one is held: the document, what the
-    /// agent is doing, and the inbox — all of it read off the one value.
-    pub fn replica(&self) -> watch::Ref<'_, Option<ReplicaHandle>> {
+    /// The selected conversation as the engine last described it, when one
+    /// is: what the agent is doing and the inbox are read off it.
+    pub fn conversation(&self) -> watch::Ref<'_, Option<ConversationSnapshot>> {
         self.history.borrow()
     }
 
@@ -57,7 +64,7 @@ impl Chat {
 
     /// What the run is doing, off the copy the rows and the inbox come from.
     pub fn busy_label(&self) -> Option<&'static str> {
-        match self.history.borrow().as_ref()?.state_label()? {
+        match self.history.borrow().as_ref()?.state_label.as_deref()? {
             "answering" => Some("answering"),
             "compacting" => Some("compacting"),
             _ => None,
@@ -69,7 +76,7 @@ impl Chat {
         self.history
             .borrow()
             .as_ref()
-            .map(|replica| replica.inbox().to_vec())
+            .map(|snapshot| snapshot.inbox.clone())
             .unwrap_or_default()
     }
 
@@ -79,7 +86,7 @@ impl Chat {
         self.history
             .borrow()
             .as_ref()
-            .map(|replica| crate::inbox::height(replica.inbox(), width))
+            .map(|snapshot| crate::inbox::height(&snapshot.inbox, width))
             .unwrap_or(0)
     }
 
@@ -88,7 +95,7 @@ impl Chat {
         self.history
             .borrow()
             .as_ref()
-            .map(|replica| replica.row_len())
+            .map(|snapshot| snapshot.row_count as usize)
             .unwrap_or(0)
     }
 
@@ -206,13 +213,21 @@ impl Chat {
         {
             let history = self.history.borrow_and_update();
             if self.help.is_some() {
-                let rows = history.as_ref().map(ReplicaHandle::row_len).unwrap_or(0);
+                let rows = history
+                    .as_ref()
+                    .map(|snapshot| snapshot.row_count as usize)
+                    .unwrap_or(0);
                 if self.help.as_ref().is_some_and(|(_, after)| *after != rows) {
                     self.help = None;
                 }
             }
             let rows = Rows {
-                replica: history.as_ref(),
+                snapshot: history.as_ref(),
+                row: &|index| {
+                    history
+                        .as_ref()
+                        .and_then(|snapshot| (self.read_row)(&snapshot.agent_id, index))
+                },
                 help: self.help.as_ref().map(|(help, _)| help),
             };
             self.history_list
@@ -240,7 +255,7 @@ impl Chat {
             .history
             .borrow()
             .as_ref()
-            .map(ReplicaHandle::row_len)
+            .map(|snapshot| snapshot.row_count as usize)
             .unwrap_or(0);
         self.help = Some((help, after));
         self.stick_to_bottom();
@@ -250,7 +265,6 @@ impl Chat {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::chat::history_list::fixtures::*;
     use serde_json::json;
 
@@ -261,38 +275,26 @@ mod tests {
 
     #[test]
     fn the_answer_being_written_has_its_own_row() {
-        let (history, rx) = watch::channel(None);
-        history.send_modify(|h| {
-            *h = Some(history_of(&[user(1, "hi")]));
-        });
-        let mut view = Chat::new(rx);
+        let (screen, mut view) = Screen::chat();
         view.set_viewport(10, 80);
         for body in ["hel", "hello"] {
-            history.send_modify(|h| {
-                // The answer joins the document as it starts, and what
-                // streams into it is what the row draws.
-                let record = writing_body(body);
-                *h = Some(history_of(&[user(1, "hi"), record.clone()]));
-            });
+            // The answer joins the document as it starts, and what
+            // streams into it is what the row draws.
+            screen.show(&[user(1, "hi"), writing_body(body)]);
         }
         view.rebuild_buffer();
         assert_eq!(view.history_list().row_ids(), vec![0, 1]);
 
-        history.send_modify(|h| {
-            *h = Some(history_of(&[user(1, "hi"), assistant(2, text("hello"))]));
-        });
+        screen.show(&[user(1, "hi"), assistant(2, text("hello"))]);
         view.rebuild_buffer();
         assert_eq!(view.history_list().row_ids(), vec![0, 1]);
     }
 
     #[test]
     fn a_following_view_keeps_its_bottom_when_only_its_height_changes() {
-        let (history, rx) = watch::channel(None);
-        let mut view = Chat::new(rx);
-        history.send_modify(|h| {
-            let records: Vec<_> = (1..=20).map(|n| user(n, "line")).collect();
-            *h = Some(history_of(&records));
-        });
+        let (screen, mut view) = Screen::chat();
+        let records: Vec<_> = (1..=20).map(|n| user(n, "line")).collect();
+        screen.show(&records);
         view.set_viewport(10, 80);
         view.rebuild_buffer();
         let total = view.history_list().total_lines();
@@ -305,7 +307,7 @@ mod tests {
 
     #[test]
     fn opening_thinking_holds_the_view_and_ignores_clicks_in_the_composer() {
-        let (history, rx) = watch::channel(None);
+        let (screen, mut chat) = Screen::chat();
         let mut records: Vec<_> = (1..=10).map(|id| user(id, "message")).collect();
         records.push(assistant(
             11,
@@ -314,10 +316,7 @@ mod tests {
                 json!({ "type": "text", "text": "answer" }),
             ],
         ));
-        history.send_modify(|h| {
-            *h = Some(history_of(&records));
-        });
-        let mut chat = Chat::new(rx);
+        screen.show(&records);
         chat.set_viewport(8, 80);
         chat.rebuild_buffer();
         let top = chat.chat_scroll().top_line();

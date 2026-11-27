@@ -94,11 +94,11 @@ async fn a_picture_is_kept_as_a_file_the_document_names() {
     // daemon's.
     let named = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            let held = client.history().borrow().clone();
-            if let Some(replica) = held
-                && !replica.inbox().is_empty()
+            let held = client.conversation().borrow().clone();
+            if let Some(snapshot) = held
+                && !snapshot.inbox.is_empty()
             {
-                return replica.inbox().to_vec();
+                return snapshot.inbox.to_vec();
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
@@ -160,7 +160,7 @@ async fn an_id_reaches_the_server_intact_through_every_path() {
     client.select(&id);
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            if client.history().borrow().is_some() {
+            if client.conversation().borrow().is_some() {
                 return;
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -169,10 +169,10 @@ async fn an_id_reaches_the_server_intact_through_every_path() {
     .await
     .expect("the opening rests a copy");
     let rows = client
-        .history()
+        .conversation()
         .borrow()
         .as_ref()
-        .map(|replica| replica.row_len())
+        .map(|snapshot| snapshot.row_count as usize)
         .unwrap_or_default();
     assert_eq!(rows, 0);
     client.interrupt(&id).await.expect("interrupt");
@@ -187,11 +187,11 @@ async fn an_id_reaches_the_server_intact_through_every_path() {
         .expect("an optimistic chat");
     let queued = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            let held = client.history().borrow().clone();
-            if let Some(replica) = held
-                && !replica.inbox().is_empty()
+            let held = client.conversation().borrow().clone();
+            if let Some(snapshot) = held
+                && !snapshot.inbox.is_empty()
             {
-                return replica.inbox().to_vec();
+                return snapshot.inbox.to_vec();
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }

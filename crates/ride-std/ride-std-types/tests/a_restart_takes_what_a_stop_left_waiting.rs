@@ -129,12 +129,12 @@ async fn daemon_view(
 /// The user prompts the client's own copy of the document holds.
 async fn copy_words(client: &DaemonClient, agent_id: &str) -> Vec<String> {
     client.select(agent_id);
-    let held = client.history().borrow().clone();
-    let Some(replica) = held else {
+    let held = client.conversation().borrow().clone();
+    let Some(snapshot) = held else {
         return Vec::new();
     };
-    (0..replica.row_len())
-        .filter_map(|index| replica.prompt_at(index))
+    (0..snapshot.row_count as usize)
+        .filter_map(|index| client.prompt_at(&snapshot.agent_id, index))
         .filter(|row| row.role == ride_std_types::view::PromptRole::User)
         .map(|row| {
             row.parts

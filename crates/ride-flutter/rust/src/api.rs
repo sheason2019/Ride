@@ -353,10 +353,10 @@ impl Gui {
     /// How many rows the selected conversation lists.
     #[frb(sync)]
     pub fn row_count(&self) -> u32 {
-        let history = self.inner.client.history();
-        let held = history.borrow();
+        let conversation = self.inner.client.conversation();
+        let held = conversation.borrow();
         held.as_ref()
-            .map(|replica| replica.row_len() as u32)
+            .map(|snapshot| snapshot.row_count as u32)
             .unwrap_or(0)
     }
 
@@ -379,13 +379,13 @@ impl Gui {
     /// the agent is doing, the inbox, the questions and the running calls.
     #[frb(sync)]
     pub fn live_state(&self) -> String {
-        let history = self.inner.client.history();
-        let held = history.borrow();
+        let conversation = self.inner.client.conversation();
+        let held = conversation.borrow();
         match held.as_ref() {
-            Some(replica) => json!({
-                "inbox": inbox_json(replica.inbox()),
-                "busy": replica.is_busy(), "state_label": replica.state_label(),
-                "started": replica.started(),
+            Some(snapshot) => json!({
+                "inbox": inbox_json(&snapshot.inbox),
+                "busy": snapshot.is_busy, "state_label": snapshot.state_label,
+                "started": snapshot.row_count > 0,
             })
             .to_string(),
             None => json!({

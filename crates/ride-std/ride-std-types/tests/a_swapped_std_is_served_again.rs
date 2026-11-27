@@ -151,10 +151,10 @@ fn listed(client: &DaemonClient) -> Vec<String> {
 
 fn rows(client: &DaemonClient) -> usize {
     client
-        .history()
+        .conversation()
         .borrow()
         .as_ref()
-        .map(|replica| replica.row_len())
+        .map(|snapshot| snapshot.row_count as usize)
         .unwrap_or(0)
 }
 
@@ -350,7 +350,7 @@ async fn a_swapped_std_serves_the_conversation_and_the_streams_again() {
     let id = created.id;
     client.select(&id);
     eventually("the client holds a copy", || {
-        client.history().borrow().is_some()
+        client.conversation().borrow().is_some()
     })
     .await;
     client
@@ -437,7 +437,7 @@ async fn a_held_version_is_resumed_incrementally_across_the_swap() {
     let id = created.id;
     writer.select(&id);
     eventually("the writer holds a copy", || {
-        writer.history().borrow().is_some()
+        writer.conversation().borrow().is_some()
     })
     .await;
 
@@ -613,7 +613,7 @@ async fn a_turn_in_flight_finishes_before_the_old_instance_retires() {
     let id = created.id;
     client.select(&id);
     eventually("the client holds a copy", || {
-        client.history().borrow().is_some()
+        client.conversation().borrow().is_some()
     })
     .await;
     client
@@ -718,7 +718,7 @@ async fn a_replacement_with_a_broken_config_never_mounts() {
     let id = created.id;
     client.select(&id);
     eventually("the client holds a copy", || {
-        client.history().borrow().is_some()
+        client.conversation().borrow().is_some()
     })
     .await;
     client

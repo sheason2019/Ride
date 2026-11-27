@@ -9,10 +9,11 @@ use crate::chat::tool_card::ToolView;
 use crate::chat::user_prompt;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
+use ride_std_types::ConversationMove;
 use ride_std_types::view::{
-    ChatPart, ContentPart, NoticePart, PromptRole, PromptStatus, PromptView, ToolStatus,
+    ChatPart, ContentPart, ConversationSnapshot, NoticePart, PromptRole, PromptStatus, PromptView,
+    ToolStatus,
 };
-use ride_std_types::{ConversationMove, ReplicaHandle};
 
 use crate::text::{CONTENT_PAD, LEAD, blank_line, body_width, lead_span, with_lead, wrapped};
 use crate::theme::{BG, ERROR_FG, MD_NORMAL, MUTED_FG, TEXT_FG, TOOL_FG};
@@ -34,7 +35,10 @@ pub(crate) const HELP_ROW: usize = usize::MAX - 1;
 /// What the chat shows, in order: the history, the answer being written as
 /// its last record, then the help card.
 pub struct Rows<'a> {
-    pub replica: Option<&'a ReplicaHandle>,
+    /// The conversation as the engine last described it, when one is selected.
+    pub snapshot: Option<&'a ConversationSnapshot>,
+    /// One row of it by place, read as asked.
+    pub row: &'a dyn Fn(usize) -> Option<PromptView>,
     pub help: Option<&'a HelpCard>,
 }
 
@@ -320,12 +324,14 @@ impl HistoryList {
             self.cached_help = None;
             self.width = width;
         }
-        let replica = rows.replica;
+        let snapshot = rows.snapshot;
         let same_doc = matches!(
-            (self.doc_id, replica),
-            (Some(prev), Some(curr)) if prev == curr.doc_id()
+            (self.doc_id, snapshot),
+            (Some(prev), Some(curr)) if prev == curr.doc_id
         );
-        let total = replica.map(|replica| replica.row_len()).unwrap_or(0);
+        let total = snapshot
+            .map(|snapshot| snapshot.row_count as usize)
+            .unwrap_or(0);
         // The engine said every row may have changed: nothing held is worth
         // keeping, as when another document stands here.
         let whole = std::mem::take(&mut self.whole);
@@ -333,7 +339,7 @@ impl HistoryList {
             self.slots.clear();
             self.slots.resize_with(total, || None);
             self.first_loaded = total;
-            self.doc_id = replica.map(|r| r.doc_id());
+            self.doc_id = snapshot.map(|snapshot| snapshot.doc_id);
         } else {
             if total < self.slots.len() {
                 self.slots.truncate(total);
@@ -348,9 +354,7 @@ impl HistoryList {
 
         let clocks_only = std::mem::take(&mut self.clocks_only);
 
-        if let Some(replica) = replica
-            && total > 0
-        {
+        if total > 0 {
             let folds = Folds {
                 thinking: &self.thinking_overrides,
                 tool: &self.tool_overrides,
@@ -373,7 +377,7 @@ impl HistoryList {
                     idx -= 1;
                     let lines = ensure_slot_rendered(
                         &mut self.slots,
-                        replica,
+                        rows.row,
                         idx,
                         total,
                         width,
@@ -395,7 +399,7 @@ impl HistoryList {
                 for idx in (self.first_loaded..total).rev() {
                     ensure_slot_rendered(
                         &mut self.slots,
-                        replica,
+                        rows.row,
                         idx,
                         total,
                         width,
@@ -439,7 +443,7 @@ impl HistoryList {
                 let idx = self.first_loaded;
                 let lines = ensure_slot_rendered(
                     &mut self.slots,
-                    replica,
+                    rows.row,
                     idx,
                     total,
                     width,
@@ -605,7 +609,7 @@ impl HistoryList {
 
 fn ensure_slot_rendered(
     slots: &mut [Option<PlaceSlot>],
-    replica: &ReplicaHandle,
+    row: &dyn Fn(usize) -> Option<PromptView>,
     index: usize,
     total: usize,
     width: usize,
@@ -625,7 +629,7 @@ fn ensure_slot_rendered(
     };
     if need_read {
         reread.changed.remove(&index);
-        let view = replica.prompt_at(index);
+        let view = row(index);
         let held = slots[index].get_or_insert_with(|| PlaceSlot {
             view: view.clone(),
             was_last: last,
@@ -964,7 +968,10 @@ fn notice_lines(text: &str, width: usize) -> RenderedRow {
 #[cfg(test)]
 pub(crate) mod fixtures {
     use super::*;
+    use ride_std_types::view::{AgentState, MessageDraft};
     use serde_json::{Value, json};
+    use std::sync::Mutex;
+    use tokio::sync::watch;
     use uuid::Uuid;
 
     /// A stable test id: uuid order follows the number.
@@ -1024,14 +1031,124 @@ pub(crate) mod fixtures {
         record
     }
 
-    /// A conversation of `records`, projected the way a screen reads one.
-    pub fn history_of(records: &[Value]) -> ReplicaHandle {
-        let rows = records
-            .iter()
-            .filter(|record| record["prompt"]["role"] != "tool_result")
-            .map(|record| prompt(record, records))
-            .collect();
-        ReplicaHandle::fixture_of(rows, None, Vec::new())
+    /// What the engine says of a conversation: how long its listing is, what
+    /// the agent is doing, and the inbox.
+    pub fn snapshot_of(
+        rows: usize,
+        state: Option<AgentState>,
+        inbox: Vec<MessageDraft>,
+    ) -> ConversationSnapshot {
+        ConversationSnapshot {
+            agent_id: String::new(),
+            doc_id: 0,
+            row_count: rows as u64,
+            inbox,
+            state_label: state.as_ref().map(|state| {
+                match state {
+                    AgentState::Idle => "idle",
+                    AgentState::Answering => "answering",
+                    AgentState::Compacting => "compacting",
+                    AgentState::Interrupted => "interrupted",
+                    AgentState::Failed(_) => "failed",
+                }
+                .to_string()
+            }),
+            is_busy: matches!(state, Some(AgentState::Answering | AgentState::Compacting)),
+        }
+    }
+
+    /// A conversation as a screen reads it without an engine: what the engine
+    /// would say of it, and its rows.
+    pub struct Held {
+        pub snapshot: ConversationSnapshot,
+        rows: Arc<Vec<PromptView>>,
+        read: Box<dyn Fn(usize) -> Option<PromptView>>,
+    }
+
+    impl Held {
+        /// The conversation of `records`, the agent idle and the inbox empty.
+        pub fn of(records: &[Value]) -> Self {
+            Self::with(records, None, Vec::new())
+        }
+
+        /// The conversation of `records` as the engine describes it: what the
+        /// agent is doing, and the inbox.
+        pub fn with(
+            records: &[Value],
+            state: Option<AgentState>,
+            inbox: Vec<MessageDraft>,
+        ) -> Self {
+            let rows: Vec<PromptView> = records
+                .iter()
+                .filter(|record| record["prompt"]["role"] != "tool_result")
+                .map(|record| prompt(record, records))
+                .collect();
+            Self::holding(snapshot_of(rows.len(), state, inbox), rows)
+        }
+
+        /// A conversation the engine describes as `snapshot`, whose rows are `rows`.
+        pub fn holding(snapshot: ConversationSnapshot, rows: Vec<PromptView>) -> Self {
+            let rows = Arc::new(rows);
+            let read = {
+                let rows = Arc::clone(&rows);
+                Box::new(move |index| rows.get(index).cloned())
+            };
+            Self {
+                snapshot,
+                rows,
+                read,
+            }
+        }
+
+        /// What the list draws from this conversation: its rows, read by place.
+        pub fn rows(&self) -> Rows<'_> {
+            Rows {
+                snapshot: Some(&self.snapshot),
+                row: &self.read,
+                help: None,
+            }
+        }
+    }
+
+    /// A conversation a test writes to, as the stream writes to the client's:
+    /// the chat is told of it by a step, and reads its rows when it draws.
+    pub struct Screen {
+        step: watch::Sender<Option<ConversationSnapshot>>,
+        rows: Arc<Mutex<Vec<PromptView>>>,
+    }
+
+    impl Screen {
+        /// The chat, and what writes to it: no conversation selected yet.
+        pub fn chat() -> (Self, crate::chat::Chat) {
+            let (step, history) = watch::channel(None);
+            let rows = Arc::new(Mutex::new(Vec::new()));
+            let read_row = {
+                let rows = Arc::clone(&rows);
+                Arc::new(move |_: &str, index: usize| {
+                    rows.lock()
+                        .unwrap_or_else(|err| err.into_inner())
+                        .get(index)
+                        .cloned()
+                })
+            };
+            (
+                Self { step, rows },
+                crate::chat::Chat::new(history, read_row),
+            )
+        }
+
+        /// The conversation of `records` reaches the chat, as a step of the
+        /// stream carries it.
+        pub fn show(&self, records: &[Value]) {
+            self.tell(Held::of(records));
+        }
+
+        /// `held` reaches the chat the same way: what the engine says of it,
+        /// and its rows.
+        pub fn tell(&self, held: Held) {
+            *self.rows.lock().unwrap_or_else(|err| err.into_inner()) = held.rows.as_ref().clone();
+            let _ = self.step.send(Some(held.snapshot));
+        }
     }
 
     fn prompt(record: &Value, records: &[Value]) -> ride_std_types::view::PromptView {
@@ -1207,9 +1324,9 @@ mod tests {
     /// The id of the answer being written.
     const WRITING: u128 = 99;
 
-    fn history(records: &[Value], answer: &str) -> ReplicaHandle {
+    fn history(records: &[Value], answer: &str) -> Held {
         if answer.is_empty() {
-            return history_of(records);
+            return Held::of(records);
         }
         let writing = with_answer(assistant(WRITING, vec![]), answer);
         history_with(records, &writing)
@@ -1218,10 +1335,10 @@ mod tests {
     /// The history of `records` with `writing` as the answer being written:
     /// the record is in the document as it starts, and its draft is what
     /// streams into it.
-    fn history_with(records: &[Value], writing: &Value) -> ReplicaHandle {
+    fn history_with(records: &[Value], writing: &Value) -> Held {
         let mut all = records.to_vec();
         all.push(writing.clone());
-        history_of(&all)
+        Held::of(&all)
     }
 
     /// The answer being written, with `answer` its words so far.
@@ -1236,13 +1353,7 @@ mod tests {
 
     fn build(records: &[Value], answer: &str) -> HistoryList {
         let mut buf = HistoryList::default();
-        buf.rebuild(
-            &Rows {
-                replica: Some(&history(records, answer)),
-                help: None,
-            },
-            80,
-        );
+        buf.rebuild(&history(records, answer).rows(), 80);
         buf
     }
 
@@ -1336,10 +1447,7 @@ mod tests {
         let result = bash_result("done\n", "done");
         let records = [call, result];
         let history = history(&records, "");
-        let rows = Rows {
-            replica: Some(&history),
-            help: None,
-        };
+        let rows = history.rows();
         let mut buf = build(&records, "");
         let folded = all_text(&buf);
         assert!(folded.contains("echo hi"), "the header keeps the command");
@@ -1445,10 +1553,7 @@ mod tests {
     fn a_report_opens_on_its_header_and_folds_again() {
         let records = [report(1, "scout", "the private key is in the blue folder")];
         let history = history(&records, "");
-        let rows = Rows {
-            replica: Some(&history),
-            help: None,
-        };
+        let rows = history.rows();
         let mut buf = build(&records, "");
         let header = buf.report_headers[0].0;
         assert!(buf.toggle_report_at(header));
@@ -1587,13 +1692,7 @@ mod tests {
         let records = vec![user(1, "hi")];
         let mut history = history(&records, "hel");
         let mut buf = HistoryList::default();
-        buf.rebuild(
-            &Rows {
-                replica: Some(&history),
-                help: None,
-            },
-            80,
-        );
+        buf.rebuild(&history.rows(), 80);
         let first = buf.total_lines();
 
         let grown = with_answer(
@@ -1601,13 +1700,7 @@ mod tests {
             "hello more text that wraps across the eighty column viewport width for sure yes it does",
         );
         history = history_with(&records, &grown);
-        buf.rebuild(
-            &Rows {
-                replica: Some(&history),
-                help: None,
-            },
-            80,
-        );
+        buf.rebuild(&history.rows(), 80);
         assert!(
             buf.total_lines() > first,
             "the streamed answer must grow the buffer, not replay the first frame"
@@ -1618,10 +1711,7 @@ mod tests {
     fn cache_survives_rebuild_with_same_width() {
         let records = [user(1, "hello"), assistant(2, text("world"))];
         let history = history(&records, "");
-        let rows = Rows {
-            replica: Some(&history),
-            help: None,
-        };
+        let rows = history.rows();
         let mut buf = HistoryList::default();
         buf.rebuild(&rows, 80);
         let first_ptr = buf.slots[0]
@@ -1655,10 +1745,7 @@ mod tests {
             vec![thinking("first thought"), thinking("second thought")],
         )];
         let history = history(&records, "");
-        let rows = Rows {
-            replica: Some(&history),
-            help: None,
-        };
+        let rows = history.rows();
         let mut buf = build(&records, "");
         assert!(all_text(&buf).contains("THINKING"));
         assert!(!all_text(&buf).contains("first thought"));
@@ -1710,14 +1797,8 @@ mod tests {
     fn streaming_and_completion_keep_the_chosen_thinking_state() {
         let mut history = history(&[writing(assistant(1, vec![thinking("initial")]))], "");
         let mut buf = HistoryList::default();
-        let rebuild = |buf: &mut HistoryList, history: &ReplicaHandle| {
-            buf.rebuild(
-                &Rows {
-                    replica: Some(history),
-                    help: None,
-                },
-                80,
-            );
+        let rebuild = |buf: &mut HistoryList, history: &Held| {
+            buf.rebuild(&history.rows(), 80);
         };
         rebuild(&mut buf, &history);
         assert!(buf.toggle_thinking_at(0));
@@ -1728,7 +1809,7 @@ mod tests {
         assert!(all_text(&buf).contains("initial continuation"));
         assert!(buf.toggle_thinking_at(0));
         rebuild(&mut buf, &history);
-        history = history_of(&[assistant(1, vec![thinking("initial continuation")])]);
+        history = Held::of(&[assistant(1, vec![thinking("initial continuation")])]);
         rebuild(&mut buf, &history);
         assert!(!all_text(&buf).contains("initial"));
         assert!(buf.toggle_thinking_at(0));
@@ -1758,19 +1839,11 @@ mod tests {
                 ));
             }
         }
-        let replica = history_of(&records);
+        let replica = Held::of(&records);
         let mut buf = HistoryList::default();
         // Cold open with a 30-line viewport: only the tail rows needed to fill
         // the viewport are decoded from Loro, leaving earlier rows untouched.
-        buf.rebuild_viewport(
-            &Rows {
-                replica: Some(&replica),
-                help: None,
-            },
-            80,
-            30,
-            None,
-        );
+        buf.rebuild_viewport(&replica.rows(), 80, 30, None);
         assert!(
             buf.decoded_count() < 20,
             "cold open decoded {} rows instead of just the viewport tail",
@@ -1779,15 +1852,7 @@ mod tests {
         assert!(buf.first_loaded > 480);
 
         // Resize to 100 columns still only re-renders the loaded viewport window.
-        buf.rebuild_viewport(
-            &Rows {
-                replica: Some(&replica),
-                help: None,
-            },
-            100,
-            30,
-            None,
-        );
+        buf.rebuild_viewport(&replica.rows(), 100, 30, None);
         assert!(buf.decoded_count() < 20);
     }
 
@@ -1803,11 +1868,8 @@ mod tests {
         let mut long = assistant(WRITING, vec![thought.clone(), said("words and then more")]);
         long["state"] = json!("writing");
         let mut buf = HistoryList::default();
-        let rows = Rows {
-            replica: Some(&history_with(&[user(1, "hello")], &short)),
-            help: None,
-        };
-        buf.rebuild(&rows, 80);
+        let rows = history_with(&[user(1, "hello")], &short);
+        buf.rebuild(&rows.rows(), 80);
         buf.tick_clocks();
         let slot = buf.slots[1].as_ref().expect("the answer decoded");
         assert!(
@@ -1819,11 +1881,8 @@ mod tests {
         // The answer grows — the same move a streamed token makes, announced
         // the way the chat announces it, with a data dirty.
         buf.mark_dirty();
-        let rows = Rows {
-            replica: Some(&history_with(&[user(1, "hello")], &long)),
-            help: None,
-        };
-        buf.rebuild(&rows, 80);
+        let rows = history_with(&[user(1, "hello")], &long);
+        buf.rebuild(&rows.rows(), 80);
         let slot = buf.slots[1].as_ref().expect("the answer decoded");
         assert!(
             Arc::ptr_eq(&thought_lines, &slot.parts[0].lines),
@@ -1838,13 +1897,7 @@ mod tests {
 
     /// The list drawn from `records` whole.
     fn drawn_from(buf: &mut HistoryList, records: &[Value]) {
-        buf.rebuild(
-            &Rows {
-                replica: Some(&history_of(records)),
-                help: None,
-            },
-            80,
-        );
+        buf.rebuild(&Held::of(records).rows(), 80);
     }
 
     /// The move that names `changed` rows and moves no listing.
@@ -1975,37 +2028,13 @@ mod tests {
     fn a_row_named_out_of_the_window_is_read_when_it_comes_back() {
         let mut records: Vec<Value> = (1..=40u128).map(|at| user(at, "row")).collect();
         let mut buf = HistoryList::default();
-        buf.rebuild_viewport(
-            &Rows {
-                replica: Some(&history_of(&records)),
-                help: None,
-            },
-            80,
-            4,
-            None,
-        );
+        buf.rebuild_viewport(&Held::of(&records).rows(), 80, 4, None);
         assert!(buf.first_loaded > 1, "the window leaves older rows out");
 
         buf.hear(named(vec![0]));
-        buf.rebuild_viewport(
-            &Rows {
-                replica: Some(&history_of(&records)),
-                help: None,
-            },
-            80,
-            4,
-            None,
-        );
+        buf.rebuild_viewport(&Held::of(&records).rows(), 80, 4, None);
         records[0] = user(1, "THE FIRST ROW");
-        buf.rebuild_viewport(
-            &Rows {
-                replica: Some(&history_of(&records)),
-                help: None,
-            },
-            80,
-            4,
-            Some(0),
-        );
+        buf.rebuild_viewport(&Held::of(&records).rows(), 80, 4, Some(0));
         let text = all_text(&buf);
         assert!(text.contains("THE FIRST ROW"), "{text}");
     }

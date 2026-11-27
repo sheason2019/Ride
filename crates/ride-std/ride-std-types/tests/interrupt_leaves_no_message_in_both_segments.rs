@@ -220,12 +220,12 @@ async fn an_interrupt_leaves_no_consumed_message_in_both_segments() {
         let main = main.to_string();
         async move {
             client.select(&main);
-            let held = client.history().borrow().clone();
-            let Some(replica) = held else {
+            let held = client.conversation().borrow().clone();
+            let Some(snapshot) = held else {
                 return json!([]);
             };
-            let entries: Vec<Value> = (0..replica.row_len())
-                .filter_map(|index| replica.prompt_at(index))
+            let entries: Vec<Value> = (0..snapshot.row_count as usize)
+                .filter_map(|index| client.prompt_at(&snapshot.agent_id, index))
                 .map(|row| match row.role {
                     ride_std_types::view::PromptRole::Notice
                         if row.parts.iter().any(|part| {
@@ -271,8 +271,12 @@ async fn an_interrupt_leaves_no_consumed_message_in_both_segments() {
         let main = main.to_string();
         async move {
             client.select(&main);
-            let held = client.history().borrow().clone();
-            pending_words(held.as_ref().map(|replica| replica.inbox()).unwrap_or(&[]))
+            let held = client.conversation().borrow().clone();
+            pending_words(
+                held.as_ref()
+                    .map(|snapshot| snapshot.inbox.as_slice())
+                    .unwrap_or(&[]),
+            )
         }
     };
     // The document the daemon holds, read whole each time.

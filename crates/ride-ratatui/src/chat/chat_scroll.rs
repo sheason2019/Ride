@@ -108,8 +108,7 @@ impl ChatScroll {
 mod tests {
     use super::*;
     use crate::chat::history_list::HistoryList;
-    use crate::chat::history_list::{Rows, fixtures};
-    use ride_std_types::ReplicaHandle;
+    use crate::chat::history_list::fixtures;
     use serde_json::Value;
 
     fn msg(id: u128, text: &str) -> Value {
@@ -119,17 +118,11 @@ mod tests {
     fn build(records: &[Value]) -> HistoryList {
         let history = history_of(records, "");
         let mut buf = HistoryList::default();
-        buf.rebuild(
-            &Rows {
-                replica: Some(&history),
-                help: None,
-            },
-            80,
-        );
+        buf.rebuild(&history.rows(), 80);
         buf
     }
 
-    fn history_of(records: &[Value], answer: &str) -> ReplicaHandle {
+    fn history_of(records: &[Value], answer: &str) -> fixtures::Held {
         let mut all = records.to_vec();
         if !answer.is_empty() {
             all.push(fixtures::writing(fixtures::assistant(
@@ -137,7 +130,7 @@ mod tests {
                 fixtures::text(answer),
             )));
         }
-        fixtures::history_of(&all)
+        fixtures::Held::of(&all)
     }
 
     #[test]
@@ -211,13 +204,7 @@ mod tests {
         let records = vec![msg(1, "first")];
         let history0 = history_of(&records, "short answer");
         let mut buf = HistoryList::default();
-        buf.rebuild(
-            &Rows {
-                replica: Some(&history0),
-                help: None,
-            },
-            80,
-        );
+        buf.rebuild(&history0.rows(), 80);
         let mut s = ChatScroll::default();
         s.recompute_top_line(buf.total_lines(), 2, &buf);
         s.scroll(1, buf.total_lines(), 2, &buf, true);
@@ -228,13 +215,7 @@ mod tests {
             &records,
             "short answer that keeps growing with much more streamed text so the same row gets taller and taller every frame",
         );
-        buf.rebuild(
-            &Rows {
-                replica: Some(&history1),
-                help: None,
-            },
-            80,
-        );
+        buf.rebuild(&history1.rows(), 80);
         s.recompute_top_line(buf.total_lines(), 2, &buf);
         assert_eq!(s.top_row, id);
         assert_eq!(
@@ -264,13 +245,7 @@ mod tests {
             answer.push(' ');
             answer.push_str(extra);
             let history = history_of(&records, &answer);
-            buf.rebuild(
-                &Rows {
-                    replica: Some(&history),
-                    help: None,
-                },
-                80,
-            );
+            buf.rebuild(&history.rows(), 80);
             s.recompute_top_line(buf.total_lines(), height, &buf);
         }
 

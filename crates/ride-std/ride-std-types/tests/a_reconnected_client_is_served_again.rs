@@ -200,7 +200,7 @@ async fn proxy(upstream: SocketAddr) -> Stalled {
 async fn until_a_copy(client: &DaemonClient) {
     tokio::time::timeout(WITHIN, async {
         loop {
-            if client.history().borrow().is_some() {
+            if client.conversation().borrow().is_some() {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -213,10 +213,10 @@ async fn until_a_copy(client: &DaemonClient) {
 /// The listing this client draws, as its copy reports it.
 fn rows(client: &DaemonClient) -> usize {
     client
-        .history()
+        .conversation()
         .borrow()
         .as_ref()
-        .map(|replica| replica.row_len())
+        .map(|snapshot| snapshot.row_count as usize)
         .unwrap_or(0)
 }
 

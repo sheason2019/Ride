@@ -186,7 +186,7 @@ async fn a_conversation_named_again_is_served_again() {
     writer.select(&id);
     tokio::time::timeout(WITHIN, async {
         loop {
-            if writer.history().borrow().is_some() {
+            if writer.conversation().borrow().is_some() {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;

@@ -8,7 +8,9 @@ use ride_std_types::view::{AgentView, ModelView, SlashCommand};
 use std::io::Write;
 use std::time::Duration;
 
-use super::bus::{ActionResult, BusHandle, ClientBus, ClientEvent, InputEvent, ReconnectOutcome};
+use super::bus::{
+    ActionResult, BusHandle, ClientBus, ClientEvent, InputEvent, ReconnectOutcome, read_rows_of,
+};
 use super::focus::{self, AppMode};
 use super::model_selector::ModelSelector;
 use super::terminal::{
@@ -90,7 +92,7 @@ impl App {
     fn new(client: DaemonClient, agent: Option<AgentView>) -> Self {
         let local = is_loopback(client.url());
         let pending_model = agent.as_ref().and_then(|a| a.model.clone());
-        let chat = Chat::new(client.history());
+        let chat = Chat::new(client.conversation(), read_rows_of(&client));
         let mut app = Self {
             chat,
             client,
@@ -494,7 +496,7 @@ async fn run_terminal(
     }
     let mut agent_list = app.client.agent_list();
     let mut models = app.client.models();
-    let mut history = app.client.history();
+    let mut history = app.client.conversation();
     let mut moves = app.client.take_moves().expect("the screen's feed");
     let mut errors = app.client.errors();
     let mut bundles = app.client.bundles_stream();
@@ -536,7 +538,7 @@ async fn run_terminal(
             app.rebind_streams = false;
             agent_list = app.client.agent_list();
             models = app.client.models();
-            history = app.client.history();
+            history = app.client.conversation();
             moves = app.client.take_moves().expect("the screen's feed");
             errors = app.client.errors();
             bundles = app.client.bundles_stream();
@@ -930,7 +932,7 @@ fn handle_action(app: &mut App, act: ActionResult) {
                     client.spawn_unselect();
                     app.pending_model = None;
                 }
-                app.chat = Chat::new(client.history());
+                app.chat = Chat::new(client.conversation(), read_rows_of(&client));
                 app.client = client;
                 app.session = session;
                 // The machine's cwd and branch are only the local daemon's.
@@ -1804,13 +1806,13 @@ mod tests {
     #[tokio::test]
     async fn the_panels_rows_come_out_of_the_conversation_viewport() {
         let mut app = test_app();
-        let history = crate::chat::history_list::fixtures::history_of(
+        let (screen, chat) = crate::chat::history_list::fixtures::Screen::chat();
+        app.chat = chat;
+        screen.show(
             &(1..=4)
                 .map(|i| crate::chat::history_list::fixtures::user(i, "a message"))
                 .collect::<Vec<_>>(),
         );
-        let (_, rx) = tokio::sync::watch::channel(Some(history));
-        app.chat = crate::chat::Chat::new(rx);
         app.update_layout(ratatui::layout::Size::new(80, 16));
         assert!(!app.chat.scrollable(), "four messages fit the viewport");
 
@@ -1857,17 +1859,23 @@ mod tests {
 
         // The listing row still says idle; the document says a run is on.
         let mut app = test_app();
-        let mut replica = fixtures::history_of(&[fixtures::user(1, "one")]);
-        replica.set_fixture_state(Some(ride_std_types::view::AgentState::Answering));
-        let (tx, rx) = tokio::sync::watch::channel(Some(replica));
-        app.chat = crate::chat::Chat::new(rx);
+        let (screen, chat) = fixtures::Screen::chat();
+        app.chat = chat;
+        let one = [fixtures::user(1, "one")];
+        screen.tell(fixtures::Held::with(
+            &one,
+            Some(ride_std_types::view::AgentState::Answering),
+            Vec::new(),
+        ));
         assert!(app.is_agent_busy());
         assert_eq!(app.busy_label(), Some("answering"));
 
         // The run ends in the document, and the badge follows it there.
-        let mut replica = app.chat.replica().clone().expect("a copy");
-        replica.set_fixture_state(Some(ride_std_types::view::AgentState::Idle));
-        tx.send_replace(Some(replica));
+        screen.tell(fixtures::Held::with(
+            &one,
+            Some(ride_std_types::view::AgentState::Idle),
+            Vec::new(),
+        ));
         assert!(!app.is_agent_busy());
         assert_eq!(app.busy_label(), None);
     }
@@ -1881,12 +1889,12 @@ mod tests {
 
         let mut app = test_app();
         let wrapped = "word ".repeat(60);
-        let history = fixtures::history_of(&[
+        let (screen, chat) = fixtures::Screen::chat();
+        app.chat = chat;
+        screen.show(&[
             fixtures::user(1, &wrapped),
             fixtures::user(2, "and a follow-up below it"),
         ]);
-        let (_, rx) = tokio::sync::watch::channel(Some(history));
-        app.chat = crate::chat::Chat::new(rx);
         app.chat.set_viewport(3, 80);
         app.chat.rebuild_buffer();
         assert!(app.chat.scrollable(), "the wrapped history overflows");

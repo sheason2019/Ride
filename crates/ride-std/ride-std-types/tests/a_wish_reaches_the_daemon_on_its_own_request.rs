@@ -180,13 +180,13 @@ async fn a_wish_a_client_writes_stops_the_run() {
 
 fn client_records(client: &DaemonClient, agent_id: &str) -> Value {
     client.select(agent_id);
-    let held = client.history().borrow().clone();
-    let Some(replica) = held else {
+    let held = client.conversation().borrow().clone();
+    let Some(snapshot) = held else {
         return json!([]);
     };
     Value::Array(
-        (0..replica.row_len())
-            .filter_map(|index| replica.prompt_at(index))
+        (0..snapshot.row_count as usize)
+            .filter_map(|index| client.prompt_at(&snapshot.agent_id, index))
             .map(|row| match row.role {
                 ride_std_types::view::PromptRole::Notice
                     if row.parts.iter().any(|part| {

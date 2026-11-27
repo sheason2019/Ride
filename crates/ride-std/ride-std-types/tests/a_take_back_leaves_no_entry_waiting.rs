@@ -203,8 +203,12 @@ async fn a_take_back_leaves_no_consumed_message_waiting_in_both_segments() {
         let main = main.to_string();
         async move {
             client.select(&main);
-            let held = client.history().borrow().clone();
-            pending_words(held.as_ref().map(|replica| replica.inbox()).unwrap_or(&[]))
+            let held = client.conversation().borrow().clone();
+            pending_words(
+                held.as_ref()
+                    .map(|snapshot| snapshot.inbox.as_slice())
+                    .unwrap_or(&[]),
+            )
         }
     };
     // The document the daemon holds, read whole each time.

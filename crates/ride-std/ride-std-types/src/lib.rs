@@ -1,5 +1,4 @@
 pub mod bindings;
-pub mod replica;
 pub mod view {
     pub use crate::bindings::exports::ride::std_client::view::*;
     impl AgentView {
@@ -38,9 +37,8 @@ pub mod view {
     }
 }
 use bindings::ApiError as ViewApiError;
-pub use bindings::{ClientError, ConversationMove, ExternalError};
+pub use bindings::{ClientError, ConversationMove, ConversationSnapshot, ExternalError};
 use futures::stream::{BoxStream, StreamExt};
-pub use replica::ReplicaHandle;
 use ride_kernel::auth::ClientCredential;
 use ride_kernel::bundle::channel::BundleChannel;
 use ride_kernel::bundle::{BundleReport, BundleView};
@@ -173,8 +171,8 @@ struct ClientInner {
     models: watch::Receiver<Option<Vec<view::ModelView>>>,
     commands: watch::Receiver<Vec<view::SlashCommand>>,
     errors: watch::Receiver<Option<ClientError>>,
-    history: watch::Receiver<Option<ReplicaHandle>>,
-    history_tx: watch::Sender<Option<ReplicaHandle>>,
+    conversation: watch::Receiver<Option<ConversationSnapshot>>,
+    conversation_tx: watch::Sender<Option<ConversationSnapshot>>,
     moves_tx: mpsc::UnboundedSender<ConversationMove>,
     selection: watch::Sender<Option<Option<String>>>,
     moves: Mutex<Option<mpsc::UnboundedReceiver<ConversationMove>>>,
@@ -193,6 +191,18 @@ impl Drop for ClientInner {
         }
     }
 }
+/// Tells the screen of one step of the stream, as it came: the move first —
+/// it is what says which rows of what follows are to be read again — then
+/// what the engine says of the conversation.
+fn tell(
+    moves: &mpsc::UnboundedSender<ConversationMove>,
+    conversation: &watch::Sender<Option<ConversationSnapshot>>,
+    step: view::ConversationStep,
+) {
+    let _ = moves.send(step.moved);
+    let _ = conversation.send(step.snapshot);
+}
+
 #[derive(Clone)]
 pub struct Client {
     inner: Arc<ClientInner>,
@@ -237,11 +247,11 @@ impl Client {
         let (models_tx, models) = watch::channel(None);
         let (commands_tx, commands) = watch::channel(Vec::new());
         let (errors_tx, errors) = watch::channel(None);
-        let (history_tx, history) = watch::channel(None);
+        let (conversation_tx, conversation) = watch::channel(None);
         let (moves_tx, moves_rx) = mpsc::unbounded_channel();
         let (selection_tx, selection_rx) = watch::channel(None);
         let watch_bus = bus.clone();
-        let watch_history = history_tx.clone();
+        let watch_conversation = conversation_tx.clone();
         let watch_moves = moves_tx.clone();
         let abort = wasm_executor()
             .spawn(async move {
@@ -269,16 +279,8 @@ impl Client {
                         view::WatchEvent::Commands(list) => {
                             let _ = commands_tx.send(list);
                         }
-                        view::WatchEvent::Conversation(view::ConversationStep {
-                            snapshot,
-                            moved,
-                        }) => {
-                            let _ = watch_history.send(replica::conversation_replica(
-                                &watch_bus,
-                                &watch_moves,
-                                snapshot,
-                                moved,
-                            ));
+                        view::WatchEvent::Conversation(step) => {
+                            tell(&watch_moves, &watch_conversation, step);
                         }
                     }
                 }
@@ -296,8 +298,8 @@ impl Client {
             models,
             commands,
             errors,
-            history,
-            history_tx,
+            conversation,
+            conversation_tx,
             moves_tx,
             selection: selection_tx,
             moves: Mutex::new(Some(moves_rx)),
@@ -345,8 +347,11 @@ impl Client {
     pub fn errors(&self) -> watch::Receiver<Option<ClientError>> {
         self.inner.errors.clone()
     }
-    pub fn history(&self) -> watch::Receiver<Option<ReplicaHandle>> {
-        self.inner.history.clone()
+    /// The selected conversation as the engine last described it, when one
+    /// is selected: what the agent is doing, the inbox, and how long the
+    /// listing is.
+    pub fn conversation(&self) -> watch::Receiver<Option<ConversationSnapshot>> {
+        self.inner.conversation.clone()
     }
     pub fn take_moves(&self) -> Option<mpsc::UnboundedReceiver<ConversationMove>> {
         self.inner
@@ -374,8 +379,16 @@ impl Client {
     pub fn spawn_unselect(&self) {
         self.inner.selection.send_replace(Some(None));
     }
+    /// One row of `agent_id`'s conversation by place, read from the engine as
+    /// asked: what it answers is what a screen draws, and nothing here keeps it.
     pub fn prompt_at(&self, agent_id: &str, index: usize) -> Option<view::PromptView> {
-        replica::fetch_prompt(self.bus(), agent_id, index)
+        block_on_here(bindings::prompt_at(
+            self.bus(),
+            agent_id.to_string(),
+            index as u64,
+        ))
+        .ok()
+        .flatten()
     }
     pub fn watch_row(&self, agent_id: &str, index: usize) -> BoxStream<'static, ()> {
         let bus = self.bus().clone();
@@ -463,14 +476,15 @@ impl Client {
 
     /// Takes the conversation the engine answered with as the one a screen
     /// reads, without waiting for the stream to carry the same news.
-    fn landed(&self, snapshot: Option<view::ConversationSnapshot>) {
-        let handle = replica::conversation_replica(
-            self.bus(),
+    fn landed(&self, snapshot: Option<ConversationSnapshot>) {
+        tell(
             &self.inner.moves_tx,
-            snapshot,
-            ConversationMove::Live,
+            &self.inner.conversation_tx,
+            view::ConversationStep {
+                snapshot,
+                moved: ConversationMove::Live,
+            },
         );
-        let _ = self.inner.history_tx.send(handle);
     }
     pub async fn run_slash(&self, agent_id: &str, line: &str) -> Result<(), ClientError> {
         bindings::run_slash(self.bus(), agent_id.to_string(), line.to_string()).await

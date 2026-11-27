@@ -22,7 +22,7 @@ use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures::Stream;
 use ride_kernel::{Daemon, DaemonConfig, RidePaths};
-use ride_std_types::{ConversationMove, DaemonClient, ReplicaHandle};
+use ride_std_types::{ConversationMove, ConversationSnapshot, DaemonClient};
 use serde_json::{Value, json};
 
 /// How long a first opening may take. Fifteen seconds is the ceiling a reader
@@ -94,7 +94,7 @@ async fn a_conversation_of(home: &Path, config: Value, messages: usize) -> Strin
     let id = created.id;
     writer.select(&id);
 
-    let mut history = writer.history();
+    let mut history = writer.conversation();
     // A send rides the copy this client holds, so the writer waits for its
     // own copy to arrive before it sends.
     let ready = tokio::time::timeout(Duration::from_secs(20), async {
@@ -123,7 +123,7 @@ async fn a_conversation_of(home: &Path, config: Value, messages: usize) -> Strin
                 let rows = history
                     .borrow()
                     .as_ref()
-                    .map(|replica| replica.row_len())
+                    .map(|snapshot| snapshot.row_count as usize)
                     .unwrap_or(0);
                 if rows >= want {
                     return;
@@ -155,7 +155,7 @@ async fn a_conversation_never_read_is_drawn_on_the_first_opening() {
     // different directory — so nothing warm is in reach.
     let (addr, _daemon) = start(home.path(), config).await;
     let reader = DaemonClient::with_files(RidePaths::new(home.path()), format!("http://{addr}"));
-    let history = reader.history();
+    let history = reader.conversation();
     let mut screens = reader.take_moves().expect("the screen's feed");
 
     reader.select(&id);
@@ -166,9 +166,9 @@ async fn a_conversation_never_read_is_drawn_on_the_first_opening() {
             // and this loop is one of several.
             let drawn = {
                 let held = history.borrow();
-                held.as_ref().and_then(|replica| {
-                    let first = replica.prompt_at(0)?;
-                    Some((replica.row_len(), first.id))
+                held.as_ref().and_then(|snapshot| {
+                    let first = reader.prompt_at(&snapshot.agent_id, 0)?;
+                    Some((snapshot.row_count as usize, first.id))
                 })
             };
             if let Some(drawn) = drawn {
@@ -211,10 +211,10 @@ async fn the_first_opening_tells_the_screen_how_long_the_listing_is() {
             // The guard is dropped before anything waits: a `watch::Ref`
             // held across an `await` blocks every other reader of the watch.
             let rows = reader
-                .history()
+                .conversation()
                 .borrow()
                 .as_ref()
-                .map(|replica| replica.row_len())
+                .map(|snapshot| snapshot.row_count as usize)
                 .unwrap_or(0);
             if rows > 0 {
                 return rows;
@@ -243,10 +243,10 @@ async fn a_copy_kept_is_read_without_the_stream() {
     let _ = tokio::time::timeout(WITHIN, async {
         loop {
             let rows = first
-                .history()
+                .conversation()
                 .borrow()
                 .as_ref()
-                .map(|replica| replica.row_len())
+                .map(|snapshot| snapshot.row_count as usize)
                 .unwrap_or(0);
             if rows > 0 {
                 return;
@@ -265,10 +265,10 @@ async fn a_copy_kept_is_read_without_the_stream() {
             // Dropped before the sleep: a `watch::Ref` held across an
             // `await` blocks every other reader of the same watch.
             let rows = second
-                .history()
+                .conversation()
                 .borrow()
                 .as_ref()
-                .map(|replica| replica.row_len())
+                .map(|snapshot| snapshot.row_count as usize)
                 .unwrap_or(0);
             if rows > 0 {
                 return rows;
@@ -294,7 +294,7 @@ async fn the_listing_and_the_rows_a_screen_draws_agree() {
     let (addr, _daemon) = start(home.path(), config).await;
     let reader = DaemonClient::with_files(RidePaths::new(home.path()), format!("http://{addr}"));
     let mut screens = reader.take_moves().expect("the screen's feed");
-    let history: tokio::sync::watch::Receiver<Option<ReplicaHandle>> = reader.history();
+    let history: tokio::sync::watch::Receiver<Option<ConversationSnapshot>> = reader.conversation();
     reader.select(&id);
 
     tokio::time::timeout(WITHIN, async {
@@ -307,10 +307,11 @@ async fn the_listing_and_the_rows_a_screen_draws_agree() {
             // The guard is dropped before anything waits.
             let drawn = {
                 let held = history.borrow();
-                held.as_ref().and_then(|replica| {
-                    let rows = replica.row_len();
-                    (rows > 0 && (0..rows).all(|at| replica.prompt_at(at).is_some()))
-                        .then_some(rows)
+                held.as_ref().and_then(|snapshot| {
+                    let rows = snapshot.row_count as usize;
+                    (rows > 0
+                        && (0..rows).all(|at| reader.prompt_at(&snapshot.agent_id, at).is_some()))
+                    .then_some(rows)
                 })
             };
             if let Some(drawn) = drawn {

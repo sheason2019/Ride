@@ -45,11 +45,11 @@ fn picture(tag: &str) -> std::path::PathBuf {
 async fn waiting(client: &DaemonClient) -> Vec<MessageDraft> {
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            let held = client.history().borrow().clone();
-            if let Some(replica) = held
-                && !replica.inbox().is_empty()
+            let held = client.conversation().borrow().clone();
+            if let Some(snapshot) = held
+                && !snapshot.inbox.is_empty()
             {
-                return replica.inbox().to_vec();
+                return snapshot.inbox.to_vec();
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }

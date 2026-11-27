@@ -1,3 +1,4 @@
+use crate::chat::ReadRow;
 use crate::session::SessionInfo;
 use ride_std_types::ClientError;
 use ride_std_types::DaemonClient;
@@ -125,6 +126,13 @@ impl BusHandle {
     {
         self.push_action(async move { wrap(call.await) });
     }
+}
+
+/// How the chat reads a row of a conversation: asked of the client, by the
+/// agent's id and the row's place.
+pub fn read_rows_of(client: &DaemonClient) -> ReadRow {
+    let client = client.clone();
+    Arc::new(move |agent_id, index| client.prompt_at(agent_id, index))
 }
 
 pub struct ClientBus {

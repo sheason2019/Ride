@@ -137,7 +137,7 @@ async fn an_installed_engine_replaces_the_running_one_and_keeps_the_workspace() 
     let id = created.id;
     client.select(&id);
     eventually("the client holds a copy", || {
-        client.history().borrow().is_some()
+        client.conversation().borrow().is_some()
     })
     .await;
     client
@@ -146,10 +146,10 @@ async fn an_installed_engine_replaces_the_running_one_and_keeps_the_workspace() 
         .expect("the send");
     eventually("the reply lands in the copy", || {
         client
-            .history()
+            .conversation()
             .borrow()
             .as_ref()
-            .is_some_and(|replica| replica.row_len() >= 2)
+            .is_some_and(|snapshot| snapshot.row_count as usize >= 2)
     })
     .await;
 
@@ -200,10 +200,10 @@ async fn an_installed_engine_replaces_the_running_one_and_keeps_the_workspace() 
     assert_eq!(read.id, id, "the same agent, rebuilt from disk");
     let mut found = false;
     for at in 0..client
-        .history()
+        .conversation()
         .borrow()
         .as_ref()
-        .map(|replica| replica.row_len())
+        .map(|snapshot| snapshot.row_count as usize)
         .unwrap_or(0)
     {
         if format!("{:?}", client.prompt_at(&id, at))
@@ -220,10 +220,10 @@ async fn an_installed_engine_replaces_the_running_one_and_keeps_the_workspace() 
     // And a write made now reaches the copy: the streams reopened by
     // themselves, which is P1's contract holding across this install.
     let held = client
-        .history()
+        .conversation()
         .borrow()
         .as_ref()
-        .map(|replica| replica.row_len())
+        .map(|snapshot| snapshot.row_count as usize)
         .unwrap_or(0);
     client
         .send_chat(&id, "written after the engine was replaced", &[])
@@ -231,10 +231,10 @@ async fn an_installed_engine_replaces_the_running_one_and_keeps_the_workspace() 
         .expect("the post-install send");
     eventually("the stream carries what the new engine answered", || {
         client
-            .history()
+            .conversation()
             .borrow()
             .as_ref()
-            .is_some_and(|replica| replica.row_len() > held)
+            .is_some_and(|snapshot| snapshot.row_count as usize > held)
     })
     .await;
 
@@ -275,7 +275,7 @@ async fn an_engine_that_cannot_open_the_workspace_never_replaces_the_running_one
     let id = created.id;
     client.select(&id);
     eventually("the client holds a copy", || {
-        client.history().borrow().is_some()
+        client.conversation().borrow().is_some()
     })
     .await;
 

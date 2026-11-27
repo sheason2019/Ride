@@ -1434,18 +1434,12 @@ mod tests {
     #[test]
     fn every_rows_circle_stands_in_the_replys_column() {
         use crate::chat::history_list::fixtures;
-        let reply = fixtures::history_of(&[
+        let reply = fixtures::Held::of(&[
             fixtures::user(1, "hi"),
             fixtures::assistant(2, fixtures::text("yo")),
         ]);
         let mut chat = crate::chat::history_list::HistoryList::default();
-        chat.rebuild(
-            &crate::chat::history_list::Rows {
-                replica: Some(&reply),
-                help: None,
-            },
-            60,
-        );
+        chat.rebuild(&reply.rows(), 60);
         let reply_line: String = chat
             .render_lines(0, chat.total_lines())
             .iter()
