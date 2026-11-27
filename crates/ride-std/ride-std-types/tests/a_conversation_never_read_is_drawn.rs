@@ -186,7 +186,9 @@ async fn a_conversation_never_read_is_drawn_on_the_first_opening() {
     assert!(rows.0 > 0, "the rows of a conversation never read");
 }
 
-/// The screen is told how long the listing is, rather than left to ask.
+/// The screen is told how long the listing is, rather than left to ask: the
+/// first opening says the whole conversation is news, and the copy it arrives
+/// with is the one that says how long it is.
 #[tokio::test]
 async fn the_first_opening_tells_the_screen_how_long_the_listing_is() {
     let home = tempfile::tempdir().unwrap();
@@ -199,23 +201,29 @@ async fn the_first_opening_tells_the_screen_how_long_the_listing_is() {
     let mut screens = reader.take_moves().expect("the screen's feed");
     reader.select(&id);
 
+    tokio::time::timeout(WITHIN, async {
+        while !matches!(screens.recv().await, Some(ConversationMove::Whole)) {}
+    })
+    .await
+    .expect("the first opening says whole");
     let listed = tokio::time::timeout(WITHIN, async {
         loop {
-            match screens.recv().await {
-                Some(ConversationMove::Rows(rows)) => {
-                    if let Some(listing) = rows.listing
-                        && listing > 0
-                    {
-                        return listing as usize;
-                    }
-                }
-                Some(ConversationMove::Whole) | Some(ConversationMove::Live) => {}
-                None => panic!("the feed closed before the listing was said"),
+            // The guard is dropped before anything waits: a `watch::Ref`
+            // held across an `await` blocks every other reader of the watch.
+            let rows = reader
+                .history()
+                .borrow()
+                .as_ref()
+                .map(|replica| replica.row_len())
+                .unwrap_or(0);
+            if rows > 0 {
+                return rows;
             }
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
-    .expect("the first opening says how long the listing is");
+    .expect("the copy the opening brings says how long the listing is");
     assert!(listed > 0, "the listing of a conversation never read");
 }
 
@@ -273,8 +281,9 @@ async fn a_copy_kept_is_read_without_the_stream() {
     assert!(rows > 0, "a copy kept draws its rows");
 }
 
-/// The listing and the rows agree: a screen that drew what the opening carried
-/// would show a truncated conversation.
+/// The listing and the rows agree: the copy says how long the listing is,
+/// and every row it counts can be drawn — a screen that drew a listing the
+/// copy did not hold would show a truncated conversation.
 #[tokio::test]
 async fn the_listing_and_the_rows_a_screen_draws_agree() {
     let home = tempfile::tempdir().unwrap();
@@ -288,41 +297,32 @@ async fn the_listing_and_the_rows_a_screen_draws_agree() {
     let history: tokio::sync::watch::Receiver<Option<ReplicaHandle>> = reader.history();
     reader.select(&id);
 
-    let listed = tokio::time::timeout(WITHIN, async {
-        loop {
-            match screens.recv().await {
-                Some(ConversationMove::Rows(rows)) => {
-                    if let Some(listing) = rows.listing
-                        && listing > 0
-                    {
-                        return listing as usize;
-                    }
-                }
-                Some(ConversationMove::Whole) | Some(ConversationMove::Live) => {}
-                None => panic!("the feed closed"),
-            }
-        }
+    tokio::time::timeout(WITHIN, async {
+        while !matches!(screens.recv().await, Some(ConversationMove::Whole)) {}
     })
     .await
-    .expect("a listing");
-
-    let held = tokio::time::timeout(WITHIN, async {
+    .expect("the first opening says whole");
+    let drawn = tokio::time::timeout(WITHIN, async {
         loop {
-            let rows = history
-                .borrow()
-                .as_ref()
-                .map(|replica| replica.row_len())
-                .unwrap_or(0);
-            if rows >= listed {
-                return rows;
+            // The guard is dropped before anything waits.
+            let drawn = {
+                let held = history.borrow();
+                held.as_ref().and_then(|replica| {
+                    let rows = replica.row_len();
+                    (rows > 0 && (0..rows).all(|at| replica.prompt_at(at).is_some()))
+                        .then_some(rows)
+                })
+            };
+            if let Some(drawn) = drawn {
+                return drawn;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
     .expect("the rows arrive");
-    assert_eq!(
-        held, listed,
-        "the listing and the rows a screen draws agree"
+    assert!(
+        drawn > 0,
+        "every row the listing counts can be drawn: {drawn}"
     );
 }

@@ -11,7 +11,9 @@ use crate::wit::ride::std_protocol::types::{
     ToolDisplayStyle, ToolResult, ToolResultBlock,
 };
 use chrono::{DateTime, Utc};
-use loro::{Container, ContainerTrait, LoroDoc, LoroList, LoroMap};
+use loro::event::{Diff, DiffEvent, ListDiffItem};
+use loro::{Container, ContainerID, ContainerTrait, Index, LoroDoc, LoroList, LoroMap};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -61,15 +63,6 @@ impl Conversation {
             _ => return None,
         };
         uuid_at(&self.record_map_at(at)?, ID)
-    }
-
-    pub fn watch_record(
-        &self,
-        at: usize,
-        wake: impl Fn() + Send + Sync + 'static,
-    ) -> Option<loro::Subscription> {
-        let map = self.record_map_at(at)?;
-        Some(self.doc.subscribe(&map.id(), Arc::new(move |_| wake())))
     }
 
     pub fn record_map_at(&self, at: usize) -> Option<LoroMap> {
@@ -551,11 +544,154 @@ pub fn role_of(map: &LoroMap) -> Option<Role> {
     }
 }
 
+/// The largest number of rows one move names. Past it a move says the whole
+/// conversation moved: a list of places too long to read again is no better
+/// than the one word that makes a screen read what it draws.
+const MAX_NAMED_ROWS: usize = 1024;
+
+/// What the rows of a conversation did since the move before, as a screen is
+/// told it: which to read again, or that any of them may have changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RowMove {
+    /// Every row may have changed: a screen reads again whatever it draws.
+    Whole,
+    /// The rows to read again, by the place a screen asks for them. `listing`
+    /// is how long the listing is now, when that changed.
+    Rows {
+        listing: Option<usize>,
+        changed: Vec<usize>,
+    },
+}
+
+/// What a document reported about its records since the move before: filled
+/// by [`Conversation::watch_rows`] and read once by [`Conversation::row_move`].
+#[derive(Debug, Default)]
+pub struct RowTouched {
+    /// The places whose record changed.
+    records: BTreeSet<usize>,
+    /// The first place at which the listing gained or lost a record, when it did.
+    structure_from: Option<usize>,
+    /// Whether a change was seen that these two do not describe.
+    unmappable: bool,
+}
+
+impl RowTouched {
+    /// Notes one change event of the document whose records `prompts` lists.
+    /// Only the event is read: the document may still be taking the change.
+    pub fn note(&mut self, prompts: &ContainerID, event: &DiffEvent<'_>) {
+        for changed in &event.events {
+            // A change that is not under the listing — the state, the inbox,
+            // the configuration — is no record's.
+            if changed.path.first().is_none_or(|(root, _)| root != prompts) {
+                continue;
+            }
+            if changed.is_unknown {
+                self.unmappable = true;
+            }
+            match changed.path.get(1) {
+                // Inside the record at that place: a field of it, or a block.
+                Some((_, Index::Seq(at))) => {
+                    self.records.insert(*at);
+                }
+                // The listing itself: what joined or left, and where.
+                None => self.note_listing(&changed.diff),
+                Some(_) => self.unmappable = true,
+            }
+        }
+    }
+
+    /// Walks a change to the listing, keeping the first place it starts at.
+    fn note_listing(&mut self, diff: &Diff<'_>) {
+        let Diff::List(items) = diff else {
+            self.unmappable = true;
+            return;
+        };
+        let mut at = 0;
+        for item in items {
+            match item {
+                ListDiffItem::Retain { retain } => at += retain,
+                ListDiffItem::Insert { insert, is_move } => {
+                    if *is_move {
+                        self.unmappable = true;
+                    }
+                    self.joined_or_left(at);
+                    at += insert.len();
+                }
+                ListDiffItem::Delete { .. } => self.joined_or_left(at),
+            }
+        }
+    }
+
+    fn joined_or_left(&mut self, at: usize) {
+        self.structure_from = Some(self.structure_from.map_or(at, |from| from.min(at)));
+    }
+}
+
+impl Conversation {
+    /// Reports every change the document takes, for the move it makes:
+    /// `touched` is filled here and read by [`Self::row_move`], by no one else.
+    pub fn watch_rows(&self, touched: Arc<Mutex<RowTouched>>) -> Subscription {
+        let prompts = self.doc.get_list(PROMPTS).id();
+        self.doc.subscribe_root(Arc::new(move |event| {
+            touched
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .note(&prompts, &event);
+        }))
+    }
+
+    /// The move the document made since `touched` was filled: which rows a
+    /// screen reads again, by the place it asks for them. `previous_len` is
+    /// how long the listing was at the move before.
+    ///
+    /// A row is named when its own record changed, when a result it asked for
+    /// changed or joined, or when the listing changed at or before it: every
+    /// place from a join or a leave on may hold another record, and the row
+    /// before it may have taken the newcomer as its result. What cannot be
+    /// placed is not guessed at — the whole conversation is said to have moved.
+    pub fn row_move(&self, touched: RowTouched, previous_len: usize) -> RowMove {
+        let len = self.row_count();
+        let listing = (len != previous_len).then_some(len);
+        if touched.unmappable {
+            return RowMove::Whole;
+        }
+        let mut changed = BTreeSet::new();
+        for at in touched.records {
+            if let Some(row) = self.row_at_place(at) {
+                changed.insert(row);
+            }
+        }
+        if let Some(from) = touched.structure_from {
+            if from > 0 {
+                changed.insert(from - 1);
+            }
+            changed.extend(from..len);
+        }
+        if changed.len() > MAX_NAMED_ROWS {
+            return RowMove::Whole;
+        }
+        RowMove::Rows {
+            listing,
+            changed: changed.into_iter().collect(),
+        }
+    }
+
+    /// The row the record at `at` is drawn as: itself, or for a tool result
+    /// the nearest row above it, the one that absorbed it.
+    fn row_at_place(&self, at: usize) -> Option<usize> {
+        (0..=at)
+            .rev()
+            .find(|place| self.record_map_at(*place).is_some_and(|map| row_at(&map)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::engine::{Body, Entry};
     use crate::prompt::Compaction;
+    use loro::event::ContainerDiff;
+    use std::sync::Mutex;
 
     fn record(body: Body, state: State) -> prompts::Model {
         let mut entry = Entry::new(body);
@@ -753,5 +889,321 @@ mod tests {
         ];
         let conversation = Conversation::from_records(&records).expect("a conversation");
         assert_eq!(conversation.context_entries().len(), 3);
+    }
+
+    /// What a row's view is shaped from: its record, the results its calls
+    /// answered, and whether it is the last row.
+    #[derive(Debug, PartialEq)]
+    struct RowInputs {
+        record: prompts::Model,
+        results: Vec<prompts::Model>,
+        last: bool,
+    }
+
+    /// What each row's view is shaped from, by place: its record, the results
+    /// its calls answered, and whether it is the last row. A place that holds
+    /// a tool result is no row — the row above draws it — and reads `None`.
+    fn inputs_of(conversation: &Conversation) -> Vec<Option<RowInputs>> {
+        let len = conversation.row_count();
+        (0..len)
+            .map(|at| {
+                conversation
+                    .record_map_at(at)
+                    .filter(row_at)
+                    .and_then(|_| conversation.record_at(at))
+                    .map(|record| RowInputs {
+                        results: conversation.results_of(at),
+                        record,
+                        last: at + 1 == len,
+                    })
+            })
+            .collect()
+    }
+
+    /// A conversation whose document is watched, as the engine watches it:
+    /// every change is turned into the move it made.
+    struct Watched {
+        conversation: Conversation,
+        touched: Arc<Mutex<RowTouched>>,
+        _watch: Subscription,
+        listing: usize,
+    }
+
+    impl Watched {
+        fn new(records: &[prompts::Model]) -> Self {
+            let conversation = Conversation::from_records(records).expect("a conversation");
+            let touched: Arc<Mutex<RowTouched>> = Arc::default();
+            let _watch = conversation.watch_rows(Arc::clone(&touched));
+            Self {
+                listing: conversation.row_count(),
+                conversation,
+                touched,
+                _watch,
+            }
+        }
+
+        /// The move the document made since the move before.
+        fn moved(&mut self) -> RowMove {
+            let touched = std::mem::take(&mut *self.touched.lock().unwrap());
+            let moved = self.conversation.row_move(touched, self.listing);
+            match &moved {
+                RowMove::Whole => self.listing = self.conversation.row_count(),
+                RowMove::Rows { listing, .. } => {
+                    if let Some(listing) = listing {
+                        self.listing = *listing;
+                    }
+                }
+            }
+            moved
+        }
+
+        /// Makes `change`, and holds the move it made to two things: it is
+        /// `expected`, and every row it does not name kept what it is read
+        /// from. A row named needlessly is waste; a row changed and not named
+        /// is a screen left drawing what is no longer there.
+        fn change(&mut self, expected: RowMove, change: impl FnOnce(&Conversation)) {
+            let before = inputs_of(&self.conversation);
+            change(&self.conversation);
+            let moved = self.moved();
+            assert_eq!(moved, expected, "the move the change made");
+            let RowMove::Rows { changed, .. } = &moved else {
+                return;
+            };
+            let after = inputs_of(&self.conversation);
+            for (at, (before, after)) in before.iter().zip(&after).enumerate() {
+                if !changed.contains(&at) {
+                    assert_eq!(before, after, "row {at} was not named by the move");
+                }
+            }
+        }
+    }
+
+    fn asked(text: &str) -> prompts::Model {
+        record(said(Role::User, text), State::Done)
+    }
+
+    fn reply(text: &str) -> prompts::Model {
+        record(said(Role::Assistant, text), State::Done)
+    }
+
+    /// A record being written into, as a model's answer is while it streams.
+    fn answering() -> prompts::Model {
+        record(said(Role::Assistant, ""), State::Writing)
+    }
+
+    /// A record holding one tool call, the way a model asks for one.
+    fn calling() -> prompts::Model {
+        let call = ToolCall::with_input("call-1".into(), "ls".into(), &serde_json::json!({}), None);
+        let body = Body::Provider(crate::wit::ride::std_protocol::types::Prompt::new(
+            Role::Assistant,
+            vec![ContentBlock::ToolCall(call)],
+        ));
+        record(body, State::Done)
+    }
+
+    /// The answer to `calling`, as a record of its own.
+    fn answer(state: State) -> prompts::Model {
+        let result = ToolResult {
+            tool_use_id: "call-1".into(),
+            name: "ls".into(),
+            content: vec![ToolResultBlock::Text("a.txt".into())],
+            is_error: false,
+            started_at: None,
+            ended_at: None,
+        };
+        let body = Body::Provider(crate::wit::ride::std_protocol::types::Prompt::new(
+            Role::ToolResult,
+            vec![ContentBlock::ToolResult(result)],
+        ));
+        record(body, state)
+    }
+
+    /// A token is a change to the one record it lands in.
+    #[test]
+    fn a_token_names_the_row_it_lands_in() {
+        let mut watched = Watched::new(&[asked("list the files"), answering()]);
+        watched.change(
+            RowMove::Rows {
+                listing: None,
+                changed: vec![1],
+            },
+            |conversation| {
+                conversation
+                    .draft_apply(&crate::wit::ride::std_protocol::types::PromptDelta::Text(
+                        "Here".into(),
+                    ))
+                    .expect("a token lands");
+            },
+        );
+    }
+
+    /// A result is a record of its own, drawn by the row that asked for it:
+    /// its joining names that row and itself, and nothing before it.
+    #[test]
+    fn a_result_names_the_row_that_asked_for_it() {
+        let mut watched = Watched::new(&[asked("list the files"), calling()]);
+        watched.change(
+            RowMove::Rows {
+                listing: Some(3),
+                changed: vec![1, 2],
+            },
+            |conversation| {
+                conversation
+                    .append(&answer(State::Writing))
+                    .expect("the result joins")
+            },
+        );
+        // What streams into the result, and the result landing, are the asking
+        // row's news and nobody else's.
+        watched.change(
+            RowMove::Rows {
+                listing: None,
+                changed: vec![1],
+            },
+            |conversation| {
+                conversation
+                    .draft_output("call-1", "a.txt")
+                    .expect("the output streams");
+            },
+        );
+        watched.change(
+            RowMove::Rows {
+                listing: None,
+                changed: vec![1],
+            },
+            |conversation| {
+                conversation
+                    .rewrite(&answer(State::Done))
+                    .expect("the answer lands")
+            },
+        );
+    }
+
+    /// A row that joins names itself and the row that was last: that row
+    /// stopped being the last, which is part of what it reads as.
+    #[test]
+    fn a_row_that_joins_names_itself_and_the_row_that_was_last() {
+        let mut watched = Watched::new(&[asked("one"), reply("first answer")]);
+        watched.change(
+            RowMove::Rows {
+                listing: Some(3),
+                changed: vec![1, 2],
+            },
+            |conversation| conversation.append(&asked("two")).expect("a row joins"),
+        );
+    }
+
+    /// A row that leaves names the row that is last now, and the listing.
+    #[test]
+    fn a_row_that_leaves_names_the_row_that_is_last_now() {
+        let mut watched = Watched::new(&[asked("one"), reply("first answer"), asked("two")]);
+        watched.change(
+            RowMove::Rows {
+                listing: Some(2),
+                changed: vec![1],
+            },
+            |conversation| {
+                conversation
+                    .document()
+                    .get_list(crate::conversation::PROMPTS)
+                    .delete(2, 1)
+                    .expect("the row leaves");
+                conversation.document().commit();
+            },
+        );
+    }
+
+    /// A record that joins before a row moves every row after it to another
+    /// place: each is named.
+    #[test]
+    fn a_record_that_joins_before_a_row_names_every_row_after_it() {
+        let mut watched = Watched::new(&[asked("one"), reply("first answer"), asked("two")]);
+        watched.change(
+            RowMove::Rows {
+                listing: Some(4),
+                changed: vec![0, 1, 2, 3],
+            },
+            |conversation| {
+                conversation
+                    .document()
+                    .get_list(crate::conversation::PROMPTS)
+                    .insert_container(0, LoroMap::new())
+                    .expect("a record joins at the front");
+                conversation.document().commit();
+            },
+        );
+    }
+
+    /// What is no record's — the agent's state, the inbox — names no row.
+    #[test]
+    fn a_change_outside_the_records_names_no_row() {
+        let mut watched = Watched::new(&[asked("one")]);
+        watched.change(
+            RowMove::Rows {
+                listing: None,
+                changed: Vec::new(),
+            },
+            |conversation| {
+                conversation
+                    .set_state(&crate::wit::ride::std_protocol::types::Status::Answering)
+                    .expect("the state is written");
+            },
+        );
+    }
+
+    /// A change that cannot be placed is not guessed at: the whole
+    /// conversation is said to have moved.
+    #[test]
+    fn a_change_that_cannot_be_placed_says_the_whole_conversation_moved() {
+        let conversation = Conversation::from_records(&[asked("one")]).expect("a conversation");
+        let listing = conversation.row_count();
+        let unplaced = RowTouched {
+            unmappable: true,
+            ..Default::default()
+        };
+        assert_eq!(conversation.row_move(unplaced, listing), RowMove::Whole);
+
+        // A record moved inside the listing is one such change.
+        let doc = LoroDoc::new();
+        let prompts = doc.get_list(crate::conversation::PROMPTS).id();
+        let path = vec![(
+            prompts.clone(),
+            Index::Key(crate::conversation::PROMPTS.into()),
+        )];
+        let moved = DiffEvent {
+            triggered_by: loro::EventTriggerKind::Local,
+            origin: "test",
+            current_target: None,
+            events: vec![ContainerDiff {
+                target: &prompts,
+                path: &path,
+                is_unknown: false,
+                diff: Diff::List(vec![ListDiffItem::Insert {
+                    insert: Vec::new(),
+                    is_move: true,
+                }]),
+            }],
+        };
+        let mut touched = RowTouched::default();
+        touched.note(&prompts, &moved);
+        assert_eq!(conversation.row_move(touched, listing), RowMove::Whole);
+    }
+
+    /// A move naming more rows than a screen can use says the whole
+    /// conversation moved.
+    #[test]
+    fn a_move_naming_too_many_rows_says_the_whole_conversation_moved() {
+        let records: Vec<prompts::Model> = (0..=MAX_NAMED_ROWS)
+            .map(|at| asked(&format!("row {at}")))
+            .collect();
+        let conversation = Conversation::from_records(&records).expect("a conversation");
+        let touched = RowTouched {
+            records: (0..=MAX_NAMED_ROWS).collect(),
+            ..Default::default()
+        };
+        assert_eq!(
+            conversation.row_move(touched, records.len()),
+            RowMove::Whole
+        );
     }
 }

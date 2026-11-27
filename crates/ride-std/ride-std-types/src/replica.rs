@@ -1,86 +1,7 @@
 use crate::bindings;
 use crate::view::{AgentState, ConversationMove, ConversationSnapshot, MessageDraft, PromptView};
 use ride_kernel::Bus;
-use ride_kernel::wasm::wasm_executor;
-use std::collections::{BTreeSet, HashMap};
-use std::sync::{Arc, Mutex};
-use tokio::sync::{mpsc, watch};
-#[derive(Debug, Clone, PartialEq)]
-pub enum PromptLoad {
-    Ready(Option<PromptView>),
-    Pending,
-}
-pub(crate) type PromptCaches = Arc<Mutex<HashMap<String, Arc<Mutex<PromptCache>>>>>;
-#[derive(Default)]
-pub(crate) struct PromptCache {
-    doc_id: Option<u64>,
-    slots: Vec<Option<Option<PromptView>>>,
-    live: BTreeSet<usize>,
-    in_flight: BTreeSet<(u64, usize)>,
-}
-impl PromptCache {
-    fn get(&self, doc_id: u64, index: usize) -> Option<Option<PromptView>> {
-        (self.doc_id == Some(doc_id))
-            .then(|| self.slots.get(index).cloned().flatten())
-            .flatten()
-    }
-    pub(crate) fn evict(&mut self, index: usize) {
-        if let Some(slot) = self.slots.get_mut(index) {
-            *slot = None;
-        }
-        self.live.remove(&index);
-    }
-    fn put(&mut self, doc_id: u64, index: usize, view: Option<PromptView>) {
-        if self.doc_id != Some(doc_id) {
-            *self = Self::default();
-            self.doc_id = Some(doc_id);
-        }
-        if self.slots.len() <= index {
-            self.slots.resize(index + 1, None);
-        }
-        match &view {
-            Some(v) if !settled(v) => {
-                self.live.insert(index);
-            }
-            _ => {
-                self.live.remove(&index);
-            }
-        }
-        self.slots[index] = Some(view);
-    }
-    fn invalidate(&mut self, doc_id: u64, row_count: usize) {
-        if self.doc_id != Some(doc_id) || self.slots.len() > row_count {
-            *self = Self::default();
-            self.doc_id = Some(doc_id);
-            self.slots = vec![None; row_count];
-            return;
-        }
-        let previous = self.slots.len();
-        self.slots.resize(row_count, None);
-        let from = if row_count > previous {
-            previous.saturating_sub(1)
-        } else {
-            row_count.saturating_sub(1)
-        };
-        for slot in &mut self.slots[from.min(row_count)..] {
-            *slot = None;
-        }
-        for index in std::mem::take(&mut self.live) {
-            if index < row_count {
-                self.slots[index] = None;
-            }
-        }
-        self.in_flight.clear();
-    }
-}
-fn settled(view: &PromptView) -> bool {
-    use crate::view::{ChatPart, PromptStatus, ToolStatus};
-    view.status != PromptStatus::Streaming
-        && view
-            .parts
-            .iter()
-            .all(|part| !matches!(part, ChatPart::Tool(tool) if tool.status == ToolStatus::Running))
-}
+use tokio::sync::mpsc;
 pub(crate) async fn fetch_prompt_async(
     bus: &Bus,
     agent_id: &str,
@@ -94,79 +15,15 @@ pub(crate) async fn fetch_prompt_async(
 pub(crate) fn fetch_prompt(bus: &Bus, agent_id: &str, index: usize) -> Option<PromptView> {
     crate::block_on_here(fetch_prompt_async(bus, agent_id, index))
 }
-pub(crate) fn read_prompt(
-    bus: &Bus,
-    cache: &Arc<Mutex<PromptCache>>,
-    doc_id: Option<u64>,
-    agent_id: &str,
-    index: usize,
-) -> Option<PromptView> {
-    let (document, cached) = {
-        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-        let document = doc_id.or(guard.doc_id);
-        (document, document.and_then(|doc| guard.get(doc, index)))
-    };
-    if let Some(cached) = cached {
-        return cached;
-    }
-    let view = fetch_prompt(bus, agent_id, index);
-    if let Some(doc) = document {
-        cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .put(doc, index, view.clone());
-    }
-    view
-}
-pub(crate) fn try_read_prompt(
-    bus: &Bus,
-    cache: &Arc<Mutex<PromptCache>>,
-    ready: &watch::Sender<u64>,
-    doc_id: u64,
-    agent_id: &str,
-    index: usize,
-) -> PromptLoad {
-    let should_spawn = {
-        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(hit) = guard.get(doc_id, index) {
-            return PromptLoad::Ready(hit);
-        }
-        guard.in_flight.insert((doc_id, index))
-    };
-    if should_spawn {
-        let bus = bus.clone();
-        let cache = cache.clone();
-        let ready = ready.clone();
-        let agent_id = agent_id.to_string();
-        drop(wasm_executor().spawn(async move {
-            let view = fetch_prompt_async(&bus, &agent_id, index).await;
-            let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-            guard.in_flight.remove(&(doc_id, index));
-            if guard.doc_id == Some(doc_id) || guard.doc_id.is_none() {
-                guard.put(doc_id, index, view);
-            }
-            drop(guard);
-            ready.send_modify(|n| *n = n.wrapping_add(1));
-        }));
-    }
-    PromptLoad::Pending
-}
 #[derive(Clone)]
 enum ReplicaSource {
-    Live {
-        bus: Bus,
-        agent_id: String,
-        ready: watch::Sender<u64>,
-    },
-    Fixture {
-        rows: Vec<PromptView>,
-    },
+    Live { bus: Bus, agent_id: String },
+    Fixture { rows: Vec<PromptView> },
 }
 #[derive(Clone)]
 pub struct ReplicaHandle {
     source: ReplicaSource,
     doc_id: u64,
-    cache: Arc<Mutex<PromptCache>>,
     row_count: usize,
     state_label: Option<String>,
     is_busy: bool,
@@ -192,7 +49,6 @@ impl ReplicaHandle {
         let (state_label, is_busy) = fixture_labels(&state);
         Self {
             doc_id: 0,
-            cache: Arc::default(),
             row_count: rows.len(),
             state_label,
             is_busy,
@@ -225,67 +81,36 @@ impl ReplicaHandle {
     pub fn inbox(&self) -> &[MessageDraft] {
         &self.inbox
     }
+    /// The row at `index`, read from the engine as asked: what it answers is
+    /// what a screen draws, and nothing here keeps it.
     pub fn prompt_at(&self, index: usize) -> Option<PromptView> {
         match &self.source {
             ReplicaSource::Fixture { rows } => rows.get(index).cloned(),
-            ReplicaSource::Live { bus, agent_id, .. } => {
-                read_prompt(bus, &self.cache, Some(self.doc_id), agent_id, index)
-            }
-        }
-    }
-    pub fn try_prompt_at(&self, index: usize) -> PromptLoad {
-        match &self.source {
-            ReplicaSource::Fixture { rows } => PromptLoad::Ready(rows.get(index).cloned()),
-            ReplicaSource::Live {
-                bus,
-                agent_id,
-                ready,
-            } => try_read_prompt(bus, &self.cache, ready, self.doc_id, agent_id, index),
+            ReplicaSource::Live { bus, agent_id } => fetch_prompt(bus, agent_id, index),
         }
     }
 }
-pub(crate) async fn conversation_replica(
+/// The copy of the conversation a step's snapshot describes, for the rows a
+/// screen reads out of it; none when no conversation is selected. The step's
+/// move is passed on as it came, before anything else: the screen is told
+/// what moved whether or not a copy stands here.
+pub(crate) fn conversation_replica(
     bus: &Bus,
-    caches: &PromptCaches,
-    ready: &watch::Sender<u64>,
     moves: &mpsc::UnboundedSender<ConversationMove>,
     snapshot: Option<ConversationSnapshot>,
     moved: ConversationMove,
 ) -> Option<ReplicaHandle> {
+    let _ = moves.send(moved);
     let s = snapshot?;
-    let cache = caches
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .entry(s.agent_id.clone())
-        .or_default()
-        .clone();
-    let tail = if s.row_count > 0 {
-        fetch_prompt_async(bus, &s.agent_id, s.row_count as usize - 1).await
-    } else {
-        None
-    };
-    {
-        let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
-        cache.invalidate(s.doc_id, s.row_count as usize);
-        if let Some(view) = tail {
-            cache.put(s.doc_id, s.row_count as usize - 1, Some(view));
-        }
-    }
-    let handle = ReplicaHandle {
+    Some(ReplicaHandle {
         source: ReplicaSource::Live {
             bus: bus.clone(),
-            agent_id: s.agent_id.clone(),
-            ready: ready.clone(),
+            agent_id: s.agent_id,
         },
         doc_id: s.doc_id,
-        cache,
         row_count: s.row_count as usize,
-        state_label: s.state_label.clone(),
+        state_label: s.state_label,
         is_busy: s.is_busy,
-        inbox: s.inbox.clone(),
-    };
-    // What moved is the engine's word, carried by the stream: it is passed
-    // on as it came, not worked out here.
-    let _ = moves.send(moved);
-    Some(handle)
+        inbox: s.inbox,
+    })
 }

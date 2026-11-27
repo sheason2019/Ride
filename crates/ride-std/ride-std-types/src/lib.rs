@@ -40,7 +40,7 @@ pub mod view {
 use bindings::ApiError as ViewApiError;
 pub use bindings::{ClientError, ConversationMove, ExternalError};
 use futures::stream::{BoxStream, StreamExt};
-pub use replica::{PromptLoad, ReplicaHandle};
+pub use replica::ReplicaHandle;
 use ride_kernel::auth::ClientCredential;
 use ride_kernel::bundle::channel::BundleChannel;
 use ride_kernel::bundle::{BundleReport, BundleView};
@@ -176,8 +176,6 @@ struct ClientInner {
     history: watch::Receiver<Option<ReplicaHandle>>,
     history_tx: watch::Sender<Option<ReplicaHandle>>,
     moves_tx: mpsc::UnboundedSender<ConversationMove>,
-    prompt_caches: replica::PromptCaches,
-    prompt_ready: watch::Sender<u64>,
     selection: watch::Sender<Option<Option<String>>>,
     moves: Mutex<Option<mpsc::UnboundedReceiver<ConversationMove>>>,
     _abort: AbortGuard,
@@ -241,12 +239,8 @@ impl Client {
         let (errors_tx, errors) = watch::channel(None);
         let (history_tx, history) = watch::channel(None);
         let (moves_tx, moves_rx) = mpsc::unbounded_channel();
-        let (prompt_tx, _) = watch::channel(0u64);
         let (selection_tx, selection_rx) = watch::channel(None);
-        let caches: replica::PromptCaches = Arc::default();
-        let inner_caches = Arc::clone(&caches);
         let watch_bus = bus.clone();
-        let watch_prompt = prompt_tx.clone();
         let watch_history = history_tx.clone();
         let watch_moves = moves_tx.clone();
         let abort = wasm_executor()
@@ -279,17 +273,12 @@ impl Client {
                             snapshot,
                             moved,
                         }) => {
-                            let _ = watch_history.send(
-                                replica::conversation_replica(
-                                    &watch_bus,
-                                    &caches,
-                                    &watch_prompt,
-                                    &watch_moves,
-                                    snapshot,
-                                    moved,
-                                )
-                                .await,
-                            );
+                            let _ = watch_history.send(replica::conversation_replica(
+                                &watch_bus,
+                                &watch_moves,
+                                snapshot,
+                                moved,
+                            ));
                         }
                     }
                 }
@@ -310,8 +299,6 @@ impl Client {
             history,
             history_tx,
             moves_tx,
-            prompt_caches: inner_caches,
-            prompt_ready: prompt_tx,
             selection: selection_tx,
             moves: Mutex::new(Some(moves_rx)),
             _abort: AbortGuard(abort),
@@ -361,9 +348,6 @@ impl Client {
     pub fn history(&self) -> watch::Receiver<Option<ReplicaHandle>> {
         self.inner.history.clone()
     }
-    pub fn prompt_ready(&self) -> watch::Receiver<u64> {
-        self.inner.prompt_ready.subscribe()
-    }
     pub fn take_moves(&self) -> Option<mpsc::UnboundedReceiver<ConversationMove>> {
         self.inner
             .moves
@@ -391,38 +375,14 @@ impl Client {
         self.inner.selection.send_replace(Some(None));
     }
     pub fn prompt_at(&self, agent_id: &str, index: usize) -> Option<view::PromptView> {
-        let cache = self
-            .inner
-            .prompt_caches
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(agent_id)
-            .cloned();
-        let Some(cache) = cache else {
-            return replica::fetch_prompt(self.bus(), agent_id, index);
-        };
-        replica::read_prompt(self.bus(), &cache, None, agent_id, index)
+        replica::fetch_prompt(self.bus(), agent_id, index)
     }
     pub fn watch_row(&self, agent_id: &str, index: usize) -> BoxStream<'static, ()> {
         let bus = self.bus().clone();
-        let caches = Arc::clone(&self.inner.prompt_caches);
         let id = agent_id.to_string();
-        let watched = id.clone();
         Box::pin(async_stream::stream! {
             let Ok(mut stream) = bindings::watch_row(&bus, id, index as u64).await else { return };
-            // The first tick only says the feed is open; the row was read when
-            // the handle was made, so it is not stale yet.
-            let mut started = false;
             while let Some(()) = stream.next().await {
-                if started && let Some(cache) = caches
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get(&watched)
-                    .cloned()
-                {
-                    cache.lock().unwrap_or_else(|e| e.into_inner()).evict(index);
-                }
-                started = true;
                 yield ();
             }
         })
@@ -497,22 +457,19 @@ impl Client {
             display_text: text.to_string(),
         };
         let snapshot = bindings::send_chat(self.bus(), agent_id.to_string(), draft).await?;
-        self.landed(snapshot).await;
+        self.landed(snapshot);
         Ok(())
     }
 
     /// Takes the conversation the engine answered with as the one a screen
     /// reads, without waiting for the stream to carry the same news.
-    async fn landed(&self, snapshot: Option<view::ConversationSnapshot>) {
+    fn landed(&self, snapshot: Option<view::ConversationSnapshot>) {
         let handle = replica::conversation_replica(
             self.bus(),
-            &self.inner.prompt_caches,
-            &self.inner.prompt_ready,
             &self.inner.moves_tx,
             snapshot,
             ConversationMove::Live,
-        )
-        .await;
+        );
         let _ = self.inner.history_tx.send(handle);
     }
     pub async fn run_slash(&self, agent_id: &str, line: &str) -> Result<(), ClientError> {

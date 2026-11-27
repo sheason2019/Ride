@@ -122,8 +122,8 @@
 | **编译器报 unused 警告** | 加 `#[allow(dead_code)]` 或给字段加 `_` 前缀掩盖警告 | 顺着调用链把未使用的函数、结构体字段、枚举变体彻底删除 |
 | **事件广播 (`broadcast::channel`)** | 把每个流式 token（`PromptDelta`）或无人监听的内部事件 clone 到 broadcast 通道里 | 通道只发真正有订阅者消费的事件；流式增量直接写入 `History`（Loro 文档） |
 | **测试代码与生产代码** | 在业务代码里写 `#[cfg(test)]` / `#[cfg(not(test))]` 分支，或者在测试里手写一套 `put_a_record` 拼装 Loro 数据 | 生产与测试走完全相同的代码路径；停机或测试断言前统一调 `persisted().await`；测试夹具统一用 `Conversation::from_records` / `prompts::history_of` |
-| **长会话列表渲染与读取** | 每帧或每个流式 token 遍历 `0..row_len()` 全量解码 Loro 记录、全量跑 `serde_json::to_value`、全量克隆 `Vec<Line>` | **按视口 `index` 按需加载（Lazy Viewport Indexing）**：只解码和渲染当前屏幕可见的 `index` 范围及末尾活跃行；已完结行（`is_settled()`）有状态保存在槽位中直接复用 |
-| **判断 UI 行是否需要重绘** | 发明 `answer_version` / `clock_bucket` 每帧对所有块算 Hash 去比对缓存 | 已完结的历史记录不可变，直接保存在 `PlaceSlot` 中；仅对末尾 `State::Writing` 或未结束的工具调用重绘；窗口缩放或点击折叠时显式将对应槽位的 `rendered = None` |
+| **长会话列表渲染与读取** | 每帧或每个流式 token 遍历 `0..row_len()` 全量解码 Loro 记录、全量跑 `serde_json::to_value`、全量克隆 `Vec<Line>` | **按视口 `index` 按需加载（Lazy Viewport Indexing）**：只解码和渲染当前屏幕可见的 `index` 范围及末尾活跃行；没被引擎点名的行有状态保存在槽位中直接复用 |
+| **判断 UI 行是否需要重绘** | 发明 `answer_version` / `clock_bucket` 每帧对所有块算 Hash 去比对缓存 | 按需重建：没变的行直接保存在 `PlaceSlot` 中；哪行变了由引擎在 move 里点名（`rows-move.changed`，或 `whole`），只重读被点名的行和最后一行；窗口缩放或点击折叠时显式将对应槽位的 `rendered = None` |
 | **旧版本数据格式变更** | 保留几百行 `migrate_sequence`、`old_shape`、`backup_before_xxx` 或多字段回退读取 | 除非用户明确要求兼容迁移，否则直接删除旧 Schema 迁移代码与废弃常量 |
 
 ---

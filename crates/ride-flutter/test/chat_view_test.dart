@@ -787,12 +787,13 @@ void main() {
     await tester.pumpWidget(app(ride));
     await tester.pumpAndSettle();
 
+    String textOf(ChatRow row) => (row.row.shape()?.parts ?? const [])
+        .map((part) => part.text() ?? '')
+        .join();
+
     Map<String, String> drawn() => {
       for (final element in find.byType(ChatRow).evaluate())
-        (element.widget as ChatRow).row.id(): (element.widget as ChatRow).row
-            .parts()
-            .map((part) => part.text() ?? '')
-            .join(),
+        (element.widget as ChatRow).row.id(): textOf(element.widget as ChatRow),
     };
     final before = drawn();
 

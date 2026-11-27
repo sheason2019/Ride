@@ -365,38 +365,43 @@ async fn write_models(
     }
 }
 
+/// The row at `index` of the selected conversation, told when its view
+/// changed: once as the stream opens, then once per move that names it. A
+/// move that says the whole conversation moved names every row.
 pub fn watch_row(
     agent_id: String,
     index: u64,
 ) -> Result<wit_bindgen::StreamReader<bool>, ClientError> {
     let client = current_client()?;
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
-    let tx_row = tx.clone();
-    let watched = client
-        .prompts
-        .watch_row(&agent_id, index as usize, move || {
-            let _ = tx_row.send(());
-        });
-    let mut history = client.history();
+    let mut moves = client.watch_moves();
+    let selected = SELECTED_AGENT
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone();
+    // The moves published are the selected conversation's: a row of another
+    // conversation is told nothing but that its stream is open.
+    let ours = selected.is_some_and(|selected| selected == agent_id || agent_id.is_empty());
     let (mut writer, reader) = wit_stream::new::<bool>();
     drop(wit_bindgen::rt::async_support::spawn_local(async move {
-        let _watched = watched;
         if writer.write_one(true).await.is_some() {
             return;
         }
         loop {
-            tokio::select! {
-                Some(()) = rx.recv() => {
-                    while rx.try_recv().is_ok() {}
-                    if writer.write_one(true).await.is_some() {
-                        break;
-                    }
-                }
-                res = history.changed() => {
-                    if res.is_err() || writer.write_one(true).await.is_some() {
-                        break;
-                    }
-                }
+            let moved = match moves.recv().await {
+                Ok(moved) => moved,
+                // Behind more moves than the channel holds: one look at the
+                // row says what they came to.
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => ConversationMove::Whole,
+                // The client is gone, and with it its conversation.
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            };
+            let named = match &moved {
+                ConversationMove::Whole => true,
+                ConversationMove::Rows(rows) => rows.changed.contains(&index),
+                ConversationMove::Live => false,
+            };
+            if ours && named && writer.write_one(true).await.is_some() {
+                break;
             }
         }
     }));

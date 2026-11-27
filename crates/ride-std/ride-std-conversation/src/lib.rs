@@ -25,7 +25,8 @@ pub mod wit;
 
 pub use crate::types_ext::Extra;
 pub use conversation::{
-    Conversation, InboxEntry, InboxItem, RECOVERY_MAX_ATTEMPTS, RECOVERY_WINDOW_SECS,
+    Conversation, InboxEntry, InboxItem, RECOVERY_MAX_ATTEMPTS, RECOVERY_WINDOW_SECS, RowMove,
+    RowTouched,
 };
 pub use frame::SyncFrame;
 pub use prompt::{Compaction, Notice, Prompt, State};

@@ -229,18 +229,6 @@ class FakeRow implements rust.RowView {
   String id() => rowId;
 
   @override
-  String role() => rowRole;
-
-  @override
-  rust.SenderRef? sender() => rowSender;
-
-  @override
-  List<rust.ImageRef> images() => _images;
-
-  @override
-  List<rust.PartView> parts() => _parts;
-
-  @override
   rust.RowShape? shape() => rust.RowShape(
     id: rowId,
     role: rowRole,
@@ -404,18 +392,6 @@ class _WatchedRow implements rust.RowView {
 
   @override
   String id() => _id;
-
-  @override
-  List<rust.ImageRef> images() => _held.images();
-
-  @override
-  List<rust.PartView> parts() => _held.parts();
-
-  @override
-  String role() => _held.role();
-
-  @override
-  rust.SenderRef? sender() => _held.sender();
 
   @override
   rust.RowShape? shape() => _held.shape();

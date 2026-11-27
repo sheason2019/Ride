@@ -33,14 +33,10 @@ FakeRide chat(int messages) {
   return ride;
 }
 
-/// A token as the client receives it: the conversation moved, and the row
-/// being written is the one it names.
+/// A token as the client receives it: rows changed where the listing did
+/// not, and the row being written is the one it names.
 String token(String row) =>
-    '{"type":"step","step":{"kind":"moved","data":{"writing":"$row"}}}';
-
-/// The stream saying which row the answer is being written into.
-String writing(String row) =>
-    '{"type":"step","step":{"kind":"moved","data":{"writing":"$row"}}}';
+    '{"type":"step","step":{"kind":"moved","data":{"changed":[${row.substring(1)}]}}}';
 
 void main() {
   testWidgets('a streamed token does not rebuild the conversation', (
@@ -82,6 +78,44 @@ void main() {
       chatBuilds - before,
       0,
       reason: 'a streamed token rebuilt the conversation ${chatBuilds - before} times',
+    );
+  });
+
+  /// A move that names the listing moved the conversation's own frame: a row
+  /// joined or left, and what is drawn around the rows is news again.
+  testWidgets('a move that names the listing rebuilds the conversation', (
+    tester,
+  ) async {
+    var chatBuilds = 0;
+    final ride = chat(30);
+
+    await tester.pumpWidget(
+      FluentApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: ScaffoldPage(
+          content: ListenableBuilder(
+            listenable: ride,
+            builder: (context, _) {
+              chatBuilds++;
+              return ChatView(ride: ride);
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final before = chatBuilds;
+    ride.handleEvent(
+      '{"type":"step","step":{"kind":"moved","data":{"listing":30,"changed":[29]}}}',
+    );
+    await tester.pump();
+
+    expect(
+      chatBuilds - before,
+      greaterThan(0),
+      reason: 'the listing moved and the frame was not rebuilt',
     );
   });
 

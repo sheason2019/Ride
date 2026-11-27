@@ -227,14 +227,6 @@ abstract class PartView implements RustOpaqueInterface {
 abstract class RowView implements RustOpaqueInterface {
   String id();
 
-  List<ImageRef> images();
-
-  List<PartView> parts();
-
-  String role();
-
-  SenderRef? sender();
-
   RowShape? shape();
 
   Stream<void> watch();

@@ -21,6 +21,7 @@ mod write;
 // inside this crate — the outside world reaches the document through
 // `Conversation`, not through the Loro helpers behind it.
 pub(crate) use rows::*;
+pub use rows::{RowMove, RowTouched};
 pub(crate) use write::*;
 
 use crate::error::RideError;

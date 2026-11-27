@@ -10,8 +10,8 @@ pub mod user_prompt;
 use crate::chat::help_card::HelpCard;
 use crate::chat::history_list::Rows;
 use crate::chat::{chat_scroll::ChatScroll, history_list::HistoryList};
-use ride_std_types::ReplicaHandle;
 use ride_std_types::view::MessageDraft;
+use ride_std_types::{ConversationMove, ReplicaHandle};
 use tokio::sync::watch;
 
 /// One agent's chat, drawn from its history as the client holds it: the
@@ -47,6 +47,12 @@ impl Chat {
     /// agent is doing, and the inbox — all of it read off the one value.
     pub fn replica(&self) -> watch::Ref<'_, Option<ReplicaHandle>> {
         self.history.borrow()
+    }
+
+    /// Notes one move of the engine's stream for the rows: which changed, or
+    /// that every row may have. The next rebuild reads it.
+    pub fn hear(&mut self, moved: ConversationMove) {
+        self.history_list.hear(moved);
     }
 
     /// What the run is doing, off the copy the rows and the inbox come from.

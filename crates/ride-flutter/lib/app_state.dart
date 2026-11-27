@@ -139,10 +139,6 @@ class Ride extends ChangeNotifier {
   bool? _streamBusy;
   String? _streamStateLabel;
 
-  /// The listing length the last move named, when it named one. A move
-  /// that names none left the listing as it was.
-  int? _listing;
-
   /// Thinking blocks the user opened, by "row:block".
   final Set<String> _openThinking = {};
 
@@ -827,25 +823,22 @@ class Ride extends ChangeNotifier {
   }
 
   /// Whether [event] has a channel of its own, and the frame around the rows
-  /// does not need to hear it: a token of an answer.
+  /// does not need to hear it: rows that changed where the listing did not.
   ///
-  /// The row that holds the record is told by its own watch, and its content
-  /// is drawn from that. Nothing else is waiting on the news — a token adds no
-  /// row — so rebuilding the frame for it is work with no reader. Every
-  /// listener of this ride is the whole screen, and one rebuild of it measured
-  /// 30ms: a token a frame at that price is a second of stall in an answer of
-  /// thirty. The frame is news still when the listing itself moved — a row
-  /// joined, a rewind took rows out — which the length a move names says.
+  /// A row that changed is told by its own watch, and its content is drawn
+  /// from that. Nothing else is waiting on the news — a move inside the
+  /// listing adds no row — so rebuilding the frame for it is work with no
+  /// reader. Every listener of this ride is the whole screen, and one rebuild
+  /// of it measured 30ms: a token a frame at that price is a second of stall
+  /// in an answer of thirty. The frame is news still when the listing itself
+  /// moved — a row joined, a rewind took rows out — which is the only time a
+  /// move names a listing.
   bool _rowsOnly(Map<String, dynamic> event) {
     if (event['type'] != 'step') return false;
     final step = (event['step'] as Map?) ?? const {};
     if ('${step['kind']}' != 'moved') return false;
     final data = (step['data'] as Map?) ?? const {};
-    if (data['writing'] == null) return false;
-    // A move that names no listing left it where it was: the engine says
-    // so, and nothing here keeps a length to compare.
-    final listing = data['listing'];
-    return listing == null || (listing is int && listing == _listing);
+    return data['listing'] == null;
   }
 
   static rust.Failure _asFailure(Object error) {
@@ -875,27 +868,17 @@ class Ride extends ChangeNotifier {
   /// classified it: the conversation as a whole, its rows, or the live
   /// state beside them.
   void _applyStep(Map step) {
-    final data = (step['data'] as Map?)?.cast<String, dynamic>() ?? const {};
     switch ('${step['kind']}') {
       case 'whole':
-        _applyMoved(data);
+        // Every row may be another record now: a place asks again which.
+        _idAt.clear();
+        historyReady = true;
         _applyLive();
       case 'moved':
-        _applyMoved(data);
+        historyReady = true;
       case 'live':
         _applyLive();
     }
-  }
-
-  /// Takes a move of the conversation.
-  ///
-  /// The length a screen draws is asked of the copy, not carried here: what a
-  /// move says is that the conversation moved, and the copy the screen reads
-  /// is the one that moved.
-  void _applyMoved(Map<String, dynamic> data) {
-    historyReady = true;
-    final listing = data['listing'];
-    if (listing is int) _listing = listing;
   }
 
   /// The rows a test lists, standing in for the copy it has no bridge to.

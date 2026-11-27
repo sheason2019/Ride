@@ -254,12 +254,14 @@ interface view {
         /// the questions and the running calls.
         live,
     }
-    /// The two facts about the rows that a move carries: how long the
-    /// listing is now, when that changed, and the record a token moved,
-    /// when one did.
+    /// What a move carries about the rows: how long the listing is now,
+    /// when that changed, and every row whose view changed.
     record rows-move {
         listing: option<u64>,
-        writing: option<string>,
+        /// Every row whose view changed in this move, by the index
+        /// `prompt-at` takes. A tool result that landed names the row
+        /// that asked for it.
+        changed: list<u64>,
     }
     /// One thing the selected conversation's stream says: the conversation
     /// as it stands, and what moved in it. No snapshot: none is selected.

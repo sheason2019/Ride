@@ -729,7 +729,7 @@ fn move_json(moved: ConversationMove) -> Value {
         ConversationMove::Whole => json!({ "kind": "whole" }),
         ConversationMove::Rows(rows) => json!({
             "kind": "moved",
-            "data": { "listing": rows.listing, "writing": rows.writing },
+            "data": { "listing": rows.listing, "changed": rows.changed },
         }),
         ConversationMove::Live => json!({ "kind": "live" }),
     }
@@ -836,35 +836,6 @@ impl RowView {
     #[frb(sync)]
     pub fn id(&self) -> String {
         self.id.to_string()
-    }
-
-    #[frb(sync)]
-    pub fn role(&self) -> String {
-        self.shaped()
-            .map(|row| role_name(row.role))
-            .unwrap_or_default()
-    }
-
-    #[frb(sync)]
-    pub fn sender(&self) -> Option<SenderRef> {
-        self.shaped().and_then(|row| row.sender).map(SenderRef)
-    }
-
-    #[frb(sync)]
-    pub fn images(&self) -> Vec<ImageRef> {
-        self.shaped()
-            .map(|row| row.images.into_iter().map(ImageRef).collect())
-            .unwrap_or_default()
-    }
-
-    #[frb(sync)]
-    pub fn parts(&self) -> Vec<PartView> {
-        self.shaped()
-            .map(|row| {
-                let markdown = matches!(row.role, PromptRole::Assistant | PromptRole::Compaction);
-                parts_of(row.parts, markdown)
-            })
-            .unwrap_or_default()
     }
 
     pub fn watch(&self, sink: StreamSink<()>) {

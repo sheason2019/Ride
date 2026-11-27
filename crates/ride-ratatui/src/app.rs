@@ -495,7 +495,7 @@ async fn run_terminal(
     let mut agent_list = app.client.agent_list();
     let mut models = app.client.models();
     let mut history = app.client.history();
-    let mut prompt_ready = app.client.prompt_ready();
+    let mut moves = app.client.take_moves().expect("the screen's feed");
     let mut errors = app.client.errors();
     let mut bundles = app.client.bundles_stream();
     let mut commands = app.client.commands();
@@ -537,7 +537,7 @@ async fn run_terminal(
             agent_list = app.client.agent_list();
             models = app.client.models();
             history = app.client.history();
-            prompt_ready = app.client.prompt_ready();
+            moves = app.client.take_moves().expect("the screen's feed");
             errors = app.client.errors();
             bundles = app.client.bundles_stream();
             commands = app.client.commands();
@@ -584,7 +584,6 @@ async fn run_terminal(
             Ok(()) = agent_list.changed() => Wake::Agents,
             Ok(()) = models.changed() => Wake::Models,
             Ok(()) = history.changed() => Wake::History,
-            Ok(()) = prompt_ready.changed() => Wake::History,
             Ok(()) = errors.changed() => Wake::Errors,
             Ok(()) = bundles.changed() => Wake::Bundles,
             Ok(()) = commands.changed() => Wake::Commands,
@@ -645,7 +644,13 @@ async fn run_terminal(
                 // enough to one beat: the collapse lands in this frame
                 // with what arrived, not a jump before it.
                 app.release_held_editor();
-                app.chat.mark_dirty(); // a background row write needs its own mark
+                // Each move is the engine's word on which rows changed. A
+                // move is sent before the handle that follows it, so by this
+                // wake every move so far is in the feed.
+                while let Ok(moved) = moves.try_recv() {
+                    app.chat.hear(moved);
+                }
+                app.chat.mark_dirty();
                 dirty = true;
             }
             Wake::Bundles => {

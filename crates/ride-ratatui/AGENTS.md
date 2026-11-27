@@ -59,8 +59,8 @@ impl ModelSelector {
    - 会话可能有数千条记录。`rebuild_viewport` 只能从末尾（贴底跟随模式）或当前滚动锚点 `anchor_row` 出发，按 `index` 按需解码和渲染填满当前视口高度（`viewport_height`）所需的行。未进入视口的早期 `index` 保持 `None`，绝不提前从 Loro 解码或跑 Markdown。
 2. **有状态保存解码数据与渲染结果，严禁搞每帧 Hash 缓存**：
    - 每个已加载的 `PlaceSlot` 直接持有解码后的 `(prompts::Model, Vec<ToolResult>)` 和渲染后的 `RenderedRow`（内部为 `Arc<[Line<'static>]>`）。
-   - 已完结的历史行（`is_settled()`）在后续帧中**既不重新读取 Loro，也不重新计算 Markdown**。
-   - **不要发明 `answer_version` / `hash_version` 之类的每帧哈希探测机制**。只有三种情况会使已完结行的 `rendered` 失效：终端宽度变化、Story 模式切换、用户点击折叠/展开了该行的 Thinking 或 Tool 卡片（`invalidate_id`）。
+   - 引擎没点名的历史行在后续帧中**既不重新读取 Loro，也不重新计算 Markdown**。一行变没变不由 TUI 自己猜：引擎在 move 里点名（`rows-move.changed`，或 `whole`），TUI 只重读被点名的行和最后一行。
+   - **不要发明 `answer_version` / `hash_version` 之类的每帧哈希探测机制**。只有三种情况会使一行的 `rendered` 失效：终端宽度变化、用户点击折叠/展开了该行的 Thinking、Tool 或 Report 卡片（`invalidate_row`）、引擎点名了这一行。
 3. **绘制阶段零拷贝**：
    - `ui::draw_messages` 通过 `HistoryList::for_each_visible_line` 二分定位当前视口行并直接写入 Ratatui 的 `Frame::buffer_mut()`，不要在每帧把所有行的 `Line` 克隆拼接成大 `Vec`。
 

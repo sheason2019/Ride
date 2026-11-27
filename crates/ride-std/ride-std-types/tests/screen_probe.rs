@@ -46,10 +46,10 @@ async fn until_history_moves(history: &tokio::sync::watch::Receiver<Option<Repli
     .expect("the history moves in time");
 }
 
-/// The selection opens the stream, and the screen is told the listing; a
-/// message the app sends comes back on the stream, and the screen is told
-/// the inbox it landed in — the feed the app took carries the frames, which
-/// it does however late it was taken.
+/// The selection opens the stream, and the screen is told the whole
+/// conversation; a message the app sends comes back on the stream, and the
+/// screen is told the inbox it landed in — the feed the app took carries the
+/// frames, which it does however late it was taken.
 #[tokio::test]
 async fn the_selected_stream_reaches_the_screen_as_the_app_listens() {
     let home = tempfile::tempdir().unwrap();
@@ -64,17 +64,18 @@ async fn the_selected_stream_reaches_the_screen_as_the_app_listens() {
     let mut screens = client.take_moves().expect("the screen's feed");
     client.select(&id);
 
-    // The selection opens the stream: the snapshot's progress, then the
-    // screen is told the listing moved.
-    let mut saw_listing = false;
+    // The selection opens the stream: the screen is told the whole
+    // conversation is news, empty as it is. Nothing joined, so no listing
+    // is named on its own.
+    let mut saw_whole = false;
     for _ in 0..32 {
         let part = next_part(&mut screens).await;
-        if matches!(&part, ConversationMove::Rows(_)) {
-            saw_listing = true;
+        if matches!(&part, ConversationMove::Whole) {
+            saw_whole = true;
             break;
         }
     }
-    assert!(saw_listing, "the selection tells the screen the listing");
+    assert!(saw_whole, "the selection tells the screen");
 
     // A message the app sends: the inbox of the document takes it, the
     // daemon hears of the write, and the stream says so. The screen draws
@@ -85,10 +86,16 @@ async fn the_selected_stream_reaches_the_screen_as_the_app_listens() {
         .expect("the send");
 
     // The live part says only that the state beside the rows moved: what it
-    // comes to is read from the history, which is where a screen asks.
+    // comes to is read from the history, which is where a screen asks. No
+    // row is named for it: a message in the inbox moves no row and no
+    // listing.
     let mut saw_live = false;
     for _ in 0..32 {
         let part = next_part(&mut screens).await;
+        assert!(
+            !matches!(&part, ConversationMove::Rows(_)),
+            "a message that only landed in the inbox moved rows: {part:?}"
+        );
         if matches!(part, ConversationMove::Live) {
             saw_live = true;
             break;

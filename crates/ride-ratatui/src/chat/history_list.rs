@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use crate::chat::compact_summary;
@@ -12,15 +12,20 @@ use ratatui::text::{Line, Span};
 use ride_std_types::view::{
     ChatPart, ContentPart, NoticePart, PromptRole, PromptStatus, PromptView, ToolStatus,
 };
-use ride_std_types::{PromptLoad, ReplicaHandle};
+use ride_std_types::{ConversationMove, ReplicaHandle};
 
 use crate::text::{CONTENT_PAD, LEAD, blank_line, body_width, lead_span, with_lead, wrapped};
 use crate::theme::{BG, ERROR_FG, MD_NORMAL, MUTED_FG, TEXT_FG, TOOL_FG};
 
 const MSG_GAP: usize = 1;
 
-/// Uncached rows a frame may ask for before waiting for `prompt_ready`.
-const MAX_PENDING_PER_FRAME: usize = 24;
+/// What a rebuild knows about why a slot is read again: the rows the engine
+/// named that no rebuild has read since, and whether this is only a clock
+/// tick.
+struct Reread<'a> {
+    changed: &'a mut BTreeSet<usize>,
+    clocks_only: bool,
+}
 
 /// The row of the help card the client shows on its own.
 /// The help card's key in the row order: a place no record can hold.
@@ -59,19 +64,6 @@ struct PlaceSlot {
 }
 
 impl PlaceSlot {
-    /// Whether this slot's record and all of its tool calls have settled, so
-    /// subsequent frames do not need to re-read its Loro container unless a
-    /// new tool result record was just appended right after it.
-    fn is_settled(&self) -> bool {
-        let Some(view) = &self.view else {
-            return true;
-        };
-        view.status != PromptStatus::Streaming
-            && view.parts.iter().all(
-                |part| !matches!(part, ChatPart::Tool(tool) if tool.status == ToolStatus::Running),
-            )
-    }
-
     /// Whether this row still runs a clock an animation frame redraws: a
     /// tool call not yet answered, or a thought not yet given way while the
     /// answer streams.
@@ -136,6 +128,10 @@ pub struct HistoryList {
     /// Set by an animation tick: re-render the unsettled rows from the view
     /// they already hold, without asking the client for it again.
     clocks_only: bool,
+    /// The rows the engine named that no rebuild has read since, and whether
+    /// it said every row may have changed.
+    changed: BTreeSet<usize>,
+    whole: bool,
 }
 
 impl Default for HistoryList {
@@ -158,6 +154,8 @@ impl Default for HistoryList {
             report_overrides: HashMap::new(),
             report_headers: Vec::new(),
             clocks_only: false,
+            changed: BTreeSet::new(),
+            whole: false,
         }
     }
 }
@@ -188,6 +186,18 @@ impl HistoryList {
     pub fn mark_dirty(&mut self) {
         self.clocks_only = false;
         self.dirty = true;
+    }
+
+    /// Notes one move of the engine's stream for the rows: which rows
+    /// changed, or that every row may have. The next rebuild reads it.
+    pub(super) fn hear(&mut self, moved: ConversationMove) {
+        match moved {
+            ConversationMove::Whole => self.whole = true,
+            ConversationMove::Rows(rows) => self
+                .changed
+                .extend(rows.changed.iter().map(|at| *at as usize)),
+            ConversationMove::Live => {}
+        }
     }
 
     /// Requests that at least `lines` of older history above the current window
@@ -316,7 +326,10 @@ impl HistoryList {
             (Some(prev), Some(curr)) if prev == curr.doc_id()
         );
         let total = replica.map(|replica| replica.row_len()).unwrap_or(0);
-        if !same_doc {
+        // The engine said every row may have changed: nothing held is worth
+        // keeping, as when another document stands here.
+        let whole = std::mem::take(&mut self.whole);
+        if !same_doc || whole {
             self.slots.clear();
             self.slots.resize_with(total, || None);
             self.first_loaded = total;
@@ -352,48 +365,46 @@ impl HistoryList {
             let target_tail_lines = viewport_height
                 .saturating_add(16)
                 .saturating_add(self.extra_above);
-            let mut pending = 0usize;
 
             if self.first_loaded == total {
                 let mut gathered = 0usize;
                 let mut idx = total;
-                while idx > 0 && gathered < target_tail_lines && pending < MAX_PENDING_PER_FRAME {
+                while idx > 0 && gathered < target_tail_lines {
                     idx -= 1;
-                    let (lines, waiting) = ensure_slot_rendered(
+                    let lines = ensure_slot_rendered(
                         &mut self.slots,
                         replica,
                         idx,
                         total,
                         width,
                         &folds,
-                        clocks_only,
+                        &mut Reread {
+                            changed: &mut self.changed,
+                            clocks_only,
+                        },
                     );
-                    pending += usize::from(waiting);
                     if lines > 0 {
                         gathered += lines + gap;
                     }
                 }
                 self.first_loaded = idx;
             } else {
-                // Refresh any unsettled or newly appended slots in `first_loaded..total`,
-                // and re-render any slot in `first_loaded..total` whose `rendered` was
-                // cleared (e.g. by resize or fold toggle).
-                // Nearest the tail first: if the budget runs out, the rows a
-                // reader is looking at are the ones already on screen.
+                // Read the slots the engine named, the last one, and any
+                // slot in `first_loaded..total` not read yet or whose
+                // `rendered` was cleared (e.g. by resize or fold toggle).
                 for idx in (self.first_loaded..total).rev() {
-                    let (_, waiting) = ensure_slot_rendered(
+                    ensure_slot_rendered(
                         &mut self.slots,
                         replica,
                         idx,
                         total,
                         width,
                         &folds,
-                        clocks_only,
+                        &mut Reread {
+                            changed: &mut self.changed,
+                            clocks_only,
+                        },
                     );
-                    pending += usize::from(waiting);
-                    if pending >= MAX_PENDING_PER_FRAME {
-                        break;
-                    }
                 }
             }
 
@@ -423,22 +434,21 @@ impl HistoryList {
                 extra = extra.max(min_window - current_window_lines);
             }
 
-            while self.first_loaded > 0
-                && (need_anchor || extra > 0)
-                && pending < MAX_PENDING_PER_FRAME
-            {
+            while self.first_loaded > 0 && (need_anchor || extra > 0) {
                 self.first_loaded -= 1;
                 let idx = self.first_loaded;
-                let (lines, waiting) = ensure_slot_rendered(
+                let lines = ensure_slot_rendered(
                     &mut self.slots,
                     replica,
                     idx,
                     total,
                     width,
                     &folds,
-                    clocks_only,
+                    &mut Reread {
+                        changed: &mut self.changed,
+                        clocks_only,
+                    },
                 );
-                pending += usize::from(waiting);
                 if let Some(Some(slot)) = self.slots.get(idx)
                     && slot.is_row()
                 {
@@ -600,31 +610,22 @@ fn ensure_slot_rendered(
     total: usize,
     width: usize,
     folds: &Folds<'_>,
-    clocks_only: bool,
-) -> (usize, bool) {
+    reread: &mut Reread<'_>,
+) -> usize {
     let last = index + 1 == total;
-    // The row below this one only drags it back to the client when it has
-    // not been decoded yet: a decoded neighbour — settled or streaming on
-    // its own — says nothing new about this row, and its own pass reads it.
-    let next_undecoded = index + 1 < total && slots.get(index + 1).is_some_and(Option::is_none);
-    let need_decode = match &slots[index] {
+    // A row is read again when the engine named it, when it was never read,
+    // and when it is or stopped being the last row. Nothing here looks for
+    // a change of its own. The name is spent by the read it asked for: a row
+    // named while out of the window, or by a move a clock tick overtook, is
+    // read when a rebuild next walks past it.
+    let need_read = match &slots[index] {
         None => true,
-        Some(_) if clocks_only => false,
-        Some(slot) => !slot.is_settled() || last || slot.was_last != last || next_undecoded,
+        Some(_) if reread.clocks_only => false,
+        Some(slot) => reread.changed.contains(&index) || last || slot.was_last != last,
     };
-    if need_decode {
-        let view = match replica.try_prompt_at(index) {
-            PromptLoad::Ready(view) => view,
-            PromptLoad::Pending => {
-                return (
-                    slots[index]
-                        .as_ref()
-                        .and_then(|slot| slot.rendered.as_ref())
-                        .map_or(0, |rendered| rendered.lines.len()),
-                    true,
-                );
-            }
-        };
+    if need_read {
+        reread.changed.remove(&index);
+        let view = replica.prompt_at(index);
         let held = slots[index].get_or_insert_with(|| PlaceSlot {
             view: view.clone(),
             was_last: last,
@@ -637,10 +638,10 @@ fn ensure_slot_rendered(
         }
     }
     let Some(slot) = slots[index].as_mut() else {
-        return (0, false);
+        return 0;
     };
     let Some(row) = slot.view.as_ref() else {
-        return (0, false);
+        return 0;
     };
     if slot.rendered.is_none() || slot.was_last != last {
         let prompt = (row.role == PromptRole::User).then(|| {
@@ -658,13 +659,13 @@ fn ensure_slot_rendered(
             prompt.as_deref(),
             folds,
             &mut parts,
-            clocks_only,
+            reread.clocks_only,
         );
         slot.parts = parts;
         slot.rendered = Some(rendered);
         slot.was_last = last;
     }
-    (slot.rendered.as_ref().map_or(0, |r| r.lines.len()), false)
+    slot.rendered.as_ref().map_or(0, |r| r.lines.len())
 }
 
 /// Which of a row's blocks are unfolded, as this list decided them.
@@ -1833,6 +1834,180 @@ mod tests {
             "the grown text is drawn again"
         );
         assert!(all_text(&buf).contains("words and then more"));
+    }
+
+    /// The list drawn from `records` whole.
+    fn drawn_from(buf: &mut HistoryList, records: &[Value]) {
+        buf.rebuild(
+            &Rows {
+                replica: Some(&history_of(records)),
+                help: None,
+            },
+            80,
+        );
+    }
+
+    /// The move that names `changed` rows and moves no listing.
+    fn named(changed: Vec<u64>) -> ConversationMove {
+        ConversationMove::Rows(ride_std_types::view::RowsMove {
+            listing: None,
+            changed,
+        })
+    }
+
+    /// A row the engine names is read again, settled or not: the engine's
+    /// word is what says a row is read again.
+    #[test]
+    fn a_row_the_engine_names_is_read_again() {
+        let mut buf = HistoryList::default();
+        drawn_from(
+            &mut buf,
+            &[user(1, "alpha"), user(2, "bravo"), user(3, "charlie")],
+        );
+        assert!(all_text(&buf).contains("bravo"));
+
+        buf.hear(named(vec![1]));
+        drawn_from(
+            &mut buf,
+            &[user(1, "alpha"), user(2, "BRAVO"), user(3, "charlie")],
+        );
+        let text = all_text(&buf);
+        assert!(text.contains("BRAVO"), "{text}");
+        assert!(!text.contains("bravo"), "{text}");
+    }
+
+    /// A row the engine does not name keeps what it holds, changed or not:
+    /// nothing here looks for a change of its own.
+    #[test]
+    fn a_row_the_engine_does_not_name_is_not_read_again() {
+        let mut buf = HistoryList::default();
+        drawn_from(
+            &mut buf,
+            &[user(1, "alpha"), user(2, "bravo"), user(3, "charlie")],
+        );
+        buf.hear(ConversationMove::Live);
+        drawn_from(
+            &mut buf,
+            &[user(1, "ALPHA"), user(2, "bravo"), user(3, "charlie")],
+        );
+        let text = all_text(&buf);
+        assert!(text.contains("alpha"), "{text}");
+        assert!(!text.contains("ALPHA"), "{text}");
+    }
+
+    /// A whole move reads every row again: nothing held is worth keeping.
+    #[test]
+    fn a_whole_move_reads_every_row_again() {
+        let mut buf = HistoryList::default();
+        drawn_from(
+            &mut buf,
+            &[user(1, "alpha"), user(2, "bravo"), user(3, "charlie")],
+        );
+        buf.hear(ConversationMove::Whole);
+        drawn_from(
+            &mut buf,
+            &[user(1, "ALPHA"), user(2, "bravo"), user(3, "CHARLIE")],
+        );
+        let text = all_text(&buf);
+        assert!(text.contains("ALPHA"), "{text}");
+        assert!(text.contains("CHARLIE"), "{text}");
+        assert!(!text.contains("alpha"), "{text}");
+    }
+
+    /// Two moves before one rebuild name both their rows.
+    #[test]
+    fn two_moves_before_a_rebuild_name_both_rows() {
+        let mut buf = HistoryList::default();
+        drawn_from(
+            &mut buf,
+            &[
+                user(1, "alpha"),
+                user(2, "bravo"),
+                user(3, "charlie"),
+                user(4, "delta"),
+            ],
+        );
+        buf.hear(named(vec![0]));
+        buf.hear(named(vec![2]));
+        drawn_from(
+            &mut buf,
+            &[
+                user(1, "ALPHA"),
+                user(2, "bravo"),
+                user(3, "CHARLIE"),
+                user(4, "delta"),
+            ],
+        );
+        let text = all_text(&buf);
+        assert!(text.contains("ALPHA"), "{text}");
+        assert!(text.contains("CHARLIE"), "{text}");
+        assert!(text.contains("bravo"), "{text}");
+    }
+
+    /// A clock tick between the move and the rebuild loses nothing: a name
+    /// is spent by a read, and a tick reads nothing.
+    #[test]
+    fn a_clock_tick_before_the_rebuild_loses_no_named_row() {
+        let mut louder = assistant(1, vec![tool_call()]);
+        louder["prompt"]["content"][0]["input"]["command"] = json!("echo LOUDLY");
+        let mut buf = HistoryList::default();
+        drawn_from(
+            &mut buf,
+            &[assistant(1, vec![tool_call()]), user(2, "bravo")],
+        );
+        assert!(all_text(&buf).contains("echo hi"));
+
+        buf.hear(named(vec![0]));
+        buf.tick_clocks();
+        drawn_from(&mut buf, &[louder.clone(), user(2, "bravo")]);
+        assert!(all_text(&buf).contains("echo hi"));
+
+        buf.mark_dirty();
+        drawn_from(&mut buf, &[louder, user(2, "bravo")]);
+        let text = all_text(&buf);
+        assert!(text.contains("echo LOUDLY"), "{text}");
+        assert!(!text.contains("echo hi"), "{text}");
+    }
+
+    /// A row named while it is out of the window is not forgotten: it is
+    /// read when the window reaches it.
+    #[test]
+    fn a_row_named_out_of_the_window_is_read_when_it_comes_back() {
+        let mut records: Vec<Value> = (1..=40u128).map(|at| user(at, "row")).collect();
+        let mut buf = HistoryList::default();
+        buf.rebuild_viewport(
+            &Rows {
+                replica: Some(&history_of(&records)),
+                help: None,
+            },
+            80,
+            4,
+            None,
+        );
+        assert!(buf.first_loaded > 1, "the window leaves older rows out");
+
+        buf.hear(named(vec![0]));
+        buf.rebuild_viewport(
+            &Rows {
+                replica: Some(&history_of(&records)),
+                help: None,
+            },
+            80,
+            4,
+            None,
+        );
+        records[0] = user(1, "THE FIRST ROW");
+        buf.rebuild_viewport(
+            &Rows {
+                replica: Some(&history_of(&records)),
+                help: None,
+            },
+            80,
+            4,
+            Some(0),
+        );
+        let text = all_text(&buf);
+        assert!(text.contains("THE FIRST ROW"), "{text}");
     }
 }
 

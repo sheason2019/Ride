@@ -21,7 +21,7 @@ use crate::exports::ride::std_client::view::{ConversationMove, RowsMove};
 use crate::platform::rt::sleep;
 use crate::view::{AgentChange, AgentInfo, ModelEntry};
 use ride_std_conversation::wire::{Failure, decode_bytes as decode};
-use ride_std_conversation::{Conversation, SyncFrame};
+use ride_std_conversation::{Conversation, RowMove, RowTouched, SyncFrame};
 use wit_bindgen::rt::async_support::{JoinHandle, spawn_local};
 
 /// How long a row's bytes wait before the disk sees them: a burst of listing
@@ -144,11 +144,9 @@ impl DaemonClient {
             // selection can slip in between and leave its version here.
             state.seed_server_vv(cached.as_ref());
             let _ = selects.send(Some(id.clone()));
-            let copy = prompts.replica_of(&id);
-            state.history.send_modify(|h| *h = copy);
-            // Another conversation stands here: said whole, since every
+            // Another conversation stands here: landed whole, since every
             // half of it is news to the screen.
-            state.publish_whole(&id);
+            state.land(&id, &prompts);
         }));
     }
 
@@ -205,12 +203,35 @@ struct State {
     /// The latest row bytes this client owes the disk, per row: a burst of
     /// listing changes leaves one write waiting, carrying the last word.
     row_writes: RowWrites,
+    /// The watch on the selected conversation's document, for the rows its
+    /// changes move. Rebound whenever another document stands here.
+    rows: Mutex<Option<RowWatch>>,
 }
 
 #[derive(Debug, Default)]
 struct Sent {
     live_stamp: Option<String>,
     listing: Option<usize>,
+}
+
+/// The watch on one document, and what it has reported since the move before.
+struct RowWatch {
+    touched: Arc<Mutex<RowTouched>>,
+    /// Held for its drop alone: dropped, the document is no longer watched.
+    _watch: loro::Subscription,
+}
+
+impl RowWatch {
+    fn bind(view: &Conversation) -> Self {
+        let touched = Arc::default();
+        let _watch = view.watch_rows(Arc::clone(&touched));
+        Self { touched, _watch }
+    }
+
+    /// What the document reported since this was last asked.
+    fn take(&self) -> RowTouched {
+        std::mem::take(&mut *self.touched.lock().unwrap_or_else(|err| err.into_inner()))
+    }
 }
 
 impl Default for State {
@@ -228,6 +249,7 @@ impl Default for State {
             pending: Mutex::new(None),
             cache: None,
             row_writes: RowWrites::default(),
+            rows: Mutex::new(None),
         }
     }
 }
@@ -238,6 +260,7 @@ impl State {
         *selected = agent_id.map(str::to_string);
         self.history.send_replace(None);
         *lock(&self.sent) = Sent::default();
+        *lock(&self.rows) = None;
         self.forget_server_vv();
         *lock(&self.pending) = None;
         self.set_error(|e| &mut e.agent, None);
@@ -369,22 +392,59 @@ impl State {
 
     fn land(&self, agent_id: &str, prompts: &Prompts) {
         let held = prompts.replica_of(agent_id);
-        let writing = held.as_ref().and_then(|replica| replica.view().writing());
-        let rows = held.as_ref().map(|replica| replica.row_len()).unwrap_or(0);
         let same_handle = matches!(
             (self.history.borrow().as_ref(), held.as_ref()),
             (Some(held_now), Some(held)) if held_now.view().shares_document(held.view())
         );
-        let listing_changed = lock(&self.sent).listing != Some(rows);
-        let pure_token = same_handle && writing.is_some() && !listing_changed;
-        if !pure_token {
-            lock(&self.sent).listing = Some(rows);
-            self.history.send_modify(|h| *h = held);
+        match self.rows_moved(&held, same_handle) {
+            // Another document stands here: said whole, since every half of
+            // it is news to the screen.
+            RowMove::Whole => {
+                lock(&self.sent).listing =
+                    Some(held.as_ref().map(|replica| replica.row_len()).unwrap_or(0));
+                self.history.send_modify(|h| *h = held);
+                self.publish_whole(agent_id);
+            }
+            RowMove::Rows { listing, changed } => {
+                // The listing moved: the screen's copy is replaced with the
+                // one that says so. A move inside the listing leaves it be:
+                // every handle reads the same document.
+                if let Some(listing) = listing {
+                    lock(&self.sent).listing = Some(listing);
+                    self.history.send_modify(|h| *h = held);
+                }
+                // A move with nothing to say is not sent: a write to the
+                // state or the inbox moves no row and no listing.
+                if !changed.is_empty() || listing.is_some() {
+                    self.publish_moved(agent_id, listing, changed);
+                }
+            }
         }
-        // A pure token names no listing: nothing joined, the same document
-        // is being written. Every other move says how long the listing is.
-        self.publish_moved(agent_id, (!pure_token).then_some(rows), writing);
         self.publish_live(agent_id);
+    }
+
+    /// The move the document made since the one before, as far as rows go.
+    /// Another document standing here is every row's news, and a new watch
+    /// goes on it.
+    fn rows_moved(&self, held: &Option<Replica>, same_handle: bool) -> RowMove {
+        if !same_handle {
+            *lock(&self.rows) = held.as_ref().map(|replica| RowWatch::bind(replica.view()));
+            return RowMove::Whole;
+        }
+        let Some(replica) = held.as_ref() else {
+            return RowMove::Rows {
+                listing: None,
+                changed: Vec::new(),
+            };
+        };
+        let mut rows = lock(&self.rows);
+        if rows.is_none() {
+            *rows = Some(RowWatch::bind(replica.view()));
+        }
+        let previous = lock(&self.sent).listing.unwrap_or(0);
+        replica
+            .view()
+            .row_move(rows.as_ref().expect("bound just above").take(), previous)
     }
 
     /// The frame a stream sent after its refusal is the old stream's last
@@ -540,13 +600,13 @@ impl State {
         self.deliver(ConversationMove::Whole);
     }
 
-    fn publish_moved(&self, agent_id: &str, listing: Option<usize>, writing: Option<Uuid>) {
+    fn publish_moved(&self, agent_id: &str, listing: Option<usize>, changed: Vec<usize>) {
         if !self.listening(agent_id) {
             return;
         }
         self.deliver(ConversationMove::Rows(RowsMove {
             listing: listing.map(|listing| listing as u64),
-            writing: writing.map(|id| id.to_string()),
+            changed: changed.into_iter().map(|at| at as u64).collect(),
         }));
     }
 
@@ -750,6 +810,9 @@ async fn follow(
                 }
             }
             Some(written) = writes.recv() => {
+                // A write of this client's own moved the copy: said before
+                // it is pushed, so the rows it moved are news now.
+                state.land(&written, &prompts);
                 state.push(&written, &prompts).await;
             }
             _ = resync.changed() => {
