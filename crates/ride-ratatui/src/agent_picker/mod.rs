@@ -2,8 +2,8 @@ use crate::focus::Outcome;
 use crossterm::event::{KeyCode, KeyEvent};
 use std::cell::Cell;
 
+use crate::engine::view::AgentView;
 use ratatui::text::Line;
-use ride_std_types::view::AgentView;
 
 use ratatui::Frame;
 use ratatui::layout::Rect;

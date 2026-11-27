@@ -1,8 +1,8 @@
 use crate::chat::ReadRow;
+use crate::engine::ClientError;
+use crate::engine::DaemonClient;
+use crate::engine::view::{AgentView, MessageDraft};
 use crate::session::SessionInfo;
-use ride_std_types::ClientError;
-use ride_std_types::DaemonClient;
-use ride_std_types::view::{AgentView, MessageDraft};
 
 use crossterm::event::{Event, EventStream, KeyEvent, KeyEventKind, MouseEvent, MouseEventKind};
 use futures::future::{self, BoxFuture, FutureExt};

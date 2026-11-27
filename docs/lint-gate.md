@@ -56,8 +56,8 @@
 ## 重复代码扫描覆盖哪些目录（第 3 道）
 
 `crates/ride-kernel/src`、`crates/ride-std/ride-std-conversation/src`、
-`crates/ride-std/ride-std-types/src`、十个 wasm crate 的 `src`，加上
-`crates/ride-ratatui/src`、`crates/ride-cli/src`、`crates/ride-flutter/{lib,rust/src}`。
+十个 wasm crate 的 `src`，加上 `crates/ride-ratatui/src`、`crates/ride-cli/src`、
+`crates/ride-flutter/{lib,rust/src}`。
 `ride-std-core` 已删除，不再扫描。
 
 `ride-std-conversation` 虽然只是普通 rlib，但它是模块**共享代码真正住的地方**：
@@ -204,6 +204,8 @@ EOF」这个前提已经不成立，结论却仍然成立，因为前提本身�
 - 修掉一处重复后，规范做法是**降低**基线（重跑 `--update-baseline`，count 变少）
   或什么都不做——旧指纹留着不会误报，只是账上有条死记录。
 
+**引擎客户端有两份。** `crates/ride-ratatui/src/engine/` 和 `crates/ride-flutter/rust/src/engine/` 出自同一个来源：共用的 `ride-std-types` 取消之后（2026-11-27），每个 shell 在自己的 crate 里调 `ride:std-client` 的 `bindgen!`、各带一份客户端。于是取代理的胶水、错误映射、启动和订阅任务、两边共有的方法各有一份，jscpd 为此多报 14 处重复、654 行。这是有意的重复，已接受进基线。两边同步改一块代码，指纹就变了，jscpd 会把它报成新增：确认两边仍然一致之后重新接受，并在提交说明里写明。
+
 刷新命令（目录清单必须与 `.githooks/pre-commit` 里的一致，否则基线与门禁各说各话）：
 
 ```sh
@@ -212,8 +214,7 @@ jscpd --min-tokens 100 --format rust,dart \
   --baseline .jscpd-baseline.json --update-baseline \
   crates/ride-kernel/src \
   crates/ride-std/ride-std-conversation/src \
-  crates/ride-std/ride-std-types/src \
-  crates/ride-std/ride-std-provider/src crates/ride-std/ride-mod-machines/src \
+  crates/ride-std/ride-std-provider/src crates/ride-modules/*/src \
   crates/ride-std/ride-std-workspace/src \
   crates/ride-std/ride-std-client/src \
   crates/ride-ratatui/src crates/ride-cli/src crates/ride-flutter/lib \
@@ -442,18 +443,19 @@ cargo fmt
 缺失时该道跳过并提示，其余照常）、`flutter`（默认 `$HOME/flutter/bin/flutter`，
 可用 `FLUTTER_BIN` 覆盖）。
 
-`ride-kernel` 已删除 `build.rs`，运行时零内嵌 wasm：它从 `<home>/bundles/<name>/code/`
+`ride-kernel` 没有 `build.rs`（仓库里哪个 crate 都没有），运行时零内嵌 wasm：它从 `<home>/bundles/<name>/code/`
 扫描并挂载已启用的 bundle，所以 `cargo check -p ride-kernel --tests` 不依赖任何 wasm
 产物。构建10 个 wasm 供集成测试或磁盘安装：
 
 ```sh
 cargo build --release -p ride-std-provider -p ride-mod-machines \
     -p ride-std-workspace -p ride-std-client --target wasm32-wasip2
+cp crates/ride-std/bundle.json target/wasm32-wasip2/release/
 export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
 ```
 
-`RIDE_BUNDLE_DIR` 是一个**目录**，装着 `bundle.json` 声明的每一个 wasm；它让开发/测试
-直接指向某次构建，而生产由各 shell 把 bundle 安装到目标 home 后从磁盘加载。
+`RIDE_BUNDLE_DIR` 是一个**目录**，装着 `bundle.json` 和它声明的每一个 wasm；需要引擎的测试从它加载，
+没有它就只加载 home 里安装的 bundle。生产由各 shell 把 bundle 安装到目标 home 后从磁盘加载。
 
 ## 改规则的流程
 

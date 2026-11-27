@@ -4,8 +4,8 @@
 //! exported function signatures are unchanged, so the bridge needs no regen.
 
 use crate::api::Failure;
+use crate::engine::ClientError;
 use ride_kernel::{DaemonError, KernelError};
-use ride_std_types::ClientError;
 
 /// The WIT `client-error` variants are the stable vocabulary a screen reads
 /// through `failure.code`. Every variant is spelled out here — no wildcard —

@@ -50,21 +50,12 @@ impl Daemon {
             }
         }
 
-        let bundle_dir = config.bundle_dir.take().or_else(|| {
-            // Development fallback: an explicit directory, else this
-            // checkout's build tree when present. A shipped binary has neither
-            // and loads only installed bundles from disk.
-            if let Some(dir) = std::env::var_os("RIDE_BUNDLE_DIR") {
-                return Some(std::path::PathBuf::from(dir));
-            }
-            let built = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../target/wasm32-wasip2/release");
-            if built.is_dir() && built.join("bundle.json").is_file() {
-                Some(built)
-            } else {
-                None
-            }
-        });
+        // The engine is the directory a caller or the environment names; a
+        // binary with neither loads only the bundles installed under the home.
+        let bundle_dir = config
+            .bundle_dir
+            .take()
+            .or_else(|| std::env::var_os("RIDE_BUNDLE_DIR").map(std::path::PathBuf::from));
         let server = serve_daemon_with_auth(addr, &paths, remote_secret, bundle_dir.as_deref())
             .await
             .map_err(|err| {

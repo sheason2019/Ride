@@ -1,9 +1,9 @@
 //! The inbox panel: what the agent has been asked and has not yet taken in,
 //! a line each, the newest last and the earliest folded away.
 
+use crate::engine::view::MessageDraft;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ride_std_types::view::MessageDraft;
 
 use crate::chat::user_prompt;
 use crate::text::{body_width, with_lead, wrapped};

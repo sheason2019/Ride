@@ -1,8 +1,8 @@
 use std::collections::VecDeque;
 
+use crate::engine::view::{ToolDisplayStyle, ToolPart, ToolStatus};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ride_std_types::view::{ToolDisplayStyle, ToolPart, ToolStatus};
 
 use unicode_width::UnicodeWidthStr;
 

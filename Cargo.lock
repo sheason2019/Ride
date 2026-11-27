@@ -3759,16 +3759,17 @@ dependencies = [
 name = "ride-flutter"
 version = "0.1.0"
 dependencies = [
+ "async-stream",
  "base64",
  "chrono",
  "flutter_rust_bridge",
  "futures",
  "ride-kernel",
- "ride-std-types",
  "serde",
  "serde_json",
  "tokio",
  "uuid",
+ "wasmtime",
 ]
 
 [[package]]
@@ -3905,24 +3906,31 @@ name = "ride-ratatui"
 version = "0.1.0"
 dependencies = [
  "arboard",
+ "async-stream",
+ "axum",
+ "base64",
  "chrono",
  "crossterm",
  "futures",
  "image",
+ "loro",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
  "pulldown-cmark",
  "ratatui",
  "ride-kernel",
- "ride-std-types",
+ "ride-std-conversation",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
+ "tokio-tungstenite",
  "unicode-width",
  "uuid",
+ "wasmtime",
+ "zip",
 ]
 
 [[package]]
@@ -3974,27 +3982,6 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "wit-bindgen 0.63.0",
-]
-
-[[package]]
-name = "ride-std-types"
-version = "0.1.0"
-dependencies = [
- "async-stream",
- "axum",
- "base64",
- "futures",
- "loro",
- "ride-kernel",
- "ride-std-conversation",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tokio-tungstenite",
- "uuid",
- "wasmtime",
- "zip",
 ]
 
 [[package]]

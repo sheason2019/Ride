@@ -7,13 +7,13 @@ use crate::chat::rendered_row::{HeaderSets, RenderedRow, push_rendered};
 use crate::chat::thinking_block;
 use crate::chat::tool_card::ToolView;
 use crate::chat::user_prompt;
-use ratatui::style::Style;
-use ratatui::text::{Line, Span};
-use ride_std_types::ConversationMove;
-use ride_std_types::view::{
+use crate::engine::ConversationMove;
+use crate::engine::view::{
     ChatPart, ContentPart, ConversationSnapshot, NoticePart, PromptRole, PromptStatus, PromptView,
     ToolStatus,
 };
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
 
 use crate::text::{CONTENT_PAD, LEAD, blank_line, body_width, lead_span, with_lead, wrapped};
 use crate::theme::{BG, ERROR_FG, MD_NORMAL, MUTED_FG, TEXT_FG, TOOL_FG};
@@ -879,7 +879,7 @@ fn markdown_lines(part: &ContentPart, width: usize, lead: bool) -> Vec<Line<'sta
 /// A tool call, as the view shaped it: what it was, what it said, and what
 /// came back — a header that folds, and the account behind it.
 fn tool_lines(
-    part: &ride_std_types::view::ToolPart,
+    part: &crate::engine::view::ToolPart,
     key: usize,
     index: usize,
     width: usize,
@@ -968,7 +968,7 @@ fn notice_lines(text: &str, width: usize) -> RenderedRow {
 #[cfg(test)]
 pub(crate) mod fixtures {
     use super::*;
-    use ride_std_types::view::{AgentState, MessageDraft};
+    use crate::engine::view::{AgentState, MessageDraft};
     use serde_json::{Value, json};
     use std::sync::Mutex;
     use tokio::sync::watch;
@@ -1151,31 +1151,31 @@ pub(crate) mod fixtures {
         }
     }
 
-    fn prompt(record: &Value, records: &[Value]) -> ride_std_types::view::PromptView {
+    fn prompt(record: &Value, records: &[Value]) -> crate::engine::view::PromptView {
         let prompt = &record["prompt"];
         let kind = prompt["kind"].as_str().unwrap_or_default();
         let reported = record["report"].as_str();
         let role = match kind {
-            "notice" => ride_std_types::view::PromptRole::Notice,
-            "compaction" => ride_std_types::view::PromptRole::Compaction,
-            _ if reported.is_some() => ride_std_types::view::PromptRole::Report,
+            "notice" => crate::engine::view::PromptRole::Notice,
+            "compaction" => crate::engine::view::PromptRole::Compaction,
+            _ if reported.is_some() => crate::engine::view::PromptRole::Report,
             _ => match prompt["role"].as_str().unwrap_or_default() {
-                "user" => ride_std_types::view::PromptRole::User,
-                "assistant" => ride_std_types::view::PromptRole::Assistant,
-                _ => ride_std_types::view::PromptRole::Other,
+                "user" => crate::engine::view::PromptRole::User,
+                "assistant" => crate::engine::view::PromptRole::Assistant,
+                _ => crate::engine::view::PromptRole::Other,
             },
         };
         let parts = if kind == "notice" {
-            vec![ride_std_types::view::ChatPart::Notice(
+            vec![crate::engine::view::ChatPart::Notice(
                 if prompt["notice"].as_str() == Some("interrupted") {
-                    ride_std_types::view::NoticePart::Interrupted
+                    crate::engine::view::NoticePart::Interrupted
                 } else {
-                    ride_std_types::view::NoticePart::Failed(
+                    crate::engine::view::NoticePart::Failed(
                         prompt["message"].as_str().unwrap_or_default().into(),
                     )
                 },
             )]
-        } else if role == ride_std_types::view::PromptRole::Assistant {
+        } else if role == crate::engine::view::PromptRole::Assistant {
             let call_ids: Vec<&str> = prompt["content"]
                 .as_array()
                 .into_iter()
@@ -1195,23 +1195,23 @@ pub(crate) mod fixtures {
             if text.is_empty() {
                 Vec::new()
             } else {
-                vec![ride_std_types::view::ChatPart::Content(
-                    ride_std_types::view::ContentPart {
+                vec![crate::engine::view::ChatPart::Content(
+                    crate::engine::view::ContentPart {
                         text,
                         image_sizes: Vec::new(),
                     },
                 )]
             }
         };
-        ride_std_types::view::PromptView {
+        crate::engine::view::PromptView {
             id: record["id"].as_str().unwrap_or_default().to_string(),
             role,
             status: match record["state"].as_str() {
-                Some("writing") => ride_std_types::view::PromptStatus::Streaming,
-                Some("cut") => ride_std_types::view::PromptStatus::Interrupted,
-                _ => ride_std_types::view::PromptStatus::Complete,
+                Some("writing") => crate::engine::view::PromptStatus::Streaming,
+                Some("cut") => crate::engine::view::PromptStatus::Interrupted,
+                _ => crate::engine::view::PromptStatus::Complete,
             },
-            sender: reported.map(|name| ride_std_types::view::SenderView {
+            sender: reported.map(|name| crate::engine::view::SenderView {
                 label: name.to_string(),
                 sent_at: None,
             }),
@@ -1222,14 +1222,14 @@ pub(crate) mod fixtures {
 
     /// The pictures a user's prompt carried, as `row.rs` reads them: the
     /// `url` of each image block.
-    fn content_images(prompt: &Value) -> Vec<ride_std_types::view::ImageAttachment> {
+    fn content_images(prompt: &Value) -> Vec<crate::engine::view::ImageAttachment> {
         prompt["content"]
             .as_array()
             .into_iter()
             .flatten()
             .filter(|block| block["type"].as_str() == Some("image"))
             .filter_map(|block| block["source"]["url"].as_str())
-            .map(|url| ride_std_types::view::ImageAttachment {
+            .map(|url| crate::engine::view::ImageAttachment {
                 url: url.to_string(),
                 width: None,
                 height: None,
@@ -1247,10 +1247,7 @@ pub(crate) mod fixtures {
             .join("\n")
     }
 
-    fn content_parts(
-        prompt: &Value,
-        answer: Option<&Value>,
-    ) -> Vec<ride_std_types::view::ChatPart> {
+    fn content_parts(prompt: &Value, answer: Option<&Value>) -> Vec<crate::engine::view::ChatPart> {
         let answer = answer.and_then(|record| {
             let text = content_text(&record["prompt"]);
             let output: Value = serde_json::from_str(&text).ok()?;
@@ -1259,14 +1256,14 @@ pub(crate) mod fixtures {
         let mut parts = Vec::new();
         for block in prompt["content"].as_array().into_iter().flatten() {
             match block["type"].as_str().unwrap_or_default() {
-                "text" => parts.push(ride_std_types::view::ChatPart::Content(
-                    ride_std_types::view::ContentPart {
+                "text" => parts.push(crate::engine::view::ChatPart::Content(
+                    crate::engine::view::ContentPart {
                         text: block["text"].as_str().unwrap_or_default().to_string(),
                         image_sizes: Vec::new(),
                     },
                 )),
-                "thinking" => parts.push(ride_std_types::view::ChatPart::Thinking(
-                    ride_std_types::view::ThinkingPart {
+                "thinking" => parts.push(crate::engine::view::ChatPart::Thinking(
+                    crate::engine::view::ThinkingPart {
                         text: block["text"].as_str().unwrap_or_default().to_string(),
                         started_at: None,
                         ended_at: None,
@@ -1283,14 +1280,14 @@ pub(crate) mod fixtures {
                             )
                         })
                         .unwrap_or((None, true));
-                    parts.push(ride_std_types::view::ChatPart::Tool(
-                        ride_std_types::view::ToolPart {
+                    parts.push(crate::engine::view::ChatPart::Tool(
+                        crate::engine::view::ToolPart {
                             call_id: block["id"].as_str().unwrap_or_default().to_string(),
                             name: block["name"].as_str().unwrap_or_default().to_string(),
                             verb: block["name"].as_str().map(str::to_string),
                             summary: block["input"]["command"].as_str().map(str::to_string),
                             location: block["input"]["path"].as_str().map(str::to_string),
-                            display_style: ride_std_types::view::ToolDisplayStyle::Code,
+                            display_style: crate::engine::view::ToolDisplayStyle::Code,
                             tail_preview: false,
                             arguments: Some(block["input"].to_string()),
                             media: Vec::new(),
@@ -1298,9 +1295,9 @@ pub(crate) mod fixtures {
                             stderr: None,
                             exit_code: None,
                             status: if running {
-                                ride_std_types::view::ToolStatus::Running
+                                crate::engine::view::ToolStatus::Running
                             } else {
-                                ride_std_types::view::ToolStatus::Succeeded
+                                crate::engine::view::ToolStatus::Succeeded
                             },
                             started_at: None,
                             elapsed_ms: None,
@@ -1902,7 +1899,7 @@ mod tests {
 
     /// The move that names `changed` rows and moves no listing.
     fn named(changed: Vec<u64>) -> ConversationMove {
-        ConversationMove::Rows(ride_std_types::view::RowsMove {
+        ConversationMove::Rows(crate::engine::view::RowsMove {
             listing: None,
             changed,
         })
@@ -2042,7 +2039,7 @@ mod tests {
 
 /// What a file part reads as before a client opens it: its name and, when it
 /// knows them, its bytes. The file itself waits for a client that downloads.
-fn file_placeholder(part: &ride_std_types::view::FilePart) -> String {
+fn file_placeholder(part: &crate::engine::view::FilePart) -> String {
     let name = part.name.as_str();
     match part.size {
         Some(bytes) => format!("[附件] {name} ({})", human_bytes(bytes)),

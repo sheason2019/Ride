@@ -26,7 +26,7 @@
 2. **追通道（How does it travel?）**：它走的是 Loro 文档、WebSocket 还是内存 Channel？
 3. **追消费（Who reads/subscribes?）**：谁订阅了这个变化？
    - **警惕订阅自激死循环**：例如 `history.subscribe(...)` 底层是 `doc.subscribe_root`，**文档里任何字段变化（包括流式写入一个 token）都会触发它**！如果你在订阅回调里根据某个状态（如 `Status::Compacting`）触发动作，必须在触发瞬间消费/改写该状态，并确保下游具备幂等去重，否则每次文档写入都会无限重入。
-4. **追上下游展示（How is it viewed?）**：`crates/ride-std/ride-std-client/src/view/row.rs` 的 `row` 是如何把记录转换成 `PromptView` / `ChatPart` 的？TUI（`ride-ratatui`）和 GUI（`ride-flutter`）是否都只经 `ride-std-types` 读这些类型？
+4. **追上下游展示（How is it viewed?）**：`crates/ride-std/ride-std-client/src/view/row.rs` 的 `row` 是如何把记录转换成 `PromptView` / `ChatPart` 的？TUI（`ride-ratatui`）和 GUI（`ride-flutter`）是否都只经各自的引擎客户端（`engine::view`）读这些类型？
 
 ### Step 3：减法优先编码（Subtraction Over Addition）
 写代码前先问自己：**“能不能通过删除冗余代码、合并状态、复用现有函数解决这个问题？”**
@@ -51,10 +51,11 @@
 
   规则从哪来、为什么选这些、阈值多少、豁免了什么，全部写在 **`docs/lint-gate.md`**——改 lint 规则前先读它。
   只有纯文档/脚本改动才允许加 `--no-verify`，代码改动严禁跳过。门禁在本仓库实测过**零误拦**（干净树 exit 0，热缓存约 5 秒），所以「它挡了我」不是跳过它的理由，是修代码的理由。
-- **内核不含引擎，bundle 全走磁盘**：`ride-kernel` 已无 `build.rs`、零内嵌 wasm；它启动时从
+- **内核不含引擎，bundle 全走磁盘**：仓库里没有 `build.rs`，`ride-kernel` 零内嵌 wasm；它启动时从
   `<home>/bundles/<name>/code/` 扫描并挂载已启用的 bundle。构建10 个 wasm 用
   `cargo build --release -p ride-std-provider -p ride-mod-machines -p ride-std-workspace -p ride-std-client --target wasm32-wasip2`，
-  开发和集成测试可用 `RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release` 直接指向一个目录。
+  开发和集成测试用 `RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release` 指向那个输出目录（先把 `crates/ride-std/bundle.json` 拷进去，见 `BUILD.md` §1）；
+  没有这个变量时只加载 home 里安装的 bundle，不回退到 `target/`。
   发布时先把 `bundle.json` + 10 个 wasm 安装到目标 home 的 `bundles/ride-std/`，再构建原生程序。
 - **铁律：严禁擅自合入 `main`！**
   - 完成编码与编译检查后，**只允许把 commit 留在 `.worktrees/<task>` 的 `<task>` 分支上**，然后向用户汇报分支名、commit 哈希和修改摘要，**停下来等待用户 Review**。
@@ -107,7 +108,7 @@
   - WebSocket 底层已内置 10 秒心跳（`PING_EVERY`）与 30 秒超时断连（`QUIET_AFTER`）以及自动重连退避。
   - **严禁**添加 HTTP `/ping` 路由、手动 `last_seen` 定时清扫协程（sweeper）或 SSE（`eventsource-stream`）流。
 - **视图语义统一在 wasm 侧 `crates/ride-std/ride-std-client/src/view/row.rs` 计算**：
-  - 一条记录如何变成 `PromptView`、它的内容如何拆成 `ChatPart`、工具调用显示什么动词（`verb`）、摘要（`summary`）和位置（`location`）、耗时如何计算，统一由 `ride_std_client::view::row::row` 决定，结果以 WIT 记录经 `ride-std-types` 交给两端。TUI（`ride-ratatui`）和 GUI（`ride-flutter`）只负责把 `PromptView` 画出来，**严禁在客户端各自解析工具 JSON 参数去猜视图状态**。
+  - 一条记录如何变成 `PromptView`、它的内容如何拆成 `ChatPart`、工具调用显示什么动词（`verb`）、摘要（`summary`）和位置（`location`）、耗时如何计算，统一由 `ride_std_client::view::row::row` 决定，结果以 WIT 记录经各 shell 自己的引擎客户端（`engine::view`）交给两端。TUI（`ride-ratatui`）和 GUI（`ride-flutter`）只负责把 `PromptView` 画出来，**严禁在客户端各自解析工具 JSON 参数去猜视图状态**。
 
 ---
 

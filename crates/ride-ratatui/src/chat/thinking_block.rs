@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
+use crate::engine::view::ThinkingPart;
 use chrono::{DateTime, Utc};
 use ratatui::text::{Line, Span};
-use ride_std_types::view::ThinkingPart;
 
 use crate::component::{TuiTone, compile, thinking_node};
 use crate::text::{CONTENT_PAD, format_elapsed};

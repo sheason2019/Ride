@@ -12,7 +12,6 @@ members = [
     "crates/ride-std/ride-std-provider",
     "crates/ride-std/ride-std-workspace",
     "crates/ride-std/ride-std-client",
-    "crates/ride-std/ride-std-types",
     "crates/ride-ratatui",
     "crates/ride-cli",
     "crates/ride-flutter/rust",
@@ -20,12 +19,11 @@ members = [
 resolver = "2"
 # The three ride-std modules and the seven crates/ride-modules/* bundles are
 # wasm-only components built for wasm32-wasip2 and exercised through
-# ride-kernel integration tests. The conversation and types libraries are
-# plain rlibs, so they stay default members.
+# ride-kernel integration tests. The conversation library is a plain rlib,
+# so it stays a default member.
 default-members = [
     "crates/ride-kernel",
     "crates/ride-std/ride-std-conversation",
-    "crates/ride-std/ride-std-types",
     "crates/ride-ratatui",
     "crates/ride-cli",
     "crates/ride-flutter/rust",
@@ -47,9 +45,8 @@ opt-level = 2
 opt-level = 2
 
 [workspace.lints.rust]
-# The cfgs the build and the bridge generator set on their own: `build.rs` says
-# whether it embedded the component, and flutter_rust_bridge marks its expand
-# pass. They are not features because no build machine has a say in them.
+# The cfg the bridge generator sets on its own: it marks its expand pass.
+# It is not a feature because no build machine has a say in it.
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }
 # An `unsafe fn` must say which of its statements are the unsafe ones.
 unsafe_op_in_unsafe_fn = "warn"

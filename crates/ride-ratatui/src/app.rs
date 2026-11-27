@@ -1,10 +1,10 @@
 use crate::composer::{first_slash_arg, is_slash_line};
+use crate::engine::ClientError;
+use crate::engine::DaemonClient;
+use crate::engine::view::{AgentView, ModelView, SlashCommand};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use futures::StreamExt;
 use ride_kernel::{Daemon, is_loopback};
-use ride_std_types::ClientError;
-use ride_std_types::DaemonClient;
-use ride_std_types::view::{AgentView, ModelView, SlashCommand};
 use std::io::Write;
 use std::time::Duration;
 
@@ -238,8 +238,8 @@ impl App {
                     .as_ref()
                     .filter(|s| s.busy())
                     .and_then(|s| match s.0.state {
-                        ride_std_types::view::AgentState::Answering => Some("answering"),
-                        ride_std_types::view::AgentState::Compacting => Some("compacting"),
+                        crate::engine::view::AgentState::Answering => Some("answering"),
+                        crate::engine::view::AgentState::Compacting => Some("compacting"),
                         _ => None,
                     })
             })
@@ -1257,7 +1257,7 @@ fn dispatch_slash(app: &mut App, bus: &BusHandle) -> bool {
     // does; its height holds the same beat.
     app.hold_editor_height(std::time::Instant::now());
 
-    use ride_std_types::view::CommandAction;
+    use crate::engine::view::CommandAction;
     match answer.action {
         CommandAction::Exit => return true,
         CommandAction::Help => show_help_card(app),
@@ -1423,7 +1423,7 @@ mod tests {
         let Some(SessionInfo(agent)) = app.session.as_mut() else {
             panic!("expected agent")
         };
-        agent.state = ride_std_types::view::AgentState::Answering;
+        agent.state = crate::engine::view::AgentState::Answering;
         assert!(app.is_agent_busy());
 
         app.composer.core.input = "follow-up while working".into();
@@ -1864,7 +1864,7 @@ mod tests {
         let one = [fixtures::user(1, "one")];
         screen.tell(fixtures::Held::with(
             &one,
-            Some(ride_std_types::view::AgentState::Answering),
+            Some(crate::engine::view::AgentState::Answering),
             Vec::new(),
         ));
         assert!(app.is_agent_busy());
@@ -1873,7 +1873,7 @@ mod tests {
         // The run ends in the document, and the badge follows it there.
         screen.tell(fixtures::Held::with(
             &one,
-            Some(ride_std_types::view::AgentState::Idle),
+            Some(crate::engine::view::AgentState::Idle),
             Vec::new(),
         ));
         assert!(!app.is_agent_busy());

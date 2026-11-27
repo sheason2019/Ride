@@ -96,7 +96,6 @@ if command -v jscpd >/dev/null 2>&1; then
             --reporters console --no-tips \
             crates/ride-kernel/src \
             crates/ride-std/ride-std-conversation/src \
-            crates/ride-std/ride-std-types/src \
             crates/ride-std/ride-std-provider/src crates/ride-modules/*/src \
             crates/ride-std/ride-std-workspace/src \
             crates/ride-std/ride-std-client/src \

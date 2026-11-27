@@ -6,12 +6,12 @@ use ratatui::{
     widgets::Paragraph,
 };
 
+use crate::engine::view::{MessageDraft, SlashCommand};
 use crate::focus::Outcome;
 use crate::paste_burst::CharDecision;
 use crate::theme::*;
 use crate::ui;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ride_std_types::view::{MessageDraft, SlashCommand};
 use std::time::Instant;
 use unicode_width::UnicodeWidthStr;
 
@@ -899,7 +899,7 @@ fn slash_lines(composer: &Composer, width: usize) -> Vec<Line<'static>> {
 #[cfg(test)]
 mod regression_tests {
     use super::*;
-    use ride_std_types::view::{CommandScope, SlashCommand};
+    use crate::engine::view::{CommandScope, SlashCommand};
 
     /// An empty box opens no menu: the TUI has held this rule since the
     /// panel first shipped; the kernel now holds the same one for the GUI.
@@ -948,7 +948,7 @@ mod regression_tests {
                 usage: format!("/cmd{i}"),
                 description: String::new(),
                 scope: CommandScope::Agent,
-                action: ride_std_types::view::CommandAction::Agent,
+                action: crate::engine::view::CommandAction::Agent,
             })
             .collect();
         e.insert("/cmd");
@@ -1041,7 +1041,7 @@ mod key_tests {
 
     fn mark_busy(app: &mut crate::app::App) {
         if let Some(session) = app.session.as_mut() {
-            session.0.state = ride_std_types::view::AgentState::Answering;
+            session.0.state = crate::engine::view::AgentState::Answering;
         }
     }
 

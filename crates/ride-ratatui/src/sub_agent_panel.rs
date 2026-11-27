@@ -13,12 +13,12 @@
 //! asks for, and the composer is told the same number through `extra_chrome`
 //! so the editor never draws over it.
 
+use crate::engine::view::{AgentState, AgentView};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use ride_std_types::view::{AgentState, AgentView};
 use std::collections::HashMap;
 use unicode_width::UnicodeWidthStr;
 

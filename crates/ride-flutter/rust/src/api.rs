@@ -5,15 +5,15 @@
 use std::sync::{Arc, Mutex};
 
 use crate::bundles::BundleReply;
-use crate::frb_generated::StreamSink;
-use flutter_rust_bridge::frb;
-use futures::StreamExt;
-use ride_std_types::ConversationMove;
-use ride_std_types::DaemonClient;
-use ride_std_types::view::{
+use crate::engine::ConversationMove;
+use crate::engine::DaemonClient;
+use crate::engine::view::{
     ChatPart, ImageAttachment, ModelView, NoticePart, PromptRole, PromptView, SenderView,
     SlashCommand, ThinkingPart, ToolPart, ToolStatus, VideoPart,
 };
+use crate::frb_generated::StreamSink;
+use flutter_rust_bridge::frb;
+use futures::StreamExt;
 use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
@@ -664,7 +664,7 @@ fn emit_text(inner: &Inner, line: String) {
 
 /// The inbox as a screen reads it: each picture stands as `[image]`, so a
 /// draft of pictures alone is not a blank row.
-fn inbox_json(inbox: &[ride_std_types::view::MessageDraft]) -> Value {
+fn inbox_json(inbox: &[crate::engine::view::MessageDraft]) -> Value {
     Value::Array(
         inbox
             .iter()
@@ -737,7 +737,7 @@ fn move_json(moved: ConversationMove) -> Value {
 
 /// An agent listing row as a screen reads it: the raw state and meter, and
 /// the labels the screen shows beside them.
-fn agent_json(agent: &ride_std_types::view::AgentView) -> Value {
+fn agent_json(agent: &crate::engine::view::AgentView) -> Value {
     json!({
         "id": agent.id,
         "name": agent.name,
@@ -961,7 +961,7 @@ impl PartView {
 
     #[frb(sync)]
     pub fn category(&self) -> Option<String> {
-        use ride_std_types::view::ToolDisplayStyle;
+        use crate::engine::view::ToolDisplayStyle;
         self.tool()
             .map(|tool| match tool.display_style {
                 ToolDisplayStyle::Prose => "prose",
@@ -1105,8 +1105,9 @@ impl PartView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ride_std_types::view::ApiError as ViewApiError;
-    use ride_std_types::{ClientError, ExternalError};
+    use crate::engine::ClientError;
+    use crate::engine::bindings::ExternalError;
+    use crate::engine::view::ApiError as ViewApiError;
 
     #[test]
     fn client_errors_keep_the_snake_case_codes_a_screen_switches_on() {

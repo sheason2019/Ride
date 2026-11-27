@@ -510,7 +510,7 @@ mod tests {
     #[test]
     fn a_panel_of_quiet_rows_takes_no_room() {
         let mut app = crate::app::test_app();
-        let rows: Vec<ride_std_types::view::AgentView> = ["idle", "interrupted"]
+        let rows: Vec<crate::engine::view::AgentView> = ["idle", "interrupted"]
             .iter()
             .enumerate()
             .map(|(i, state)| {

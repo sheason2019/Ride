@@ -18,6 +18,7 @@ agent；可能在 Linux、macOS 或 Windows 上。这里每条命令都是纯 `c
        -p ride-mod-machines -p ride-std-workspace -p ride-std-client \
        --target wasm32-wasip2
         →  target/wasm32-wasip2/release/ride_std_{provider,machine,workspace,client}.wasm
+           开发/测试不安装：把 bundle.json 拷进同一个目录，RIDE_BUNDLE_DIR 指向它（§3）
         ↓   把 bundle.json + 10 个 wasm 安装到目标 home 的 bundles/ride-std/
 ② cargo build -p ride-cli          →  target/<profile>/ride      TUI
    flutter build apk               →  app-*-<profile>.apk         手机端
@@ -33,17 +34,17 @@ agent；可能在 Linux、macOS 或 Windows 上。这里每条命令都是纯 `c
 shell 首次启动时也会把打包好的 bundle 预置进去。
 
 开发和集成测试不必真安装：导出 `RIDE_BUNDLE_DIR` 指向刚构建的 wasm 目录即可，内核
-会从那里加载。生产分发则必须落盘到 home。
+会从那里加载；那个目录里要同时有 `bundle.json`（§3 每一处第 ① 步的命令都带了一行拷贝）。
+没有这个变量时只加载 home 里安装的 bundle，不回退到本树的 `target/`。生产分发则必须落盘到 home。
 
 ### `RIDE_BUNDLE_DIR`：开发/测试从哪儿加载引擎
 
-运行时的 `engine.rs`（纯磁盘定位器）认这个变量：
+运行时（daemon 和客户端各查一次）只认这一个变量：
 
 | 变量 | 含义 | 多模块 bundle 下 |
 |---|---|---|
 | **`RIDE_BUNDLE_DIR`** | 一个**目录**，必须装着 `bundle.json` 声明的每一个文件 | ✅ 开发/测试的正确用法 |
-| `RIDE_BUNDLE_FILE` | 一个**文件**的路径（拆分前的旧覆盖） | ❌ 会明确拒绝：一个文件说不清多模块 |
-| 都不给 | 目标 home 的 `bundles/*/code/`，再回退本树 `target/wasm32-wasip2/<profile>/` | 生产走前者，开发走后者 |
+| 都不给 | 目标 home 的 `bundles/*/code/` | 生产 |
 
 `RIDE_BUNDLE_DIR` 是**权威**：给了但缺文件，直接报错并列出缺哪些，没有内嵌副本可
 退回。你点名了一个目录，就该跑那里的东西。
@@ -51,9 +52,10 @@ shell 首次启动时也会把打包好的 bundle 预置进去。
 **实测**（Linux，本树）：
 
 ```sh
-export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
 cargo build --release -p ride-std-provider -p ride-mod-machines \
     -p ride-std-workspace -p ride-std-client --target wasm32-wasip2
+cp crates/ride-std/bundle.json target/wasm32-wasip2/release/
+export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
 #   增量 11.57s（四个 crate 都已编过一遍后）→ 四个文件，字节数见 §7
 ```
 
@@ -69,8 +71,8 @@ cargo build --release -p ride-std-provider -p ride-mod-machines \
 | 手机端 | Flutter + Android SDK | `flutter doctor` |
 | 手机端 | JDK **17+，且必须是 JDK 不是 JRE** | `javac -version`（只有 `java` 不算） |
 
-注意 `crates/ride-kernel` 的 `cargo check` / `clippy` 同样要求 ① 已建——`.githooks/pre-commit`
-与 `docs/lint-gate.md` 都按这个前提写。
+`cargo check` / `clippy`（包括 `.githooks/pre-commit` 跑的那些）只编译、不运行，不需要 ① 已建；
+要跑起来（`cargo run`、`cargo test`）才需要，而且要带着 `RIDE_BUNDLE_DIR`。
 
 ---
 
@@ -83,6 +85,7 @@ cargo build --release -p ride-std-provider -p ride-mod-machines \
 cargo build --release -p ride-std-provider -p ride-mod-machines \
     -p ride-std-workspace -p ride-std-client --target wasm32-wasip2
 #   冷 ~40s / 增量 11.57s → target/wasm32-wasip2/release/ 下四个 .wasm（§7 有字节数）
+cp crates/ride-std/bundle.json target/wasm32-wasip2/release/   # 清单放到 wasm 旁边，这个目录才能当 RIDE_BUNDLE_DIR 用
 
 # ② TUI（显式给目录：要跑的就是刚建的那四个）
 export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
@@ -106,6 +109,7 @@ flutter build apk --release --target-platform android-arm64,android-arm --split-
 ```bash
 cargo build --release -p ride-std-provider -p ride-mod-machines \
     -p ride-std-workspace -p ride-std-client --target wasm32-wasip2
+cp crates/ride-std/bundle.json target/wasm32-wasip2/release/
 export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
 cargo build --release -p ride-cli
 ```
@@ -131,6 +135,7 @@ macOS 特有陷阱（**均实测**）：
 # ① 四个模块
 cargo build --release -p ride-std-provider -p ride-mod-machines `
     -p ride-std-workspace -p ride-std-client --target wasm32-wasip2
+Copy-Item crates\ride-std\bundle.json target\wasm32-wasip2\release\
 
 # ② TUI（产物名是 ride.exe）
 $env:RIDE_BUNDLE_DIR = "$PWD\target\wasm32-wasip2\release"
@@ -210,8 +215,8 @@ crate（`ride-std-client`、`ride-std-workspace`、`ride-std-provider` 和七个
 component imports instance `ride:kernel/sys@0.1.0`, but a matching implementation was not found in the linker
 ```
 
-它们的代码要在 wasm 里执行，走 `crates/ride-std/ride-std-types/tests` 下的端到端测试，
-由内核当宿主。
+它们的代码要在 wasm 里执行，走 `crates/ride-ratatui/tests` 下的端到端测试，
+由内核当宿主；那些测试用的是 TUI 自己的引擎客户端。
 
 `--target` 必须写出来：这条配置只对 `wasm32-wasip2` 生效，不带 `--target` 的 `cargo test`
 照旧在宿主机上跑。
@@ -221,8 +226,7 @@ component imports instance `ride:kernel/sys@0.1.0`, but a matching implementatio
 | 症状 | 原因 | 修法 |
 |---|---|---|
 | `RIDE_BUNDLE_DIR names …, which is missing the declared ["ride_std_workspace.wasm"]` | 目录里少了某个模块 | 建全四个，或改对该目录 |
-| `RIDE_BUNDLE_FILE names one file, but bundle.json declares […]: set RIDE_BUNDLE_DIR instead` | 用了拆分前的单文件变量 | 换成 `RIDE_BUNDLE_DIR` |
-| `no engine found: install a bundle …` | 目标 home 没有已安装的 bundle | 按 §4 安装 ride-std，或导出 `RIDE_BUNDLE_DIR` |
+| `no module handles \`ride:std-client/session@0.1.0\``（启动 TUI 或跑测试时） | 没导出 `RIDE_BUNDLE_DIR`，目标 home 里也没有已安装的 bundle；或者那个目录里只有 wasm、没有 `bundle.json` | 按 §4 安装 ride-std，或导出 `RIDE_BUNDLE_DIR`（目录里要有清单，见 §3 第 ① 步） |
 | `declares \`ride:…\` in accepts but does not export it` / `no module handles \`ride:std/…\`` | 磁盘 `bundle.json` 与 wasm 来自不同构建 | 按 §4 重装同一批 |
 | `Toolchain installation '/usr/lib/jvm/java-21-openjdk' does not provide the required capabilities: [JAVA_COMPILER]` | `JAVA_HOME`/`javac` 指向 **JRE** | `export JAVA_HOME=<JDK 17+>`，确认 `$JAVA_HOME/bin/javac -version` |
 | `link.exe not found`（Windows） | 缺 MSVC C++ 生成工具 | 装 Visual Studio Build Tools |
@@ -237,7 +241,7 @@ component imports instance `ride:kernel/sys@0.1.0`, but a matching implementatio
 2. 按 §3 选本平台一节逐条跑，每步确认产物文件存在（`ls -l` / `Get-Item`）。
 3. ② 之前若 `crates/ride-std*/`、`crates/ride-std/bundle.json` 或 `Cargo.lock` 有
    改动，**必须**重建 ① 的全部四个。
-4. 导出 `RIDE_BUNDLE_DIR` 指向 ① 的输出目录。**不要**用 `RIDE_BUNDLE_FILE`。
+4. 导出 `RIDE_BUNDLE_DIR` 指向 ① 的输出目录（`bundle.json` 和 wasm 都在里面）。
 5. 收尾跑 §4。**不跑等于没构建**：里面可能是上周的引擎，而构建期零报警。
 6. 验证红 → 按 §4 四步排查，不要先去猜代码有 bug。
 7. 汇报：平台、profile、**四个** wasm 的字节数与 sha256、②的产物字节数、验证输出
@@ -283,7 +287,6 @@ component imports instance `ride:kernel/sys@0.1.0`, but a matching implementatio
 | 建 ①（四个 `-p`） | Linux | 全编一次 ~40s；增量 **11.57s**，四个文件字节数见 §7 |
 | 建 ② TUI（带 `RIDE_BUNDLE_DIR`） | Linux | 通过 |
 | 建 ② APK | Linux | 通过（历史记录：281s，91.2 MB + 79.1 MB） |
-| `RIDE_BUNDLE_FILE` 指向单个文件 | Linux | **panic 拒绝**：`names one file, but bundle.json declares […]` |
 | `RIDE_BUNDLE_DIR` 缺一个模块 | Linux | **panic 拒绝**：`which is missing the declared […]` |
 | 反向：改 1 字节的 wasm 去比 | Linux | 正确 `FAIL`，exit 1 |
 | BSD 陷阱：`setsid` / `touch -d` / `stat -c` | macOS | 三者均按预期失败，替代命令均可用 |

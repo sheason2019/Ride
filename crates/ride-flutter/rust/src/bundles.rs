@@ -10,8 +10,8 @@ use std::sync::Arc;
 use tokio::runtime::Handle;
 
 use crate::api::{Failure, Inner};
+use crate::engine::DaemonClient;
 use ride_kernel::bundle::{BundleReport, BundleView};
-use ride_std_types::DaemonClient;
 use serde_json::{Value, json};
 
 /// What one bridge call answers with: JSON text, or the failure a screen shows.

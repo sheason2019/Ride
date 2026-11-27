@@ -7,7 +7,7 @@ license.workspace = true
 
 [dependencies]
 ride-kernel = { path = "../ride-kernel" }
-ride-std-types = { path = "../ride-std/ride-std-types" }
+async-stream = "0.3"
 pulldown-cmark = { version = "0.13", default-features = false }
 ratatui = "0.30"
 serde = { version = "1", features = ["derive"] }
@@ -24,6 +24,10 @@ uuid = { version = "1", features = ["v4"] }
 crossterm = { version = "0.29", features = ["event-stream"] }
 # `signal` is for the Ctrl-C / SIGTERM that ends a session; `rt` for tests.
 tokio = { version = "1", features = ["sync", "time", "macros", "rt", "signal"] }
+# The engine is a component this screen talks to itself: the host
+# side of `ride:std-client/client-host`, bound here where it is called.
+wasmtime = { version = "50", default-features = false, features = ["runtime", "cranelift", "async", "component-model", "component-model-async", "component-model-bytes", "std"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # Direct pasteboard access for raw image bytes in the editor.
 objc2 = "0.6"
@@ -33,6 +37,15 @@ objc2-foundation = "0.3"
 [dev-dependencies]
 # The paste-burst tests write a real PNG to a scratch dir and type its path.
 tempfile = "3"
+
+# The engine's end-to-end suites under tests/: a real daemon and a real engine.
+base64 = "0.22"
+ride-std-conversation = { path = "../ride-std/ride-std-conversation" }
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net"] }
+tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
+loro = "1.17"
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
 
 [lints]
 workspace = true

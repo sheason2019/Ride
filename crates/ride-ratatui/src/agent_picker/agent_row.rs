@@ -1,4 +1,4 @@
-use ride_std_types::view::AgentView;
+use crate::engine::view::AgentView;
 
 use ratatui::style::Style;
 use ratatui::text::Span;
@@ -49,7 +49,7 @@ impl AgentRow {
 #[cfg(test)]
 pub(crate) mod fixtures {
     use super::*;
-    use ride_std_types::view::AgentState;
+    use crate::engine::view::AgentState;
 
     pub fn agent(id: &str, state_label: &str) -> AgentView {
         let state = match state_label {
@@ -69,7 +69,7 @@ pub(crate) mod fixtures {
             parent_id: None,
             state,
             seen_at: chrono::Utc::now().to_rfc3339(),
-            usage: ride_std_types::view::TokenMeter {
+            usage: crate::engine::view::TokenMeter {
                 input_tokens: 0,
                 output_tokens: 0,
                 cache_read_tokens: 0,

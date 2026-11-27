@@ -10,8 +10,8 @@ pub mod user_prompt;
 use crate::chat::help_card::HelpCard;
 use crate::chat::history_list::Rows;
 use crate::chat::{chat_scroll::ChatScroll, history_list::HistoryList};
-use ride_std_types::ConversationMove;
-use ride_std_types::view::{ConversationSnapshot, MessageDraft, PromptView};
+use crate::engine::ConversationMove;
+use crate::engine::view::{ConversationSnapshot, MessageDraft, PromptView};
 use std::sync::Arc;
 use tokio::sync::watch;
 

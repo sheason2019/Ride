@@ -1,12 +1,12 @@
 use std::cell::Cell;
 
+use crate::engine::view::ModelView;
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::Span;
 use ratatui::widgets::Paragraph;
-use ride_std_types::view::ModelView;
 
 use crate::focus::Outcome;
 use crate::framed_list::{FramedList, Item, Row};

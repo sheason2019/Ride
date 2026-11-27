@@ -379,7 +379,7 @@ mod tests {
     #[tokio::test]
     async fn up_below_the_first_row_walks_the_panels_rows() {
         let mut app = test_app();
-        let rows: Vec<ride_std_types::view::AgentView> = (0..2)
+        let rows: Vec<crate::engine::view::AgentView> = (0..2)
             .map(|i| {
                 let mut row =
                     crate::agent_picker::agent_row::fixtures::agent(&format!("s{i}"), "answering");
@@ -476,7 +476,7 @@ mod tests {
     #[tokio::test]
     async fn up_takes_back_a_waiting_message() {
         let mut app = test_app();
-        use ride_std_types::view::{
+        use crate::engine::view::{
             ChatPart, ContentPart, MessageDraft, PromptRole, PromptStatus, PromptView,
         };
 
