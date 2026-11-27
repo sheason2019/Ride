@@ -218,6 +218,17 @@ component imports instance `ride:kernel/sys@0.1.0`, but a matching implementatio
 它们的代码要在 wasm 里执行，走 `crates/ride-ratatui/tests` 下的端到端测试，
 由内核当宿主；那些测试用的是 TUI 自己的引擎客户端。
 
+其中调用了住在可选 bundle 里的工具的测试（`machines`、`bash`、`sub_agent`、`instructions`），会把自己
+用到的 bundle 装进测试用的 home（`crates/ride-ratatui/tests/common/bundles.rs`），wasm 取自
+`RIDE_BUNDLE_DIR`。所以第 ① 步的四个之外，这些 bundle 也要编进同一个目录：
+
+```sh
+cargo build --release -p ride-mod-coding -p ride-mod-skills -p ride-mod-sources \
+    -p ride-mod-media -p ride-mod-persona -p ride-mod-subagents --target wasm32-wasip2
+```
+
+**实测**（macOS arm64，在 ① 之后逐个编）：coding 14s、subagents 9s、sources 6s，其余各 2s 左右。
+
 `--target` 必须写出来：这条配置只对 `wasm32-wasip2` 生效，不带 `--target` 的 `cargo test`
 照旧在宿主机上跑。
 
@@ -227,6 +238,7 @@ component imports instance `ride:kernel/sys@0.1.0`, but a matching implementatio
 |---|---|---|
 | `RIDE_BUNDLE_DIR names …, which is missing the declared ["ride_std_workspace.wasm"]` | 目录里少了某个模块 | 建全四个，或改对该目录 |
 | `no module handles \`ride:std-client/session@0.1.0\``（启动 TUI 或跑测试时） | 没导出 `RIDE_BUNDLE_DIR`，目标 home 里也没有已安装的 bundle；或者那个目录里只有 wasm、没有 `bundle.json` | 按 §4 安装 ride-std，或导出 `RIDE_BUNDLE_DIR`（目录里要有清单，见 §3 第 ① 步） |
+| 跑 `crates/ride-ratatui/tests` 时 `the bundle's wasm is built: … No such file or directory` | `RIDE_BUNDLE_DIR` 里没有那个测试要装的可选 bundle 的 wasm | 按 §4.1 把其余 `ride-mod-*` 也编进 ① 的输出目录 |
 | `declares \`ride:…\` in accepts but does not export it` / `no module handles \`ride:std/…\`` | 磁盘 `bundle.json` 与 wasm 来自不同构建 | 按 §4 重装同一批 |
 | `Toolchain installation '/usr/lib/jvm/java-21-openjdk' does not provide the required capabilities: [JAVA_COMPILER]` | `JAVA_HOME`/`javac` 指向 **JRE** | `export JAVA_HOME=<JDK 17+>`，确认 `$JAVA_HOME/bin/javac -version` |
 | `link.exe not found`（Windows） | 缺 MSVC C++ 生成工具 | 装 Visual Studio Build Tools |

@@ -275,15 +275,11 @@ impl HostState {
         builder.env("TMPDIR", &guest_tmp);
         if bundle_ctx.allows(DangerousPermission::HostFs) {
             // A bundle with the host filesystem may run the workspace: tell
-            // it where its home and private sandbox are, so an unparameterised
-            // `init()` can open the workspace from disk without a workspace-
-            // open channel carrying those paths in. They are host paths; the
-            // guest maps them through its `/host` mount itself.
+            // it where its home is, so an unparameterised `init()` can open
+            // the workspace from disk without a workspace-open channel
+            // carrying the path in. It is a host path; the guest maps it
+            // through its `/host` mount itself.
             builder.env("RIDE_HOME", bundle_ctx.paths.root().display().to_string());
-            builder.env(
-                "RIDE_BUNDLE_HOST_DIR",
-                bundle_ctx.sandbox_dir.display().to_string(),
-            );
             #[cfg(unix)]
             {
                 let _ = builder.preopened_dir("/", "/host", FsPerms::ReadWrite);

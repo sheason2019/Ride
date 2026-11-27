@@ -1,5 +1,5 @@
 //! The daemon client: one session, the dialing end of every domain, and the
-//! background tasks serving dispatch and live state streams.
+//! background tasks serving the live state streams.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -8,7 +8,6 @@ use std::time::Duration;
 use futures::StreamExt;
 use futures::future::pending;
 use tokio::sync::{mpsc, watch};
-use uuid::Uuid;
 
 use crate::client::api_error::ApiError;
 use crate::client::cache::Cache;
@@ -875,6 +874,7 @@ mod tests {
     use ride_std_conversation::Prompt;
     use ride_std_conversation::store::model::prompts;
     use ride_std_conversation::wit::ride::std_protocol::types::{ContentBlock, Role};
+    use uuid::Uuid;
 
     /// A conversation holding one message: the copy a client that opened this
     /// agent before already has.

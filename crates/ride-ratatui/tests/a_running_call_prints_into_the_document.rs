@@ -27,6 +27,9 @@ use ride_ratatui::engine::DaemonClient;
 use ride_ratatui::engine::view::AgentView;
 use serde_json::{Value, json};
 
+#[path = "common/bundles.rs"]
+mod bundles;
+
 mod common;
 
 /// How long each wait in the test may take before it is called stuck.
@@ -39,9 +42,6 @@ const PRINTS_THEN_WAITS: &str = "echo printed; sleep 8";
 #[derive(Clone)]
 struct Stub {
     replies: Arc<AtomicUsize>,
-    /// The workspace this test serves, which is the directory the daemon's
-    /// own feed works in.
-    home: std::path::PathBuf,
 }
 
 async fn completions(
@@ -57,13 +57,15 @@ async fn completions(
         .filter_map(|raw| serde_json::from_str::<Value>(raw).ok())
         .find(|value| value.get("machines").is_some())
         .and_then(|listed| {
-            // The daemon's own feed is the one working in this test's home;
-            // the test process keeps a feed of its own beside it.
+            // The daemon's own machine is the one working from the process's
+            // directory: it runs in this test's process.
             listed["machines"]
                 .as_array()?
                 .iter()
                 .filter_map(|machine| machine["machine"].as_str())
-                .find(|url| url.ends_with(&format!(":{}", stub.home.display())))
+                .find(|url| {
+                    url.ends_with(&format!(":{}", std::env::current_dir().unwrap().display()))
+                })
                 .map(str::to_string)
         })
         .filter(|machine| !machine.is_empty());
@@ -209,9 +211,9 @@ fn result_of(records: &Value, tool_use_id: &str) -> Option<(String, bool)> {
 #[tokio::test]
 async fn a_call_that_is_still_running_prints_into_the_document() {
     let home = tempfile::tempdir().unwrap();
+    bundles::install_bundles(home.path(), &["ride-mod-machines", "ride-mod-coding"]);
     let stub = Stub {
         replies: Arc::new(AtomicUsize::new(0)),
-        home: ride_kernel::RidePaths::new(home.path()).bundle_sandbox("ride-std"),
     };
     let app = Router::new()
         .route("/chat/completions", post(completions))

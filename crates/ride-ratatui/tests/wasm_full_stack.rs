@@ -19,13 +19,15 @@ use ride_kernel::{Daemon, DaemonConfig};
 use ride_ratatui::engine::DaemonClient;
 use serde_json::{Value, json};
 
+#[path = "common/bundles.rs"]
+mod bundles;
+
 mod common;
 
 #[derive(Clone)]
 struct ScriptedProvider {
     turns: Arc<AtomicUsize>,
     target_file: std::path::PathBuf,
-    home: std::path::PathBuf,
 }
 
 async fn completions(
@@ -44,11 +46,15 @@ async fn completions(
         .filter_map(|raw| serde_json::from_str::<Value>(raw).ok())
         .find(|v| v.get("machines").is_some())
         .and_then(|listed| {
+            // The daemon's own machine is the one working from the process's
+            // directory: it runs in this test's process.
             listed["machines"]
                 .as_array()?
                 .iter()
                 .filter_map(|m| m["machine"].as_str())
-                .find(|url| url.ends_with(&format!(":{}", state.home.display())))
+                .find(|url| {
+                    url.ends_with(&format!(":{}", std::env::current_dir().unwrap().display()))
+                })
                 .map(str::to_string)
         });
 
@@ -140,11 +146,11 @@ async fn snapshot(home: &std::path::Path, url: &str, agent_id: &str) -> Value {
 #[tokio::test]
 async fn ride_std_wasm_runs_full_workspace_ai_agent_and_tools_on_ride_kernel() {
     let home = tempfile::tempdir().unwrap();
+    bundles::install_bundles(home.path(), &["ride-mod-machines", "ride-mod-coding"]);
     let target_file = home.path().join("wasm_output.txt");
     let provider_state = ScriptedProvider {
         turns: Arc::new(AtomicUsize::new(0)),
         target_file: target_file.clone(),
-        home: ride_kernel::RidePaths::new(home.path()).bundle_sandbox("ride-std"),
     };
     let app = Router::new()
         .route("/chat/completions", post(completions))

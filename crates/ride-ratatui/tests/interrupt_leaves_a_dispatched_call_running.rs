@@ -1,17 +1,14 @@
-//! Whether an interrupt reaches the calls a sub-agent holds on a connection.
+//! Whether an interrupt reaches the calls a sub-agent holds on a machine.
 //!
 //! The user's agent delegates real work to a sub-agent and waits; the
-//! sub-agent runs that work as a real `bash` call dispatched over a real
-//! connection — a child process on the machine the connection serves — while
-//! other calls come and go on the same connection, and the user stops the
-//! agent they were talking to. The stop ends one agent's run; whether anything
-//! beneath that run — the dispatch lease, the connection's feed, the child
-//! process itself — leaks the stop to the sub-agent's call is what only a run
-//! of the whole path can tell: a daemon whose only model is a stub serving
-//! replies this test scripts, a client built the way a real one is (its
-//! dispatch feed served in this process, so the long command is a real
-//! child), and an interrupt written into the agent's store through a pull,
-//! with a second agent's calls placed on the same connection around it.
+//! sub-agent runs that work as a real `bash` call placed by machine URL — a
+//! child process on the machine the URL names, here the daemon's own, which
+//! runs in this process — while other calls come and go to the same machine,
+//! and the user stops the agent they were talking to. The stop ends one
+//! agent's run; whether anything beneath that run — the child process itself
+//! — is stopped with it is what only a run of the whole path can tell: a
+//! daemon whose only model is a stub serving replies this test scripts, with
+//! a second agent's calls placed on the same machine around it.
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -31,6 +28,9 @@ use ride_ratatui::engine::DaemonClient;
 use ride_ratatui::engine::view::AgentView;
 use serde_json::{Value, json};
 use tokio::sync::watch;
+
+#[path = "common/bundles.rs"]
+mod bundles;
 
 /// How long each wait in the test may take before it is called stuck.
 const WAIT: Duration = Duration::from_secs(30);
@@ -76,9 +76,6 @@ struct Stub {
     long: String,
     noise_before: String,
     noise_after: String,
-    /// The daemon's own home: the directory its feed works in, which is how
-    /// its entry is told from the feed this test's process holds.
-    home: std::path::PathBuf,
 }
 
 /// What one request is answered with.
@@ -188,6 +185,8 @@ fn route(stub: &Stub, seen: &mut Seen, mark: &str, tools: Vec<String>) -> Reply 
         let Ok(value) = serde_json::from_str::<Value>(raw) else {
             continue;
         };
+        // The daemon's own machine is the one working from the process's
+        // directory: it runs in this test's process.
         if seen.server.is_none()
             && let Some(url) = value["machines"]
                 .as_array()
@@ -195,12 +194,7 @@ fn route(stub: &Stub, seen: &mut Seen, mark: &str, tools: Vec<String>) -> Reply 
                 .flatten()
                 .filter_map(|machine| machine["machine"].as_str())
                 .find(|url| {
-                    url.ends_with(&format!(
-                        ":{}",
-                        RidePaths::new(stub.home.as_path())
-                            .bundle_sandbox("ride-std")
-                            .display()
-                    ))
+                    url.ends_with(&format!(":{}", std::env::current_dir().unwrap().display()))
                 })
         {
             seen.server = Some(url.to_string());
@@ -452,6 +446,10 @@ async fn an_interrupted_agent_leaves_its_sub_agents_dispatched_call_running() {
     // The commands the dispatched calls run, and the files they mark their
     // run with.
     let home = tempfile::tempdir().unwrap();
+    bundles::install_bundles(
+        home.path(),
+        &["ride-mod-machines", "ride-mod-coding", "ride-mod-subagents"],
+    );
     let run = tempfile::tempdir().unwrap();
     let (marks, long, noise_before, noise_after) = commands(run.path());
 
@@ -462,7 +460,6 @@ async fn an_interrupted_agent_leaves_its_sub_agents_dispatched_call_running() {
         long,
         noise_before,
         noise_after,
-        home: home.path().to_path_buf(),
     };
     let app = Router::new()
         .route("/chat/completions", post(completions))
@@ -493,9 +490,6 @@ async fn an_interrupted_agent_leaves_its_sub_agents_dispatched_call_running() {
     .await
     .expect("the daemon starts");
     let url = format!("http://127.0.0.1:{}", daemon.port);
-    // A client built the way a real one is: it serves the daemon's dispatch
-    // feed from this process, so the worker's dispatched command runs here,
-    // as a real child of this process.
     let client = DaemonClient::with_files(RidePaths::new(home.path()), url);
 
     // The user's agent delegates; the worker's run holds a dispatched call.

@@ -288,12 +288,6 @@ interface ext {
         delta: tool-output-delta,
     }
 
-    record tool-output-packet {
-        call-id: string,
-        seq: u64,
-        output: tool-output-delta,
-    }
-
     record turn-prepare-frame {
         agent-id: string,
         subagent: bool,
@@ -441,24 +435,6 @@ interface ext {
         handled: bool,
         content-type: string,
         body: list<u8>,
-    }
-
-    record machine-init-request {
-        bundle-host-dir: string,
-        machine-code: string,
-        host-os: string,
-        host-arch: string,
-    }
-
-    record machine-deliver-request {
-        task-id: string,
-        lines: list<string>,
-        tail: option<string>,
-    }
-
-    record machine-deliver-response {
-        accepted: bool,
-        error: option<string>,
     }
 }
 

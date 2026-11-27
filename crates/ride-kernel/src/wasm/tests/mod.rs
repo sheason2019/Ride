@@ -736,6 +736,9 @@ fn build_listener_wasm() -> Option<Vec<u8>> {
     if stale {
         let output = std::process::Command::new(env!("CARGO"))
             .current_dir(&dir)
+            // Built where it is read: an inherited `CARGO_TARGET_DIR` would
+            // put the artifact somewhere this never looks.
+            .env("CARGO_TARGET_DIR", dir.join("target"))
             .args(["build", "--release", "--target", "wasm32-wasip2"])
             .output();
         match output {

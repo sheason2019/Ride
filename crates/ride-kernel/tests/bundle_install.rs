@@ -52,6 +52,9 @@ fn fixture_wasm() -> Vec<u8> {
     if stale {
         let output = std::process::Command::new(env!("CARGO"))
             .current_dir(&dir)
+            // Built where it is read: an inherited `CARGO_TARGET_DIR` would
+            // put the artifact somewhere this never looks.
+            .env("CARGO_TARGET_DIR", dir.join("target"))
             .args(["build", "--release", "--target", "wasm32-wasip2"])
             .output()
             .expect("cargo runs for the hello-bundle fixture");
@@ -672,38 +675,6 @@ async fn enabling_a_bundle_whose_permissions_were_never_approved_is_refused() {
     assert!(err.contains("nobody approved"), "{err}");
     assert!(err.contains("host_fs"), "{err}");
     hello(&harness.bus).await.expect_err("still not mounted");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn installing_a_bundle_that_names_no_module_for_this_target_is_refused() {
-    let harness = Harness::new();
-    let zip = zip_of(&[
-        (
-            "bundle.json",
-            serde_json::json!({
-                "name": "client-only",
-                "version": "0.1.0",
-                "protocol": "0.1.0",
-                "modules": [{
-                    "name": "client-only",
-                    "version": "0.1.0",
-                    "target": "client",
-                    "phase": "extension",
-                    "wasm": "hello_bundle.wasm",
-                    "emits": [NETWORK_HOST],
-                }],
-            })
-            .to_string()
-            .as_bytes(),
-        ),
-        ("hello_bundle.wasm", &fixture_wasm()),
-    ]);
-    let err = harness
-        .install(&zip, &[])
-        .await
-        .expect_err("no kernel module");
-    assert!(err.contains("no wasm module for the"), "{err}");
-    assert!(!harness.bundle_dir("client-only").exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]

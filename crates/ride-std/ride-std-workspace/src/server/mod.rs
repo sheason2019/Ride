@@ -64,29 +64,23 @@ pub(crate) fn workspace() -> Result<Arc<Ride>, Failure> {
 }
 
 /// Opens the workspace this instance serves. The kernel injects `RIDE_HOME`
-/// and `RIDE_BUNDLE_HOST_DIR` for a bundle granted `host_fs`, and `sys::env`
-/// carries the machine identity and this orchestrator's `connect_id`; nothing
-/// arrives through a `workspace-open` channel. The `connect_id` decides cold
-/// versus hot: a new process owns the runs the disk left busy, a replacement
-/// over a still-serving predecessor leaves them to it.
+/// for a bundle granted `host_fs`, and `sys::env` carries this orchestrator's
+/// `connect_id`; nothing arrives through a `workspace-open` channel. The
+/// `connect_id` decides cold versus hot: a new process owns the runs the disk
+/// left busy, a replacement over a still-serving predecessor leaves them to it.
 pub async fn open_workspace() -> Result<(), Failure> {
     let home = std::path::PathBuf::from(
         std::env::var("RIDE_HOME")
             .map_err(|err| Failure::new("internal", format!("RIDE_HOME: {err}")))?,
     );
-    let bundle_host_dir = std::path::PathBuf::from(
-        std::env::var("RIDE_BUNDLE_HOST_DIR")
-            .map_err(|err| Failure::new("internal", format!("RIDE_BUNDLE_HOST_DIR: {err}")))?,
-    );
-    let env = crate::ride::kernel::sys::env();
-    let connect_id = env.connect_id.clone();
+    let connect_id = crate::ride::kernel::sys::env().connect_id;
     let cold = crate::platform::config::is_cold_boot(&connect_id);
     // Mark the rebuild window before touching the document: a lazy open during
     // `init` must not take over a run the retiring instance still answers.
     if !cold {
         REOPENING.store(true, std::sync::atomic::Ordering::Release);
     }
-    let opened = open_workspace_inner(home, bundle_host_dir, env).await;
+    let opened = open_workspace_inner(home).await;
     // Only commit the boot id after a successful open: a failed probe must not
     // make the next attempt look like a hot swap over this half-built instance.
     if opened.is_ok() {
@@ -123,78 +117,6 @@ struct HttpRequest {
     path: String,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
-}
-
-struct HttpResponse {
-    status: u16,
-    headers: Vec<(String, String)>,
-    body: Vec<u8>,
-}
-
-impl HttpResponse {
-    fn json(status: u16, value: &impl serde::Serialize) -> Self {
-        Self {
-            status,
-            headers: vec![("content-type".into(), "application/json".into())],
-            body: serde_json::to_vec(value).unwrap_or_default(),
-        }
-    }
-}
-
-async fn handle_http(req: HttpRequest) -> Result<HttpResponse, Failure> {
-    if req.method == "POST"
-        && let Some(task_id) = req.path.strip_prefix("/api/exec/")
-    {
-        // Result lines ride the bus to the machine module as a pure domain
-        // request; the HTTP status is built here, from the domain answer.
-        let mut lines: Vec<String> = Vec::new();
-        let mut start = 0usize;
-        for (at, byte) in req.body.iter().enumerate() {
-            if *byte == b'\n' {
-                lines.push(String::from_utf8_lossy(&req.body[start..=at]).into_owned());
-                start = at + 1;
-            }
-        }
-        let tail = String::from_utf8_lossy(&req.body[start..]).into_owned();
-        let request = crate::ride::std_protocol::ext::MachineDeliverRequest {
-            task_id: task_id.to_string(),
-            lines,
-            tail: (!tail.is_empty()).then_some(tail),
-        };
-        {
-            use crate::ride::kernel::ride_network_host::{self, Context};
-            let channel = "ride-std::machine::deliver-result";
-            let frame =
-                serde_json::to_vec(&request).map_err(|err| Failure::new("rpc", err.to_string()))?;
-            let ctx = Context::new();
-            ctx.set_value("frame", &frame);
-            if let Err(err) = ride_network_host::emit(channel.to_string(), &ctx).await {
-                return Err(Failure::new("rpc", err));
-            }
-            let raw = ctx.get_value("response").ok_or_else(|| {
-                Failure::new("rpc", format!("channel `{channel}` wrote no response"))
-            })?;
-            let answer: crate::ride::std_protocol::ext::MachineDeliverResponse =
-                serde_json::from_slice(&raw).map_err(|err| Failure::new("rpc", err.to_string()))?;
-            if answer.accepted {
-                return Ok(HttpResponse::json(
-                    200,
-                    &serde_json::json!({ "accepted": true }),
-                ));
-            }
-            let message = answer.error.unwrap_or_else(|| "task not found".into());
-            return Ok(HttpResponse::json(
-                404,
-                &serde_json::json!({ "accepted": false, "error": message }),
-            ));
-        }
-    }
-    let resp = dispatch_http(&req).await;
-    Ok(HttpResponse {
-        status: resp.status,
-        headers: resp.headers,
-        body: resp.body,
-    })
 }
 
 pub async fn serve_ws(
@@ -310,11 +232,7 @@ pub(crate) async fn retire() {
     drop(state);
 }
 
-async fn open_workspace_inner(
-    home: std::path::PathBuf,
-    bundle_host_dir: std::path::PathBuf,
-    env: crate::ride::kernel::sys::SysEnv,
-) -> Result<(), Failure> {
+async fn open_workspace_inner(home: std::path::PathBuf) -> Result<(), Failure> {
     // The documents' persistence lives in the workspace and reads this
     // component's clock directly, so no sleeper hook needs setting here.
     crate::platform::config::set_config_home(home.clone());
@@ -331,27 +249,6 @@ async fn open_workspace_inner(
         .map_err(|e| Failure::new("internal", e.to_string()))?;
 
     prompts::serve_inboxes(workspace.clone());
-
-    // The machine module learns what machine this instance landed on, and
-    // attaches the daemon's own feed — the same open it hears on a restart.
-    // Fire and forget: the machine module's init writes no response.
-    {
-        use crate::ride::kernel::ride_network_host::{self, Context};
-        let request = crate::ride::std_protocol::ext::MachineInitRequest {
-            bundle_host_dir: bundle_host_dir.display().to_string(),
-            machine_code: env.machine_code.clone(),
-            host_os: env.os.clone(),
-            host_arch: env.arch.clone(),
-        };
-        let frame =
-            serde_json::to_vec(&request).map_err(|e| Failure::new("internal", e.to_string()))?;
-        let ctx = Context::new();
-        ctx.set_value("frame", frame.as_slice());
-        if let Err(err) = ride_network_host::emit("ride-std::machine::init".to_string(), &ctx).await
-        {
-            eprintln!("warning: the machine module did not take the open: {err}");
-        }
-    }
 
     *STATE.write().unwrap_or_else(|e| e.into_inner()) =
         Some(Arc::new(HostedDaemonState { workspace }));
@@ -545,14 +442,7 @@ async fn answer_rpc(peer: String, text: String) {
         headers: request.headers,
         body: decode_bytes(&request.body).unwrap_or_default(),
     };
-    let resp = match handle_http(req).await {
-        Ok(resp) => resp,
-        Err(err) => HttpResponse {
-            status: 500,
-            headers: vec![],
-            body: err.message.into_bytes(),
-        },
-    };
+    let resp = dispatch_http(&req).await;
     let frame = RpcResponse {
         id: request.id,
         status: resp.status,

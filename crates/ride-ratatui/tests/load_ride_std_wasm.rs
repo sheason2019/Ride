@@ -26,10 +26,12 @@ use ride_kernel::wasm::ListenerInvocation;
 use ride_kernel::{Bus, BusModule, ModuleManifest, ModulePhase, WasmRuntime};
 use serde_json::{Value, json};
 
+#[path = "common/bundles.rs"]
+mod bundles;
+
 #[derive(Clone)]
 struct MockLlm {
     turns: Arc<AtomicUsize>,
-    home: std::path::PathBuf,
     seen: Arc<Mutex<Vec<String>>>,
     system_prompts: Arc<Mutex<Vec<String>>>,
     /// The raw HTTP header lines of every provider request: the proof that
@@ -37,10 +39,10 @@ struct MockLlm {
     /// guest-local shortcut.
     request_headers: Arc<Mutex<Vec<String>>>,
     /// The tool names in each provider request's `tools` array, in order: the
-    /// proof that both halves of the catalog — the workspace's own tools and
-    /// the machine module's dispatch tools — reached the model. A chain that
-    /// answered with only one half still streams a plausible answer, which is
-    /// why the names, not the answer, are what the test reads.
+    /// proof that the whole chain's catalog — every bundle's tools and the
+    /// plugin's — reached the model. A chain that answered with only one
+    /// listener's share still streams a plausible answer, which is why the
+    /// names, not the answer, are what the test reads.
     tool_names: Arc<Mutex<Vec<Vec<String>>>>,
 }
 
@@ -255,11 +257,15 @@ async fn chat_completions(
         .filter_map(|raw| serde_json::from_str::<Value>(raw).ok())
         .find(|v| v.get("machines").is_some())
         .and_then(|listed| {
+            // The daemon's own machine is the one working from the process's
+            // directory: it runs in this test's process.
             listed["machines"]
                 .as_array()?
                 .iter()
                 .filter_map(|m| m["machine"].as_str())
-                .find(|url| url.ends_with(&format!(":{}", llm.home.display())))
+                .find(|url| {
+                    url.ends_with(&format!(":{}", std::env::current_dir().unwrap().display()))
+                })
                 .map(str::to_string)
         });
 
@@ -353,6 +359,10 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     // 1. Verify ride-kernel loads the external `bundle.json`, prepares the
     //    module without instantiating it, and exposes its manifest.
     let home = tempfile::tempdir().unwrap();
+    bundles::install_bundles(
+        home.path(),
+        &["ride-mod-machines", "ride-mod-coding", "ride-mod-skills"],
+    );
     let bundle_path = wasm_engine::engine_dir().join("bundle.json");
     let bundle = ride_kernel::BundleManifest::parse(
         &std::fs::read_to_string(&bundle_path).expect("bundle.json beside the built wasm"),
@@ -405,7 +415,6 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     let llm = MockLlm {
         request_headers: Arc::new(Mutex::new(Vec::new())),
         turns: Arc::new(AtomicUsize::new(0)),
-        home: ride_kernel::RidePaths::new(home.path()).bundle_sandbox("ride-std"),
         seen: Arc::new(Mutex::new(Vec::new())),
         system_prompts: Arc::new(Mutex::new(Vec::new())),
         tool_names: Arc::new(Mutex::new(Vec::new())),
@@ -672,8 +681,8 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         "no tool saw the workspace as missing: {seen:?}"
     );
     // The catalog the model was handed is the whole chain's, not one listener's:
-    // the workspace's own tools, the machine module's dispatch tools, and the
-    // tool an intercept plugin spliced in all reach the same `tools` array. A
+    // a tool bundle's tools, the machines bundle's own, and the tool an
+    // intercept plugin spliced in all reach the same `tools` array. A
     // listener that answered without calling `next` still streams a plausible
     // reply, so the names are the only place this shows.
     let catalogues = llm.tool_names.lock().unwrap();
@@ -683,8 +692,8 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     );
     let catalogue = catalogues.last().expect("a catalogue was recorded above");
     for (tool, owner) in [
-        ("bash", "the machine module's dispatch tools"),
-        ("reload", "the workspace's own tools"),
+        ("bash", "the coding bundle's tools"),
+        ("machines", "the machines bundle's tool"),
         ("custom_echo", "the intercept plugin's tool"),
     ] {
         assert!(
@@ -706,9 +715,9 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
             .any(|prompt| prompt.contains("[PATCHED_BY_WIT_MODULE]")),
         "the turn's system prompt carried the plugin's patch: {prompts:?}"
     );
-    // The system prompt was recalled on `make-instruction`: the workspace's
-    // and the machine's own paragraphs are in it, and so is a paragraph an
-    // intercept plugin injected on that same chain.
+    // The system prompt was recalled on `ride-std::ext::instruction`: the
+    // workspace's and the machines bundle's own paragraphs are in it, and so
+    // is a paragraph an intercept plugin injected on that same chain.
     assert!(
         prompts
             .iter()
@@ -716,8 +725,10 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         "the workspace's instruction was recalled: {prompts:?}"
     );
     assert!(
-        prompts.iter().any(|p| p.contains("## 机器")),
-        "the machine's instruction was recalled: {prompts:?}"
+        prompts
+            .iter()
+            .any(|p| p.contains("用 `machines` 查看可用机器")),
+        "the machines bundle's instruction was recalled: {prompts:?}"
     );
     assert!(
         prompts

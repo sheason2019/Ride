@@ -1,6 +1,8 @@
-//! Machine routing on both tables. The kernel side owns the live registry and
-//! dispatches calls addressed to a peer; the client side records its identity
-//! and enriches prompts. Tools are executed only by `ride-mod-coding`.
+//! Machine routing on both tables. The kernel side owns the live registry: it
+//! lists this instance as a machine of its own — a call naming it is a local
+//! call in the directory its URL names — and dispatches the calls addressed
+//! to a peer. The client side enriches prompts. Tools are executed only by
+//! `ride-mod-coding`.
 
 mod dispatch;
 mod machines;
@@ -32,10 +34,11 @@ pub struct MachinesComponent;
 
 static MACHINES: LazyLock<Machines> = LazyLock::new(Machines::default);
 /// The own-link attachment must outlive `init`, otherwise `Attachment::drop`
-/// unregisters this Machine before any call can be dispatched to it.
+/// unregisters this machine before a call can name it.
 static OWN: LazyLock<std::sync::Mutex<Option<machines::Attachment>>> =
     LazyLock::new(|| std::sync::Mutex::new(None));
-/// Feeds of live links, cancelled when their link goes away or at teardown.
+/// Feeds of the peers' links, cancelled when their link goes away or at
+/// teardown. The own link has none: a call that names it never leaves.
 static FEEDS: LazyLock<
     std::sync::Mutex<
         std::collections::HashMap<String, wit_bindgen::rt::async_support::JoinHandle<()>>,
@@ -81,8 +84,9 @@ impl exports::ride::kernel::ride_network_guest::Guest for MachinesComponent {
 impl exports::ride::kernel::ride_module_guest::Guest for MachinesComponent {
     async fn init() -> Result<(), String> {
         let env = crate::ride::kernel::sys::env();
-        // Register this instance so `list()` and `dispatch()` have a real link.
-        let (attachment, mut rx) = MACHINES.attach(
+        // List this instance as a machine of its own: a call that names it
+        // runs here as a local call (`execute`), so its feed is never read.
+        let (attachment, _) = MACHINES.attach(
             &env.connect_id,
             Some(&env.machine_code),
             &env.cwd,
@@ -90,17 +94,6 @@ impl exports::ride::kernel::ride_module_guest::Guest for MachinesComponent {
             &env.arch,
         );
         *OWN.lock().unwrap_or_else(|e| e.into_inner()) = Some(attachment);
-        // Drain the own feed: frames addressed to a peer leave on `egress`.
-        let guard = wit_bindgen::rt::async_support::spawn_local(async move {
-            while let Some(message) = rx.recv().await {
-                let text = serde_json::to_string(&message).unwrap_or_default();
-                send_dispatch(None, &text).await;
-            }
-        });
-        FEEDS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(env.connect_id.clone(), guard);
         Ok(())
     }
     async fn teardown() -> Result<(), String> {
@@ -162,7 +155,8 @@ async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
     if frame.tool_name == "machines" {
         let mut answer = frame;
         answer.content_json = serde_json::to_string(&vec![ContentBlock::Text(
-            serde_json::to_string_pretty(&MACHINES.list()).unwrap_or_default(),
+            serde_json::to_string_pretty(&json!({ "machines": MACHINES.list() }))
+                .unwrap_or_default(),
         )])
         .map_err(|err| err.to_string())?;
         answer.handled = true;
@@ -182,6 +176,17 @@ async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
     let mut call_input = input;
     if let Some(map) = call_input.as_object_mut() {
         map.remove("machine");
+    }
+    if connection == crate::ride::kernel::sys::env().connect_id {
+        // This very machine: a local call in the directory the URL names,
+        // handed on under the caller's own call, so what it prints streams
+        // into the caller's conversation like any local call's.
+        let mut local = frame;
+        local.arguments_json = call_input.to_string();
+        local.cwd = Some(cwd);
+        let bytes = serde_json::to_vec(&local).map_err(|err| err.to_string())?;
+        ctx.set_value("frame", bytes.as_slice());
+        return ctx.next().await;
     }
     let call = Call {
         agent_id: frame.agent_id.clone(),
@@ -352,7 +357,7 @@ async fn dispatch_frame(
         while let Some(outcome) = results.next().await {
             let payload = json!({
                 "task_id": task_id,
-                "result": serde_json::to_value(&outcome).unwrap_or_default(),
+                "frame": serde_json::to_value(&outcome).unwrap_or_default(),
             });
             let text = serde_json::to_string(&payload).map_err(|err| err.to_string())?;
             send_dispatch(None, &text).await;
@@ -360,21 +365,9 @@ async fn dispatch_frame(
         return Ok(());
     }
     if let Some(task_id) = frame.get("task_id").and_then(Value::as_str)
-        && let Some(result) = frame.get("result")
+        && let Some(result) = frame.get("frame")
+        && let Ok(outcome) = serde_json::from_value::<machines::DispatchFrame>(result.clone())
     {
-        let outcome = match result.get("kind").and_then(Value::as_str) {
-            Some("done") => machines::DispatchFrame::Done(
-                serde_json::from_value(result.get("content").cloned().unwrap_or_default())
-                    .unwrap_or_default(),
-            ),
-            _ => machines::DispatchFrame::Error(
-                result
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .unwrap_or("failed")
-                    .to_string(),
-            ),
-        };
         let _ = MACHINES.deliver(task_id, outcome);
         return Ok(());
     }

@@ -269,7 +269,6 @@ async fn an_engine_that_cannot_open_the_workspace_never_replaces_the_running_one
     let hosted = start(home.path()).await;
     let url = format!("http://127.0.0.1:{}", hosted.port);
     let client = DaemonClient::with_files(RidePaths::new(home.path()), url.clone());
-    client.select("");
 
     let created = client.create_agent("survivor", None, None).await.unwrap();
     let id = created.id;
@@ -324,7 +323,6 @@ async fn the_report_separates_the_engine_that_runs_from_the_one_on_disk() {
     let hosted = start(home.path()).await;
     let url = format!("http://127.0.0.1:{}", hosted.port);
     let client = DaemonClient::with_files(RidePaths::new(home.path()), url.clone());
-    client.select("");
 
     // Nothing installed: the running engine names its source, and the disk has no
     // engine to disagree with it.

@@ -7,11 +7,13 @@ mod rt;
 mod tools;
 mod tools_contract;
 
-use crate::ride::std_protocol::ext::{CompactionFactsFrame, ToolCatalogFrame, ToolExecuteFrame};
+use crate::ride::std_protocol::ext::{
+    CompactionFactsFrame, ToolCatalogFrame, ToolExecuteFrame, ToolOutputEvent,
+};
 use crate::ride::std_protocol::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle};
 use crate::tools_contract::ToolEvent;
 use futures::StreamExt;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 wit_bindgen::generate!({
     path: ["../../ride-kernel/wit", "../../ride-std/wit/protocol.wit", "../../ride-std/wit/wasi/clocks.wit", "wit"],
@@ -131,8 +133,11 @@ async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
                 // Streamed output goes to the caller-named sink when one was
                 // given; the terminal content is what this frame carries.
                 if let Some(sink) = &frame.output_sink
-                    && let Ok(bytes) =
-                        serde_json::to_vec(&json!({ "call_id": frame.call_id, "delta": delta }))
+                    && let Ok(bytes) = serde_json::to_vec(&ToolOutputEvent {
+                        agent_id: frame.agent_id.clone(),
+                        call_id: frame.call_id.clone(),
+                        delta,
+                    })
                 {
                     // A delta belongs on the caller's stream, not on the frame
                     // this listener is carrying through the onion.

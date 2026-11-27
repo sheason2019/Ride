@@ -3880,13 +3880,11 @@ name = "ride-mod-sources"
 version = "0.1.0"
 dependencies = [
  "async-stream",
- "chrono",
  "futures",
  "schemars",
  "serde",
  "serde_json",
  "tokio",
- "uuid",
  "wit-bindgen 0.63.0",
 ]
 
@@ -3940,7 +3938,6 @@ dependencies = [
  "async-stream",
  "base64",
  "chrono",
- "form_urlencoded",
  "futures",
  "image",
  "loro",

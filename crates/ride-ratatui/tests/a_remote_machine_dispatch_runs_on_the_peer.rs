@@ -41,6 +41,9 @@ use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 
+#[path = "common/bundles.rs"]
+mod bundles;
+
 /// How long each wait in the test may take before it is called stuck.
 const WAIT: Duration = Duration::from_secs(30);
 
@@ -287,6 +290,7 @@ async fn a_call_dispatched_to_a_peer_travels_to_it_and_its_answer_completes_the_
     tokio::spawn(async move { axum::serve(listener, app).await.expect("the stub serves") });
 
     let home = root.path().join("daemon-home");
+    bundles::install_bundles(&home, &["ride-mod-machines", "ride-mod-coding"]);
     let daemon = Daemon::new(DaemonConfig {
         home: home.clone(),
         config: Some(json!({
