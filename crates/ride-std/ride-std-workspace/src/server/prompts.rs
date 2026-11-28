@@ -156,7 +156,7 @@ async fn take_in(
         ),
     };
     let crate::workspace::InboxItem::Prompt(content) = content;
-    let (mut content, mut extra) =
+    let (content, mut extra) =
         match crate::onion::ingest_prompt(agent_id, id.clone(), content, entry.extra.clone()).await
         {
             Ok(Some(kept)) => kept,
@@ -169,35 +169,6 @@ async fn take_in(
                 return false;
             }
         };
-    // Extensions that know where a message came from may enrich its metadata
-    // before the workspace supplies its own fallbacks. The chain is optional:
-    // with no extension mounted, the caller's value stands unchanged.
-    let frame = crate::ride::std_protocol::ext::PromptIngestFrame {
-        agent_id: agent_id.to_string(),
-        entry_id: id.clone(),
-        content_json: serde_json::to_string(&content).unwrap_or_else(|_| "[]".into()),
-        extra_json: serde_json::to_string(&extra).unwrap_or_else(|_| "{}".into()),
-        accepted: true,
-    };
-    match crate::ext_host::emit_optional::<crate::ride::std_protocol::ext::PromptIngestFrame>(
-        "ride-std::ext::prompt-ingest",
-        &frame,
-    )
-    .await
-    {
-        Ok(answer) if !answer.accepted => {
-            let _ = agent.history().inbox_remove(&id);
-            return true;
-        }
-        Ok(answer) => {
-            extra = serde_json::from_str(&answer.extra_json).unwrap_or(extra);
-            content = serde_json::from_str(&answer.content_json).unwrap_or(content);
-        }
-        Err(err) => {
-            eprintln!("warning: inbox entry {id} was refused by an extension: {err:?}");
-            return false;
-        }
-    }
     crate::workspace::conversation::media::normalize_ingest_extra(
         &mut extra,
         crate::workspace::conversation::media::now_rfc3339(),

@@ -7,7 +7,9 @@
 //! what stays here is the runtime that drives them and the wire proxy that
 //! drives the loop.
 
+mod agent_wire;
 mod compaction;
+mod config;
 mod drive;
 pub(crate) mod history;
 pub(crate) mod journal;
@@ -27,12 +29,12 @@ pub use ride_std_conversation::{
 };
 pub use settings::Settings;
 
-use crate::workspace::agent::types::AgentConfigData;
 use crate::workspace::engine::{Ask, BootMode, PlaceImage, RecoveryAction, ResolveImage, Status};
 use crate::workspace::ride::Ride;
 use crate::workspace::store::model::agents;
 use crate::workspace::store::{AGENT, Store};
 use chrono::{DateTime, Utc};
+use config::AgentConfigData;
 use ride_std_conversation::error::RideError;
 use ride_std_conversation::wit::ride::std_protocol::types::{ContentBlock, Effort, Usage};
 use serde::{Deserialize, Serialize};
@@ -109,8 +111,10 @@ pub struct AgentRuntime {
     /// runtime reads while the document says nothing yet.
     status: LiveStatus,
     context: LiveContext,
-    /// Set once the recovery a boot scheduled may no longer run: the user
-    /// stopped the agent, spoke to it, or the document says interrupted.
+    /// Set when the user stops the agent, speaks to it, or the document says
+    /// interrupted. Stops the recovery a boot or a detach scheduled. Scheduling
+    /// the resume of a detached turn clears it, because the words that set it
+    /// are the turn being resumed.
     cancel_recovery: Arc<std::sync::atomic::AtomicBool>,
     _wanted: loro::Subscription,
 }
@@ -158,21 +162,10 @@ impl AgentRuntime {
         if std::env::var_os("RIDE_LIFE_LOG").is_some() {
             eprintln!("runtime open {id}: settle={settle} state={disk_state:?}");
         }
-        let decision = match (settle, disk_state.as_ref()) {
-            (false, _) => Boot::ReadOnly,
-            (true, Some(state)) if state.is_busy() => {
-                match history.record_recovery_attempt(Utc::now().timestamp()) {
-                    Ok(true) => Boot::Recover {
-                        was_compacting: matches!(state, Status::Compacting),
-                    },
-                    Ok(false) => Boot::Settle(Boot::breaker_message()),
-                    Err(err) => {
-                        eprintln!("warning: agent {id} recovery was not counted: {err}");
-                        Boot::Settle(Boot::breaker_message())
-                    }
-                }
-            }
-            (true, _) => Boot::Settle(None),
+        let decision = if settle {
+            Boot::over(&history, disk_state.as_ref(), id)
+        } else {
+            Boot::ReadOnly
         };
         if let Err(err) = history.inbox_release_taken() {
             eprintln!("warning: agent {id} could not release its taken turns: {err}");
@@ -197,7 +190,6 @@ impl AgentRuntime {
             store: store.clone(),
             home: home.clone(),
             settings,
-            history: history.clone(),
             ride: ride.clone(),
         };
         // Recovery belongs to the one that owns the document. The workspace
@@ -211,42 +203,16 @@ impl AgentRuntime {
         let session = Arc::new(std::sync::Mutex::new(session_local));
         crate::onion::register_agent_host(id, crate::onion::AgentHost { host });
         let cancel_recovery = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        if let Boot::Settle(Some(message)) = &decision {
-            // The workspace's settle wrote the record's stop; the document
-            // says a run is not going on, and the reason is the record's to
-            // carry.
-            let _ = history.set_state(&Status::Failed(message.clone()));
-            history.persisted().await;
-        }
-        match recovery {
-            RecoveryAction::None => {
-                // A boot that read a busy run as its own and found nothing to
-                // resume would otherwise leave the document saying a run is
-                // going that nobody is doing: a screen waits for a reply that
-                // will never come, and every restart counts against the
-                // breaker for a turn there was never anything to resume.
-
-                if matches!(decision, Boot::Recover { .. }) {
-                    let _ = history.set_state(&Status::Idle);
-                    let _ = history.reset_recovery_attempts();
-                    history.persisted().await;
-                }
-            }
-            recovery => {
-                // What the boot repaired is on disk before the turn is
-                // resumed: a resume that dies the way the last one did must
-                // not find the history back where it started.
-                history.persisted().await;
-                resume(
-                    session.clone(),
-                    configure.clone(),
-                    &history,
-                    &events,
-                    &cancel_recovery,
-                    recovery,
-                );
-            }
-        }
+        finish_recovery(
+            &session,
+            &configure,
+            &history,
+            &events,
+            &cancel_recovery,
+            &decision,
+            recovery,
+        )
+        .await;
         let wanted = wanted(
             session.clone(),
             configure.clone(),
@@ -390,7 +356,7 @@ impl AgentRuntime {
             .unwrap_or_else(|e| e.into_inner())
             .run_id();
         if let Some(run_id) = maybe_run {
-            crate::workspace::agent::cancel::cancel(&run_id);
+            let _ = agent_wire::cancel(&run_id).await;
         }
         if !running && self.history.state().is_some_and(|state| state.is_busy()) {
             let _ = self.history.set_state(&Status::Interrupted);
@@ -458,7 +424,7 @@ impl AgentRuntime {
             .unwrap_or_else(|e| e.into_inner())
             .run_id();
         if let Some(run_id) = maybe_run {
-            crate::workspace::agent::cancel::cancel(&run_id);
+            let _ = agent_wire::cancel(&run_id).await;
         }
         self.session
             .lock()
@@ -467,6 +433,51 @@ impl AgentRuntime {
         crate::onion::drop_agent_host(&self.id);
         crate::onion::drop_agent_images(&self.id);
         self.history.persisted().await;
+    }
+
+    /// Repairs and resumes the turn the agent module left `Detached` under this
+    /// runtime: that module alone was swapped or unmounted while the turn ran,
+    /// and this instance still owns the document, so it does what a boot does
+    /// for a turn a dead daemon left writing — under the same breaker, since a
+    /// module that cuts its turn again would only be swapped for another that
+    /// does. The inbox is not touched: its taken marks belong to turns this
+    /// instance still has queued.
+    pub(crate) async fn resume_detached(&self) {
+        let decision = Boot::over(&self.history, self.history.state().as_ref(), &self.id);
+        // The repair writes through the history alone. It runs on a session of
+        // its own, as a boot's does, so the live session's lock is never held
+        // across an await.
+        let mut repair = session::Session::new(
+            self.history.clone(),
+            self.status.clone(),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+        );
+        // The words that started this turn set the boot-recovery cancel when
+        // they were taken in. They are the turn being resumed, not a newer
+        // one to resume over, so clear the stale mark; a person who speaks or
+        // stops while the repaired turn waits sets it again.
+        self.cancel_recovery
+            .store(false, std::sync::atomic::Ordering::Release);
+        let recovery = match repair.recover_on_boot(decision.mode()).await {
+            Ok(recovery) => recovery,
+            Err(err) => {
+                eprintln!(
+                    "warning: agent {} detached turn was not repaired: {err}",
+                    self.id
+                );
+                return;
+            }
+        };
+        finish_recovery(
+            &self.session,
+            &self.configure,
+            &self.history,
+            &self.events,
+            &self.cancel_recovery,
+            &decision,
+            recovery,
+        )
+        .await;
     }
 
     async fn update(&self, change: impl FnOnce(&mut agents::Model)) -> Result<(), RideError> {
@@ -535,6 +546,59 @@ impl AgentRuntime {
     }
 }
 
+/// What the one who owns the document does once a run it found busy is
+/// repaired — a boot over a turn a dead daemon left writing, this instance
+/// over a turn the agent module left detached. The breaker's reason goes in
+/// the document when the breaker settled the turn; rest is written when
+/// there proved nothing to resume; otherwise the repaired turn is put on
+/// disk first and scheduled through [`resume`].
+async fn finish_recovery(
+    session: &Arc<std::sync::Mutex<session::Session>>,
+    configure: &Configure,
+    history: &History,
+    events: &broadcast::Sender<AgentRuntimeEvent>,
+    cancel_recovery: &Arc<std::sync::atomic::AtomicBool>,
+    decision: &Boot,
+    recovery: RecoveryAction,
+) {
+    if let Boot::Settle(Some(message)) = decision {
+        // The workspace's settle wrote the record's stop; the document
+        // says a run is not going on, and the reason is the record's to
+        // carry.
+        let _ = history.set_state(&Status::Failed(message.clone()));
+        history.persisted().await;
+    }
+    match recovery {
+        RecoveryAction::None => {
+            // A boot that read a busy run as its own and found nothing to
+            // resume would otherwise leave the document saying a run is
+            // going that nobody is doing: a screen waits for a reply that
+            // will never come, and every restart counts against the
+            // breaker for a turn there was never anything to resume.
+
+            if matches!(decision, Boot::Recover { .. }) {
+                let _ = history.set_state(&Status::Idle);
+                let _ = history.reset_recovery_attempts();
+                history.persisted().await;
+            }
+        }
+        recovery => {
+            // What the boot repaired is on disk before the turn is
+            // resumed: a resume that dies the way the last one did must
+            // not find the history back where it started.
+            history.persisted().await;
+            resume(
+                session.clone(),
+                configure.clone(),
+                history,
+                events,
+                cancel_recovery,
+                recovery,
+            );
+        }
+    }
+}
+
 fn wanted(
     session: Arc<std::sync::Mutex<session::Session>>,
     configure: Configure,
@@ -565,7 +629,7 @@ fn wanted(
                     if !matches!(running, Status::Interrupted) {
                         let maybe_run = session.lock().unwrap_or_else(|e| e.into_inner()).run_id();
                         if let Some(run_id) = maybe_run {
-                            crate::workspace::agent::cancel::cancel(&run_id);
+                            let _ = agent_wire::cancel(&run_id).await;
                         }
                     }
                 }
@@ -607,7 +671,6 @@ pub(crate) struct Configure {
     store: Store,
     home: std::path::PathBuf,
     settings: Arc<Settings>,
-    history: History,
     ride: Weak<Ride>,
 }
 
@@ -669,7 +732,6 @@ impl Configure {
             .ok_or_else(|| RideError::UnknownModel {
                 model: patched.model.clone(),
             })?;
-        crate::onion::register_agent_history(&self.id, self.history.clone());
         let resolve = self.image_resolver();
         let place = (!model.sees_images()).then(|| self.image_placer());
         crate::onion::register_agent_images(&self.id, crate::onion::AgentImages { resolve, place });
@@ -683,7 +745,7 @@ impl Configure {
                 vision: model.sees_images(),
                 subagent,
                 cwd: None,
-                specs: Vec::new(),
+                specs: crate::workspace::tools::specs(subagent),
             })
             .await;
         let tool_specs = catalog.specs;
@@ -759,6 +821,26 @@ pub(crate) enum Boot {
 }
 
 impl Boot {
+    /// How to stand over a run the document says is `state`. One that is
+    /// still going is counted against the breaker: resumed while the breaker
+    /// allows it, settled with the breaker's reason once it does not. A
+    /// document that is not busy is settled with nothing to say.
+    fn over(history: &History, state: Option<&Status>, id: &str) -> Self {
+        let Some(state) = state.filter(|state| state.is_busy()) else {
+            return Self::Settle(None);
+        };
+        match history.record_recovery_attempt(Utc::now().timestamp()) {
+            Ok(true) => Self::Recover {
+                was_compacting: matches!(state, Status::Compacting),
+            },
+            Ok(false) => Self::Settle(Self::breaker_message()),
+            Err(err) => {
+                eprintln!("warning: agent {id} recovery was not counted: {err}");
+                Self::Settle(Self::breaker_message())
+            }
+        }
+    }
+
     fn mode(&self) -> BootMode {
         match self {
             Self::ReadOnly => BootMode::ReadOnly,
@@ -809,8 +891,11 @@ fn resume(
     let cancel = cancel.clone();
     drop(wit_bindgen::rt::async_support::spawn_local(async move {
         crate::platform::rt::sleep(std::time::Duration::from_millis(recovery_delay_ms())).await;
+        // An instance that began retiring during the grace period leaves the
+        // turn to its successor, the document still saying it is going on.
         if cancel.load(std::sync::atomic::Ordering::Acquire)
             || matches!(history.state(), Some(Status::Interrupted))
+            || crate::server::is_retiring()
         {
             return;
         }

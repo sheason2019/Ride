@@ -35,16 +35,14 @@ impl crate::exports::ride::kernel::ride_module_guest::Guest for crate::Workspace
     }
 
     /// The instance is retiring: its calls have drained, and the store is
-    /// about to be aborted. Flush what the documents still owe the disk, say
-    /// goodbye on every stream this daemon serves so readers reopen on the
-    /// successor, and let the state go.
+    /// about to be aborted. Flush what the documents still owe the disk and
+    /// let the state go. In-flight turns belong to the agent module now; its
+    /// own teardown detaches them, and this instance resumes them under the
+    /// breaker unless it is retiring here too.
     async fn teardown() -> Result<(), String> {
         if std::env::var_os("RIDE_LIFE_LOG").is_some() {
             eprintln!("life: teardown begin {MODULE_NAME}");
         }
-        // A retiring instance leaves its turns saying `answering` so the
-        // successor resumes them; tell every in-flight loop why it stopped.
-        crate::workspace::agent::cancel::detach_all();
         // Every instance retires through the same path: one that never
         // opened a workspace has nothing to flush, and `retire` reads that
         // from the state it holds rather than being asked first.

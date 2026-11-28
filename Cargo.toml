@@ -3,12 +3,12 @@ members = [
     "crates/ride-kernel",
     "crates/ride-modules/ride-mod-skills",
     "crates/ride-modules/ride-mod-persona",
-    "crates/ride-modules/ride-mod-subagents",
     "crates/ride-modules/ride-mod-sources",
     "crates/ride-modules/ride-mod-coding",
     "crates/ride-modules/ride-mod-machines",
     "crates/ride-modules/ride-mod-media",
     "crates/ride-std/ride-std-conversation",
+    "crates/ride-std/ride-std-agent",
     "crates/ride-std/ride-std-provider",
     "crates/ride-std/ride-std-workspace",
     "crates/ride-std/ride-std-client",
@@ -17,7 +17,7 @@ members = [
     "crates/ride-flutter/rust",
 ]
 resolver = "2"
-# The three ride-std modules and the seven crates/ride-modules/* bundles are
+# The four ride-std modules and the six crates/ride-modules/* bundles are
 # wasm-only components built for wasm32-wasip2 and exercised through
 # ride-kernel integration tests. The conversation library is a plain rlib,
 # so it stays a default member.

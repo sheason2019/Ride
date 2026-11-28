@@ -1,8 +1,9 @@
 //! The workspace's local session: the one owner of a conversation's
-//! [`History`]. It keeps the queue of turns, repairs a run a dead daemon left
-//! writing, and drives the in-process agent loop: run, compact,
-//! `cancel`. Streamed [`AgentRunEvent`]s are folded back into the document by
-//! the journal; nothing here keeps a second history.
+//! [`History`]. It keeps the queue of turns, repairs a turn cut off — one a
+//! dead daemon left writing, or one the agent module left detached — and
+//! drives the agent module's loop: run, compact, `cancel`. The loop's
+//! `AgentEvent`s are folded back into the document by the journal;
+//! nothing here keeps a second history.
 
 use super::{History, LiveContext, LiveStatus};
 use crate::workspace::engine::{
@@ -29,9 +30,6 @@ pub(crate) struct Session {
     /// A compaction is under way, either queued or already driving: keeps a
     /// document's `Compacting` state from re-queuing itself on every write.
     compacting: bool,
-    /// How many compactions a single overflowing turn has already needed: the
-    /// circuit breaker over a turn that cannot fit even after being folded.
-    overflow_compactions: u8,
 }
 
 impl Session {
@@ -44,7 +42,6 @@ impl Session {
             status,
             writing,
             compacting: false,
-            overflow_compactions: 0,
         }
     }
 
@@ -238,10 +235,6 @@ impl Session {
         if self.queue.iter().any(|queued| queued.id == id) {
             return Ok(id);
         }
-        // A fresh word starts a fresh budget of overflow compactions.
-        if matches!(ask, Ask::Prompt(..)) {
-            self.overflow_compactions = 0;
-        }
         self.queue.push_back(Queued {
             id,
             ask,
@@ -289,20 +282,6 @@ impl Session {
             *self.status.lock().unwrap_or_else(|e| e.into_inner()) =
                 crate::workspace::engine::Status::Compacting;
         }
-    }
-
-    pub(crate) fn note_overflow_compaction(&mut self) -> u8 {
-        self.overflow_compactions = self.overflow_compactions.saturating_add(1);
-        self.overflow_compactions
-    }
-
-    pub(crate) fn reset_overflow_compactions(&mut self) {
-        self.overflow_compactions = 0;
-    }
-
-    /// The tail was itself too big on the last fold: fold the whole context.
-    pub(crate) fn overflow_needs_whole_fold(&self) -> bool {
-        self.overflow_compactions >= 2
     }
 
     pub(crate) fn set_run(&mut self, id: Option<String>) {
@@ -547,9 +526,17 @@ mod tests {
         let cut = &all[2];
         assert_eq!(cut.state, State::Cut, "the running call is cut");
         assert!(said(cut).contains("half the output"), "its output stands");
+        // The settle appends the reason as its own notice, after the cut —
+        // not into the tool result it cut.
+        let notice = all.last().unwrap();
+        let Body::Notice(Notice::Failed { message }) = &notice.body else {
+            panic!("the breaker's reason is its own notice: {notice:?}");
+        };
+        assert_eq!(message, reason, "the notice carries the reason");
         assert!(
-            said(cut).contains("auto-recovery paused"),
-            "the reason is written"
+            !all.iter()
+                .any(|e| matches!(&e.body, Body::Notice(Notice::Interrupted))),
+            "no interruption nobody made"
         );
     }
 
@@ -576,8 +563,13 @@ mod tests {
         }))
         .unwrap();
         let all = entries(&s);
-        let last = all.last().unwrap();
-        assert!(said(last).contains("paused after 3"), "the reason is kept");
+        // With nothing written to cut, the settle still appends the reason as
+        // its own notice after the user's words.
+        let notice = all.last().unwrap();
+        let Body::Notice(Notice::Failed { message }) = &notice.body else {
+            panic!("the breaker's reason is its own notice: {notice:?}");
+        };
+        assert!(message.contains("paused after 3"), "the reason is kept");
         assert!(
             !all.iter()
                 .any(|e| matches!(&e.body, Body::Notice(Notice::Interrupted))),

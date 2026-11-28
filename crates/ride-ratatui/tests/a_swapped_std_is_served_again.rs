@@ -30,10 +30,8 @@ use axum::Router;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use base64::Engine;
+use ride_kernel::RidePaths;
 use ride_kernel::host::{HostedWasmServer, serve_wasm_daemon};
-use ride_kernel::{
-    BundleContext, BundleManifest, ModuleManifest, ModuleTarget, RidePaths, WasmRuntime,
-};
 use ride_ratatui::engine::DaemonClient;
 use serde_json::{Value, json};
 
@@ -42,24 +40,12 @@ mod common;
 #[path = "common/wasm_engine.rs"]
 mod wasm_engine;
 
+#[path = "common/swap.rs"]
+mod swap;
+
 /// How long a wait may take before it is called stuck. A swap instantiates a
 /// 12 MB component and reopens a workspace; a healthy one settles well inside.
 const WITHIN: Duration = Duration::from_secs(30);
-
-fn bundle() -> BundleManifest {
-    let raw = std::fs::read_to_string(wasm_engine::engine_dir().join("bundle.json"))
-        .expect("bundle.json beside the built wasm");
-    BundleManifest::parse(&raw).expect("the bundle manifest parses")
-}
-
-/// The kernel-target `ride-std` entry of this checkout's bundle.json.
-fn std_manifest() -> ModuleManifest {
-    bundle()
-        .modules
-        .into_iter()
-        .find(|module| module.target == ModuleTarget::Kernel && module.name == "ride-std-workspace")
-        .expect("the kernel ride-std module")
-}
 
 fn provider_config(provider: SocketAddr) -> Value {
     json!({
@@ -100,35 +86,6 @@ async fn start(home: &Path, provider: SocketAddr) -> HostedWasmServer {
     )
     .await
     .expect("the daemon boots on this checkout's wasm")
-}
-
-/// A prepared replacement of the mounted `ride-std`, in the same sandbox:
-/// the data carries over, which is the whole point of the rebuild. The
-/// workspace module is the one a swap moves — its own component, the file
-/// its bundle entry names.
-fn replacement(home: &Path) -> Arc<ride_kernel::WasmModule> {
-    let manifest = std_manifest();
-    let wasm_file = manifest
-        .wasm
-        .clone()
-        .expect("the workspace module names its wasm");
-    let bytes = wasm_engine::engine_wasm_modules();
-    let bytes = bytes
-        .get(&wasm_file)
-        .expect("the std component this checkout built");
-    let paths = RidePaths::new(home);
-    let runtime = WasmRuntime::new().expect("a runtime for the replacement");
-    let context = BundleContext::new(
-        "ride-std",
-        paths.bundle_sandbox("ride-std"),
-        bundle().permissions,
-    )
-    .with_paths(paths);
-    Arc::new(
-        runtime
-            .prepare_module(std_manifest(), context, bytes)
-            .expect("the replacement prepares"),
-    )
 }
 
 async fn eventually(what: &str, mut probe: impl FnMut() -> bool) {
@@ -363,7 +320,7 @@ async fn a_swapped_std_serves_the_conversation_and_the_streams_again() {
     let held = rows(&client);
 
     // Swap the whole module: init must reopen the workspace from disk.
-    let replacement = replacement(home.path());
+    let replacement = swap::replacement(home.path(), "ride-std-workspace");
     hosted
         .orchestrator
         .swap_module("ride-std-workspace", replacement.clone())
@@ -460,7 +417,10 @@ async fn a_held_version_is_resumed_incrementally_across_the_swap() {
     // stream; the socket itself stays open — the host owns it.
     hosted
         .orchestrator
-        .swap_module("ride-std-workspace", replacement(home.path()))
+        .swap_module(
+            "ride-std-workspace",
+            swap::replacement(home.path(), "ride-std-workspace"),
+        )
         .await
         .expect("the swap succeeds");
 
@@ -635,7 +595,10 @@ async fn a_turn_in_flight_finishes_before_the_old_instance_retires() {
     eprintln!("TEST: spawning swap");
     let swapping = tokio::spawn(async move {
         let out = orchestrator
-            .swap_module("ride-std-workspace", replacement(&swap_home))
+            .swap_module(
+                "ride-std-workspace",
+                swap::replacement(&swap_home, "ride-std-workspace"),
+            )
             .await;
         eprintln!("TEST: swap returned");
         out
@@ -728,7 +691,7 @@ async fn a_replacement_with_a_broken_config_never_mounts() {
 
     // Break the config the replacement's init would read.
     std::fs::write(home.path().join("config.json"), "{ not json").unwrap();
-    let bad = replacement(home.path());
+    let bad = swap::replacement(home.path(), "ride-std-workspace");
     let err = hosted
         .orchestrator
         .swap_module("ride-std-workspace", bad.clone())
@@ -760,7 +723,10 @@ async fn a_replacement_with_a_broken_config_never_mounts() {
     .unwrap();
     hosted
         .orchestrator
-        .swap_module("ride-std-workspace", replacement(home.path()))
+        .swap_module(
+            "ride-std-workspace",
+            swap::replacement(home.path(), "ride-std-workspace"),
+        )
         .await
         .expect("the mended replacement mounts");
     let read = client

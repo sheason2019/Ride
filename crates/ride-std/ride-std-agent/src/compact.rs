@@ -1,56 +1,315 @@
-//! History compaction, run in process by the workspace that owns the history.
-//! It asks for one pass when the whole context fits (so the request reuses the
-//! prompt cache), and otherwise folds the history in pieces small enough for
-//! the window. It owns no sender rendering and no images — the driver resolved
-//! those before handing it the prompts.
+//! Stateless history compaction. It asks for one pass when the whole context
+//! fits (so the request reuses the prompt cache), and otherwise folds the
+//! history in pieces small enough for the window. It owns no sender rendering
+//! and no images — the workspace resolved those before handing it the prompts.
+//! It also decides how much of the tail a summary keeps verbatim, over the
+//! prompts it was handed, so the turn loop can call the same rule when it
+//! compacts its own list in place.
 
 use super::cancel::CancelReason;
-use super::types::{AgentCompactOutcome, AgentCompactRequest};
+use crate::ride::std_protocol::agent::{AgentCompactOutcome, AgentCompactRequest, AgentFold};
 use futures::{FutureExt, StreamExt};
 use ride_std_conversation::engine::{
-    estimate_block_tokens, estimate_prompt_tokens, estimate_text_tokens,
+    Body, Compaction, Entry, estimate_block_tokens, estimate_prompt_tokens, estimate_text_tokens,
+    render,
 };
 use ride_std_conversation::wit::ride::std_protocol::types::{
     ContentBlock, FinishReason, Prompt, PromptDelta, Role, ToolResultBlock, ToolSpec, Usage,
 };
+use std::sync::OnceLock;
 use tokio::sync::watch;
 
-/// Fold one history into a summary and answer how it went. The run id is the
-/// cancel key: a person stopping the compaction names the run it belongs to.
-pub(crate) async fn compact(request: AgentCompactRequest, run_id: &str) -> AgentCompactOutcome {
-    let mut cancel = super::cancel::begin(run_id);
-    let outcome = compact_inner(request, &mut cancel).await;
-    super::cancel::forget(run_id);
-    outcome
+/// What folding a run's list in place produced.
+pub(crate) struct Folded {
+    pub(crate) summary: Vec<ContentBlock>,
+    pub(crate) usage: Usage,
+    pub(crate) kept_from: Option<usize>,
 }
 
-async fn compact_inner(
+/// Why a compaction stopped before it had a summary.
+pub(crate) enum Stopped {
+    Cancelled,
+    Detached,
+    Failed(String),
+}
+
+/// Fold one history into a summary and answer how it went. The run id is the
+/// cancel key, so a person stopping the `/compact` reaches this fold by the
+/// same channel that stops a turn.
+pub(crate) async fn compact(request: AgentCompactRequest) -> AgentCompactOutcome {
+    let run_id = request.run_id.clone();
+    let mut cancel = super::cancel::begin(&run_id);
+    let folded = fold(request, &mut cancel).await;
+    super::cancel::forget(&run_id);
+    match folded {
+        Ok(Folded {
+            summary,
+            usage,
+            kept_from,
+        }) => AgentCompactOutcome::Compacted(AgentFold {
+            summary,
+            usage,
+            kept_from: kept_from.and_then(|at| u32::try_from(at).ok()),
+        }),
+        Err(Stopped::Cancelled) => AgentCompactOutcome::Cancelled,
+        Err(Stopped::Detached) => AgentCompactOutcome::Detached,
+        Err(Stopped::Failed(error)) => AgentCompactOutcome::Failed(error),
+    }
+}
+
+/// Fold `messages` for a run whose window overflowed, and rewrite it to what
+/// the run goes on with: the system prompts, the summary as the document
+/// renders one, then the tail the policy kept.
+pub(crate) async fn compact_in_place(
+    mut request: AgentCompactRequest,
+    messages: &mut Vec<Prompt>,
+    cancel: &mut watch::Receiver<CancelReason>,
+) -> Result<Folded, Stopped> {
+    // The folding paths truncate and strip what they are given; the kept tail
+    // has to come from the untouched list.
+    request.prompts = messages.clone();
+    let folded = fold(request, cancel).await?;
+    let parts = split_prompts(std::mem::take(messages));
+    *messages = refolded(parts, &folded.summary, folded.kept_from);
+    Ok(folded)
+}
+
+/// The system prompts, the summary as the document renders one, then the tail
+/// the policy kept from the non-system messages.
+fn refolded(
+    (mut system, history): (Vec<Prompt>, Vec<Prompt>),
+    summary: &[ContentBlock],
+    kept_from: Option<usize>,
+) -> Vec<Prompt> {
+    system.push(
+        render(&Entry::new(Body::Compaction(Compaction {
+            content: summary.to_vec(),
+            kept_from: None,
+        })))
+        .expect("a compaction always renders"),
+    );
+    if let Some(at) = kept_from {
+        system.extend_from_slice(&history[at..]);
+    }
+    system
+}
+
+/// No tail keeps more than this, however large the window is: a summary that
+/// keeps half the window has little to summarise and much to re-read.
+const TAIL_BUDGET_CAP: u64 = 20_000;
+
+/// How much of the tail a compaction keeps verbatim, as indexes into the
+/// non-system messages it was handed.
+pub(crate) struct TailSplit {
+    /// The message the kept tail starts at; `None` folds everything.
+    pub(crate) kept_from: Option<usize>,
+    /// How many messages the summary replaces; `None` when the whole context
+    /// does not fit.
+    pub(crate) prefix_message_count: Option<usize>,
+    /// How many messages the tail holds, for the closing instruction.
+    pub(crate) kept_message_count: usize,
+}
+
+/// One atomic run of messages: an answer and the tool results it called, never
+/// split apart.
+struct Turn {
+    start: usize,
+    len: usize,
+    role_of_first: Role,
+    tokens: u64,
+    /// Whether the run holds anything but an older summary: a prefix made only
+    /// of summaries has nothing left worth summarising.
+    substantive: bool,
+}
+
+/// The sentence the engine wraps every summary in, read from the library so
+/// the two cannot drift. A summary is a user turn that opens with it.
+fn is_summary(prompt: &Prompt) -> bool {
+    static HEAD: OnceLock<String> = OnceLock::new();
+    let head = HEAD.get_or_init(|| {
+        let rendered = render(&Entry::new(Body::Compaction(Compaction {
+            content: Vec::new(),
+            kept_from: None,
+        })))
+        .expect("an empty compaction still renders");
+        match rendered.content.first() {
+            Some(ContentBlock::Text(text)) => text.clone(),
+            _ => panic!("a compaction opens with a text block"),
+        }
+    });
+    prompt.role == Role::User
+        && matches!(prompt.content.first(), Some(ContentBlock::Text(text)) if text == head)
+}
+
+/// Group the history into atomic turns. The packing groups and the tail policy
+/// share this one rule, so a tool result never leaves the round that called it
+/// and a kept tail never cuts one in two.
+fn turns_of(history: &[Prompt]) -> Vec<Turn> {
+    let mut turns: Vec<Turn> = Vec::new();
+    for (idx, prompt) in history.iter().enumerate() {
+        let tokens = estimate_prompt_tokens(prompt);
+        let substantive = !is_summary(prompt);
+        if prompt.role == Role::ToolResult
+            && let Some(turn) = turns.last_mut()
+        {
+            turn.len += 1;
+            turn.tokens += tokens;
+            turn.substantive |= substantive;
+            continue;
+        }
+        turns.push(Turn {
+            start: idx,
+            len: 1,
+            role_of_first: prompt.role,
+            tokens,
+            substantive,
+        });
+    }
+    turns
+}
+
+/// How much of a prompt history a compaction keeps verbatim.
+pub(crate) fn split_tail(
+    history: &[Prompt],
+    context_window: Option<u32>,
+    answer_due: bool,
+) -> TailSplit {
+    let window = u64::from(context_window.unwrap_or(DEFAULT_WINDOW));
+    let tail_budget = (window / 5).min(TAIL_BUDGET_CAP);
+    let turns = turns_of(history);
+    let whole = TailSplit {
+        kept_from: None,
+        prefix_message_count: None,
+        kept_message_count: 0,
+    };
+    if turns.len() <= 1 {
+        return whole;
+    }
+    let Some(first) = first_kept(&turns, tail_budget, answer_due) else {
+        return whole;
+    };
+    let kept = &turns[first];
+    TailSplit {
+        kept_from: Some(kept.start),
+        prefix_message_count: Some(turns[..first].iter().map(|turn| turn.len).sum()),
+        kept_message_count: history.len() - kept.start,
+    }
+}
+
+/// The index of the first kept turn, or `None` when the whole history should
+/// be compacted.
+fn first_kept(turns: &[Turn], tail_budget: u64, answer_due: bool) -> Option<usize> {
+    let mut first = turns.len();
+    let mut tokens = 0u64;
+    if answer_due {
+        // A pending tool round stays whole even when it alone outgrows the
+        // budget: the model is about to answer it.
+        first -= 1;
+        tokens += turns[first].tokens;
+    }
+    while first > 0 {
+        let candidate = first - 1;
+        let next_tokens = tokens + turns[candidate].tokens;
+        if next_tokens > tail_budget {
+            break;
+        }
+        if !turns[..candidate].iter().any(|turn| turn.substantive) {
+            break;
+        }
+        first = candidate;
+        tokens = next_tokens;
+    }
+    if first == turns.len() || !turns[..first].iter().any(|turn| turn.substantive) {
+        return None;
+    }
+    // A tail that starts with the assistant answer reads better when the
+    // user turn that prompted it leads it too, if it still fits.
+    if turns[first].role_of_first == Role::Assistant
+        && first > 0
+        && turns[first - 1].role_of_first == Role::User
+        && turns[first - 1].substantive
+        && turns[..first - 1].iter().any(|turn| turn.substantive)
+        && tokens + turns[first - 1].tokens <= tail_budget * 12 / 10
+    {
+        first -= 1;
+    }
+    Some(first)
+}
+
+/// The compaction request, with a closing note that says a tail stays after
+/// the summary: older facts must be written down, not assumed.
+fn compaction_instructions(base: &str, kept_message_count: usize) -> String {
+    if kept_message_count == 0 {
+        return base.to_string();
+    }
+    format!(
+        "{base}\n\n补充说明：本次压缩后，最近 {kept_message_count} 条原始消息会保留在你的交接文档之后；请确保更早历史中的所有目标、约束、关键事实、已完成改动、已排除路径与决策完整沉淀到本交接文档中，并与近期对话无缝衔接。"
+    )
+}
+
+async fn fold(
     mut request: AgentCompactRequest,
     cancel: &mut watch::Receiver<CancelReason>,
-) -> AgentCompactOutcome {
+) -> Result<Folded, Stopped> {
     let (system, mut history) = split_prompts(std::mem::take(&mut request.prompts));
     if history.is_empty() {
-        return failed("there was no history to compact");
+        return Err(failed("there was no history to compact"));
     }
+    let split = if request.whole {
+        TailSplit {
+            kept_from: None,
+            prefix_message_count: None,
+            kept_message_count: 0,
+        }
+    } else {
+        split_tail(&history, request.context_window, request.answer_due)
+    };
+    let instructions = compaction_instructions(&request.instructions, split.kept_message_count);
     let budget = Budget {
         window: u64::from(request.context_window.unwrap_or(DEFAULT_WINDOW)),
         output_room: u64::from(request.model.max_output_tokens),
         system_tokens: total_tokens(&system),
-        instr_tokens: estimate_text_tokens(&request.instructions) + 8,
+        instr_tokens: estimate_text_tokens(&instructions) + 8,
     };
     if fits_fast_path(&budget, &request.tools, &history) {
-        let outcome = fast_path(&request, system.clone(), history.clone(), cancel).await;
+        let outcome = fast_path(
+            &request,
+            system.clone(),
+            history.clone(),
+            &instructions,
+            &split,
+            cancel,
+        )
+        .await;
         // The configured window can be larger than the model really has: a
         // one-pass fold that reports an overflow falls back to the folded path
         // instead of failing the whole turn.
-        if let AgentCompactOutcome::Failed { ref error } = outcome
+        if let Err(Stopped::Failed(ref error)) = outcome
             && super::runner::is_context_overflow(error)
         {
-            return overflow_path(&request, system, &mut history, &budget, cancel).await;
+            return overflow_path(
+                &request,
+                system,
+                &mut history,
+                &budget,
+                &instructions,
+                &split,
+                cancel,
+            )
+            .await;
         }
         return outcome;
     }
-    overflow_path(&request, system, &mut history, &budget, cancel).await
+    overflow_path(
+        &request,
+        system,
+        &mut history,
+        &budget,
+        &instructions,
+        &split,
+        cancel,
+    )
+    .await
 }
 
 /// One pass over the context exactly as the turn sends it: only the closing
@@ -59,12 +318,14 @@ async fn fast_path(
     request: &AgentCompactRequest,
     system: Vec<Prompt>,
     history: Vec<Prompt>,
+    instructions: &str,
+    split: &TailSplit,
     cancel: &mut watch::Receiver<CancelReason>,
-) -> AgentCompactOutcome {
-    let prompts = fast_messages(system, history, &request.instructions);
+) -> Result<Folded, Stopped> {
+    let prompts = fast_messages(system, history, instructions);
     match stream_once(request, prompts, request.tools.clone(), cancel).await {
-        Ok((text, usage)) => compacted(text, usage),
-        Err(outcome) => outcome,
+        Ok((text, usage)) => Ok(compacted(text, usage, split.kept_from)),
+        Err(stopped) => Err(stopped),
     }
 }
 
@@ -76,9 +337,11 @@ async fn overflow_path(
     system: Vec<Prompt>,
     history: &mut Vec<Prompt>,
     budget: &Budget,
+    instructions: &str,
+    split: &TailSplit,
     cancel: &mut watch::Receiver<CancelReason>,
-) -> AgentCompactOutcome {
-    if let Some(count) = request.prefix_message_count
+) -> Result<Folded, Stopped> {
+    if let Some(count) = split.prefix_message_count
         && count > 0
         && count < history.len()
     {
@@ -90,46 +353,52 @@ async fn overflow_path(
     for attempt in 0..MAX_OVERFLOW_ATTEMPTS {
         prune_tool_results(history, single_budget);
         let pieces = pack(group_prompts(history), single_budget);
-        let outcome = fold_pieces(request, &system, pieces, cancel).await;
-        let overflow = matches!(&outcome, AgentCompactOutcome::Failed { error }
+        let outcome = fold_pieces(request, &system, pieces, instructions, split, cancel).await;
+        let overflow = matches!(&outcome, Err(Stopped::Failed(error))
             if super::runner::is_context_overflow(error));
         if !overflow || attempt + 1 == MAX_OVERFLOW_ATTEMPTS || single_budget <= 1024 {
             return outcome;
         }
         single_budget = (single_budget / 2).max(1024);
     }
-    failed("there was no history to compact")
+    Err(failed("there was no history to compact"))
 }
 
 async fn fold_pieces(
     request: &AgentCompactRequest,
     system: &[Prompt],
     pieces: Vec<Vec<Prompt>>,
+    instructions: &str,
+    split: &TailSplit,
     cancel: &mut watch::Receiver<CancelReason>,
-) -> AgentCompactOutcome {
+) -> Result<Folded, Stopped> {
     let mut usage = Usage::empty();
     let mut summary: Option<Vec<ContentBlock>> = None;
     for piece in pieces {
         if let Some(reason) = super::cancel::stopping(cancel) {
-            return outcome_for(reason);
+            return Err(stopped(reason));
         }
         let mut prompts = system.to_vec();
         if let Some(summary) = summary.as_deref() {
             prompts.push(previous_summary(summary));
         }
         prompts.extend(piece);
-        prompts.push(instructions_prompt(&request.instructions));
+        prompts.push(instructions_prompt(instructions));
         match stream_once(request, prompts, Vec::new(), cancel).await {
             Ok((text, counted)) => {
                 add_usage(&mut usage, counted);
                 summary = Some(vec![ContentBlock::Text(text)]);
             }
-            Err(outcome) => return outcome,
+            Err(stopped) => return Err(stopped),
         }
     }
     match summary {
-        Some(summary) => AgentCompactOutcome::Compacted { summary, usage },
-        None => failed("there was no history to compact"),
+        Some(summary) => Ok(Folded {
+            summary,
+            usage,
+            kept_from: split.kept_from,
+        }),
+        None => Err(failed("there was no history to compact")),
     }
 }
 
@@ -140,9 +409,9 @@ async fn stream_once(
     prompts: Vec<Prompt>,
     tools: Vec<ToolSpec>,
     cancel: &mut watch::Receiver<CancelReason>,
-) -> Result<(String, Usage), AgentCompactOutcome> {
+) -> Result<(String, Usage), Stopped> {
     let provider = super::ai::AiProvider::new(request.provider.clone());
-    let mut stream = provider.stream(&request.model, &request.session_id, &prompts, &tools, true);
+    let mut stream = provider.stream(&request.model, &request.agent_id, &prompts, &tools, true);
     let mut text = String::new();
     let mut usage = Usage::empty();
     let mut truncated = false;
@@ -153,7 +422,7 @@ async fn stream_once(
         futures::select_biased! {
             _ = changed => {
                 if let Some(reason) = super::cancel::stopping(&peek) {
-                    return Err(outcome_for(reason));
+                    return Err(stopped(reason));
                 }
             }
             next = stream.next().fuse() => {
@@ -382,23 +651,16 @@ struct Group {
     tokens: u64,
 }
 
-/// Group the history so a tool result never leaves the round that called it.
+/// Group the history into the same turns the tail policy reads, so a tool
+/// result never leaves the round that called it.
 fn group_prompts(history: &[Prompt]) -> Vec<Group> {
-    let mut groups: Vec<Group> = Vec::new();
-    for prompt in history {
-        let tokens = estimate_prompt_tokens(prompt);
-        match groups.last_mut() {
-            Some(group) if prompt.role == Role::ToolResult => {
-                group.tokens += tokens;
-                group.prompts.push(prompt.clone());
-            }
-            _ => groups.push(Group {
-                prompts: vec![prompt.clone()],
-                tokens,
-            }),
-        }
-    }
-    groups
+    turns_of(history)
+        .into_iter()
+        .map(|turn| Group {
+            prompts: history[turn.start..turn.start + turn.len].to_vec(),
+            tokens: turn.tokens,
+        })
+        .collect()
 }
 
 fn pack(groups: Vec<Group>, budget: u64) -> Vec<Vec<Prompt>> {
@@ -502,23 +764,22 @@ fn cut_text(text: &mut String, tokens: u64) {
     *text = format!("{head}{CUT_MARKER}{tail}");
 }
 
-fn compacted(text: String, usage: Usage) -> AgentCompactOutcome {
-    AgentCompactOutcome::Compacted {
+fn compacted(text: String, usage: Usage, kept_from: Option<usize>) -> Folded {
+    Folded {
         summary: vec![ContentBlock::Text(text)],
         usage,
+        kept_from,
     }
 }
 
-fn failed(message: &str) -> AgentCompactOutcome {
-    AgentCompactOutcome::Failed {
-        error: message.to_string(),
-    }
+fn failed(message: &str) -> Stopped {
+    Stopped::Failed(message.to_string())
 }
 
-fn outcome_for(reason: CancelReason) -> AgentCompactOutcome {
+fn stopped(reason: CancelReason) -> Stopped {
     match reason {
-        CancelReason::Cancelled => AgentCompactOutcome::Cancelled,
-        CancelReason::Detached => AgentCompactOutcome::Detached,
+        CancelReason::Cancelled => Stopped::Cancelled,
+        CancelReason::Detached => Stopped::Detached,
     }
 }
 
@@ -778,6 +1039,136 @@ mod tests {
                 .map(|prompt| prompt.role)
                 .collect::<Vec<_>>(),
             vec![Role::Assistant, Role::ToolResult]
+        );
+    }
+
+    #[test]
+    fn a_long_conversation_keeps_its_recent_tail() {
+        let history: Vec<Prompt> = (0..30)
+            .flat_map(|_| {
+                vec![
+                    text(Role::User, &"u".repeat(4_000)),
+                    text(Role::Assistant, &"a".repeat(4_000)),
+                ]
+            })
+            .collect();
+        let split = split_tail(&history, Some(128_000), false);
+        let start = split.kept_from.expect("a tail is kept");
+        assert!(start > 0, "some prefix is summarised");
+        assert!(start < history.len());
+        assert_eq!(split.prefix_message_count, Some(start));
+        assert_eq!(split.kept_message_count, history.len() - start);
+        assert_eq!(
+            history[start].role,
+            Role::User,
+            "the tail starts at a user turn"
+        );
+    }
+
+    #[test]
+    fn a_due_answer_keeps_its_whole_tool_round() {
+        let history = vec![
+            text(Role::User, &"u".repeat(4_000)),
+            Prompt::new(
+                Role::Assistant,
+                vec![ContentBlock::ToolCall(ToolCall {
+                    id: "call-1".into(),
+                    name: "bash".into(),
+                    input_json: "{}".into(),
+                    display: None,
+                })],
+            ),
+            huge_tool_result(8_000),
+        ];
+        let split = split_tail(&history, Some(1_000), true);
+        assert_eq!(split.kept_from, Some(1));
+        assert_eq!(split.prefix_message_count, Some(1));
+        assert_eq!(split.kept_message_count, 2);
+    }
+
+    #[test]
+    fn a_short_conversation_is_compacted_whole() {
+        let history = vec![
+            text(Role::User, &"u".repeat(4_000)),
+            text(Role::Assistant, &"a".repeat(4_000)),
+        ];
+        let split = split_tail(&history, Some(1_000), false);
+        assert_eq!(split.kept_from, None);
+        assert_eq!(split.prefix_message_count, None);
+        assert_eq!(split.kept_message_count, 0);
+    }
+
+    #[test]
+    fn a_kept_tail_is_named_in_the_instruction() {
+        assert_eq!(compaction_instructions("base", 0), "base");
+        let instruction = compaction_instructions("base", 5);
+        assert!(instruction.starts_with("base"));
+        assert!(instruction.contains("最近 5 条原始消息"));
+    }
+
+    #[test]
+    fn a_summary_is_not_a_substantive_prefix() {
+        let summary = render(&Entry::new(Body::Compaction(Compaction {
+            content: Vec::new(),
+            kept_from: None,
+        })))
+        .expect("a summary renders");
+        assert!(is_summary(&summary));
+        let history = vec![summary, text(Role::User, "a fresh question")];
+        assert!(!is_summary(&history[1]));
+        let split = split_tail(&history, Some(128_000), false);
+        assert_eq!(
+            split.kept_from, None,
+            "a summary alone holds nothing worth summarising"
+        );
+        assert_eq!(split.prefix_message_count, None);
+        assert_eq!(split.kept_message_count, 0);
+    }
+
+    #[test]
+    fn a_refold_keeps_the_tail_after_the_summary_in_order() {
+        let system = text(Role::System, "system");
+        let history = vec![
+            text(Role::User, "first"),
+            text(Role::Assistant, "answer"),
+            text(Role::User, "last"),
+        ];
+        let summary = vec![ContentBlock::Text("hand-off".into())];
+        let folded = refolded((vec![system.clone()], history.clone()), &summary, Some(1));
+        assert_eq!(folded.len(), 4);
+        assert_eq!(folded[0], system);
+        assert_eq!(
+            folded[1],
+            render(&Entry::new(Body::Compaction(Compaction {
+                content: summary.clone(),
+                kept_from: None,
+            })))
+            .expect("a compaction renders"),
+            "the summary is exactly what the document renders"
+        );
+        assert_eq!(folded[2], history[1]);
+        assert_eq!(folded[3], history[2]);
+    }
+
+    #[test]
+    fn a_whole_refold_leaves_only_the_summary() {
+        let folded = refolded(
+            (
+                vec![text(Role::System, "system")],
+                vec![text(Role::User, "old")],
+            ),
+            &[ContentBlock::Text("hand-off".into())],
+            None,
+        );
+        assert_eq!(folded.len(), 2);
+        assert_eq!(folded[0], text(Role::System, "system"));
+        assert_eq!(
+            folded[1],
+            render(&Entry::new(Body::Compaction(Compaction {
+                content: vec![ContentBlock::Text("hand-off".into())],
+                kept_from: None,
+            })))
+            .expect("a compaction renders")
         );
     }
 }

@@ -48,6 +48,16 @@ pub(crate) fn is_reopening() -> bool {
     REOPENING.load(std::sync::atomic::Ordering::Acquire)
 }
 
+/// Whether this instance is retiring: `retire` has begun, because its module
+/// is being swapped or unmounted or the whole engine is. Never cleared — the
+/// instance is not used again.
+static RETIRING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this instance is retiring.
+pub(crate) fn is_retiring() -> bool {
+    RETIRING.load(std::sync::atomic::Ordering::Acquire)
+}
+
 fn daemon_state() -> Result<Arc<HostedDaemonState>, Failure> {
     STATE
         .read()
@@ -159,6 +169,7 @@ pub async fn serve_ws(
 /// allowance is the drain's own; a turn that outruns it is cut by the abort,
 /// as an interrupt would be.
 pub(crate) async fn retire() {
+    RETIRING.store(true, std::sync::atomic::Ordering::Release);
     // What the document says right now is what the successor reads first, so
     // the pending snapshot goes to disk before anything waits: a boot that
     // races this teardown — a restart, whose successor starts the moment the

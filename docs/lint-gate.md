@@ -16,15 +16,17 @@
 | # | 拦什么 | 用什么 | 失败时 |
 |---|---|---|---|
 | 1 | Rust 存量与新增的一切 clippy 违规 | `cargo clippy --tests -- -D warnings` | 打印违规行，拒 commit |
-| 2 | 同上，但目标是 wasm 的四个模块 | 每个 `cargo clippy -p <crate> --target wasm32-wasip2 --tests -- -D warnings` | 同上 |
+| 2 | 同上，但目标是 wasm 的十个模块 | 每个 `cargo clippy -p <crate> --target wasm32-wasip2 --tests -- -D warnings` | 同上 |
 | 3 | 新增的**逐字重复代码**（Rust + Dart） | `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0` | 打印新 clone 的位置，拒 commit |
 | 4 | 超过 1000 生产行的文件 | pre-commit 内的行数检查 + 冻结清单 | 列出超限文件与上限，拒 commit |
 | 5 | Dart 的 lint | `flutter analyze --fatal-infos --fatal-warnings` | 打印诊断，拒 commit |
 
-第 2 道覆盖的是**四个** wasm crate，不是一个：`ride-std-provider`、
-`ride-mod-machines`、`ride-std-workspace`、`ride-std-client`。
-它们是 `crates/ride-std/bundle.json` 声明的全部模块，且都被 `default-members`
-排除（只对 wasm32-wasip2 编译），所以 workspace 级的 `cargo clippy` 看不到它们。
+第 2 道覆盖的是**十个** wasm crate，不是一个：`ride-std-agent`、
+`ride-std-provider`、`ride-mod-machines`、`ride-std-workspace`、`ride-std-client`、
+`ride-mod-skills`、`ride-mod-persona`、`ride-mod-sources`、`ride-mod-media`、`ride-mod-coding`。
+前四个是 `crates/ride-std/bundle.json` 声明的模块；`ride-mod-*` 是可选 bundle。
+它们都被 `default-members` 排除（只对 wasm32-wasip2 编译），所以 workspace 级的
+`cargo clippy` 看不到它们。
 
 只读文档、脚本的提交可以 `git commit --no-verify`。代码改动不许跳过。
 
@@ -214,8 +216,8 @@ jscpd --min-tokens 100 --format rust,dart \
   --baseline .jscpd-baseline.json --update-baseline \
   crates/ride-kernel/src \
   crates/ride-std/ride-std-conversation/src \
-  crates/ride-std/ride-std-provider/src crates/ride-modules/*/src \
-  crates/ride-std/ride-std-workspace/src \
+  crates/ride-std/ride-std-provider/src crates/ride-std/ride-std-agent/src \
+  crates/ride-modules/*/src crates/ride-std/ride-std-workspace/src \
   crates/ride-std/ride-std-client/src \
   crates/ride-ratatui/src crates/ride-cli/src crates/ride-flutter/lib \
   crates/ride-flutter/rust/src
@@ -427,8 +429,9 @@ sh .githooks/pre-commit
 
 # 单独跑某一道
 cargo clippy --tests -- -D warnings
-for c in ride-std-provider ride-mod-machines \
-         ride-std-workspace ride-std-client; do
+for c in ride-std-agent ride-std-provider ride-mod-machines \
+         ride-std-workspace ride-std-client ride-mod-skills ride-mod-persona \
+         ride-mod-sources ride-mod-media ride-mod-coding; do
   cargo clippy -p "$c" --target wasm32-wasip2 --tests -- -D warnings
 done
 jscpd --min-tokens 100 --format rust,dart --baseline .jscpd-baseline.json \
@@ -448,7 +451,7 @@ cargo fmt
 产物。构建10 个 wasm 供集成测试或磁盘安装：
 
 ```sh
-cargo build --release -p ride-std-provider -p ride-mod-machines \
+cargo build --release -p ride-std-agent -p ride-std-provider -p ride-mod-machines \
     -p ride-std-workspace -p ride-std-client --target wasm32-wasip2
 cp crates/ride-std/bundle.json target/wasm32-wasip2/release/
 export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release

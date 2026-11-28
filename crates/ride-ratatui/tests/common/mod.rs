@@ -16,7 +16,18 @@ pub async fn conversation_doc(home: &Path, url: &str, agent_id: &str) -> Value {
     let doc = live_doc(home, url, agent_id)
         .await
         .unwrap_or_else(|| snapshot_doc(home, agent_id));
-    let entries = Value::from(doc.get_list("prompts").get_deep_value());
+    let entries: Vec<Value> = Value::from(doc.get_list("prompts").get_deep_value())
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|mut entry| {
+            // Who sent a message: the `source` in its prompt's extra, lifted
+            // here so a test can name the agent a report came from.
+            entry["source"] = entry["prompt"]["extra"]["source"].clone();
+            entry
+        })
+        .collect();
     let inbox: Vec<Value> = Value::from(doc.get_list("inbox").get_deep_value())
         .as_array()
         .cloned()

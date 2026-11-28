@@ -4,16 +4,15 @@
 
 use crate::ride::kernel::ride_network_host::Context;
 use crate::ride::std_protocol::ext::{
-    AgentOpsRequest, AgentOpsResponse, AgentProfileSetOp, CreateSubAgentOp, MediaStoreOp,
-    PostToAgentOp, ReadHistoryPageOp, ReadRecordOp, SearchHistoryOp, WatchSubAgentOp,
+    AgentOpsRequest, AgentOpsResponse, AgentProfileSetOp, MediaStoreOp, PostToAgentOp,
+    ReadHistoryPageOp, WatchSubAgentOp,
 };
-use crate::workspace::InboxItem;
-use crate::workspace::conversation::{Ending, wait_for_item};
 use crate::workspace::store::AGENT;
 use crate::workspace::store::model::agents::Model as AgentRow;
-use ride_std_conversation::wit::ride::std_protocol::types::{ContentBlock, Role};
-use ride_std_conversation::{Prompt, State};
 use serde_json::{Value, json};
+use std::sync::Arc;
+
+use crate::workspace::Ride;
 
 /// The media type and bytes of a base64 data URL, as the persona tool sends
 /// when it picks an image out of a conversation.
@@ -29,16 +28,15 @@ fn data_url(url: &str) -> Option<(&str, Vec<u8>)> {
             .ok()?,
     ))
 }
-use std::sync::Arc;
-
-use crate::workspace::Ride;
 
 fn fail(err: impl std::fmt::Display) -> String {
     err.to_string()
 }
 
-/// The fixed operation set, each answered from the one workspace that owns
-/// the agent rows and their conversations.
+/// The remaining operation set, each answered from the one workspace that owns
+/// the agent rows and their conversations. The tools the workspace owns call
+/// its functions directly; only what another bundle still asks for crosses
+/// this bus.
 pub async fn agent_ops(request: Vec<u8>) -> Result<Vec<u8>, String> {
     let request: AgentOpsRequest =
         serde_json::from_slice(&request).map_err(|err| err.to_string())?;
@@ -48,14 +46,69 @@ pub async fn agent_ops(request: Vec<u8>) -> Result<Vec<u8>, String> {
         | AgentOpsRequest::MediaStore(_)
         | AgentOpsRequest::AgentProfileGet(_)
         | AgentOpsRequest::AgentProfileSet(_) => profile(&workspace, request).await?,
-        AgentOpsRequest::CreateSubAgent(_) | AgentOpsRequest::ListDescendants(_) => {
-            agents(&workspace, request).await?
+        AgentOpsRequest::ReadHistoryPage(ReadHistoryPageOp {
+            agent_id,
+            before,
+            limit,
+        }) => {
+            // The same cursor the `audit` tool uses: a record id, not an
+            // index. A malformed id refuses instead of silently starting over.
+            let before = before
+                .map(|id| {
+                    id.parse()
+                        .map_err(|_| "before must be a record id".to_string())
+                })
+                .transpose()?;
+            let page = workspace
+                .history_page(&agent_id, before, limit)
+                .await
+                .map_err(fail)?;
+            Some(serde_json::to_value(page).map_err(fail)?)
         }
-        AgentOpsRequest::ReadHistoryPage(_)
-        | AgentOpsRequest::ReadRecord(_)
-        | AgentOpsRequest::SearchHistory(_) => history(&workspace, request).await?,
-        AgentOpsRequest::PostToAgent(_) | AgentOpsRequest::WatchSubAgentFinish(_) => {
-            post_and_watch(&workspace, request).await?
+        AgentOpsRequest::PostToAgent(PostToAgentOp {
+            agent_id,
+            content,
+            extra_json,
+            notification,
+        }) => {
+            let extra: ride_std_conversation::types_ext::Extra =
+                serde_json::from_str(&extra_json.unwrap_or_else(|| "{}".into())).map_err(fail)?;
+            let id = workspace
+                .post(&agent_id, content, extra, notification)
+                .await
+                .map_err(fail)?;
+            Some(json!({ "item_id": id }))
+        }
+        AgentOpsRequest::WatchSubAgentFinish(WatchSubAgentOp {
+            agent_id,
+            item_id,
+            sink_channel,
+        }) => {
+            let agent = workspace.agent(&agent_id).await.map_err(fail)?;
+            let updates = agent.watch().await.map_err(fail)?;
+            drop(wit_bindgen::rt::async_support::spawn_local(async move {
+                // Keep the runtime alive for the whole wait: dropping it here
+                // would unload the very agent whose ending we are watching.
+                let finish = workspace.watched_finish(agent, updates, &item_id).await;
+                let frame = json!({
+                    "agent_id": agent_id,
+                    "item_id": item_id,
+                    "status": finish.status,
+                    "answer": finish.answer,
+                    "error": finish.error,
+                });
+                // A callback goes out on its own context: writing it onto the
+                // inbound one would overwrite the frame this listener arrived
+                // with. The `callback` mark keeps it routed to the stream's
+                // owner even across a swap.
+                if let Ok(frame) = serde_json::to_vec(&frame) {
+                    let out = Context::new();
+                    out.set_value("frame", &frame);
+                    out.set_value("callback", b"1".as_slice());
+                    let _ = crate::ride::kernel::ride_network_host::emit(sink_channel, &out).await;
+                }
+            }));
+            None
         }
     };
     let response = AgentOpsResponse {
@@ -96,21 +149,7 @@ async fn profile(workspace: &Arc<Ride>, request: AgentOpsRequest) -> Result<Opti
                 .await
                 .map_err(fail)?
                 .ok_or_else(|| "agent not found".to_string())?;
-            let top = {
-                let mut id = agent_id.clone();
-                let mut seen = std::collections::HashSet::new();
-                loop {
-                    if !seen.insert(id.clone()) {
-                        break;
-                    }
-                    let Some(parent) = workspace.agent_record(&id).await.map_err(fail)?.parent_id
-                    else {
-                        break;
-                    };
-                    id = parent;
-                }
-                id
-            };
+            let top = workspace.top_agent_id(&agent_id).await.map_err(fail)?;
             Ok(Some(json!({
                 "agent_id": record.id,
                 "name": record.name,
@@ -208,275 +247,4 @@ async fn write_profile(
         .map_err(fail)?;
     let _ = workspace.changes.send(agent_id);
     Ok(None)
-}
-
-async fn agents(workspace: &Arc<Ride>, request: AgentOpsRequest) -> Result<Option<Value>, String> {
-    match request {
-        AgentOpsRequest::CreateSubAgent(CreateSubAgentOp {
-            parent_id,
-            name,
-            model,
-        }) => {
-            let inherited;
-            let model = match model {
-                Some(model) => Some(model),
-                None => {
-                    inherited = workspace
-                        .agent_record(&parent_id)
-                        .await
-                        .map_err(fail)?
-                        .model;
-                    inherited
-                }
-            };
-            let record = workspace
-                .create_agent(
-                    &name.unwrap_or_default(),
-                    model.as_deref(),
-                    None,
-                    Some(&parent_id),
-                )
-                .await
-                .map_err(fail)?;
-            Ok(Some(json!({ "agent_id": record.id, "name": record.name })))
-        }
-        AgentOpsRequest::ListDescendants(agent_id) => {
-            let all = workspace.agents().await.map_err(fail)?;
-            let mut descendants = vec![agent_id.clone()];
-            loop {
-                let before = descendants.len();
-                for row in &all {
-                    if let Some(parent) = &row.parent_id
-                        && descendants.contains(parent)
-                        && !descendants.contains(&row.id)
-                    {
-                        descendants.push(row.id.clone());
-                    }
-                }
-                if descendants.len() == before {
-                    break;
-                }
-            }
-            descendants.retain(|id| id != &agent_id);
-            // Only resident agents have live status; waking every sleeping
-            // child would load its whole snapshot just to answer a listing.
-            let opened = workspace.opened().await;
-            let mut rows = Vec::new();
-            for id in descendants {
-                let record = all.iter().find(|row| row.id == id);
-                let live = opened.iter().find(|agent| agent.id() == id);
-                rows.push(json!({
-                    "agent_id": id,
-                    "name": record.map(|row| row.name.clone()).unwrap_or_default(),
-                    "description": record.and_then(|row| row.description.clone()),
-                    "status": live
-                        .map(|agent| ride_std_conversation::status::status_value(&agent.status()))
-                        .unwrap_or_else(|| {
-                            ride_std_conversation::status::status_value(
-                                &crate::workspace::engine::Status::Idle,
-                            )
-                        }),
-                    "seen_at": match live {
-                        Some(agent) => agent.last_active().await.ok().flatten(),
-                        None => record
-                            .and_then(|row| row.last_active_at.as_deref())
-                            .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
-                            .map(|at| at.with_timezone(&chrono::Utc)),
-                    },
-                }));
-            }
-            Ok(Some(serde_json::to_value(rows).map_err(fail)?))
-        }
-        _ => unreachable!("agents only handles agent operations"),
-    }
-}
-
-async fn history(workspace: &Arc<Ride>, request: AgentOpsRequest) -> Result<Option<Value>, String> {
-    match request {
-        AgentOpsRequest::ReadHistoryPage(ReadHistoryPageOp {
-            agent_id,
-            before,
-            limit,
-        }) => {
-            let agent = workspace.agent(&agent_id).await.map_err(fail)?;
-            let history = agent.history();
-            // The same cursor the `audit` tool uses: a record id, not an
-            // index. A malformed id refuses instead of silently starting over.
-            let cursor = match before {
-                Some(id) => Some(
-                    id.parse()
-                        .map_err(|_| "before must be a record id".to_string())?,
-                ),
-                None => None,
-            };
-            let page = history
-                .page(cursor, limit)
-                .await
-                .map_err(fail)?
-                .into_iter()
-                // Every history operation speaks the same Entry shape: id,
-                // at, body, state. Serialising the store's Model here left
-                // this one operation with `prompt`/`created_at` instead, and
-                // the extension readers saw no `body` or `at` at all.
-                .map(|record| {
-                    serde_json::to_value(ride_std_conversation::prompt::entry(&record))
-                        .unwrap_or_default()
-                })
-                .collect::<Vec<_>>();
-            Ok(Some(serde_json::to_value(page).map_err(fail)?))
-        }
-        AgentOpsRequest::ReadRecord(ReadRecordOp { agent_id, id }) => {
-            let agent = workspace.agent(&agent_id).await.map_err(fail)?;
-            let uuid = id.parse().map_err(|_| "bad id".to_string())?;
-            let record = agent
-                .history()
-                .record_by_id(uuid)
-                .map(|record| ride_std_conversation::prompt::entry(&record))
-                .ok_or_else(|| "record not found".to_string())?;
-            Ok(Some(serde_json::to_value(record).map_err(fail)?))
-        }
-        AgentOpsRequest::SearchHistory(SearchHistoryOp {
-            agent_id,
-            query,
-            limit,
-        }) => {
-            let agent = workspace.agent(&agent_id).await.map_err(fail)?;
-            let history = agent.history();
-            let mut hits = Vec::new();
-            for at in 0..history.row_count() {
-                let Some(record) = history.record_at(at) else {
-                    continue;
-                };
-                let entry = ride_std_conversation::prompt::entry(&record);
-                let text = serde_json::to_string(&entry).unwrap_or_default();
-                let needle = query.to_lowercase();
-                if text.to_lowercase().contains(&needle) {
-                    hits.push(entry);
-                    if hits.len() >= limit as usize {
-                        break;
-                    }
-                }
-            }
-            Ok(Some(serde_json::to_value(hits).map_err(fail)?))
-        }
-        _ => unreachable!("history only handles history operations"),
-    }
-}
-
-async fn post_and_watch(
-    workspace: &Arc<Ride>,
-    request: AgentOpsRequest,
-) -> Result<Option<Value>, String> {
-    match request {
-        AgentOpsRequest::PostToAgent(PostToAgentOp {
-            agent_id,
-            content,
-            extra_json,
-            notification,
-        }) => {
-            let extra: ride_std_conversation::types_ext::Extra =
-                serde_json::from_str(&extra_json.unwrap_or_else(|| "{}".into())).map_err(fail)?;
-            let agent = workspace.agent(&agent_id).await.map_err(fail)?;
-            let (content, extra) = if notification {
-                (content, extra)
-            } else {
-                // A non-notification is an untrusted turn from an external
-                // source: it must walk the same ingest chain as any other.
-                crate::onion::ingest_prompt(
-                    &agent_id,
-                    uuid::Uuid::new_v4().to_string(),
-                    content,
-                    extra,
-                )
-                .await
-                .map_err(fail)?
-                .ok_or_else(|| "turn refused by ingest policy".to_string())?
-            };
-            let item = InboxItem::Prompt(content);
-            let id = if notification {
-                agent.notify(item, extra).await.map_err(fail)?
-            } else {
-                agent.send(item, extra).await.map_err(fail)?
-            };
-            Ok(Some(json!({ "item_id": id })))
-        }
-        AgentOpsRequest::WatchSubAgentFinish(WatchSubAgentOp {
-            agent_id,
-            item_id,
-            sink_channel,
-        }) => {
-            let agent = workspace.agent(&agent_id).await.map_err(fail)?;
-            let updates = agent.watch().await.map_err(fail)?;
-            drop(wit_bindgen::rt::async_support::spawn_local(async move {
-                // Keep the runtime alive for the whole wait: dropping it here
-                // would unload the very agent whose ending we are watching.
-                let ended = wait_for_item(updates, &item_id).await;
-                let answer = if matches!(ended, Ok(Ending::Idle)) {
-                    last_answer(agent.history())
-                } else {
-                    None
-                };
-                let error = match &ended {
-                    Ok(Ending::Failed(message)) | Err(message) => Some(message.clone()),
-                    _ => None,
-                };
-                let status = match &ended {
-                    Ok(Ending::Idle) => "idle",
-                    Ok(Ending::Interrupted) => "interrupted",
-                    Ok(Ending::Failed(_)) | Err(_) => "failed",
-                };
-                drop(agent);
-                // A callback goes out on its own context: writing it onto the
-                // inbound one would overwrite the frame this listener arrived
-                // with. The `callback` mark keeps it routed to the stream's
-                // owner even across a swap.
-                if let Ok(frame) = serde_json::to_vec(&json!({
-                    "agent_id": agent_id,
-                    "item_id": item_id,
-                    "status": status,
-                    "answer": answer,
-                    "error": error,
-                })) {
-                    let out = Context::new();
-                    out.set_value("frame", &frame);
-                    out.set_value("callback", b"1".as_slice());
-                    let _ = crate::ride::kernel::ride_network_host::emit(sink_channel, &out).await;
-                }
-            }));
-            Ok(None)
-        }
-        _ => unreachable!("post_and_watch only handles post and watch"),
-    }
-}
-
-/// The answer a settled turn ended on, read backwards from the end of the
-/// conversation and stopping at the turn's own prompt or a compaction — so an
-/// earlier turn's answer is never relayed again. Moved from `sources/stdio.rs`.
-fn last_answer(history: &crate::workspace::conversation::History) -> Option<String> {
-    let mut at = history.row_count();
-    while at > 0 {
-        at -= 1;
-        let record = history.record_at(at)?;
-        match &record.prompt {
-            Prompt::Provider(prompt) if prompt.role == Role::Assistant => {
-                if record.state != State::Done {
-                    return None;
-                }
-                let text = prompt
-                    .content
-                    .iter()
-                    .filter_map(|block| match block {
-                        ContentBlock::Text(text) => Some(text.as_str()),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                return (!text.trim().is_empty()).then_some(text);
-            }
-            Prompt::Provider(prompt) if prompt.role == Role::User => return None,
-            Prompt::Compaction(_) => return None,
-            _ => {}
-        }
-    }
-    None
 }

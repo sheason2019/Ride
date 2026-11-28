@@ -1,22 +1,22 @@
 //! `audit`: what an agent said and did, read back from the records themselves.
-//! Moved from `workspace/tools/built_in/audit.rs`, with the same three actions
-//! and the same full input schema; data access now goes through the core's
-//! controlled history operations.
+//! The same three actions and the same full input schema as before; the data
+//! now comes from the workspace that keeps the histories.
 
-use crate::ride::std_protocol::ext::{
-    AgentOpsRequest, ReadHistoryPageOp, ReadRecordOp, SearchHistoryOp,
+use super::display;
+use crate::workspace::engine::{Body, Entry};
+use ride_std_conversation::wit::ride::std_protocol::types::{
+    ContentBlock, ToolDisplayStyle, ToolSpec,
 };
-use crate::ride::std_protocol::types::{ContentBlock, Prompt, ToolDisplayStyle, ToolSpec};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-pub(crate) const NAME: &str = "audit";
+pub(super) const NAME: &str = "audit";
 
 const PREVIEW_CHARS: usize = 240;
 const SEARCH_HITS: u32 = 50;
 
-pub(crate) const DESCRIPTION: &str = "直接审计原始会话历史：不读摘要，读记录本身。\
+pub(super) const DESCRIPTION: &str = "直接审计原始会话历史：不读摘要，读记录本身。\
     `action`：\n\
     - `history`：按时间列出记录（record id、时间、发送者、状态、正文开头），新的一页在前；\
     `before` 给某一页里最早那条的 record id 占位继续往更早翻，`limit` 默认 20、最多 100。\n\
@@ -28,7 +28,7 @@ pub(crate) const DESCRIPTION: &str = "直接审计原始会话历史：不读摘
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum AuditAction {
+pub(super) enum AuditAction {
     /// 分页列出会话历史。
     History,
     /// 按 record id 直读原文。
@@ -39,7 +39,7 @@ pub(crate) enum AuditAction {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct AuditInput {
+pub(super) struct AuditInput {
     action: AuditAction,
     /// 省略时审计你自己；填名字时审计该下级 agent（含孙辈）。
     #[serde(default)]
@@ -64,17 +64,18 @@ pub(crate) struct AuditInput {
     query: Option<String>,
 }
 
-pub(crate) fn spec() -> ToolSpec {
+pub(super) fn spec() -> ToolSpec {
     let schema = schemars::schema::Schema::Object(schemars::schema_for!(AuditInput).schema);
     ToolSpec {
         name: NAME.into(),
         description: DESCRIPTION.into(),
         input_schema_json: serde_json::to_string(&schema).unwrap_or_default(),
-        display: crate::display("audit", ToolDisplayStyle::Prose),
+        display: display("audit", ToolDisplayStyle::Prose),
     }
 }
 
-pub(crate) async fn run(agent_id: &str, input: AuditInput) -> Result<Value, String> {
+pub(super) async fn run(agent_id: &str, input: AuditInput) -> Result<Value, String> {
+    let workspace = crate::server::workspace().map_err(|err| err.message)?;
     let target = match input
         .agent
         .as_deref()
@@ -82,43 +83,41 @@ pub(crate) async fn run(agent_id: &str, input: AuditInput) -> Result<Value, Stri
         .filter(|s| !s.is_empty())
     {
         None => agent_id.to_string(),
-        Some(name) => {
-            let children = crate::ops(AgentOpsRequest::ListDescendants(agent_id.to_string()))
-                .await?
-                .unwrap_or(json!([]));
-            let rows: Vec<Value> = serde_json::from_value(children).unwrap_or_default();
-            rows.iter()
-                .find(|row| row.get("name").and_then(Value::as_str) == Some(name))
-                .and_then(|row| row.get("agent_id").and_then(Value::as_str))
-                .ok_or_else(|| format!("agent `{name}` is not yours to audit"))?
-                .to_string()
-        }
+        Some(name) => workspace
+            .descendants(agent_id)
+            .await
+            .map_err(|err| err.to_string())?
+            .into_iter()
+            .find(|row| row.name == name)
+            .map(|row| row.agent_id)
+            .ok_or_else(|| format!("agent `{name}` is not yours to audit"))?,
     };
     match input.action {
         AuditAction::History => {
             let limit = input.limit.unwrap_or(20).clamp(1, 100);
-            let raw = crate::ops(AgentOpsRequest::ReadHistoryPage(ReadHistoryPageOp {
-                agent_id: target,
-                before: input.before,
-                limit,
-            }))
-            .await?
-            .unwrap_or(json!([]));
-            let mut rows: Vec<Value> = serde_json::from_value(raw).unwrap_or_default();
+            let before = input
+                .before
+                .map(|id| {
+                    id.parse()
+                        .map_err(|_| "before must be a record id".to_string())
+                })
+                .transpose()?;
+            let rows = workspace
+                .history_page(&target, before, limit)
+                .await
+                .map_err(|err| err.to_string())?;
             let more = rows.len() == limit as usize;
-            rows.reverse();
-            let records: Vec<Value> = rows.iter().map(listed).collect();
-            Ok(json!({ "records": records, "more": more }))
+            let entries: Vec<Value> = rows.iter().rev().map(listed).collect();
+            Ok(json!({ "records": entries, "more": more }))
         }
         AuditAction::Read => {
             let record = input.record.as_deref().ok_or("read needs a record UUID")?;
-            let raw = crate::ops(AgentOpsRequest::ReadRecord(ReadRecordOp {
-                agent_id: target,
-                id: record.to_string(),
-            }))
-            .await?
-            .ok_or("record not found")?;
-            let text = kept(&raw);
+            let id = record.parse().map_err(|_| "bad id".to_string())?;
+            let entry = workspace
+                .history_record(&target, id)
+                .await
+                .map_err(|_| "record not found".to_string())?;
+            let text = kept(&entry);
             let offset = input.offset.unwrap_or(0);
             let max = input.max_chars.unwrap_or(4000).min(8000);
             let chars: Vec<char> = text.chars().collect();
@@ -139,54 +138,57 @@ pub(crate) async fn run(agent_id: &str, input: AuditInput) -> Result<Value, Stri
                 .filter(|q| !q.is_empty())
                 .ok_or("search needs a query")?;
             let limit = input.limit.unwrap_or(SEARCH_HITS).clamp(1, 100);
-            // The core scans the whole history, not just a page, and reports
-            // case-insensitive hits as record entries.
-            let raw = crate::ops(AgentOpsRequest::SearchHistory(SearchHistoryOp {
-                agent_id: target,
-                query: query.to_string(),
-                limit,
-            }))
-            .await?
-            .unwrap_or(json!([]));
-            let hits: Vec<Value> = serde_json::from_value(raw).unwrap_or_default();
+            // The workspace scans the whole history, not just a page, and
+            // reports case-insensitive hits as record entries.
+            let entries = workspace
+                .search_history(&target, query, limit)
+                .await
+                .map_err(|err| err.to_string())?;
+            let hits: Vec<Value> = entries
+                .iter()
+                .map(|entry| serde_json::to_value(entry).unwrap_or_default())
+                .collect();
             let total = hits.len();
             Ok(json!({ "query": query, "total": total, "hits": hits }))
         }
     }
 }
 
-fn kept(entry: &Value) -> String {
-    serde_json::to_string(entry).unwrap_or_default()
+/// The whole row as the JSON text `read` and a non-provider preview print.
+/// Going through `Value` keeps the sorted keys the audit answers have always
+/// had: the wire used to arrive that way from the agent-ops slice.
+fn kept(entry: &Entry) -> String {
+    serde_json::to_string(&serde_json::to_value(entry).unwrap_or_default()).unwrap_or_default()
 }
 
-/// The provider prompt inside a history entry: `body` is an internally tagged
-/// `Body`, so the prompt is the body itself with `"kind": "provider"` rather
-/// than a nested `"Provider"` key. Deserialise the generated `Prompt` instead
-/// of mirroring it by hand.
-fn prompt_of(entry: &Value) -> Option<Prompt> {
-    let body = entry.get("body")?;
-    if body.get("kind").and_then(Value::as_str) != Some("provider") {
-        return None;
+/// The prompt of a provider row, when the row holds one.
+fn prompt_of(
+    entry: &Entry,
+) -> Option<&ride_std_conversation::wit::ride::std_protocol::types::Prompt> {
+    match &entry.body {
+        Body::Provider(prompt) => Some(prompt),
+        Body::Compaction(_) | Body::Notice(_) => None,
     }
-    serde_json::from_value(body.clone()).ok()
 }
 
-fn listed(entry: &Value) -> Value {
+fn listed(entry: &Entry) -> Value {
     let text = said(entry);
+    // `extra_json` is stored on the row as text; that is data read from the
+    // document, not JSON this tool just wrote and parsed back.
     let extra = prompt_of(entry)
-        .and_then(|prompt| prompt.extra_json)
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        .and_then(|prompt| prompt.extra_json.as_deref())
+        .and_then(|text| serde_json::from_str::<Value>(text).ok());
     json!({
-        "record": entry.get("id"),
-        "at": entry.get("at"),
+        "record": entry.id,
+        "at": entry.at,
         "extra": extra,
-        "state": entry.get("state"),
+        "state": entry.state,
         "total_chars": kept(entry).chars().count(),
         "preview": clip(&text, PREVIEW_CHARS),
     })
 }
 
-fn said(entry: &Value) -> String {
+fn said(entry: &Entry) -> String {
     let text = prompt_of(entry)
         .map(|prompt| {
             prompt
@@ -220,20 +222,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_listed_entry_reads_at_extra_and_preview_from_an_internally_tagged_body() {
-        let entry = serde_json::json!({
-            "id": "01900000-0000-7000-8000-000000000001",
-            "at": "2026-01-01T00:00:00Z",
-            "body": {
-                "kind": "provider",
-                "role": "User",
-                "content": [{ "Text": "look at this" }],
-                "extra_json": "{\"source\":\"web\"}"
-            },
-            "state": "done"
-        });
+    fn a_listed_entry_reads_at_extra_and_preview_from_its_body() {
+        let mut extra = ride_std_conversation::types_ext::Extra::new();
+        extra.insert("source".into(), serde_json::json!("web"));
+        let entry = Entry::new(Body::Provider(
+            ride_std_conversation::wit::ride::std_protocol::types::Prompt::with_extra(
+                ride_std_conversation::wit::ride::std_protocol::types::Role::User,
+                vec![ContentBlock::Text("look at this".into())],
+                extra,
+            ),
+        ));
         let row = listed(&entry);
-        assert_eq!(row["at"], serde_json::json!("2026-01-01T00:00:00Z"));
+        assert_eq!(
+            row["at"],
+            serde_json::to_value(entry.at).expect("the time serializes")
+        );
         assert_eq!(row["extra"]["source"], serde_json::json!("web"));
         assert_eq!(row["preview"], serde_json::json!("look at this"));
     }

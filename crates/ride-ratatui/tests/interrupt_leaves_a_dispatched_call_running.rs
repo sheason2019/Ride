@@ -446,10 +446,7 @@ async fn an_interrupted_agent_leaves_its_sub_agents_dispatched_call_running() {
     // The commands the dispatched calls run, and the files they mark their
     // run with.
     let home = tempfile::tempdir().unwrap();
-    bundles::install_bundles(
-        home.path(),
-        &["ride-mod-machines", "ride-mod-coding", "ride-mod-subagents"],
-    );
+    bundles::install_bundles(home.path(), &["ride-mod-machines", "ride-mod-coding"]);
     let run = tempfile::tempdir().unwrap();
     let (marks, long, noise_before, noise_after) = commands(run.path());
 

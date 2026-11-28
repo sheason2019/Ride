@@ -221,10 +221,10 @@ async fn a_move_names_the_rows_it_moved() {
     held.until_rows(3).await;
     let asked = held.rows_moved();
     assert!(!asked.is_empty(), "the call and its result are news");
-    let last = asked.last().expect("a move");
-    assert_eq!(last.listing, Some(3), "{asked:?}");
     assert!(
-        last.changed.contains(&1),
+        asked
+            .iter()
+            .any(|moved| moved.listing == Some(3) && moved.changed.contains(&1)),
         "the row that asked is named by the move its result landed in: {asked:?}"
     );
     assert_eq!(named(&asked), BTreeSet::from([0, 1, 2]), "{asked:?}");

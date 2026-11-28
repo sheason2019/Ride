@@ -45,7 +45,7 @@ fail() { printf '\nFAILED: %s\n' "$1" >&2; exit 1; }
 # file — is what this script works with. `RIDE_STD_WASM` would be refused: it
 # names one file and cannot say which module it is.
 build_engine() {
-    printf 'cargo build --release -p ride-std-provider \n'
+    printf 'cargo build --release -p ride-std-agent -p ride-std-provider \n'
     printf '    -p ride-std-workspace -p ride-std-client -p ride-mod-coding -p ride-mod-machines \n'
     printf '    --target wasm32-wasip2\n'
 }

@@ -5,7 +5,7 @@
 
 /// Why an in-flight run or compaction was told to stop. `Cancelled` is a
 /// person's stop, written into the document; `Detached` is this process going
-/// away, which leaves the document saying `answering` for a restart.
+/// away, which leaves the document as it stands for the workspace to resume.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CancelReason {
     Cancelled,
@@ -40,13 +40,14 @@ fn stop(run_id: &str, reason: CancelReason) {
     }
 }
 
-/// Cancel one run or compaction by id, for `ride-std::agent::cancel`.
+/// Cancel one run by id, for `ride-std::agent::cancel`. A compaction registers
+/// under its agent id, so it is the teardown's `detach_all` that stops one.
 pub(crate) fn cancel(run_id: &str) {
     stop(run_id, CancelReason::Cancelled);
 }
 
-/// Teardown: every loop hands back `Detached` so the workspace leaves the
-/// document saying `answering` and resumes it after a restart.
+/// Teardown: every loop hands back `Detached` so the workspace resumes the
+/// turn itself, under the breaker.
 pub(crate) fn detach_all() {
     for cancel in CANCELS.lock().unwrap_or_else(|e| e.into_inner()).values() {
         let _ = cancel.send(CancelReason::Detached);

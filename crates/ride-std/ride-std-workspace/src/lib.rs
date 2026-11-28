@@ -3,20 +3,20 @@
 //!
 //! Channels, all declared in this bundle's `listens`:
 //!
-//! * the client slices (`ride-std::client::*`) — the domain calls a client
-//!   makes, served off the workspace's own state;
-//! * the core slices (`prompt-ingest`,
-//!   `turn-prepare`) — the daemon's open and the loop's onion;
-//! * `ride-std::workspace::provider-delta` — the provider's stream packets,
-//!   routed into the turn loop that opened each stream;
-//! * `ride-std::core::make-instruction` — the system-prompt onion: this
-//!   module contributes the workspace's own paragraphs;
-//! * `ride-std::core::tool-execute` — the workspace's half of the tool
-//!   onion (the machine's listener passes what it does not own along);
+//! * the network streams (`models`, `agents`, `agent-events`, `rpc`) and the
+//!   link notices (`link-gone`, `link-error`) — frames from clients, served
+//!   off this instance's state;
+//! * `ride-std::workspace::agent-event` — one step of a run the agent module
+//!   reported, routed by run id into the fold writing that agent's document;
+//! * `ride-std::core::tool-result` — the image work of a tool result the agent
+//!   module asks for, done here where the files and the model's vision are;
 //! * `ride-std::workspace::tool-output` — a dispatched call's streamed
 //!   output, folded into the conversation as it runs;
-//! * the network channels (`models`, `agents`, `agent-events`, `rpc`) —
-//!   the streams the daemon serves.
+//! * `ride-std::ext::tool-execute` — the last listener of the tool chain,
+//!   which runs the workspace's own tools and answers anything else with the
+//!   unknown-tool fallback;
+//! * the controlled host APIs (`ride-std::core::ext-state`, `ext-config`,
+//!   `agent-ops`) — what optional bundles ask the workspace over the bus.
 
 pub mod channel_dispatch;
 pub mod ext_host;

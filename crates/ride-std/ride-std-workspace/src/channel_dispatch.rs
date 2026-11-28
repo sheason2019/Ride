@@ -1,6 +1,6 @@
-//! One network `handle(channel, ctx)` fans out to the slice `core_*` functions.
-//! The request/response JSON shapes are the WIT `*Context` records, kept as
-//! pure data types in `context.wit`.
+//! One network `handle(channel, ctx)` fans out to this module's slice channels.
+//! Each takes the bare JSON under `frame` and, if it answers, writes its reply
+//! under `response`.
 //!
 //! One path reaches `dispatch`: the `ride-network-guest::handle` export, which
 //! every slice frame arrives on — a caller's `emit` on the slice's channel, or
@@ -13,7 +13,7 @@
 
 use crate::ride::kernel::ride_network_host::Context;
 
-/// Read the `frame`, route to the matching `core_*`, and write `response`.
+/// Read the `frame`, route to the matching handler, and write `response`.
 /// Called from the single `ride-network-guest::handle` export. `handle` and
 /// every `core_*` are async, so we `await` directly — never `block_on`
 /// (nesting an executor inside an async context is the coop-budget freeze we
@@ -28,12 +28,18 @@ pub async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String> {
             crate::onion::tool_output(request.as_slice()).await;
             return Ok(());
         }
-        // The provider's stream packets, routed by stream id into the turn
-        // loop that opened them. The loop itself now lives here, in process.
-        "ride-std::workspace::provider-delta" => {
-            crate::workspace::agent::ai::provider_delta(request.as_slice()).await;
+        // One step of a run the agent module reported on the sink it was
+        // handed, routed by run id into the fold writing that agent's
+        // document. A callback writes no response.
+        "ride-std::workspace::agent-event" => {
+            crate::onion::agent_event(request.as_slice()).await;
             return Ok(());
         }
+        // The agent module's image work: resolve the images a tool result
+        // carries with the files and the vision this workspace knows.
+        "ride-std::core::tool-result" => crate::onion::tool_result(request.as_slice())
+            .await
+            .map(Some),
         // Controlled host APIs for optional bundles. The core stays the only
         // holder of the document and the config file; a bundle asks, it does
         // not reach in.
@@ -43,6 +49,13 @@ pub async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String> {
         "ride-std::core::ext-state" => crate::ext_host::ext_state(request).await.map(Some),
         "ride-std::core::ext-config" => crate::ext_host::ext_config(request).await.map(Some),
         "ride-std::core::agent-ops" => crate::ext_host::agent_ops(request).await.map(Some),
+        // The turn loop's tool call. The workspace is the last listener on
+        // this channel, so it walks the chain itself and writes its own
+        // response; it is not a frame-in/response-out slice like the rest.
+        "ride-std::ext::tool-execute" => {
+            crate::onion::tool_execute(ctx).await?;
+            return Ok(());
+        }
         other => return Err(format!("no slice channel `{other}`")),
     };
     match outcome {

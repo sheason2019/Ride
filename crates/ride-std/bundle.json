@@ -31,10 +31,12 @@
         "link-gone",
         "link-error",
         "ride-std::workspace::tool-output",
-        "ride-std::workspace::provider-delta",
+        "ride-std::workspace::agent-event",
+        "ride-std::core::tool-result",
         "ride-std::core::ext-state",
         "ride-std::core::ext-config",
-        "ride-std::core::agent-ops"
+        "ride-std::core::agent-ops",
+        "ride-std::ext::tool-execute"
       ]
     },
     {
@@ -75,6 +77,25 @@
         "ride-std::provider::stream",
         "ride-std::provider::cancel",
         "ride-std::ext::provider-request"
+      ]
+    },
+    {
+      "name": "ride-std-agent",
+      "target": "kernel",
+      "wasm": "ride_std_agent.wasm",
+      "phase": "core",
+      "emits": [
+        "ride:kernel/ride-network-host@0.1.0"
+      ],
+      "accepts": [
+        "ride:kernel/ride-network-guest@0.1.0",
+        "ride:kernel/ride-module-guest@0.1.0"
+      ],
+      "listens": [
+        "ride-std::agent::run",
+        "ride-std::agent::compact",
+        "ride-std::agent::cancel",
+        "ride-std::agent::provider-delta"
       ]
     }
   ],

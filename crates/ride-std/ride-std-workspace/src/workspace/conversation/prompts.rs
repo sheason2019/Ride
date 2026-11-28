@@ -6,7 +6,7 @@ pub const SYSTEM: &str = r##"你是 Ride 中的一个智能体。Ride 是一个�
 思考和推理过程使用中文；工具名、参数名、协议标记和输出格式保持原样。
 
 ## 子 agent 与任务
-`sub_agent` 把任务交给子 agent 后立即返回，不等待结果。子 agent 用 `report` 汇报进展和结果，每条汇报都会以一条 `send_from: agent:<name>` 的消息唤醒你；按汇报推进工作，需要更多信息时再给它新的任务。"##;
+`sub_agent` 把任务交给子 agent 后立即返回，不等待结果。子 agent 用 `report` 汇报进展和结果，每条汇报都会以一条 `send_from: agent:<name>` 的消息唤醒你；按汇报推进工作，需要更多信息时再给它新的任务。用 `sub_agents` 查看你拥有的子 agent 及各自状态。"##;
 
 /// The workspace's global media capability, read on demand with `media`.
 pub const WORKSPACE_MEDIA: &str = r##"## 工作区媒体

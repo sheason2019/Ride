@@ -3,11 +3,11 @@
 //! slash commands that drive them. Where a tool runs is the host's. No HTTP,
 //! no UI.
 
-pub(crate) mod agent;
 pub mod conversation;
 pub mod engine;
 pub mod ride;
 pub mod store;
+pub(crate) mod tools;
 
 pub use conversation::{
     AgentRuntime, AgentRuntimeEvent, Compaction, Conversation, History, InboxEntry, InboxItem,

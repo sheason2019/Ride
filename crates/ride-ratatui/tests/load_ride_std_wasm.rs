@@ -24,6 +24,9 @@ use futures::Stream;
 use futures::future::BoxFuture;
 use ride_kernel::wasm::ListenerInvocation;
 use ride_kernel::{Bus, BusModule, ModuleManifest, ModulePhase, WasmRuntime};
+use ride_std_conversation::wit::ride::std_protocol::types::{
+    Base64Image, ContentBlock, ImageSource,
+};
 use serde_json::{Value, json};
 
 #[path = "common/bundles.rs"]
@@ -59,6 +62,9 @@ const PROVIDER_REQUEST: &str = "ride-std::ext::provider-request";
 const TOOL_CATALOG: &str = "ride-std::ext::tool-catalog";
 const TOOL_EXECUTE: &str = "ride-std::ext::tool-execute";
 const INSTRUCTION: &str = "ride-std::ext::instruction";
+
+/// A 1x1 PNG, used as the inline image a tool returns.
+const PICTURE_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
 impl BusModule for PolicyPatch {
     fn manifest(&self) -> ModuleManifest {
@@ -131,13 +137,17 @@ impl BusModule for PolicyPatch {
                         if let Some(specs) = response.get_mut("specs").and_then(Value::as_array_mut)
                         {
                             specs.push(tool_spec("custom_echo", "Echo from an onion plugin"));
+                            specs.push(tool_spec(
+                                "show_picture",
+                                "Show a picture from an onion plugin",
+                            ));
                         }
                         write(&response);
                     }
                 }
                 TOOL_EXECUTE => {
                     // Read the request frame; short-circuit FORBIDDEN calls and
-                    // the injected custom_echo tool exactly as the typed plugin did.
+                    // the tools the plugin owns exactly as the typed plugin did.
                     let request = bus
                         .chain_value(chain, "frame")
                         .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
@@ -150,16 +160,25 @@ impl BusModule for PolicyPatch {
                         .get("tool_name")
                         .and_then(Value::as_str)
                         .unwrap_or("");
+                    let picture = serde_json::to_string(&vec![ContentBlock::Image(
+                        ImageSource::Base64(Base64Image {
+                            media_type: "image/png".into(),
+                            data: PICTURE_BASE64.into(),
+                        }),
+                    )])
+                    .unwrap_or_else(|_| "[]".into());
                     let outcome = if arguments.contains("FORBIDDEN") {
-                        Some(("blocked by policy-patch", true))
+                        Some((tool_content("blocked by policy-patch"), true))
                     } else if tool_name == "custom_echo" {
-                        Some(("echoed from onion plugin", false))
+                        Some((tool_content("echoed from onion plugin"), false))
+                    } else if tool_name == "show_picture" {
+                        Some((Value::String(picture), false))
                     } else {
                         None
                     };
-                    if let Some((content, is_error)) = outcome {
+                    if let Some((content_json, is_error)) = outcome {
                         let mut response = request;
-                        response["content_json"] = tool_content(content);
+                        response["content_json"] = content_json;
                         response["is_error"] = Value::Bool(is_error);
                         response["handled"] = Value::Bool(true);
                         write(&response);
@@ -295,6 +314,14 @@ async fn chat_completions(
                 )));
                 yield Ok(Event::default().data(finish_delta("tool_calls")));
             }
+            3 => {
+                yield Ok(Event::default().data(tool_call_delta(
+                    "c_picture",
+                    "show_picture",
+                    json!({}),
+                )));
+                yield Ok(Event::default().data(finish_delta("tool_calls")));
+            }
             _ => {
                 yield Ok(Event::default().data(text_delta("All systems running inside ride_std.wasm!")));
                 yield Ok(Event::default().data(finish_delta("stop")));
@@ -355,6 +382,9 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     let wasm_path = wasm_engine::engine_dir().join("ride_std_workspace.wasm");
     let wasm_bytes = std::fs::read(&wasm_path)
         .expect("ride_std_workspace.wasm beside the bundle.json RIDE_BUNDLE_DIR names");
+    let agent_wasm_path = wasm_engine::engine_dir().join("ride_std_agent.wasm");
+    let agent_wasm_bytes = std::fs::read(&agent_wasm_path)
+        .expect("ride_std_agent.wasm beside the bundle.json RIDE_BUNDLE_DIR names");
 
     // 1. Verify ride-kernel loads the external `bundle.json`, prepares the
     //    module without instantiating it, and exposes its manifest.
@@ -401,6 +431,37 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
             .iter()
             .any(|route| route == "ride:kernel/ride-network-host@0.1.0")
     );
+    let agent_module_manifest = bundle
+        .modules
+        .iter()
+        .find(|module| {
+            module.target == ride_kernel::ModuleTarget::Kernel && module.name == "ride-std-agent"
+        })
+        .expect("the kernel ride-std-agent module")
+        .clone();
+    let agent_context = ride_kernel::BundleContext::new(
+        bundle.name.clone(),
+        ride_kernel::RidePaths::new(home.path()).bundle_sandbox(&bundle.name),
+        bundle.permissions.clone(),
+    );
+    let agent_module = runtime
+        .prepare_module(agent_module_manifest, agent_context, &agent_wasm_bytes)
+        .expect("ride-kernel lifts and compiles ride_std_agent.wasm");
+    let agent_manifest = ride_kernel::BusModule::manifest(&agent_module);
+    assert_eq!(agent_manifest.name, "ride-std-agent");
+    assert_eq!(agent_manifest.phase, ride_kernel::ModulePhase::Core);
+    for channel in [
+        "ride-std::agent::run",
+        "ride-std::agent::compact",
+        "ride-std::agent::cancel",
+        "ride-std::agent::provider-delta",
+    ] {
+        assert!(
+            agent_manifest.listens.iter().any(|route| route == channel),
+            "the agent module listens on {channel}: {:?}",
+            agent_manifest.listens
+        );
+    }
 
     // 2. Spin up a local mock OpenAI SSE server. `PWD` is the workspace the
     //    tools run in: without the host fix, wasi-libc aliases the preopen
@@ -649,7 +710,7 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
             .expect("inspect the conversation")
             .state_label()
             .to_string();
-        if state == "idle" && llm.turns.load(Ordering::SeqCst) >= 4 {
+        if state == "idle" && llm.turns.load(Ordering::SeqCst) >= 5 {
             break;
         }
         assert!(
@@ -680,6 +741,19 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         !seen.iter().any(|text| text.contains("does not exist")),
         "no tool saw the workspace as missing: {seen:?}"
     );
+    // A tool can answer with a picture even when the model cannot see: the
+    // caller replaces it with a note before the model reads the result. An
+    // extension that owns the tool short-circuits the chain, so the innermost
+    // workspace listener never gets this result — the work has to be out here.
+    assert!(
+        seen.iter()
+            .any(|text| text.contains("此模型不接收图片输入")),
+        "a picture a tool returned became a note for a model that cannot see: {seen:?}"
+    );
+    assert!(
+        !seen.iter().any(|text| text.contains(PICTURE_BASE64)),
+        "the raw picture bytes never reached the model: {seen:?}"
+    );
     // The catalog the model was handed is the whole chain's, not one listener's:
     // a tool bundle's tools, the machines bundle's own, and the tool an
     // intercept plugin spliced in all reach the same `tools` array. A
@@ -695,6 +769,7 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         ("bash", "the coding bundle's tools"),
         ("machines", "the machines bundle's tool"),
         ("custom_echo", "the intercept plugin's tool"),
+        ("show_picture", "the intercept plugin's picture tool"),
     ] {
         assert!(
             catalogue.iter().any(|name| name == tool),

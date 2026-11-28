@@ -234,6 +234,108 @@ interface provider {
     }
 }
 
+/// Frames between the workspace and the turn loop (`ride-std-agent`). The loop
+/// holds no document, no file and no clock: the workspace renders a turn's
+/// prompts, the loop runs them and reports each step on the sink it was
+/// handed, and the workspace folds those steps into the document.
+interface agent {
+    use types.{content-block, effort, model-config, prompt, prompt-delta, provider-config, tool-call, tool-result, tool-spec, usage};
+
+    /// How a summary is asked for when the run's window overflows.
+    record agent-compaction-config {
+        instructions: string,
+        context-window: option<u32>,
+        effort: option<effort>,
+    }
+
+    /// One rendered turn, for the loop to run to its end.
+    record agent-run-request {
+        run-id: string,
+        agent-id: string,
+        provider: provider-config,
+        model: model-config,
+        messages: list<prompt>,
+        tools: list<tool-spec>,
+        compaction: agent-compaction-config,
+        vision: bool,
+        subagent: bool,
+        /// Where the run's `agent-event-frame`s go, each marked `callback`.
+        sink-channel: string,
+        tool-output-sink: option<string>,
+    }
+
+    /// How a run ended. `detached` leaves the document saying it is still
+    /// answering, so a restart resumes the run.
+    variant agent-run-outcome {
+        completed(usage),
+        cancelled,
+        detached,
+        failed(string),
+    }
+
+    /// Stop the run `run-id`.
+    record agent-cancel-request {
+        run-id: string,
+    }
+
+    /// A compaction the workspace asks for over prompts it rendered.
+    record agent-compact-request {
+        /// The run asking for the fold: the key a stop names.
+        run-id: string,
+        agent-id: string,
+        provider: provider-config,
+        model: model-config,
+        prompts: list<prompt>,
+        /// Fold everything, keeping no tail.
+        whole: bool,
+        /// Whether tool results wait for a reply: the tail keeps their whole
+        /// round even when it outgrows the budget.
+        answer-due: bool,
+        tools: list<tool-spec>,
+        instructions: string,
+        context-window: option<u32>,
+    }
+
+    /// A summary, what it cost, and the first non-system message kept after
+    /// it (`none`: nothing was kept).
+    record agent-fold {
+        summary: list<content-block>,
+        usage: usage,
+        kept-from: option<u32>,
+    }
+
+    variant agent-compact-outcome {
+        compacted(agent-fold),
+        cancelled,
+        detached,
+        failed(string),
+    }
+
+    /// An answer the provider finished, and what this round spent.
+    record agent-answer {
+        content: list<content-block>,
+        usage: usage,
+    }
+
+    /// One step of a run, in the order the loop took it. No step carries a
+    /// time: the fold stamps the moment it writes.
+    variant agent-event {
+        assistant-start,
+        deltas(list<prompt-delta>),
+        thinking-started,
+        thinking-ended,
+        assistant-done(agent-answer),
+        tool-start(tool-call),
+        tool-done(tool-result),
+        compacted(agent-fold),
+    }
+
+    record agent-event-frame {
+        run-id: string,
+        event: agent-event,
+    }
+}
+
 /// Frames between the workspace/client and the optional extension modules.
 interface ext {
     use types.{content-block, prompt, tool-display-meta, tool-output-delta, tool-spec};
@@ -356,26 +458,9 @@ interface ext {
         value-json: option<string>,
     }
 
-    record create-sub-agent-op {
-        parent-id: string,
-        name: option<string>,
-        model: option<string>,
-    }
-
     record read-history-page-op {
         agent-id: string,
         before: option<string>,
-        limit: u32,
-    }
-
-    record read-record-op {
-        agent-id: string,
-        id: string,
-    }
-
-    record search-history-op {
-        agent-id: string,
-        query: string,
         limit: u32,
     }
 
@@ -405,11 +490,7 @@ interface ext {
     }
 
     variant agent-ops-request {
-        create-sub-agent(create-sub-agent-op),
-        list-descendants(string),
         read-history-page(read-history-page-op),
-        read-record(read-record-op),
-        search-history(search-history-op),
         post-to-agent(post-to-agent-op),
         watch-sub-agent-finish(watch-sub-agent-op),
         media-root(string),

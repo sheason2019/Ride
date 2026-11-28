@@ -30,9 +30,6 @@ use ride_ratatui::engine::view::AgentView;
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
-#[path = "common/bundles.rs"]
-mod bundles;
-
 /// How long each wait in the test may take before it is called stuck.
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -146,7 +143,6 @@ async fn an_interrupted_agent_leaves_its_sub_agents_running() {
 
     // The daemon: a workspace of its own whose only model is the stub.
     let home = tempfile::tempdir().unwrap();
-    bundles::install_bundles(home.path(), &["ride-mod-subagents"]);
     let daemon = Daemon::new(DaemonConfig {
         home: home.path().to_path_buf(),
         config: Some(json!({

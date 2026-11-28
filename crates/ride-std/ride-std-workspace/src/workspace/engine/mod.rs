@@ -1,6 +1,6 @@
 //! The agent engine's contracts, as the workspace spells them. The shared
 //! row vocabulary used to stay in the shared core; the types this crate owns
-//! live here with the loop that runs them.
+//! live here, apart from the loop that runs them.
 
 use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;

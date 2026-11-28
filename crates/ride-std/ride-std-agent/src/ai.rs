@@ -5,7 +5,7 @@
 //! registers a local reader under the stream id, and hands the caller a
 //! channel-fed stream. The packets travel the other way: the provider
 //! module pushes `ProviderStreamEvent` envelopes onto
-//! `ride-std::workspace::provider-delta`, the listener here routes them into
+//! `ride-std::agent::provider-delta`, the listener here routes them into
 //! the reader by stream id, and the loop folds deltas exactly as it did when
 //! the HTTP was in this crate. Dropping the stream cancels the turn: the guard
 //! spawns a fire-and-forget `ride-std::provider::cancel`.
@@ -35,7 +35,7 @@ const STREAM_CHANNEL: &str = "ride-std::provider::stream";
 /// Give one back: the drop of a stream is the cancel of a turn.
 const CANCEL_CHANNEL: &str = "ride-std::provider::cancel";
 /// Where a stream's packets come back: this module's own listener.
-const DELTA_CHANNEL: &str = "ride-std::workspace::provider-delta";
+const DELTA_CHANNEL: &str = "ride-std::agent::provider-delta";
 
 /// The frame keys, the host's own, spelled once here.
 const FRAME: &str = "frame";
@@ -89,7 +89,7 @@ impl AiProvider {
         tools: &[ToolSpec],
         disable_tools: bool,
     ) -> BoxStream<'static, Result<PromptDelta, Box<dyn Error + Send + Sync>>> {
-        let stream_id = Uuid::now_v7().to_string();
+        let stream_id = Uuid::new_v4().to_string();
         let (tx, mut rx) = unbounded_channel();
         let done = Arc::new(AtomicBool::new(false));
         STREAMS
@@ -221,7 +221,7 @@ impl Drop for CancelOnDrop {
     }
 }
 
-/// The listener half, behind the `ride-std::workspace::provider-delta` channel:
+/// The listener half, behind the `ride-std::agent::provider-delta` channel:
 /// route one event envelope into the reader its stream id names. A `done`
 /// event ends the stream after its last delta; a failure ends it with the
 /// error.
