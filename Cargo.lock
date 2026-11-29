@@ -3807,42 +3807,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ride-mod-coding"
-version = "0.1.0"
-dependencies = [
- "async-stream",
- "base64",
- "futures",
- "glob",
- "image",
- "jsonschema",
- "regex",
- "schemars",
- "serde",
- "serde_json",
- "thiserror 2.0.18",
- "walkdir",
- "wit-bindgen 0.63.0",
-]
-
-[[package]]
-name = "ride-mod-machines"
-version = "0.1.0"
-dependencies = [
- "async-stream",
- "chrono",
- "form_urlencoded",
- "futures",
- "schemars",
- "serde",
- "serde_json",
- "thiserror 2.0.18",
- "tokio",
- "uuid",
- "wit-bindgen 0.63.0",
-]
-
-[[package]]
 name = "ride-mod-media"
 version = "0.1.0"
 dependencies = [
@@ -3957,6 +3921,27 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "uuid",
+ "wit-bindgen 0.63.0",
+]
+
+[[package]]
+name = "ride-std-dispatch"
+version = "0.1.0"
+dependencies = [
+ "async-stream",
+ "base64",
+ "chrono",
+ "futures",
+ "glob",
+ "image",
+ "jsonschema",
+ "regex",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "tokio",
+ "walkdir",
  "wit-bindgen 0.63.0",
 ]
 

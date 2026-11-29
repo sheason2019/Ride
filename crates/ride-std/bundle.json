@@ -5,6 +5,7 @@
   "permissions": {
     "dangerous": [
       "host_fs",
+      "host_exec",
       "host_env",
       "host_net"
     ]
@@ -96,6 +97,50 @@
         "ride-std::provider::stream",
         "ride-std::provider::cancel",
         "ride-std::ext::provider-request"
+      ]
+    },
+    {
+      "name": "ride-std-dispatch-server",
+      "target": "kernel",
+      "wasm": "ride_std_dispatch.wasm",
+      "phase": "extension",
+      "emits": [
+        "ride:kernel/sys@0.1.0",
+        "ride:kernel/process@0.1.0",
+        "ride:kernel/ride-network-host@0.1.0"
+      ],
+      "accepts": [
+        "ride:kernel/ride-network-guest@0.1.0",
+        "ride:kernel/ride-module-guest@0.1.0"
+      ],
+      "listens": [
+        "ride-std::ext::tool-catalog",
+        "ride-std::ext::tool-execute",
+        "ride-std::ext::compaction-facts",
+        "ride-std::ext::instruction",
+        "ride-std::ext::http",
+        "ride-kernel::machine::join",
+        "ride-kernel::machine::leave",
+        "dispatch"
+      ]
+    },
+    {
+      "name": "ride-std-dispatch-client",
+      "target": "client",
+      "wasm": "ride_std_dispatch.wasm",
+      "phase": "extension",
+      "emits": [
+        "ride:kernel/sys@0.1.0",
+        "ride:kernel/process@0.1.0",
+        "ride:kernel/ride-network-host@0.1.0"
+      ],
+      "accepts": [
+        "ride:kernel/ride-network-guest@0.1.0",
+        "ride:kernel/ride-module-guest@0.1.0"
+      ],
+      "listens": [
+        "ride-std::ext::prompt-extra",
+        "dispatch"
       ]
     },
     {

@@ -27,9 +27,6 @@ use ride_ratatui::engine::DaemonClient;
 use ride_ratatui::engine::view::AgentView;
 use serde_json::{Value, json};
 
-#[path = "common/bundles.rs"]
-mod bundles;
-
 mod common;
 
 /// How long each wait in the test may take before it is called stuck.
@@ -211,7 +208,6 @@ fn result_of(records: &Value, tool_use_id: &str) -> Option<(String, bool)> {
 #[tokio::test]
 async fn a_call_that_is_still_running_prints_into_the_document() {
     let home = tempfile::tempdir().unwrap();
-    bundles::install_bundles(home.path(), &["ride-mod-machines", "ride-mod-coding"]);
     let stub = Stub {
         replies: Arc::new(AtomicUsize::new(0)),
     };

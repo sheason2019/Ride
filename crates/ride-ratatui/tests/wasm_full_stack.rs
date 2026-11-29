@@ -19,9 +19,6 @@ use ride_kernel::{Daemon, DaemonConfig};
 use ride_ratatui::engine::DaemonClient;
 use serde_json::{Value, json};
 
-#[path = "common/bundles.rs"]
-mod bundles;
-
 mod common;
 
 #[derive(Clone)]
@@ -146,7 +143,6 @@ async fn snapshot(home: &std::path::Path, url: &str, agent_id: &str) -> Value {
 #[tokio::test]
 async fn ride_std_wasm_runs_full_workspace_ai_agent_and_tools_on_ride_kernel() {
     let home = tempfile::tempdir().unwrap();
-    bundles::install_bundles(home.path(), &["ride-mod-machines", "ride-mod-coding"]);
     let target_file = home.path().join("wasm_output.txt");
     let provider_state = ScriptedProvider {
         turns: Arc::new(AtomicUsize::new(0)),

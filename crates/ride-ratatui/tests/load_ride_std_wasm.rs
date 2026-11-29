@@ -29,9 +29,6 @@ use ride_std_conversation::wit::ride::std_provider::types::{
 };
 use serde_json::{Value, json};
 
-#[path = "common/bundles.rs"]
-mod bundles;
-
 #[derive(Clone)]
 struct MockLlm {
     turns: Arc<AtomicUsize>,
@@ -379,7 +376,6 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     // 1. Verify ride-kernel loads the external `bundle.json`, prepares the
     //    module without instantiating it, and exposes its manifest.
     let home = tempfile::tempdir().unwrap();
-    bundles::install_bundles(home.path(), &["ride-mod-machines", "ride-mod-coding"]);
     let bundle_path = wasm_engine::engine_dir().join("bundle.json");
     let bundle = ride_kernel::BundleManifest::parse(
         &std::fs::read_to_string(&bundle_path).expect("bundle.json beside the built wasm"),

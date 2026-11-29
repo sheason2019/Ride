@@ -22,10 +22,10 @@
 | 5 | 漂移的 `wit/deps/*.wit` 拷贝 | pre-commit 内对每个拷贝 `cmp` 它的唯一源 | 列出漂移的拷贝与源，拒 commit |
 | 6 | Dart 的 lint | `flutter analyze --fatal-infos --fatal-warnings` | 打印诊断，拒 commit |
 
-第 2 道覆盖的是**十个** wasm crate，不是一个：`ride-std-agent`、
-`ride-std-instructions`、`ride-std-provider`、`ride-mod-machines`、`ride-std-workspace`、
-`ride-std-client`、`ride-mod-persona`、`ride-mod-sources`、`ride-mod-media`、`ride-mod-coding`。
-前五个是 `crates/ride-std/bundle.json` 声明的模块；`ride-mod-*` 是可选 bundle。
+第 2 道覆盖的是**九个** wasm crate，不是一个：`ride-std-agent`、
+`ride-std-instructions`、`ride-std-provider`、`ride-std-workspace`、`ride-std-client`、
+`ride-std-dispatch`、`ride-mod-persona`、`ride-mod-sources`、`ride-mod-media`。
+前六个 crate 由 `crates/ride-std/bundle.json` 声明为七个模块（派发的 server 与 client 是两个独立模块，共用一个 wasm）；`ride-mod-*` 是可选 bundle。
 它们都被 `default-members` 排除（只对 wasm32-wasip2 编译），所以 workspace 级的
 `cargo clippy` 看不到它们。
 
@@ -73,7 +73,7 @@
 ## 重复代码扫描覆盖哪些目录（第 3 道）
 
 `crates/ride-kernel/src`、`crates/ride-std/ride-std-conversation/src`、
-十个 wasm crate 的 `src`，加上 `crates/ride-ratatui/src`、`crates/ride-cli/src`、
+九个 wasm crate 的 `src`，加上 `crates/ride-ratatui/src`、`crates/ride-cli/src`、
 `crates/ride-flutter/{lib,rust/src}`。
 `ride-std-core` 已删除，不再扫描。
 
@@ -328,17 +328,16 @@ Dart 没有与 Rust `too_many_lines` 对等的成熟 lint（`cyclomatic_complexi
     `single_match`、`empty_line_after_doc_comments`、`format_in_format_args`、
     `items_after_test_module`。
 
-剩余 **14 处 `#[allow]`**（不含三个测试夹具的 `#![allow(warnings)]`，那是夹具
+剩余 **11 处 `#[allow]`**（不含三个测试夹具的 `#![allow(warnings)]`，那是夹具
 自己的最小模块，不参与本仓库的 lint 纪律），全部带 `reason`（由
 `allow_attributes_without_reason` 强制），全部是**判定为不该用代码改掉的**：
 
 | 位置 | lint | reason 大意 |
 |---|---|---|
-| `ride-std-client/src/platform/rt.rs` | `result_unit_err` | 超时的唯一失败形态就是超时，`()` 已说清 |
-| `ride-mod-machines/src/rt.rs` | `result_unit_err` | 同上（每个模块自带一份 `rt`，是刻意的：模块不共享平台层） |
-| `ride-std-workspace/src/platform/rt.rs` | `result_unit_err` | 同上 |
+| `ride-std-agent/src/runner.rs` | `too_many_lines` | 一轮对话的推进就是一个顺序过程，拆开反而要传十几个局部状态 |
+| `ride-std-conversation/src/engine.rs`（`Busy`） | `dead_code` | 每个变体都携带、暂未用到的字段 |
 | ~~`ride-std-core/src/engine.rs`（`Busy`）~~ | ~~`dead_code`~~ | 随 crate 删除，此豁免已不存在 |
-| `ride-std-workspace/src/workspace/conversation/mod.rs`（`open`） | `too_many_arguments` | 打开一个 runtime 需要的就是这些，收成 struct 只是给同样这些字段起名字 |
+| `ride-std-workspace/src/workspace/conversation/drive.rs`（×2） | `too_many_arguments` | 推进一轮需要的上下文就是这些，收成 struct 只是给同样这些字段起名字 |
 | `ride-ratatui/src/bus.rs`（×2） | `large_enum_variant` | 事件每次只移动一次、随即丢弃，装箱无收益 |
 | `ride-ratatui/src/app.rs`（`Wake`） | `large_enum_variant` | 同上，Wake 是栈上 token |
 | `ride-ratatui/src/app.rs`（`run_terminal`） | `too_many_lines` | **DEBT**：一个循环串八个唤醒源 |
@@ -445,9 +444,9 @@ sh .githooks/pre-commit
 
 # 单独跑某一道
 cargo clippy --tests -- -D warnings
-for c in ride-std-agent ride-std-instructions ride-std-provider ride-mod-machines \
-         ride-std-workspace ride-std-client ride-mod-persona \
-         ride-mod-sources ride-mod-media ride-mod-coding; do
+for c in ride-std-agent ride-std-instructions ride-std-provider ride-std-workspace \
+         ride-std-dispatch ride-std-client ride-mod-persona \
+         ride-mod-sources ride-mod-media; do
   cargo clippy -p "$c" --target wasm32-wasip2 --tests -- -D warnings
 done
 jscpd --min-tokens 100 --format rust,dart --baseline .jscpd-baseline.json \
@@ -464,11 +463,11 @@ cargo fmt
 
 `ride-kernel` 没有 `build.rs`（仓库里哪个 crate 都没有），运行时零内嵌 wasm：它从 `<home>/bundles/<name>/code/`
 扫描并挂载已启用的 bundle，所以 `cargo check -p ride-kernel --tests` 不依赖任何 wasm
-产物。构建10 个 wasm 供集成测试或磁盘安装：
+产物。构建 9 个 wasm 供集成测试或磁盘安装：
 
 ```sh
 cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
-    -p ride-mod-machines -p ride-std-workspace -p ride-std-client --target wasm32-wasip2
+    -p ride-std-workspace -p ride-std-client -p ride-std-dispatch --target wasm32-wasip2
 cp crates/ride-std/bundle.json target/wasm32-wasip2/release/
 export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
 ```

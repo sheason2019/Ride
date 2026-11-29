@@ -115,7 +115,7 @@ fn collect_call(
     if call.name == "sub_agent" || call.name == "report" {
         *delegations += 1;
     }
-    // File facts come from `ride-mod-coding` through EXT_COMPACTION_FACTS.
+    // File facts come from `ride-std-dispatch` through EXT_COMPACTION_FACTS.
 }
 
 /// Deduplicate keeping the newest occurrence, then keep the newest `max`.

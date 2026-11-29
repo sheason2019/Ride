@@ -75,7 +75,7 @@ async fn live_doc(home: &Path, url: &str, agent_id: &str) -> Option<loro::LoroDo
     ];
     let doc = loro::LoroDoc::new();
     tokio::time::timeout(Duration::from_secs(5), async {
-        let (mut frames, outbound) = ClientSocket::new()
+        let (mut frames, outbound, _) = ClientSocket::new()
             .connect_ws(&ws_url, &headers)
             .await
             .ok()?;

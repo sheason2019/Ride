@@ -19,9 +19,6 @@ use ride_kernel::{Daemon, DaemonConfig};
 use ride_ratatui::engine::DaemonClient;
 use serde_json::{Value, json};
 
-#[path = "common/bundles.rs"]
-mod bundles;
-
 #[derive(Clone)]
 struct ScriptedProvider {
     turns: Arc<AtomicUsize>,
@@ -132,7 +129,6 @@ fn finish(reason: &str) -> String {
 #[tokio::test]
 async fn privileged_bundle_reads_host_cwd_even_when_pwd_matches() {
     let home = tempfile::tempdir().unwrap();
-    bundles::install_bundles(home.path(), &["ride-mod-machines", "ride-mod-coding"]);
     let cwd = std::env::current_dir().expect("the test has a working directory");
     // The host exports the same directory the client runs in: the old bug.
     // SAFETY: this test binary holds one test, and the variable is set before

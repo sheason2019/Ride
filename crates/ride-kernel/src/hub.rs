@@ -7,6 +7,11 @@
 //! registration that is still the newest may take itself off the table — so a
 //! redial can never have its cleanup undone by the corpse of the link it
 //! replaced, and a handshake that never completed leaves no entry behind.
+//!
+//! A link may also declare a machine ([`MachineIdentity`], in the
+//! `x-ride-machine` header); the hub keeps what it declared and announces its
+//! arrival and departure as the built-in events `ride-kernel::machine::join`
+//! and `ride-kernel::machine::leave`.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -37,8 +42,62 @@ pub const PING_EVERY: Duration = Duration::from_secs(10);
 pub const QUIET_AFTER: Duration = Duration::from_secs(30);
 
 /// The header a client names itself with on the dial, and what a daemon keys
-/// its links by.
-const CONNECT_UID_HEADER: &str = "x-ride-connect-uid";
+/// its links by — and the header a daemon answers the dial with, naming
+/// itself, so the client keys its one link the same way.
+pub(crate) const CONNECT_UID_HEADER: &str = "x-ride-connect-uid";
+/// The header a dialing kernel declares its machine in, so the daemon's hub
+/// can announce `ride-kernel::machine::join` with more than a name. Optional:
+/// a link that declares none is a client, not a machine.
+const MACHINE_HEADER: &str = "x-ride-machine";
+
+/// What a machine says of itself where one of its links opens: the same host
+/// facts its own `sys::env` gives its guests, read by the dialer and carried
+/// to the daemon. Form-encoded on the wire — a header value is ASCII, and a
+/// cwd need not be.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MachineIdentity {
+    pub machine_code: String,
+    pub cwd: String,
+    pub os: String,
+    pub arch: String,
+}
+
+impl MachineIdentity {
+    /// This host, as its own kernel knows it.
+    pub fn local() -> Self {
+        Self {
+            machine_code: crate::host::host_machine_code(),
+            cwd: std::env::current_dir()
+                .map(|dir| dir.display().to_string())
+                .unwrap_or_default(),
+            os: std::env::consts::OS.into(),
+            arch: std::env::consts::ARCH.into(),
+        }
+    }
+
+    /// The identity as the dial's header carries it.
+    pub fn header(&self) -> String {
+        url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("machine", &self.machine_code)
+            .append_pair("cwd", &self.cwd)
+            .append_pair("os", &self.os)
+            .append_pair("arch", &self.arch)
+            .finish()
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let mut fields = HashMap::new();
+        for (key, value) in url::form_urlencoded::parse(text.as_bytes()) {
+            fields.insert(key.into_owned(), value.into_owned());
+        }
+        Some(Self {
+            machine_code: fields.remove("machine")?,
+            cwd: fields.remove("cwd")?,
+            os: fields.remove("os")?,
+            arch: fields.remove("arch")?,
+        })
+    }
+}
 
 #[derive(Clone)]
 pub struct ConnectionHub {
@@ -55,6 +114,8 @@ pub struct ConnectionHub {
 struct LinkEntry {
     conn_id: u64,
     egress: mpsc::Sender<String>,
+    /// What the peer declared itself to be on the dial, when it did.
+    identity: Option<MachineIdentity>,
     /// Firing it ends the link at once: a newer registration for the same
     /// peer taking its place, or a slow link being evicted so its peer
     /// redials instead of lingering half-alive.
@@ -211,6 +272,7 @@ impl ConnectionHub {
     pub(crate) fn register(
         &self,
         uid: &str,
+        identity: Option<MachineIdentity>,
         egress: mpsc::Sender<String>,
         cancel: Option<tokio::sync::oneshot::Sender<()>>,
     ) -> u64 {
@@ -220,6 +282,7 @@ impl ConnectionHub {
             let entry = LinkEntry {
                 conn_id: state.next_conn_id,
                 egress,
+                identity,
                 cancel,
             };
             let superseded = state
@@ -236,18 +299,16 @@ impl ConnectionHub {
         conn_id
     }
 
-    /// Take this generation of `uid`'s link off the table. A generation that
-    /// a newer registration replaced has nothing to take: the answer is
-    /// `false`, and a caller that announces a goodbye only on `true` stays
-    /// quiet about a link the peer has already superseded.
-    pub(crate) fn unregister(&self, uid: &str, conn_id: u64) -> bool {
+    /// Take this generation of `uid`'s link off the table, handing back what it
+    /// declared itself to be. A generation that a newer registration replaced
+    /// has nothing to take: the answer is `None`, and a caller that announces
+    /// a goodbye only on `Some` stays quiet about a link the peer has already
+    /// superseded.
+    fn unregister(&self, uid: &str, conn_id: u64) -> Option<LinkEntry> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         match state.links.get(uid) {
-            Some(entry) if entry.conn_id == conn_id => {
-                state.links.remove(uid);
-                true
-            }
-            _ => false,
+            Some(entry) if entry.conn_id == conn_id => state.links.remove(uid),
+            _ => None,
         }
     }
 
@@ -324,7 +385,13 @@ impl ConnectionHub {
             url.to_string()
         };
         let url = url.as_str();
-        let mut headers = vec![(CONNECT_UID_HEADER.to_string(), self.uid.clone())];
+        let mut headers = vec![
+            (CONNECT_UID_HEADER.to_string(), self.uid.clone()),
+            (
+                MACHINE_HEADER.to_string(),
+                MachineIdentity::local().header(),
+            ),
+        ];
         Self::authorize(&self.auth, &mut headers)?;
         // A released claim means the daemon that held this port is gone; its
         // socket may still linger, so raise the successor before dialing it.
@@ -353,19 +420,24 @@ impl ConnectionHub {
                 }
             }
         };
-        let (mut inbound, egress) = dial.map_err(|(status, msg)| match status {
+        let (mut inbound, egress, remote) = dial.map_err(|(status, msg)| match status {
             Some(code) => KernelError::Http {
                 status: code,
                 message: msg.to_string(),
             },
             None => KernelError::internal(msg),
         })?;
+        // The link is keyed by the uid the daemon answered with, the way the
+        // daemon keys this client's link, so a frame addressed to the daemon
+        // by name finds it. A daemon that named itself nowhere is still a
+        // link, under the one name this side has for it.
+        let remote = remote.unwrap_or_else(|| "remote".to_string());
         // The link's own cancel rides the registration: an eviction — this
         // client's own writes filling the socket it never drains — ends the
         // reader too, so the redialer opens a fresh link instead of waiting
         // on one this hub no longer admits through.
         let (kick_tx, kick_rx) = tokio::sync::oneshot::channel::<()>();
-        let conn_id = self.register("remote", egress, Some(kick_tx));
+        let conn_id = self.register(&remote, None, egress, Some(kick_tx));
         let (drop_tx, drop_rx) = tokio::sync::oneshot::channel();
         // Held so `reconnect` can end a link that suspended itself.
         let (cut_tx, cut_rx) = tokio::sync::oneshot::channel::<()>();
@@ -409,7 +481,7 @@ impl ConnectionHub {
                 }
             }
             forwarder.abort();
-            hub.unregister("remote", conn_id);
+            hub.unregister(&remote, conn_id);
             // A link that ends takes the readers it carried: each one is a
             // subscription on that link and has to open again on the next,
             // naming the version it holds. This is not only for a daemon that
@@ -566,82 +638,106 @@ pub(crate) async fn accept(
     else {
         return Some((StatusCode::BAD_REQUEST, "missing x-ride-connect-uid").into_response());
     };
+    let identity = headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(MACHINE_HEADER))
+        .and_then(|(_, value)| MachineIdentity::parse(value));
     let (egress_tx, egress_rx) = mpsc::channel::<String>(256);
     let inbound_bus = orchestrator.bus();
-    Some(
-        upgrade
-            .max_message_size(MAX_SOCKET_FRAME_BYTES)
-            .max_frame_size(MAX_SOCKET_FRAME_BYTES)
-            .on_upgrade(move |socket| async move {
-                let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
-                let conn_id = hub.register(&uid, egress_tx, Some(cancel_tx));
-                let mut cancel_rx = std::pin::pin!(cancel_rx);
-                let (out, mut input) = socket.split();
-                let (flush_tx, flush_rx) = mpsc::unbounded_channel();
-                // The write half lives in its own task, fed by the guest's
-                // egress, and dies when the read loop does: an aborted task
-                // drops the sink with it. Its own death — a socket that
-                // stopped taking frames — is what tells the read loop to stop
-                // reading a link that can no longer be written.
-                let (write_failed_tx, write_failed_rx) = tokio::sync::oneshot::channel();
-                let writer = tokio::spawn(write_half(
-                    out,
-                    egress_rx,
-                    flush_rx,
-                    std::future::pending::<()>(),
-                    Some(write_failed_tx),
-                ));
-                let mut write_failed_rx = std::pin::pin!(write_failed_rx);
-                let mut deadline = Box::pin(tokio::time::sleep(QUIET_AFTER));
-                // Frames queue in arrival order; one consumer drains them, so
-                // the read loop never waits on a frame's own run — pings and
-                // pongs keep flowing while wasm serves a subscribe.
-                let (queue_tx, queue_rx) = mpsc::unbounded_channel();
-                let forwarder = tokio::spawn(forward_frames(inbound_bus.clone(), queue_rx));
-                loop {
-                    tokio::select! {
-                        _ = stopped.changed() => break,
-                        // A newer registration took this peer over: stop now.
-                        _ = &mut cancel_rx => break,
-                        // The write half gave up — frames are piling onto a
-                        // socket that stopped taking them.
-                        _ = &mut write_failed_rx => break,
-                        // Silence itself is the goodbye: a peer that neither
-                        // speaks nor answers a ping for QUIET_AFTER is gone.
-                        _ = &mut deadline => break,
-                        incoming = input.next() => {
-                            let Some(Ok(msg)) = incoming else { break };
-                            match msg {
-                                Message::Text(text) => {
-                                    let _ = queue_tx.send(text.to_string());
-                                }
-                                Message::Close(_) => break,
-                                // A read ping queues its pong in the wire's
-                                // own buffer; the flush makes it leave now
-                                // instead of riding the next frame written.
-                                Message::Ping(_) => {
-                                    let _ = flush_tx.send(());
-                                }
-                                _ => {}
+    let own_uid = hub.uid.clone();
+    let mut response = upgrade
+        .max_message_size(MAX_SOCKET_FRAME_BYTES)
+        .max_frame_size(MAX_SOCKET_FRAME_BYTES)
+        .on_upgrade(move |socket| async move {
+            let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
+            let conn_id = hub.register(&uid, identity.clone(), egress_tx, Some(cancel_tx));
+            // A machine's arrival is announced off this task: the link's
+            // own loop must start reading at once, and what hears the
+            // announcement may take as long as a wasm call takes.
+            if let Some(identity) = identity {
+                let bus = inbound_bus.clone();
+                let joined = uid.clone();
+                tokio::spawn(async move {
+                    let frame = serde_json::to_string(&identity).unwrap_or_default();
+                    bus.broadcast(crate::wasm::MACHINE_JOIN_CHANNEL, &joined, frame)
+                        .await;
+                });
+            }
+            let mut cancel_rx = std::pin::pin!(cancel_rx);
+            let (out, mut input) = socket.split();
+            let (flush_tx, flush_rx) = mpsc::unbounded_channel();
+            // The write half lives in its own task, fed by the guest's
+            // egress, and dies when the read loop does: an aborted task
+            // drops the sink with it. Its own death — a socket that
+            // stopped taking frames — is what tells the read loop to stop
+            // reading a link that can no longer be written.
+            let (write_failed_tx, write_failed_rx) = tokio::sync::oneshot::channel();
+            let writer = tokio::spawn(write_half(
+                out,
+                egress_rx,
+                flush_rx,
+                std::future::pending::<()>(),
+                Some(write_failed_tx),
+            ));
+            let mut write_failed_rx = std::pin::pin!(write_failed_rx);
+            let mut deadline = Box::pin(tokio::time::sleep(QUIET_AFTER));
+            // Frames queue in arrival order; one consumer drains them, so
+            // the read loop never waits on a frame's own run — pings and
+            // pongs keep flowing while wasm serves a subscribe.
+            let (queue_tx, queue_rx) = mpsc::unbounded_channel();
+            let forwarder = tokio::spawn(forward_frames(inbound_bus.clone(), queue_rx));
+            loop {
+                tokio::select! {
+                    _ = stopped.changed() => break,
+                    // A newer registration took this peer over: stop now.
+                    _ = &mut cancel_rx => break,
+                    // The write half gave up — frames are piling onto a
+                    // socket that stopped taking them.
+                    _ = &mut write_failed_rx => break,
+                    // Silence itself is the goodbye: a peer that neither
+                    // speaks nor answers a ping for QUIET_AFTER is gone.
+                    _ = &mut deadline => break,
+                    incoming = input.next() => {
+                        let Some(Ok(msg)) = incoming else { break };
+                        match msg {
+                            Message::Text(text) => {
+                                let _ = queue_tx.send(text.to_string());
                             }
-                            deadline.as_mut().reset(tokio::time::Instant::now() + QUIET_AFTER);
+                            Message::Close(_) => break,
+                            // A read ping queues its pong in the wire's
+                            // own buffer; the flush makes it leave now
+                            // instead of riding the next frame written.
+                            Message::Ping(_) => {
+                                let _ = flush_tx.send(());
+                            }
+                            _ => {}
                         }
+                        deadline.as_mut().reset(tokio::time::Instant::now() + QUIET_AFTER);
                     }
                 }
-                // The reader ends first, the write half with it, before any
-                // goodbye is announced.
-                writer.abort();
-                forwarder.abort();
-                // Only the generation still registered says goodbye: one a
-                // newer socket replaced has peers of its own no more, and its
-                // goodbye would land on the newcomer's subscriptions.
-                if hub.unregister(&uid, conn_id) {
+            }
+            // The reader ends first, the write half with it, before any
+            // goodbye is announced.
+            writer.abort();
+            forwarder.abort();
+            // Only the generation still registered says goodbye: one a
+            // newer socket replaced has peers of its own no more, and its
+            // goodbye would land on the newcomer's subscriptions.
+            if let Some(gone) = hub.unregister(&uid, conn_id) {
+                inbound_bus
+                    .broadcast(crate::wasm::LINK_GONE_CHANNEL, &uid, String::new())
+                    .await;
+                if gone.identity.is_some() {
                     inbound_bus
-                        .broadcast(crate::wasm::LINK_GONE_CHANNEL, &uid, String::new())
+                        .broadcast(crate::wasm::MACHINE_LEAVE_CHANNEL, &uid, String::new())
                         .await;
                 }
-            }),
-    )
+            }
+        });
+    if let Ok(value) = axum::http::HeaderValue::from_str(&own_uid) {
+        response.headers_mut().insert(CONNECT_UID_HEADER, value);
+    }
+    Some(response)
 }
 
 /// The frames a write half speaks, spelled once for the two sockets this
@@ -768,9 +864,9 @@ mod tests {
         let hub = ConnectionHub::new(None, None);
         let (old_cancel, mut old_cancel_rx) = tokio::sync::oneshot::channel();
         let (old_egress, _old_frames) = mpsc::channel(8);
-        let old_id = hub.register("machine@abc", old_egress, Some(old_cancel));
+        let old_id = hub.register("machine@abc", None, old_egress, Some(old_cancel));
         let (new_egress, _new_frames) = mpsc::channel(8);
-        let new_id = hub.register("machine@abc", new_egress, None);
+        let new_id = hub.register("machine@abc", None, new_egress, None);
         assert_ne!(old_id, new_id, "a registration is a new generation");
         assert!(
             old_cancel_rx.try_recv().is_ok(),
@@ -781,13 +877,33 @@ mod tests {
             "the newcomer is the link frames go to"
         );
         assert!(
-            !hub.unregister("machine@abc", old_id),
+            hub.unregister("machine@abc", old_id).is_none(),
             "the old socket's cleanup must not end its replacement"
         );
         assert!(
-            hub.unregister("machine@abc", new_id),
+            hub.unregister("machine@abc", new_id).is_some(),
             "the newest generation takes itself off"
         );
+    }
+
+    /// The identity a dialer declares survives the header: form-encoded,
+    /// so a cwd that is not ASCII still arrives whole, and every field comes
+    /// back under the name it left with. A header missing one is no identity.
+    #[test]
+    fn a_machine_identity_survives_its_header() {
+        let identity = MachineIdentity {
+            machine_code: "mq7f3a".into(),
+            cwd: "D:\\用户\\工作区".into(),
+            os: "windows".into(),
+            arch: "aarch64".into(),
+        };
+        assert_eq!(MachineIdentity::parse(&identity.header()), Some(identity));
+        let partial = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("machine", "mq7f3a")
+            .append_pair("cwd", "/tmp")
+            .finish();
+        assert_eq!(MachineIdentity::parse(&partial), None);
+        assert_eq!(MachineIdentity::parse(""), None);
     }
 
     /// A link whose socket nobody drains is evicted by the write it refuses:
@@ -799,7 +915,7 @@ mod tests {
         let hub = ConnectionHub::new(None, None);
         let (cancel, mut cancel_rx) = tokio::sync::oneshot::channel();
         let (egress, _frames) = mpsc::channel(1);
-        let conn_id = hub.register("machine@slow", egress, Some(cancel));
+        let conn_id = hub.register("machine@slow", None, egress, Some(cancel));
         hub.deliver(Some("machine@slow"), "ch", "one".into())
             .expect("the first frame takes the one empty slot");
         assert!(
@@ -812,7 +928,7 @@ mod tests {
             "the slow link is cancelled with its eviction"
         );
         assert!(
-            !hub.unregister("machine@slow", conn_id),
+            hub.unregister("machine@slow", conn_id).is_none(),
             "the eviction already took the entry"
         );
     }

@@ -79,7 +79,7 @@ impl KernelHttpClient {
             ("cookie".to_string(), format!("{SESSION_COOKIE}={token}")),
             ("x-ride-connect-uid".to_string(), uid.clone()),
         ];
-        let (mut inbound, egress) = ClientSocket::new()
+        let (mut inbound, egress, _) = ClientSocket::new()
             .connect_ws(&ws_url(&self.url), &headers)
             .await
             .map_err(|(status, message)| match status {

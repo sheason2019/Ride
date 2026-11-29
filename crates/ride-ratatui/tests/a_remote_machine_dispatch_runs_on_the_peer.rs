@@ -1,26 +1,25 @@
 //! A call dispatched to another machine leaves this process and runs on that
 //! machine.
 //!
-//! The daemon keeps one feed per live link, and a client's machine module
-//! dials one of its own. Both of those links can report the *same*
-//! `machine_code` — a client and the daemon of one host are one physical
-//! machine — so a feed that decided "this one is me" by comparing machine
-//! codes ran the peer's work in the daemon's own process. What the two are
-//! told apart by is the link: `init` attaches the daemon's own feed, and every
-//! other feed was opened by the identity line a peer dialed with.
+//! A machine is a link that said what it is: the kernel announces it on
+//! `ride-kernel::machine::join`, and `ride-std-dispatch` keeps the list. The
+//! daemon's own machine and a peer's can carry the *same* `machine_code` — a
+//! client and the daemon of one host are one physical machine — so a dispatch
+//! that decided "this one is me" by comparing codes ran the peer's work in the
+//! daemon's own process. What tells the two apart is the uid.
 //!
-//! So the peer here is a socket of this test's own, admitting itself exactly
-//! the way a client's machine module does: an upgrade naming its connect uid,
-//! then a `dispatch` frame carrying its identity line — with the daemon's own
-//! machine code, which is the collision that used to misroute the work. What
-//! the test then requires:
+//! So the peer here is a socket of this test's own, admitted the way a
+//! client's kernel admits it: an upgrade naming its connect uid and, in
+//! `x-ride-machine`, its identity — with the daemon's own machine code, which
+//! is the collision this test exists for. What the test then requires:
 //!
-//! * the task arrives *on that socket*, as a `DispatchMessage` naming the
-//!   command — the daemon routed it out instead of running it;
+//! * the call arrives *on that socket*, as the `ToolExecuteFrame` itself with
+//!   the peer's directory as its `cwd` and the `machine` argument taken out —
+//!   the daemon routed it out instead of running it;
 //! * nothing ran it here: the command's marker never appears in this process's
-//!   working directory while the peer holds the task unanswered;
-//! * the answer the peer sends back — a `DispatchResult` naming the task —
-//!   completes the call, so the agent's run reports the peer's outcome.
+//!   working directory while the peer holds the call unanswered;
+//! * the frame the peer sends back, answered, completes the call, so the
+//!   agent's run reports the peer's outcome.
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -40,9 +39,6 @@ use ride_ratatui::engine::DaemonClient;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
-
-#[path = "common/bundles.rs"]
-mod bundles;
 
 /// How long each wait in the test may take before it is called stuck.
 const WAIT: Duration = Duration::from_secs(30);
@@ -266,6 +262,55 @@ async fn wait_for(what: &str, mut until: impl FnMut() -> bool) {
     }
 }
 
+/// Admit a peer the way a client's kernel is admitted: an upgrade naming
+/// its uid and declaring its machine. Its uid is what a kernel of this host
+/// would compute — the daemon's own machine code, over a connect id of its own
+/// — because a client and the daemon of one host really are one machine, and
+/// a dispatch that decided "this link is me" by comparing codes routed the
+/// peer's work into the daemon's own process. The link answers nothing; what
+/// it reads is the test's to take off the socket.
+async fn admit_peer(
+    daemon: &Daemon,
+    home: &Path,
+    peer_dir: &Path,
+) -> (
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+    String,
+) {
+    let own_code = ride_kernel::host::host_machine_code();
+    assert!(
+        !own_code.is_empty(),
+        "this host reports a machine code to collide with"
+    );
+    let peer_uid = format!("{own_code}@testconn");
+    let token = DaemonClient::token_issue(home, 600).expect("this home signs a token");
+    let ws = format!("ws://127.0.0.1:{}/api/agents/peer/events", daemon.port);
+    let mut request = ws.into_client_request().expect("a websocket request");
+    request.headers_mut().insert(
+        "cookie",
+        HeaderValue::from_str(&format!("{}={token}", ride_kernel::SESSION_COOKIE))
+            .expect("a cookie header"),
+    );
+    request.headers_mut().insert(
+        "x-ride-connect-uid",
+        HeaderValue::from_str(&peer_uid).expect("a uid header"),
+    );
+    let identity = ride_kernel::hub::MachineIdentity {
+        machine_code: own_code,
+        cwd: peer_dir.display().to_string(),
+        os: "linux".into(),
+        arch: "x86_64".into(),
+    };
+    request.headers_mut().insert(
+        "x-ride-machine",
+        HeaderValue::from_str(&identity.header()).expect("an identity header"),
+    );
+    let (socket, _) = tokio_tungstenite::connect_async(request)
+        .await
+        .expect("the peer's link opens");
+    (socket, peer_uid)
+}
+
 #[tokio::test]
 async fn a_call_dispatched_to_a_peer_travels_to_it_and_its_answer_completes_the_call() {
     let root = tempfile::tempdir().unwrap();
@@ -290,7 +335,6 @@ async fn a_call_dispatched_to_a_peer_travels_to_it_and_its_answer_completes_the_
     tokio::spawn(async move { axum::serve(listener, app).await.expect("the stub serves") });
 
     let home = root.path().join("daemon-home");
-    bundles::install_bundles(&home, &["ride-mod-machines", "ride-mod-coding"]);
     let daemon = Daemon::new(DaemonConfig {
         home: home.clone(),
         config: Some(json!({
@@ -310,46 +354,10 @@ async fn a_call_dispatched_to_a_peer_travels_to_it_and_its_answer_completes_the_
     .await
     .expect("the daemon starts");
 
-    // The peer: a socket of this test's own, admitted the way a client's
-    // machine module is admitted, writing its identity line on `dispatch` —
-    // which is the whole of what opens a feed.
-    let token = DaemonClient::token_issue(home.as_path(), 600).expect("this home signs a token");
-    let peer_uid = "peer-machine@testconn".to_string();
-    let ws = format!("ws://127.0.0.1:{}/api/agents/peer/events", daemon.port);
-    let mut request = ws.into_client_request().expect("a websocket request");
-    request.headers_mut().insert(
-        "cookie",
-        HeaderValue::from_str(&format!("{}={token}", ride_kernel::SESSION_COOKIE))
-            .expect("a cookie header"),
-    );
-    request.headers_mut().insert(
-        "x-ride-connect-uid",
-        HeaderValue::from_str(&peer_uid).expect("a uid header"),
-    );
-    let (mut socket, _) = tokio_tungstenite::connect_async(request)
-        .await
-        .expect("the peer's link opens");
-    // The identity line names the machine code the daemon itself reports:
-    // that is the collision this test exists for. A client and the daemon of
-    // one host really do answer the same code, so deciding "this link is me"
-    // by comparing codes routes a peer's work into the daemon's own process.
-    let own_code = ride_kernel::host::host_machine_code();
-    assert!(
-        !own_code.is_empty(),
-        "this host reports a machine code to collide with"
-    );
-    let identity = format!(
-        "cwd={}&os=linux&arch=x86_64&machine={own_code}",
-        peer_dir.display()
-    );
-    socket
-        .send(tokio_tungstenite::tungstenite::Message::Text(
-            frame("dispatch", &peer_uid, &identity).into(),
-        ))
-        .await
-        .expect("the identity line is sent");
-    // The attach is served on the bus, so the listing below must not race it:
-    // the feed answers nothing, so wait for the machine to appear instead.
+    // The join is announced off the link's own task, so the listing below
+    // must not race it: the peer answers nothing, so wait for it to appear.
+    let (mut socket, peer_uid) = admit_peer(&daemon, &home, &peer_dir).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
     let client = DaemonClient::with_files(
         RidePaths::new(home.clone()),
         format!("http://127.0.0.1:{}", daemon.port),
@@ -365,21 +373,33 @@ async fn a_call_dispatched_to_a_peer_travels_to_it_and_its_answer_completes_the_
         .await
         .expect("the prompt is sent");
 
-    // The task leaves the daemon and arrives on the peer's socket — as a
-    // `DispatchMessage` naming the command, which is the proof it was routed
-    // out rather than run here.
-    let task = next_on(&mut socket, "the dispatched task", |body| {
+    // The call leaves the daemon and arrives on the peer's socket — as the
+    // `ToolExecuteFrame` itself, working in the peer's directory with the
+    // `machine` argument taken out, which is the proof it was routed out
+    // rather than run here.
+    let task = next_on(&mut socket, "the dispatched call", |body| {
         let outer: Value = serde_json::from_str(body).ok()?;
         if outer["channel"] != json!("dispatch") {
             return None;
         }
-        let message: Value = serde_json::from_str(outer["value"].as_str()?).ok()?;
-        (message["kind"] == json!("dispatch")).then(|| message.to_string())
+        let frame: Value = serde_json::from_str(outer["value"].as_str()?).ok()?;
+        (frame["tool_name"] == json!("bash")).then(|| frame.to_string())
     })
     .await;
-    let task: Value = serde_json::from_str(&task).expect("a dispatch message");
-    let task_id = task["task_id"].as_str().expect("the task names itself");
-    let command = task["call"]["input"]["command"]
+    let task: Value = serde_json::from_str(&task).expect("a dispatched call");
+    assert_eq!(
+        task["cwd"],
+        json!(peer_dir.display().to_string()),
+        "the call works in the directory the machine URL named: {task}"
+    );
+    let input: Value =
+        serde_json::from_str(task["arguments_json"].as_str().expect("the call's input"))
+            .expect("the input is JSON");
+    assert!(
+        input.get("machine").is_none(),
+        "the machine URL chose the road and is not the tool's to read: {task}"
+    );
+    let command = input["command"]
         .as_str()
         .expect("the dispatched call is the command");
     assert!(
@@ -414,16 +434,13 @@ async fn a_call_dispatched_to_a_peer_travels_to_it_and_its_answer_completes_the_
         "the two links share a machine code, which is what used to misroute the work: {listed}"
     );
 
-    // The peer answers as a `DispatchResult` naming the task, the way a
-    // client's machine module does, and the call completes with it.
-    let answer = json!({
-        "task_id": task_id,
-        "frame": {
-            "done": [{
-                "Text": json!({ "exit_code": 0, "stdout": "on-the-peer\\n", "stderr": "", "cut": null }).to_string()
-            }]
-        }
-    });
+    // The peer answers with the frame as the call ended, the way
+    // `ride-std-dispatch-client` does, and the call completes with it.
+    let mut answer = task.clone();
+    let outcome = json!({ "exit_code": 0, "stdout": "on-the-peer\\n", "stderr": "", "cut": null });
+    answer["content_json"] = json!(json!([{ "Text": outcome.to_string() }]).to_string());
+    answer["is_error"] = json!(false);
+    answer["handled"] = json!(true);
     socket
         .send(tokio_tungstenite::tungstenite::Message::Text(
             frame("dispatch", &peer_uid, &answer.to_string()).into(),

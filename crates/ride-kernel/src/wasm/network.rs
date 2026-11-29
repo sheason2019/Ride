@@ -85,6 +85,18 @@ pub const LINK_ERROR_CHANNEL: &str = "link-error";
 /// backoff.
 pub const LINK_UP_CHANNEL: &str = "link-up";
 
+/// The built-in events a hub announces about the machines linked to it. A
+/// built-in event is the kernel's own, named `ride-kernel::<area>::<verb>`
+/// the way ride-std names its slices, and a bundle hears one by declaring it
+/// in `listens` like any other channel. `machine::join` fires when a link
+/// that declared a machine is admitted, the machine's identity as the frame;
+/// `machine::leave` when its last generation goes. `peer` names the machine
+/// in both, as the uid its link is registered under. A link that declared
+/// nothing — the CLI's one-shot bundle RPC — is a client, not a machine, and
+/// announces neither.
+pub const MACHINE_JOIN_CHANNEL: &str = "ride-kernel::machine::join";
+pub const MACHINE_LEAVE_CHANNEL: &str = "ride-kernel::machine::leave";
+
 /// The host-side meaning of a `context` handle: one chain's keyed bytes.
 ///
 /// The bytes live in the hub this module keeps, not in a store's

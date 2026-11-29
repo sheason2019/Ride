@@ -58,6 +58,9 @@ impl ClientSocket {
         Ok((status, out_headers, bytes))
     }
 
+    /// The dial answers with the link's two halves and the uid the daemon
+    /// named itself by in the handshake — the key its end of the link is
+    /// registered under, so a frame addressed to it reaches it.
     pub async fn connect_ws(
         &self,
         ws_url: &str,
@@ -66,6 +69,7 @@ impl ClientSocket {
         (
             BoxStream<'static, Result<String, String>>,
             mpsc::Sender<String>,
+            Option<String>,
         ),
         (Option<u16>, String),
     > {
@@ -85,6 +89,7 @@ impl ClientSocket {
         (
             BoxStream<'static, Result<String, String>>,
             mpsc::Sender<String>,
+            Option<String>,
         ),
         (Option<u16>, String),
     > {
@@ -107,7 +112,7 @@ impl ClientSocket {
         config.max_frame_size = Some(MAX_SOCKET_FRAME_BYTES);
         let handshake =
             tokio_tungstenite::connect_async_tls_with_config(request, Some(config), true, None);
-        let (frames, _) = match tokio::time::timeout(timeout, handshake).await {
+        let (frames, answer) = match tokio::time::timeout(timeout, handshake).await {
             Ok(Ok(value)) => value,
             Ok(Err(err)) => return Err(Self::handshake_error(err)),
             Err(_) => {
@@ -120,7 +125,13 @@ impl ClientSocket {
                 ));
             }
         };
-        Ok(Self::loops(frames))
+        let remote = answer
+            .headers()
+            .get(crate::hub::CONNECT_UID_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        let (inbound, egress) = Self::loops(frames);
+        Ok((inbound, egress, remote))
     }
 
     /// A handshake refusal as the caller reads it: a status the daemon's gate
