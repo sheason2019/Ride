@@ -1,7 +1,7 @@
 //! The `extensions.sources` shape and its controlled config access. The same
 //! `SourceConfig` the workspace used, now owned by this bundle.
 
-use crate::ride::std_protocol::ext::{ExtConfigPatch, ExtConfigRequest, ExtConfigResponse};
+use crate::ride::std_workspace::ext::{ExtConfigPatch, ExtConfigRequest, ExtConfigResponse};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

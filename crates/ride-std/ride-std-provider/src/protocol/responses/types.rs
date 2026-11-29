@@ -4,11 +4,11 @@
 
 use crate::protocol::ProviderError;
 use crate::protocol::{StreamEvent, ToolCalls, image_url, text};
-use crate::ride::std_protocol::types::{
+use crate::ride::std_provider::types::{
     ContentBlock, FinishReason, Prompt, PromptDelta, Role, Thinking, ToolCall, ToolResult,
     ToolResultBlock, ToolSpec as Tool, Usage,
 };
-use crate::ride::std_protocol::types::{Effort, ModelConfig};
+use crate::ride::std_provider::types::{Effort, ModelConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

@@ -36,7 +36,7 @@ use crate::workspace::store::{AGENT, Store};
 use chrono::{DateTime, Utc};
 use config::AgentConfigData;
 use ride_std_conversation::error::RideError;
-use ride_std_conversation::wit::ride::std_protocol::types::{ContentBlock, Effort, Usage};
+use ride_std_conversation::wit::ride::std_provider::types::{ContentBlock, Effort, Usage};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::broadcast;
@@ -718,7 +718,7 @@ impl Configure {
         // an interceptor between them sees one catalog rather than two
         // halves passed out of band.
         let catalog =
-            crate::ext_host::extend_catalog(&crate::ride::std_protocol::ext::ToolCatalogFrame {
+            crate::ext_host::extend_catalog(&crate::ride::std_workspace::ext::ToolCatalogFrame {
                 agent_id: self.id.clone(),
                 vision: model.sees_images(),
                 subagent,
@@ -729,7 +729,7 @@ impl Configure {
         let tool_specs = catalog.specs;
         Ok(AgentConfigData {
             provider: provider_cfg.endpoint.clone(),
-            model: ride_std_conversation::wit::ride::std_protocol::types::ModelConfig {
+            model: ride_std_conversation::wit::ride::std_provider::types::ModelConfig {
                 effort: row
                     .effort
                     .as_deref()

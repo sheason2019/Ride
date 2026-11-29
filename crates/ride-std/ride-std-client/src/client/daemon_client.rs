@@ -291,7 +291,7 @@ impl State {
         for owner in cache.owners() {
             let dir = cache.owner(&owner);
             if let Some(mut info) = read_row::<AgentInfo>(&dir.join("agent.json")) {
-                info.status = ride_std_conversation::wit::ride::std_protocol::types::Status::Idle;
+                info.status = ride_std_conversation::status::Status::Idle;
                 agents.push(info);
             }
         }
@@ -873,7 +873,7 @@ mod tests {
     use super::*;
     use ride_std_conversation::Prompt;
     use ride_std_conversation::store::model::prompts;
-    use ride_std_conversation::wit::ride::std_protocol::types::{ContentBlock, Role};
+    use ride_std_conversation::wit::ride::std_provider::types::{ContentBlock, Role};
     use uuid::Uuid;
 
     /// A conversation holding one message: the copy a client that opened this
@@ -884,7 +884,7 @@ mod tests {
             parent_id: None,
             created_at: chrono::Utc::now(),
             prompt: Prompt::Provider(
-                ride_std_conversation::wit::ride::std_protocol::types::Prompt {
+                ride_std_conversation::wit::ride::std_provider::types::Prompt {
                     role: Role::User,
                     content: vec![ContentBlock::Text("hello".into())],
                     extra_json: None,

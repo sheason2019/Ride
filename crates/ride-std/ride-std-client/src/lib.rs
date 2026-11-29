@@ -9,9 +9,9 @@ pub mod platform;
 pub mod view;
 
 wit_bindgen::generate!({
-    path: ["../../ride-kernel/wit", "../wit/protocol.wit", "../wit/wasi/clocks.wit", "wit"],
+    path: "wit",
     world: "ride:std-client/client-guest@0.1.0",
-    with: { "ride:std-protocol/types@0.1.0": ride_std_conversation::wit::ride::std_protocol::types },
+    with: { "ride:std-provider/types@0.1.0": ride_std_conversation::wit::ride::std_provider::types },
     generate_all,
     generate_unused_types: true,
     additional_derives: [

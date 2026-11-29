@@ -355,21 +355,3 @@ interface api {
     /// every module keeps media by, answered for a screen about to draw one.
     media-ok: async func(path: string) -> result<bool, client-error>;
 }
-world client-guest {
-    import ride:std-protocol/types@0.1.0;
-    import ride:std-protocol/ext@0.1.0;
-    import ride:kernel/sys@0.1.0;
-    import ride:kernel/ride-network-host@0.1.0;
-    import wasi:clocks/monotonic-clock@0.3.0;
-    export ride:kernel/ride-network-guest@0.1.0;
-    export ride:kernel/ride-module-guest@0.1.0;
-    export view;
-    export session;
-    export api;
-}
-world client-host {
-    import ride:kernel/sys@0.1.0;
-    export view;
-    export session;
-    export api;
-}

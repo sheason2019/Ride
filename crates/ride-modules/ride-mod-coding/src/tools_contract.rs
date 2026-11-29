@@ -2,7 +2,8 @@
 //! and the answer a call produces. Only this bundle needs `jsonschema`, so it
 //! lives here rather than in the shared DTO crate.
 
-use crate::ride::std_protocol::types::{ContentBlock, ToolDisplayMeta, ToolOutputDelta, ToolSpec};
+use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolSpec};
+use crate::ride::std_workspace::ext::ToolOutputDelta;
 use futures::stream::{self, BoxStream, StreamExt};
 use schemars::JsonSchema;
 use schemars::r#gen::SchemaSettings;

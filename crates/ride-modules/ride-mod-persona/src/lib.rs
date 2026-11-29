@@ -4,21 +4,21 @@
 //! opens a document or a file — `CORE_EXT_STATE` and `CORE_AGENT_OPS` are the
 //! only doors, which is why this bundle needs no dangerous permission.
 
-use crate::ride::std_protocol::ext::{
-    AgentOpsRequest, AgentOpsResponse, AgentProfileSetOp, ExtHttpRequest, ExtHttpResponse,
-    ExtStateKey, ExtStateRequest, ExtStateResponse, ExtStateWrite, InstructionFrame,
-    InstructionSection, ReadHistoryPageOp, ToolCatalogFrame, ToolExecuteFrame,
+use crate::ride::std_agent::agent::{InstructionSection, ToolExecuteFrame};
+use crate::ride::std_provider::types::{
+    ContentBlock, ImageSource, Prompt, Role, ToolDisplayMeta, ToolDisplayStyle, ToolSpec,
 };
-use crate::ride::std_protocol::types::{
-    AgentSelf, ContentBlock, ImageSource, PersonaState, Prompt, Role, ToolDisplayMeta,
-    ToolDisplayStyle, ToolSpec,
+use crate::ride::std_workspace::ext::{
+    AgentOpsRequest, AgentOpsResponse, AgentProfileSetOp, AgentSelf, ExtHttpRequest,
+    ExtHttpResponse, ExtStateKey, ExtStateRequest, ExtStateResponse, ExtStateWrite,
+    InstructionFrame, PersonaState, ReadHistoryPageOp, ToolCatalogFrame,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
 
 wit_bindgen::generate!({
-    path: ["../../ride-kernel/wit", "../../ride-std/wit/protocol.wit", "../../ride-std/wit/wasi/clocks.wit", "wit"],
+    path: "wit",
     world: "ride:mod-persona/persona-guest@0.1.0",
     generate_all,
     generate_unused_types: true,

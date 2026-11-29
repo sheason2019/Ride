@@ -5,7 +5,7 @@
 
 use ride_std_conversation::config::RideConfig;
 use ride_std_conversation::error::RideError;
-use ride_std_conversation::wit::ride::std_protocol::types::Effort;
+use ride_std_conversation::wit::ride::std_provider::types::Effort;
 use std::sync::{Arc, RwLock};
 
 pub struct Settings {

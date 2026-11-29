@@ -9,7 +9,7 @@
 //! names and reads them through here.
 
 pub use crate::types_ext::Extra;
-use crate::wit::ride::std_protocol::types::{
+use crate::wit::ride::std_provider::types::{
     ContentBlock, Prompt, Role, ToolResult, ToolResultBlock, Usage,
 };
 use chrono::{DateTime, Utc};
@@ -378,7 +378,7 @@ pub fn estimate_prompt_tokens(prompt: &Prompt) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wit::ride::std_protocol::types::Thinking;
+    use crate::wit::ride::std_provider::types::Thinking;
 
     #[test]
     fn text_tokens_weigh_ascii_and_chinese() {

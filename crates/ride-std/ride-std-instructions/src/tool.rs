@@ -2,8 +2,9 @@
 //! carries, read on demand for a directory the caller names.
 
 use crate::ride::kernel::ride_network_host::Context;
-use crate::ride::std_protocol::ext::{ToolCatalogFrame, ToolExecuteFrame};
-use crate::ride::std_protocol::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
+use crate::ride::std_agent::agent::ToolExecuteFrame;
+use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
+use crate::ride::std_workspace::ext::ToolCatalogFrame;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use std::path::PathBuf;

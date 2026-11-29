@@ -9,13 +9,13 @@
 //! compacts its own list in place.
 
 use super::cancel::CancelReason;
-use crate::ride::std_protocol::agent::{AgentCompactOutcome, AgentCompactRequest, AgentFold};
+use crate::ride::std_agent::agent::{AgentCompactOutcome, AgentCompactRequest, AgentFold};
 use futures::{FutureExt, StreamExt};
 use ride_std_conversation::engine::{
     Body, Compaction, Entry, estimate_block_tokens, estimate_prompt_tokens, estimate_text_tokens,
     render,
 };
-use ride_std_conversation::wit::ride::std_protocol::types::{
+use ride_std_conversation::wit::ride::std_provider::types::{
     ContentBlock, FinishReason, Prompt, PromptDelta, Role, ToolResultBlock, ToolSpec, Usage,
 };
 use std::sync::OnceLock;
@@ -835,7 +835,7 @@ fn cut_result_blocks(blocks: &mut [ToolResultBlock], each: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ride_std_conversation::wit::ride::std_protocol::types::{
+    use ride_std_conversation::wit::ride::std_provider::types::{
         ImageSource, Thinking, ToolCall, ToolResult,
     };
 

@@ -6,18 +6,18 @@
 mod config;
 mod supervisor;
 
-use crate::ride::std_protocol::ext::{
-    AgentOpsRequest, AgentOpsResponse, ConfigValidateFrame, InstructionFrame, InstructionSection,
-    ToolCatalogFrame, ToolExecuteFrame,
+use crate::ride::std_agent::agent::{InstructionSection, ToolExecuteFrame};
+use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
+use crate::ride::std_workspace::ext::{
+    AgentOpsRequest, AgentOpsResponse, ConfigValidateFrame, InstructionFrame, ToolCatalogFrame,
 };
-use crate::ride::std_protocol::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 wit_bindgen::generate!({
-    path: ["../../ride-kernel/wit", "../../ride-std/wit/protocol.wit", "../../ride-std/wit/wasi/clocks.wit", "wit"],
+    path: "wit",
     world: "ride:mod-sources/sources-guest@0.1.0",
     generate_all,
     generate_unused_types: true,

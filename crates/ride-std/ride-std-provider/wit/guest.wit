@@ -1,0 +1,15 @@
+package ride:std-provider@0.1.0;
+
+/// The provider module: wire-protocol translation and the WASI HTTP SSE
+/// client, as its own wasm component. It listens for stream requests and
+/// onion terminations, and pushes provider deltas back onto the bus.
+world provider-guest {
+    import types;
+    import provider;
+    import ride:kernel/ride-network-host@0.1.0;
+    import wasi:clocks/monotonic-clock@0.3.0;
+    import wasi:http/types@0.3.0;
+    import wasi:http/client@0.3.0;
+    export ride:kernel/ride-network-guest@0.1.0;
+    export ride:kernel/ride-module-guest@0.1.0;
+}

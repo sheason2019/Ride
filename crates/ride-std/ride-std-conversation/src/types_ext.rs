@@ -7,7 +7,8 @@
 //! struct is ever introduced. The impls live in this crate, which is where
 //! the generated types are defined, so every `with`-consumer sees them too.
 
-use crate::wit::ride::std_protocol::types::*;
+use crate::status::Status;
+use crate::wit::ride::std_provider::types::*;
 use serde_json::Value;
 use std::collections::BTreeMap;
 

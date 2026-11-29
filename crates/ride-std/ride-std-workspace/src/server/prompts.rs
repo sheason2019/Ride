@@ -14,7 +14,7 @@ use base64::Engine;
 use chrono::Utc;
 use futures::stream::BoxStream;
 use ride_std_conversation::SyncFrame;
-use ride_std_conversation::wit::ride::std_protocol::types::{ContentBlock, ImageSource};
+use ride_std_conversation::wit::ride::std_provider::types::{ContentBlock, ImageSource};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -141,7 +141,7 @@ async fn take_in(
         return true;
     }
     let item = match entry.role {
-        ride_std_conversation::wit::ride::std_protocol::types::Role::User => {
+        ride_std_conversation::wit::ride::std_provider::types::Role::User => {
             crate::workspace::InboxItem::Prompt(entry.content.clone())
         }
         role => {

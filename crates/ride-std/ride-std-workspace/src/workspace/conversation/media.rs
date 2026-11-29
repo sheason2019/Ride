@@ -8,7 +8,7 @@
 use crate::workspace::engine::{PlaceImage, ResolveImage};
 use ride_std_conversation::engine::{Entry, render};
 use ride_std_conversation::types_ext::Extra;
-use ride_std_conversation::wit::ride::std_protocol::types::{
+use ride_std_conversation::wit::ride::std_provider::types::{
     ContentBlock, ImageSource, Prompt, Role, ToolResultBlock,
 };
 use serde_json::json;

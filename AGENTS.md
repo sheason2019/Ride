@@ -47,7 +47,8 @@
      （`ride-std-agent` / `ride-std-provider` / `ride-mod-machines` / `ride-std-workspace` / `ride-std-client` 等）
   3. `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0`（新增逐字重复；覆盖 `crates/ride-std/ride-std-*/src`，含 core 与 conversation）
   4. 文件生产行数 ≤ 1000（超标存量文件冻结，只准缩）
-  5. `flutter analyze --fatal-infos --fatal-warnings`
+  5. 每个 `wit/deps/*.wit` 与其唯一源逐字节相同（各模块只 vendor 自己需要的契约，拷贝不许漂移）
+  6. `flutter analyze --fatal-infos --fatal-warnings`
 
   规则从哪来、为什么选这些、阈值多少、豁免了什么，全部写在 **`docs/lint-gate.md`**——改 lint 规则前先读它。
   只有纯文档/脚本改动才允许加 `--no-verify`，代码改动严禁跳过。门禁在本仓库实测过**零误拦**（干净树 exit 0，热缓存约 5 秒），所以「它挡了我」不是跳过它的理由，是修代码的理由。

@@ -1,7 +1,7 @@
 //! `sub_agents`: the sub-agents below the caller and how each stands.
 
 use super::display;
-use ride_std_conversation::wit::ride::std_protocol::types::{ToolDisplayStyle, ToolSpec};
+use ride_std_conversation::wit::ride::std_provider::types::{ToolDisplayStyle, ToolSpec};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};

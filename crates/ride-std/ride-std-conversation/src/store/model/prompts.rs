@@ -44,8 +44,8 @@ impl Model {
     }
 
     /// What the provider counted of the request that wrote it, if anything.
-    pub fn usage(&self) -> Option<crate::wit::ride::std_protocol::types::Usage> {
-        let usage = crate::wit::ride::std_protocol::types::Usage {
+    pub fn usage(&self) -> Option<crate::wit::ride::std_provider::types::Usage> {
+        let usage = crate::wit::ride::std_provider::types::Usage {
             input_tokens: self.input_tokens,
             output_tokens: self.output_tokens,
             cache_read_tokens: self.cache_read_tokens,

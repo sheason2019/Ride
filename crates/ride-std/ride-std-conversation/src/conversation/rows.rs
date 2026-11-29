@@ -6,7 +6,7 @@ use super::*;
 use crate::error::RideError;
 use crate::prompt::State;
 use crate::store::model::prompts;
-use crate::wit::ride::std_protocol::types::{
+use crate::wit::ride::std_provider::types::{
     Base64Image, ContentBlock, ImageSource, Role, Thinking, ToolCall, ToolDisplayMeta,
     ToolDisplayStyle, ToolResult, ToolResultBlock,
 };
@@ -277,7 +277,7 @@ pub fn prompt_of(map: &LoroMap) -> Option<crate::prompt::Prompt> {
     let kind = string_at(&prompt, "kind")?;
     Some(match kind.as_str() {
         "provider" => crate::prompt::Prompt::Provider(
-            crate::wit::ride::std_protocol::types::Prompt::with_extra(
+            crate::wit::ride::std_provider::types::Prompt::with_extra(
                 role_at(&prompt)?,
                 blocks_of(map),
                 extra_of(&prompt),
@@ -302,12 +302,12 @@ pub fn notice_of(prompt: &LoroMap) -> Option<crate::prompt::Notice> {
     })
 }
 
-pub fn role_at(prompt: &LoroMap) -> Option<crate::wit::ride::std_protocol::types::Role> {
+pub fn role_at(prompt: &LoroMap) -> Option<crate::wit::ride::std_provider::types::Role> {
     Some(match string_at(prompt, "role")?.as_str() {
-        "user" => crate::wit::ride::std_protocol::types::Role::User,
-        "assistant" => crate::wit::ride::std_protocol::types::Role::Assistant,
-        "tool" | "tool_result" => crate::wit::ride::std_protocol::types::Role::ToolResult,
-        "system" => crate::wit::ride::std_protocol::types::Role::System,
+        "user" => crate::wit::ride::std_provider::types::Role::User,
+        "assistant" => crate::wit::ride::std_provider::types::Role::Assistant,
+        "tool" | "tool_result" => crate::wit::ride::std_provider::types::Role::ToolResult,
+        "system" => crate::wit::ride::std_provider::types::Role::System,
         _ => return None,
     })
 }
@@ -700,7 +700,7 @@ mod tests {
     }
 
     fn said(role: Role, text: &str) -> Body {
-        Body::Provider(crate::wit::ride::std_protocol::types::Prompt::new(
+        Body::Provider(crate::wit::ride::std_provider::types::Prompt::new(
             role,
             vec![ContentBlock::Text(text.into())],
         ))
@@ -745,7 +745,7 @@ mod tests {
             &serde_json::json!({ "path": "a" }),
             Some(display.clone()),
         );
-        let body = Body::Provider(crate::wit::ride::std_protocol::types::Prompt::new(
+        let body = Body::Provider(crate::wit::ride::std_provider::types::Prompt::new(
             Role::Assistant,
             vec![ContentBlock::ToolCall(call)],
         ));
@@ -766,7 +766,7 @@ mod tests {
         let mut extra = crate::types_ext::Extra::new();
         extra.insert("source".into(), serde_json::json!("web"));
         extra.insert("attempt".into(), serde_json::json!(2));
-        let body = Body::Provider(crate::wit::ride::std_protocol::types::Prompt::with_extra(
+        let body = Body::Provider(crate::wit::ride::std_provider::types::Prompt::with_extra(
             Role::User,
             vec![ContentBlock::Text("hello".into())],
             extra.clone(),
@@ -994,7 +994,7 @@ mod tests {
     /// A record holding one tool call, the way a model asks for one.
     fn calling() -> prompts::Model {
         let call = ToolCall::with_input("call-1".into(), "ls".into(), &serde_json::json!({}), None);
-        let body = Body::Provider(crate::wit::ride::std_protocol::types::Prompt::new(
+        let body = Body::Provider(crate::wit::ride::std_provider::types::Prompt::new(
             Role::Assistant,
             vec![ContentBlock::ToolCall(call)],
         ));
@@ -1011,7 +1011,7 @@ mod tests {
             started_at: None,
             ended_at: None,
         };
-        let body = Body::Provider(crate::wit::ride::std_protocol::types::Prompt::new(
+        let body = Body::Provider(crate::wit::ride::std_provider::types::Prompt::new(
             Role::ToolResult,
             vec![ContentBlock::ToolResult(result)],
         ));
@@ -1029,7 +1029,7 @@ mod tests {
             },
             |conversation| {
                 conversation
-                    .draft_apply(&crate::wit::ride::std_protocol::types::PromptDelta::Text(
+                    .draft_apply(&crate::wit::ride::std_provider::types::PromptDelta::Text(
                         "Here".into(),
                     ))
                     .expect("a token lands");
@@ -1145,7 +1145,7 @@ mod tests {
             },
             |conversation| {
                 conversation
-                    .set_state(&crate::wit::ride::std_protocol::types::Status::Answering)
+                    .set_state(&crate::status::Status::Answering)
                     .expect("the state is written");
             },
         );

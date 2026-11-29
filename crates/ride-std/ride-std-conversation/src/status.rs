@@ -1,10 +1,19 @@
 //! Pure agent display models and formatting shared by both gateways.
 
 use crate::config::RideConfig;
-use crate::wit::ride::std_protocol::types::Status;
-use crate::wit::ride::std_protocol::types::Usage;
+use crate::wit::ride::std_provider::types::Usage;
 use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
+
+/// Where an agent's run stands, as the conversation document keeps it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Status {
+    Idle,
+    Answering,
+    Compacting,
+    Interrupted,
+    Failed(String),
+}
 
 /// What an agent's requests were counted, added up: each none where no
 /// request reported it.
@@ -74,8 +83,8 @@ pub struct AgentInfo {
 }
 
 /// The lower-case status vocabulary the HTTP and tool contracts already
-/// speak. The generated WIT `Status` uses PascalCase serde names, so the
-/// persisted `agent.json` and the `/api/agents` view need this boundary.
+/// speak. `Status`'s own serde names are PascalCase, so the persisted
+/// `agent.json` and the `/api/agents` view need this boundary.
 pub fn status_value(status: &Status) -> serde_json::Value {
     match status {
         Status::Idle => serde_json::json!("idle"),

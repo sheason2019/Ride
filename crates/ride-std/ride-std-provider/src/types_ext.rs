@@ -1,10 +1,10 @@
 //! Small conveniences over this crate's own protocol bindings.
 //!
-//! The provider binds `protocol.wit` standalone, so it cannot borrow the
-//! conversation crate's helper impls. These are the few methods its wire
-//! translation actually calls, written directly against the generated types.
+//! The provider owns the vocabulary and binds it standalone, so it cannot
+//! borrow the conversation crate's helper impls. These are the few methods its
+//! wire translation actually calls, written directly against the generated types.
 
-use crate::ride::std_protocol::types::*;
+use crate::ride::std_provider::types::*;
 use serde_json::Value;
 
 impl Usage {

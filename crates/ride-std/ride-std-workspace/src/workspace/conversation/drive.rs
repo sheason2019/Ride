@@ -8,12 +8,12 @@
 
 use super::{AgentRuntimeEvent, Configure, Status};
 use super::{agent_wire, config::AgentConfigData, media, prompt, session};
-use crate::ride::std_protocol::agent::{
+use crate::ride::std_agent::agent::{
     AgentCompactOutcome, AgentCompactRequest, AgentFold, AgentRunOutcome, AgentRunRequest,
 };
 use crate::workspace::engine::{Ask, Body, Compaction, Entry};
 
-use ride_std_conversation::wit::ride::std_protocol::types::{
+use ride_std_conversation::wit::ride::std_provider::types::{
     ContentBlock, Prompt as CorePrompt, Role,
 };
 use std::sync::Arc;
@@ -153,7 +153,7 @@ pub(crate) async fn drive(
         model: data.model.clone(),
         messages,
         tools: data.tool_specs.clone(),
-        compaction: crate::ride::std_protocol::agent::AgentCompactionConfig {
+        compaction: crate::ride::std_agent::agent::AgentCompactionConfig {
             instructions: data.compaction.instructions.clone(),
             context_window: data.compaction.context_window,
             effort: data.compaction.effort,
@@ -308,11 +308,11 @@ async fn settle_cancelled(history: &super::History) {
         }
         // A call the stop caught mid-flight keeps what it printed and is
         // marked errored, so a reader never sees it as a clean, empty answer.
-        if matches!(&cut.body, Body::Provider(p) if p.role == ride_std_conversation::wit::ride::std_protocol::types::Role::ToolResult)
+        if matches!(&cut.body, Body::Provider(p) if p.role == ride_std_conversation::wit::ride::std_provider::types::Role::ToolResult)
         {
             let result = ride_std_conversation::engine::interrupted(&cut);
             cut.body = Body::Provider(
-                ride_std_conversation::wit::ride::std_protocol::types::Prompt::tool_results(vec![
+                ride_std_conversation::wit::ride::std_provider::types::Prompt::tool_results(vec![
                     result,
                 ]),
             );
@@ -524,7 +524,7 @@ async fn settle_compacted(
     entries: &[Entry],
     kept_from: Option<Uuid>,
     summary: Vec<ContentBlock>,
-    usage: ride_std_conversation::wit::ride::std_protocol::types::Usage,
+    usage: ride_std_conversation::wit::ride::std_provider::types::Usage,
 ) {
     let summary = super::compaction::summary_with_facts(agent_id, entries, summary).await;
     // The run flag stays set until the summary is on disk: releasing it first

@@ -8,7 +8,7 @@
 
 use crate::engine::Entry;
 use crate::store::model;
-use crate::wit::ride::std_protocol::types::Usage;
+use crate::wit::ride::std_provider::types::Usage;
 use uuid::Uuid;
 
 /// The row body and the per-row state are the shared engine's types. A history
@@ -92,7 +92,7 @@ mod tests {
     use crate::State as RecordState;
     use crate::conversation::Conversation;
     use crate::store::model::prompts;
-    use crate::wit::ride::std_protocol::types::{ContentBlock, Prompt as CorePrompt, Role};
+    use crate::wit::ride::std_provider::types::{ContentBlock, Prompt as CorePrompt, Role};
     use chrono::Utc;
 
     fn message(id: u128, role: Role) -> prompts::Model {

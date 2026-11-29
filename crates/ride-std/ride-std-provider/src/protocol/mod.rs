@@ -5,8 +5,8 @@ mod anthropic;
 mod openai;
 mod responses;
 
-use crate::ride::std_protocol::types::{ApiType, ModelConfig, ProviderConfig, Role};
-use crate::ride::std_protocol::types::{
+use crate::ride::std_provider::types::{ApiType, ModelConfig, ProviderConfig, Role};
+use crate::ride::std_provider::types::{
     ContentBlock, ImageSource, Prompt, PromptDelta, ToolCall, ToolCallArgument, ToolCallStart,
     ToolSpec,
 };
@@ -303,14 +303,14 @@ impl OpenCall {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ride::std_protocol::types::FinishReason;
+    use crate::ride::std_provider::types::FinishReason;
 
     fn protocol(api_type: ApiType) -> Protocol {
         Protocol::new(&ProviderConfig {
             api_type,
             base_url: String::new(),
             api_key: String::new(),
-            auth_style: crate::ride::std_protocol::types::AuthStyle::default(),
+            auth_style: crate::ride::std_provider::types::AuthStyle::default(),
         })
     }
 
@@ -319,7 +319,7 @@ mod tests {
     /// reported as free text. Its result goes with it.
     #[test]
     fn a_broken_call_becomes_a_note_naming_its_json_kind() {
-        use crate::ride::std_protocol::types::{ToolCall, ToolResult};
+        use crate::ride::std_provider::types::{ToolCall, ToolResult};
 
         let prompts = vec![
             Prompt::new(Role::User, vec![ContentBlock::Text("do the thing".into())]),
@@ -443,14 +443,14 @@ mod tests {
 #[cfg(test)]
 mod tool_choice_tests {
     use super::*;
-    use crate::ride::std_protocol::types::{Role, ToolSpec};
+    use crate::ride::std_provider::types::{Role, ToolSpec};
 
     fn protocol(api_type: ApiType) -> Protocol {
         Protocol::new(&ProviderConfig {
             api_type,
             base_url: String::new(),
             api_key: String::new(),
-            auth_style: crate::ride::std_protocol::types::AuthStyle::default(),
+            auth_style: crate::ride::std_provider::types::AuthStyle::default(),
         })
     }
 

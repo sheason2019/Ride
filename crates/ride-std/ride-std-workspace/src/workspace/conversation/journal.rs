@@ -5,9 +5,9 @@
 
 use super::prompt;
 use super::{AgentRuntimeEvent, History};
-use crate::ride::std_protocol::agent::AgentEvent;
+use crate::ride::std_agent::agent::AgentEvent;
 use crate::workspace::engine::{Body, Compaction, Entry, State, Status};
-use ride_std_conversation::wit::ride::std_protocol::types::{
+use ride_std_conversation::wit::ride::std_provider::types::{
     ContentBlock, Prompt, PromptDelta, Role, ToolResult, ToolResultBlock, Usage,
 };
 use std::sync::Mutex;
@@ -122,7 +122,7 @@ impl RuntimeHost {
                     let _ = self.history.draft_thinking(Some(started), Some(ended));
                 }
             }
-            AgentEvent::AssistantDone(crate::ride::std_protocol::agent::AgentAnswer {
+            AgentEvent::AssistantDone(crate::ride::std_agent::agent::AgentAnswer {
                 content,
                 usage,
             }) => {
@@ -326,7 +326,7 @@ pub(crate) type LiveStatus = std::sync::Arc<Mutex<crate::workspace::engine::Stat
 
 /// What a run last counted of the history: what `context` reads.
 pub(crate) type LiveContext =
-    std::sync::Arc<Mutex<Option<ride_std_conversation::wit::ride::std_protocol::types::Usage>>>;
+    std::sync::Arc<Mutex<Option<ride_std_conversation::wit::ride::std_provider::types::Usage>>>;
 
 /// The fold task's own state. A tail index from the loop is an index into the
 /// non-system messages the run read: first the entries the driver rendered,
@@ -353,7 +353,7 @@ impl FoldState {
 
     async fn fold(&mut self, event: AgentEvent) {
         match event {
-            AgentEvent::Compacted(crate::ride::std_protocol::agent::AgentFold {
+            AgentEvent::Compacted(crate::ride::std_agent::agent::AgentFold {
                 summary,
                 usage,
                 kept_from,

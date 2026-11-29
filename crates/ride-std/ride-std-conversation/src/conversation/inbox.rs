@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::error::RideError;
-use crate::wit::ride::std_protocol::types::Role;
+use crate::wit::ride::std_provider::types::Role;
 use chrono::{DateTime, Utc};
 use loro::{Container, ExportMode, LoroDoc, LoroMap};
 

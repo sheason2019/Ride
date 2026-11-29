@@ -8,12 +8,12 @@
 
 use super::cancel::CancelReason;
 use crate::ride::kernel::ride_network_host::{self, Context};
-use crate::ride::std_protocol::agent::{
+use crate::ride::std_agent::agent::{
     AgentAnswer, AgentCompactRequest, AgentEvent, AgentEventFrame, AgentFold, AgentRunOutcome,
     AgentRunRequest,
 };
 use futures::FutureExt;
-use ride_std_conversation::wit::ride::std_protocol::types::{
+use ride_std_conversation::wit::ride::std_provider::types::{
     ContentBlock, PromptDelta, ToolCall, Usage,
 };
 use tokio::sync::watch;
@@ -55,7 +55,7 @@ async fn run_inner(
     request: AgentRunRequest,
     cancel: &mut watch::Receiver<CancelReason>,
 ) -> AgentRunOutcome {
-    use ride_std_conversation::wit::ride::std_protocol::types::{Prompt, Role};
+    use ride_std_conversation::wit::ride::std_provider::types::{Prompt, Role};
     // The request is taken apart here: the messages the turn grows are the
     // ones it reads, so no round clones the whole conversation to send it.
     // The run id and the sink stay for the events this loop emits.
@@ -345,7 +345,7 @@ fn thinking_change(delta: &PromptDelta, started: &mut bool, ended: &mut bool) ->
 #[cfg(test)]
 mod tests {
     use super::{ThinkingChange, is_context_overflow, thinking_change};
-    use ride_std_conversation::wit::ride::std_protocol::types::{
+    use ride_std_conversation::wit::ride::std_provider::types::{
         FinishReason, PromptDelta, Thinking, ToolCall, ToolCallArgument, ToolCallStart, Usage,
     };
 

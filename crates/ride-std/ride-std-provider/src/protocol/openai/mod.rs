@@ -5,8 +5,8 @@ mod types;
 
 use super::{ToolCalls, parse_frame};
 use crate::protocol::ProviderError;
-use crate::ride::std_protocol::types::ModelConfig;
-use crate::ride::std_protocol::types::{Prompt, ToolSpec as Tool};
+use crate::ride::std_provider::types::ModelConfig;
+use crate::ride::std_provider::types::{Prompt, ToolSpec as Tool};
 use types::{Chunk, Request};
 
 pub(super) fn body(

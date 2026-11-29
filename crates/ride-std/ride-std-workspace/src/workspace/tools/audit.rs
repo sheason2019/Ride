@@ -4,7 +4,7 @@
 
 use super::display;
 use crate::workspace::engine::{Body, Entry};
-use ride_std_conversation::wit::ride::std_protocol::types::{
+use ride_std_conversation::wit::ride::std_provider::types::{
     ContentBlock, ToolDisplayStyle, ToolSpec,
 };
 use schemars::JsonSchema;
@@ -165,7 +165,7 @@ fn kept(entry: &Entry) -> String {
 /// The prompt of a provider row, when the row holds one.
 fn prompt_of(
     entry: &Entry,
-) -> Option<&ride_std_conversation::wit::ride::std_protocol::types::Prompt> {
+) -> Option<&ride_std_conversation::wit::ride::std_provider::types::Prompt> {
     match &entry.body {
         Body::Provider(prompt) => Some(prompt),
         Body::Compaction(_) | Body::Notice(_) => None,
@@ -227,8 +227,8 @@ mod tests {
         let mut extra = ride_std_conversation::types_ext::Extra::new();
         extra.insert("source".into(), serde_json::json!("web"));
         let entry = Entry::new(Body::Provider(
-            ride_std_conversation::wit::ride::std_protocol::types::Prompt::with_extra(
-                ride_std_conversation::wit::ride::std_protocol::types::Role::User,
+            ride_std_conversation::wit::ride::std_provider::types::Prompt::with_extra(
+                ride_std_conversation::wit::ride::std_provider::types::Role::User,
                 vec![ContentBlock::Text("look at this".into())],
                 extra,
             ),

@@ -6,7 +6,7 @@ use std::any::Any;
 pub type Fut<T> = BoxFuture<'static, Result<T, ClientError>>;
 use wasmtime::component::{Accessor, Instance};
 wasmtime::component::bindgen!({
-    path: ["../ride-kernel/wit", "../ride-std/wit/protocol.wit", "../ride-std/wit/wasi/clocks.wit", "../ride-std/ride-std-client/wit"],
+    path: "../ride-std/ride-std-client/wit",
     world: "ride:std-client/client-host@0.1.0",
     exports: { default: async },
     with: {

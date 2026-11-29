@@ -3,7 +3,7 @@
 //! the documents; the bundle never opens either itself.
 
 use crate::ride::kernel::ride_network_host::Context;
-use crate::ride::std_protocol::ext::{
+use crate::ride::std_workspace::ext::{
     AgentOpsRequest, AgentOpsResponse, AgentProfileSetOp, MediaStoreOp, PostToAgentOp,
     ReadHistoryPageOp, WatchSubAgentOp,
 };

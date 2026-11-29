@@ -6,8 +6,8 @@
 
 use crate::config::SourceConfig;
 use crate::ride::kernel::process::{self, ProcessEvent, SpawnRequest};
-use crate::ride::std_protocol::ext::{AgentOpsRequest, PostToAgentOp, WatchSubAgentOp};
-use crate::ride::std_protocol::types::ContentBlock;
+use crate::ride::std_provider::types::ContentBlock;
+use crate::ride::std_workspace::ext::{AgentOpsRequest, PostToAgentOp, WatchSubAgentOp};
 use futures::{FutureExt, StreamExt, future::BoxFuture, stream::BoxStream};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, VecDeque};

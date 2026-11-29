@@ -6,8 +6,8 @@
 mod agents;
 mod bundle;
 pub(crate) mod media;
+pub use crate::ride::std_workspace::ext::{AgentSelf, PersonaState};
 pub use bundle::ImportSummary;
-pub use ride_std_conversation::wit::ride::std_protocol::types::{AgentSelf, PersonaState};
 
 use crate::workspace::conversation::{AgentRuntime, Settings};
 use crate::workspace::store::Store;

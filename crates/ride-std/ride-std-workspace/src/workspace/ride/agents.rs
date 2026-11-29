@@ -15,7 +15,7 @@ use crate::workspace::store::{AGENT, Store, model::agents};
 use chrono::{DateTime, Utc};
 use ride_std_conversation::error::RideError;
 use ride_std_conversation::types_ext::Extra;
-use ride_std_conversation::wit::ride::std_protocol::types::{ContentBlock, Role};
+use ride_std_conversation::wit::ride::std_provider::types::{ContentBlock, Role};
 use serde::Serialize;
 use std::sync::Arc;
 use tokio::sync::broadcast;

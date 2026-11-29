@@ -2,19 +2,19 @@
 //! `AttachInput` schemas are the ones from the workspace's original tools;
 //! the noisy third-party vision note was replaced by a generic one.
 
-use crate::ride::std_protocol::ext::{
+use crate::ride::std_agent::agent::{InstructionSection, ToolExecuteFrame};
+use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
+use crate::ride::std_workspace::ext::{
     AgentOpsRequest, AgentOpsResponse, ConfigValidateFrame, ExtConfigPatch, ExtConfigRequest,
-    ExtConfigResponse, InstructionFrame, InstructionSection, MediaStoreOp, ToolCatalogFrame,
-    ToolExecuteFrame,
+    ExtConfigResponse, InstructionFrame, MediaStoreOp, ToolCatalogFrame,
 };
-use crate::ride::std_protocol::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 wit_bindgen::generate!({
-    path: ["../../ride-kernel/wit", "../../ride-std/wit/protocol.wit", "../../ride-std/wit/wasi/clocks.wit", "wit"],
+    path: "wit",
     world: "ride:mod-media/media-guest@0.1.0",
     generate_all,
     generate_unused_types: true,

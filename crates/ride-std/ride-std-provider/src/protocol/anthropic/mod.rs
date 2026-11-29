@@ -5,8 +5,8 @@ mod types;
 
 use super::{ToolCalls, parse_frame};
 use crate::protocol::ProviderError;
-use crate::ride::std_protocol::types::{AuthStyle, ModelConfig, ProviderConfig};
-use crate::ride::std_protocol::types::{Prompt, ToolSpec as Tool};
+use crate::ride::std_provider::types::{AuthStyle, ModelConfig, ProviderConfig};
+use crate::ride::std_provider::types::{Prompt, ToolSpec as Tool};
 use types::{Event, Request};
 
 pub(super) fn headers(endpoint: &ProviderConfig, session: &str) -> Vec<(String, String)> {

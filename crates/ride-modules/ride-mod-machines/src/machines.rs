@@ -11,7 +11,8 @@ use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use uuid::Uuid;
 
-use crate::ride::std_protocol::types::{ContentBlock, ToolOutputDelta};
+use crate::ride::std_provider::types::ContentBlock;
+use crate::ride::std_workspace::ext::ToolOutputDelta;
 
 /// A tool call as it travels to a machine: who runs it, what runs, and what
 /// it takes — the input already stripped of the machine URL that chose it.

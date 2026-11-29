@@ -4,7 +4,7 @@
 mod tools_bash;
 mod tools_files;
 
-use crate::ride::std_protocol::types::{Base64Image, ContentBlock, ImageSource};
+use crate::ride::std_provider::types::{Base64Image, ContentBlock, ImageSource};
 use crate::tools_contract::{Answer, Tool, ToolEvent, TypedTool};
 use futures::stream::{self, BoxStream, StreamExt};
 use serde::{Deserialize, Serialize};

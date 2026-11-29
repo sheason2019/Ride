@@ -28,7 +28,7 @@ use crate::error::RideError;
 
 use crate::prompt::State;
 use crate::store::model::prompts;
-use crate::wit::ride::std_protocol::types::{ContentBlock, Role, ToolResult};
+use crate::wit::ride::std_provider::types::{ContentBlock, Role, ToolResult};
 use chrono::{DateTime, Utc};
 use loro::{ContainerTrait, ExportMode, LoroDoc, LoroMap, LoroText, Subscription};
 use serde::{Deserialize, Serialize};
@@ -356,7 +356,7 @@ pub fn corrupt(err: loro::LoroError) -> RideError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wit::ride::std_protocol::types::Status;
+    use crate::status::Status;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn counted() -> (Arc<AtomicUsize>, Arc<AtomicUsize>) {

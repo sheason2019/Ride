@@ -4,8 +4,8 @@
 
 use crate::protocol::ProviderError;
 use crate::protocol::{StreamEvent, ToolCalls};
-use crate::ride::std_protocol::types::ModelConfig;
-use crate::ride::std_protocol::types::{
+use crate::ride::std_provider::types::ModelConfig;
+use crate::ride::std_provider::types::{
     ContentBlock, FinishReason, ImageSource, Prompt, PromptDelta, Role, Thinking, ToolCall,
     ToolResult, ToolResultBlock, ToolSpec as Tool, Usage,
 };

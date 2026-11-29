@@ -1,0 +1,13 @@
+package ride:std-agent@0.1.0;
+
+/// The agent module: the turn loop the workspace drives — the steps, the
+/// provider stream and the tool calls — over prompts it rendered itself.
+world agent-guest {
+    import ride:std-provider/types@0.1.0;
+    import ride:std-provider/provider@0.1.0;
+    import agent;
+    import ride:kernel/ride-network-host@0.1.0;
+
+    export ride:kernel/ride-network-guest@0.1.0;
+    export ride:kernel/ride-module-guest@0.1.0;
+}

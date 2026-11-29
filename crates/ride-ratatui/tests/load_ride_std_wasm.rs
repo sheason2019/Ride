@@ -24,7 +24,7 @@ use futures::Stream;
 use futures::future::BoxFuture;
 use ride_kernel::wasm::ListenerInvocation;
 use ride_kernel::{Bus, BusModule, ModuleManifest, ModulePhase, WasmRuntime};
-use ride_std_conversation::wit::ride::std_protocol::types::{
+use ride_std_conversation::wit::ride::std_provider::types::{
     Base64Image, ContentBlock, ImageSource,
 };
 use serde_json::{Value, json};

@@ -9,8 +9,8 @@
 //! asked the workspace for — history writes, live events, configuration — is
 //! now folded there from the events on the caller-named sink.
 
-use crate::ride::std_protocol::ext::ToolExecuteFrame;
-use ride_std_conversation::wit::ride::std_protocol::types::{
+use crate::ride::std_agent::agent::ToolExecuteFrame;
+use ride_std_conversation::wit::ride::std_provider::types::{
     ContentBlock, ToolCall, ToolResult, ToolResultBlock,
 };
 

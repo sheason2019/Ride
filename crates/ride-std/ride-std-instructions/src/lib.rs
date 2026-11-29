@@ -21,7 +21,7 @@ mod skills;
 mod tool;
 
 wit_bindgen::generate!({
-    path: ["../../ride-kernel/wit", "../wit/protocol.wit", "wit"],
+    path: "wit",
     world: "ride:std-instructions/instructions-guest@0.1.0",
     generate_all,
     generate_unused_types: true,
@@ -29,7 +29,8 @@ wit_bindgen::generate!({
 });
 
 use crate::ride::kernel::ride_network_host::{self, Context};
-use crate::ride::std_protocol::ext::{InstructionFrame, InstructionSection, MakeInstructionFrame};
+use crate::ride::std_agent::agent::{InstructionSection, MakeInstructionFrame};
+use crate::ride::std_workspace::ext::InstructionFrame;
 
 const MAKE_INSTRUCTION: &str = "ride-std::agent::make-instruction";
 const TOOL_CATALOG: &str = "ride-std::ext::tool-catalog";

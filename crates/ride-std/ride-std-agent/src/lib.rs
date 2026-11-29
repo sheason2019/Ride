@@ -27,9 +27,9 @@ mod runner;
 mod wire;
 
 wit_bindgen::generate!({
-    path: ["../../ride-kernel/wit", "../wit/protocol.wit", "wit"],
+    path: "wit",
     world: "ride:std-agent/agent-guest@0.1.0",
-    with: { "ride:std-protocol/types@0.1.0": ride_std_conversation::wit::ride::std_protocol::types },
+    with: { "ride:std-provider/types@0.1.0": ride_std_conversation::wit::ride::std_provider::types },
     generate_all,
     generate_unused_types: true,
     additional_derives: [
@@ -40,7 +40,7 @@ wit_bindgen::generate!({
 });
 
 use crate::ride::kernel::ride_network_host::Context;
-use crate::ride::std_protocol::agent::{AgentCancelRequest, AgentCompactRequest, AgentRunRequest};
+use crate::ride::std_agent::agent::{AgentCancelRequest, AgentCompactRequest, AgentRunRequest};
 
 const FRAME: &str = "frame";
 const RESPONSE: &str = "response";

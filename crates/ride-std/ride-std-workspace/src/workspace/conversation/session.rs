@@ -10,7 +10,7 @@ use crate::workspace::engine::{
     AgentError, Ask, Body, BootMode, Entry, Notice, Queued, RecoveryAction,
 };
 use ride_std_conversation::engine;
-use ride_std_conversation::wit::ride::std_protocol::types::{ContentBlock, Prompt, Role};
+use ride_std_conversation::wit::ride::std_provider::types::{ContentBlock, Prompt, Role};
 use std::collections::VecDeque;
 use uuid::Uuid;
 
@@ -303,7 +303,7 @@ impl Session {
 
     pub(crate) fn writing_usage(
         &self,
-    ) -> Option<ride_std_conversation::wit::ride::std_protocol::types::Usage> {
+    ) -> Option<ride_std_conversation::wit::ride::std_provider::types::Usage> {
         *self.writing.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -329,7 +329,7 @@ impl Session {
 mod tests {
     use super::*;
     use crate::workspace::engine::{BootMode, State};
-    use ride_std_conversation::wit::ride::std_protocol::types::{
+    use ride_std_conversation::wit::ride::std_provider::types::{
         ContentBlock, Prompt, Role, ToolResultBlock,
     };
 
@@ -388,7 +388,7 @@ mod tests {
     fn tool_result(call: &str, text: &str, state: State) -> ride_std_conversation::engine::Entry {
         entry(
             Body::Provider(Prompt::tool_results(vec![
-                ride_std_conversation::wit::ride::std_protocol::types::ToolResult {
+                ride_std_conversation::wit::ride::std_provider::types::ToolResult {
                     tool_use_id: call.into(),
                     name: "run".into(),
                     content: vec![ToolResultBlock::Text(text.into())],
@@ -405,7 +405,7 @@ mod tests {
         let mut content = vec![ContentBlock::Text("running".into())];
         content.extend(calls.iter().map(|id| {
             ContentBlock::ToolCall(
-                ride_std_conversation::wit::ride::std_protocol::types::ToolCall {
+                ride_std_conversation::wit::ride::std_provider::types::ToolCall {
                     id: (*id).to_string(),
                     name: "run".to_string(),
                     input_json: "null".into(),

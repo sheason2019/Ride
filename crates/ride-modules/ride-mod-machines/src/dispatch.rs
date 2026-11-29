@@ -7,8 +7,8 @@ use futures::StreamExt;
 use std::time::Duration;
 
 use crate::machines::{DispatchFrame, DispatchStream, MachineCall};
-use crate::ride::std_protocol::ext::ToolExecuteFrame;
-use crate::ride::std_protocol::types::ContentBlock;
+use crate::ride::std_agent::agent::ToolExecuteFrame;
+use crate::ride::std_provider::types::ContentBlock;
 use uuid::Uuid;
 
 /// One call against this machine's tools, held to its budget.

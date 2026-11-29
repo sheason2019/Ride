@@ -11,11 +11,11 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use crate::ride::std_protocol::provider::{
+use crate::ride::std_provider::provider::{
     ProviderCancelRequest, ProviderDeltaPacket, ProviderError, ProviderStreamEvent,
     ProviderStreamFailure, ProviderStreamRequest,
 };
-use crate::ride::std_protocol::types::{FinishReason, PromptDelta};
+use crate::ride::std_provider::types::{FinishReason, PromptDelta};
 use futures::{FutureExt, StreamExt};
 use serde::de::DeserializeOwned;
 

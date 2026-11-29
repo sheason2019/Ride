@@ -363,10 +363,7 @@ mod tests {
 
     /// A conversation kept under `home` whose state says `status`: exactly
     /// what a boot reads off the snapshot a dead process left.
-    fn kept_saying(
-        home: &Path,
-        status: ride_std_conversation::wit::ride::std_protocol::types::Status,
-    ) {
+    fn kept_saying(home: &Path, status: ride_std_conversation::status::Status) {
         let conversation = Conversation::from_records(&[]).expect("a conversation");
         conversation
             .set_state(&status)
@@ -380,8 +377,8 @@ mod tests {
     #[test]
     fn a_run_a_dead_process_left_busy_is_one_to_recover() {
         for status in [
-            ride_std_conversation::wit::ride::std_protocol::types::Status::Answering,
-            ride_std_conversation::wit::ride::std_protocol::types::Status::Compacting,
+            ride_std_conversation::status::Status::Answering,
+            ride_std_conversation::status::Status::Compacting,
         ] {
             let home = Scratch::new();
             kept_saying(home.path(), status.clone());
@@ -395,8 +392,8 @@ mod tests {
     #[test]
     fn a_run_that_ended_is_not_one_to_recover() {
         for status in [
-            ride_std_conversation::wit::ride::std_protocol::types::Status::Idle,
-            ride_std_conversation::wit::ride::std_protocol::types::Status::Interrupted,
+            ride_std_conversation::status::Status::Idle,
+            ride_std_conversation::status::Status::Interrupted,
         ] {
             let home = Scratch::new();
             kept_saying(home.path(), status.clone());

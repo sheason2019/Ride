@@ -8,9 +8,9 @@ package ride:std-instructions@0.1.0;
 /// offers the `instructions` tool, which reads the same for any directory on
 /// demand. Needs host_fs and host_env to read the host's tree.
 world instructions-guest {
-    import ride:std-protocol/types@0.1.0;
-    import ride:std-protocol/agent@0.1.0;
-    import ride:std-protocol/ext@0.1.0;
+    import ride:std-provider/types@0.1.0;
+    import ride:std-agent/agent@0.1.0;
+    import ride:std-workspace/ext@0.1.0;
     import ride:kernel/sys@0.1.0;
     import ride:kernel/ride-network-host@0.1.0;
 

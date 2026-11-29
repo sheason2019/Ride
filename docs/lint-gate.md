@@ -11,7 +11,7 @@
 机器判定，且必须在 commit 之前。**门禁不能只是配置好看**——每一条都在
 本仓库上实测过拦得住，见「实测证据」。
 
-## 五道门，跑在 `.githooks/pre-commit`
+## 六道门，跑在 `.githooks/pre-commit`
 
 | # | 拦什么 | 用什么 | 失败时 |
 |---|---|---|---|
@@ -19,7 +19,8 @@
 | 2 | 同上，但目标是 wasm 的十个模块 | 每个 `cargo clippy -p <crate> --target wasm32-wasip2 --tests -- -D warnings` | 同上 |
 | 3 | 新增的**逐字重复代码**（Rust + Dart） | `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0` | 打印新 clone 的位置，拒 commit |
 | 4 | 超过 1000 生产行的文件 | pre-commit 内的行数检查 + 冻结清单 | 列出超限文件与上限，拒 commit |
-| 5 | Dart 的 lint | `flutter analyze --fatal-infos --fatal-warnings` | 打印诊断，拒 commit |
+| 5 | 漂移的 `wit/deps/*.wit` 拷贝 | pre-commit 内对每个拷贝 `cmp` 它的唯一源 | 列出漂移的拷贝与源，拒 commit |
+| 6 | Dart 的 lint | `flutter analyze --fatal-infos --fatal-warnings` | 打印诊断，拒 commit |
 
 第 2 道覆盖的是**十个** wasm crate，不是一个：`ride-std-agent`、
 `ride-std-instructions`、`ride-std-provider`、`ride-mod-machines`、`ride-std-workspace`、
@@ -38,18 +39,32 @@
 过去每个 wasm crate 都自带一份 `wit/deps/kernel.wit`（还有 provider 的
 六份 WASI、`std-types.wit` 的两份），靠门禁逐字节比对才不至于漂移。
 现在这些副本**全部删除**：7 个 `ride-std-*` crate 收拢到 `crates/ride-std/`，
-每个接口只有一个事实源——
+契约按层归属，每个模块自带它需要的那几份，**拷贝允许，漂移不允许**——
 
-- `crates/ride-kernel/wit/kernel.wit`（`ride:kernel@0.1.0`）；
-- `crates/ride-std/wit/{std,view,context}.wit`（`ride:std@0.1.0`）；
-- `crates/ride-std/wit/wasi/*.wit`（六个 WASI 0.3 接口）。
+- 每个 wasm crate 的 `wit/` 长成它作为 bundle 发行时的样子：自己的契约
+  `<name>.wit`（只写类型和接口，不提 kernel、不提 wasi）、自己的 world
+  `guest.wit`、以及 `deps/` 下**恰好是它需要的**那几份拷贝。
+  `path: "wit"` 一个条目，依赖清单就是这个目录本身。
+- 契约的源在 owner 自己的 `wit/`：`kernel.wit` 在 `ride-kernel`，
+  `provider.wit` / `agent.wit` / `workspace.wit` / `client.wit` 各在
+  `ride-std-<name>`。WASI 0.3 六份的源在 `ride-std-provider/wit/deps/`——
+  它是唯一 world 需要整个闭包（http 拖 cli / filesystem / random / sockets）
+  的模块，其余八个只要 `clocks.wit`。
+- 契约与 world 分文件，是为了消费方 vendor 契约时不被 owner 的 world 拖进
+  自己不用的 wasi：instructions 和 ride-mod-* 需要 `workspace.wit` 的 `ext`
+  接口，不需要 workspace 自己 world 里的 `wasi:clocks`。
+- host shell（ratatui / flutter）不是 bundle，不拷贝：`path` 指向 client 自己
+  的 `wit/` 目录，加载的是 client 声明的依赖，一个不多一个不少。
+- `ride-std-conversation` 是原生 rlib，有自己的 `conversation.wit` 只为拿
+  `provider/types`，`deps/` 里只放 `provider.wit`。
 
-每个 `bindgen!` / `wit_bindgen::generate!` 用 `path: [...]` 相对路径数组
-直接点名它要的那几份源，`world` 写全限定名（如
-`ride:std-workspace/workspace-guest@0.1.0`）。WASI 放在 `wit/wasi/` 而不是
-`deps/`，是为了不让 `Resolve::push_dir` 把它当依赖目录递归自动加载、
-造成同一接口被声明两遍。`crates/ride-kernel/tests/fixtures/*/wit/` 下
-各夹具自己的最小接口与此无关，原样保留。
+为什么允许拷贝：第三方 bundle 要发行就只能 vendor 自己的依赖，in-tree 的
+模块和它同形，内核加载 bundle 的那条路径才被引擎自己每天证明一遍。为什么
+必须有第 5 道门：frame 是 JSON 过总线，一个用旧契约编出来的模块在链接期
+不会报错，运行时才炸；逐字节比对是唯一能在 commit 时抓住漂移的办法。
+
+`crates/ride-kernel/tests/fixtures/*/wit/` 下各夹具自己的最小接口是手写的，
+不是任何文件的拷贝，不在比对范围内。
 
 于是不再有"副本不一致"这一类错误可以犯——编译本身就是校验：一份源改了，
 所有引用它的 bindgen 点下一次编译就一起变。门禁里原先比对

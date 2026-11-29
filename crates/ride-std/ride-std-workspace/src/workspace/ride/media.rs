@@ -8,7 +8,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use ride_std_conversation::error::RideError;
 pub use ride_std_conversation::media::{MAX_MEDIA_BYTES, MAX_VIDEO_BYTES};
-use ride_std_conversation::wit::ride::std_protocol::types::{
+use ride_std_conversation::wit::ride::std_provider::types::{
     Base64Image, ContentBlock, ImageSource, ToolResultBlock,
 };
 use std::path::{Path, PathBuf};

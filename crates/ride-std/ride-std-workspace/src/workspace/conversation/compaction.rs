@@ -5,7 +5,7 @@
 //! easy to test.
 
 use crate::workspace::engine::{Body, Entry};
-use ride_std_conversation::wit::ride::std_protocol::types::ContentBlock;
+use ride_std_conversation::wit::ride::std_provider::types::ContentBlock;
 use serde_json::Value;
 
 const MACHINE_URLS_MAX: usize = 5;
@@ -71,7 +71,7 @@ pub(crate) async fn summary_with_facts(
     // Optional bundles that own tools contribute their own facts through the
     // extension hook; with none mounted, this is a no-op.
     let contributed =
-        crate::ext_host::compaction_facts(&crate::ride::std_protocol::ext::CompactionFactsFrame {
+        crate::ext_host::compaction_facts(&crate::ride::std_workspace::ext::CompactionFactsFrame {
             agent_id: agent_id.to_string(),
             entries: entries
                 .iter()
@@ -97,7 +97,7 @@ fn append_text(summary: &mut Vec<ContentBlock>, text: &str) {
 }
 
 fn collect_call(
-    call: &ride_std_conversation::wit::ride::std_protocol::types::ToolCall,
+    call: &ride_std_conversation::wit::ride::std_provider::types::ToolCall,
     machines: &mut Vec<String>,
     agents: &mut Vec<String>,
     delegations: &mut usize,
@@ -142,7 +142,7 @@ fn quoted(values: &[String]) -> String {
 mod tests {
     use super::*;
     use ride_std_conversation::types_ext::Extra;
-    use ride_std_conversation::wit::ride::std_protocol::types::{Prompt, Role, ToolCall};
+    use ride_std_conversation::wit::ride::std_provider::types::{Prompt, Role, ToolCall};
     use serde_json::json;
 
     fn message(role: Role, text: &str) -> Entry {

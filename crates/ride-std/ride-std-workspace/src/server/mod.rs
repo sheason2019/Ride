@@ -288,14 +288,15 @@ async fn dispatch_http(req: &HttpRequest) -> ServerResponse {
             .filter_map(|pair| pair.split_once('='))
             .map(|(key, value)| (percent_decode(key), percent_decode(value)))
             .collect();
-        let response = crate::ext_host::ext_http(&crate::ride::std_protocol::ext::ExtHttpRequest {
-            module: percent_decode(module),
-            method: method.to_string(),
-            path: format!("/{path_part}"),
-            query,
-            body: body.clone(),
-        })
-        .await;
+        let response =
+            crate::ext_host::ext_http(&crate::ride::std_workspace::ext::ExtHttpRequest {
+                module: percent_decode(module),
+                method: method.to_string(),
+                path: format!("/{path_part}"),
+                query,
+                body: body.clone(),
+            })
+            .await;
         return response::ext_http(response);
     }
 

@@ -11,7 +11,7 @@ use ride_std_conversation::SyncFrame;
 use ride_std_conversation::error::RideError;
 use ride_std_conversation::store::model::prompts;
 use ride_std_conversation::wire::{decode_bytes as decode, encode_bytes as encode, media_route};
-use ride_std_conversation::wit::ride::std_protocol::types::{ContentBlock, Role};
+use ride_std_conversation::wit::ride::std_provider::types::{ContentBlock, Role};
 use ride_std_conversation::{Conversation, InboxItem, Prompt as WorkspacePrompt};
 use ride_std_conversation::{decode_vv, encode_vv};
 use std::collections::HashMap;
@@ -20,10 +20,8 @@ use uuid::Uuid;
 
 /// The status name a live stamp carries: unlike `is_busy`, it tells an answer
 /// from a compaction of the same conversation.
-fn status_tag(
-    status: &ride_std_conversation::wit::ride::std_protocol::types::Status,
-) -> &'static str {
-    use ride_std_conversation::wit::ride::std_protocol::types::Status;
+fn status_tag(status: &ride_std_conversation::status::Status) -> &'static str {
+    use ride_std_conversation::status::Status;
     match status {
         Status::Idle => "idle",
         Status::Answering => "answering",
@@ -73,10 +71,10 @@ impl Replica {
     /// What the document says the agent is doing, and what this client last
     /// asked for when that is newer: a wish is written into the document too,
     /// so the two are one value and this reads the one that stands.
-    fn status(&self) -> ride_std_conversation::wit::ride::std_protocol::types::Status {
+    fn status(&self) -> ride_std_conversation::status::Status {
         self.view
             .state()
-            .unwrap_or(ride_std_conversation::wit::ride::std_protocol::types::Status::Idle)
+            .unwrap_or(ride_std_conversation::status::Status::Idle)
     }
 
     /// A cheap stamp of the state: everything that would make
@@ -129,11 +127,11 @@ impl Prompts {
     async fn keep_images(
         &self,
         agent_id: &str,
-        content: &[ride_std_conversation::wit::ride::std_protocol::types::ContentBlock],
-    ) -> Vec<ride_std_conversation::wit::ride::std_protocol::types::ContentBlock> {
+        content: &[ride_std_conversation::wit::ride::std_provider::types::ContentBlock],
+    ) -> Vec<ride_std_conversation::wit::ride::std_provider::types::ContentBlock> {
         let mut kept = content.to_vec();
         for block in &mut kept {
-            if let ride_std_conversation::wit::ride::std_protocol::types::ContentBlock::Image(
+            if let ride_std_conversation::wit::ride::std_provider::types::ContentBlock::Image(
                 source,
             ) = block
                 && let Some(reference) = self.keep_image(agent_id, source).await
@@ -154,9 +152,9 @@ impl Prompts {
     async fn keep_image(
         &self,
         agent_id: &str,
-        source: &ride_std_conversation::wit::ride::std_protocol::types::ImageSource,
-    ) -> Option<ride_std_conversation::wit::ride::std_protocol::types::ImageSource> {
-        let ride_std_conversation::wit::ride::std_protocol::types::ImageSource::Base64(image) =
+        source: &ride_std_conversation::wit::ride::std_provider::types::ImageSource,
+    ) -> Option<ride_std_conversation::wit::ride::std_provider::types::ImageSource> {
+        let ride_std_conversation::wit::ride::std_provider::types::ImageSource::Base64(image) =
             source
         else {
             return None;
@@ -171,7 +169,7 @@ impl Prompts {
             .await
             .ok()?;
         Some(
-            ride_std_conversation::wit::ride::std_protocol::types::ImageSource::Url(format!(
+            ride_std_conversation::wit::ride::std_provider::types::ImageSource::Url(format!(
                 "asset:{relative}"
             )),
         )
@@ -619,7 +617,7 @@ impl Prompts {
     pub async fn chat(
         &self,
         agent_id: &str,
-        content: &[ride_std_conversation::wit::ride::std_protocol::types::ContentBlock],
+        content: &[ride_std_conversation::wit::ride::std_provider::types::ContentBlock],
     ) -> Result<(), ApiError> {
         self.ensure(agent_id).await?;
         // The pictures a message carries are kept as files here, and the
@@ -629,13 +627,13 @@ impl Prompts {
         // once because its name is its hash.
         let content = self.keep_images(agent_id, content).await;
         let mut entry = self.entry(
-            ride_std_conversation::wit::ride::std_protocol::types::Role::User,
+            ride_std_conversation::wit::ride::std_provider::types::Role::User,
             content,
         );
         // Enrich the entry's metadata on the client bus: the machine module
         // there fills in `source`, this machine's URL and the time. Going out
         // through the chain is what lets a listener see and patch the frame.
-        let frame = crate::ride::std_protocol::ext::PromptExtraFrame {
+        let frame = crate::ride::std_workspace::ext::PromptExtraFrame {
             agent_id: agent_id.to_string(),
             entry_id: entry.id.to_string(),
             extra_json: Some(serde_json::to_string(&entry.extra).unwrap_or_default()),
@@ -658,7 +656,7 @@ impl Prompts {
         };
         if let Some(raw) = reply
             && let Ok(enriched) =
-                serde_json::from_slice::<crate::ride::std_protocol::ext::PromptExtraFrame>(&raw)
+                serde_json::from_slice::<crate::ride::std_workspace::ext::PromptExtraFrame>(&raw)
         {
             entry.extra =
                 serde_json::from_str(&enriched.extra_json.unwrap_or_default()).unwrap_or_default();
@@ -714,7 +712,7 @@ impl Prompts {
     ) -> Result<Uuid, ApiError> {
         self.ensure(agent_id).await?;
         let view = self.on_copy(agent_id, |replica| Ok(replica.view.clone()))?;
-        view.set_state(&ride_std_conversation::wit::ride::std_protocol::types::Status::Answering)
+        view.set_state(&ride_std_conversation::status::Status::Answering)
             .map_err(settle)?;
         view.inbox_append(&entry).map_err(settle)?;
         self.send_doc_update(agent_id);
@@ -725,7 +723,7 @@ impl Prompts {
     /// the role it says and whatever that role carries.
     fn entry(
         &self,
-        role: ride_std_conversation::wit::ride::std_protocol::types::Role,
+        role: ride_std_conversation::wit::ride::std_provider::types::Role,
         content: Vec<ContentBlock>,
     ) -> ride_std_conversation::InboxEntry {
         ride_std_conversation::InboxEntry {
@@ -795,21 +793,15 @@ impl Prompts {
     /// the store as somebody else's write, settles the run, and the status
     /// it writes next is what the agent is.
     pub async fn interrupt(&self, agent_id: &str) -> Result<(), ApiError> {
-        self.want(
-            agent_id,
-            ride_std_conversation::wit::ride::std_protocol::types::Status::Interrupted,
-        )
-        .await
+        self.want(agent_id, ride_std_conversation::status::Status::Interrupted)
+            .await
     }
 
     /// Asks the agent to summarise its context, the same way: the status a
     /// client writes is what it wants, and `compacting` is the move.
     pub async fn compact(&self, agent_id: &str) -> Result<(), ApiError> {
-        self.want(
-            agent_id,
-            ride_std_conversation::wit::ride::std_protocol::types::Status::Compacting,
-        )
-        .await
+        self.want(agent_id, ride_std_conversation::status::Status::Compacting)
+            .await
     }
 
     /// Writes `status` as the client's wish on the live store it holds, and
@@ -818,7 +810,7 @@ impl Prompts {
     async fn want(
         &self,
         agent_id: &str,
-        status: ride_std_conversation::wit::ride::std_protocol::types::Status,
+        status: ride_std_conversation::status::Status,
     ) -> Result<(), ApiError> {
         self.ensure(agent_id).await?;
         let view = self.on_copy(agent_id, |replica| Ok(replica.view.clone()))?;
@@ -937,7 +929,7 @@ pub fn history_of(records: &[prompts::Model]) -> Replica {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ride_std_conversation::wit::ride::std_protocol::types::Status;
+    use ride_std_conversation::status::Status;
 
     #[test]
     fn answering_and_compacting_stamp_differently() {

@@ -7,16 +7,15 @@ mod rt;
 mod tools;
 mod tools_contract;
 
-use crate::ride::std_protocol::ext::{
-    CompactionFactsFrame, ToolCatalogFrame, ToolExecuteFrame, ToolOutputEvent,
-};
-use crate::ride::std_protocol::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle};
+use crate::ride::std_agent::agent::ToolExecuteFrame;
+use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle};
+use crate::ride::std_workspace::ext::{CompactionFactsFrame, ToolCatalogFrame, ToolOutputEvent};
 use crate::tools_contract::ToolEvent;
 use futures::StreamExt;
 use serde_json::Value;
 
 wit_bindgen::generate!({
-    path: ["../../ride-kernel/wit", "../../ride-std/wit/protocol.wit", "../../ride-std/wit/wasi/clocks.wit", "wit"],
+    path: "wit",
     world: "ride:mod-coding/coding-guest@0.1.0",
     generate_all,
     generate_unused_types: true,

@@ -5,7 +5,7 @@
 //! the request, which the driver folds into the document.
 
 use crate::ride::kernel::ride_network_host::{self, Context};
-use crate::ride::std_protocol::agent::{
+use crate::ride::std_agent::agent::{
     AgentCancelRequest, AgentCompactOutcome, AgentCompactRequest, AgentRunOutcome, AgentRunRequest,
 };
 

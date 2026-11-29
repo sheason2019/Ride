@@ -2,7 +2,8 @@
 //! capability, forwarding real-time stdout/stderr increments and exit/cut status.
 
 use crate::ride::kernel::process;
-use crate::ride::std_protocol::types::{ContentBlock, ToolOutputDelta};
+use crate::ride::std_provider::types::ContentBlock;
+use crate::ride::std_workspace::ext::ToolOutputDelta;
 use crate::tools_contract::ToolEvent;
 use futures::StreamExt;
 use schemars::JsonSchema;

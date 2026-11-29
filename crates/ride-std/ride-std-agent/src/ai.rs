@@ -15,7 +15,7 @@ use std::error::Error;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use crate::ride::std_protocol::provider::{
+use crate::ride::std_provider::provider::{
     ProviderCancelRequest, ProviderError, ProviderStreamEvent,
 };
 use futures::stream::BoxStream;
@@ -26,7 +26,7 @@ use crate::ride::kernel::ride_network_host::{self, Context};
 
 // The pure DTOs live in the shared protocol WIT; these re-exports keep every
 // `crate::ai::*` name the rest of this crate spells.
-use ride_std_conversation::wit::ride::std_protocol::types::{
+use ride_std_conversation::wit::ride::std_provider::types::{
     ModelConfig, Prompt, PromptDelta, ProviderConfig, ToolSpec,
 };
 
@@ -272,8 +272,8 @@ pub(crate) async fn provider_delta(frame: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ride::std_protocol::provider::ProviderStreamRequest;
-    use ride_std_conversation::wit::ride::std_protocol::types::{ApiType, Role};
+    use crate::ride::std_provider::provider::ProviderStreamRequest;
+    use ride_std_conversation::wit::ride::std_provider::types::{ApiType, Role};
 
     /// The borrowed frame is the request the provider reads: a field added to
     /// one side without the other would otherwise compile on both and be
@@ -288,7 +288,7 @@ mod tests {
             ProviderError::Refused("no sink channel".to_string()),
         ] {
             let event = ProviderStreamEvent::Failed(
-                crate::ride::std_protocol::provider::ProviderStreamFailure {
+                crate::ride::std_provider::provider::ProviderStreamFailure {
                     stream_id: "stream-7".to_string(),
                     error,
                 },
@@ -309,7 +309,7 @@ mod tests {
             api_type: ApiType::AnthropicMessages,
             base_url: "http://example.invalid".into(),
             api_key: "key".into(),
-            auth_style: ride_std_conversation::wit::ride::std_protocol::types::AuthStyle::default(),
+            auth_style: ride_std_conversation::wit::ride::std_provider::types::AuthStyle::default(),
         };
         let model = ModelConfig {
             id: "m".into(),

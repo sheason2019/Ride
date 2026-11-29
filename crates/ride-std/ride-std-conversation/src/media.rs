@@ -78,9 +78,9 @@ pub fn image_type(bytes: &[u8]) -> Option<&'static str> {
 /// so it stays; only bytes that would be copied into every client and every
 /// frame are dropped. This is the one copy of the rule every module uses.
 pub fn drop_inline_images(
-    blocks: &[crate::wit::ride::std_protocol::types::ContentBlock],
-) -> Vec<crate::wit::ride::std_protocol::types::ContentBlock> {
-    use crate::wit::ride::std_protocol::types::{ContentBlock, ImageSource, ToolResultBlock};
+    blocks: &[crate::wit::ride::std_provider::types::ContentBlock],
+) -> Vec<crate::wit::ride::std_provider::types::ContentBlock> {
+    use crate::wit::ride::std_provider::types::{ContentBlock, ImageSource, ToolResultBlock};
 
     fn drop_result(block: &ToolResultBlock) -> Option<ToolResultBlock> {
         match block {

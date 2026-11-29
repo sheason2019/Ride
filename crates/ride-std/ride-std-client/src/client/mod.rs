@@ -34,7 +34,7 @@ use ride_std_conversation::status::{
     is_busy as status_is_busy, run_state, state_label as status_state_label,
 };
 use ride_std_conversation::wire::Failure;
-use ride_std_conversation::wit::ride::std_protocol::types::{
+use ride_std_conversation::wit::ride::std_provider::types::{
     ApiType, ContentBlock, Effort, ImageSource,
 };
 use std::sync::{LazyLock, Mutex, RwLock};
@@ -421,9 +421,7 @@ fn draft_blocks(draft: &MessageDraft) -> Vec<ContentBlock> {
     blocks
 }
 
-fn agent_self(
-    state: ride_std_conversation::wit::ride::std_protocol::types::AgentSelf,
-) -> AgentSelf {
+fn agent_self(state: crate::ride::std_workspace::ext::AgentSelf) -> AgentSelf {
     AgentSelf {
         agent_id: state.agent_id,
         name: state.name,

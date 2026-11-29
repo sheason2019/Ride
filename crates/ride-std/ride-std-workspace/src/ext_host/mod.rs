@@ -14,7 +14,7 @@ mod agent_ops;
 pub use agent_ops::agent_ops;
 
 use crate::ride::kernel::ride_network_host::Context;
-use crate::ride::std_protocol::ext::{
+use crate::ride::std_workspace::ext::{
     CompactionFactsFrame, ConfigValidateFrame, ExtConfigRequest, ExtConfigResponse, ExtHttpRequest,
     ExtHttpResponse, ExtStateRequest, ExtStateResponse, ToolCatalogFrame,
 };

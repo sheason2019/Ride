@@ -1,7 +1,8 @@
-use crate::ride::std_protocol::agent::AgentEventFrame;
-use crate::ride::std_protocol::ext::{PromptIngestFrame, ToolExecuteFrame};
+use crate::ride::std_agent::agent::AgentEventFrame;
+use crate::ride::std_agent::agent::ToolExecuteFrame;
+use crate::ride::std_workspace::ext::PromptIngestFrame;
 use crate::workspace::conversation::journal::FoldItem;
-use ride_std_conversation::wit::ride::std_protocol::types::ContentBlock;
+use ride_std_conversation::wit::ride::std_provider::types::ContentBlock;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use tokio::sync::mpsc;
@@ -187,7 +188,7 @@ pub(crate) async fn tool_result(frame: &[u8]) -> Result<Vec<u8>, String> {
 /// increment of a dispatched call, queued for the fold to write after the
 /// events the run queued before it. Nothing is written here.
 pub(crate) async fn tool_output(frame: &[u8]) {
-    use crate::ride::std_protocol::ext::ToolOutputEvent;
+    use crate::ride::std_workspace::ext::ToolOutputEvent;
     let Ok(event) = serde_json::from_slice::<ToolOutputEvent>(frame) else {
         return;
     };
@@ -198,12 +199,8 @@ pub(crate) async fn tool_output(frame: &[u8]) {
         .cloned();
     if let Some(fold) = fold {
         let chunk = match &event.delta {
-            ride_std_conversation::wit::ride::std_protocol::types::ToolOutputDelta::Stdout(
-                chunk,
-            )
-            | ride_std_conversation::wit::ride::std_protocol::types::ToolOutputDelta::Stderr(
-                chunk,
-            ) => chunk,
+            crate::ride::std_workspace::ext::ToolOutputDelta::Stdout(chunk)
+            | crate::ride::std_workspace::ext::ToolOutputDelta::Stderr(chunk) => chunk,
         };
         let _ = fold.send(FoldItem::ToolOutput {
             call_id: event.call_id,

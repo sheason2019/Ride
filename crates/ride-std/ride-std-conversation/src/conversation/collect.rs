@@ -3,8 +3,8 @@
 
 use super::*;
 use crate::error::RideError;
+use crate::status::Status;
 use crate::store::model::prompts;
-use crate::wit::ride::std_protocol::types::Status;
 use loro::LoroMap;
 
 impl Conversation {
@@ -34,7 +34,7 @@ impl Conversation {
 
     pub fn add_spent(
         &self,
-        usage: crate::wit::ride::std_protocol::types::Usage,
+        usage: crate::wit::ride::std_provider::types::Usage,
     ) -> Result<(), RideError> {
         let map = self.doc.get_map(SPENT);
         fn add(map: &LoroMap, key: &str, count: Option<u32>) -> Result<(), RideError> {

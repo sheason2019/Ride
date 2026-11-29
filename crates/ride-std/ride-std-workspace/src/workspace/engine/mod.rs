@@ -5,7 +5,7 @@
 use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
 use ride_std_conversation::types_ext::Extra;
-use ride_std_conversation::wit::ride::std_protocol::types::{ContentBlock, ImageSource, Usage};
+use ride_std_conversation::wit::ride::std_provider::types::{ContentBlock, ImageSource, Usage};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -36,7 +36,7 @@ pub struct Queued {
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum Event {
     TookIn(Uuid),
-    Delta(ride_std_conversation::wit::ride::std_protocol::types::PromptDelta),
+    Delta(ride_std_conversation::wit::ride::std_provider::types::PromptDelta),
     Recorded,
     Thinking {
         id: Uuid,
@@ -96,11 +96,11 @@ pub struct CompactionConfig {
     pub context_window: Option<u32>,
     /// The effort a compaction asks for, chosen from what the model supports.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<ride_std_conversation::wit::ride::std_protocol::types::Effort>,
+    pub effort: Option<ride_std_conversation::wit::ride::std_provider::types::Effort>,
 }
 
 pub use ride_std_conversation::engine::{
     AgentError, Body, Compaction, Entry, Notice, State, any_read, interrupted,
     interrupted_preserving_output, last_prompt, owed, owed_after_tool_results, render,
 };
-pub use ride_std_conversation::wit::ride::std_protocol::types::Status;
+pub use ride_std_conversation::status::Status;

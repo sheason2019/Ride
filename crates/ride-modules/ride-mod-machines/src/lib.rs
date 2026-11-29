@@ -8,11 +8,11 @@ mod dispatch;
 mod machines;
 
 use crate::ride::kernel::ride_network_host::Context;
-use crate::ride::std_protocol::ext::{
-    ExtHttpRequest, ExtHttpResponse, InstructionFrame, InstructionSection, PromptExtraFrame,
-    ToolCatalogFrame, ToolExecuteFrame,
+use crate::ride::std_agent::agent::{InstructionSection, ToolExecuteFrame};
+use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
+use crate::ride::std_workspace::ext::{
+    ExtHttpRequest, ExtHttpResponse, InstructionFrame, PromptExtraFrame, ToolCatalogFrame,
 };
-use crate::ride::std_protocol::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
 use futures::StreamExt;
 use machines::DispatchStream;
 use machines::{Call, Machines};
@@ -23,7 +23,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 wit_bindgen::generate!({
-    path: ["../../ride-kernel/wit", "../../ride-std/wit/protocol.wit", "../../ride-std/wit/wasi/clocks.wit", "wit"],
+    path: "wit",
     world: "ride:mod-machines/machines-guest@0.1.0",
     generate_all,
     generate_unused_types: true,

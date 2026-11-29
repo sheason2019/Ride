@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::error::RideError;
-use crate::wit::ride::std_protocol::types::{ContentBlock, PromptDelta};
+use crate::wit::ride::std_provider::types::{ContentBlock, PromptDelta};
 use chrono::{DateTime, Utc};
 
 impl Conversation {

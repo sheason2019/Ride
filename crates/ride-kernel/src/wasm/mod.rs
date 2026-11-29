@@ -2,9 +2,9 @@
 //! records, together with the host-side `bundle.json` model ([`BundleManifest`],
 //! [`ModuleManifest`], [`ModuleTarget`], [`ModulePhase`],
 //! [`DangerousPermission`]), [`Bus`], [`BusModule`], [`Orchestrator`], and the
-//! Wasmtime 50 Component Model runtime ([`WasmRuntime`]). Business UI/std
-//! contracts live in `crates/ride-std/wit` and are bound by
-//! [`crate::std_bindings`].
+//! Wasmtime 50 Component Model runtime ([`WasmRuntime`]). The kernel knows
+//! no module's contract and hosts no copy of WASI: each wasm crate carries
+//! its own `wit/` with, under `deps/`, exactly the contracts it needs.
 //!
 //! The pieces live beside this file and are re-exported here, so every path
 //! that reads `crate::wasm::X` keeps working:

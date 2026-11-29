@@ -14,7 +14,7 @@ use super::markdown::{file_name, media_kind, media_path, place_markdown};
 
 use ride_std_conversation::Prompt as WorkspacePrompt;
 use ride_std_conversation::store::model::prompts;
-use ride_std_conversation::wit::ride::std_protocol::types::{
+use ride_std_conversation::wit::ride::std_provider::types::{
     ContentBlock, ImageSource, Role as CoreRole, ToolDisplayStyle as CoreDisplayStyle, ToolResult,
     ToolResultBlock,
 };
@@ -421,12 +421,19 @@ fn tool_arguments(name: &str, input: &Value) -> Option<String> {
     serde_json::to_string_pretty(input).ok()
 }
 
+/// What the `bash` tool answers with: the JSON the coding bundle writes
+/// into a call's content, read here for the card's streams and exit code.
+#[derive(serde::Deserialize)]
+struct BashOutcome {
+    exit_code: i32,
+    stdout: String,
+    stderr: String,
+    cut: Option<bool>,
+}
+
 fn bash_answer(answer: &str, part: &mut ToolPart) {
     let text = answer.trim_end();
-    if let Ok(outcome) = serde_json::from_str::<
-        ride_std_conversation::wit::ride::std_protocol::types::BashOutcome,
-    >(text)
-    {
+    if let Ok(outcome) = serde_json::from_str::<BashOutcome>(text) {
         let stdout = outcome.stdout.trim_end();
         if !stdout.is_empty() {
             part.output = Some(stdout.to_string());
@@ -578,7 +585,7 @@ fn result_text_of(blocks: &[ToolResultBlock]) -> String {
 mod tests {
     use super::*;
     use ride_std_conversation::types_ext::Extra;
-    use ride_std_conversation::wit::ride::std_protocol::types::Prompt as CorePrompt;
+    use ride_std_conversation::wit::ride::std_provider::types::Prompt as CorePrompt;
 
     fn record_with(extra: Extra) -> prompts::Model {
         prompts::Model {

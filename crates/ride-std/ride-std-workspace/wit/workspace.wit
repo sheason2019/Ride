@@ -1,16 +1,170 @@
 package ride:std-workspace@0.1.0;
 
-/// The workspace module: the agents, their conversations, and the tools
-/// they run — the store a ride keeps and the daemon that serves it.
-world workspace-guest {
-    import ride:std-protocol/types@0.1.0;
-    import ride:std-protocol/provider@0.1.0;
-    import ride:std-protocol/agent@0.1.0;
-    import ride:std-protocol/ext@0.1.0;
-    import ride:kernel/sys@0.1.0;
-    import ride:kernel/ride-network-host@0.1.0;
-    import wasi:clocks/monotonic-clock@0.3.0;
+/// Frames between the workspace/client and the optional extension modules.
+/// This is the extension-point API: the workspace emits the hooks a bundle
+/// may answer (catalog, instruction, config, http, facts) and serves the
+/// requests a bundle makes (state, config, agent ops). The one frame the
+/// agent emits — `tool-execute` — lives with it in `ride:std-agent`.
+interface ext {
+    use ride:std-provider/types@0.1.0.{content-block, prompt, tool-display-meta, tool-spec};
+    use ride:std-agent/agent@0.1.0.{instruction-section};
 
-    export ride:kernel/ride-network-guest@0.1.0;
-    export ride:kernel/ride-module-guest@0.1.0;
+    /// The hook a bundle adds its paragraphs to.
+    record instruction-frame {
+        agent-id: string,
+        subagent: bool,
+        sections: list<instruction-section>,
+    }
+
+    record tool-catalog-frame {
+        agent-id: string,
+        vision: bool,
+        subagent: bool,
+        cwd: option<string>,
+        specs: list<tool-spec>,
+    }
+
+    record tool-output-event {
+        agent-id: string,
+        call-id: string,
+        delta: tool-output-delta,
+    }
+
+    record compaction-facts-frame {
+        agent-id: string,
+        entries: list<prompt>,
+        facts: list<string>,
+    }
+
+    record prompt-ingest-frame {
+        agent-id: string,
+        entry-id: string,
+        content-json: string,
+        extra-json: string,
+        accepted: bool,
+    }
+
+    record prompt-extra-frame {
+        agent-id: string,
+        entry-id: string,
+        extra-json: option<string>,
+    }
+
+    record config-validate-frame {
+        extensions-json: string,
+        issues: list<string>,
+    }
+
+    record ext-state-key {
+        agent-id: string,
+        namespace: string,
+    }
+
+    record ext-state-write {
+        agent-id: string,
+        namespace: string,
+        value-json: string,
+    }
+
+    variant ext-state-request {
+        get(ext-state-key),
+        set(ext-state-write),
+        delete(ext-state-key),
+    }
+
+    record ext-state-response {
+        value-json: option<string>,
+    }
+
+    record ext-config-patch {
+        namespace: string,
+        value-json: string,
+    }
+
+    variant ext-config-request {
+        get(string),
+        patch(ext-config-patch),
+    }
+
+    record ext-config-response {
+        value-json: option<string>,
+    }
+
+    record read-history-page-op {
+        agent-id: string,
+        before: option<string>,
+        limit: u32,
+    }
+
+    record post-to-agent-op {
+        agent-id: string,
+        content: list<content-block>,
+        extra-json: option<string>,
+        notification: bool,
+    }
+
+    record watch-sub-agent-op {
+        agent-id: string,
+        item-id: string,
+        sink-channel: string,
+    }
+
+    record media-store-op {
+        agent-id: string,
+        relative: option<string>,
+        bytes: list<u8>,
+    }
+
+    record agent-profile-set-op {
+        agent-id: string,
+        profile-json: string,
+        avatar-image: option<string>,
+    }
+
+    variant agent-ops-request {
+        read-history-page(read-history-page-op),
+        post-to-agent(post-to-agent-op),
+        watch-sub-agent-finish(watch-sub-agent-op),
+        media-root(string),
+        media-store(media-store-op),
+        agent-profile-get(string),
+        agent-profile-set(agent-profile-set-op),
+    }
+
+    record agent-ops-response {
+        value-json: option<string>,
+    }
+
+    record ext-http-request {
+        module: string,
+        method: string,
+        path: string,
+        query: list<tuple<string, string>>,
+        body: list<u8>,
+    }
+
+    record ext-http-response {
+        status: u16,
+        handled: bool,
+        content-type: string,
+        body: list<u8>,
+    }
+
+    variant tool-output-delta {
+        stdout(string),
+        stderr(string),
+    }
+
+    record persona-state {
+        text: string,
+        updated-at: string,
+    }
+
+    record agent-self {
+        agent-id: string,
+        name: string,
+        description: option<string>,
+        avatar: option<string>,
+        persona: option<persona-state>,
+    }
 }

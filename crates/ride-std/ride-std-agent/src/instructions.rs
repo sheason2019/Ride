@@ -4,8 +4,8 @@
 //! stand in.
 
 use crate::ride::kernel::ride_network_host::{self, Context};
-use crate::ride::std_protocol::ext::MakeInstructionFrame;
-use ride_std_conversation::wit::ride::std_protocol::types::{ContentBlock, Prompt, Role};
+use crate::ride::std_agent::agent::MakeInstructionFrame;
+use ride_std_conversation::wit::ride::std_provider::types::{ContentBlock, Prompt, Role};
 
 /// Where the host reads what a call carries, and writes what answers it.
 const FRAME: &str = "frame";

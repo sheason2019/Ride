@@ -6,7 +6,7 @@
 use super::*;
 use crate::error::RideError;
 use crate::store::model::prompts;
-use crate::wit::ride::std_protocol::types::{
+use crate::wit::ride::std_provider::types::{
     ContentBlock, ImageSource, Thinking, ToolCall, ToolDisplayMeta,
 };
 use loro::{Container, LoroList, LoroMap};
@@ -44,7 +44,7 @@ impl Conversation {
         let crate::prompt::Prompt::Provider(prompt) = &record.prompt else {
             return Ok(());
         };
-        if prompt.role != crate::wit::ride::std_protocol::types::Role::ToolResult {
+        if prompt.role != crate::wit::ride::std_provider::types::Role::ToolResult {
             return Ok(());
         }
         let answering: Vec<String> = prompt
@@ -329,9 +329,9 @@ fn write_display(map: &LoroMap, display: &ToolDisplayMeta) -> Result<(), RideErr
 /// Widen a result's non-recursive blocks to the content shape the Loro
 /// document stores under `blocks`, keeping the on-disk format unchanged.
 pub fn result_blocks_to_content(
-    blocks: &[crate::wit::ride::std_protocol::types::ToolResultBlock],
+    blocks: &[crate::wit::ride::std_provider::types::ToolResultBlock],
 ) -> Vec<ContentBlock> {
-    use crate::wit::ride::std_protocol::types::ToolResultBlock;
+    use crate::wit::ride::std_provider::types::ToolResultBlock;
     blocks
         .iter()
         .map(|block| match block {
@@ -493,7 +493,7 @@ mod tests {
     use super::*;
     use crate::prompt::Prompt as Row;
     use crate::store::model::prompts;
-    use crate::wit::ride::std_protocol::types::{Prompt, Role};
+    use crate::wit::ride::std_provider::types::{Prompt, Role};
     use chrono::Utc;
     use uuid::Uuid;
 

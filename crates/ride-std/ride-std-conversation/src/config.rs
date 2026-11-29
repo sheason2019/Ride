@@ -4,7 +4,7 @@
 //! `extensions`, owned by the optional bundle that serves them. How a daemon
 //! serves the workspace is the daemon's own configuration, not this file's.
 
-use crate::wit::ride::std_protocol::types::{
+use crate::wit::ride::std_provider::types::{
     ApiType, AuthStyle, Effort, ModelConfig, ProviderConfig,
 };
 use serde::{Deserialize, Serialize};

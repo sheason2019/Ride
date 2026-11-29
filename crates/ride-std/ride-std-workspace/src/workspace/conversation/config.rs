@@ -3,7 +3,7 @@
 //! The system prompt is not among the pieces: the loop asks for it itself.
 
 use crate::workspace::engine::CompactionConfig;
-use ride_std_conversation::wit::ride::std_protocol::types::{
+use ride_std_conversation::wit::ride::std_provider::types::{
     ModelConfig, ProviderConfig, ToolSpec,
 };
 

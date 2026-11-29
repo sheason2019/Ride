@@ -1,0 +1,8 @@
+package ride:std-conversation@0.1.0;
+
+/// Only the types: plain Rust structs with no WASI imports, for the native
+/// conversation library that persists the message vocabulary and for the
+/// shells that read it.
+world conversation-types {
+    import ride:std-provider/types@0.1.0;
+}

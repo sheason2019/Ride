@@ -2,7 +2,7 @@
 
 use super::display;
 use ride_std_conversation::types_ext::Extra;
-use ride_std_conversation::wit::ride::std_protocol::types::{
+use ride_std_conversation::wit::ride::std_provider::types::{
     ContentBlock, ToolDisplayStyle, ToolSpec,
 };
 use schemars::JsonSchema;

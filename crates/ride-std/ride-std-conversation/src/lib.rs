@@ -2,7 +2,7 @@
 //! history, the inbox, the tallies and the persona, plus the sync frames both
 //! ends of a conversation's link speak. No file IO and no runtime of its own —
 //! the workspace owns persistence and the clock, and wire DTOs come from the
-//! shared `protocol.wit` bindings in [`wit`].
+//! provider's vocabulary bindings in [`wit`].
 //!
 //! What is here:
 //!
